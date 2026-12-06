@@ -8,6 +8,9 @@ class SessionHeader extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final thread = state.selectedRootRow;
+    final members = thread == null
+        ? null
+        : ref.watch(sessionAgentsProvider(thread.sessionId));
     final project = state.selectedProject;
     final recoveryIssues =
         ref.watch(recoveryStoreProvider).value?.values ??
@@ -86,6 +89,33 @@ class SessionHeader extends ConsumerWidget {
             overflowSpacing: 4,
             overflowAlignment: OverflowBarAlignment.start,
             children: [
+              if (members != null &&
+                  (members.sync.phase == DomainSyncPhase.failed ||
+                      members.sync.phase == DomainSyncPhase.reconnecting))
+                Tooltip(
+                  message:
+                      members.sync.errorMessage ??
+                      context.l10n.settingsSyncStateReconnecting,
+                  child: IconButton(
+                    icon: const Icon(Icons.sync_problem_outlined),
+                    onPressed: members.sync.phase == DomainSyncPhase.failed
+                        ? () => ref
+                              .read(anyworkClientProvider)
+                              .retryResource(
+                                SessionAgentsTopic(
+                                  sessionId: thread!.sessionId,
+                                ),
+                              )
+                        : null,
+                    tooltip: context.l10n.sidebarRetry,
+                    key: const ValueKey('session-members-sync'),
+                  ),
+                )
+              else if (members != null && !members.loaded)
+                const SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
               if (state.agents.isNotEmpty) ...[
                 AgentSwitcherMenu(
                   agents: state.agents,

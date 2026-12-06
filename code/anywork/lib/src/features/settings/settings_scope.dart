@@ -6,6 +6,7 @@ import '../../app/theme/studio_tokens.dart';
 import 'package:anywork_client/studio_client.dart';
 
 import '../../presentation/providers/client_provider.dart';
+import '../../presentation/providers/use_client_resource.dart';
 import '../../presentation/providers/lsp_store.dart';
 import '../../presentation/providers/mcp_store.dart';
 import '../../presentation/providers/thread_lsp_store.dart';
@@ -20,7 +21,7 @@ export 'package:anywork_client/studio_client.dart' show BridgeSettingsScopeKind;
 /// The committed SettingsSection projected to the existing index-based
 /// visibility consumers. This is display visibility only, never navigation state.
 ///
-/// Visibility only changes display observation; Client retains topic owners and drafts.
+/// Visible tabs acquire their resource through the shared Client topic registry.
 final settingsVisibleTabProvider =
     NotifierProvider<SettingsVisibleTabNotifier, int>(
       SettingsVisibleTabNotifier.new,
@@ -36,8 +37,7 @@ class SettingsVisibleTabNotifier extends Notifier<int> {
   }
 }
 
-/// Visibility controls display observations only. AppGraph owns the corresponding
-/// topics throughout the application lifetime.
+/// A visible tab owns demand for the topics it renders.
 void watchSettingsScope(
   WidgetRef ref, {
   required bool visible,
@@ -46,9 +46,20 @@ void watchSettingsScope(
 }) {
   if (!visible) return;
   for (final topic in bridgeSettingsScopeTopics(kind, workspaceId)) {
+    ref.watch(_settingsTopicDemandProvider(topic));
     ref.watch(settingsTopicSyncProvider(topic));
   }
 }
+
+final _settingsTopicDemandProvider = Provider.autoDispose
+    .family<BridgeTopicLease, ProductTopic>((ref, topic) {
+      final client = ref.watch(anyworkClientProvider);
+      return useClientResource(
+        ref,
+        () => client.channels.acquireTopic(topic),
+        owner: 'visible-settings-topic',
+      );
+    });
 
 /// Generic settings topics exclude the migrated account domains. Account
 /// connectors observe their repositories, including target-local failures.
@@ -88,6 +99,7 @@ final settingsTopicSyncProvider = Provider.autoDispose
         ProjectDirectoryTopic() ||
         ThreadDirectoryTopic() ||
         AgentDirectoryTopic() ||
+        SessionAgentsTopic() ||
         ThreadModeCatalogTopic() ||
         SessionCostsTopic() ||
         ChildInteractionsTopic() ||
@@ -108,6 +120,7 @@ class SettingsTopicStatus extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(_settingsTopicDemandProvider(topic));
     final sync = ref.watch(settingsTopicSyncProvider(topic));
     if (sync.phase == DomainSyncPhase.idle ||
         sync.phase == DomainSyncPhase.connecting ||

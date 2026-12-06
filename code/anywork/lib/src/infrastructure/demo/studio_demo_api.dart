@@ -1544,8 +1544,7 @@ class DemoStudioTransport extends StudioTransport
 
   @override
   Future<StudioBootstrap> readBootstrap() async {
-    // Bootstrap only assembles independently versioned owner snapshots. Normal
-    // commands and topic baselines query their own domain directly.
+    // Use the same startup boundary as the native transport.
     final projects = _demoProjectDirectory();
     final threads = _demoThreadDirectory();
     final selectedProjectId =
@@ -1566,20 +1565,9 @@ class DemoStudioTransport extends StudioTransport
       ownerEpoch: _ownerEpoch,
       projectDirectory: projects,
       threadDirectory: threads,
-      agentDirectory: _demoAgentDirectory(),
       settingsState: _demoSettingsState(),
       recoveryState: _demoRecoveryState(),
-      mcpCatalog: _demoMcpCatalog(const HostMcpScope()),
-      lspState: _demoLspState(),
-      skillsByProject: {
-        for (final project in projects.values)
-          project.id: _demoSkillsState(project.id, _skillsRevision),
-      },
-      threadModeCatalog: _demoThreadModeCatalog(),
-      updaterState: _demoUpdaterState(),
       persistenceState: _demoPersistenceState(),
-      persistenceQueueState: null,
-      agentProfilesState: readAgentProfilesStateSync(),
       selectedProjectId: selectedProjectId,
       selectedThreadId: selectedThreadId,
     );
@@ -1642,8 +1630,56 @@ class DemoStudioTransport extends StudioTransport
     );
   }
 
-  AgentDirectoryState _demoAgentDirectory() =>
-      AgentDirectoryState.fromState(state: _demoInitialResource());
+  AgentDirectoryState _demoAgentDirectory({String? sessionId}) =>
+      AgentDirectoryState(
+        revision: _threadDirectoryRevision,
+        values: [
+          for (final row in _demoAllRows())
+            if (sessionId == null || row.sessionId == sessionId)
+              StudioAgentView(
+                agentId: row.agentId,
+                sessionId: row.sessionId,
+                threadId: row.threadId,
+                parentAgentId: row.parentAgentId,
+                role: row.role,
+                delegationMode: row.delegationMode,
+                delegationPreference: row.delegationPreference,
+                task: row.title,
+                updatedAt: row.updatedAt,
+                activity: switch (row.backend) {
+                  NativeAgentBackendView(:final status) =>
+                    NativeStudioAgentActivity(
+                      state: switch (status) {
+                        ThreadStatusView.closing => const ClosingStudioAgent(),
+                        ThreadStatusView.closed => const ClosedStudioAgent(),
+                        ThreadStatusView.closeFailed =>
+                          const CloseFailedStudioAgent(),
+                        _ => const IdleStudioAgent(),
+                      },
+                    ),
+                  AcpAgentBackendView() => const AcpStudioAgentActivity(
+                    explicitlyClosed: false,
+                  ),
+                },
+              ),
+        ],
+      );
+
+  void _notifyAgentDirectory(String sessionId) {
+    if (_topicSinks.containsKey(SessionAgentsTopic(sessionId: sessionId))) {
+      _publishProductPayload(
+        SessionAgentsChangedPayload(
+          sessionId,
+          _demoAgentDirectory(sessionId: sessionId),
+        ),
+      );
+    }
+    if (_topicSinks.containsKey(const AgentDirectoryTopic())) {
+      _publishProductPayload(
+        AgentDirectoryChangedPayload(_demoAgentDirectory()),
+      );
+    }
+  }
 
   RecoveryStateSnapshot _demoRecoveryState() =>
       RecoveryStateSnapshot.fromState(state: _demoInitialResource());
@@ -2180,16 +2216,30 @@ class DemoStudioTransport extends StudioTransport
   }
 
   ThreadMetadataFrame _readMetadataFrame(String threadId) {
-    final row = _demoAllRows()
-        .where((row) => row.threadId == threadId)
-        .firstOrNull;
+    final rows = _demoAllRows();
+    final row = rows.where((row) => row.threadId == threadId).firstOrNull;
+    final rootThreadId = row == null
+        ? null
+        : rows
+              .where(
+                (candidate) =>
+                    candidate.sessionId == row.sessionId && candidate.isRootRow,
+              )
+              .firstOrNull
+              ?.threadId;
     final stamp = _demoStamp('thread-directory', _threadDirectoryRevision);
     _checkDemoFrameSize({
       'threadId': threadId,
+      'rootThreadId': rootThreadId,
       'stamp': _demoStampWireFields(stamp),
       'row': row == null ? null : _demoRowWireFields(row),
     });
-    return ThreadMetadataFrame(threadId: threadId, stamp: stamp, row: row);
+    return ThreadMetadataFrame(
+      threadId: threadId,
+      stamp: stamp,
+      row: row,
+      rootThreadId: rootThreadId,
+    );
   }
 
   @override
@@ -3759,6 +3809,7 @@ class DemoStudioTransport extends StudioTransport
         removed: const [],
       ),
     );
+    _notifyAgentDirectory(_demoSessionIdOf(thread));
   }
 
   /// 配置级 Profiles 变化同样发布 typed topic 事实（保存命令返回 Settings snapshot，
@@ -4019,6 +4070,7 @@ class DemoStudioTransport extends StudioTransport
         removed: deletedThreadIds,
       ),
     );
+    _notifyAgentDirectory(threadId);
     return DeleteThreadCommandReply(
       result: DeleteThreadResult(
         deletedRootId: threadId,
@@ -4930,6 +4982,10 @@ class DemoStudioTransport extends StudioTransport
       ),
       ThreadDirectoryTopic() => ThreadDirectoryBaseline(_demoThreadDirectory()),
       AgentDirectoryTopic() => AgentDirectoryBaseline(_demoAgentDirectory()),
+      SessionAgentsTopic(:final sessionId) => SessionAgentsBaseline(
+        sessionId,
+        _demoAgentDirectory(sessionId: sessionId),
+      ),
       SettingsConfigTopic() => SettingsConfigBaseline(_demoSettingsState()),
       ModelCatalogTopic() => ModelCatalogBaseline(_demoSettingsState()),
       RecoveryTopic() => RecoveryBaseline(_demoRecoveryState()),
@@ -4969,6 +5025,7 @@ class DemoStudioTransport extends StudioTransport
       ProjectDirectoryBaseline(:final state) => state.revision,
       ThreadDirectoryBaseline(:final page) => page.revision,
       AgentDirectoryBaseline(:final state) => state.revision,
+      SessionAgentsBaseline(:final state) => state.revision,
       SettingsConfigBaseline(:final state) => state.revision,
       ModelCatalogBaseline(:final state) => state.modelCatalogRevision,
       RecoveryBaseline(:final state) => state.revision,

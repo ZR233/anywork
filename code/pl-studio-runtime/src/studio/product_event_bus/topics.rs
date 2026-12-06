@@ -56,43 +56,6 @@ impl ProductPublication {
     }
 }
 
-/// A receiver over the shared publication buffer. Value consumers materialize on delivery.
-pub(in crate::studio) struct ProductEventReceiver {
-    receiver: broadcast::Receiver<ProductPublication>,
-}
-
-impl ProductEventReceiver {
-    pub(super) fn new(receiver: broadcast::Receiver<ProductPublication>) -> Self {
-        Self { receiver }
-    }
-
-    pub(in crate::studio) async fn recv(
-        &mut self,
-    ) -> Result<StudioProductEventEnvelope, ProductTopicRecvError> {
-        let publication = self.recv_publication().await?;
-        Ok(publication.materialize())
-    }
-
-    pub(super) async fn recv_publication(
-        &mut self,
-    ) -> Result<ProductPublication, ProductTopicRecvError> {
-        self.receiver.recv().await
-    }
-
-    pub(in crate::studio) fn try_recv(
-        &mut self,
-    ) -> Result<StudioProductEventEnvelope, ProductTopicTryRecvError> {
-        self.try_recv_publication()
-            .map(ProductPublication::materialize)
-    }
-
-    pub(super) fn try_recv_publication(
-        &mut self,
-    ) -> Result<ProductPublication, ProductTopicTryRecvError> {
-        self.receiver.try_recv()
-    }
-}
-
 pub use tokio::sync::broadcast::error::{
     RecvError as ProductTopicRecvError, TryRecvError as ProductTopicTryRecvError,
 };
@@ -251,7 +214,7 @@ impl<K: Ord> TopicMap<watch::Sender<()>, K> {
 /// 取消一次 [`Self::recv`] 等待不会释放凭证，也不会消费尚未交付的事件。
 /// 通道没有 durable replay；重新订阅后须读取当前领域基线。
 pub struct ProductTopicReceiver {
-    receiver: Option<ProductEventReceiver>,
+    receiver: Option<broadcast::Receiver<ProductPublication>>,
     registration: TopicLease<StudioProductTopic>,
     registry: Weak<Mutex<TopicChannels>>,
 }
@@ -264,6 +227,7 @@ impl ProductTopicReceiver {
             .expect("live product topic registration")
             .recv()
             .await
+            .map(ProductPublication::materialize)
     }
 
     /// 不等待地领取下一条事件；空缓冲、关闭和滞后分别返回原始 Tokio 错误。
@@ -272,6 +236,7 @@ impl ProductTopicReceiver {
             .as_mut()
             .expect("live product topic registration")
             .try_recv()
+            .map(ProductPublication::materialize)
     }
 
     #[cfg(test)]
@@ -281,7 +246,7 @@ impl ProductTopicReceiver {
         self.receiver
             .as_mut()
             .expect("live product topic registration")
-            .try_recv_publication()
+            .try_recv()
     }
 }
 
@@ -391,7 +356,7 @@ impl TopicChannels {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (receiver, registration) = channels.channels.subscribe(topic.clone());
         ProductTopicReceiver {
-            receiver: Some(ProductEventReceiver::new(receiver)),
+            receiver: Some(receiver),
             registration,
             registry: Arc::downgrade(registry),
         }

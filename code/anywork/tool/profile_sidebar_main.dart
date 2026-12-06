@@ -1,14 +1,20 @@
 import 'dart:convert';
 import 'dart:developer';
+import 'dart:io' show Platform;
+import 'dart:typed_data' show Uint8List;
 
 import 'package:anywork/main.dart' as application;
 import 'package:anywork/src/app/app_composition.dart';
+import 'package:anywork/src/features/conversation/timeline/views/timeline_view.dart';
 import 'package:anywork/src/features/shell/sidebar/sidebar_connectors.dart';
+import 'package:anywork/src/rust/api/studio/types/response.dart';
 import 'package:anywork_client/models.dart';
 import 'package:flutter/foundation.dart' show kProfileMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_driver/driver_extension.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show BaseHandler, NormalTask, SseCodec;
 
 /// Opt-in Native Profile application. The ordinary product has no probe or timer.
 void main() {
@@ -18,7 +24,24 @@ void main() {
   enableFlutterDriverExtension();
   final clock = Stopwatch()..start();
   final transitions = <Map<String, Object?>>[];
+  final startupWireBytes = <int>[];
+  final startupDirectoryRows = <Map<String, int>>[];
   final graph = createProductionAppGraph(
+    bridgeHandler: _StartupHandler((bytes, state) {
+      startupWireBytes.add(bytes);
+      if (state is BridgeStudioStateSnapshot) {
+        startupDirectoryRows.add({
+          if (state.projectDirectory case BridgeProjectDirectoryState_Ready(
+            :final value,
+          ))
+            'projects': value.projects.length,
+          if (state.threadDirectory case BridgeThreadDirectoryPage_Ready(
+            :final value,
+          ))
+            'threads': value.rows.length,
+        });
+      }
+    }),
     resourceTrace: (id, scope, owner, ownership, phase) {
       transitions.add({
         'elapsedUs': clock.elapsedMicroseconds,
@@ -30,8 +53,69 @@ void main() {
       });
     },
   );
+  final workspaceId = Platform.environment['ANYWORK_PROFILE_STARTUP_WORKSPACE'];
+  final threadId = Platform.environment['ANYWORK_PROFILE_STARTUP_THREAD'];
+  if (workspaceId != null || threadId != null) {
+    if (workspaceId == null ||
+        workspaceId.isEmpty ||
+        threadId == null ||
+        threadId.isEmpty) {
+      throw ArgumentError('Startup restore requires both workspace and thread');
+    }
+    graph.client.selection.restoreStartup(
+      workspaceId: workspaceId,
+      threadId: threadId,
+      needsOpen: true,
+    );
+  }
+  final binding = WidgetsBinding.instance;
+  int? navigationFrameUs;
+  int? restoredThreadFrameUs;
+  String? readyThread() {
+    final conversations = graph.client.conversations;
+    final visible = conversations.visibleThreadId.value;
+    return visible != null &&
+            conversations.sessionState(visible)?.workspace != null
+        ? visible
+        : null;
+  }
+
+  void captureStartupFrame(Duration _) {
+    final frameUs = clock.elapsedMicroseconds;
+    final canRecordRestoredThread =
+        threadId != null && readyThread() == threadId;
+    void visit(Element element) {
+      final widget = element.widget;
+      if (navigationFrameUs == null &&
+          widget.key == const ValueKey('sidebar-search') &&
+          globalRect(element.renderObject)?.isEmpty == false) {
+        navigationFrameUs = frameUs;
+      }
+      if (canRecordRestoredThread &&
+          restoredThreadFrameUs == null &&
+          widget is TimelineView &&
+          widget.threadId == threadId &&
+          globalRect(element.renderObject)?.isEmpty == false) {
+        restoredThreadFrameUs = frameUs;
+      }
+      if (navigationFrameUs == null ||
+          (canRecordRestoredThread && restoredThreadFrameUs == null)) {
+        element.visitChildren(visit);
+      }
+    }
+
+    if (navigationFrameUs == null || canRecordRestoredThread) {
+      binding.rootElement?.visitChildren(visit);
+    }
+    if (navigationFrameUs == null ||
+        (threadId != null && restoredThreadFrameUs == null)) {
+      binding.addPostFrameCallback(captureStartupFrame);
+    }
+  }
+
+  binding.addPostFrameCallback(captureStartupFrame);
   final frames = <Map<String, int>>[];
-  WidgetsBinding.instance.addTimingsCallback((timings) {
+  binding.addTimingsCallback((timings) {
     for (final frame in timings) {
       frames.add({
         'buildUs': frame.buildDuration.inMicroseconds,
@@ -183,8 +267,13 @@ void main() {
               .toSet()
               .length,
           'topics': topics,
+          'startupWireBytes': startupWireBytes,
+          'startupDirectoryRows': startupDirectoryRows,
           'commandObservers': graph.client.threadCommands.source.observerCount,
           'selectedThread': graph.client.selection.state.selectedThreadId,
+          'readyThread': readyThread(),
+          'navigationFrameUs': navigationFrameUs,
+          'restoredThreadFrameUs': restoredThreadFrameUs,
           'runningRows': [
             for (final row in metadata.values)
               if (row.backend case NativeAgentBackendView(
@@ -206,6 +295,47 @@ void main() {
   });
 
   application.bootstrapStudio(graph: graph);
+}
+
+final class _StartupHandler extends BaseHandler {
+  _StartupHandler(this.record);
+
+  final void Function(int, Object?) record;
+
+  @override
+  Future<S> executeNormal<S, E extends Object>(NormalTask<S, E> task) {
+    final codec = task.codec;
+    if (task.constMeta.debugName != 'read_studio_state' ||
+        codec is! SseCodec<S, E>) {
+      return super.executeNormal(task);
+    }
+    return super.executeNormal(
+      NormalTask<S, E>(
+        callFfi: task.callFfi,
+        codec: _StartupCodec(codec, record),
+        constMeta: task.constMeta,
+        argValues: task.argValues,
+        apiImpl: task.apiImpl,
+      ),
+    );
+  }
+}
+
+final class _StartupCodec<S, E extends Object> extends SseCodec<S, E> {
+  _StartupCodec(SseCodec<S, E> codec, this.record)
+    : super(
+        decodeSuccessData: codec.decodeSuccessData,
+        decodeErrorData: codec.decodeErrorData,
+      );
+
+  final void Function(int, Object?) record;
+
+  @override
+  S decodeObject(dynamic raw) {
+    final value = super.decodeObject(raw);
+    if (raw is Uint8List) record(raw.lengthInBytes, value);
+    return value;
+  }
 }
 
 Rect? globalRect(RenderObject? render) {

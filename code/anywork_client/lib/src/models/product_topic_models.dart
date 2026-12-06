@@ -48,6 +48,19 @@ final class AgentDirectoryTopic extends ProductTopic {
   int get hashCode => 0x0103;
 }
 
+final class SessionAgentsTopic extends ProductTopic {
+  const SessionAgentsTopic({required this.sessionId});
+
+  final String sessionId;
+
+  @override
+  bool operator ==(Object other) =>
+      other is SessionAgentsTopic && other.sessionId == sessionId;
+
+  @override
+  int get hashCode => Object.hash(SessionAgentsTopic, sessionId);
+}
+
 final class SettingsConfigTopic extends ProductTopic {
   const SettingsConfigTopic();
 
@@ -255,6 +268,13 @@ final class AgentDirectoryBaseline extends ProductTopicBaselineState {
   final AgentDirectoryState state;
 }
 
+final class SessionAgentsBaseline extends ProductTopicBaselineState {
+  const SessionAgentsBaseline(this.sessionId, this.state);
+
+  final String sessionId;
+  final AgentDirectoryState state;
+}
+
 final class SettingsConfigBaseline extends ProductTopicBaselineState {
   const SettingsConfigBaseline(this.state);
 
@@ -458,6 +478,9 @@ sealed class ProductTopicEventPayload {
     ProjectDirectoryChangedPayload() => const ProjectDirectoryTopic(),
     ThreadDirectoryChangedPayload() => const ThreadDirectoryTopic(),
     AgentDirectoryChangedPayload() => const AgentDirectoryTopic(),
+    SessionAgentsChangedPayload(:final sessionId) => SessionAgentsTopic(
+      sessionId: sessionId,
+    ),
     SettingsConfigStateChangedPayload() => const SettingsConfigTopic(),
     ModelCatalogStateChangedPayload() => const ModelCatalogTopic(),
     RecoveryStateChangedPayload() => const RecoveryTopic(),
@@ -512,6 +535,13 @@ final class ThreadDirectoryChangedPayload extends ProductTopicEventPayload {
 final class AgentDirectoryChangedPayload extends ProductTopicEventPayload {
   const AgentDirectoryChangedPayload(this.state);
 
+  final AgentDirectoryState state;
+}
+
+final class SessionAgentsChangedPayload extends ProductTopicEventPayload {
+  const SessionAgentsChangedPayload(this.sessionId, this.state);
+
+  final String sessionId;
   final AgentDirectoryState state;
 }
 

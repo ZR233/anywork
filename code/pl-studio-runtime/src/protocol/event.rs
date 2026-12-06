@@ -28,6 +28,7 @@ pub enum StudioProductEventKind {
     ProjectDirectoryChanged(StudioProjectDirectoryState),
     ThreadDirectoryChanged(StudioThreadDirectoryDelta),
     AgentDirectoryChanged(StudioAgentDirectoryState),
+    SessionAgentsChanged(StudioSessionAgentsState),
     SettingsConfigStateChanged(Box<StudioSettingsConfigStateSnapshot>),
     ModelCatalogStateChanged(Box<StudioModelCatalogStateSnapshot>),
     RecoveryStateChanged(StudioRecoveryStateSnapshot),
@@ -48,6 +49,14 @@ pub enum StudioProductEventKind {
     AgentProfilesStateChanged(Box<StudioAgentProfilesStateSnapshot>),
     BotsStateChanged(crate::BotsStateSnapshot),
     ChildInteractionsChanged(StudioChildInteractionsState),
+}
+
+/// A member directory committed for one SessionId.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioSessionAgentsState {
+    pub session_id: String,
+    pub directory: StudioAgentDirectoryState,
 }
 
 /// 一个根会话当前可见的直接 child 待决交互集合。
@@ -273,7 +282,18 @@ pub struct StudioSessionCostReadFailure {
     pub error: crate::StudioError,
 }
 
-/// Complete Studio query snapshot shared by FRB and HTTP adapters.
+/// Startup facts used by the embedded desktop transport.
+pub struct StudioBootstrapSnapshot {
+    pub owner_epoch: String,
+    pub runtime: crate::StudioRuntimeSnapshot,
+    pub project_directory: StudioProjectDirectoryState,
+    pub thread_directory: StudioThreadDirectoryPage,
+    pub settings_config: StudioSettingsConfigStateSnapshot,
+    pub recovery: StudioRecoveryStateSnapshot,
+    pub persistence: PersistenceStateSnapshot,
+}
+
+/// Complete Studio query snapshot used by the public HTTP endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioStateSnapshot {

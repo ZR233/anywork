@@ -204,19 +204,8 @@ final class _BootstrapTopicTransport extends _TopicTransport {
     ownerEpoch: epoch,
     projectDirectory: ProjectDirectoryState(),
     threadDirectory: const ThreadDirectoryPage(rows: []),
-    agentDirectory: AgentDirectoryState(),
     settingsState: SettingsStateSnapshot(),
     recoveryState: RecoveryStateSnapshot(),
-    mcpCatalog: const McpCatalogSnapshot(revision: 1),
-    lspState: LspStateSnapshot(revision: 1),
-    skillsByProject: const {},
-    threadModeCatalog: const ThreadModeCatalogView(),
-    updaterState: UpdaterStateSnapshot(
-      activity: DisabledUpdaterActivity(
-        revision: 1,
-        updatedAt: DateTime.utc(2026),
-      ),
-    ),
     persistenceState: const PersistenceStateSnapshot.ready(),
   );
 }
@@ -1264,16 +1253,30 @@ void main() {
   });
 
   test(
-    'bootstrap owns the resident bots topic and releases it on close',
+    'bootstrap and project selection leave settings topics idle until visible',
     () async {
       final transport = _BootstrapTopicTransport();
       final client = _client(transport, 'boot');
       await client.bootstrap();
-      // The Client—not a visible page scope—is the resident bots owner, so a
-      // GUI observer or settings round trip can never be its only demand.
-      expect(client.applicationTopics, contains(const BotsTopic()));
-      final residentIndex = client.applicationTopics.indexOf(const BotsTopic());
-      final source = await transport.opened(residentIndex);
+      client.selection.selectProject('project');
+      expect(client.applicationTopics, isNot(contains(const BotsTopic())));
+      final refs = client.channels.activeTopicRefCountViews();
+      for (final topic in const [
+        BotsTopic(),
+        AgentDirectoryTopic(),
+        LspTopic(),
+        McpCatalogTopic(),
+        AgentProfilesTopic(),
+        SkillsTopic(workspaceId: 'project'),
+      ]) {
+        final key = describeBridgeProductTopic(topic);
+        expect(refs[key], isNull, reason: key);
+      }
+      final scope = client.channels.acquireSettingsScope(
+        BridgeSettingsScopeKind.bots,
+        null,
+      );
+      final source = await transport.opened(client.applicationTopics.length);
       expect(source.topic, const BotsTopic());
       await source.emit(
         ProductTopicBaselineFrame(
@@ -1311,16 +1314,6 @@ void main() {
       expect(client.bots.state.revision, 2);
       expect(client.bots.state.value?.bots.single.id, 'bot-boot');
 
-      // A settings round trip adds and removes only its own scope demand; the
-      // resident owner keeps the subscription alive afterwards.
-      final scope = client.channels.acquireSettingsScope(
-        BridgeSettingsScopeKind.bots,
-        null,
-      );
-      expect(client.channels.activeTopicRefCountViews()['bots'], 2);
-      await scope.release();
-      expect(client.channels.activeTopicRefCountViews()['bots'], 1);
-
       // Typed increments keep flowing into the canonical store.
       await source.emit(
         ProductTopicDataFrame(
@@ -1342,9 +1335,10 @@ void main() {
       expect(client.bots.state.revision, 3);
       expect(client.bots.state.value?.bots, isEmpty);
 
-      // Real close cancels the resident subscription through the topic owner.
-      expect((await client.close(budget: _budget())).complete, isTrue);
+      await scope.release();
+      expect(client.channels.activeTopicRefCountViews()['bots'], isNull);
       expect(source.cancelCalls, 1);
+      expect((await client.close(budget: _budget())).complete, isTrue);
     },
   );
 }

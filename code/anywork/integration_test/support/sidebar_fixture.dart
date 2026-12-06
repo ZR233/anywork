@@ -268,6 +268,19 @@ final class SidebarFixture {
   }
 
   Future<void> settle(AppGraph graph) async {
+    final client = graph.client;
+    final directory = client.channels.acquireTopic(const AgentDirectoryTopic());
+    try {
+      await client.project.source
+          .waitFor((state) => state.agentsLoaded)
+          .timeout(const Duration(seconds: 30));
+      await _settleWithDirectory(graph);
+    } finally {
+      await directory.release();
+    }
+  }
+
+  Future<void> _settleWithDirectory(AppGraph graph) async {
     final artifacts = Platform.environment['ANYWORK_SIDEBAR_ARTIFACTS'];
     if (artifacts == null || artifacts.trim().isEmpty) {
       throw StateError('Supply ANYWORK_SIDEBAR_ARTIFACTS for cleanup traces');

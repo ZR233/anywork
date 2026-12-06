@@ -884,9 +884,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn read_schema_uses_body_references() {
+    fn read_schema_exposes_resource_and_business_references() {
         let schema = read_schema();
-        assert!(schema["properties"]["bodyRef"].is_object());
+        assert!(schema["properties"]["resourceId"].is_object());
         assert!(schema["properties"]["readBusinessRefs"].is_object());
     }
 

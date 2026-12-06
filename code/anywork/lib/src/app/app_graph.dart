@@ -142,6 +142,8 @@ class AppGraph {
   Observation? _conversationObservation;
   Observation? _workspaceObservation;
   DirectoryObservation<ThreadMetadataFrame>? _backendDemand;
+  ClientScope? _conversationMembers;
+  String? _conversationMembersSessionId;
   Observation? _backendObservation;
   String? _backendThreadId;
   bool _conversationPageVisible = false;
@@ -213,7 +215,25 @@ class AppGraph {
         });
       }
     }
-    final backend = _backendDemand?.state.value.frame?.row?.backend;
+    final metadata = _backendDemand?.state.value;
+    final destination = metadata?.frame?.row;
+    final sessionId = target == null ? null : destination?.sessionId;
+    if ((target == null || metadata?.isLoading == false) &&
+        sessionId != _conversationMembersSessionId) {
+      _releaseConversationMembers();
+      if (sessionId != null) {
+        final members = uiResources.child('visible-conversation-members');
+        _conversationMembers = members;
+        _conversationMembersSessionId = sessionId;
+        members.acquireLease(
+          'session-agents',
+          () => client.channels.acquireTopic(
+            SessionAgentsTopic(sessionId: sessionId),
+          ),
+        );
+      }
+    }
+    final backend = destination?.backend;
     // 统一 MCP 订阅目标：只有确认后端的可见业务线程才占用该主题。Native 由
     // 会话可见镜像提交，ACP 在这里显式提交，不让 ACP 伪装成 Native 会话。
     client.setVisibleMcpThread(
@@ -241,6 +261,13 @@ class AppGraph {
       client.drafts.composer(target);
     }
     if (target == _conversationTarget) conversations.setVisibleThread(target);
+  }
+
+  void _releaseConversationMembers() {
+    final members = _conversationMembers;
+    _conversationMembers = null;
+    _conversationMembersSessionId = null;
+    members?.requestClose();
   }
 
   void _releaseBackendDemand() {
@@ -279,6 +306,7 @@ class AppGraph {
     _workspaceObservation?.cancel();
     _workspaceObservation = null;
     _releaseBackendDemand();
+    _releaseConversationMembers();
     final timelineClose = timeline.close(budget: budget);
     final clientClose = client.close(budget: budget);
     final statisticsClose = statisticsRepository.close(budget: budget);

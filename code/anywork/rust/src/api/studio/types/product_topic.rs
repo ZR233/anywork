@@ -22,6 +22,7 @@ use super::{
 pub enum BridgeProductTopic {
     ProjectDirectory,
     AgentDirectory,
+    SessionAgents { session_id: String },
     SettingsConfig,
     ModelCatalog,
     Recovery,
@@ -74,6 +75,7 @@ impl BridgeProductTopic {
         match self.clone() {
             Self::ProjectDirectory => StudioProductTopic::ProjectDirectory,
             Self::AgentDirectory => StudioProductTopic::AgentDirectory,
+            Self::SessionAgents { session_id } => StudioProductTopic::SessionAgents { session_id },
             Self::SettingsConfig => StudioProductTopic::SettingsConfig,
             Self::ModelCatalog => StudioProductTopic::ModelCatalog,
             Self::Recovery => StudioProductTopic::Recovery,
@@ -100,12 +102,20 @@ impl BridgeProductTopic {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeSessionAgentsState {
+    pub session_id: String,
+    pub directory: BridgeAgentDirectoryState,
+}
+
 /// 单个 topic 的 canonical 基线 payload。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum BridgeProductBaseline {
     ProjectDirectory(BridgeProjectDirectoryState),
     AgentDirectory(BridgeAgentDirectoryState),
+    SessionAgents(BridgeSessionAgentsState),
     SettingsConfig(Box<BridgeSettingsConfigStateSnapshot>),
     ModelCatalog(Box<BridgeModelCatalogStateSnapshot>),
     Recovery(BridgeRecoveryStateSnapshot),

@@ -48,7 +48,7 @@ import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/acp_ports.dart';
 import 'package:anywork_client/acp_sessions.dart' as acp_business;
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
-    show PanicException, AnyhowException;
+    show BaseHandler, PanicException, AnyhowException;
 
 import '../../rust/api/studio/session_draft.dart' as frb_draft;
 import '../../rust/api/studio/handlers/acp_business.dart' as frb_acp_business;

@@ -36,6 +36,7 @@ Future<void> main(List<String> args) async {
     'search-sparse',
     'search-empty',
     'archived',
+    'startup',
   }.contains(mode))) {
     throw FormatException('Unknown sidebar profile mode: $mode');
   }
@@ -239,9 +240,28 @@ Future<void> main(List<String> args) async {
   Future<Map<String, Object?>> memory() async {
     final vm = await driver.serviceClient.getMemoryUsage(driver.appIsolate.id!);
     final status = File('/proc/$pid/status').readAsStringSync();
-    final rss = RegExp(r'^VmRSS:\s+(\d+)', multiLine: true).firstMatch(status);
+    int? statusValue(String key) => int.tryParse(
+      RegExp(
+            '^$key:\\s+(\\d+)',
+            multiLine: true,
+          ).firstMatch(status)?.group(1) ??
+          '',
+    );
+    final stat = File('/proc/$pid/stat').readAsStringSync();
+    final processFields = stat.substring(stat.lastIndexOf(') ') + 2).split(' ');
+    final io = File('/proc/$pid/io').readAsStringSync();
+    int? ioValue(String key) => int.tryParse(
+      RegExp('^$key:\\s+(\\d+)', multiLine: true).firstMatch(io)?.group(1) ??
+          '',
+    );
     return {
-      'rssKiB': rss == null ? null : int.parse(rss[1]!),
+      'rssKiB': statusValue('VmRSS'),
+      'peakRssKiB': statusValue('VmHWM'),
+      'nativeThreads': statusValue('Threads'),
+      'cpuTicks': int.parse(processFields[11]) + int.parse(processFields[12]),
+      'readCalls': ioValue('syscr'),
+      'readCharacters': ioValue('rchar'),
+      'storageReadBytes': ioValue('read_bytes'),
       'dartHeapBytes': vm.heapUsage,
       'dartHeapCapacityBytes': vm.heapCapacity,
       'dartExternalBytes': vm.externalUsage,
@@ -296,6 +316,24 @@ Future<void> main(List<String> args) async {
         timeout: commandTimeout,
       );
       report['initial'] = await observe();
+      if (mode == 'startup') {
+        final expected = Platform.environment['ANYWORK_PROFILE_STARTUP_THREAD'];
+        report['startup'] = await waitForState('startup selection', (state) {
+          return state['selectedThread'] == expected &&
+              state['readyThread'] == expected &&
+              state['navigationFrameUs'] is int &&
+              (expected == null || state['restoredThreadFrameUs'] is int);
+        });
+        final wireBytes =
+            (report['startup'] as Map)['startupWireBytes'] as List;
+        if (wireBytes.isEmpty ||
+            wireBytes.any((bytes) => bytes is! int || bytes <= 0)) {
+          throw StateError('The startup bridge response was not observed');
+        }
+        report['memory'] = await memory();
+        save();
+        return;
+      }
       final firstResult = Stopwatch()..start();
       String? queryText;
       final activeIds = <String>[];

@@ -681,9 +681,9 @@ void main() {
           of: liveMember,
           matching: find.byType(TimelineToolItemView),
         ),
-        findsNWidgets(2),
+        findsOneWidget,
       );
-      expect(liveText('Show files · Completed'), findsOneWidget);
+      expect(liveMember, findsNWidgets(2));
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('live-work-header:thread-main')),
@@ -787,27 +787,6 @@ void main() {
       feed.onLoadMembers = (_, _, _) async => WorkGroupMemberPage(
         members: (await member.future).map(demoWorkMemberHead),
       );
-      final receipt = jsonEncode([
-        {
-          'fileDisplay': {
-            'caption': 'Delivery files',
-            'files': [
-              {
-                'status': 'ready',
-                'filename': 'notes.md',
-                'modality': 'file',
-                'resource': {
-                  'id': 'artifact-notes',
-                  'contentDigest': 'sha256:${'0' * 64}',
-                  'byteLen': 8,
-                  'mediaType': 'text/markdown',
-                },
-                'origin': {'kind': 'archive'},
-              },
-            ],
-          },
-        },
-      ]);
       final file = chatPresentation(
         'msg:4',
         type: 'tool',
@@ -820,13 +799,6 @@ void main() {
           },
           'state': {'kind': 'succeeded'},
         },
-        bodies: [
-          {
-            'key': 'tool.output-artifacts',
-            'byteLength': utf8.encode(receipt).length,
-            'inlineText': receipt,
-          },
-        ],
       );
       feed.emit(
         ConversationTimeline(
@@ -850,7 +822,23 @@ void main() {
                 presentationContract: 'builtin.show_files@1',
                 state: 'succeeded',
                 summary: 'Show files',
-                payloadJson: file.raw!,
+                payloadJson: jsonEncode({
+                  ...jsonDecode(file.raw!) as Map<String, Object?>,
+                  'caption': 'Delivery files',
+                  'files': [
+                    {
+                      'status': 'ready',
+                      'filename': 'notes.md',
+                      'modality': 'file',
+                      'resource': {
+                        'resourceId': 'artifact-notes',
+                        'bytes': 8,
+                        'mediaType': 'text/markdown',
+                      },
+                      'origin': {'kind': 'archive'},
+                    },
+                  ],
+                }),
               ),
               feedAssistant(
                 'msg:5',
@@ -1041,9 +1029,11 @@ void main() {
       await tester.ensureVisible(phases);
       await tester.pumpAndSettle();
       await tester.tap(phases.hitTestable());
+      final firstStage = find.text('{"text":"first-stage-value"}');
+      final secondStage = find.text('{"text":"second-stage-value"}');
       await pumpClientUntil(
         tester,
-        () => find.text('"first-stage-value"').evaluate().isNotEmpty,
+        () => firstStage.evaluate().isNotEmpty,
         'first original stage',
       );
       final nextPhase = find.text('Next page');
@@ -1053,14 +1043,14 @@ void main() {
       await tester.tap(nextPhase.hitTestable());
       await pumpClientUntil(
         tester,
-        () => find.text('"second-stage-value"').evaluate().isNotEmpty,
+        () => secondStage.evaluate().isNotEmpty,
         'next original stage',
       );
       expect(
         find.text('Stable finished body', findRichText: true),
         findsOneWidget,
       );
-      expect(find.text('"first-stage-value"'), findsNothing);
+      expect(firstStage, findsNothing);
       expect(feed.detailRequests.map((request) => request.$2), [
         null,
         null,

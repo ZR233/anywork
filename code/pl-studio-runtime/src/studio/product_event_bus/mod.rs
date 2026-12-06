@@ -18,7 +18,7 @@ use std::sync::{
 };
 
 use crate::ObservedResource;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::Mutex;
 
 use crate::{StudioProductEventEnvelope, StudioProductEventKind, StudioProductTopic};
 
@@ -27,10 +27,8 @@ use super::ids::unix_seconds;
 use super::storage::write_behind::ThreadWriteBehindWriter;
 pub(in crate::studio) use thread_directory::NativeAgentObservation;
 pub(crate) use thread_directory::ThreadMetadataSignal;
-#[cfg(test)]
-pub(in crate::studio) use topics::ProductEventReceiver;
 pub(crate) use topics::ProductTopicSignal;
-use topics::{ProductPublication, TopicChannels};
+use topics::TopicChannels;
 pub use topics::{ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError};
 pub(in crate::studio) use topics::{TopicLease, TopicMap};
 
@@ -43,13 +41,11 @@ pub(in crate::studio) use topics::{TopicLease, TopicMap};
 /// SQLite `thread`/`project` 表只是 write-behind 镜像，运行期不作为第二读事实源。
 ///
 /// GUI 订阅按 typed topic 登记（`subscribe_topic`）。工具目录使用领域所有者的
-/// 作用域通知。混合通道仍保留用于验证产品事件交付。
+/// 作用域通知。
 #[derive(Clone)]
 pub struct ProductEventBus {
     store: StudioStore,
     writer: ThreadWriteBehindWriter,
-    /// runtime 内部消费者的显式混合通道；不面向 GUI transport。
-    internal: broadcast::Sender<ProductPublication>,
     topics: Arc<std::sync::Mutex<TopicChannels>>,
     sequence: Arc<AtomicU64>,
     revisions: Arc<ProductStateRevisions>,
@@ -120,7 +116,6 @@ impl ProductEventBus {
         TopicChannels::subscribe_signal(&self.topics, topic)
     }
     pub(in crate::studio) fn new(store: StudioStore, writer: ThreadWriteBehindWriter) -> Self {
-        let (internal, _) = broadcast::channel(256);
         // The catalog is already loaded. Register every persisted direct child before any
         // observation can publish a host collection; activation ancestry can omit siblings.
         let mut child_interactions = ChildInteractionsProjection::default();
@@ -162,7 +157,6 @@ impl ProductEventBus {
         let events = Self {
             store,
             writer,
-            internal,
             topics: Arc::new(std::sync::Mutex::new(TopicChannels::default())),
             sequence: Arc::new(AtomicU64::new(0)),
             revisions: Arc::new(ProductStateRevisions::default()),
@@ -184,33 +178,13 @@ impl ProductEventBus {
         TopicChannels::subscribe(&self.topics, topic)
     }
 
-    /// runtime 内部消费者的显式订阅：接收全部产品事件。
-    ///
-    /// 该通道只服务 Studio runtime 自己的跨领域观察（工具目录刷新）；GUI transport
-    /// 必须使用 typed topic 订阅，不得借用本通道后再在末端丢弃无关领域。
-    #[cfg(test)]
-    pub(in crate::studio) fn subscribe_internal(&self) -> ProductEventReceiver {
-        // Serialize value demand with AgentDirectory's notification-only commit. A subscriber
-        // admitted after that commit reads its baseline; one admitted before it gets a value.
-        let _topics = self
-            .topics
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        ProductEventReceiver::new(self.internal.subscribe())
-    }
-
     pub fn current_sequence(&self) -> u64 {
         self.sequence.load(Ordering::Acquire)
     }
 
-    /// 发布一条 canonical 事实：分配全局序列，按 topic 分发并同步内部通道。
+    /// 发布一条 canonical 事实：分配全局序列并按 topic 分发。
     pub fn emit(&self, kind: StudioProductEventKind) -> StudioProductEventEnvelope {
         let envelope = self.event_envelope(kind);
-        if self.internal.receiver_count() > 0 {
-            let _ = self
-                .internal
-                .send(ProductPublication::Value(Arc::new(envelope.clone())));
-        }
         self.topics
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -229,18 +203,12 @@ impl ProductEventBus {
             .topics
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let internal = self.internal.receiver_count() > 0;
-        if !internal && !topics.has_value_receivers(topic) {
+        if !topics.has_value_receivers(topic) {
             topics.notify(topic);
             return;
         }
         let envelope = self.event_envelope(build());
         debug_assert_eq!(StudioProductTopic::of_kind(&envelope.kind), *topic);
-        if internal {
-            let _ = self
-                .internal
-                .send(ProductPublication::Value(Arc::new(envelope.clone())));
-        }
         topics.dispatch(&envelope);
     }
 

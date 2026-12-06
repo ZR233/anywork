@@ -5523,8 +5523,8 @@ impl SuspendedPlanCheckpoint {
 mod plan_recovery_history_tests {
     use super::*;
     use pl_studio_runtime::history::{
-        HistoryEvent, HistoryEventKind, HistoryLimits, HistoryOriginalInfo, HistoryStore,
-        HistoryTimelineRole,
+        EVENT_SCHEMA, HistoryEvent, HistoryEventKind, HistoryLimits, HistoryOriginalInfo,
+        HistoryStore, HistoryTimelineRole,
     };
     use pl_studio_runtime::{ChatAtomKind, ChatDeliveryKind, ChatTerminalOutcome};
 
@@ -5543,9 +5543,9 @@ mod plan_recovery_history_tests {
             tool_name: None,
         });
         event.entity_id = Some(id.into());
-        event.payload_schema = pl_studio_runtime::history::EVENT_SCHEMA.into();
+        event.payload_schema = EVENT_SCHEMA.into();
         event.payload_json = serde_json::json!({
-            "contract": "anywork.event/1",
+            "contract": EVENT_SCHEMA,
             "type": "plan",
             "turnId": turn,
             "meta": {

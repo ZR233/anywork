@@ -218,6 +218,10 @@ fn topic_resync_path(topic: &pl_studio_runtime::StudioProductTopic) -> String {
             query.append_pair("topic", "threadLsp");
             query.append_pair("threadId", thread_id);
         }
+        StudioProductTopic::SessionAgents { session_id } => {
+            query.append_pair("topic", "sessionAgents");
+            query.append_pair("sessionId", session_id);
+        }
         other => {
             query.append_pair("topic", topic_token(other));
         }
@@ -232,6 +236,7 @@ fn topic_token(topic: &pl_studio_runtime::StudioProductTopic) -> &'static str {
         StudioProductTopic::ProjectDirectory => "projectDirectory",
         StudioProductTopic::ThreadDirectory => "threadDirectory",
         StudioProductTopic::AgentDirectory => "agentDirectory",
+        StudioProductTopic::SessionAgents { .. } => "sessionAgents",
         StudioProductTopic::SettingsConfig => "settingsConfig",
         StudioProductTopic::ModelCatalog => "modelCatalog",
         StudioProductTopic::Recovery => "recovery",
@@ -361,6 +366,7 @@ mod tests {
         let state = AppState::new(runtime.clone(), CancellationToken::new());
         let open = |headers| async {
             let query = ProductTopicQuery {
+                session_id: None,
                 topic: "settingsConfig".into(),
                 workspace_id: None,
                 root_thread_id: None,
@@ -418,6 +424,9 @@ mod tests {
             StudioProductTopic::SessionCosts {
                 root_thread_id: identity.into(),
             },
+            StudioProductTopic::SessionAgents {
+                session_id: identity.into(),
+            },
             StudioProductTopic::ChildInteractions {
                 host_thread_id: identity.into(),
             },
@@ -444,7 +453,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn child_interactions_query_requires_exactly_its_host_scope() {
+    async fn product_query_rejects_missing_or_unrelated_scope_parameters() {
         use pl_studio_runtime::StudioProductTopic;
 
         let valid = "/?topic=childInteractions&hostThreadId=host-a";
@@ -462,6 +471,11 @@ mod tests {
             "/?topic=childInteractions&hostThreadId=host-a&rootThreadId=root-a",
             "/?topic=childInteractions&hostThreadId=host-a&hostThreadId=host-b",
             "/?topic=childInteractions&host_thread_id=host-a",
+            "/?topic=sessionAgents",
+            "/?topic=sessionAgents&sessionId=%20",
+            "/?topic=sessionAgents&rootThreadId=root-a",
+            "/?topic=sessionAgents&sessionId=session-a&workspaceId=workspace-a",
+            "/?topic=agentDirectory&sessionId=session-a",
             "/?topic=projectDirectory&hostThreadId=host-a",
             "/?topic=skills&workspaceId=workspace-a&hostThreadId=host-a",
             "/?topic=sessionCosts&rootThreadId=root-a&hostThreadId=host-a",

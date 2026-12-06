@@ -288,12 +288,16 @@ impl ProductEventBus {
                 .thread_index
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let facts = index.directory_facts(thread_id);
             ThreadMetadataFrame {
                 thread_id: thread_id.to_owned(),
+                root_thread_id: facts.and_then(|(session, _)| {
+                    index
+                        .root_thread_id(&session.session_id)
+                        .map(ToOwned::to_owned)
+                }),
                 stamp: self.thread_stamp(owner_epoch),
-                row: index
-                    .directory_facts(thread_id)
-                    .map(|(session, agent)| index.projected_row(session, agent)),
+                row: facts.map(|(session, agent)| index.projected_row(session, agent)),
             }
         };
         Self::check_frame_size(&frame)?;
