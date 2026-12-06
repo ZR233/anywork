@@ -71,34 +71,37 @@ void main() {
     expect(store.state.revision, 9);
   });
 
-  test('a transport failure keeps the accepted value and a new frame clears it', () {
-    final store = ThreadMcpStore(_threadId);
-    store.apply(_frame(generation: 2, active: true));
-    final accepted = store.state.value;
-    expect(accepted, isNotNull);
+  test(
+    'a transport failure keeps the accepted value and a new frame clears it',
+    () {
+      final store = ThreadMcpStore(_threadId);
+      store.apply(_frame(generation: 2, active: true));
+      final accepted = store.state.value;
+      expect(accepted, isNotNull);
 
-    store.applyTransport(
-      const DomainSyncStatus(
-        phase: DomainSyncPhase.failed,
-        errorMessage: 'thread mcp observation unavailable',
-        retryExhausted: true,
-      ),
-    );
-    expect(store.state.sync.phase, DomainSyncPhase.failed);
-    expect(store.state.sync.retryExhausted, isTrue);
-    expect(
-      store.state.value,
-      same(accepted),
-      reason: '同步失败不产生新事实，也不丢弃最后确认的帧',
-    );
-    expect(store.state.revision, 2);
+      store.applyTransport(
+        const DomainSyncStatus(
+          phase: DomainSyncPhase.failed,
+          errorMessage: 'thread mcp observation unavailable',
+          retryExhausted: true,
+        ),
+      );
+      expect(store.state.sync.phase, DomainSyncPhase.failed);
+      expect(store.state.sync.retryExhausted, isTrue);
+      expect(
+        store.state.value,
+        same(accepted),
+        reason: '同步失败不产生新事实，也不丢弃最后确认的帧',
+      );
+      expect(store.state.revision, 2);
 
-    // 重新取得同一水位的事实仍会清除失败状态，因为它已经是被确认的连接。
-    store.apply(_frame(generation: 2, active: true));
-    expect(store.state.sync.isReady, isFalse, reason: '同水位帧被丢弃，不冒充重新连接');
+      // 重新取得同一水位的事实仍会清除失败状态，因为它已经是被确认的连接。
+      store.apply(_frame(generation: 2, active: true));
+      expect(store.state.sync.isReady, isFalse, reason: '同水位帧被丢弃，不冒充重新连接');
 
-    store.apply(_frame(generation: 3, active: true));
-    expect(store.state.sync.isReady, isTrue);
-    expect(store.state.revision, 3);
-  });
+      store.apply(_frame(generation: 3, active: true));
+      expect(store.state.sync.isReady, isTrue);
+      expect(store.state.revision, 3);
+    },
+  );
 }
