@@ -167,6 +167,8 @@ struct Inner {
     queued_bytes: Arc<AtomicU64>,
     capacity: watch::Sender<u64>,
     state: watch::Sender<ThreadPersistenceProgress>,
+    #[cfg(test)]
+    queue_queries: AtomicU64,
     retry: Notify,
 }
 
@@ -229,6 +231,8 @@ impl Default for ThreadPersistenceCoordinator {
             queued_bytes: Arc::new(AtomicU64::new(0)),
             capacity,
             state,
+            #[cfg(test)]
+            queue_queries: AtomicU64::default(),
             retry: Notify::new(),
         }))
     }
@@ -716,6 +720,11 @@ impl ThreadPersistenceCoordinator {
         self.0.state.receiver_count()
     }
 
+    #[cfg(test)]
+    pub(crate) fn queue_queries_for_test(&self) -> u64 {
+        self.0.queue_queries.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn progress(&self) -> ThreadPersistenceProgress {
         self.0.state.borrow().clone()
     }
@@ -740,6 +749,8 @@ impl ThreadPersistenceCoordinator {
         &self,
         calls: &CallsStore,
     ) -> crate::StudioPersistenceQueueStateSnapshot {
+        #[cfg(test)]
+        self.0.queue_queries.fetch_add(1, Ordering::Relaxed);
         let state = self.0.state.borrow();
         let snapshot = self.snapshot();
         let calls = calls.queue_progress();

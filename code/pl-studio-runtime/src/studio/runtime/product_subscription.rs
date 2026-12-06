@@ -798,6 +798,7 @@ mod tests {
             )
         };
         assert_eq!(counts(), (0, 0));
+        assert_eq!(coordinator.queue_queries_for_test(), 0);
 
         let owner = coordinator.claim("diagnostic-thread", 1)?;
         let report = || ThreadPersistenceReport {
@@ -821,6 +822,7 @@ mod tests {
         assert_eq!(blocked.oldest_pending_revision, Some(7));
         assert_eq!(blocked.error.message, "History failed");
         assert_eq!(counts(), (0, 0));
+        assert_eq!(coordinator.queue_queries_for_test(), 0);
 
         let cancellation = CancellationToken::new();
         let mut queue = runtime
@@ -840,10 +842,12 @@ mod tests {
         assert_eq!(baseline.queue.pending_bytes, 48);
         assert_eq!(baseline.queue.in_flight_bytes, 16);
         assert!(baseline.queue.pressure_paused);
+        assert_eq!(coordinator.queue_queries_for_test(), 1);
 
         coordinator.report("diagnostic-thread", 1, report());
         assert_eq!(runtime.read_persistence_state(), health);
         assert!(futures::poll!(Box::pin(queue.recv())).is_pending());
+        assert_eq!(coordinator.queue_queries_for_test(), 1);
 
         coordinator.report(
             "diagnostic-thread",
@@ -868,6 +872,7 @@ mod tests {
         assert_eq!(saved.queue.pending_operations, 0);
         assert_eq!(saved.queue.threads[0].history_durable_sequence, Some(7));
         assert!(saved.queue.last_error.is_none());
+        assert_eq!(coordinator.queue_queries_for_test(), 2);
 
         cancellation.cancel();
         assert!(queue.recv().await?.is_none());
