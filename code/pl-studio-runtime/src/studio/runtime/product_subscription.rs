@@ -302,8 +302,8 @@ pub(super) fn read_persistence_state(
 ) -> crate::PersistenceStateSnapshot {
     use crate::studio::{BlockedPersistence, FlushingPersistence, PersistenceState};
 
-    let mut snapshot = writer.state_snapshot();
-    let thread = coordinator.progress();
+    let (mut snapshot, thread) =
+        writer.with_state_snapshot(|snapshot| (snapshot.clone(), coordinator.progress()));
     snapshot.revision = snapshot.revision.saturating_add(thread.health_revision);
     snapshot.pressure_paused = thread.pressure_paused;
     snapshot.history_fault = thread.history_fault;
