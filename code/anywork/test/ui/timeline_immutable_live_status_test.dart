@@ -11,6 +11,7 @@ import 'package:anywork/src/features/conversation/timeline/live_status/live_stat
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/views/timeline_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_attachments_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/conversation_current_views.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
@@ -645,7 +646,7 @@ void main() {
                     'status': 'failed',
                     'filename': 'chart.png',
                     'message': {
-                      'resourceId': 'file-artifacts',
+                      'resourceId': '01930bd0-6100-7000-8000-000000000004',
                       'bytes': 17000,
                       'mediaType': 'text/plain',
                     },
@@ -673,17 +674,25 @@ void main() {
       await tester.tap(liveWork);
       await pumpClientUntil(
         tester,
-        () => liveMember.evaluate().isNotEmpty,
-        'working status',
+        () => liveMember.evaluate().length == 2,
+        'working status members',
       );
       expect(
         find.descendant(
           of: liveMember,
           matching: find.byType(TimelineToolItemView),
         ),
-        findsNWidgets(2),
+        findsOneWidget,
       );
-      expect(liveText('Show files · Completed'), findsOneWidget);
+      final fileCard = find.descendant(
+        of: liveMember,
+        matching: find.byType(TimelineAttachmentsView),
+      );
+      expect(fileCard, findsOneWidget);
+      expect(
+        find.descendant(of: fileCard, matching: find.text('chart.png')),
+        findsOneWidget,
+      );
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('live-work-header:thread-main')),
@@ -787,31 +796,9 @@ void main() {
       feed.onLoadMembers = (_, _, _) async => WorkGroupMemberPage(
         members: (await member.future).map(demoWorkMemberHead),
       );
-      final receipt = jsonEncode([
-        {
-          'fileDisplay': {
-            'caption': 'Delivery files',
-            'files': [
-              {
-                'status': 'ready',
-                'filename': 'notes.md',
-                'modality': 'file',
-                'resource': {
-                  'id': 'artifact-notes',
-                  'contentDigest': 'sha256:${'0' * 64}',
-                  'byteLen': 8,
-                  'mediaType': 'text/markdown',
-                },
-                'origin': {'kind': 'archive'},
-              },
-            ],
-          },
-        },
-      ]);
       final file = chatPresentation(
         'msg:4',
         type: 'tool',
-        contract: 'anywork.event/3',
         data: {
           'invocation': {
             'toolCallId': 'file-call',
@@ -820,14 +807,24 @@ void main() {
           },
           'state': {'kind': 'succeeded'},
         },
-        bodies: [
+      );
+      final filePayload = jsonEncode({
+        ...jsonDecode(file.raw!) as Map<String, Object?>,
+        'caption': 'Delivery files',
+        'files': [
           {
-            'key': 'tool.output-artifacts',
-            'byteLength': utf8.encode(receipt).length,
-            'inlineText': receipt,
+            'status': 'ready',
+            'filename': 'notes.md',
+            'modality': 'file',
+            'resource': {
+              'resourceId': '01930bd0-6100-7000-8000-000000000005',
+              'bytes': 8,
+              'mediaType': 'text/markdown',
+            },
+            'origin': {'kind': 'archive'},
           },
         ],
-      );
+      });
       feed.emit(
         ConversationTimeline(
           patch: TimelineAppend(
@@ -850,7 +847,7 @@ void main() {
                 presentationContract: 'builtin.show_files@1',
                 state: 'succeeded',
                 summary: 'Show files',
-                payloadJson: file.raw!,
+                payloadJson: filePayload,
               ),
               feedAssistant(
                 'msg:5',
@@ -1043,7 +1040,10 @@ void main() {
       await tester.tap(phases.hitTestable());
       await pumpClientUntil(
         tester,
-        () => find.text('"first-stage-value"').evaluate().isNotEmpty,
+        () => find
+            .text('{"text":"first-stage-value"}', findRichText: true)
+            .evaluate()
+            .isNotEmpty,
         'first original stage',
       );
       final nextPhase = find.text('Next page');
@@ -1053,14 +1053,20 @@ void main() {
       await tester.tap(nextPhase.hitTestable());
       await pumpClientUntil(
         tester,
-        () => find.text('"second-stage-value"').evaluate().isNotEmpty,
+        () => find
+            .text('{"text":"second-stage-value"}', findRichText: true)
+            .evaluate()
+            .isNotEmpty,
         'next original stage',
       );
       expect(
         find.text('Stable finished body', findRichText: true),
         findsOneWidget,
       );
-      expect(find.text('"first-stage-value"'), findsNothing);
+      expect(
+        find.text('{"text":"first-stage-value"}', findRichText: true),
+        findsNothing,
+      );
       expect(feed.detailRequests.map((request) => request.$2), [
         null,
         null,
