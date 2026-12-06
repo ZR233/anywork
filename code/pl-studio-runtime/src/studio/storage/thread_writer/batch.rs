@@ -222,10 +222,11 @@ async fn validate_capture_repairs(
                     .iter()
                     .any(|supplement| {
                         supplement.call_id == repair.call_id
-                            && supplement.reference == repair.reference
+                            && supplement.reference.same_material(&repair.reference)
                     })
                     && effect.prepared.retained_resources.iter().any(|fact| {
-                        fact.call_id == repair.call_id && fact.reference == repair.reference
+                        fact.call_id == repair.call_id
+                            && fact.reference.same_material(&repair.reference)
                     }),
                 "process capture supplement has no matching retained resource fact"
             );

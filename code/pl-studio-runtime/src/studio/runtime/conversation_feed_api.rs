@@ -49,15 +49,21 @@ impl StudioRuntime {
             }
             Err(error) => return Err(public_error(error)),
         };
-        let result = crate::timeline::TimelineDataLayer::read_resource_window(
+        let resolved = crate::timeline::TimelineDataLayer::resolve_resource(
             &self.store,
+            &self.sessions.downgrade(),
             reader.as_ref(),
             thread_id,
             resource_id,
-            offset,
-            max_bytes,
         )
         .await;
+        let result = match resolved {
+            Ok((resources, reference)) => resources
+                .read_range(&reference, offset, max_bytes as usize)
+                .await
+                .map_err(crate::timeline::resource_read_error),
+            Err(error) => Err(error),
+        };
         if let Some(reader) = reader {
             reader.close().await;
         }
@@ -127,6 +133,7 @@ impl StudioRuntime {
             bus_rx,
             initial_meta,
             initial_limit.max(1),
+            self.sessions.downgrade(),
         )
         .await?;
         slot.register_feed(feed.close_handle());

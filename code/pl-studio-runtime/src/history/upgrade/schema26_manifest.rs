@@ -470,7 +470,7 @@ mod tests {
             };
             assert!(
                 format!("{error:#}")
-                    .contains("history schema 27 requires explicit maintenance to reach schema 28")
+                    .contains("history schema 27 requires explicit maintenance to reach schema 29")
             );
             assert!(!backups.exists());
 
@@ -574,7 +574,7 @@ mod tests {
         assert!(
             rejected
                 .to_string()
-                .contains("history schema 27 requires explicit maintenance to reach schema 28")
+                .contains("history schema 27 requires explicit maintenance to reach schema 29")
         );
 
         let report = super::super::upgrade_history(&path, thread_id, directory.path()).await?;
@@ -677,12 +677,12 @@ mod tests {
             chunked_failure["recovery"]["effectiveWaitMillis"].as_str(),
             Some("18446744073709551615")
         );
-        let reference: crate::resource_store::ResourceContentRef =
+        let reference: crate::resource_store::ResourceReference =
             serde_json::from_value(manifest["content"]["turn_detail"].clone())?;
-        assert_eq!(reference.bytes, migrated.len() as u64);
+        assert_eq!(reference.byte_len(), migrated.len() as u64);
         use sha2::Digest as _;
         assert_eq!(
-            reference.resource_id,
+            reference.id(),
             format!(
                 "{}{}",
                 crate::resource_store::RESOURCE_ID_PREFIX,
@@ -1211,7 +1211,7 @@ mod tests {
 
     #[tokio::test]
     async fn schema27_corrupt_body_digest_rolls_back_rewrites_and_keeps_backup() -> Result<()> {
-        use super::super::{schema, v27_to_v28};
+        use super::super::{schema, v27_to_v29};
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite");
         let thread_id = "corrupt-v27";
@@ -1268,7 +1268,7 @@ mod tests {
             .expect_err("append-only trigger was lost on rollback");
         assert!(update.to_string().contains("append-only"));
         db.close().await?;
-        let backup_dir = directory.path().join(v27_to_v28::BACKUP_ROOT);
+        let backup_dir = directory.path().join(v27_to_v29::BACKUP_ROOT);
         let operation = std::fs::read_dir(&backup_dir)?
             .next()
             .expect("backup operation")?;

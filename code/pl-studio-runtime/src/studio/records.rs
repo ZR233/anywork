@@ -542,12 +542,8 @@ pub struct AttachmentRecord {
     deny_unknown_fields
 )]
 pub enum AttachmentStorage {
-    /// Content-addressed reference rooted in the owning Thread's `resources/`.
-    Snapshot {
-        storage_path: String,
-        byte_size: u64,
-        content_sha256: String,
-    },
+    /// Retained resource rooted in the owning session's `resources/`.
+    Snapshot { resource_id: String, byte_size: u64 },
     /// Historical position fact. Only the owning session can resolve its locator.
     Location {
         domain: crate::AttachmentDomain,
@@ -560,12 +556,11 @@ pub enum AttachmentStorage {
     },
 }
 
-/// A display-only image in the owning Thread's content-addressed resources.
+/// A display-only image in the owning session's retained resources.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocationPreviewSnapshot {
-    pub storage_path: String,
-    pub content_sha256: String,
+    pub resource_id: String,
     pub media_type: String,
     pub byte_size: u64,
 }

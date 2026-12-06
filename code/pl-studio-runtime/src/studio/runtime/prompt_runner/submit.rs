@@ -579,14 +579,9 @@ async fn prepare_native_part(
         )
     } else {
         let reference = source.retain(&store, cancel.clone()).await?;
-        let hash = reference
-            .content_digest()
-            .strip_prefix("sha256:")
-            .context("invalid attachment archive digest")?;
         let storage = AttachmentStorage::Snapshot {
-            storage_path: format!("resources/{hash}"),
+            resource_id: reference.id().into(),
             byte_size: reference.byte_len(),
-            content_sha256: hash.into(),
         };
         let mut authorities: Vec<_> = source
             .host_authorization(&destination.session_id, thread_id)?
@@ -595,7 +590,12 @@ async fn prepare_native_part(
         if destination.remote {
             // A later model can use the exact retained bytes even if the user's
             // original Host file has moved. This authority names the archive only.
-            let path = tokio::fs::canonicalize(destination.resources.join(hash)).await?;
+            let path = tokio::fs::canonicalize(
+                destination
+                    .resources
+                    .join(crate::resource_store::resource_key(reference.id())?),
+            )
+            .await?;
             let version = FileVersion::read(&tokio::fs::File::open(&path).await?).await?;
             authorities.push(HostAttachmentAuthorization::new(
                 &destination.session_id,

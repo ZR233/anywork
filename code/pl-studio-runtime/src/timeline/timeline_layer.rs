@@ -8,7 +8,8 @@ use crate::history::{
     HistoryCut, HistoryDemand, HistoryEventKind, HistoryEventRecord, HistoryReader,
     HistoryTimelineEntry, HistoryTimelinePage, HistoryTimelineRole,
 };
-use crate::resource_store::{RESOURCE_ID_PREFIX, ResourceContentRef, ResourceWindow};
+use crate::resource_store::{FileResourceStore, ResourceReference, resource_key};
+use crate::session::WeakSessionTable;
 use crate::studio::store::StudioStore;
 use crate::{StudioError, StudioErrorCode};
 
@@ -135,77 +136,26 @@ impl TimelineDataLayer {
         Ok(reader.work_member_detail(reference, cursor).await?)
     }
 
-    /// Reads a window only after resolving a committed visible event or an owned attachment.
-    pub(crate) async fn read_resource_window(
+    /// Resolves a thread's resource grant before opening its session-scoped file.
+    pub(crate) async fn resolve_resource(
         store: &StudioStore,
+        sessions: &WeakSessionTable,
         reader: Option<&HistoryReader>,
         thread_id: &str,
         resource_id: &str,
-        offset: u64,
-        max_bytes: u32,
-    ) -> std::result::Result<ResourceWindow, StudioError> {
-        let valid = resource_id
-            .strip_prefix(RESOURCE_ID_PREFIX)
-            .is_some_and(|digest| {
-                digest.len() == 64
-                    && digest
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            });
-        if !valid {
-            return Err(StudioError::invalid_argument("Invalid resource ID"));
-        }
-
-        let unavailable = || {
-            StudioError::new(
-                StudioErrorCode::NotFound,
-                "Resource is not visible to this thread",
-                false,
-            )
-        };
-        let storage = || {
-            StudioError::new(
-                StudioErrorCode::Internal,
-                "Could not read thread resource",
-                false,
-            )
-        };
-        let mut reference = match reader {
-            Some(reader) => reader
-                .timeline_resource(resource_id)
-                .await
-                .map_err(|_| storage())?,
-            None => None,
-        };
-        if reference.is_none() {
-            reference = store
-                .attachment_resource(thread_id, resource_id)
-                .await
-                .map_err(|_| storage())?;
-        }
-        if reference.is_none() {
-            reference = store
-                .find_acp_file_display_resource(thread_id, resource_id)
-                .await
-                .map_err(|_| storage())?
-                .as_ref()
-                .map(ResourceContentRef::from);
-        }
-        let reference = reference.ok_or_else(unavailable)?;
-        let resources = store.session_resources(thread_id).map_err(|_| storage())?;
-        let window = resources
-            .read_range(
-                resource_id,
-                Some(&reference.media_type),
-                offset,
-                max_bytes as usize,
-            )
+    ) -> Result<(FileResourceStore, ResourceReference), StudioError> {
+        resource_key(resource_id)
+            .map_err(|_| StudioError::invalid_argument("Invalid resource ID"))?;
+        resolve_thread_resource(store, sessions, reader, thread_id, resource_id)
             .await
-            .map_err(|_| storage())?;
-        if window.total_bytes != reference.bytes {
-            return Err(storage());
-        }
-        Ok(window)
+            .map_err(resource_read_error)?
+            .ok_or_else(|| {
+                StudioError::new(
+                    StudioErrorCode::NotFound,
+                    "Resource is not visible to this thread",
+                    false,
+                )
+            })
     }
 
     /// Applies the next committed history record.
@@ -312,4 +262,70 @@ async fn materialize_page_items(
         entries.last().map(|entry| entry.event.seq),
         trailing_work,
     ))
+}
+
+pub(crate) fn resource_read_error(_: impl std::fmt::Display) -> StudioError {
+    StudioError::new(
+        StudioErrorCode::Internal,
+        "Could not read thread resource",
+        false,
+    )
+}
+
+async fn resolve_thread_resource(
+    store: &StudioStore,
+    sessions: &WeakSessionTable,
+    reader: Option<&HistoryReader>,
+    thread_id: &str,
+    id: &str,
+) -> Result<Option<(FileResourceStore, ResourceReference)>> {
+    let resources = store.session_resources(thread_id)?;
+    let handle = sessions
+        .upgrade()
+        .and_then(|sessions| sessions.holding(thread_id))
+        .and_then(|session| session.observed_thread(thread_id));
+    // Read pending effects before history: removing a pending effect implies the writer
+    // has committed its ownership facts.
+    if let Some(handle) = handle {
+        let mut deliveries = handle.snapshot().deliveries.to_vec();
+        let effects = handle.effects().await?;
+        for effect in &effects {
+            deliveries.extend(effect.deliveries.iter().cloned());
+        }
+        let mut reference = crate::studio::thread_projection::persisted_reference(&deliveries, id)?;
+        for repair in effects
+            .iter()
+            .flat_map(|effect| effect.delivery_repairs.iter())
+            .filter(|repair| repair.reference.id() == id)
+        {
+            if let Some(found) = &reference {
+                anyhow::ensure!(
+                    found.same_material(&repair.reference),
+                    "archived resource facts conflict"
+                );
+            } else {
+                reference = Some(repair.reference.clone());
+            }
+        }
+        if let Some(reference) = reference {
+            return Ok(Some((resources, reference)));
+        }
+    }
+    if let Some(reader) = reader {
+        if let Some(reference) =
+            crate::studio::history_resources::find_retained(reader, &resources, id).await?
+        {
+            return Ok(Some((resources, reference)));
+        }
+        if let Some(reference) = reader.timeline_resource(id).await? {
+            return Ok(Some((resources, reference)));
+        }
+    }
+    if let Some(reference) = store.attachment_resource(thread_id, id).await? {
+        return Ok(Some((resources, reference)));
+    }
+    Ok(store
+        .find_acp_file_display_resource(thread_id, id)
+        .await?
+        .map(|reference| (resources, reference)))
 }

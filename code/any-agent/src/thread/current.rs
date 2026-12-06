@@ -30,7 +30,7 @@ pub(crate) use capture::{CapturedStream, CurrentRead};
 pub(super) use process_observation::ProcessReceiver;
 pub use process_observation::{ProcessObservationPersistence, ProcessObservationSave};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// Historic wait checkpoint. Only local recovery reads this record.
 #[derive(Debug, Clone, Serialize, Deserialize)]

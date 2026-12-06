@@ -44,32 +44,18 @@ final class TimelineFilesPresentation {
   final String? caption;
   final List<TimelineFileEntry> files;
 
-  /// ACP's independent file-display query returns the tool protocol's
-  /// ResourceReference, not a Native history event.
-  static TimelineFilesPresentation fromAcpReceipt(
-    Map<String, Object?> receipt,
-  ) => _decode(receipt, acpReceipt: true);
-
-  static TimelineFilesPresentation fromPayload(Map<String, Object?> payload) =>
-      _decode(payload);
-
-  static TimelineFilesPresentation _decode(
-    Map<String, Object?> payload, {
-    bool acpReceipt = false,
-  }) {
+  static TimelineFilesPresentation fromPayload(Map<String, Object?> payload) {
     final entries = payload['files'];
     if (entries is! List) {
       throw const FormatException('files 必须是数组');
     }
     return TimelineFilesPresentation(
       caption: chatText(payload['caption']),
-      files: List.unmodifiable(
-        entries.map((value) => _entry(value, acpReceipt: acpReceipt)),
-      ),
+      files: List.unmodifiable(entries.map(_entry)),
     );
   }
 
-  static TimelineFileEntry _entry(Object? value, {required bool acpReceipt}) {
+  static TimelineFileEntry _entry(Object? value) {
     final item = chatObject(value, 'file');
     final filename = chatText(item['filename']) ?? '文件';
     if (item['status'] == 'failed') {
@@ -93,22 +79,7 @@ final class TimelineFilesPresentation {
     if (item['status'] != 'ready') {
       throw const FormatException('未知文件展示状态');
     }
-    final resource = acpReceipt
-        ? switch (item['resource']) {
-            {
-              'id': final String id,
-              'byteLen': final int bytes,
-              'mediaType': final String mediaType,
-              'contentDigest': String(),
-            } =>
-              ResourceContentRef(
-                resourceId: id,
-                bytes: bytes,
-                mediaType: mediaType,
-              ),
-            _ => null,
-          }
-        : chatResourceRef(item['resource']);
+    final resource = chatResourceRef(item['resource']);
     if (resource == null) throw const FormatException('无效的文件资源引用');
     final origin = chatObject(item['origin'], 'file.origin');
     final kind = chatEnum(

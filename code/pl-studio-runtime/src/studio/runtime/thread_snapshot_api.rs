@@ -1,7 +1,6 @@
 //! Point-in-time Thread snapshots and usage folds. Continuous State delivery lives in
 //! `conversation_state_feed` and does not activate execution.
 use super::StudioRuntime;
-use any_agent::thread::ThreadSnapshot;
 use anyhow::Result;
 
 impl StudioRuntime {
@@ -25,27 +24,6 @@ impl StudioRuntime {
             activity: meta.activity,
             storage: meta.storage_state,
         })
-    }
-
-    pub(in crate::studio) async fn read_thread_state(
-        &self,
-        thread_id: &str,
-    ) -> Result<ThreadSnapshot> {
-        if let Some(handle) = self
-            .session_of(thread_id)
-            .and_then(|session| session.observed_thread(thread_id))
-        {
-            return Ok(handle.snapshot());
-        }
-        let thread = self.read_protocol_thread(thread_id).await?;
-        // A read-only projection never prepares storage: it reports only an already-complete
-        // current document, so a legacy checkpoint stays invisible until explicit activation.
-        let current = self
-            .store
-            .load_current_read_only(&thread)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("Thread has no saved current"))?;
-        Ok(current.state.to_paused_snapshot())
     }
 
     /// Reads the thread's frozen workflow graph on demand (live, saved cold `current.json`, or

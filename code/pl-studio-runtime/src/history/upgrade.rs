@@ -1,4 +1,4 @@
-//! Explicit legacy history upgrades and maintenance through current schema 28.
+//! Explicit legacy history upgrades and maintenance through current schema 29.
 //!
 //! The upgrade entry holds the history writer lease and publishes a logical backup before
 //! transforming the database in an Immediate transaction. Legacy sources can also supply
@@ -12,7 +12,8 @@ pub(super) mod schema26_manifest;
 mod v25_schema;
 mod v25_to_v26;
 mod v26_to_v27;
-mod v27_to_v28;
+mod v27_to_v29;
+mod v28_to_v29;
 
 pub(in crate::history) use v25_schema::{
     HistoryEntityHeadV25, HistoryEventKindV25, HistoryEventV25, HistoryRowHeadV25,
@@ -144,6 +145,7 @@ enum SourceFormat {
     Schema26,
     Schema27,
     Schema28,
+    Schema29,
 }
 
 #[derive(PartialEq, Eq)]
@@ -224,6 +226,10 @@ pub(crate) async fn history_maintenance(
             true
         }
         SourceFormat::Schema28 => {
+            schema::migration_identity_v28(&read, thread_id).await?;
+            true
+        }
+        SourceFormat::Schema29 => {
             schema::require_current(&read, thread_id).await?;
             false
         }
@@ -245,7 +251,8 @@ fn has_pending_history_report(session_dir: &Path) -> Result<bool> {
         BACKUP_ROOT_V25_TO_V26,
         BACKUP_ROOT_V26_TO_V27,
         BACKUP_ROOT_SCHEMA27,
-        v27_to_v28::BACKUP_ROOT,
+        v27_to_v29::BACKUP_ROOT,
+        v28_to_v29::BACKUP_ROOT,
     ] {
         if session_dir
             .join(directory)
@@ -276,7 +283,8 @@ async fn healthy_history_skips_upgrade_but_all_recovery_markers_require_maintena
         BACKUP_ROOT_V25_TO_V26,
         BACKUP_ROOT_V26_TO_V27,
         BACKUP_ROOT_SCHEMA27,
-        v27_to_v28::BACKUP_ROOT,
+        v27_to_v29::BACKUP_ROOT,
+        v28_to_v29::BACKUP_ROOT,
     ] {
         let backup = session.path().join(directory);
         std::fs::create_dir_all(&backup)?;
@@ -333,11 +341,11 @@ async fn upgrade_history_with_files(
     }
     let read = schema::connect(history_path, true, false).await?;
     let format = classify_source(&read).await?;
-    if format == SourceFormat::Schema28 && !has_pending_history_report(session_dir)? {
+    if format == SourceFormat::Schema29 && !has_pending_history_report(session_dir)? {
         let (database_id, _) = schema::require_current(&read, thread_id).await?;
         read.close().await?;
         return Ok(UpgradeReport {
-            operation_id: "already-schema-28".into(),
+            operation_id: "already-schema-29".into(),
             thread_id: thread_id.to_owned(),
             database_id,
             status: UpgradeStatus::AlreadyCurrent,
@@ -349,15 +357,26 @@ async fn upgrade_history_with_files(
         });
     }
     read.close().await?;
-    let previous = if format == SourceFormat::Schema28 {
-        None
+    if format == SourceFormat::Schema29 {
+        let step27_path = session_dir
+            .join(v27_to_v29::BACKUP_ROOT)
+            .join(PENDING_REPORT_FILE);
+        if step27_path.try_exists()? {
+            return v27_to_v29::upgrade(history_path, session_dir, thread_id, files).await;
+        }
+        return v28_to_v29::upgrade(history_path, session_dir, thread_id, files).await;
+    }
+    if format == SourceFormat::Schema28 {
+        v27_to_v29::upgrade(history_path, session_dir, thread_id, files).await?;
+        return v28_to_v29::upgrade(history_path, session_dir, thread_id, files).await;
+    }
+    let previous = upgrade_through_schema27(history_path, thread_id, session_dir, files).await?;
+    let current = v27_to_v29::upgrade(history_path, session_dir, thread_id, files).await?;
+    Ok(if previous.status == UpgradeStatus::Upgraded {
+        previous
     } else {
-        Some(upgrade_through_schema27(history_path, thread_id, session_dir, files).await?)
-    };
-    let current = v27_to_v28::upgrade(history_path, session_dir, thread_id, files).await?;
-    Ok(previous
-        .filter(|report| report.status == UpgradeStatus::Upgraded)
-        .unwrap_or(current))
+        current
+    })
 }
 
 async fn upgrade_through_schema27(
@@ -413,8 +432,10 @@ async fn upgrade_through_schema27(
     let _lease = WriterLease::acquire(history_path)?;
     let read = schema::connect(history_path, true, false).await?;
     let format = classify_source(&read).await?;
-    if !matches!(format, SourceFormat::Schema27 | SourceFormat::Schema28)
-        && pending_maintenance.path.try_exists()?
+    if !matches!(
+        format,
+        SourceFormat::Schema27 | SourceFormat::Schema28 | SourceFormat::Schema29
+    ) && pending_maintenance.path.try_exists()?
     {
         return Err(HistoryError::Conflict(
             "pre-schema 27 history has a pending schema 27 maintenance report".into(),
@@ -507,8 +528,12 @@ async fn upgrade_through_schema27(
             )
             .await;
         }
-        SourceFormat::Schema28 => {
-            let (database_id, _) = schema::require_current(&read, thread_id).await?;
+        SourceFormat::Schema28 | SourceFormat::Schema29 => {
+            let (database_id, _) = if format == SourceFormat::Schema28 {
+                schema::migration_identity_v28(&read, thread_id).await?
+            } else {
+                schema::require_current(&read, thread_id).await?
+            };
             read.close().await?;
             return complete_schema27_entry(pending_v24, thread_id, database_id, files);
         }
@@ -875,6 +900,7 @@ async fn classify_source(db: &DatabaseConnection) -> Result<SourceFormat> {
                 26 => Ok(SourceFormat::Schema26),
                 27 => Ok(SourceFormat::Schema27),
                 28 => Ok(SourceFormat::Schema28),
+                29 => Ok(SourceFormat::Schema29),
                 other => Err(HistoryError::Integrity(format!(
                     "unsupported history schema version {other}"
                 ))),
@@ -1261,8 +1287,10 @@ async fn verify_saved_pending_originals(
             .ok_or_else(|| {
                 HistoryError::Integrity("resident delivery has no durable schema 24 payload".into())
             })?;
-        let durable =
-            crate::studio::storage::tool_result_upgrade::decode_schema24_delivery(&payload)?;
+        let durable = crate::studio::storage::tool_result_upgrade::decode_schema24_delivery(
+            &payload,
+            &source.resources(),
+        )?;
         let durable_json = serde_json::to_value(&durable)?;
         let resident_json = serde_json::to_value(resident)?;
         if durable_json != resident_json {
@@ -2717,7 +2745,10 @@ async fn import_tool_tasks<C: ConnectionTrait>(
             let delivery = row
                 .try_get::<Option<String>>("", "delivery_payload")?
                 .map(|payload| {
-                    crate::studio::storage::tool_result_upgrade::decode_schema24_delivery(&payload)
+                    crate::studio::storage::tool_result_upgrade::decode_schema24_delivery(
+                        &payload,
+                        &source.resources(),
+                    )
                 })
                 .transpose()?;
             let turn_id = task.turn_id.clone();
@@ -2728,7 +2759,7 @@ async fn import_tool_tasks<C: ConnectionTrait>(
                 {
                     if references
                         .insert(reference.id().to_owned(), reference.clone())
-                        .is_some_and(|previous| previous != reference)
+                        .is_some_and(|previous| !previous.same_material(&reference))
                     {
                         return Err(HistoryError::Integrity(
                             "schema 24 tool delivery repeats one resource with conflicting metadata"
@@ -4364,7 +4395,7 @@ mod tests {
         assert!(
             !directory
                 .path()
-                .join(v27_to_v28::BACKUP_ROOT)
+                .join(v27_to_v29::BACKUP_ROOT)
                 .try_exists()?
         );
         assert!(!directory.path().join("current.json").try_exists()?);
@@ -5947,8 +5978,27 @@ mod migration_tests {
         ));
         let resources = FileResourceStore::new(directory.path().join("resources"));
         assert_eq!(
-            crate::studio::history_resources::read(&reader, &resources, &fixture.resource_id)
-                .await?,
+            {
+                use any_agent::context::ResourceReader;
+                let mut value = serde_json::json!({"resourceId": fixture.resource_id, "bytes": fixture.resource_body.len(), "mediaType": "text/plain"});
+                crate::resource_migration::rewrite_tree(&mut value, resources.root())?;
+                let reference: any_agent::context::ResourceReference =
+                    serde_json::from_value(value)?;
+                let saved = crate::studio::history_resources::find_retained(
+                    &reader,
+                    &resources,
+                    reference.id(),
+                )
+                .await?
+                .ok_or_else(|| {
+                    HistoryError::Integrity("missing migrated ownership proof".into())
+                })?;
+                resources
+                    .read(saved, Default::default())
+                    .await
+                    .map_err(anyhow::Error::from)?
+                    .to_vec()
+            },
             fixture.resource_body.as_slice()
         );
         let pending_review = fixture
@@ -7764,7 +7814,7 @@ mod migration_tests {
         let report = upgrade_history(&history_path, thread_id, directory.path()).await?;
         assert_eq!(report.status, UpgradeStatus::Upgraded);
 
-        let backup_parent = directory.path().join(v27_to_v28::BACKUP_ROOT);
+        let backup_parent = directory.path().join(v27_to_v29::BACKUP_ROOT);
         let v27_backup = std::fs::read_dir(backup_parent)?
             .next()
             .expect("v27-to-v28 backup")?

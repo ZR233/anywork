@@ -950,7 +950,7 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
     let payload_bytes = std::fs::read(out_dir.join(&payload.path))?;
     let payload: serde_json::Value = serde_json::from_slice(&payload_bytes)?;
     assert_eq!(payload["contract"], EVENT_SCHEMA);
-    let text: crate::resource_store::ResourceContentRef =
+    let text: crate::resource_store::ResourceReference =
         serde_json::from_value(payload["text"].clone())?;
     assert!(
         contents

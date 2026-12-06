@@ -153,15 +153,14 @@ fn validate_resource_refs(value: &Value) -> Result<()> {
             if fields.contains_key("resourceId")
                 && (fields.contains_key("bytes") || fields.contains_key("mediaType"))
             {
-                let reference =
-                    serde_json::from_value::<crate::resource_store::ResourceContentRef>(
-                        value.clone(),
-                    )
-                    .map_err(|error| {
-                        HistoryError::InvalidEvent(format!("invalid resource reference: {error}"))
-                    })?;
+                let reference = serde_json::from_value::<crate::resource_store::ResourceReference>(
+                    value.clone(),
+                )
+                .map_err(|error| {
+                    HistoryError::InvalidEvent(format!("invalid resource reference: {error}"))
+                })?;
                 reference
-                    .to_resource_reference()
+                    .validate()
                     .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
             } else {
                 for field in fields.values() {

@@ -58,7 +58,7 @@ fn retained_bytes(media: &Media, reference: &ResourceReference) -> Result<Vec<u8
         .lock()
         .unwrap()
         .iter()
-        .find(|bytes| reference.verify(bytes).is_ok())
+        .find(|bytes| any_agent::context::content_hash(bytes) == reference.id())
         .cloned()
         .context("resource is absent from the tool's retained originals")
 }
@@ -345,12 +345,12 @@ async fn exercise(manager: &SshManager, remote_path: &str, artifacts: &Path) -> 
             ensure!(filename == name && *actual == modality && matches!(origin, FileDisplayOrigin::Remote),
                 "remote result lost order/name/modality or exposed a local path");
             ensure!(serde_json::to_value(origin)? == serde_json::json!({"kind":"remote"}));
-            resource.verify(expected)?;
+            ensure!(resource.byte_len() == expected.len() as u64);
             let bytes = retained_bytes(&media, resource)?;
             ensure!(&bytes == expected, "download did not use the archived original");
             let download = artifacts.join(format!("{index}-{name}"));
             std::fs::write(&download, &bytes)?;
-            resource.verify(&std::fs::read(&download)?)?;
+            ensure!(std::fs::read(&download)?.as_slice() == expected);
             let item = serde_json::json!({"index":index,"filename":filename,"resource":resource,
                 "download":download,"bytes":bytes.len(),"origin":origin,"originalHashVerified":true});
             println!("{item}");

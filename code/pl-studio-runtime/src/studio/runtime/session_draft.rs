@@ -509,7 +509,7 @@ impl StudioRuntime {
                 let cancellation = tokio_util::sync::CancellationToken::new();
                 for attachment in &mut draft.attachments {
                     let file = original
-                        .verified_file(attachment.resource.clone(), cancellation.clone())
+                        .open_file(attachment.resource.clone(), cancellation.clone())
                         .await?;
                     let media = attachment.resource.media_type().to_owned();
                     attachment.resource = resources

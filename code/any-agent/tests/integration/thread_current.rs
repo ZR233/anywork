@@ -2028,7 +2028,6 @@ async fn recovery_contents_cover_all_locations_and_core_validates_only_direct_re
             ContextContent::Resource {
                 reference: any_agent::context::ResourceReference::new(
                     id.into(),
-                    any_agent::context::content_hash(b"x"),
                     1,
                     "text/plain".into(),
                 )

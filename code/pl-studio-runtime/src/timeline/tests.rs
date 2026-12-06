@@ -7,7 +7,7 @@ use crate::history::{
     HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryStore, HistoryTimelineRole,
 };
 use crate::resource_store::{
-    FileResourceStore, ResourceContentRef, ResourceWindow, spill_oversized_json_leaves,
+    FileResourceStore, ResourceReference, ResourceWindow, spill_oversized_json_leaves,
 };
 use crate::{ChatDeliveryKind, ChatSourceId, ChatTerminalOutcome, ThreadTextChannel};
 use serde_json::{Value, json};
@@ -32,7 +32,7 @@ fn prepare_event(
     Ok(())
 }
 
-fn payload_ref(payload: &str, pointer: &str) -> Result<ResourceContentRef> {
+fn payload_ref(payload: &str, pointer: &str) -> Result<ResourceReference> {
     let event: Value = serde_json::from_str(payload)?;
     Ok(serde_json::from_value(
         event
@@ -49,25 +49,15 @@ fn has_resource(payload: &str, pointer: &str) -> bool {
 async fn visible_window(
     reader: &crate::history::HistoryReader,
     resources: &FileResourceStore,
-    reference: &ResourceContentRef,
+    reference: &ResourceReference,
     offset: u64,
     max_bytes: usize,
 ) -> Result<ResourceWindow> {
     assert_eq!(
-        reader
-            .timeline_resource(&reference.resource_id)
-            .await?
-            .as_ref(),
+        reader.timeline_resource(reference.id()).await?.as_ref(),
         Some(reference)
     );
-    Ok(resources
-        .read_range(
-            &reference.resource_id,
-            Some(&reference.media_type),
-            offset,
-            max_bytes,
-        )
-        .await?)
+    Ok(resources.read_range(&reference, offset, max_bytes).await?)
 }
 
 async fn member_detail(
@@ -166,6 +156,7 @@ pub(super) async fn open_test_feed(
         updates,
         meta,
         limit,
+        Default::default(),
     )
     .await
 }
@@ -371,7 +362,7 @@ async fn internal_resource_is_denied_while_the_original_receipt_remains_readable
         .read_event(original.event_id.clone(), HistoryDemand::default())
         .await?;
     assert!(decode_event_envelope(&visible)?.receipt_ref.is_none());
-    assert_eq!(reader.timeline_resource(&hidden.resource_id).await?, None);
+    assert_eq!(reader.timeline_resource(hidden.id()).await?, None);
     for (pointer, expected) in [
         ("/result", "answer returned"),
         ("/outputArtifacts/0", "forwarded tool data"),
@@ -387,12 +378,7 @@ async fn internal_resource_is_denied_while_the_original_receipt_remains_readable
         Some(hidden.clone())
     );
     let receipt = resources
-        .read_range(
-            &hidden.resource_id,
-            Some(&hidden.media_type),
-            0,
-            hidden.bytes as usize,
-        )
+        .read_range(&hidden, 0, hidden.byte_len() as usize)
         .await?;
     use base64::Engine as _;
     assert_eq!(
@@ -490,11 +476,11 @@ fn wait_and_sleep_fold_to_one_tool_with_original_turn_and_both_deferred_bodies()
         assert_eq!(status, "succeeded");
         assert_eq!(wait_json.as_deref(), Some(wait.to_string().as_str()));
         assert_eq!(
-            payload_ref(&call_payload_json, "/arguments")?.bytes,
+            payload_ref(&call_payload_json, "/arguments")?.byte_len(),
             long_arguments.len() as u64
         );
         assert_eq!(
-            payload_ref(payload_json, "/result")?.bytes,
+            payload_ref(payload_json, "/result")?.byte_len(),
             long_result.len() as u64
         );
         assert!(!has_resource(payload_json, "/arguments"));
@@ -1276,6 +1262,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
         bus_rx,
         SessionMetaLayer::empty("thread-cold-live").snapshot(),
         1,
+        Default::default(),
     )
     .await?;
 
@@ -1397,10 +1384,10 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     assert!(
         matches!(members.as_slice(), [WorkMemberHead { kind: MemberHeadKind::ToolCall { call_id, .. }, .. }] if call_id == "new-call")
     );
-    assert_eq!(body_ref.bytes, long_reply.len() as u64);
+    assert_eq!(body_ref.byte_len(), long_reply.len() as u64);
     let offset = 65_536;
     let window = feed
-        .read_resource_window(&body_ref.resource_id, offset, 4096)
+        .read_resource_window(body_ref.id(), offset, 4096)
         .await?;
     assert_eq!(window.offset, offset);
     assert_eq!(window.total_bytes, long_reply.len() as u64);

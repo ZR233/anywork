@@ -2471,13 +2471,8 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
         base64::engine::general_purpose::STANDARD.encode(&png)
     );
     let image = attachment_content(
-        ResourceReference::new(
-            "lookup-image".into(),
-            pl_model_types::context::content_hash(&png),
-            png.len() as u64,
-            "image/png".into(),
-        )
-        .unwrap(),
+        ResourceReference::new("lookup-image".into(), png.len() as u64, "image/png".into())
+            .unwrap(),
         AttachmentModality::Image,
     )
     .unwrap();
@@ -4768,7 +4763,9 @@ impl pl_model_types::context::ResourceReader for StreamingPdf {
     ) -> Result<pl_model_types::context::VerifiedSource, pl_model_types::context::ResourceReadError>
     {
         self.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        reference.verify(&self.bytes)?;
+        if self.bytes.len() as u64 != reference.byte_len() {
+            return Err(pl_model_types::context::ResourceError::LengthMismatch.into());
+        }
         let reader = StreamingPdfReader {
             data: std::io::Cursor::new(self.bytes.clone()),
             ready: self
@@ -4871,7 +4868,6 @@ async fn deepseek_streams_selected_upload_and_only_inlines_after_confirmed_unava
         );
         let reference = pl_model_types::context::ResourceReference::new(
             "pdf-fixture".into(),
-            pl_model_types::context::content_hash(&bytes),
             bytes.len() as u64,
             "application/pdf".into(),
         )

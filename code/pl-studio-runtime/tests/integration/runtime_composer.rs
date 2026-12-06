@@ -122,7 +122,7 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
             "model request contains image bytes"
         );
         assert!(
-            !wire.contains(&preview.content_sha256),
+            !wire.contains(&preview.resource_id),
             "preview leaked into model context"
         );
 
@@ -223,9 +223,9 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
         let metadata = tokio::fs::read_to_string(&catalog).await?;
         for path in [
             "../outside.png".into(),
-            format!("resources/{}", "0".repeat(64)),
+            format!("pl.studio.resource:{}", "0".repeat(64)),
         ] {
-            let tampered = metadata.replace(&preview.storage_path, &path);
+            let tampered = metadata.replace(&preview.resource_id, &path);
             assert_ne!(tampered, metadata);
             tokio::fs::write(&catalog, tampered).await?;
             assert!(
@@ -236,9 +236,13 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
             );
         }
         tokio::fs::write(&catalog, metadata).await?;
+        let key = preview
+            .resource_id
+            .strip_prefix(pl_studio_runtime::resource_store::RESOURCE_ID_PREFIX)
+            .context("resource prefix")?;
         tokio::fs::write(
-            session.join(&preview.storage_path),
-            vec![0_u8; preview_bytes.len()],
+            session.join("resources").join(key),
+            vec![0_u8; preview_bytes.len() - 1],
         )
         .await?;
         assert!(

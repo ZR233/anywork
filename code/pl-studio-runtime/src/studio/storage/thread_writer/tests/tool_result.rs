@@ -29,7 +29,7 @@ const QUERY: &str = "task";
 
 #[test]
 fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
-    use crate::resource_store::{FileResourceStore, LEAF_BYTES, ResourceContentRef};
+    use crate::resource_store::{FileResourceStore, LEAF_BYTES, ResourceReference};
     use crate::studio::runtime::chat_item::publish_event_resources;
 
     let root = tempfile::tempdir()?;
@@ -48,14 +48,14 @@ fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
             assert!(envelope.get("toolDataRef").is_none());
         } else {
             assert!(envelope.get("toolData").is_none());
-            let reference: ResourceContentRef =
+            let reference: ResourceReference =
                 serde_json::from_value(envelope["toolDataRef"].clone())?;
-            assert_ne!(reference.resource_id, forged.resource_id);
-            assert_eq!(reference.media_type, "application/json");
-            assert_eq!(reference.bytes, size as u64);
+            assert_ne!(reference.id(), forged.id());
+            assert_eq!(reference.media_type(), "application/json");
+            assert_eq!(reference.byte_len(), size as u64);
             let path = root.path().join("resources").join(
                 reference
-                    .resource_id
+                    .id()
                     .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
                     .context("resource prefix")?,
             );
@@ -70,7 +70,7 @@ fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
 
 #[tokio::test]
 async fn exec_and_patch_publish_distinct_streams_and_structured_files() -> Result<()> {
-    use crate::resource_store::{FileResourceStore, ResourceContentRef};
+    use crate::resource_store::{FileResourceStore, ResourceReference};
     use crate::studio::runtime::chat_item::publish_event_resources;
     use any_agent::thread::{ToolDelivery, ToolDeliveryTarget};
 
@@ -108,11 +108,11 @@ async fn exec_and_patch_publish_distinct_streams_and_structured_files() -> Resul
         ("stdoutRef", stdout, "out\n"),
         ("stderrRef", stderr, "err\n"),
     ] {
-        let reference: ResourceContentRef = serde_json::from_value(exec[key].clone())?;
-        assert_eq!(reference.to_resource_reference()?, expected);
+        let reference: ResourceReference = serde_json::from_value(exec[key].clone())?;
+        assert_eq!(reference, expected);
         assert_eq!(
             resources
-                .read_range(&reference.resource_id, Some("text/plain"), 0, 32)
+                .read_range(&reference, 0, 32)
                 .await?
                 .text
                 .as_deref(),
@@ -134,10 +134,10 @@ async fn exec_and_patch_publish_distinct_streams_and_structured_files() -> Resul
     )?;
     assert!(payload.get("arguments").is_none());
     assert_eq!(payload["files"], files);
-    let reference: ResourceContentRef = serde_json::from_value(payload["patchRef"].clone())?;
+    let reference: ResourceReference = serde_json::from_value(payload["patchRef"].clone())?;
     assert_eq!(
         resources
-            .read_range(&reference.resource_id, Some("text/plain"), 0, 1024)
+            .read_range(&reference, 0, 1024)
             .await?
             .text
             .as_deref(),
@@ -416,7 +416,20 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
         (stderr, stderr_bytes.as_slice()),
     ] {
         assert_eq!(
-            crate::studio::history_resources::read(&cold_reader, &resources, resource.id()).await?,
+            {
+                use any_agent::context::ResourceReader;
+                let reference = crate::studio::history_resources::find_retained(
+                    &cold_reader,
+                    &resources,
+                    resource.id(),
+                )
+                .await?
+                .context("missing ownership proof")?;
+                resources
+                    .read(reference, Default::default())
+                    .await?
+                    .to_vec()
+            },
             bytes
         );
     }
@@ -685,12 +698,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         .committed_tool_receipt_ref(process.call_id.clone(), process_id.clone())
         .await?
         .context("original Process receipt")?;
-    assert!(
-        reader
-            .timeline_resource(&receipt.resource_id)
-            .await?
-            .is_none()
-    );
+    assert!(reader.timeline_resource(&receipt.id()).await?.is_none());
     let original_bytes = crate::studio::history_resources::read_material(
         &resources,
         &serde_json::to_value(&receipt)?,
@@ -747,7 +755,20 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         assert_eq!(fact.call_id.as_deref(), Some(process.call_id.as_str()));
         assert_eq!(fact.turn_id.as_deref(), Some(process.turn_id.as_str()));
         assert_eq!(
-            crate::studio::history_resources::read(&reader, &resources, reference.id()).await?,
+            {
+                use any_agent::context::ResourceReader;
+                let reference = crate::studio::history_resources::find_retained(
+                    &reader,
+                    &resources,
+                    reference.id(),
+                )
+                .await?
+                .context("missing ownership proof")?;
+                resources
+                    .read(reference, Default::default())
+                    .await?
+                    .to_vec()
+            },
             bytes
         );
     }

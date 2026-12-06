@@ -10,9 +10,9 @@ use std::sync::Arc;
 pub(crate) fn resource_reference_schema() -> serde_json::Value {
     serde_json::json!({
         "type":"object", "properties": {
-            "id":{"type":"string"},"contentDigest":{"type":"string"},
-            "byteLen":{"type":"integer","minimum":0},"mediaType":{"type":"string"}
-        },"required":["id","contentDigest","byteLen","mediaType"],"additionalProperties":false,
+            "resourceId":{"type":"string"},
+            "bytes":{"type":"integer","minimum":0},"mediaType":{"type":"string"}
+        },"required":["resourceId","bytes","mediaType"],"additionalProperties":false,
     })
 }
 
@@ -44,9 +44,13 @@ impl<H: ToolMediaHost> pl_tool_media_support::MediaHost for DomainMediaHost<H> {
         &self,
         media: ToolMedia,
     ) -> Result<pl_tool_media_support::Retained<Self::Reference, Self::Projection>, ToolError> {
-        let bytes = media.bytes.clone();
+        let len = media.bytes.len() as u64;
         let retained = self.0.retain(media).await?;
-        retained.reference.verify(&bytes).map_err(ToolError::new)?;
+        if retained.reference.byte_len() != len {
+            return Err(ToolError::new(
+                any_agent::context::ResourceError::LengthMismatch,
+            ));
+        }
         Ok(pl_tool_media_support::Retained {
             reference: retained.reference,
             projection: retained.context,

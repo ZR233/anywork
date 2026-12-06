@@ -358,7 +358,6 @@ async fn verified_resources_are_reused_only_for_the_same_reference_and_owner() -
 
     let invalid = ResourceReference::new(
         reference.id().into(),
-        reference.content_digest().into(),
         reference.byte_len() + 1,
         reference.media_type().into(),
     )?;
@@ -426,7 +425,8 @@ async fn opaque_attachments_require_retained_bytes_in_all_recovery_contents() ->
 }
 
 #[tokio::test]
-async fn opaque_attachment_load_rejects_bad_length_digest_and_changed_bytes() -> Result<()> {
+async fn opaque_attachment_load_rejects_wrong_length_missing_identity_and_truncation() -> Result<()>
+{
     let directory = tempfile::tempdir()?;
     let resources = FileResourceStore::new(directory.path().join("resources"));
     let reference = resources
@@ -435,17 +435,15 @@ async fn opaque_attachment_load_rejects_bad_length_digest_and_changed_bytes() ->
     let file = file(directory.path());
     let bad_length = ResourceReference::new(
         reference.id().into(),
-        reference.content_digest().into(),
         reference.byte_len() + 1,
         reference.media_type().into(),
     )?;
-    let bad_digest = ResourceReference::new(
-        reference.id().into(),
-        format!("sha256:{}", "0".repeat(64)),
+    let missing = ResourceReference::new(
+        "pl.studio.resource:0196a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6b".into(),
         reference.byte_len(),
         reference.media_type().into(),
     )?;
-    for wrong in [bad_length, bad_digest] {
+    for wrong in [bad_length, missing] {
         file.save(current_in(
             Slot::Context,
             attachment_content(wrong, AttachmentModality::File)?,
@@ -465,10 +463,10 @@ async fn opaque_attachment_load_rejects_bad_length_digest_and_changed_bytes() ->
     .await?;
     let path = directory.path().join(CURRENT_FILE_NAME);
     let original = std::fs::read(&path)?;
-    // Same byte length, different digest: metadata-only validation cannot detect replacement.
+    // An externally truncated resource must not restore the saved Current.
     std::fs::write(
         asset_path(directory.path(), &reference),
-        vec![b'x'; MATERIAL.len()],
+        vec![b'x'; MATERIAL.len() - 1],
     )?;
     assert!(file.load().await.is_err());
     assert_eq!(std::fs::read(path)?, original);

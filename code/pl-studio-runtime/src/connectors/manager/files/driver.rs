@@ -169,7 +169,8 @@ impl FileDeliveryDriver<'_> {
             .clone()
             .ok_or_else(|| local_error("missing file delivery facts"))?;
         if fact.upload == DeliveryStage::Planned {
-            if let Err(error) = fact.file.resource.verify(&bytes) {
+            if bytes.len() as u64 != fact.file.resource.byte_len() {
+                let error = any_agent::context::ResourceError::LengthMismatch;
                 fact.upload = DeliveryStage::Rejected;
                 apply_error(&mut record, ChannelError::Rejected(error.to_string()));
                 self.save_progress(&mut record, fact).await?;

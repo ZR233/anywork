@@ -153,7 +153,10 @@ pub(super) async fn tool_receipt_events(
 pub(super) async fn timeline_resource(
     db: &impl ConnectionTrait,
     id: &str,
-) -> Result<Option<crate::resource_store::ResourceContentRef>> {
+) -> Result<Option<crate::resource_store::ResourceReference>> {
+    if crate::resource_store::resource_key(id).is_err() {
+        return Ok(None);
+    }
     // A visible event is necessary, but only producer-owned fields are grants.
     // Never traverse receiptRef, toolData, or arbitrary producer data for grants.
     let row = db
@@ -167,7 +170,7 @@ pub(super) async fn timeline_resource(
            AND CASE WHEN node.type='object' THEN
                 json_extract(node.value,'$.resourceId')=?1
                 AND json_type(node.value,'$.bytes')='integer'
-                AND json_extract(node.value,'$.bytes')>0
+                AND json_extract(node.value,'$.bytes')>=0
                 AND json_type(node.value,'$.mediaType')='text'
                 AND (SELECT count(*) FROM json_each(node.value))=3
                ELSE 0 END
@@ -239,10 +242,8 @@ pub(super) async fn timeline_resource(
         .await?;
     row.map(|row| {
         let value: String = row.try_get("", "resource")?;
-        let reference: crate::resource_store::ResourceContentRef = serde_json::from_str(&value)?;
-        reference
-            .to_resource_reference()
-            .map_err(anyhow::Error::from)?;
+        let reference: crate::resource_store::ResourceReference = serde_json::from_str(&value)?;
+        reference.validate().map_err(anyhow::Error::from)?;
         Ok(reference)
     })
     .transpose()

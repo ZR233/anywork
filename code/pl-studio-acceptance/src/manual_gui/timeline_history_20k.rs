@@ -709,15 +709,15 @@ fn history_audit(database: &Path) -> Result<HistoryAudit> {
         let mut content_manifests = Vec::with_capacity(content_inventory.len());
         let mut verified = std::collections::BTreeMap::new();
         for (event_id, pointer, value) in content_inventory {
-            let reference: pl_studio_runtime::ResourceContentRef = serde_json::from_str(&value)?;
-            let bytes = if let Some(bytes) = verified.get(&reference.resource_id) {
+            let reference: pl_studio_runtime::ResourceReference = serde_json::from_str(&value)?;
+            let bytes = if let Some(bytes) = verified.get(reference.id()) {
                 *bytes
             } else {
-                let window = resources.read_range(&reference.resource_id, Some(&reference.media_type), 0, 1).await?;
-                verified.insert(reference.resource_id.clone(), window.total_bytes);
+                let window = resources.read_range(&reference, 0, 1).await?;
+                verified.insert(reference.id().to_owned(), window.total_bytes);
                 window.total_bytes
             };
-            ensure!(bytes == reference.bytes, "resource length differs from its committed reference");
+            ensure!(bytes == reference.byte_len(), "resource length differs from its committed reference");
             content_manifests.push(serde_json::to_string(&(event_id, pointer, reference))?);
         }
         let content_chunks = verified.into_iter().map(|entry| serde_json::to_string(&entry)).collect::<Result<Vec<_>, _>>()?;

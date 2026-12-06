@@ -2417,7 +2417,6 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
         .push(ContextContent::Resource {
             reference: any_agent::context::ResourceReference::new(
                 "new-resource".into(),
-                format!("sha256:{}", "0".repeat(64)),
                 16,
                 "image/png".into(),
             )
@@ -2435,7 +2434,6 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
     let bytes = tiny_png();
     let reference = any_agent::context::ResourceReference::new(
         "new-image".into(),
-        any_agent::context::content_hash(&bytes),
         bytes.len() as u64,
         "image/png".into(),
     )

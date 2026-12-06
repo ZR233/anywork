@@ -16,6 +16,7 @@ pub(super) const MIGRATION_V25: &str = "m20261116_000001_append_only_history";
 pub(super) const MIGRATION_V26: &str = "m20261119_000026_atomic_event_history";
 pub(super) const MIGRATION_V27: &str = "m20261125_000027_boundary_role_and_sparse_indexes";
 pub(super) const MIGRATION_V28: &str = "m20261126_000028_resource_references";
+pub(super) const MIGRATION_V29: &str = "m20261206_000029_resource_uuid";
 
 pub(super) type StageUpgradeReport =
     Box<dyn FnOnce(super::upgrade::ImportCounts) -> Result<()> + Send>;
@@ -31,6 +32,7 @@ fn known_legacy_versions() -> &'static std::collections::BTreeSet<String> {
         versions.insert(MIGRATION_V25.to_owned());
         versions.insert(MIGRATION_V26.to_owned());
         versions.insert(MIGRATION_V27.to_owned());
+        versions.insert(MIGRATION_V28.to_owned());
         versions
     })
 }
@@ -126,20 +128,20 @@ async fn legacy_versions(db: &DatabaseConnection) -> Result<Vec<String>> {
     Ok(versions)
 }
 
-/// Initializes an empty DB directly into Schema 28.
-struct FreshSchema28Migration {
+/// Initializes an empty DB directly into Schema 29.
+struct FreshSchema29Migration {
     thread_id: String,
     database_id: String,
 }
 
-impl MigrationName for FreshSchema28Migration {
+impl MigrationName for FreshSchema29Migration {
     fn name(&self) -> &str {
-        MIGRATION_V28
+        MIGRATION_V29
     }
 }
 
 #[sea_orm_migration::async_trait::async_trait]
-impl MigrationTrait for FreshSchema28Migration {
+impl MigrationTrait for FreshSchema29Migration {
     fn use_transaction(&self) -> Option<bool> {
         Some(false)
     }
@@ -148,7 +150,7 @@ impl MigrationTrait for FreshSchema28Migration {
         let db = manager.get_connection();
         db.execute_unprepared(include_str!("schema.sql")).await?;
         db.execute_raw(statement(
-            "INSERT INTO history_store_meta(singleton,schema_version,database_id,thread_id) VALUES(1,28,?,?)",
+            "INSERT INTO history_store_meta(singleton,schema_version,database_id,thread_id) VALUES(1,29,?,?)",
             vec![self.database_id.clone().into(), self.thread_id.clone().into()],
         ))
         .await?;
@@ -331,7 +333,7 @@ struct Migrator {
 impl MigratorTraitSelf for Migrator {
     fn migrations(&self) -> Vec<Box<dyn MigrationTrait>> {
         match &self.kind {
-            MigratorKind::Fresh { thread_id } => vec![Box::new(FreshSchema28Migration {
+            MigratorKind::Fresh { thread_id } => vec![Box::new(FreshSchema29Migration {
                 thread_id: thread_id.clone(),
                 database_id: uuid::Uuid::new_v4().to_string(),
             })],
@@ -591,7 +593,14 @@ pub(super) async fn require_current(
     db: &DatabaseConnection,
     thread_id: &str,
 ) -> Result<(String, u64)> {
-    identity(db, thread_id, super::HISTORY_SCHEMA_VERSION, MIGRATION_V28).await
+    identity(db, thread_id, super::HISTORY_SCHEMA_VERSION, MIGRATION_V29).await
+}
+
+pub(super) async fn migration_identity_v28(
+    db: &DatabaseConnection,
+    thread_id: &str,
+) -> Result<(String, u64)> {
+    identity(db, thread_id, 28, MIGRATION_V28).await
 }
 
 pub(super) async fn migration_identity_v27(
@@ -617,7 +626,10 @@ async fn identity(
         .await?
         .ok_or_else(|| HistoryError::Integrity("history identity is missing".into()))?;
     let version: i64 = row.try_get("", "schema_version")?;
-    if row.try_get::<String>("", "thread_id")? == thread_id && !legacy && matches!(version, 25..=27)
+    if row.try_get::<String>("", "thread_id")? == thread_id
+        && !legacy
+        && version < i64::from(expected)
+        && matches!(version, 25..=28)
     {
         return Err(HistoryError::Integrity(format!(
             "history schema {version} requires explicit maintenance to reach schema {expected}"

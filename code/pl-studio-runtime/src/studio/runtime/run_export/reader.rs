@@ -1,7 +1,7 @@
 //! Streams Schema 28 originals and their referenced content from the same session owner.
 
 use crate::ChatContentRole;
-use crate::resource_store::{FileResourceStore, ResourceContentRef};
+use crate::resource_store::{FileResourceStore, ResourceReference};
 use crate::{ChatClassFilter, ChatScope};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -167,7 +167,7 @@ async fn stream_resource_manifest<S: ContentBlobSink>(
 fn collect_resources(
     value: &Value,
     pointer: &str,
-    entries: &mut Vec<(String, ResourceContentRef)>,
+    entries: &mut Vec<(String, ResourceReference)>,
 ) -> Result<()> {
     match value {
         Value::Object(fields)
@@ -175,8 +175,8 @@ fn collect_resources(
                 && fields.contains_key("bytes")
                 && fields.contains_key("mediaType") =>
         {
-            if let Ok(reference) = serde_json::from_value::<ResourceContentRef>(value.clone()) {
-                reference.to_resource_reference()?;
+            if let Ok(reference) = serde_json::from_value::<ResourceReference>(value.clone()) {
+                reference.validate()?;
                 entries.push((pointer.into(), reference));
             }
         }
@@ -238,16 +238,16 @@ fn original_fingerprint(
 /// Verifies the file by reference before streaming the opened handle to the export sink.
 async fn export_resource<S: ContentBlobSink>(
     resources: &FileResourceStore,
-    reference: &ResourceContentRef,
+    reference: &ResourceReference,
     sink: &mut S,
 ) -> Result<ExportedBlobV4> {
     let file = resources
-        .verified_file(
-            reference.to_resource_reference()?,
+        .open_file(
+            reference.clone(),
             tokio_util::sync::CancellationToken::new(),
         )
         .await?;
-    let mut file = tokio::fs::File::from_std(file).take(reference.bytes);
+    let mut file = tokio::fs::File::from_std(file).take(reference.byte_len());
     let mut writer = sink.begin_blob().await?;
     let mut utf8 = Utf8StreamValidator::default();
     let mut buffer = vec![0; CONTENT_EXPORT_CHUNK_BYTES as usize];
@@ -261,15 +261,11 @@ async fn export_resource<S: ContentBlobSink>(
     }
     ensure!(file.limit() == 0, "resource was truncated during export");
     let blob = writer
-        .finish(Some(reference.media_type.clone()), utf8.finish().into())
+        .finish(
+            Some(reference.media_type().to_owned()),
+            utf8.finish().into(),
+        )
         .await?;
-    ensure!(
-        reference
-            .resource_id
-            .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
-            == Some(&blob.sha256),
-        "resource content changed during export"
-    );
     Ok(blob)
 }
 

@@ -3,13 +3,14 @@ use super::{StudioStore, object::studio_object};
 use any_agent::context::{ResourceReference, content_hash};
 use anyhow::{Result, bail, ensure};
 use pl_tool::file_display::{FileDisplayReceipt, FileDisplayResult, validate_file_display_receipt};
-#[cfg(test)]
-use sea_orm::{ActiveModelTrait, ActiveValue::Set};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter,
+    SqliteTransactionMode, TransactionOptions, TransactionTrait,
+};
 
 const OWNER_KIND_THREAD: &str = "thread";
 const OBJECT_KIND_PREFIX: &str = "acpFileDisplay:";
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 pub(in crate::studio) fn is_valid_acp_display_id(display_id: &str) -> bool {
     !display_id.is_empty()
@@ -46,6 +47,51 @@ fn decode_row(row: studio_object::Model) -> Result<FileDisplayReceipt> {
 }
 
 impl StudioStore {
+    async fn migrate_acp_file_display(
+        &self,
+        row: studio_object::Model,
+    ) -> Result<FileDisplayReceipt> {
+        if row.schema_version != 1 {
+            return decode_row(row);
+        }
+        let root = self.session_resources_dir(&row.owner_id)?;
+        let tx = self
+            .database()
+            .begin_with_options(TransactionOptions {
+                sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+                ..Default::default()
+            })
+            .await?;
+        let current =
+            studio_object::Entity::find_by_id((row.owner_kind, row.owner_id, row.object_kind))
+                .one(&tx)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("ACP file display disappeared"))?;
+        if current.schema_version != 1 {
+            tx.commit().await?;
+            return decode_row(current);
+        }
+        ensure!(
+            content_hash(current.payload_json.as_bytes()) == current.payload_hash,
+            "ACP file display payload hash mismatch"
+        );
+        let mut document: serde_json::Value = serde_json::from_str(&current.payload_json)?;
+        crate::resource_migration::rewrite_tree(&mut document, &root)?;
+        let receipt: FileDisplayReceipt = serde_json::from_value(document)?;
+        validate_file_display_receipt(&receipt)?;
+        let mut backup: studio_object::ActiveModel = current.clone().into();
+        backup.object_kind = Set(format!("migrationBackup:{}", current.object_kind));
+        backup.insert(&tx).await?;
+        let payload_json = serde_json::to_string(&receipt)?;
+        let mut updated: studio_object::ActiveModel = current.into();
+        updated.payload_hash = Set(content_hash(payload_json.as_bytes()));
+        updated.payload_json = Set(payload_json);
+        updated.schema_version = Set(SCHEMA_VERSION);
+        updated.update(&tx).await?;
+        tx.commit().await?;
+        Ok(receipt)
+    }
+
     #[cfg(test)]
     pub(in crate::studio) async fn save_acp_file_display(
         &self,
@@ -88,7 +134,7 @@ impl StudioStore {
         else {
             return Ok(None);
         };
-        decode_row(row).map(Some)
+        self.migrate_acp_file_display(row).await.map(Some)
     }
 
     pub(crate) async fn find_acp_file_display_resource(
@@ -103,7 +149,7 @@ impl StudioStore {
             .all(self.database())
             .await?;
         for row in rows {
-            let receipt = decode_row(row)?;
+            let receipt = self.migrate_acp_file_display(row).await?;
             for file in receipt.files {
                 if let FileDisplayResult::Ready { resource, .. } = file
                     && resource.id() == resource_id
@@ -125,10 +171,8 @@ mod tests {
     #[tokio::test]
     async fn acp_file_display_receipt_round_trips_and_authorizes_resources() -> Result<()> {
         let store = StudioStore::open_memory().await?;
-        let digest = format!("sha256:{}", "1".repeat(64));
         let resource = ResourceReference::new(
-            format!("pl.studio.resource:{}", "1".repeat(64)),
-            digest,
+            "pl.studio.resource:0196a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6b".into(),
             128,
             "image/png".to_string(),
         )?;

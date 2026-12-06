@@ -3,12 +3,9 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use any_agent::{
-    context::ResourceReference,
-    thread::{
-        ToolDelivery, ToolOutcome,
-        task::{TaskRecord, TaskStatus},
-    },
+use any_agent::thread::{
+    ToolDelivery, ToolOutcome,
+    task::{TaskRecord, TaskStatus},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sea_orm::{ConnectionTrait, SqliteTransactionMode, TransactionOptions, TransactionTrait};
@@ -26,7 +23,7 @@ use super::{
 };
 use crate::{
     history::{EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityKind, HistoryTimelineRole, db},
-    resource_store::{FileResourceStore, ResourceContentRef, spill_oversized_json_leaves},
+    resource_store::{FileResourceStore, spill_oversized_json_leaves},
 };
 
 pub(super) const BACKUP_ROOT: &str = "migration-backups/history-27-to-28";
@@ -51,15 +48,27 @@ pub(super) async fn upgrade(
     };
     let _lease = WriterLease::acquire(path)?;
     let read = schema::connect(path, true, false).await?;
-    if classify_source(&read).await? == SourceFormat::Schema28 {
-        let (database_id, _) = schema::require_current(&read, thread_id).await?;
+    let format = classify_source(&read).await?;
+    if matches!(format, SourceFormat::Schema28 | SourceFormat::Schema29) {
+        let (database_id, _) = if format == SourceFormat::Schema28 {
+            schema::migration_identity_v28(&read, thread_id).await?
+        } else {
+            schema::require_current(&read, thread_id).await?
+        };
         read.close().await?;
         return if pending.path.try_exists()? {
             complete_pending_report(pending.path, thread_id, &database_id, BACKUP_NAME, files)
         } else {
             let mut report =
                 super::complete_schema27_entry(pending, thread_id, database_id, files)?;
-            report.operation_id = "already-schema-28".into();
+            report.operation_id = format!(
+                "already-schema-{}",
+                if format == SourceFormat::Schema28 {
+                    28
+                } else {
+                    29
+                }
+            );
             Ok(report)
         };
     }
@@ -126,28 +135,29 @@ pub(super) async fn upgrade(
     let store = FileResourceStore::new(session_dir.join("resources"));
     let migrated = migrate_events(&tx, &database_id, &store).await?;
     if migrated != source_table_rows["history_events"] {
-        return Err(integrity("Schema 28 migration event count differs"));
+        return Err(integrity("Schema 29 migration event count differs"));
     }
 
+    super::v28_to_v29::rewrite_events(&tx, &store).await?;
     tx.execute_unprepared(
         "DROP TABLE IF EXISTS history_body_chunks;
          DROP TABLE IF EXISTS history_bodies;
-         CREATE TABLE history_store_meta_v28 (
+         CREATE TABLE history_store_meta_v29 (
              singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-             schema_version INTEGER NOT NULL CHECK(schema_version=28),
+             schema_version INTEGER NOT NULL CHECK(schema_version=29),
              database_id TEXT NOT NULL UNIQUE,
              thread_id TEXT NOT NULL
          );
-         INSERT INTO history_store_meta_v28
-           SELECT singleton,28,database_id,thread_id FROM history_store_meta;
+         INSERT INTO history_store_meta_v29
+           SELECT singleton,29,database_id,thread_id FROM history_store_meta;
          DROP TABLE history_store_meta;
-         ALTER TABLE history_store_meta_v28 RENAME TO history_store_meta;
+         ALTER TABLE history_store_meta_v29 RENAME TO history_store_meta;
          PRAGMA user_version=0;",
     )
     .await?;
     tx.execute_raw(statement(
         "INSERT INTO seaql_migrations(version,applied_at) VALUES(?,unixepoch())",
-        vec![schema::MIGRATION_V28.into()],
+        vec![schema::MIGRATION_V29.into()],
     ))
     .await?;
     stage_pending_report(
@@ -168,7 +178,7 @@ pub(super) async fn upgrade(
     tx.commit().await?;
     let identity = schema::require_current(&writer, thread_id).await?;
     if identity != (database_id.clone(), original_head) {
-        return Err(integrity("Schema 28 identity or head differs after commit"));
+        return Err(integrity("Schema 29 identity or head differs after commit"));
     }
     writer.close().await?;
     complete_pending_report(pending.path, thread_id, &database_id, BACKUP_NAME, files)
@@ -223,7 +233,7 @@ async fn migrate_events(
                 vec![update.entity.into(), update.call.into(), update.schema.into(), update.json.into(), after.into()],
             )).await?;
             if updated.rows_affected() != 1 {
-                return Err(integrity("Schema 28 event update did not affect one row"));
+                return Err(integrity("Schema 29 event update did not affect one row"));
             }
             migrated += 1;
         }
@@ -424,6 +434,12 @@ fn convert_event(
     fields: Vec<LegacyField>,
     store: &FileResourceStore,
 ) -> Result<EventUpdate> {
+    let mut value = Value::Object(document);
+    crate::resource_migration::rewrite_tree(&mut value, store.root())?;
+    document = value
+        .as_object_mut()
+        .map(std::mem::take)
+        .ok_or_else(|| integrity("legacy event is not an object"))?;
     let tool_name = event.tool_name.clone().or_else(|| {
         document
             .get("meta")
@@ -469,8 +485,12 @@ fn convert_event(
                 if bytes.is_empty() {
                     continue;
                 }
-                let (encoded, task_delivery) =
-                    task_receipt(&bytes, key == TASK_V1, event.call_id.as_deref())?;
+                let (encoded, task_delivery) = task_receipt(
+                    &bytes,
+                    key == TASK_V1,
+                    event.call_id.as_deref(),
+                    store.root(),
+                )?;
                 delivery = Some(task_delivery);
                 let value = write_ref(store, &encoded, "application/json")?;
                 insert_field(&mut document, "receiptRef", value)?;
@@ -479,15 +499,17 @@ fn convert_event(
                 if bytes.is_empty() {
                     continue;
                 }
-                let encoded = if let Some(tool @ ("show_files" | "get_tool_task")) =
-                    event.tool_name.as_deref()
+                let mut value: Value = serde_json::from_slice(&bytes)?;
+                crate::resource_migration::rewrite_tree(&mut value, store.root())?;
+                if let Some(tool @ ("show_files" | "get_tool_task")) = event.tool_name.as_deref()
+                    && let Some(encoded) =
+                        crate::studio::storage::tool_result_upgrade::upgrade_artifacts(
+                            tool,
+                            &serde_json::to_vec(&value)?,
+                        )?
                 {
-                    crate::studio::storage::tool_result_upgrade::upgrade_artifacts(tool, &bytes)?
-                        .unwrap_or(bytes)
-                } else {
-                    bytes
-                };
-                let value: Value = serde_json::from_slice(&encoded)?;
+                    value = serde_json::from_slice(&encoded)?;
+                }
                 if artifacts.replace(value).is_some() {
                     return Err(integrity("duplicate tool artifacts field"));
                 }
@@ -495,9 +517,13 @@ fn convert_event(
             "canonical_payload" | "native.tool-delivery.v2"
                 if background_delivery && !bytes.is_empty() =>
             {
-                let delivery = match serde_json::from_slice::<Value>(&bytes)? {
+                let mut body = serde_json::from_slice::<Value>(&bytes)?;
+                crate::resource_migration::rewrite_tree(&mut body, store.root())?;
+                let delivery = match body {
                     old if old.pointer("/output/payload").is_some() => {
-                        crate::studio::storage::tool_result_upgrade::decode_delivery(&bytes)?
+                        crate::studio::storage::tool_result_upgrade::decode_delivery(
+                            &serde_json::to_vec(&old)?,
+                        )?
                     }
                     current => serde_json::from_value(current)?,
                 };
@@ -637,7 +663,6 @@ fn convert_event(
         )
         .map_err(HistoryError::from)?;
     } else {
-        normalize_references(&mut document)?;
         spill_oversized_json_leaves(&mut document, store).map_err(anyhow::Error::from)?;
     }
     Ok(EventUpdate {
@@ -648,8 +673,14 @@ fn convert_event(
     })
 }
 
-fn task_receipt(bytes: &[u8], old: bool, call_id: Option<&str>) -> Result<(Vec<u8>, ToolDelivery)> {
+fn task_receipt(
+    bytes: &[u8],
+    old: bool,
+    call_id: Option<&str>,
+    root: &Path,
+) -> Result<(Vec<u8>, ToolDelivery)> {
     let mut receipt: Value = serde_json::from_slice(bytes)?;
+    let changed = crate::resource_migration::rewrite_tree(&mut receipt, root)?;
     let task: TaskRecord = serde_json::from_value(receipt["task"].clone())?;
     let call_id = call_id.ok_or_else(|| integrity("task receipt has no call identity"))?;
     let delivery: ToolDelivery = if old {
@@ -680,51 +711,12 @@ fn task_receipt(bytes: &[u8], old: bool, call_id: Option<&str>) -> Result<(Vec<u
     if old {
         receipt["delivery"] = serde_json::to_value(&delivery)?;
     }
-    let encoded = if old {
+    let encoded = if old || changed {
         serde_json::to_vec(&receipt)?
     } else {
         bytes.to_vec()
     };
     Ok((encoded, delivery))
-}
-
-fn normalize_references(value: &mut Value) -> Result<()> {
-    match value {
-        Value::Object(fields) => {
-            if fields.len() == 4
-                && ["id", "contentDigest", "byteLen", "mediaType"]
-                    .iter()
-                    .all(|key| fields.contains_key(*key))
-                && fields["id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with(crate::resource_store::RESOURCE_ID_PREFIX))
-            {
-                let model: ResourceReference = serde_json::from_value(value.clone())?;
-                let reference = ResourceContentRef::from(&model);
-                if reference
-                    .to_resource_reference()
-                    .map_err(anyhow::Error::from)?
-                    != model
-                {
-                    return Err(integrity(
-                        "existing Studio resource digest differs from its ID",
-                    ));
-                }
-                *value = serde_json::to_value(reference)?;
-            } else {
-                for child in fields.values_mut() {
-                    normalize_references(child)?;
-                }
-            }
-        }
-        Value::Array(items) => {
-            for child in items {
-                normalize_references(child)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 fn insert_field(fields: &mut Map<String, Value>, key: &str, value: Value) -> Result<()> {
@@ -733,7 +725,7 @@ fn insert_field(fields: &mut Map<String, Value>, key: &str, value: Value) -> Res
         && *existing != value
     {
         return Err(integrity(format!(
-            "conflicting Schema 28 payload field {key}"
+            "conflicting migrated payload field {key}"
         )));
     }
     fields.insert(key.into(), value);

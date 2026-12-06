@@ -643,10 +643,12 @@ extension _DemoFeedProjection on _DemoHistory {
   ResourceContentRef? _retain(String? text, {String mediaType = 'text/plain'}) {
     if (text == null || text.isEmpty) return null;
     final bytes = utf8.encode(text);
-    // Fixture-only opaque identity. Demo never invokes the native digest store.
+    // Fixture-only identity with the same wire format as a retained resource.
     final id = resourceIdsByText.putIfAbsent(
       text,
-      () => 'demo:$epoch:${resources.length}',
+      () =>
+          'pl.studio.resource:0196a3b4-c5d6-7e8f-9a0b-'
+          '${resources.length.toRadixString(16).padLeft(12, '0')}',
     );
     final stored = resources.putIfAbsent(id, () => bytes);
     return ResourceContentRef(
