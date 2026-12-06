@@ -73,8 +73,7 @@ pub(super) struct LiveOwner {
     display_readiness: DisplayReadiness,
     displayed_owner_revision: Option<u64>,
     terminal_display_dirty: bool,
-    #[cfg(test)]
-    test_worker: Arc<WorkerState>,
+    state: Arc<WorkerState>,
     meta_revision: u64,
     pub(super) channel: Arc<HistoryChannel>,
     thread: crate::Thread,
@@ -199,8 +198,7 @@ impl LiveOwner {
                 display_readiness: DisplayReadiness::Pending,
                 displayed_owner_revision: None,
                 terminal_display_dirty: false,
-                #[cfg(test)]
-                test_worker: state.clone(),
+                state: state.clone(),
                 meta_revision: 1,
                 channel,
                 thread,
@@ -589,11 +587,17 @@ impl LiveOwner {
         snapshot: &ThreadSnapshot,
         display: &DisplayInputs<'_>,
     ) {
+        // A request arriving during this attempt must wait for the next one.
+        let requested = *self.state.display_request.borrow();
         if self.display_readiness == DisplayReadiness::Revoked {
+            self.state.display_failure.send_replace(Some((
+                requested,
+                Arc::new(anyhow::anyhow!("Thread display source was revoked")),
+            )));
             return;
         }
         #[cfg(test)]
-        self.test_worker
+        self.state
             .display_passes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -607,6 +611,11 @@ impl LiveOwner {
         if let Err(error) = result {
             tracing::warn!(thread_id = self.thread.id, %error, "could not publish Thread display");
             self.displayed_owner_revision = None;
+            if self.display_readiness == DisplayReadiness::Pending {
+                self.state
+                    .display_failure
+                    .send_replace(Some((requested, Arc::new(error))));
+            }
         }
     }
 
@@ -771,11 +780,11 @@ impl LiveOwner {
         #[cfg(test)]
         if self.terminal_display_dirty
             && self
-                .test_worker
+                .state
                 .fail_terminal_display
                 .load(std::sync::atomic::Ordering::Relaxed)
         {
-            self.test_worker
+            self.state
                 .terminal_display_failures
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             anyhow::bail!("injected post-handoff metadata failure");

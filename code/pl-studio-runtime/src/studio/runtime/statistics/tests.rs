@@ -177,7 +177,7 @@ async fn failed_thread_statistics_reads_keep_the_scope_and_retry_while_idle() ->
     let mut observation = {
         fixture
             .service
-            .set_thread_read_control(thread, NativeReadControl::Fail);
+            .set_thread_read_control(thread, CallReadControl::Fail);
         fixture
             .service
             .observe_thread(thread)?
@@ -220,7 +220,7 @@ async fn failed_thread_statistics_reads_keep_the_scope_and_retry_while_idle() ->
     );
     fixture
         .service
-        .set_thread_read_control(thread, NativeReadControl::Fail);
+        .set_thread_read_control(thread, CallReadControl::Fail);
     sink.publish(native_call_fixture("after-baseline", 10, 0.25)?);
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut saw_failure = false;
@@ -269,7 +269,7 @@ async fn paused_thread_read_does_not_hold_back_another_agents_ledger_or_live_rat
     let release = resume.clone().drop_guard();
     fixture.service.set_thread_read_control(
         a.thread_id.as_str(),
-        NativeReadControl::Pause {
+        CallReadControl::Pause {
             entered: entered.clone(),
             resume: resume.clone(),
         },
@@ -341,7 +341,7 @@ async fn ledger_commits_while_statistics_read_connections_are_occupied() -> Resu
         let read_started = CancellationToken::new();
         fixture.service.set_thread_read_control(
             member.thread_id.as_str(),
-            NativeReadControl::Pause {
+            CallReadControl::Pause {
                 entered: read_started.clone(),
                 resume: resume.clone(),
             },
@@ -397,6 +397,84 @@ async fn ledger_commits_while_statistics_read_connections_are_occupied() -> Resu
 }
 
 #[tokio::test]
+async fn foreground_history_and_background_statistics_preserve_the_writers_connections()
+-> Result<()> {
+    use crate::studio::storage::calls::{CallIdentity, native_call_fixture};
+    use any_agent::thread::ApiCallEventSink;
+
+    let background = member("bg-session", "bg-agent", "bg-thread", "bg-root");
+    let foreground = member("fg-session", "fg-agent", "fg-thread", "fg-root");
+    let fixture = fixture(&[background.clone(), foreground.clone()]).await?;
+    let calls = fixture.store.calls();
+    let resume = CancellationToken::new();
+    let release = resume.clone().drop_guard();
+    let background_entered = CancellationToken::new();
+    let foreground_entered = CancellationToken::new();
+    fixture.service.set_thread_read_control(
+        background.thread_id.as_str(),
+        CallReadControl::Pause {
+            entered: background_entered.clone(),
+            resume: resume.clone(),
+        },
+    );
+    calls.set_history_read_control(
+        foreground.storage_key(),
+        CallReadControl::Pause {
+            entered: foreground_entered.clone(),
+            resume: resume.clone(),
+        },
+    );
+    let mut observer = fixture
+        .service
+        .observe_thread(background.thread_id.as_str())?
+        .context("background observer")?;
+    let query = || HistoryQuery {
+        limit: 10,
+        cursor: None,
+    };
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        background_entered.cancelled().await;
+        let read = fixture.service.query_history(foreground.agent.clone(), query());
+        tokio::pin!(read);
+        tokio::select! {
+            result = &mut read => anyhow::bail!("foreground read finished before its SQL barrier: {}", result.is_ok()),
+            () = foreground_entered.cancelled() => {}
+        }
+        let admitted_before = calls.admitted_ticket();
+        for member in [&background, &foreground] {
+            let sink = calls.native_call_sink_for_agent(
+                member.root_thread_id.as_str(),
+                member.thread_id.as_str(),
+                None,
+                Some(CallIdentity::new(member.storage_key(), "write-with-readers")?),
+            );
+            sink.publish(native_call_fixture(member.thread_id.as_str(), 10, 0.25)?);
+        }
+        settle_native(&fixture.store, admitted_before, 2).await?;
+        let committed = calls.agent_progress(&background.storage_key()).committed_revision;
+        assert!(committed > 0);
+        assert!(calls.agent_progress(&foreground.storage_key()).committed_revision > 0);
+        assert!(!resume.is_cancelled());
+        resume.cancel();
+        assert!(read.await?.items.is_empty(), "the held foreground cut stays unchanged");
+        assert_eq!(fixture.service.query_history(foreground.agent.clone(), query()).await?.items.len(), 1);
+        loop {
+            let frame = observer.next().await.context("background observation closed")?;
+            if frame.statistics.committed_revision == committed {
+                assert_eq!(frame.usage.context("committed background usage")?.totals.inference_count, 1);
+                break;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await;
+    drop(release);
+    drop(observer);
+    let shutdown = fixture.close().await;
+    result.context("foreground history, background statistics, and writer did not settle")??;
+    shutdown
+}
+
+#[tokio::test]
 async fn thread_usage_demand_ends_with_its_last_handle_and_rejects_retired_read() -> Result<()> {
     use crate::studio::storage::calls::{CallIdentity, native_call_fixture};
     use any_agent::thread::ApiCallEventSink;
@@ -437,7 +515,7 @@ async fn thread_usage_demand_ends_with_its_last_handle_and_rejects_retired_read(
         assert_eq!(projection.native_reads(), reads_before);
         fixture.service.set_thread_read_control(
             id,
-            NativeReadControl::Pause {
+            CallReadControl::Pause {
                 entered: entered.clone(),
                 resume: resume.clone(),
             },

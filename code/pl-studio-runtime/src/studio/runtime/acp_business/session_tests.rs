@@ -1281,6 +1281,13 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
 
 #[tokio::test]
 async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Result<()> {
+    let _diagnostics = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_test_writer()
+            .without_time()
+            .finish(),
+    );
     let fixture = Fixture::new("first-open-reply-lost").await?;
     let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
     let request = draft_request(&fixture, &draft, "lost-open-reply");
@@ -1294,7 +1301,11 @@ async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Re
         Some(crate::DraftStartState::BackendOpening)
     );
     assert_eq!(fixture.business_sessions()?.len(), 1);
-    fixture.runtime.shutdown_runtime().await?;
+    fixture
+        .runtime
+        .shutdown_runtime()
+        .await
+        .context("shutdown after the first ACP open lost its reply")?;
 
     let restarted = crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
         studio_home: Some(fixture.home.path().join("studio")),
@@ -1335,7 +1346,10 @@ async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Re
         restarted.get_or_create_session_draft().await?.identity,
         original.identity
     );
-    restarted.shutdown_runtime().await?;
+    restarted
+        .shutdown_runtime()
+        .await
+        .context("shutdown after reopening the saved ACP draft")?;
     Ok(())
 }
 

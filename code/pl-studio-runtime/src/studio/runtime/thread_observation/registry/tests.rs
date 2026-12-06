@@ -17,7 +17,7 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
 {
     use crate::config::{ConfigPaths, ConfigStore};
     use crate::studio::runtime::discovery_fixture;
-    use crate::studio::runtime::statistics::NativeReadControl;
+    use crate::studio::runtime::statistics::CallReadControl;
     use any_agent::context::ContextContent;
     use any_agent::thread::{ModelStepLimit, TurnInput, TurnOutcome};
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
@@ -44,7 +44,7 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
     let id = "terminal-display-fault";
     runtime.statistics().set_thread_read_control(
         id,
-        NativeReadControl::Pause {
+        CallReadControl::Pause {
             entered: entered.clone(),
             resume: resume.clone(),
         },
@@ -228,6 +228,17 @@ async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() 
         assert_eq!(current.saved_runtime_epoch, epoch);
         assert!(current.state.execution.is_none());
         assert!(saved.contains("saved first response"));
+
+        let error = runtime
+            .open_conversation_feed(id, 8)
+            .await
+            .expect_err("first-frame fault must be visible while it is still active");
+        assert!(
+            error.to_string().contains("display baseline failed"),
+            "{error:#}"
+        );
+        assert!(observer.state.progress.borrow().error.is_none());
+        assert!(slot.meta_bus().is_none());
 
         slot.fail_initial_display.store(false, Ordering::Relaxed);
         let feed = runtime.open_conversation_feed(id, 8).await?;

@@ -234,15 +234,32 @@ impl ThreadObservations {
                 return Ok(None);
             }
             let epoch = observation.thread.runtime_epoch();
-            if display_requested != Some(epoch) {
-                observation.state.display_retry.notify_one();
-                display_requested = Some(epoch);
+            if display_requested
+                .as_ref()
+                .is_none_or(|(requested, _, _)| *requested != epoch)
+            {
+                let failed = observation.state.display_failure.subscribe();
+                let mut attempt = 0;
+                observation.state.display_request.send_modify(|requested| {
+                    *requested = requested.saturating_add(1);
+                    attempt = *requested;
+                });
+                display_requested = Some((epoch, attempt, failed));
+            }
+            let (_, attempt, failed) = display_requested
+                .as_mut()
+                .expect("display attempt registered");
+            if let Some((through, error)) = failed.borrow_and_update().as_ref()
+                && *through >= *attempt
+            {
+                bail!("Thread {id} display baseline failed: {error:#}");
             }
             tokio::select! {
                 biased;
                 () = self.0.delivery_closed.cancelled() => bail!("Thread observation delivery closed"),
                 () = observation.state.deletion.cancelled() => bail!("Thread observation deleted"),
                 changed = bus.changed() => changed.context("Thread observation source closed")?,
+                changed = failed.changed() => changed.context("Thread display attempts closed")?,
                 changed = progress.changed() => changed.context("Thread observation progress closed")?,
                 joined = observation.join() => joined?,
             }
@@ -484,7 +501,8 @@ impl ThreadObservations {
             terminal_transfer: Default::default(),
             progress,
             retry: Notify::new(),
-            display_retry: Notify::new(),
+            display_request: watch::channel(0).0,
+            display_failure: watch::channel(None).0,
             channel,
             reconciliation_through: Arc::new(std::sync::atomic::AtomicU64::new(recovered_through)),
             observed_before_execution,

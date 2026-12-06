@@ -77,7 +77,8 @@ pub(super) struct WorkerState {
     >,
     pub(super) progress: watch::Sender<Progress>,
     pub(super) retry: Notify,
-    pub(super) display_retry: Notify,
+    pub(super) display_request: watch::Sender<u64>,
+    pub(super) display_failure: watch::Sender<Option<(u64, Arc<anyhow::Error>)>>,
     /// The Thread's reliable admission channel, shared with its history writer.
     ///
     /// An explicit synchronization asks the writer that took the projection's handoff how far
@@ -149,6 +150,7 @@ pub(super) async fn run(
     let mut statistics: Option<ThreadStatisticsFrame> = None;
     let mut statistics_closed = false;
     let mut handoff = state.channel.subscribe();
+    let mut display_requests = state.display_request.subscribe();
     let mut current = updates
         .next_shared()
         .await
@@ -392,7 +394,7 @@ pub(super) async fn run(
                     current = worker.thread.snapshot_shared();
                     break;
                 }
-                () = worker.state.display_retry.notified() => {}
+                _ = display_requests.changed() => {}
                 // The writer can need this owner to take over a deferred admission even when
                 // Core has not published a new frame.
                 _ = handoff.changed() => {

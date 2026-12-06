@@ -82,7 +82,7 @@ impl CallsStore {
         &self,
         thread_id: &str,
     ) -> Result<any_agent::thread::UsageSummary> {
-        read_thread_usage(&self.writer.db, thread_id).await
+        read_thread_usage(&self.reads, thread_id).await
     }
 
     pub(crate) async fn list_run_ledger(
