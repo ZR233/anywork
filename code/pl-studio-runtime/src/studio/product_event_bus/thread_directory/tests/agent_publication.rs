@@ -52,6 +52,50 @@ fn capture(work: &PublicationWork, operation: impl FnOnce() -> Result<()>) -> Re
 }
 
 #[tokio::test]
+async fn session_agent_changes_only_wake_the_affected_session() -> Result<()> {
+    let root = row("a", "p1", 1);
+    let mut child = row("child", "p1", 2);
+    child.session_id.clone_from(&root.session_id);
+    child.parent_agent_id = Some(root.agent_id.clone());
+    let (_temp, events) = fixture(vec![root, child, row("b", "p1", 3)], vec![]).await?;
+    let topic = |session_id: &str| crate::StudioProductTopic::SessionAgents {
+        session_id: session_id.to_owned(),
+    };
+    let mut a = events.subscribe_topic_signal(&topic("a"));
+    let mut b = events.subscribe_topic_signal(&topic("b"));
+    let initial = events
+        .read_session_agents("a", None)
+        .expect("session baseline");
+    assert_eq!(initial.directory.state.value().unwrap().agents.len(), 2);
+    let token = events.begin_native_observation("child").unwrap();
+    patch_summary(&events, &token, 1, "updated member", 4)?;
+    assert!(a.changed().now_or_never().unwrap().is_ok());
+    assert!(b.changed().now_or_never().is_none());
+
+    let updated = events
+        .read_session_agents("a", Some(initial.directory.state.revision()))
+        .expect("a newer session cut");
+    let members = &updated.directory.state.value().unwrap().agents;
+    assert!(members.iter().all(|agent| agent.session_id == "a"));
+    assert_eq!(
+        members
+            .iter()
+            .find(|agent| agent.thread_id == "child")
+            .unwrap()
+            .summary
+            .as_deref(),
+        Some("updated member")
+    );
+    assert!(
+        events
+            .read_session_agents("a", Some(updated.directory.state.revision()))
+            .is_none()
+    );
+    events.writer.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn signal_and_deferred_delivery_publish_no_full_collection_at_scale() -> Result<()> {
     let (_temp, events) = fixture(vec![], vec![]).await?;
     let rows = (0..10_000)

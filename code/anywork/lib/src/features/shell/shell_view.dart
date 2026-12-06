@@ -228,7 +228,6 @@ SidebarThreadView sidebarThreadView(Ref ref, String threadId) {
 HeaderView headerView(Ref ref) {
   final selection = ref.watch(selectionStoreProvider);
   final projects = ref.watch(projectStoreProvider);
-  final agents = projects.agents?.values ?? const <StudioAgentView>[];
   final selectedId = selection.selectedThreadId;
   final metadata = selectedId == null
       ? null
@@ -243,7 +242,9 @@ HeaderView headerView(Ref ref) {
   final workspaceId = root?.workspaceId ?? selection.selectedProjectId;
   final workspaceAgents = AgentDirectoryQueries.forSession(
     sessionId: root?.sessionId,
-    agents: agents,
+    agents: root == null
+        ? const []
+        : ref.watch(sessionAgentsProvider(root.sessionId))?.values ?? const [],
   );
   final workspaceRows = [
     if (root != null && root.isRootRow) root,
@@ -302,7 +303,7 @@ AgentWorkspaceView? conversationWorkspace(
     );
   }
   final agents =
-      ref.watch(projectStoreProvider.select((state) => state.agents?.values)) ??
+      ref.watch(sessionAgentsProvider(row.sessionId))?.values ??
       const <StudioAgentView>[];
   final settings = ref.watch(settingsStoreProvider);
   final canonical = settings.canonical;

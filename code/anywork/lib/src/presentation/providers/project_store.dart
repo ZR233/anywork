@@ -1,5 +1,9 @@
 import 'package:anywork_client/studio_client.dart'
-    show AgentDirectoryTopic, BridgeTopicLease, ProjectStoreState;
+    show
+        AgentDirectoryState,
+        AgentDirectoryTopic,
+        BridgeTopicLease,
+        ProjectStoreState;
 import 'package:flutter_riverpod/flutter_riverpod.dart' show Provider;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -29,3 +33,9 @@ final agentDirectoryDemandProvider = Provider.autoDispose<BridgeTopicLease>((
     owner: 'display-agent-directory',
   );
 });
+
+final sessionAgentsProvider = Provider.autoDispose
+    .family<AgentDirectoryState?, String>((ref, sessionId) {
+      final source = ref.watch(anyworkClientProvider).sessionAgents(sessionId);
+      return observeClient(ref, source, (_) => ref.invalidateSelf());
+    });

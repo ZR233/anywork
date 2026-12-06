@@ -580,6 +580,7 @@ String describeBridgeProductTopic(ProductTopic topic) {
     ProjectDirectoryTopic() => 'projectDirectory',
     ThreadDirectoryTopic() => 'threadDirectory',
     AgentDirectoryTopic() => 'agentDirectory',
+    SessionAgentsTopic(:final sessionId) => 'sessionAgents:$sessionId',
     SettingsConfigTopic() => 'settingsConfig',
     ModelCatalogTopic() => 'modelCatalog',
     RecoveryTopic() => 'recovery',

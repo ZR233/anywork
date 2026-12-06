@@ -143,6 +143,7 @@ class AppGraph {
   Observation? _workspaceObservation;
   DirectoryObservation<ThreadMetadataFrame>? _backendDemand;
   ClientScope? _conversationMembers;
+  String? _conversationMembersSessionId;
   Observation? _backendObservation;
   String? _backendThreadId;
   bool _conversationPageVisible = false;
@@ -199,18 +200,6 @@ class AppGraph {
   void _syncVisibleConversation() {
     if (_closed) return;
     final target = _conversationTarget;
-    if (target != null) {
-      if (_conversationMembers == null) {
-        final members = uiResources.child('visible-conversation-members');
-        _conversationMembers = members;
-        members.acquireLease(
-          'agent-directory',
-          () => client.channels.acquireTopic(const AgentDirectoryTopic()),
-        );
-      }
-    } else {
-      _releaseConversationMembers();
-    }
     final conversations = client.conversations;
     if (_backendThreadId != target) {
       // Backend discovery is part of visible-selection latency. Capture the
@@ -226,7 +215,25 @@ class AppGraph {
         });
       }
     }
-    final backend = _backendDemand?.state.value.frame?.row?.backend;
+    final metadata = _backendDemand?.state.value;
+    final destination = metadata?.frame?.row;
+    final sessionId = target == null ? null : destination?.sessionId;
+    if ((target == null || metadata?.isLoading == false) &&
+        sessionId != _conversationMembersSessionId) {
+      _releaseConversationMembers();
+      if (sessionId != null) {
+        final members = uiResources.child('visible-conversation-members');
+        _conversationMembers = members;
+        _conversationMembersSessionId = sessionId;
+        members.acquireLease(
+          'session-agents',
+          () => client.channels.acquireTopic(
+            SessionAgentsTopic(sessionId: sessionId),
+          ),
+        );
+      }
+    }
+    final backend = destination?.backend;
     // 统一 MCP 订阅目标：只有确认后端的可见业务线程才占用该主题。Native 由
     // 会话可见镜像提交，ACP 在这里显式提交，不让 ACP 伪装成 Native 会话。
     client.setVisibleMcpThread(
@@ -259,6 +266,7 @@ class AppGraph {
   void _releaseConversationMembers() {
     final members = _conversationMembers;
     _conversationMembers = null;
+    _conversationMembersSessionId = null;
     members?.requestClose();
   }
 

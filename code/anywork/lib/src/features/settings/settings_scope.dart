@@ -99,6 +99,7 @@ final settingsTopicSyncProvider = Provider.autoDispose
         ProjectDirectoryTopic() ||
         ThreadDirectoryTopic() ||
         AgentDirectoryTopic() ||
+        SessionAgentsTopic() ||
         ThreadModeCatalogTopic() ||
         SessionCostsTopic() ||
         ChildInteractionsTopic() ||

@@ -98,16 +98,15 @@ final class ComposerProjections {
     final commandBoard = commandBoardState.commands;
     final stopCommand = commandBoard[stopKey];
     final continueCommand = commandBoard['continue:$threadId'];
-    final agents =
-        ref.watch(projectStoreProvider).agents?.values ??
-        const <StudioAgentView>[];
     final rootSessionId = switch (row) {
       final value? when value.isRootRow => value.sessionId,
       _ => null,
     };
     final children = AgentDirectoryQueries.forSession(
       sessionId: rootSessionId,
-      agents: agents,
+      agents: rootSessionId == null
+          ? const []
+          : ref.watch(sessionAgentsProvider(rootSessionId))?.values ?? const [],
     );
     final storage = session.storage;
     return ComposerDockViewState(

@@ -589,7 +589,7 @@ final class HeaderViewProvider
   }
 }
 
-String _$headerViewHash() => r'070ca9a6ccd6baf846f889fec9ba65d293c9b88c';
+String _$headerViewHash() => r'008248a465de82e01bbad2fa42fd1a8b72d1eea0';
 
 /// 目的地会话的输入区事实。草稿仍由 interaction 域覆盖；这里只提供 canonical 会话。
 ///
@@ -670,7 +670,7 @@ final class ConversationWorkspaceProvider
 }
 
 String _$conversationWorkspaceHash() =>
-    r'589ffd30a0545eca11fa88b054e1baf24dee1799';
+    r'dd0699f5ae0926abc83c5db0a6538b3164019406';
 
 /// 目的地会话的输入区事实。草稿仍由 interaction 域覆盖；这里只提供 canonical 会话。
 ///

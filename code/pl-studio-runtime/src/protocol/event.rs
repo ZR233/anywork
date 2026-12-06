@@ -28,6 +28,7 @@ pub enum StudioProductEventKind {
     ProjectDirectoryChanged(StudioProjectDirectoryState),
     ThreadDirectoryChanged(StudioThreadDirectoryDelta),
     AgentDirectoryChanged(StudioAgentDirectoryState),
+    SessionAgentsChanged(StudioSessionAgentsState),
     SettingsConfigStateChanged(Box<StudioSettingsConfigStateSnapshot>),
     ModelCatalogStateChanged(Box<StudioModelCatalogStateSnapshot>),
     RecoveryStateChanged(StudioRecoveryStateSnapshot),
@@ -48,6 +49,14 @@ pub enum StudioProductEventKind {
     AgentProfilesStateChanged(Box<StudioAgentProfilesStateSnapshot>),
     BotsStateChanged(crate::BotsStateSnapshot),
     ChildInteractionsChanged(StudioChildInteractionsState),
+}
+
+/// A member directory committed for one SessionId.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioSessionAgentsState {
+    pub session_id: String,
+    pub directory: StudioAgentDirectoryState,
 }
 
 /// 一个根会话当前可见的直接 child 待决交互集合。

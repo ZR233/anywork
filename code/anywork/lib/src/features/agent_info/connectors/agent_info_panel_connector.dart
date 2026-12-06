@@ -36,9 +36,13 @@ class NativeAgentInfoPanelConnector extends ConsumerWidget {
     final activity = ref.watch(
       threadSessionStoreProvider(threadId).select((state) => state.activity),
     );
-    final agents = ref.watch(
-      projectStoreProvider.select((state) => state.agents),
+    final sessionId = ref.watch(
+      threadMetadataStoreProvider(threadId)
+          .select((state) => state.frame?.row?.sessionId),
     );
+    final agents = sessionId == null
+        ? null
+        : ref.watch(sessionAgentsProvider(sessionId));
     return _AgentInfoQuery(
       request: (client, threadId, metadata),
       read: () => client.readThreadAgentInfo(threadId),

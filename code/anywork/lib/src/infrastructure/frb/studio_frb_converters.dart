@@ -39,6 +39,11 @@ ProductTopicEventPayload _productPayloadFromFrb(
   return switch (payload) {
     frb.BridgeProductEventPayload_ProjectDirectoryChanged(:final field0) =>
       ProjectDirectoryChangedPayload(_projectDirectoryFromFrb(field0)),
+    frb.BridgeProductEventPayload_SessionAgentsChanged(:final field0) =>
+      SessionAgentsChangedPayload(
+        field0.sessionId,
+        _agentDirectoryFromFrb(field0.directory),
+      ),
     frb.BridgeProductEventPayload_AgentDirectoryChanged(:final field0) =>
       AgentDirectoryChangedPayload(_agentDirectoryFromFrb(field0)),
     frb.BridgeProductEventPayload_SettingsConfigStateChanged(:final field0) =>
@@ -128,6 +133,8 @@ ProductTopic _productTopicFromBridge(frb_topic_types.BridgeProductTopic topic) {
   return switch (topic) {
     frb_topic_types.BridgeProductTopic_ProjectDirectory() =>
       const ProjectDirectoryTopic(),
+    frb_topic_types.BridgeProductTopic_SessionAgents(:final sessionId) =>
+      SessionAgentsTopic(sessionId: sessionId),
     frb_topic_types.BridgeProductTopic_AgentDirectory() =>
       const AgentDirectoryTopic(),
     frb_topic_types.BridgeProductTopic_SettingsConfig() =>
@@ -167,6 +174,8 @@ ProductTopic _productPayloadTopicFromBridge(
   return switch (payload) {
     frb.BridgeProductEventPayload_ProjectDirectoryChanged() =>
       const ProjectDirectoryTopic(),
+    frb.BridgeProductEventPayload_SessionAgentsChanged(:final field0) =>
+      SessionAgentsTopic(sessionId: field0.sessionId),
     frb.BridgeProductEventPayload_AgentDirectoryChanged() =>
       const AgentDirectoryTopic(),
     frb.BridgeProductEventPayload_SettingsConfigStateChanged() =>
@@ -208,6 +217,8 @@ frb_topic_types.BridgeProductTopic bridgeProductTopic(ProductTopic topic) {
     ThreadDirectoryTopic() => throw UnsupportedError(
       'ThreadDirectoryTopic uses the dedicated directory observation feed',
     ),
+    SessionAgentsTopic(:final sessionId) =>
+      frb_topic_types.BridgeProductTopic.sessionAgents(sessionId: sessionId),
     AgentDirectoryTopic() =>
       const frb_topic_types.BridgeProductTopic.agentDirectory(),
     SettingsConfigTopic() =>
@@ -251,6 +262,11 @@ ProductTopicBaselineState _productBaselineFromFrb(
   return switch (baseline) {
     frb_topic_types.BridgeProductBaseline_ProjectDirectory(:final field0) =>
       ProjectDirectoryBaseline(_projectDirectoryFromFrb(field0)),
+    frb_topic_types.BridgeProductBaseline_SessionAgents(:final field0) =>
+      SessionAgentsBaseline(
+        field0.sessionId,
+        _agentDirectoryFromFrb(field0.directory),
+      ),
     frb_topic_types.BridgeProductBaseline_AgentDirectory(:final field0) =>
       AgentDirectoryBaseline(_agentDirectoryFromFrb(field0)),
     frb_topic_types.BridgeProductBaseline_SettingsConfig(:final field0) =>

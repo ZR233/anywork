@@ -1630,8 +1630,56 @@ class DemoStudioTransport extends StudioTransport
     );
   }
 
-  AgentDirectoryState _demoAgentDirectory() =>
-      AgentDirectoryState.fromState(state: _demoInitialResource());
+  AgentDirectoryState _demoAgentDirectory({String? sessionId}) =>
+      AgentDirectoryState(
+        revision: _threadDirectoryRevision,
+        values: [
+          for (final row in _demoAllRows())
+            if (sessionId == null || row.sessionId == sessionId)
+              StudioAgentView(
+                agentId: row.agentId,
+                sessionId: row.sessionId,
+                threadId: row.threadId,
+                parentAgentId: row.parentAgentId,
+                role: row.role,
+                delegationMode: row.delegationMode,
+                delegationPreference: row.delegationPreference,
+                task: row.title,
+                updatedAt: row.updatedAt,
+                activity: switch (row.backend) {
+                  NativeAgentBackendView(:final status) =>
+                    NativeStudioAgentActivity(
+                      state: switch (status) {
+                        ThreadStatusView.closing => const ClosingStudioAgent(),
+                        ThreadStatusView.closed => const ClosedStudioAgent(),
+                        ThreadStatusView.closeFailed =>
+                          const CloseFailedStudioAgent(),
+                        _ => const IdleStudioAgent(),
+                      },
+                    ),
+                  AcpAgentBackendView() => const AcpStudioAgentActivity(
+                    explicitlyClosed: false,
+                  ),
+                },
+              ),
+        ],
+      );
+
+  void _notifyAgentDirectory(String sessionId) {
+    if (_topicSinks.containsKey(SessionAgentsTopic(sessionId: sessionId))) {
+      _publishProductPayload(
+        SessionAgentsChangedPayload(
+          sessionId,
+          _demoAgentDirectory(sessionId: sessionId),
+        ),
+      );
+    }
+    if (_topicSinks.containsKey(const AgentDirectoryTopic())) {
+      _publishProductPayload(
+        AgentDirectoryChangedPayload(_demoAgentDirectory()),
+      );
+    }
+  }
 
   RecoveryStateSnapshot _demoRecoveryState() =>
       RecoveryStateSnapshot.fromState(state: _demoInitialResource());
@@ -3761,6 +3809,7 @@ class DemoStudioTransport extends StudioTransport
         removed: const [],
       ),
     );
+    _notifyAgentDirectory(_demoSessionIdOf(thread));
   }
 
   /// 配置级 Profiles 变化同样发布 typed topic 事实（保存命令返回 Settings snapshot，
@@ -4021,6 +4070,7 @@ class DemoStudioTransport extends StudioTransport
         removed: deletedThreadIds,
       ),
     );
+    _notifyAgentDirectory(threadId);
     return DeleteThreadCommandReply(
       result: DeleteThreadResult(
         deletedRootId: threadId,
@@ -4932,6 +4982,10 @@ class DemoStudioTransport extends StudioTransport
       ),
       ThreadDirectoryTopic() => ThreadDirectoryBaseline(_demoThreadDirectory()),
       AgentDirectoryTopic() => AgentDirectoryBaseline(_demoAgentDirectory()),
+      SessionAgentsTopic(:final sessionId) => SessionAgentsBaseline(
+        sessionId,
+        _demoAgentDirectory(sessionId: sessionId),
+      ),
       SettingsConfigTopic() => SettingsConfigBaseline(_demoSettingsState()),
       ModelCatalogTopic() => ModelCatalogBaseline(_demoSettingsState()),
       RecoveryTopic() => RecoveryBaseline(_demoRecoveryState()),
@@ -4971,6 +5025,7 @@ class DemoStudioTransport extends StudioTransport
       ProjectDirectoryBaseline(:final state) => state.revision,
       ThreadDirectoryBaseline(:final page) => page.revision,
       AgentDirectoryBaseline(:final state) => state.revision,
+      SessionAgentsBaseline(:final state) => state.revision,
       SettingsConfigBaseline(:final state) => state.revision,
       ModelCatalogBaseline(:final state) => state.modelCatalogRevision,
       RecoveryBaseline(:final state) => state.revision,

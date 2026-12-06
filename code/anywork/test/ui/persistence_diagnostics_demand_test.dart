@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
+import 'package:anywork/src/features/shell/shell_view.dart';
 import 'package:anywork/src/features/settings/settings_mcp_tab.dart';
 import 'package:anywork/src/features/settings/settings_scope.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
@@ -18,6 +19,91 @@ import '../support/test_app_lifecycle.dart';
 import '../support/test_statistics_feed.dart';
 
 void main() {
+  testWidgets('restored child and next session only read their own members', (
+    tester,
+  ) async {
+    final transport = _SuspendedGlobalDirectoryTransport();
+    final graph = testAppGraph(
+      transport: transport,
+      clientId: 'session-member-demand-test',
+      statisticsFeed: const TestStatisticsFeedPort(),
+    );
+    final container = ProviderContainer(
+      overrides: [appGraphProvider.overrideWithValue(graph)],
+    );
+    final root = container.listen(
+      sidebarSelectedRootThreadIdProvider,
+      (_, _) {},
+    );
+    addTearDown(() async {
+      root.close();
+      container.dispose();
+      final report = await pumpClientFuture(
+        tester,
+        graph.close(budget: testCloseBudget()),
+        'close session membership test graph',
+      );
+      expect(report.complete, isTrue);
+    });
+    // Install the selected child before bootstrapping and use the ordinary
+    // visible desktop conversation entry for its initial members.
+    graph.client.selection.restoreStartup(
+      workspaceId: 'project-local',
+      threadId: 'thread-reviewer',
+      needsOpen: false,
+    );
+    await pumpClientFuture(tester, graph.client.bootstrap(), 'child bootstrap');
+    graph.setConversationPageVisible(true);
+    await pumpClientUntil(
+      tester,
+      () => root.read() == 'thread-main',
+      'resolve root',
+    );
+    await pumpClientUntil(
+      tester,
+      () =>
+          graph.client.existingSessionAgents('thread-main')?.values.length == 2,
+      'read child session members',
+    );
+    expect(
+      transport.openedTopics,
+      isNot(contains(const AgentDirectoryTopic())),
+    );
+    expect(
+      graph.client
+          .existingSessionAgents('thread-main')!
+          .values
+          .map((agent) => agent.threadId),
+      unorderedEquals(['thread-main', 'thread-reviewer']),
+    );
+
+    await pumpClientFuture(
+      tester,
+      graph.client.directoryCommands.selectThread('thread-alt'),
+      'switch to different session',
+    );
+    await pumpClientUntil(
+      tester,
+      () =>
+          graph.client.existingSessionAgents('thread-alt')?.values.length ==
+              1 &&
+          graph.client.channels
+                  .activeTopicRefCountViews()['sessionAgents:thread-main'] ==
+              null,
+      'replace the session member demand',
+    );
+    final alternate = graph.client.existingSessionAgents('thread-alt');
+    graph.client.applySessionAgents(
+      'thread-main',
+      AgentDirectoryState(revision: 900),
+    );
+    expect(graph.client.existingSessionAgents('thread-alt'), same(alternate));
+    expect(
+      transport.openedTopics,
+      isNot(contains(const AgentDirectoryTopic())),
+    );
+  });
+
   testWidgets('MCP settings only acquires its catalog while visible', (
     tester,
   ) async {
@@ -262,4 +348,19 @@ final class _PersistenceTransport extends RecordingDemoTransport {
       payload: payload,
     ),
   );
+}
+
+final class _SuspendedGlobalDirectoryTransport extends RecordingDemoTransport {
+  final globalDirectory = Completer<ProductTopicObservation>();
+  final openedTopics = <ProductTopic>[];
+
+  @override
+  Future<ProductTopicObservation> openProductTopic(
+    ProductTopic topic, {
+    required ClientResourceId resourceId,
+  }) {
+    openedTopics.add(topic);
+    if (topic is AgentDirectoryTopic) return globalDirectory.future;
+    return super.openProductTopic(topic, resourceId: resourceId);
+  }
 }

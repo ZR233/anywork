@@ -40,6 +40,24 @@ impl ProductEventBus {
         Some(self.agent_directory_state_locked(index.agent_directory_entries()))
     }
 
+    pub(in crate::studio) fn read_session_agents(
+        &self,
+        session_id: &str,
+        previous: Option<u64>,
+    ) -> Option<crate::StudioSessionAgentsState> {
+        let index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if previous == Some(self.revision(&self.revisions.agent).0) {
+            return None;
+        }
+        Some(crate::StudioSessionAgentsState {
+            session_id: session_id.to_owned(),
+            directory: self.agent_directory_state_locked(index.session_agent_entries(session_id)),
+        })
+    }
+
     pub(super) fn agent_directory_state_locked(
         &self,
         agents: Vec<StudioAgentDirectoryEntry>,
@@ -84,6 +102,18 @@ impl ProductEventBus {
                 .topics
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let affected: BTreeSet<_> = changes
+                .previous
+                .values()
+                .flatten()
+                .chain(changes.upserted.iter())
+                .map(|agent| agent.session_id.as_str())
+                .collect();
+            for session_id in affected {
+                topics.notify(&crate::StudioProductTopic::SessionAgents {
+                    session_id: session_id.to_owned(),
+                });
+            }
             if topics.has_value_receivers(&topic) {
                 // Queue a revision lease, not a collection. Dequeue/materialization retains
                 // that lease even if subsequent writes overwrite the broadcast ring.

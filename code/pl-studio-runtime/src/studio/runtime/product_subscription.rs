@@ -114,6 +114,7 @@ impl PullSignal for OwnerSignal {
 
 enum OwnerQuery {
     AgentDirectory(ProductEventBus),
+    SessionAgents(ProductEventBus, String),
     Persistence(ThreadWriteBehindWriter, ThreadPersistenceCoordinator),
     PersistenceQueue(CallsStore, ThreadPersistenceCoordinator),
     McpCatalog(ConfigRuntime, crate::McpScope),
@@ -134,6 +135,12 @@ impl OwnerQuery {
                     return Ok(None);
                 };
                 State::AgentDirectory(Box::new(state))
+            }
+            Self::SessionAgents(events, session_id) => {
+                let Some(state) = events.read_session_agents(session_id, previous) else {
+                    return Ok(None);
+                };
+                State::SessionAgents(Box::new(state))
             }
             Self::Persistence(writer, coordinator) => {
                 State::Persistence(Box::new(read_persistence_state(writer, coordinator)))
@@ -519,6 +526,9 @@ impl StudioProductTopicSubscription {
             TopicSource::Owner(read) => {
                 return Ok(read.next(&self.topic).await?.map(|frame| {
                     let kind = match frame.state {
+                        StudioProductBaselineState::SessionAgents(state) => {
+                            StudioProductEventKind::SessionAgentsChanged(*state)
+                        }
                         StudioProductBaselineState::AgentDirectory(state) => {
                             StudioProductEventKind::AgentDirectoryChanged(*state)
                         }
@@ -659,6 +669,10 @@ impl StudioRuntime {
                 OwnerQuery::AgentDirectory(events.clone()),
                 OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
             )),
+            StudioProductTopic::SessionAgents { session_id } => Some((
+                OwnerQuery::SessionAgents(events.clone(), session_id.clone()),
+                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
+            )),
             StudioProductTopic::Persistence => {
                 let writer = events.persistence_writer();
                 let coordinator = self.store.thread_persistence();
@@ -767,6 +781,14 @@ impl StudioRuntime {
                         .product_events
                         .read_thread_directory_page(None, BASELINE_THREAD_PAGE_LIMIT)
                         .await?,
+                ))
+            }
+            StudioProductTopic::SessionAgents { session_id } => {
+                StudioProductBaselineState::SessionAgents(Box::new(
+                    self.agent_facility
+                        .product_events
+                        .read_session_agents(session_id, None)
+                        .expect("no prior session member revision"),
                 ))
             }
             StudioProductTopic::AgentDirectory => {

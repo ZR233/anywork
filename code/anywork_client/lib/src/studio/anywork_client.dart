@@ -515,6 +515,39 @@ class AnyworkClient {
     ],
   ).unresolved;
 
+  // Mirrors are created by actual session member demand and retired with it.
+  final _sessionAgents = <String, LatestValue<AgentDirectoryState?>>{};
+
+  LatestValue<AgentDirectoryState?> sessionAgents(String sessionId) =>
+      _sessionAgents.putIfAbsent(sessionId, () => LatestValue(null));
+
+  AgentDirectoryState? existingSessionAgents(String sessionId) =>
+      _sessionAgents[sessionId]?.value;
+
+  StudioAgentView? observedAgent(String threadId) {
+    for (final source in _sessionAgents.values) {
+      for (final agent in source.value?.values ?? const <StudioAgentView>[]) {
+        if (agent.threadId == threadId) return agent;
+      }
+    }
+    return project.state.agents?.values
+        .where((agent) => agent.threadId == threadId)
+        .firstOrNull;
+  }
+
+  void applySessionAgents(String sessionId, AgentDirectoryState state) {
+    final source = _sessionAgents[sessionId];
+    if (source == null || (source.value?.revision ?? -1) > state.revision)
+      return;
+    source.publish(state);
+  }
+
+  void retireSessionAgents(String sessionId) {
+    final source = _sessionAgents.remove(sessionId);
+    source?.publish(null);
+    source?.close();
+  }
+
   McpStore? existingMcpCatalog(McpScope scope) =>
       scope is HostMcpScope ? mcp : _mcpCatalogs[scope];
   ThreadMcpStore? existingThreadMcp(String threadId) => _threadMcp[threadId];

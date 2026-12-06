@@ -1402,14 +1402,8 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
   }
 
   /// 智能体目录里该成员行的唯一事实；未装载时为空，不据旧摘要假造成员。
-  StudioAgentView? _agentEntry(String threadId) {
-    final agents = _client.project.state.agents?.values;
-    if (agents == null) return null;
-    for (final agent in agents) {
-      if (agent.threadId == threadId) return agent;
-    }
-    return null;
-  }
+  StudioAgentView? _agentEntry(String threadId) =>
+      _client.observedAgent(threadId);
 
   /// 子会话身份只读目录行/智能体目录的 `parentAgentId`，不从 Thread 快照或
   /// 界面选择推导。

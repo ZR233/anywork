@@ -48,6 +48,8 @@ class StudioChannels {
         _client.threadLsp(threadId);
       case SkillsTopic(:final workspaceId):
         _client.skills(workspaceId);
+      case SessionAgentsTopic(:final sessionId):
+        _client.sessionAgents(sessionId);
       case SessionCostsTopic(:final sessionId):
         _client.sessionCosts(sessionId);
       case ChildInteractionsTopic(:final hostThreadId):
@@ -110,6 +112,10 @@ class StudioChannels {
       _client.retireSessionCosts(topic.sessionId);
       return;
     }
+    if (view == null && topic is SessionAgentsTopic) {
+      _client.retireSessionAgents(topic.sessionId);
+      return;
+    }
     _applyTransport(topic, DomainSyncStatus.fromConnection(view));
   }
 
@@ -121,6 +127,14 @@ class StudioChannels {
       case ProductTopicFailureFrame(:final topic, :final error):
         _markResync(topic, error: error, failed: false);
       case ProductTopicBaselineFrame() || ProductTopicDataFrame():
+        if (frame
+            case ProductTopicBaselineFrame(
+              :final topic,
+              state: SessionAgentsBaseline(:final sessionId),
+            )
+            when topic != SessionAgentsTopic(sessionId: sessionId)) {
+          return;
+        }
         if (_isStale(frame)) return;
         _reduce(frame);
     }
@@ -151,6 +165,8 @@ class StudioChannels {
         _client.project.state.projectsLoaded,
         _client.project.state.projectRevision,
       ),
+      SessionAgentsTopic(:final sessionId) =>
+        _client.existingSessionAgents(sessionId)?.revision,
       AgentDirectoryTopic() => _loaded(
         _client.project.state.agentsLoaded,
         _client.project.state.agentRevision,
@@ -221,6 +237,8 @@ class StudioChannels {
         }
       case ThreadDirectoryBaseline():
         break;
+      case SessionAgentsBaseline(:final sessionId, :final state):
+        _client.applySessionAgents(sessionId, state);
       case AgentDirectoryBaseline(:final state):
         _client.project.applyAgentDirectory(state);
       case SettingsConfigBaseline(:final state):
@@ -275,6 +293,8 @@ class StudioChannels {
         // Keep decoding the legacy topic for external consumers, but do not
         // reduce it into a second SDK directory model.
         break;
+      case SessionAgentsChangedPayload(:final sessionId, :final state):
+        _client.applySessionAgents(sessionId, state);
       case AgentDirectoryChangedPayload(:final state):
         _client.project.applyAgentDirectory(state);
       case SettingsConfigStateChangedPayload(:final state):
@@ -324,7 +344,7 @@ class StudioChannels {
         _client.project.applyProjectTransport(sync);
       case AgentDirectoryTopic():
         _client.project.applyAgentTransport(sync);
-      case ThreadDirectoryTopic():
+      case ThreadDirectoryTopic() || SessionAgentsTopic():
         break;
       case SettingsConfigTopic():
         _client.settings.applyConfigTransport(sync);
@@ -400,6 +420,7 @@ int? _incomingRevision(ProductTopicFrame frame) {
         ProjectDirectoryBaseline(:final state) => state.revision,
         ThreadDirectoryBaseline() => frameRevision,
         AgentDirectoryBaseline(:final state) => state.revision,
+        SessionAgentsBaseline(:final state) => state.revision,
         SettingsConfigBaseline(:final state) => state.revision,
         ModelCatalogBaseline(:final state) => state.modelCatalogRevision,
         RecoveryBaseline(:final state) => state.revision,
@@ -421,6 +442,7 @@ int? _incomingRevision(ProductTopicFrame frame) {
       ProjectDirectoryChangedPayload(:final state) => state.revision,
       ThreadDirectoryChangedPayload(:final revision) => revision,
       AgentDirectoryChangedPayload(:final state) => state.revision,
+      SessionAgentsChangedPayload(:final state) => state.revision,
       SettingsConfigStateChangedPayload(:final state) => state.revision,
       ModelCatalogStateChangedPayload(:final state) =>
         state.modelCatalogRevision,

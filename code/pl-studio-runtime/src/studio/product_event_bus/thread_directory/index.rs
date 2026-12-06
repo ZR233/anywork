@@ -416,6 +416,15 @@ impl ThreadDirectoryIndex {
             .collect()
     }
 
+    pub(super) fn session_agent_entries(&self, session_id: &str) -> Vec<StudioAgentDirectoryEntry> {
+        self.sessions
+            .get(session_id)
+            .into_iter()
+            .flat_map(|entry| entry.agents.keys())
+            .filter_map(|id| self.agent_directory_entry(id))
+            .collect()
+    }
+
     pub(super) fn root_thread_id(&self, session_id: &str) -> Option<&str> {
         Some(
             self.sessions

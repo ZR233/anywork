@@ -1365,6 +1365,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_send_bot_message_request(dynamic raw);
 
   @protected
+  BridgeSessionAgentsState dco_decode_box_autoadd_bridge_session_agents_state(
+    dynamic raw,
+  );
+
+  @protected
   BridgeSessionCostSnapshot dco_decode_box_autoadd_bridge_session_cost_snapshot(
     dynamic raw,
   );
@@ -3550,6 +3555,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeServiceCapabilitiesDescriptor
   dco_decode_bridge_service_capabilities_descriptor(dynamic raw);
+
+  @protected
+  BridgeSessionAgentsState dco_decode_bridge_session_agents_state(dynamic raw);
 
   @protected
   BridgeSessionCostSnapshot dco_decode_bridge_session_cost_snapshot(
@@ -7198,6 +7206,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeSessionAgentsState sse_decode_box_autoadd_bridge_session_agents_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeSessionCostSnapshot sse_decode_box_autoadd_bridge_session_cost_snapshot(
     SseDeserializer deserializer,
   );
@@ -10049,6 +10062,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeServiceCapabilitiesDescriptor
   sse_decode_bridge_service_capabilities_descriptor(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeSessionAgentsState sse_decode_bridge_session_agents_state(
     SseDeserializer deserializer,
   );
 
@@ -14417,6 +14435,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_session_agents_state(
+    BridgeSessionAgentsState self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_session_cost_snapshot(
     BridgeSessionCostSnapshot self,
     SseSerializer serializer,
@@ -17833,6 +17857,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_service_capabilities_descriptor(
     BridgeServiceCapabilitiesDescriptor self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_session_agents_state(
+    BridgeSessionAgentsState self,
     SseSerializer serializer,
   );
 
