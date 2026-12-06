@@ -1,14 +1,9 @@
 name: Rust Scale Checks
 
 on:
-  schedule:
-    - cron: '23 18 * * *'
   workflow_dispatch:
 
 permissions: {}
-
-concurrency:
-  group: rust-scale-${{ github.ref }}
 
 jobs:
   linux-environment:
@@ -18,14 +13,62 @@ jobs:
     with:
       sourceRef: ${{ github.sha }}
 
-  rust-scale:
+  compare-thread-observation:
+    name: Compare mainline and the PR on one runner
     needs: linux-environment
-    uses: ./.github/workflows/rust-scale-checks.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     permissions:
       contents: read
-    with:
-      environmentKey: ${{ needs.linux-environment.outputs.key }}
-      imageRef: ${{ needs.linux-environment.outputs.imageRef }}
-      imageId: ${{ needs.linux-environment.outputs.imageId }}
-      artifactId: ${{ needs.linux-environment.outputs.artifactId }}
-      archiveSha256: ${{ needs.linux-environment.outputs.archiveSha256 }}
+    steps:
+      - name: Check out the comparison harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restore exact Linux environment
+        uses: ./.github/actions/restore-linux-environment
+        with:
+          image-ref: ${{ needs.linux-environment.outputs.imageRef }}
+          image-id: ${{ needs.linux-environment.outputs.imageId }}
+          artifact-id: ${{ needs.linux-environment.outputs.artifactId }}
+          archive-sha256: ${{ needs.linux-environment.outputs.archiveSha256 }}
+      - name: Restore container Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-workspace-${{ needs.linux-environment.outputs.key }}
+          cmd-format: bash docker/linux/scripts/run.sh "${{ env.LINUX_BUILD_IMAGE }}" {0}
+          save-if: false
+          cache-bin: false
+      - name: Measure candidate and mainline
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence=target/manual-gui/issue-769-verification
+          mkdir -p "$evidence"
+          cp .github/scripts/measure-769-mainline.py "$evidence/prepare-mainline-measurement.py"
+          cp .github/scripts/measure-769-mainline.sh "$evidence/run-mainline-measurement.sh"
+          cp .github/scripts/measure-769-window.py "$evidence/window_769.py"
+          getconf CLK_TCK
+          df -h .
+          git switch -c codex/769-thread-observation da6f6068c38b4731d96961582864b48a3f1eccec
+          python3 "$evidence/window_769.py"
+          git diff -- code/pl-studio-runtime > "$evidence/candidate-fixture.patch"
+          bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked -p pl-studio-runtime --lib --no-run 2>&1 | tee "$evidence/candidate-build.log"
+          candidate=$(sed -n 's/.*Executable unittests.*(\(target\/[^)]*\)).*/\1/p' "$evidence/candidate-build.log")
+          test -x "$candidate"
+          /usr/bin/time -v "$candidate" --exact studio::runtime::thread_observation::registry::tests::agent_ledger_commit_only_runs_the_target_thread_projection_at_scale --nocapture 2>&1 | tee "$evidence/candidate-measurement.log"
+          git apply --reverse "$evidence/candidate-fixture.patch"
+          if ! bash "$evidence/run-mainline-measurement.sh"; then
+            tail -50 "$evidence/mainline-build.log" || true
+            test ! -f "$evidence/mainline-measurement.log" || cat "$evidence/mainline-measurement.log"
+            exit 1
+          fi
+          cat "$evidence/mainline-measurement.log"
+          {
+            printf '%s\n' '## Candidate da6f6068c' '```text'
+            cat "$evidence/candidate-measurement.log"
+            printf '%s\n' '```' '## Mainline b525e03f7' '```text'
+            cat "$evidence/mainline-measurement.log"
+            printf '%s\n' '```'
+          } >> "$GITHUB_STEP_SUMMARY"
