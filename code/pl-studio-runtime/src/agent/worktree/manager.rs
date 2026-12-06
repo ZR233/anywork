@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{WorktreeBackend, WorktreeCreateFailure, WorktreeError, WorktreeStatus};
+use super::{
+    RegisteredWorktree, WorktreeBackend, WorktreeCreateFailure, WorktreeError, WorktreeStatus,
+};
 
 const WORKTREE_DIR: &str = ".anywork/worktrees";
 pub const SESSION_WORKTREE_LEAF: &str = "session";
@@ -214,18 +216,18 @@ impl WorktreeManager {
         Ok(())
     }
 
-    /// Returns (checkout exists, registration exists). Missing checkouts may retain a Git
-    /// registration; only explicit destructive authorization may reconcile that state.
+    /// Returns checkout presence and the exact registration. A missing checkout may retain
+    /// a registration, but cannot supply the checkout identity needed to override its lock.
     async fn inspect_identity(
         &self,
         handle: &WorktreeHandle,
-    ) -> Result<(bool, bool), WorktreeError> {
+    ) -> Result<(bool, Option<RegisteredWorktree>), WorktreeError> {
         self.validate_handle(handle)?;
         let exists = self
             .backend
             .path_exists(&self.repo_root, &handle.path)
             .await?;
-        let registered = self.registered_worktrees().await?;
+        let mut registered = self.registered_worktrees().await?;
         let target = super::git_path::resolved_git_path(
             &handle.path.to_string_lossy(),
             &self.repo_root.to_string_lossy(),
@@ -233,12 +235,13 @@ impl WorktreeManager {
         .ok_or_else(|| {
             WorktreeError::IdentityMismatch("managed path cannot be normalized".into())
         })?;
-        let registration = registered.iter().find(|entry| {
+        let registration_index = registered.iter().position(|entry| {
             super::git_path::resolved_git_path(&entry.path, &self.repo_root.to_string_lossy())
                 .as_deref()
                 == Some(target.as_str())
         });
         if exists {
+            let registration = registration_index.map(|index| &registered[index]);
             if registration.is_none_or(|entry| entry.prunable) {
                 let matched_prunable = registration
                     .map(|entry| entry.prunable)
@@ -297,7 +300,10 @@ impl WorktreeManager {
                 ));
             }
         }
-        Ok((exists, registration.is_some()))
+        Ok((
+            exists,
+            registration_index.map(|index| registered.swap_remove(index)),
+        ))
     }
 
     pub(crate) async fn child_cleanup_site(
@@ -311,7 +317,7 @@ impl WorktreeManager {
             } else {
                 None
             },
-            registered,
+            registered.is_some(),
         ))
     }
 
@@ -326,7 +332,7 @@ impl WorktreeManager {
         } else {
             None
         };
-        Ok((head, registered))
+        Ok((head, registered.is_some()))
     }
 
     pub(crate) async fn validate_child_delivery(
@@ -415,7 +421,7 @@ impl WorktreeManager {
             ));
         }
         let (exists, registered) = self.inspect_identity(handle).await?;
-        if exists || registered {
+        if exists || registered.is_some() {
             return Err(WorktreeError::IdentityMismatch(
                 "closed child path or exact registration is present; replacement preserved".into(),
             ));
@@ -423,12 +429,29 @@ impl WorktreeManager {
         Ok(())
     }
 
-    /// The single physical removal boundary. No branch deletion, recursive filesystem fallback,
-    /// double force or repository-wide prune is permitted. The caller durably owns cleanup intent.
+    /// Ordinary cleanup never overrides a Git worktree lock.
     pub async fn cleanup(
         &self,
         handle: &WorktreeHandle,
         policy: WorktreeCleanupPolicy,
+    ) -> Result<(), WorktreeError> {
+        self.cleanup_with_authority(handle, policy, false).await
+    }
+
+    /// The permanent deletion caller durably owns the verified checkout and removal intent.
+    pub(crate) async fn permanently_delete(
+        &self,
+        handle: &WorktreeHandle,
+    ) -> Result<(), WorktreeError> {
+        self.cleanup_with_authority(handle, WorktreeCleanupPolicy::Discard, true)
+            .await
+    }
+
+    async fn cleanup_with_authority(
+        &self,
+        handle: &WorktreeHandle,
+        policy: WorktreeCleanupPolicy,
+        permit_locked_checkout: bool,
     ) -> Result<(), WorktreeError> {
         let (exists, registered) = self.inspect_identity(handle).await?;
         if policy == WorktreeCleanupPolicy::Safe {
@@ -442,7 +465,12 @@ impl WorktreeManager {
                 ));
             }
         }
-        if exists || registered {
+        if permit_locked_checkout && exists && registered.as_ref().is_some_and(|entry| entry.locked)
+        {
+            self.backend
+                .remove_locked(&self.repo_root, &handle.path)
+                .await?;
+        } else if exists || registered.is_some() {
             self.backend
                 .remove(
                     &self.repo_root,
@@ -452,7 +480,7 @@ impl WorktreeManager {
                 .await?;
         }
         let (exists, registered) = self.inspect_identity(handle).await?;
-        if exists || registered {
+        if exists || registered.is_some() {
             return Err(WorktreeError::IdentityMismatch(
                 "cleanup did not remove the managed checkout and registration".into(),
             ));

@@ -77,6 +77,20 @@ pub trait WorktreeBackend: fmt::Debug + Send + Sync {
         force: bool,
     ) -> BoxFuture<'a, Result<(), WorktreeError>>;
 
+    /// Removes a verified locked checkout only under explicit permanent deletion authority.
+    fn remove_locked<'a>(
+        &'a self,
+        _repo_root: &'a Path,
+        _target_path: &'a Path,
+    ) -> BoxFuture<'a, Result<(), WorktreeError>> {
+        async {
+            Err(WorktreeError::InvalidResource(
+                "worktree backend does not support permanent removal of a locked checkout".into(),
+            ))
+        }
+        .boxed()
+    }
+
     /// Lists the worktrees this repository has registered, as Git itself reports them.
     ///
     /// This is the repository's own identity statement: an expected directory alone cannot prove
@@ -163,6 +177,18 @@ impl ExecutorWorktreeBackend {
 
     async fn run_git(&self, cwd: &Path, args: &[String]) -> Result<ExecutionOutput, WorktreeError> {
         checked_output(args, self.run_git_output(cwd, args).await?)
+    }
+
+    async fn remove_worktree(
+        &self,
+        repo_root: &Path,
+        target_path: &Path,
+        force_flags: &[&str],
+    ) -> Result<(), WorktreeError> {
+        let mut args = vec!["worktree".into(), "remove".into()];
+        args.extend(force_flags.iter().map(|flag| (*flag).to_owned()));
+        args.push(self.path(target_path)?.as_str().into());
+        self.run_git(repo_root, &args).await.map(|_| ())
     }
 }
 
@@ -398,15 +424,17 @@ impl WorktreeBackend for ExecutorWorktreeBackend {
         target_path: &'a Path,
         force: bool,
     ) -> BoxFuture<'a, Result<(), WorktreeError>> {
-        async move {
-            let mut args = vec!["worktree".to_string(), "remove".to_string()];
-            if force {
-                args.push("--force".to_string());
-            }
-            args.push(self.path(target_path)?.as_str().into());
-            self.run_git(repo_root, &args).await.map(|_| ())
-        }
-        .boxed()
+        let flags: &[&str] = if force { &["--force"] } else { &[] };
+        self.remove_worktree(repo_root, target_path, flags).boxed()
+    }
+
+    fn remove_locked<'a>(
+        &'a self,
+        repo_root: &'a Path,
+        target_path: &'a Path,
+    ) -> BoxFuture<'a, Result<(), WorktreeError>> {
+        self.remove_worktree(repo_root, target_path, &["--force", "--force"])
+            .boxed()
     }
 
     fn worktree_list<'a>(
@@ -559,6 +587,7 @@ pub(super) fn git_common_dir_args() -> Vec<String> {
 /// The repository's registration identity; mutable HEAD/branch state is irrelevant here.
 pub(crate) struct RegisteredWorktree {
     pub path: String,
+    pub locked: bool,
     /// Git reports a worktree whose directory is gone as `prunable`: it is a stale registration, not a
     /// site that may be reused.
     pub prunable: bool,
@@ -573,15 +602,22 @@ pub(crate) fn registered_worktrees(stdout: &str) -> Vec<RegisteredWorktree> {
     for block in stdout.split("\n\n") {
         let mut path = None;
         let mut prunable = false;
+        let mut locked = false;
         for line in block.lines() {
             if let Some(value) = line.strip_prefix("worktree ") {
                 path = Some(value.trim().to_string());
             } else if line.trim() == "prunable" || line.starts_with("prunable ") {
                 prunable = true;
+            } else if line == "locked" || line.starts_with("locked ") {
+                locked = true;
             }
         }
         if let Some(path) = path {
-            worktrees.push(RegisteredWorktree { path, prunable });
+            worktrees.push(RegisteredWorktree {
+                path,
+                prunable,
+                locked,
+            });
         }
     }
     worktrees

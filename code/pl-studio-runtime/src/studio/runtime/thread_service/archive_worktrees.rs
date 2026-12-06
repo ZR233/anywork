@@ -122,10 +122,14 @@ impl StudioRuntime {
             intent.changed()?;
             self.store.save_thread_archive(&intent).await?;
             *operation = intent;
-            if let Err(error) = manager
-                .cleanup(&handle, WorktreeCleanupPolicy::Discard)
-                .await
-            {
+            let result = if deleting {
+                manager.permanently_delete(&handle).await
+            } else {
+                manager
+                    .cleanup(&handle, WorktreeCleanupPolicy::Discard)
+                    .await
+            };
+            if let Err(error) = result {
                 // A real Git refusal consumes no authority. Transport/exit uncertainty leaves
                 // removal_started durable, so restart cannot remove a replacement checkout.
                 if crate::studio::thread_factory::worktree_removal_definitely_refused(&error)

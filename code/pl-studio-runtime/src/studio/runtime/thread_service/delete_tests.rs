@@ -3272,6 +3272,80 @@ mod recovery {
     }
 
     #[tokio::test]
+    async fn permanent_delete_removes_only_its_locked_worktrees_and_preserves_refs() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let _endpoint = configure(&home).await?;
+        let repository = temp.path().join("repository");
+        repository_fixture(&repository).await?;
+        let repository = dunce::canonicalize(repository)?;
+        let runtime = StudioRuntime::initialize(options(&home)).await?;
+        let project = runtime.open_project(&repository).await?;
+        let root = runtime
+            .create_thread_with_id("locked-root", &project.id, "root")
+            .await?;
+
+        let neighbor = temp.path().join("neighbor");
+        let neighbor_path = neighbor.to_str().context("neighbor fixture path")?;
+        git_fixture(
+            &repository,
+            &["worktree", "add", "-b", "unrelated", neighbor_path],
+        )
+        .await?;
+        git_fixture(&repository, &["worktree", "lock", neighbor_path]).await?;
+        tokio::fs::write(neighbor.join("keep"), b"unrelated worktree").await?;
+        let list_args = ["worktree", "list", "--porcelain"];
+        let ref_args = ["for-each-ref", "--format=%(refname):%(objectname)"];
+        let outside_registrations = git_fixture(&repository, &list_args).await?;
+
+        let paths = private_worktrees(
+            &runtime,
+            &repository,
+            &project.id,
+            &root.id,
+            &["locked-without-reason", "locked-with-reason"],
+        )
+        .await?;
+        git_fixture(
+            &repository,
+            &["worktree", "lock", paths[0].to_str().unwrap()],
+        )
+        .await?;
+        git_fixture(
+            &repository,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "fixture",
+                paths[1].to_str().unwrap(),
+            ],
+        )
+        .await?;
+        let original_refs = git_fixture(&repository, &ref_args).await?;
+
+        let reply = runtime
+            .delete_thread("delete-locked-worktrees".into(), root.id.clone())
+            .await?
+            .context("permanent delete reply")?;
+        assert_eq!(reply.result.deleted_root_id, root.id);
+        for path in paths {
+            assert!(!path.exists(), "owned checkout still exists: {path:?}");
+        }
+        assert_eq!(
+            git_fixture(&repository, &list_args).await?,
+            outside_registrations
+        );
+        assert_eq!(git_fixture(&repository, &ref_args).await?, original_refs);
+        assert_eq!(
+            tokio::fs::read(neighbor.join("keep")).await?,
+            b"unrelated worktree"
+        );
+        runtime.shutdown_runtime().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn permanent_delete_progress_failure_keeps_multiple_worktrees_retryable() -> Result<()> {
         for flag in ["removalStarted", "cleaned"] {
             let temp = tempfile::tempdir()?;
