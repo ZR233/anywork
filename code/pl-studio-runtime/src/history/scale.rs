@@ -598,7 +598,14 @@ async fn verify_indexed_timeline_pages(sizes: &[u64]) -> Result<()> {
             .await;
         let work = probe.finish(&store.inner.reader).await?;
         let page = page.context("timeline page failed with original bytes detached")?;
-        assert!(!page.entries.is_empty(), "{work:?}");
+        let first_entry = page.entries.first().context("timeline page is empty")?;
+        for entry in &page.entries {
+            assert_eq!(
+                entry.event.payload_json, payload,
+                "timeline event {} must return only the seeded resource reference",
+                entry.event.seq,
+            );
+        }
         assert_eq!(
             work.page_statements, 1,
             "expected exactly 1 SQL statement for timeline_page, got {}: {work:?}",
@@ -625,8 +632,8 @@ async fn verify_indexed_timeline_pages(sizes: &[u64]) -> Result<()> {
             work.page_statements, work.page_vm_steps, work.page_fullscan_steps
         );
         store.close().await?;
+        assert_separate_payload(dir.path(), &first_entry.event.payload_json).await?;
     }
-    assert_separate_payload(dir.path(), &payload).await?;
     assert_timeline_index_plans(&path).await?;
     Ok(())
 }
