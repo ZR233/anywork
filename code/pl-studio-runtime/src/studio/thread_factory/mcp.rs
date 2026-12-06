@@ -1503,15 +1503,19 @@ mod refresh_tests {
         factory.bind_resource_scope(id, resources)?;
         let connector = factory.services.mcp_connector.clone();
         let runtime = McpRuntime::new(connector);
-        let owner = standalone_mcp_owner(
-            id.into(),
-            ProducerLifetime::native(Arc::new(ThreadToolLifetime::default())),
+        let owner = ThreadMcpOwner::new(
+            OwnerMembership::native(
+                id.into(),
+                Arc::new(ThreadToolLifetime::default()),
+                factory.mcp_index.observation(id),
+            ),
             scope,
             root.into(),
             None,
             runtime.handle(),
             BTreeMap::new(),
         );
+        factory.mcp_index.register(&owner);
         resources.mcp.attach(&owner);
         Ok(owner)
     }
@@ -2776,15 +2780,20 @@ pub(crate) mod tests {
         server.server.bearer_token = Some(MCP_KEY.to_owned());
         let servers = BTreeMap::from([(server.id.clone(), server)]);
         let lifetime = Arc::new(ThreadToolLifetime::default());
-        let owner = standalone_mcp_owner(
-            "early-close-member".into(),
-            ProducerLifetime::native(lifetime.clone()),
+        let id = "early-close-member";
+        let owner = ThreadMcpOwner::new(
+            OwnerMembership::native(
+                id.into(),
+                lifetime.clone(),
+                factory.mcp_index.observation(id),
+            ),
             McpScope::Host,
             root.to_owned(),
             None,
             mcp.handle(),
             servers.clone(),
         );
+        factory.mcp_index.register(&owner);
         owner
             .runtime
             .reconcile(
