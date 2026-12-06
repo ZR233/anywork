@@ -258,7 +258,9 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
         std::fs::write(env.repo.join("unselected.txt"), UNSELECTED)?;
         let started = env.start(ThreadWorkspaceMode::Local, "display").await?;
         let thread = started.thread.id;
-        let turn = support::completed_prompt(&env.runtime, &thread, "display").await?;
+        let turn = support::completed_prompt(&env.runtime, &thread, "display")
+            .await
+            .context("initial show_files turn")?;
         let live_artifact = public_artifact(&env.runtime, &thread, &turn.id).await?;
         ensure!(live_artifact["caption"] == "selected files");
         let resource_id = |index: usize| -> Result<String> {
@@ -384,7 +386,9 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 },
             )
             .await?;
-        let archive_turn = support::completed_prompt(&env.runtime, &thread, "again").await?;
+        let archive_turn = support::completed_prompt(&env.runtime, &thread, "again")
+            .await
+            .context("archive reselection turn")?;
         let requests = env.root_provider.recorded();
         for request in &requests[calls_before_read..] {
             assert_native_catalog(&request.body)?;

@@ -54,7 +54,10 @@ pub(super) fn validate_common(event: &HistoryEvent) -> Result<usize> {
             "legacy body fields are not accepted".into(),
         ));
     }
-    validate_resource_refs(&parsed)?;
+    validate_resource_refs(
+        &parsed,
+        event.payload_schema == EVENT_SCHEMA && parsed["type"] == "tool",
+    )?;
     if event.payload_schema == EVENT_SCHEMA {
         validate_product_envelope(event)?;
     }
@@ -147,7 +150,7 @@ pub(super) fn validate_common(event: &HistoryEvent) -> Result<usize> {
         + 256)
 }
 
-fn validate_resource_refs(value: &Value) -> Result<()> {
+fn validate_resource_refs(value: &Value, tool_envelope: bool) -> Result<()> {
     match value {
         Value::Object(fields) => {
             if fields.contains_key("resourceId")
@@ -163,14 +166,17 @@ fn validate_resource_refs(value: &Value) -> Result<()> {
                     .validate()
                     .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
             } else {
-                for field in fields.values() {
-                    validate_resource_refs(field)?;
+                for (key, field) in fields {
+                    // Inline producer data is not a grant. Its sibling toolDataRef is.
+                    if !(tool_envelope && key == "toolData") {
+                        validate_resource_refs(field, false)?;
+                    }
                 }
             }
         }
         Value::Array(elements) => {
             for element in elements {
-                validate_resource_refs(element)?;
+                validate_resource_refs(element, false)?;
             }
         }
         _ => {}

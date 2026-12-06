@@ -9,9 +9,12 @@ from anywork_harbor.artifacts import sha256
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def rewrite_events(directory, events, result=None):
+def rewrite_events(directory, events, result=None, *, renumber=True):
     raw = b"".join(
-        json.dumps({**event, "eventSeq": index}, separators=(",", ":")).encode() + b"\n"
+        json.dumps(
+            {**event, "eventSeq": index} if renumber else event, separators=(",", ":")
+        ).encode()
+        + b"\n"
         for index, event in enumerate(events, 1)
     )
     (directory / "events.jsonl").write_bytes(raw)

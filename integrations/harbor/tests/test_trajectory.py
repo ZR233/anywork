@@ -15,6 +15,8 @@ def test_tree_usage_is_counted_once_with_real_spawn_reference(archive):
     assert len(trajectory.subagent_trajectories) == 1
     child = trajectory.subagent_trajectories[0]
     assert child.trajectory_id == f"{artifacts.manifest['runId']}:thread-child-1"
+    assert child.steps[0].source == "user"
+    assert child.steps[0].message == "child-export-input"
     assert (
         trajectory.steps[0].observation.results[-1].subagent_trajectory_ref[0].trajectory_id
         == child.trajectory_id
@@ -42,7 +44,8 @@ def test_unknown_tokens_do_not_trigger_harbor_zero_fallback(archive):
     assert context.model_usage == {}
     assert not context.is_empty()
     child = trajectory.subagent_trajectories[0]
-    assert child.steps[0].metrics.prompt_tokens is None
+    child_call = next(step for step in child.steps if step.llm_call_count)
+    assert child_call.metrics.prompt_tokens is None
 
 
 def test_each_call_uses_its_frozen_sent_or_reported_model(archive):
@@ -58,5 +61,6 @@ def test_each_call_uses_its_frozen_sent_or_reported_model(archive):
     trajectory = convert_run_to_atif(read_and_validate_run_artifacts(archive))
     assert trajectory.agent.model_name is None
     child = trajectory.subagent_trajectories[0]
-    assert child.steps[0].model_name == "reported-thread-child-1"
+    child_call = next(step for step in child.steps if step.llm_call_count)
+    assert child_call.model_name == "reported-thread-child-1"
     assert trajectory.steps[-1].model_name == "reported-thread-root"

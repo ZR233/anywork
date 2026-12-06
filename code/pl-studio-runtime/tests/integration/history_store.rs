@@ -1313,6 +1313,45 @@ async fn product_envelope_spills_large_fields_and_preserves_original_bytes() -> 
     );
     assert_eq!(value["content"]["other"], other);
     assert_eq!(value["content"]["third"], third);
+
+    let mut meta = event_meta("declaration", false);
+    meta.entity_kind = HistoryEntityKind::ToolCall;
+    meta.text_channel = None;
+    let tool = work_tool_event(
+        "declaration",
+        HistoryEventKind::ToolCompleted,
+        10,
+        &run.to_string(),
+        Some("turn"),
+        "discover",
+        "discover_tools",
+        "declaration",
+        meta,
+        json!({}),
+        Map::new(),
+        &resources,
+    )?;
+    let mut payload: Value = serde_json::from_str(&tool.payload_json)?;
+    let declaration = json!({"properties": {
+        "resourceId": {"type": "string"},
+        "bytes": true,
+        "mediaType": {"type": "string"}
+    }});
+    payload["toolData"] = json!({"tools": [{"outputSchema": declaration}]});
+    let mut invalid = tool.clone();
+    payload["stdoutRef"] = json!({"resourceId": {}, "bytes": {}, "mediaType": {}});
+    invalid.payload_json = payload.to_string();
+    assert!(matches!(
+        store.accept_batch(&[invalid]).await,
+        Err(HistoryError::InvalidEvent(reason)) if reason.contains("invalid resource reference")
+    ));
+    payload.as_object_mut().unwrap().remove("stdoutRef");
+    let mut tool = tool;
+    tool.payload_json = payload.to_string();
+    store.accept_batch(&[tool]).await?;
+    let saved = reader.read_event("declaration".into(), demand()).await?;
+    let saved: Value = serde_json::from_str(&saved.payload_json)?;
+    assert_eq!(saved["toolData"]["tools"][0]["outputSchema"], declaration);
     reader.close().await;
     store.close().await?;
     Ok(())

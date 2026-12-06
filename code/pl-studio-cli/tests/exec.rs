@@ -1560,6 +1560,14 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                 contents_manifest,
             } => {
                 let contents = read_contents_manifest(&export_dir, contents_manifest)?;
+                let p_bytes = std::fs::read(export_dir.join(&payload.path))?;
+                assert_eq!(p_bytes.len() as u64, payload.byte_length);
+                assert_eq!(
+                    pl_studio_runtime::export_sha256_hex(&p_bytes),
+                    payload.sha256
+                );
+                let canonical: Value = serde_json::from_slice(&p_bytes)?;
+                let inline_text = canonical["text"].as_str();
                 if ev.thread_id.as_ref() == Some(child_thread)
                     && matches!(
                         header.event.source,
@@ -1571,19 +1579,18 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                         atom.text_channel,
                         Some(pl_studio_runtime::ThreadTextChannel::ParentAgent)
                     );
-                    let body = contents
-                        .iter()
-                        .find(|content| {
-                            content.role == Some(pl_studio_runtime::ChatContentRole::Body)
-                        })
-                        .context(
-                            "child task body must be exported as an input, not model output",
-                        )?;
                     assert_eq!(
-                        std::fs::read(export_dir.join(&body.path))?,
-                        CHILD_INPUT.as_bytes()
+                        inline_text,
+                        Some(CHILD_INPUT),
+                        "child task body must be preserved in the canonical input"
                     );
                     seen_child_input = true;
+                } else {
+                    assert_ne!(
+                        inline_text,
+                        Some(CHILD_INPUT),
+                        "child task body must not be exported as model output or in another thread"
+                    );
                 }
                 if ev.thread_id.as_ref() == Some(parent_thread)
                     && let Some(tool) = &atom.tool
@@ -1595,12 +1602,6 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                     seen_spawn_completion |=
                         tool.name == "spawn_agent" && tool.call_id == spawn_call;
                 }
-                let p_bytes = std::fs::read(export_dir.join(&payload.path))?;
-                assert_eq!(p_bytes.len() as u64, payload.byte_length);
-                assert_eq!(
-                    pl_studio_runtime::export_sha256_hex(&p_bytes),
-                    payload.sha256
-                );
                 for content in contents {
                     let c_bytes = std::fs::read(export_dir.join(&content.path))?;
                     assert_eq!(c_bytes.len() as u64, content.byte_length);
@@ -1610,7 +1611,14 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                     );
                     if content.byte_length > 256 * 1024 {
                         assert_eq!(c_bytes, huge_answer.as_bytes());
-                        seen_large_blob = true;
+                        assert_eq!(content.resource_ref.byte_len(), content.byte_length);
+                        assert_eq!(
+                            canonical.pointer(&content.json_pointer),
+                            Some(&serde_json::to_value(&content.resource_ref)?),
+                            "externalized content must refer to the same resource as its canonical slot"
+                        );
+                        seen_large_blob |= ev.thread_id.as_ref() == Some(parent_thread)
+                            && content.role == Some(pl_studio_runtime::ChatContentRole::Body);
                     }
                 }
             }

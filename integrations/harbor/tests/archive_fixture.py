@@ -51,16 +51,17 @@ def write_archive(root: Path, destination: Path):
             "initialHistoryCursor": cursor(thread, 0),
         }
 
-    def completion(thread, seq, suffix, body, tool=None):
+    def completion(thread, seq, suffix, body, tool=None, *, parent_input=False):
         data = copy.deepcopy(template["data"])
         atom, header = data["atom"], data["header"]["event"]
         event_id, entity_id = f"event-{suffix}", f"entity-{suffix}"
         inference = "inference-child" if thread == "thread-child-1" else "inference-root"
+        channel = "parentAgent" if parent_input else "final"
         atom.update(
             entityId=entity_id,
             tool=tool,
             entityKind="toolCall" if tool else "text",
-            textChannel=None if tool else "final",
+            textChannel=None if tool else channel,
             singleVisibility=None if tool else "content",
         )
         header.update(
@@ -77,57 +78,48 @@ def write_archive(root: Path, destination: Path):
         header["original"].update(
             originalKind=atom["entityKind"], toolName=tool["name"] if tool else None
         )
-        payload = (
-            {
-                "contract": "anywork.event/1",
-                "type": "tool",
-                "meta": atom,
-                "data": {
-                    "invocation": {"toolCallId": tool["callId"], "name": tool["name"]},
-                    "state": {"kind": "succeeded"},
+        if parent_input:
+            header.update(
+                messageId="message-child-task",
+                source={
+                    "kind": "inboxMessage",
+                    "sourceId": "thread-root",
+                    "messageId": "message-child-task",
                 },
-                "bodies": [],
-                "turnId": header["turnId"],
-            }
-            if tool
-            else {
-                "contract": "anywork.event/1",
-                "type": "text",
-                "meta": atom,
-                "data": {"channel": "final"},
-                "bodies": [],
-                "turnId": header["turnId"],
-            }
-        )
-        entries = []
-
-        def content(key, role, raw, native_role=None, media="application/json"):
-            ref = blob(raw, media)
-            entries.append(
-                dict(
-                    bodyKey=key,
-                    nativeRef={
-                        "databaseId": f"db-{thread}",
-                        "ownerEventId": event_id,
-                        "bodyKey": key,
-                        "bodyId": f"{event_id}:{key}",
-                        "byteStart": 0,
-                        "byteLength": len(raw),
-                    },
-                    role=native_role,
-                    historyRole={"kind": role},
-                    **ref,
-                )
             )
-            return ref
-
-        data["payload"] = blob(json.dumps(payload).encode())
+        payload = {
+            "contract": "anywork.event/3",
+            "type": "tool" if tool else "text",
+            "meta": atom,
+            "data": {"channel": channel},
+            "turnId": header["turnId"],
+        }
+        entries = []
         if tool:
-            content("tool.arguments", "toolArguments", b'{"task":"analyze"}', "toolArguments")
+            payload["data"] = {
+                "invocation": {"toolCallId": tool["callId"], "name": tool["name"]},
+                "state": {"kind": "succeeded"},
+            }
+            payload["arguments"] = '{"task":"analyze"}'
             if body:
-                content("tool.result", "toolOutput", body.encode(), "toolOutput", "text/plain")
+                material = blob(body.encode(), "text/plain")
+                reference = {
+                    "resourceId": "pl.studio.resource:019a901a-2345-789a-8abc-0123456789ab",
+                    "bytes": material["byteLength"],
+                    "mediaType": "text/plain",
+                }
+                payload["result"] = reference
+                entries.append(
+                    {
+                        "jsonPointer": "/result",
+                        "resourceRef": reference,
+                        "role": "toolOutput",
+                        **material,
+                    }
+                )
         else:
-            content("body", "body", body.encode(), "body", "text/plain")
+            payload["text"] = body
+        data["payload"] = blob(json.dumps(payload).encode())
         data["contentsManifest"] = blob(
             b"".join(json.dumps(value).encode() + b"\n" for value in entries),
             "application/x-ndjson",
@@ -216,16 +208,17 @@ def write_archive(root: Path, destination: Path):
     add("agentRegistered", root_member, "thread-root")
     completion("thread-root", 1, "spawn", "", {"callId": "call-spawn-1", "name": "spawn_agent"})
     add("agentRegistered", child_member, "thread-child-1")
+    completion("thread-child-1", 1, "child-input", "child-export-input", parent_input=True)
     bill("thread-child-1", 40, 10, "0.002")
     completion(
-        "thread-child-1", 1, "child-tool", "A" * 1024, {"callId": "call-child", "name": "inspect"}
+        "thread-child-1", 2, "child-tool", "A" * 1024, {"callId": "call-child", "name": "inspect"}
     )
     completion("thread-root", 2, "root-final", result["finalText"])
     bill("thread-root", 100, 25, "0.005")
     cuts = []
     for entry in (child_member, root_member):
         thread = entry["threadId"]
-        final_cut = cursor(thread, 2 if thread == "thread-root" else 1)
+        final_cut = cursor(thread, 2)
         summary = next(x["summary"] for x in result["usage"]["byThread"] if x["threadId"] == thread)
         add(
             "threadSealed",
