@@ -115,7 +115,35 @@ void main() {
     expect(find.text(l10n.agentInfoRevision), findsOneWidget);
     expect(find.text('4/5'), findsNWidgets(2));
     expect(find.text('工作树仍有未提交的改动。'), findsOneWidget);
+    expect(find.text('Agent service failed: 工作树仍有未提交的改动。'), findsNothing);
   });
+
+  testWidgets(
+    'close keeps independent diagnostics and errors without a receipt',
+    (tester) async {
+      final fixture = toolDetailPreviewFixtures.singleWhere(
+        (fixture) => fixture.contract == 'builtin.close_agent@1',
+      );
+      final matchingDiagnostic = fixture.error!;
+      final independentDiagnostic = '$matchingDiagnostic（另有执行器故障）';
+      for (final (id, data, diagnostic) in [
+        ('independent', fixture.toolData, independentDiagnostic),
+        ('no-receipt', const ToolDataArtifactAbsent(), matchingDiagnostic),
+      ]) {
+        final item = ToolDetailPreviewFixture(
+          name: fixture.name,
+          contract: fixture.contract,
+          arguments: fixture.arguments,
+          status: 'failed',
+          toolData: data,
+          error: diagnostic,
+        ).toPresentation('preview-close-$id');
+        await tester.pumpWidget(_host(toolDetailPreviewItem(item)));
+        await tester.pumpAndSettle();
+        expect(find.text(diagnostic), findsOneWidget);
+      }
+    },
+  );
 
   testWidgets(
     'Native wait shows the report without treating cancellation as success',

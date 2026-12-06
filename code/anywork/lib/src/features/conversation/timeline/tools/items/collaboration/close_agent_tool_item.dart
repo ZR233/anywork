@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
 import '../../../../../../shared/typed_json.dart';
+import '../../../state/tool_data_value.dart';
 import '../../../state/tool_presentation.dart';
 import '../../support/agent_result_support.dart';
 import '../../support/structured_tool_adapter.dart';
@@ -136,6 +137,34 @@ class CloseAgentToolItem extends StructuredTimelineToolAdapter {
       return [ToolDetailUnavailable(l10n.timelineToolNoSemanticContent)];
     }
     return values;
+  }
+
+  @override
+  bool duplicatesStructuredDiagnostic(
+    TimelineToolItemContext context,
+    String diagnostic,
+  ) {
+    if (context.item.statusString != 'failed' ||
+        context.controller.toolData is! ToolDataArtifactPresent) {
+      return false;
+    }
+    final data = context.controller.toolData as ToolDataArtifactPresent;
+    // CloseIncomplete wraps AgentCloseOutcome.error verbatim. Match only the
+    // top-level StateError from a structured close receipt, not child errors.
+    return switch (data.value) {
+      {
+        'target': String(),
+        'agents': List(),
+        'error': {
+          'code': String(),
+          'message': final String message,
+          'retryable': bool(),
+        },
+      }
+          when message.trim().isNotEmpty =>
+        diagnostic == 'Agent service failed: $message',
+      _ => false,
+    };
   }
 
   String? _closeErrorMessage(Object? error) =>

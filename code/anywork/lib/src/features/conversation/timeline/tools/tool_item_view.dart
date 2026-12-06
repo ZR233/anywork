@@ -291,6 +291,11 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
               ),
             if (item.error case final error?
                 when error.trim().isNotEmpty &&
+                    (toolDataBody == null ||
+                        !_adapter.duplicatesStructuredDiagnostic(
+                          toolContext,
+                          error,
+                        )) &&
                     (error.trim() != item.output.trim() ||
                         outputUnavailable ||
                         !_adapter.readsOutput(

@@ -183,9 +183,10 @@ const _evaluationReceipt = {
     'comment': '已核对输入与回执。',
   },
 };
+const _cleanupMessage = '工作树仍有未提交的改动。';
 const _cleanupError = {
   'code': 'worktree_cleanup_failed',
-  'message': '工作树仍有未提交的改动。',
+  'message': _cleanupMessage,
   'retryable': true,
 };
 
@@ -411,6 +412,7 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
     contract: 'builtin.close_agent@1',
     arguments: {'target': 'agent-preview', 'evaluation': _evaluationInput},
     status: 'failed',
+    error: 'Agent service failed: $_cleanupMessage',
     toolData: const ToolDataArtifactPresent({
       'target': 'agent-preview',
       'agents': [

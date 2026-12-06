@@ -622,6 +622,13 @@ abstract class TimelineToolItemAdapter {
     ToolDataArtifact data,
   ) => decodeOutput(l10n, text);
 
+  /// Whether [diagnostic] repeats a diagnostic in the mounted tool-data body.
+  /// Only adapters that know the producer's exact diagnostic envelope opt in.
+  bool duplicatesStructuredDiagnostic(
+    TimelineToolItemContext context,
+    String diagnostic,
+  ) => false;
+
   List<ToolDetailValue> decodeOutputArtifacts(
     AppLocalizations l10n,
     Object? value,
