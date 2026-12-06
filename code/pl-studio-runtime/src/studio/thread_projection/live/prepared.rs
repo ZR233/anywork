@@ -132,6 +132,9 @@ pub(crate) fn retained_resources(
     let mut retain = |call_id: &str,
                       reference: any_agent::context::ResourceReference|
      -> Result<(), ProjectionError> {
+        crate::resource_store::resource_key(reference.id()).map_err(|error| {
+            ProjectionError::History(format!("invalid resource reference: {error}"))
+        })?;
         let key = (call_id.to_owned(), reference.id().to_owned());
         if let Some(old) = facts.get(&key) {
             if !old.same_material(&reference) {

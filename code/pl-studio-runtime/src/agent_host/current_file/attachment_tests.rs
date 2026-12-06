@@ -593,6 +593,7 @@ async fn known_attachment_decode_errors_fail_but_unrelated_opaque_stays_transpar
 async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
     use crate::agent_host::current_writer::CurrentSource;
     use crate::studio::storage::{coordinator::ThreadPersistenceCoordinator, state::StateStore};
+    use any_agent::context::ResourceReader as _;
     use std::sync::Mutex;
     let directory = tempfile::tempdir()?;
     let resources = FileResourceStore::new(directory.path().join("resources"));
@@ -636,17 +637,13 @@ async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
         .await?;
     let receipt = store.flush_current(epoch).await?;
     let path = directory.path().join(CURRENT_FILE_NAME);
-    // A later save of the same immutable reference must use the owner-local verification cache.
-    // A real cold load still revalidates the resource, even though that save succeeds.
-    std::fs::remove_file(asset_path(directory.path(), &good))?;
+    // Reusing the completed save receipt does not reopen the resource; a cold load does.
+    let good_path = asset_path(directory.path(), &good);
+    std::fs::remove_file(&good_path)?;
     assert_eq!(store.flush_current(epoch).await?, receipt);
     assert!(store.load_current().await.is_err());
-    assert_eq!(
-        resources
-            .retain_bytes(Arc::from(MATERIAL), "application/octet-stream")
-            .await?,
-        good
-    );
+    // Restore the original fixture object, not an independently retained copy.
+    std::fs::write(&good_path, MATERIAL)?;
     let original = std::fs::read(&path)?;
     for (index, slot) in [
         Slot::Input,
@@ -677,11 +674,9 @@ async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
         assert_eq!(state.receipt, Some(receipt.clone()));
         assert!(state.dirty && state.error.is_some());
         assert_eq!(store.load_current().await?.unwrap().snapshot_revision, 1);
+        assert_eq!(std::fs::read(&good_path)?, MATERIAL);
     }
-    let restored = resources
-        .retain_bytes(needed_bytes, "application/octet-stream")
-        .await?;
-    assert_eq!(restored, missing);
+    std::fs::write(asset_path(directory.path(), &missing), &needed_bytes)?;
     let saved = store.flush_current(epoch).await?;
     assert_eq!(saved.snapshot_revision, 4);
     let loaded = store.load_current().await?.unwrap();
@@ -698,6 +693,10 @@ async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
             _ => false,
         }
     }));
+    assert_eq!(
+        resources.read(missing, Default::default()).await?.as_ref(),
+        needed_bytes.as_ref()
+    );
     store
         .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
         .await?;

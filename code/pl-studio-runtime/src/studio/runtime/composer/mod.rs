@@ -11,21 +11,14 @@ use any_agent::context::ResourceReader;
 use anyhow::Result;
 
 impl StudioRuntime {
-    fn attachment_owner(
-        &self,
-        thread_id: &str,
-    ) -> Result<(
-        crate::studio::records::SessionDirectoryRecord,
-        crate::studio::records::AgentDirectoryRecord,
-    )> {
-        self.agent_facility
+    fn ensure_attachment_owner(&self, thread_id: &str) -> Result<()> {
+        let (session, member) = self
+            .agent_facility
             .product_events
             .directory_facts(thread_id)
-            .ok_or_else(|| crate::StudioError::not_found("session").into())
-    }
-
-    fn ensure_attachment_owner(&self, thread_id: &str) -> Result<()> {
-        self.attachment_owner(thread_id).map(|_| ())
+            .ok_or_else(|| crate::StudioError::not_found("session"))?;
+        self.recovery
+            .ensure_member_read_access(&member.thread_id, &session.workspace_id)
     }
 
     pub async fn list_thread_attachment_records(
@@ -52,8 +45,7 @@ impl StudioRuntime {
         thread_id: String,
         attachment_id: String,
     ) -> Result<Vec<u8>> {
-        let thread = self.read_protocol_thread(&thread_id).await?;
-        self.check_thread_read_access(&thread)?;
+        self.ensure_attachment_owner(&thread_id)?;
         if !attachment_id.starts_with(RESOURCE_ID_PREFIX) {
             return self
                 .store

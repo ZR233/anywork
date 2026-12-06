@@ -54,7 +54,6 @@ fn current_version(bytes: &[u8]) -> Result<u32> {
 #[derive(Clone, Copy)]
 pub(crate) enum CurrentRead {
     Strict,
-    ReadOnly,
     Maintenance,
 }
 
@@ -66,9 +65,22 @@ fn decode_current(
 ) -> Result<ThreadCurrent> {
     let current_error = match ThreadCurrent::from_json(bytes, thread_id) {
         Ok(current) => return Ok(current),
-        Err(error) if !matches!(mode, CurrentRead::Maintenance) => return Err(error.into()),
         Err(error) => error,
     };
+    if matches!(mode, CurrentRead::Strict) {
+        // A legacy producer field may fail current decoding before schema validation.
+        // Identify the header for the diagnostic, without interpreting the old state.
+        if let Ok(version @ 1..=3) = current_version(bytes) {
+            return Err(
+                anyhow::Error::new(current_error).context(crate::StudioError::new(
+                    crate::StudioErrorCode::Storage,
+                    format!("Current schema {version} requires explicit maintenance"),
+                    false,
+                )),
+            );
+        }
+        return Err(current_error.into());
+    }
     // Existing Current normally decodes in one pass. Inspect a legacy header only after the
     // current decoder rejects it, since legacy producer fields may fail before schema validation.
     let version = current_version(bytes)?;
@@ -280,9 +292,6 @@ impl CurrentFile {
         let Some(bytes) = self.read_bytes().await? else {
             return Ok(None);
         };
-        if matches!(mode, CurrentRead::ReadOnly) && matches!(current_version(&bytes)?, 1..=3) {
-            return Ok(None);
-        }
         let (current, bytes) = self.decode_and_verify(bytes, mode).await?;
         tracing::debug!(target: "current_work",
             thread_id = self.thread_id,
@@ -557,12 +566,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn validates_retained_assets_length_digest_and_presence_without_history() -> Result<()> {
+    async fn validates_retained_asset_length_and_presence_without_history() -> Result<()> {
+        use std::io::Read as _;
+
         let directory = tempfile::tempdir()?;
         let resources = FileResourceStore::new(directory.path().join("resources"));
+        let original_content = b"durable attachment";
         let reference = resources
             .retain_bytes(
-                Arc::from(b"durable attachment".as_slice()),
+                Arc::from(original_content.as_slice()),
                 "application/octet-stream",
             )
             .await?;
@@ -581,6 +593,12 @@ mod tests {
         .into();
         file.save(current).await?;
         assert!(file.load().await?.is_some());
+        let mut actual_content = Vec::new();
+        resources
+            .open_file(reference.clone(), CancellationToken::new())
+            .await?
+            .read_to_end(&mut actual_content)?;
+        assert_eq!(actual_content, original_content.as_slice());
         let path = directory.path().join("current.json");
         let original = std::fs::read(&path)?;
         let asset = directory.path().join("resources").join(
@@ -589,12 +607,9 @@ mod tests {
                 .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
                 .unwrap(),
         );
-        // Same length but different digest, then a length mismatch, then a missing material.
-        for changed in [b"replaced content!!".as_slice(), b"short".as_slice()] {
-            std::fs::write(&asset, changed)?;
-            assert!(file.load().await.is_err());
-            assert_eq!(std::fs::read(&path)?, original);
-        }
+        std::fs::write(&asset, b"short")?;
+        assert!(file.load().await.is_err());
+        assert_eq!(std::fs::read(&path)?, original);
         std::fs::remove_file(asset)?;
         assert!(file.load().await.is_err());
         assert_eq!(std::fs::read(path)?, original);

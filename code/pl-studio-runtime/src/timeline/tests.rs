@@ -3277,7 +3277,8 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
         assert!(
             matches!(
                 store.accept_batch(&[invalid]).await,
-                Err(crate::history::HistoryError::InvalidEvent(_))
+                Err(crate::history::HistoryError::InvalidEvent(reason))
+                    if name != "ref" || reason.contains("invalid resource reference")
             ),
             "{name}"
         );

@@ -680,15 +680,12 @@ mod tests {
         let reference: crate::resource_store::ResourceReference =
             serde_json::from_value(manifest["content"]["turn_detail"].clone())?;
         assert_eq!(reference.byte_len(), migrated.len() as u64);
-        use sha2::Digest as _;
-        assert_eq!(
-            reference.id(),
-            format!(
-                "{}{}",
-                crate::resource_store::RESOURCE_ID_PREFIX,
-                hex::encode(sha2::Sha256::digest(&migrated))
-            )
-        );
+        assert!(crate::resource_store::resource_key(reference.id()).is_ok());
+        let original_reference: crate::resource_store::ResourceReference =
+            serde_json::from_value(manifest["content"]["turn_detail.original"].clone())?;
+        assert!(crate::resource_store::resource_key(original_reference.id()).is_ok());
+        assert_ne!(reference.id(), original_reference.id());
+        assert_eq!(original_reference.byte_len(), original.len() as u64);
         assert_eq!(
             crate::studio::history_resources::read_material(
                 &resources,
@@ -715,6 +712,12 @@ mod tests {
         reader.close().await;
 
         let db = super::super::super::schema::connect(&path, true, false).await?;
+        assert_eq!(
+            super::super::super::schema::require_current(&db, thread_id)
+                .await?
+                .0,
+            database
+        );
         assert!(!super::super::table_exists(&db, "history_bodies").await?);
         assert!(!super::super::table_exists(&db, "history_body_chunks").await?);
         db.close().await?;

@@ -165,6 +165,9 @@ fn validate_resource_refs(value: &Value, tool_envelope: bool) -> Result<()> {
                 reference
                     .validate()
                     .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
+                crate::resource_store::resource_key(reference.id()).map_err(|error| {
+                    HistoryError::InvalidEvent(format!("invalid resource reference: {error}"))
+                })?;
             } else {
                 for (key, field) in fields {
                     // Inline producer data is not a grant. Its sibling toolDataRef is.

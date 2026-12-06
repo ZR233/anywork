@@ -8,8 +8,9 @@ use sea_orm::{ConnectionTrait, Database};
 
 #[tokio::test]
 async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source() -> Result<()> {
+    use crate::agent_host::current_file::CurrentFile;
     use crate::studio::thread_factory::recovery::load_current_for_recovery;
-    use any_agent::thread::current::ThreadCurrent;
+    use any_agent::thread::current::{CURRENT_SCHEMA_VERSION, ThreadCurrent};
     use pl_agent_tool::InputFormat;
     use serde_json::json;
 
@@ -24,12 +25,11 @@ async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source
     let backups = session.root().join("migration-backups");
     let backup = backups.join("current-tool-declaration-v2/current.original.json");
     std::fs::write(&path, original)?;
-    assert!(ThreadCurrent::from_json(original, &thread.id).is_err());
-    let prepared = store
-        .load_current_read_only(&thread)
-        .await?
-        .context("read-only Current")?;
-    assert_eq!(prepared.schema_version, 3);
+    assert!(store.load_current_read_only(&thread).await.is_err());
+    let file = CurrentFile::new(session.root().to_path_buf(), thread.id.clone());
+    let (prepared, exact) = file.prepare_legacy(original.to_vec()).await?;
+    assert_eq!(exact, original.as_slice());
+    assert_eq!(prepared.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(prepared.snapshot_revision, 23);
     let offered = &prepared.model_call.as_ref().unwrap().tools[0];
     assert_eq!(offered.tool_id, "offered-internal");
@@ -94,8 +94,8 @@ async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() ->
     let thread = test_thread("legacy-current-recovery");
     super::storage_fault_tests::register_test_thread(&store, &thread).await?;
     let session = store.registered_session_paths(&thread.id)?;
-    let mut legacy =
-        serde_json::to_value(ThreadCurrent::new(thread.id.clone(), RuntimeEpoch::new()))?;
+    let before = ThreadCurrent::new(thread.id.clone(), RuntimeEpoch::new());
+    let mut legacy = serde_json::to_value(&before)?;
     legacy["schemaVersion"] = 1.into();
     legacy["snapshotRevision"] = 19.into();
     legacy["state"]["discoveredTools"] = serde_json::json!([{
@@ -103,28 +103,35 @@ async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() ->
             "content": r#"{"kind":"custom","name":"old","description":"Original","format":{"type":"text"}}"#}
     }]);
     let original = serde_json::to_vec_pretty(&legacy)?;
+    let backup = session
+        .root()
+        .join("migration-backups/current-tool-result-v1/current.original.json");
     std::fs::create_dir_all(session.root())?;
     std::fs::write(session.current_file(), &original)?;
     assert!(store.load_current_read_only(&thread).await.is_err());
+    assert_eq!(std::fs::read(session.current_file())?, original);
+    assert!(!backup.exists());
 
     let recovered = load_current_for_recovery(&store, &thread)
         .await?
         .context("missing legacy Current")?;
     assert_eq!(recovered.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(recovered.snapshot_revision, 19);
+    assert_eq!(recovered.saved_runtime_epoch, before.saved_runtime_epoch);
+    assert_eq!(recovered.state.context, before.state.context);
     assert_eq!(recovered.state.discovered_tools[0].definition.name(), "old");
-    assert_eq!(
-        std::fs::read(
-            session
-                .root()
-                .join("migration-backups/current-tool-result-v1/current.original.json")
-        )?,
-        original
-    );
     let published = std::fs::read(session.current_file())?;
+    assert_eq!(std::fs::read(&backup)?, original);
     assert!(load_current_for_recovery(&store, &thread).await?.is_some());
     assert_eq!(std::fs::read(session.current_file())?, published);
+    assert_eq!(std::fs::read(backup)?, original);
     assert!(!session.history_database().exists());
+    assert!(
+        store
+            .thread_persistence()
+            .conversation_store(&thread.id)
+            .is_none()
+    );
     Ok(())
 }
 

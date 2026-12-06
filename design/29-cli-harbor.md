@@ -100,7 +100,7 @@ SIGINT/SIGTERM 锁存第一个信号；重复信号不启动第二个关闭所�
 
 - `run.json` 在运行时初始化及获取运行锁前原子写入，之后保持不变。它记录构建身份、解析后的调用参数、技能搜索策略，以及用户配置模式下初始配置、角色和模式文件的逻辑名称与 SHA-256；临时模式不读取这些文件，`configInputs` 为空，模型来源保留在真实成员与调用事件中。可选的 `redactedSummary` 保持 `null`：配置允许命令参数、网址及扩展字段，按键名删除敏感项不足以保证凭据保密，因此不复制配置正文、凭据存储或环境变量值。
 - `events.jsonl` 由单个写入任务按连续 `eventSeq` 追加。它覆盖运行开始、成员登记、冻结技能来源、调用账单、History 原件、执行生命周期、线程封口与运行封口。`source` 保留可用的 History event/seq、effect、Turn、attempt、tool call 与 Current owner/revision；文件次序不代替跨线程因果关系，未知值继续为空。
-- `Completion` 保留 canonical History 事件头、typed atom、原件 blob `payload` 与资源目录 blob `contentsManifest`。HistoryReader 按固定 cut 以最多 128 个 canonical events 一页流式枚举；payload、metadata 与资源字节按最多 64 KiB 范围复制。原件正文在 `/text`：短正文可内联，外置正文以 `ResourceReference` 指向资源，并按同一 `jsonPointer` 列入 NDJSON 清单；清单只列外置资源，允许为空，不内联到小头。清单条目使用 `resourceRef` 关联会话资源，材料身份与读取边界见 [17.26](./17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移)。
+- `Completion` 保留 canonical History 事件头、typed atom、原件 blob `payload` 与资源目录 blob `contentsManifest`。HistoryReader 按固定 cut 以最多 128 个 canonical events 一页流式枚举；payload、metadata 与资源字节按最多 64 KiB 范围复制。普通文本正文在 `/text`：短正文可内联，外置正文以 `ResourceReference` 指向资源，并按同一 `jsonPointer` 列入 NDJSON 清单；清单只列外置资源，允许为空，不内联到小头。清单条目使用 `resourceRef` 关联会话资源，材料身份与读取边界见 [17.26](./17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移)。
 - `contents/<sha256>.bin` 保存本次实际读出的原件、清单和资源字节；History 原件身份、来源及原生工具已截断的事实继续保留。重复内容核对长度与哈希，冲突或符号链接越界明确失败。History 事件逐页处理，不在内存中累计整次运行的原件或所有原始账单。
 - `result.json` 在原生关闭返回后原子写入，是唯一最终完成标记。它保留执行终态、最终退出码、最终助手文本、独立的轨迹／用量／费用完整性、事件文件哈希、原生关闭报告和原始执行错误。缺少封口或最终标记的产物不能被判为完整；消费端的坏行、缺失内容及哈希验证由 Harbor 适配器验证。
 
