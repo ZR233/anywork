@@ -1,5 +1,7 @@
 # Studio Runtime 重构台账
 
+[第 17 阶段最终审计](studio-runtime-final.md) 记录实际退役路径、最终所有权、统一计量和验收。本文保留第 01 阶段的原始审查与 #751 复查。
+
 第 01 阶段（[#727](https://github.com/ZR233/anywork/issues/727)，总约束 [#726](https://github.com/ZR233/anywork/issues/726)）的原始审查输入是 `976654bd9a5c862b944ab5a1d0b90b5df4abb541`。交付对照基于最新同步的主线 `ab12631770f13d890fcadbb1c67aac212113a4fc`；期间 #723 新增 MiniMax，不能把它的增长归给本 PR。这是审查记录，不另行定义产品契约。下面的路径和符号用于追踪所有权；后续阶段应先核对提交版本，再用同一口径更新实际删减、迁移和待查事项。
 
 ## 正常入口与所有权

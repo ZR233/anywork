@@ -44,6 +44,19 @@ struct PersistedAcpWorkflow {
     state: WorkflowSessionState,
 }
 
+impl PersistedAcpWorkflow {
+    fn machine(&self) -> Result<WorkflowMachine, AcpWorkflowPlanError> {
+        let registered = self
+            .saved_mode
+            .registered()
+            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
+        let binding = registered
+            .workflow_binding()
+            .ok_or_else(|| AcpWorkflowPlanError("Selected Mode has no workflow graph".into()))?;
+        Ok(WorkflowMachine::new(binding, self.state.clone()))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub(crate) struct AcpWorkflowPlanError(pub String);
@@ -64,6 +77,12 @@ struct AcpWorkflowStateInner {
 }
 
 impl AcpWorkflowStateInner {
+    fn workflow(&self) -> Result<&PersistedAcpWorkflow, AcpWorkflowPlanError> {
+        self.workflow
+            .as_ref()
+            .ok_or_else(|| AcpWorkflowPlanError("ACP agent has no active workflow".into()))
+    }
+
     fn ensure_confirmed(&self) -> Result<()> {
         ensure!(
             self.unconfirmed_write.is_none(),
@@ -420,44 +439,11 @@ impl AcpWorkflowPlanOwner {
         identity: WorkflowOperation,
         argument_hash: String,
     ) -> Result<Value, AcpWorkflowPlanError> {
-        let modes = self.thread_modes.snapshot();
-        self.commit_record(move |guard| {
-            ensure!(
-                guard.active_interaction().is_none(),
-                "Wait for the active ACP interaction before advancing the workflow"
-            );
-            let workflow = guard
-                .workflow
-                .as_ref()
-                .ok_or_else(|| AcpWorkflowPlanError("ACP agent has no active workflow".into()))?;
-            let registered = workflow
-                .saved_mode
-                .registered()
-                .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-            let binding = registered.workflow_binding().ok_or_else(|| {
-                AcpWorkflowPlanError("Selected Mode has no workflow graph".into())
-            })?;
-            let mut machine = WorkflowMachine::new(binding, workflow.state.clone());
-            let response = machine
-                .apply_transition(
-                    input,
-                    &identity,
-                    argument_hash,
-                    crate::studio::unix_seconds(),
-                )
-                .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-            let next = machine.into_state();
-            let value = serde_json::to_value(&response)
-                .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-            if next == workflow.state {
-                return Ok(PreparedRecord::Ready(value));
-            }
-            let mut updated = workflow.clone();
-            updated.state = next;
-            write_workflow(&guard.plan, updated, &modes, true, value)
-        })
+        self.mutate_workflow(
+            "Wait for the active ACP interaction before advancing the workflow",
+            move |machine, now| machine.apply_transition(input, &identity, argument_hash, now),
+        )
         .await
-        .map_err(|err| AcpWorkflowPlanError(err.to_string()))
     }
 
     pub(crate) async fn workflow_restart(
@@ -466,35 +452,26 @@ impl AcpWorkflowPlanOwner {
         identity: WorkflowOperation,
         argument_hash: String,
     ) -> Result<Value, AcpWorkflowPlanError> {
+        self.mutate_workflow(
+            "Wait for the active ACP interaction before restarting the workflow",
+            move |machine, now| machine.apply_restart(input, &identity, argument_hash, now),
+        )
+        .await
+    }
+
+    async fn mutate_workflow<T: Serialize>(
+        &self,
+        interaction_error: &'static str,
+        apply: impl FnOnce(&mut WorkflowMachine, i64) -> Result<T, crate::PureError> + Send + 'static,
+    ) -> Result<Value, AcpWorkflowPlanError> {
         let modes = self.thread_modes.snapshot();
         self.commit_record(move |guard| {
-            ensure!(
-                guard.active_interaction().is_none(),
-                "Wait for the active ACP interaction before restarting the workflow"
-            );
-            let workflow = guard
-                .workflow
-                .as_ref()
-                .ok_or_else(|| AcpWorkflowPlanError("ACP agent has no active workflow".into()))?;
-            let registered = workflow
-                .saved_mode
-                .registered()
-                .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-            let binding = registered.workflow_binding().ok_or_else(|| {
-                AcpWorkflowPlanError("Selected Mode has no workflow graph".into())
-            })?;
-            let mut machine = WorkflowMachine::new(binding, workflow.state.clone());
-            let response = machine
-                .apply_restart(
-                    input,
-                    &identity,
-                    argument_hash,
-                    crate::studio::unix_seconds(),
-                )
-                .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
+            ensure!(guard.active_interaction().is_none(), "{interaction_error}");
+            let workflow = guard.workflow()?;
+            let mut machine = workflow.machine()?;
+            let response = apply(&mut machine, crate::studio::unix_seconds())?;
             let next = machine.into_state();
-            let value = serde_json::to_value(&response)
-                .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
+            let value = serde_json::to_value(&response)?;
             if next == workflow.state {
                 return Ok(PreparedRecord::Ready(value));
             }
@@ -511,18 +488,7 @@ impl AcpWorkflowPlanOwner {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let wf = guard
-            .workflow
-            .as_ref()
-            .ok_or_else(|| AcpWorkflowPlanError("ACP agent has no active workflow".into()))?;
-        let registered = wf
-            .saved_mode
-            .registered()
-            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        let binding = registered
-            .workflow_binding()
-            .ok_or_else(|| AcpWorkflowPlanError("Selected Mode has no workflow graph".into()))?;
-        Ok(WorkflowMachine::new(binding, wf.state.clone()))
+        guard.workflow()?.machine()
     }
 
     async fn persist_workflow(&self) -> Result<()> {
@@ -693,35 +659,11 @@ impl PlanHost for AcpWorkflowPlanOwner {
     type Error = AcpWorkflowPlanError;
 
     async fn current(&self, _context: Self::Context) -> Result<PlanSnapshot, Self::Error> {
-        self.repair_persistence()
-            .await
-            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .ensure_confirmed()
-            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        let plan = Plan::from_record(guard.plan.clone())
-            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        Ok(plan.snapshot())
+        Ok(self.confirmed_plan().await?.snapshot())
     }
 
     async fn next(&self, _context: Self::Context) -> Result<PlanNextResponse, Self::Error> {
-        self.repair_persistence()
-            .await
-            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .ensure_confirmed()
-            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        let plan = Plan::from_record(guard.plan.clone())
-            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        Ok(plan.next())
+        Ok(self.confirmed_plan().await?.next())
     }
 
     async fn history(
@@ -729,19 +671,7 @@ impl PlanHost for AcpWorkflowPlanOwner {
         args: PlanHistoryArgs,
         _context: Self::Context,
     ) -> Result<PlanHistoryResponse, Self::Error> {
-        self.repair_persistence()
-            .await
-            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .ensure_confirmed()
-            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        let plan = Plan::from_record(guard.plan.clone())
-            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
-        Ok(plan.history(args.limit))
+        Ok(self.confirmed_plan().await?.history(args.limit))
     }
 
     async fn transition(
@@ -759,6 +689,20 @@ impl PlanHost for AcpWorkflowPlanOwner {
 }
 
 impl AcpWorkflowPlanOwner {
+    async fn confirmed_plan(&self) -> Result<Plan, AcpWorkflowPlanError> {
+        self.repair_persistence()
+            .await
+            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .ensure_confirmed()
+            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
+        Plan::from_record(guard.plan.clone()).map_err(|err| AcpWorkflowPlanError(err.to_string()))
+    }
+
     async fn transition_agent_plan_for_run(
         &self,
         args: PlanTransitionArgs,
@@ -1050,7 +994,9 @@ mod tests {
     };
     use crate::mode::ThreadModeManager;
     use crate::studio::thread::register_builtins;
-    use crate::workflow_tool::machine::{CompletionInput, TransitionInput, WorkflowOperation};
+    use crate::workflow_tool::machine::{
+        CompletionInput, RestartInput, TransitionInput, WorkflowOperation,
+    };
 
     async fn started_owner(dir: &Path) -> anyhow::Result<Arc<AcpWorkflowPlanOwner>> {
         let modes = ThreadModeManager::default();
@@ -1177,6 +1123,57 @@ mod tests {
         assert_eq!(owner.snapshot().plan.expect("plan").revision, 0);
         assert!(!dir.path().join(PLAN_FILE_NAME).exists());
         assert!(!updates.has_changed().expect("workflow watch"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workflow_restart_receipt_survives_reopen_without_republishing() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let owner = started_owner(dir.path()).await?;
+        let before = workflow_on_disk(dir.path());
+        let run = before
+            .state
+            .current_run
+            .context("active run before restart")?;
+        let input = RestartInput {
+            expected_run_id: run.run_id.clone(),
+            expected_revision: before.state.revision,
+            expected_state_id: run.current_state_id,
+            reason: "Try another approach".into(),
+        };
+        let mut updates = owner.subscribe();
+        updates.borrow_and_update();
+
+        let accepted = owner
+            .workflow_restart(input.clone(), operation("restart"), "restart-args".into())
+            .await?;
+        assert_eq!(accepted["code"], "restarted");
+        assert_eq!(accepted["operationRevision"], before.state.revision + 1);
+        let restarted = workflow_on_disk(dir.path());
+        let new_run = restarted.state.current_run.context("new run")?.run_id;
+        assert_ne!(new_run, run.run_id);
+        assert_eq!(accepted["snapshot"]["runId"], new_run);
+        assert!(updates.has_changed()?);
+        owner.close_persistence().await?;
+        drop(owner);
+
+        let committed = std::fs::read(dir.path().join(WORKFLOW_FILE_NAME))?;
+        let reopened = started_owner(dir.path()).await?;
+        let mut updates = reopened.subscribe();
+        updates.borrow_and_update();
+        assert_eq!(reopened.workflow_current_json().await?["runId"], new_run);
+        let replay = reopened
+            .workflow_restart(input, operation("restart"), "restart-args".into())
+            .await?;
+        assert_eq!(replay["code"], "alreadyApplied");
+        assert_eq!(replay["operationRevision"], before.state.revision + 1);
+        assert_eq!(replay["snapshot"]["runId"], new_run);
+        assert_eq!(
+            std::fs::read(dir.path().join(WORKFLOW_FILE_NAME))?,
+            committed
+        );
+        assert!(!updates.has_changed()?);
+        reopened.close_persistence().await?;
         Ok(())
     }
 
