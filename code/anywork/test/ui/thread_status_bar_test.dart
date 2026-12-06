@@ -712,9 +712,9 @@ void main() {
       reason: 'the last reader closes the feed',
     );
     expect(
-      graph.client.lsp.state.loaded,
-      isTrue,
-      reason: 'display disposal must not close the shared LSP owner',
+      graph.client.channels.activeTopicRefCountViews()['lsp'] ?? 0,
+      0,
+      reason: 'the thread status bar does not observe the global LSP catalog',
     );
     expect(
       graph.client.conversations.existingSession('thread-main'),

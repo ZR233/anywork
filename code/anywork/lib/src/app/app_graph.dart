@@ -142,7 +142,7 @@ class AppGraph {
   Observation? _conversationObservation;
   Observation? _workspaceObservation;
   DirectoryObservation<ThreadMetadataFrame>? _backendDemand;
-  BridgeTopicLease? _conversationMembers;
+  ClientScope? _conversationMembers;
   Observation? _backendObservation;
   String? _backendThreadId;
   bool _conversationPageVisible = false;
@@ -200,10 +200,14 @@ class AppGraph {
     if (_closed) return;
     final target = _conversationTarget;
     if (target != null) {
-      _conversationMembers ??= uiResources.acquireLease(
-        'visible-conversation-members',
-        () => client.channels.acquireTopic(const AgentDirectoryTopic()),
-      );
+      if (_conversationMembers == null) {
+        final members = uiResources.child('visible-conversation-members');
+        _conversationMembers = members;
+        members.acquireLease(
+          'agent-directory',
+          () => client.channels.acquireTopic(const AgentDirectoryTopic()),
+        );
+      }
     } else {
       _releaseConversationMembers();
     }
@@ -253,14 +257,9 @@ class AppGraph {
   }
 
   void _releaseConversationMembers() {
-    final lease = _conversationMembers;
+    final members = _conversationMembers;
     _conversationMembers = null;
-    if (lease == null) return;
-    unawaited(
-      lease.release().catchError((Object error, StackTrace stack) {
-        recordDartError(error, stack, stage: 'conversation-members-release');
-      }),
-    );
+    members?.requestClose();
   }
 
   void _releaseBackendDemand() {
