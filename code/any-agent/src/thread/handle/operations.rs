@@ -1187,6 +1187,11 @@ impl AgentHost {
         self.snapshots.borrow().snapshot.as_ref().clone()
     }
 
+    /// Borrows the last immutable owner publication without cloning its contents.
+    pub fn snapshot_shared(&self) -> Arc<ThreadSnapshot> {
+        self.snapshots.borrow().snapshot.clone()
+    }
+
     /// Runs a bounded model/tool loop without interleaving another submitted Turn.
     ///
     /// # Errors

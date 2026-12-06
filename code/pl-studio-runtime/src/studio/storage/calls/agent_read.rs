@@ -51,6 +51,7 @@ pub(crate) struct AgentMaterial {
     pub(crate) usage_overflow: bool,
     pub(crate) cost_source_gap: bool,
     pub(crate) committed_revision: u64,
+    pub(crate) native_thread_usage: Option<Arc<any_agent::thread::UsageSummary>>,
     pub(crate) cost: pl_studio_statistics::CostSummary,
     pub(crate) completed: Option<AgentLatestRow>,
 }

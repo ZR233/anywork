@@ -3898,7 +3898,6 @@
   "costAllTime": "全部时间",
   "costLastWeek": "最近 7 天",
   "costAccountTotals": "会话费用（按账号）",
-  "costThreadUsage": "线程用量估价",
   "costLatestCall": "最近一次已结束的调用",
   "costInput": "输入",
   "costOutput": "输出",

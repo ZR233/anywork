@@ -580,16 +580,21 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
     let reply = ReplyStage::staged(vec![frames, middle, terminal], &[&stage, &terminal_stage]);
     let mut env = Environment::new(vec![prompt_step("current-history", 0, reply)], vec![]).await?;
     let watchdog = support::integration_test_deadline()?;
+    let checkpoint = std::cell::Cell::new("start the real worker");
     let result = tokio::time::timeout(watchdog, async {
         let thread = env
             .start(ThreadWorkspaceMode::Local, "current-history")
             .await?;
         let id = thread.thread.id;
         let history_demand = HistoryDemand::default();
+        checkpoint.set("open the live feed");
         let feed = env.runtime.open_conversation_feed(&id, 64).await?;
+        checkpoint.set("wait for the provider to send the first prefix");
         reached(&stage).await?;
+        checkpoint.set("read the first streaming prefix from the feed");
         wait_for_streaming_text(&feed, &head).await?;
         // Live text and SessionMeta arrive separately while the provider is held.
+        checkpoint.set("read the active Turn in SessionMeta");
         let owner_epoch = loop {
             let live_meta = feed.session_meta_snapshot();
             if live_meta.active_turn.is_some_and(|turn| {
@@ -605,6 +610,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         };
 
         // Subscribe before checking disk so a save between the read and recv is visible.
+        checkpoint.set("read the independently saved Current prefix");
         let mut persistence = env
             .runtime
             .subscribe_product_topic(StudioProductTopic::PersistenceQueue)
@@ -625,6 +631,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         ensure!(saved_stream.current.saved_runtime_epoch.to_string() == owner_epoch);
         let current_path = saved_stream.root.join("current.json");
 
+        checkpoint.set("establish the initial durable History cut");
         env.runtime.synchronize_thread_observation(&id).await?;
         let archive = env
             .runtime
@@ -634,7 +641,9 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         tracing::debug!(target: "conversation_work", probe = "pure_deltas_begin");
         let released = std::time::Instant::now();
         stage.release();
+        checkpoint.set("wait for the provider to send the second delta");
         reached(&terminal_stage).await?;
+        checkpoint.set("read the second delta from the feed");
         wait_for_streaming_text(&feed, &streamed_prefix).await?;
         tracing::debug!(target: "conversation_work",
             stream_to_live_us = released.elapsed().as_micros() as u64);
@@ -647,6 +656,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         archive.close().await;
         let released = std::time::Instant::now();
         terminal_stage.release();
+        checkpoint.set("read the committed final assistant body");
         let terminal_item = loop {
             match feed.next_event().await {
                 Some(ConversationEvent::Timeline(TimelinePatch::Append { items })) => {
@@ -706,6 +716,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         feed.close().await;
 
         // Inject only while closed. The independent History API must work without Current.
+        checkpoint.set("read cold History with a broken Current file");
         env.restart_after_shutdown(|| {
             std::fs::write(&current_path, b"broken current JSON")?;
             Ok(())
@@ -758,6 +769,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         );
         history.close().await;
 
+        checkpoint.set("reopen the saved prefix without activating execution");
         env.restart_after_shutdown(|| {
             std::fs::write(&current_path, &saved_stream.current_bytes)?;
             Ok(())
@@ -789,7 +801,12 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         Ok(())
     })
     .await
-    .context("stream persistence and History integration watchdog")
+    .with_context(|| {
+        format!(
+            "stream persistence and History watchdog at: {}",
+            checkpoint.get()
+        )
+    })
     .and_then(std::convert::identity);
     stage.release();
     terminal_stage.release();

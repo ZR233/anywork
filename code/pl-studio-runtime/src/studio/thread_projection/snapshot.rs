@@ -1,47 +1,29 @@
 //! Authoritative current snapshots and independently persisted history projections.
 use super::ProjectionError;
-use crate::{
-    HistoryFault, ThreadPersistenceSnapshot, ThreadStatus, ThreadStorageExecution,
-    ThreadStorageState,
-};
+use crate::studio::storage::thread_writer::HistoryStatus;
+use crate::{HistoryFault, ThreadStatus, ThreadStorageExecution, ThreadStorageState};
 use any_agent::thread::{
     ThreadLifecycle, ThreadSnapshot, TurnState,
     cold::{StorageExecutionPhase, StorageFaultKind},
     input::InputState,
 };
 
-/// Thread 存储状态：runtime 持久化协调器的 typed 故障/水位 + core 的存储执行阶段。
+/// Thread 存储状态：所属 History 通道的 typed 故障/水位 + core 的存储执行阶段。
 ///
 /// 故障类别与水位来自 typed 值（不是错误文本的解析结果）；core 的原始错误文本只作为诊断文本
 /// 原样透出，绝不参与类别推断。
 pub(in crate::studio) fn storage_state(
     state: &ThreadSnapshot,
-    persistence: &ThreadPersistenceSnapshot,
+    history: &HistoryStatus,
 ) -> ThreadStorageState {
     ThreadStorageState {
-        // The coordinator's typed fault is authoritative; when it has none the core storage latch's
-        // typed category is used instead, so a plain SQLite Thread still reports a typed fault. Both
-        // are values, not error-text parses.
-        fault: persistence
+        // The History channel owns its typed fault. The Core fallback covers Core's separate latch.
+        fault: history
             .fault
             .or_else(|| state.persistence.fault.map(storage_fault)),
-        fault_generation: persistence.fault_generation,
-        // The coordinator's watermarks are authoritative while it reports them. A plain core/SQLite
-        // Thread has no product writer to report them, but an attached store still makes the owner's
-        // own typed watermarks the same facts rather than unknown — a cold checkpoint without an
-        // attached store keeps `None`, which is "unknown" and not a claimed zero.
-        accepted_sequence: persistence.history_admitted_sequence.or_else(|| {
-            state
-                .persistence
-                .attached
-                .then_some(state.persistence.admitted_sequence)
-        }),
-        durable_sequence: persistence.history_durable_sequence.or_else(|| {
-            state
-                .persistence
-                .attached
-                .then_some(state.persistence.durable_sequence)
-        }),
+        fault_generation: history.fault_generation,
+        accepted_sequence: Some(history.admitted_sequence),
+        durable_sequence: Some(history.committed_sequence),
         execution: match state.persistence.execution_phase {
             StorageExecutionPhase::Running => ThreadStorageExecution::Running,
             StorageExecutionPhase::PausingForStorage => ThreadStorageExecution::Pausing,

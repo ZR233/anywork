@@ -96,12 +96,30 @@ async fn external_program_tick_is_replayed_until_ack_even_after_completion() -> 
     tokio::time::timeout(Duration::from_secs(5), entered.notified()).await?;
     observer.cancel();
 
-    let tick = owner
-        .observe_next_event(None, deadline(5000), CancellationToken::new())
-        .await?;
-    assert_eq!(tick.events[0]["type"], "task_tick");
-    assert_eq!(tick.events[0]["id"], one.id);
-    assert!(!tick.events[0]["activeTools"].as_array().unwrap().is_empty());
+    // A tick offered before the nested tool starts is a valid immutable event.
+    // Confirm those earlier ticks and keep the first gate tick unacknowledged.
+    let mut confirmed = None;
+    let tick_deadline = deadline(5000);
+    let tick = loop {
+        let tick = owner
+            .observe_next_event(confirmed.clone(), tick_deadline, CancellationToken::new())
+            .await?;
+        let event = tick
+            .events
+            .first()
+            .expect("running gate should produce a tick");
+        assert_eq!(event["type"], "task_tick");
+        assert_eq!(event["id"], one.id);
+        if event["activeTools"]
+            .as_array()
+            .expect("tick has an active tools array")
+            .iter()
+            .any(|tool| tool["name"] == "gate")
+        {
+            break tick;
+        }
+        confirmed = Some(tick.cursor);
+    };
 
     let stopped = CancellationToken::new();
     stopped.cancel();
@@ -115,7 +133,7 @@ async fn external_program_tick_is_replayed_until_ack_even_after_completion() -> 
     release.notify_one();
     owner.wait_task(&one.id, CancellationToken::new()).await?;
     let replay = owner
-        .observe_next_event(None, deadline(5000), CancellationToken::new())
+        .observe_next_event(confirmed, deadline(5000), CancellationToken::new())
         .await?;
     assert_eq!(tick.cursor, replay.cursor);
     assert_eq!(tick.events, replay.events);

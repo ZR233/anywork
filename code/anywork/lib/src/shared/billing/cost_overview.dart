@@ -70,12 +70,16 @@ class CostDetails extends StatelessWidget {
     this.compact = false,
     this.standardDetails,
     this.actualDetails,
+    this.standardCacheSavings = const [],
+    this.actualCacheSavings = const [],
   });
 
   final CostSummary costs;
   final bool compact;
   final Widget? standardDetails;
   final Widget? actualDetails;
+  final List<Money> standardCacheSavings;
+  final List<Money> actualCacheSavings;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -88,12 +92,14 @@ class CostDetails extends StatelessWidget {
         standard: true,
         compact: compact,
         details: standardDetails,
+        cacheSavings: standardCacheSavings,
       ),
       _CostDimension(
         totals: costs.actual,
         standard: false,
         compact: compact,
         details: actualDetails,
+        cacheSavings: actualCacheSavings,
       ),
     ],
   );
@@ -119,11 +125,13 @@ class _CostDimension extends StatelessWidget {
     required this.totals,
     required this.standard,
     required this.compact,
+    required this.cacheSavings,
     this.details,
   });
   final CostTotals totals;
   final bool standard;
   final bool compact;
+  final List<Money> cacheSavings;
   final Widget? details;
 
   @override
@@ -195,6 +203,11 @@ class _CostDimension extends StatelessWidget {
                 style: theme.bodySmall,
               ),
         if (!compact) CostCoverageView(coverage: totals.coverage),
+        for (final money in cacheSavings)
+          Text(
+            '${l10n.costCacheSavings}: ${costMoneyLabel(context, money.currency, money.amount)}',
+            style: theme.bodySmall,
+          ),
         ?details,
       ],
     );
@@ -258,55 +271,6 @@ List<String> ledgerHealthLabels(
   if (gap) context.l10n.costLedgerGap,
   if (readFailed) context.l10n.costReadFailed,
 ];
-
-/// Live thread pricing is not a ledger total or evidence of ledger coverage.
-class ThreadPricingDetails extends StatelessWidget {
-  const ThreadPricingDetails({super.key, required this.summary});
-  final UsageCostSummary summary;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final text = Theme.of(context).textTheme;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 2,
-      children: [
-        Text(l10n.costThreadUsage, style: text.labelMedium),
-        for (final (label, amounts) in [
-          (l10n.costEstimated, summary.estimates),
-          (l10n.costConfirmed, summary.confirmations),
-          (l10n.costCacheSavings, summary.cacheSavings),
-        ])
-          for (final money in amounts)
-            Text(
-              '$label: ${costMoneyLabel(context, money.currency, money.amount)}',
-              style: text.bodySmall,
-            ),
-        if (summary.estimates.isEmpty && summary.confirmations.isEmpty)
-          Text(
-            summary.unknownCalls > 0 || summary.incomplete
-                ? l10n.costUnknown
-                : summary.zeroCalls > 0
-                ? l10n.costZero
-                : l10n.costNoRecords,
-            style: text.bodySmall,
-          ),
-        if (summary.incomplete || summary.unknownCalls > 0)
-          Text(l10n.costPartial, style: text.bodySmall),
-        if (summary.knownCalls + summary.zeroCalls + summary.unknownCalls > 0)
-          Text(
-            l10n.costCoverage(
-              '${summary.knownCalls + summary.zeroCalls}',
-              '${summary.knownCalls + summary.zeroCalls + summary.unknownCalls}',
-            ),
-            style: text.bodySmall,
-          ),
-      ],
-    );
-  }
-}
 
 /// One terminal observation. The frozen tariff, not today's account settings,
 /// supplies the currency for an available breakdown.

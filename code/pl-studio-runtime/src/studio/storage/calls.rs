@@ -80,6 +80,7 @@ use event::CallLogRecord;
 use log::{CallLog, LOG_CLEANUP_INTERVAL};
 
 pub(crate) const CALLS_SCHEMA_VERSION: i64 = 14;
+pub(crate) const CALLS_READ_CONNECTIONS: usize = 2;
 /// `calls` 目录下日志段所在子目录名。
 const CALL_LOG_DIR_NAME: &str = "logs";
 /// 一天对应的秒数；日志轮转/保留期以 UTC 自然日为准。
@@ -292,7 +293,26 @@ struct CallsWriter {
 #[derive(Clone)]
 pub(crate) struct CallsStore {
     writer: Arc<CallsWriter>,
+    reads: DatabaseConnection,
+    #[cfg(test)]
+    read_controls: Arc<Mutex<BTreeMap<ReadControlScope, CallReadControl>>>,
     task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+#[cfg(test)]
+pub(crate) enum CallReadControl {
+    Fail,
+    Pause {
+        entered: tokio_util::sync::CancellationToken,
+        resume: tokio_util::sync::CancellationToken,
+    },
+}
+
+#[cfg(test)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ReadControlScope {
+    Thread(String),
+    History(CallAgentKey),
 }
 
 pub(crate) struct SessionCostSignal {
@@ -498,6 +518,19 @@ impl CallsStore {
         if let Err(error) = maintenance(&db, &mut log).await {
             tracing::warn!(%error, "调用日志启动清理失败，稍后重试");
         }
+        // Agent projections must not consume connections needed to commit the ledger.
+        let mut read_options = crate::studio::paths::sqlite_file_options(
+            path,
+            crate::studio::paths::SqliteFileMode::ReadOnly,
+            |options| options.busy_timeout(Duration::from_secs(5)),
+        )
+        .await?;
+        read_options
+            .max_connections(CALLS_READ_CONNECTIONS as u32)
+            .connect_timeout(Duration::from_secs(8))
+            .acquire_timeout(Duration::from_secs(8))
+            .sqlx_logging(false);
+        let reads = Database::connect(read_options).await?;
         let (processed_ticket, _) = watch::channel(0u64);
         let writer = Arc::new(CallsWriter {
             db,
@@ -523,6 +556,9 @@ impl CallsStore {
         });
         Ok(Self {
             writer,
+            reads,
+            #[cfg(test)]
+            read_controls: Default::default(),
             task: Arc::new(tokio::sync::Mutex::new(None)),
         })
     }
@@ -561,6 +597,7 @@ impl CallsStore {
             return completion;
         }
         log.close();
+        let reads = self.reads.close_by_ref().await;
         let checkpoint = self
             .writer
             .db
@@ -568,6 +605,7 @@ impl CallsStore {
             .await;
         let database = self.writer.db.close_by_ref().await;
         completion?;
+        reads?;
         checkpoint?;
         database?;
         Ok(())
@@ -892,10 +930,6 @@ impl CallsStore {
         self.writer.processed_ticket.subscribe()
     }
 
-    pub(crate) fn usage_version(&self) -> u64 {
-        self.writer.materials.borrow().versions.costs
-    }
-
     pub(crate) fn subscribe_materials(&self) -> watch::Receiver<CallsMaterialProgress> {
         self.writer.materials.subscribe()
     }
@@ -1063,14 +1097,33 @@ impl CallsStore {
     /// 四项在同一个读事务内得到，快照的金额与 revision 因此来自同一次提交切面；
     /// 身份不存在的 Agent 返回 `exists == false`，由服务层区分 NotFound 与空快照。
     pub(crate) async fn read_agent_material(&self, agent: &CallAgentKey) -> Result<AgentMaterial> {
-        let tx = self.writer.db.begin().await?;
+        self.read_agent_material_for_thread(agent, None).await
+    }
+
+    pub(crate) async fn read_agent_material_for_thread(
+        &self,
+        agent: &CallAgentKey,
+        thread_id: Option<&str>,
+    ) -> Result<AgentMaterial> {
+        let tx = self.reads.begin().await?;
         let exists = agent_read::exists(&tx, agent).await?;
+        #[cfg(test)]
+        if let Some(thread) = thread_id
+            && let Some(control) =
+                self.take_read_control(ReadControlScope::Thread(thread.to_owned()))
+        {
+            Self::apply_read_control(control).await?;
+        }
         let (totals, cost, committed_revision, cost_source_gap) =
             cost_material::read_agent_aggregate(&tx, agent).await?;
         let completed = if exists {
             agent_read::read_agent_completed_sample(&tx, agent).await?
         } else {
             None
+        };
+        let native_thread_usage = match thread_id {
+            Some(thread) => Some(Arc::new(native::read_thread_usage(&tx, thread).await?)),
+            None => None,
         };
         tx.commit().await?;
         let (totals, usage_overflow) = totals.snapshot();
@@ -1080,9 +1133,43 @@ impl CallsStore {
             usage_overflow,
             cost_source_gap,
             committed_revision,
+            native_thread_usage,
             cost,
             completed,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_thread_read_control(&self, thread: &str, control: CallReadControl) {
+        self.read_controls
+            .lock()
+            .unwrap()
+            .insert(ReadControlScope::Thread(thread.to_owned()), control);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_history_read_control(&self, agent: CallAgentKey, control: CallReadControl) {
+        self.read_controls
+            .lock()
+            .unwrap()
+            .insert(ReadControlScope::History(agent), control);
+    }
+
+    #[cfg(test)]
+    fn take_read_control(&self, scope: ReadControlScope) -> Option<CallReadControl> {
+        self.read_controls.lock().unwrap().remove(&scope)
+    }
+
+    #[cfg(test)]
+    async fn apply_read_control(control: CallReadControl) -> Result<()> {
+        match control {
+            CallReadControl::Fail => bail!("injected call statistics read failure"),
+            CallReadControl::Pause { entered, resume } => {
+                entered.cancel();
+                resume.cancelled().await;
+            }
+        }
+        Ok(())
     }
 
     /// Keyset 历史页；同一读事务内归并账本与遗留估算。
@@ -1092,7 +1179,12 @@ impl CallsStore {
         cursor: Option<&pl_studio_statistics::HistoryCursor>,
         limit: u32,
     ) -> Result<Vec<AgentHistoryRow>> {
-        let tx = self.writer.db.begin().await?;
+        let tx = self.reads.begin().await?;
+        #[cfg(test)]
+        if let Some(control) = self.take_read_control(ReadControlScope::History(agent.clone())) {
+            agent_read::exists(&tx, agent).await?;
+            Self::apply_read_control(control).await?;
+        }
         let rows = agent_read::read_agent_history(&tx, agent, cursor, limit).await?;
         tx.commit().await?;
         Ok(rows)
@@ -1166,8 +1258,7 @@ impl CallsStore {
         thread_id: &str,
     ) -> Result<any_agent::thread::UsageSummary> {
         match self
-            .writer
-            .db
+            .reads
             .query_one_raw(statement(
                 "SELECT payload FROM legacy_auxiliary_usage WHERE thread_id=?",
                 vec![thread_id.into()],
@@ -1227,7 +1318,7 @@ impl CallsStore {
     #[cfg(any(test, feature = "benchmarks"))]
     pub(crate) async fn session_cost_rollups(&self) -> Result<Vec<SessionCostRollup>> {
         summary::read_rollups(
-            &self.writer.db,
+            &self.reads,
             #[cfg(feature = "benchmarks")]
             &self.writer.observation,
         )
@@ -1247,14 +1338,14 @@ impl CallsStore {
                 .observation
                 .increment(observation::Metric::RecentIndexSql);
         }
-        performance::read_history(&self.writer.db, limit).await
+        performance::read_history(&self.reads, limit).await
     }
 
     pub(crate) async fn read_cost_query(
         &self,
         query: &pl_studio_statistics::CostQuery<'_>,
     ) -> Result<pl_studio_statistics::CostProjection> {
-        let tx = self.writer.db.begin().await?;
+        let tx = self.reads.begin().await?;
         let mut projection = summary::query_costs(&tx, query).await?;
         tx.commit().await?;
         projection.health.statistics_gap |= self.statistics_gap();
@@ -1267,7 +1358,7 @@ impl CallsStore {
         session_id: Option<&pl_protocol::SessionId>,
     ) -> Result<SessionCostRollupRead> {
         summary::read_session_rollup(
-            &self.writer.db,
+            &self.reads,
             session_id.map(pl_protocol::SessionId::as_str),
             #[cfg(feature = "benchmarks")]
             &self.writer.observation,
@@ -1280,7 +1371,7 @@ impl CallsStore {
         sessions: &[&pl_protocol::SessionId],
     ) -> Result<BTreeMap<String, Result<SessionCostRollupRead>>> {
         summary::read_session_rollups_for(
-            &self.writer.db,
+            &self.reads,
             sessions,
             #[cfg(feature = "benchmarks")]
             &self.writer.observation,
@@ -1289,7 +1380,7 @@ impl CallsStore {
     }
 
     pub(crate) async fn read_performance_statistics(&self) -> Result<PerformanceStatisticsRead> {
-        let tx = self.writer.db.begin().await?;
+        let tx = self.reads.begin().await?;
         #[cfg(feature = "benchmarks")]
         {
             self.writer.observation.recent_read_started();
@@ -1375,5 +1466,7 @@ fn integer(value: u64) -> Result<i64> {
 
 #[cfg(test)]
 mod agent_tests;
+#[cfg(test)]
+pub(crate) use agent_tests::native_event as native_call_fixture;
 #[cfg(test)]
 mod storage_fault_tests;

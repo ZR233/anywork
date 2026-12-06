@@ -110,6 +110,8 @@ stateDiagram-v2
 
 ### 26.3.3 已提交时间线与瞬态状态
 
+当前轮次元数据和运行时预览复用执行所有者的不可变发布。所属 Agent 的统计或保存模型资格变化只更新可重读元数据。History 通道按原提交顺序处理未交接事实，并在其写入器确认后发布持久水位；页面开关和元数据变化不参与交接。
+
 ```mermaid
 sequenceDiagram
     participant Projection as 可靠对话交接

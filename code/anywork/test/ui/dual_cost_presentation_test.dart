@@ -125,10 +125,16 @@ void main() {
   );
 
   testWidgets(
-    'details retain multiscale evidence and a real zero in narrow width',
+    'details show ledger evidence once and retain distinct cache savings',
     (tester) async {
       await tester.pumpWidget(
-        _host(const CostDetails(costs: _mixed), width: 210),
+        _host(
+          const CostDetails(
+            costs: _mixed,
+            standardCacheSavings: [Money(currency: 'USD', amount: '0.08')],
+          ),
+          width: 210,
+        ),
       );
       expect(find.text('Standard Cost'), findsOneWidget);
       expect(find.text('Actual Cost'), findsOneWidget);
@@ -139,6 +145,7 @@ void main() {
       expect(find.text('API attempts: 2/3 priced'), findsOneWidget);
       expect(find.text('Estimated'), findsOneWidget);
       expect(find.text('Confirmed'), findsOneWidget);
+      expect(find.text(r'Cache savings (reference): $0.08'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
