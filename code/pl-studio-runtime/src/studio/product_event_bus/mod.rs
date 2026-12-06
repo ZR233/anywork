@@ -2,12 +2,12 @@
 //!
 //! Project 目录基线装载与应用在 `project`，Thread 当前摘要、有序 ID 索引
 //! 与目录事实提交在 `thread_directory` 的 index / agent_directory / commands /
-//! acp_titles 子模块，其余低频状态快照与事件发射在
-//! `snapshots`，topic 通道注册与分发路由在 `topics`。
+//! acp_titles 子模块；topic 通道注册与分发在 `topics`。
 
 mod child_interactions;
 mod project;
-mod snapshots;
+#[cfg(test)]
+mod snapshots_tests;
 mod thread_directory;
 mod topics;
 
@@ -242,6 +242,13 @@ impl ProductEventBus {
                 .send(ProductPublication::Value(Arc::new(envelope.clone())));
         }
         topics.dispatch(&envelope);
+    }
+
+    pub fn emit_model_performance_state(
+        &self,
+        state: pl_studio_statistics::StudioModelPerformanceSnapshot,
+    ) -> StudioProductEventEnvelope {
+        self.emit(StudioProductEventKind::ModelPerformanceStateChanged(state))
     }
 
     /// Allocate a delivery sequence for a frame assembled by its own consumer.

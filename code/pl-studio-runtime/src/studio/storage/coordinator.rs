@@ -761,7 +761,7 @@ impl ThreadPersistenceCoordinator {
                 oldest_pending_age_millis: snapshot
                     .oldest_pending_age_millis
                     .max(calls.oldest_pending_age_millis),
-                pressure_paused: snapshot.pressure_paused || calls.pressure_paused,
+                pressure_paused: snapshot.pressure_paused,
                 last_error: snapshot.error.or(calls.last_error),
                 threads: snapshot.threads,
             },
@@ -784,12 +784,9 @@ impl ThreadPersistenceCoordinator {
             let Some(incarnation) = status.incarnations.get_mut(&owner) else {
                 return;
             };
-            if incarnation.pending == report.pending
-                && incarnation.error == report.error
-                && incarnation.metrics == report.metrics
-            {
-                return;
-            }
+            let changed = incarnation.pending != report.pending
+                || incarnation.error != report.error
+                || incarnation.metrics != report.metrics;
             incarnation.pending = report.pending;
             incarnation.error = report.error;
             incarnation.metrics = report.metrics;
@@ -811,6 +808,9 @@ impl ThreadPersistenceCoordinator {
                     .then_some(*id)
                 })
                 .collect::<Vec<_>>();
+            if !changed && covered.is_empty() {
+                return;
+            }
             for id in covered {
                 status.incarnations.remove(&id);
             }
@@ -1621,6 +1621,33 @@ mod tests {
         assert!(!history.has_changed()?);
         drop(owner);
         calls.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unchanged_successor_report_can_adopt_a_newly_stopped_predecessor() -> Result<()> {
+        let coordinator = ThreadPersistenceCoordinator::default();
+        let predecessor = coordinator.claim("failed", 1)?;
+        coordinator.report("failed", 1, history_report());
+        let successor = coordinator.claim("failed", 2)?;
+        let durable = || ThreadPersistenceReport {
+            pending: None,
+            error: None,
+            metrics: ThreadPersistenceMetrics {
+                history_admitted_sequence: 3,
+                history_durable_sequence: 3,
+                ..Default::default()
+            },
+        };
+        coordinator.report("failed", 2, durable());
+        drop(predecessor);
+        assert!(coordinator.wait_for_drain().await.is_err());
+
+        // The material is identical for the successor but settles the newly stopped owner.
+        coordinator.report("failed", 2, durable());
+        assert!(coordinator.progress().error.is_none());
+        coordinator.wait_for_drain().await?;
+        drop(successor);
         Ok(())
     }
 

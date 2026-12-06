@@ -347,7 +347,6 @@ pub(super) struct CallsQueueProgress {
     pub(super) in_flight_bytes: u64,
     pub(super) oldest_pending_age_millis: Option<u64>,
     pub(super) last_error: Option<String>,
-    pub(super) pressure_paused: bool,
     pub(super) statistics_gap: bool,
 }
 
@@ -481,10 +480,6 @@ impl CallsStore {
                 u64::try_from(entry.accepted_at.elapsed().as_millis()).unwrap_or(u64::MAX)
             }),
             last_error: progress.last_error.clone(),
-            pressure_paused: queue.len() as u64
-                + self.writer.in_flight_mutations.load(Ordering::Acquire)
-                >= MAX_QUEUE_MUTATIONS as u64
-                || (queue.bytes as u64).saturating_add(in_flight) >= MAX_QUEUE_BYTES as u64,
             statistics_gap: progress.statistics_gap,
         }
     }

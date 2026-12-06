@@ -46,3 +46,57 @@ fn project_snapshot_and_dispatch_share_the_owner_lock_and_identical_values_do_no
     runtime.block_on(events.writer.shutdown())?;
     Ok(())
 }
+
+#[tokio::test]
+async fn ordered_topics_materialize_only_for_the_registered_scope() -> Result<()> {
+    use crate::StudioProductTopic;
+    use crate::protocol::StudioThreadLspStateSnapshot;
+
+    let (_temp, events) = fixture(vec![], vec![]).await?;
+    let topic = StudioProductTopic::ThreadLsp {
+        thread_id: "target".into(),
+    };
+    let initial_sequence = events.current_sequence();
+    events.emit_observed(&topic, || {
+        panic!("an absent observer needs no display value")
+    });
+
+    let mut unrelated = events.subscribe_topic(&StudioProductTopic::ThreadLsp {
+        thread_id: "other".into(),
+    });
+    events.emit_observed(&topic, || {
+        panic!("an unrelated observer needs no display value")
+    });
+    assert_eq!(events.current_sequence(), initial_sequence);
+    assert!(unrelated.try_recv().is_err());
+
+    let mut matched = events.subscribe_topic(&topic);
+    for revision in [1, 2] {
+        events.emit_observed(&topic, || {
+            StudioProductEventKind::ThreadLspStateChanged(StudioThreadLspStateSnapshot {
+                thread_id: "target".into(),
+                revision,
+                binding_id: (revision == 1).then(|| "binding".into()),
+                servers: Vec::new(),
+            })
+        });
+    }
+    for revision in [1, 2] {
+        let event = matched.try_recv()?;
+        let StudioProductEventKind::ThreadLspStateChanged(snapshot) = event.kind else {
+            anyhow::bail!("unexpected event for the Thread LSP topic");
+        };
+        assert_eq!(snapshot.revision, revision);
+        assert_eq!(
+            snapshot.binding_id.as_deref(),
+            (revision == 1).then_some("binding")
+        );
+    }
+    drop(matched);
+    events.emit_observed(&topic, || {
+        panic!("the released observer needs no display value")
+    });
+    assert_eq!(events.current_sequence(), initial_sequence + 2);
+    events.writer.shutdown().await?;
+    Ok(())
+}
