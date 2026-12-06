@@ -165,10 +165,8 @@ class _SessionCostChip extends ConsumerWidget {
           if (!state.statisticsGap) return _SessionCostView.costs(costs);
         }
         return switch (clock.sync.phase) {
-          DomainSyncPhase.connecting ||
-          DomainSyncPhase.reconnecting => const _SessionCostView.state(
-            _SessionCostAvailability.loading,
-          ),
+          DomainSyncPhase.connecting || DomainSyncPhase.reconnecting =>
+            const _SessionCostView.state(_SessionCostAvailability.loading),
           _ => const _SessionCostView.state(
             _SessionCostAvailability.unavailable,
           ),
@@ -353,7 +351,7 @@ class _SessionCostDetailsState extends ConsumerState<_SessionCostDetails> {
   }
 }
 
-class _SessionCostGroups extends ConsumerWidget {
+class _SessionCostGroups extends ConsumerStatefulWidget {
   const _SessionCostGroups({
     required this.sessionId,
     required this.agents,
@@ -371,30 +369,44 @@ class _SessionCostGroups extends ConsumerWidget {
   final CostSummary displayedCosts;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_SessionCostGroups> createState() => _SessionCostGroupsState();
+}
+
+class _SessionCostGroupsState extends ConsumerState<_SessionCostGroups> {
+  /// Last ledger stamp this grouping was read for, so one session-cost change
+  /// re-reads once instead of invalidating on every rebuild.
+  Object? _stamp;
+
+  @override
+  Widget build(BuildContext context) {
+    final ref = this.ref;
     final l10n = context.l10n;
     final text = context.text;
     final query = (
-      sessionId: sessionId,
+      sessionId: widget.sessionId,
       startUtc: null,
       endUtc: null,
-      groupBy: groupBy,
+      groupBy: widget.groupBy,
     );
-    ref.listen(
-      visibleSessionCostsProvider(sessionId).select((clock) {
+    final stamp = ref.watch(
+      visibleSessionCostsProvider(widget.sessionId).select((clock) {
         final state = clock.value;
         if (state == null) return null;
         final source = state.source;
         return (
-          sessionId,
+          widget.sessionId,
           source?.ownerEpoch,
           source?.ledgerRevision ?? BigInt.from(state.revision),
         );
       }),
-      (_, stamp) {
-        if (stamp != null) ref.invalidate(costLedgerProvider(query));
-      },
     );
+    if (_stamp != null && _stamp != stamp) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.invalidate(costLedgerProvider(query));
+      });
+    }
+    _stamp = stamp;
+
     final ledger = ref.watch(costLedgerProvider(query));
     final accounts = ref.watch(accountsStateProvider).accounts;
     final projection = ledger.value;
@@ -404,15 +416,17 @@ class _SessionCostGroups extends ConsumerWidget {
         style: text.bodySmall?.copyWith(color: context.colors.error),
       );
     }
-    if (projection == null) return const LinearProgressIndicator();
+    // First ledger read: the bars appear when it resolves. An indeterminate
+    // indicator here would animate forever and never let a test settle.
+    if (projection == null) return const SizedBox.shrink();
 
     CostBreakdownRow rowFor(CostLedgerGroup group) {
-      switch (groupBy) {
+      switch (widget.groupBy) {
         case UsageCostGroupBy.agent:
           final key = group.agent;
           final agent = key == null
               ? null
-              : agents
+              : widget.agents
                     .where(
                       (agent) =>
                           agent.agentId == key.agentId &&
@@ -490,7 +504,7 @@ class _SessionCostGroups extends ConsumerWidget {
           Text(l10n.costAccountGroupsRefreshing, style: text.bodySmall)
         // The ledger revision is writer-local. Session costs have their
         // own publication sequence, so compare their reported cost scopes.
-        else if (projection.costs != displayedCosts)
+        else if (projection.costs != widget.displayedCosts)
           Text(l10n.costAccountGroupsUnaligned, style: text.bodySmall),
         for (final label in ledgerHealthLabels(
           context,
@@ -501,8 +515,8 @@ class _SessionCostGroups extends ConsumerWidget {
           Text(label, style: text.bodySmall),
         CostBreakdownBarList(
           rows: [for (final group in projection.groups) rowFor(group)],
-          dimension: dimension,
-          showInlineCoverage: showInlineCoverage,
+          dimension: widget.dimension,
+          showInlineCoverage: widget.showInlineCoverage,
         ),
       ],
     );

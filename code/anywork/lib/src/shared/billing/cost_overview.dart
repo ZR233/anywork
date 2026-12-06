@@ -516,11 +516,23 @@ class _CostKpiCard extends StatelessWidget {
                       dimension == CostDimension.standard
                           ? l10n.costStandard
                           : l10n.costActual,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelMedium,
                     ),
                   ),
-                  if (badge != null)
-                    Text(badge, style: theme.textTheme.labelSmall),
+                  if (badge != null) ...[
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        badge,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.end,
+                        style: theme.textTheme.labelSmall,
+                      ),
+                    ),
+                  ],
                 ],
               ),
               if (amounts.isEmpty)
@@ -697,9 +709,11 @@ class _CostCurrencyGroup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final ordered = [...entries]..sort(
-      (a, b) => compareCostAmounts(b.amount.knownAmount, a.amount.knownAmount),
-    );
+    final ordered = [...entries]
+      ..sort(
+        (a, b) =>
+            compareCostAmounts(b.amount.knownAmount, a.amount.knownAmount),
+      );
     final maximum = ordered.first.amount.knownAmount;
     final total = sumCostAmounts([
       for (final entry in ordered) entry.amount.knownAmount,
@@ -718,10 +732,16 @@ class _CostCurrencyGroup extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              Text(
-                costMoneyLabel(context, currency, total),
-                style: theme.textTheme.labelMedium?.copyWith(
-                  fontFeatures: const [FontFeature.tabularFigures()],
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  costMoneyLabel(context, currency, total),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
             ],
@@ -783,51 +803,63 @@ class _CostBarRow extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    if (row.indented) ...[
-                      Text(
-                        '↳',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                    ],
-                    if (row.primary) ...[
-                      _CostTag(text: l10n.costMainAgentBadge, color: colors.primary),
-                      const SizedBox(width: 6),
-                    ],
-                    Flexible(
-                      child: Text(
-                        row.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium,
+                    Expanded(
+                      child: Row(
+                        children: [
+                          if (row.indented) ...[
+                            Text(
+                              '↳',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          if (row.primary) ...[
+                            _CostTag(
+                              text: l10n.costMainAgentBadge,
+                              color: colors.primary,
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          Flexible(
+                            child: Text(
+                              row.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                          ),
+                          if (row.tag case final tag?) ...[
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                tag,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
-                    if (row.tag case final tag?) ...[
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          tag,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(width: 8),
                     if (showInlineCoverage && coverage.total > 0) ...[
+                      const SizedBox(width: 8),
                       Text(
-                        l10n.costCoverage('${coverage.known}', '${coverage.total}'),
+                        l10n.costCoverage(
+                          '${coverage.known}',
+                          '${coverage.total}',
+                        ),
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: colors.onSurfaceVariant,
                           fontFeatures: tabular,
                         ),
                       ),
-                      const SizedBox(width: 8),
                     ],
+                    const SizedBox(width: 8),
                     Text(
                       '${costSharePercent(entry.amount.knownAmount, total)}%',
                       style: theme.textTheme.labelSmall?.copyWith(
@@ -836,11 +868,20 @@ class _CostBarRow extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      costMoneyLabel(context, currency, entry.amount.knownAmount),
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                        fontFeatures: tabular,
+                    Flexible(
+                      child: Text(
+                        costMoneyLabel(
+                          context,
+                          currency,
+                          entry.amount.knownAmount,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.end,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: tabular,
+                        ),
                       ),
                     ),
                   ],
@@ -855,7 +896,8 @@ class _CostBarRow extends StatelessWidget {
                     alignment: Alignment.centerLeft,
                     child: FractionallySizedBox(
                       widthFactor:
-                          costBarPercent(entry.amount.knownAmount, maximum) / 100,
+                          costBarPercent(entry.amount.knownAmount, maximum) /
+                          100,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
                           color: row.primary ? colors.primary : colors.tertiary,
@@ -886,11 +928,17 @@ class _CostBarRow extends StatelessWidget {
                 ),
                 _CostDetailLine(
                   label: l10n.costNativeAttempts,
-                  value: _coverageText(context, entry.totals.coverage.nativeAttempts),
+                  value: _coverageText(
+                    context,
+                    entry.totals.coverage.nativeAttempts,
+                  ),
                 ),
                 _CostDetailLine(
                   label: l10n.costAcpPrompts,
-                  value: _coverageText(context, entry.totals.coverage.acpPrompts),
+                  value: _coverageText(
+                    context,
+                    entry.totals.coverage.acpPrompts,
+                  ),
                 ),
                 if (row.details != null) row.details!,
               ],
@@ -932,7 +980,10 @@ class _CostUnpricedArea extends StatelessWidget {
       runSpacing: 4,
       children: [
         for (final row in rows)
-          Text('${row.label} · ${l10n.costUnpricedItemCalls(callsOf(row))}', style: muted),
+          Text(
+            '${row.label} · ${l10n.costUnpricedItemCalls(callsOf(row))}',
+            style: muted,
+          ),
       ],
     );
     if (!collapsed) {
@@ -1022,7 +1073,10 @@ class _CostTelemetryDrawerState extends State<CostTelemetryDrawer> {
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
                 const SizedBox(width: 6),
-                Text(l10n.costTelemetryTitle, style: theme.textTheme.labelMedium),
+                Text(
+                  l10n.costTelemetryTitle,
+                  style: theme.textTheme.labelMedium,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -1170,9 +1224,7 @@ class _CostTag extends StatelessWidget {
     ),
     child: Text(
       text,
-      style: Theme.of(
-        context,
-      ).textTheme.labelSmall?.copyWith(color: color),
+      style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color),
     ),
   );
 }
