@@ -16458,7 +16458,7 @@ abstract class AppLocalizations {
   /// No description provided for @costGroupDay.
   ///
   /// In en, this message translates to:
-  /// **'UTC day'**
+  /// **'By day'**
   String get costGroupDay;
 
   /// No description provided for @costUnattributed.
@@ -16700,6 +16700,126 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Historical estimate'**
   String get costEvidenceLegacy;
+
+  /// No description provided for @costEstimatedConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Estimated + confirmed'**
+  String get costEstimatedConfirmed;
+
+  /// No description provided for @costInlineCoverage.
+  ///
+  /// In en, this message translates to:
+  /// **'Inline coverage'**
+  String get costInlineCoverage;
+
+  /// No description provided for @costTelemetryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Pricing coverage'**
+  String get costTelemetryTitle;
+
+  /// No description provided for @costTelemetryStandardBasis.
+  ///
+  /// In en, this message translates to:
+  /// **'Standard basis'**
+  String get costTelemetryStandardBasis;
+
+  /// No description provided for @costTelemetryActualBasis.
+  ///
+  /// In en, this message translates to:
+  /// **'Actual basis'**
+  String get costTelemetryActualBasis;
+
+  /// No description provided for @costMainAgentBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Main'**
+  String get costMainAgentBadge;
+
+  /// No description provided for @costLedgerDiagnostics.
+  ///
+  /// In en, this message translates to:
+  /// **'Ledger diagnostics'**
+  String get costLedgerDiagnostics;
+
+  /// No description provided for @costLastMonth.
+  ///
+  /// In en, this message translates to:
+  /// **'Last 30 days'**
+  String get costLastMonth;
+
+  /// No description provided for @costUnpricedInline.
+  ///
+  /// In en, this message translates to:
+  /// **'Unpriced in this basis · {count} items'**
+  String costUnpricedInline(int count);
+
+  /// No description provided for @costUnpricedBucket.
+  ///
+  /// In en, this message translates to:
+  /// **'Unpriced · {count} items · {calls} calls'**
+  String costUnpricedBucket(int count, int calls);
+
+  /// No description provided for @costUnpricedItemCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} calls'**
+  String costUnpricedItemCalls(int count);
+
+  /// No description provided for @sessionCostDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Session cost'**
+  String get sessionCostDialogTitle;
+
+  /// No description provided for @statisticsTabCosts.
+  ///
+  /// In en, this message translates to:
+  /// **'Costs'**
+  String get statisticsTabCosts;
+
+  /// No description provided for @statisticsTabPerformance.
+  ///
+  /// In en, this message translates to:
+  /// **'Performance'**
+  String get statisticsTabPerformance;
+
+  /// No description provided for @statisticsTabHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Call records'**
+  String get statisticsTabHistory;
+
+  /// No description provided for @statisticsPerfModelsCounted.
+  ///
+  /// In en, this message translates to:
+  /// **'Models counted'**
+  String get statisticsPerfModelsCounted;
+
+  /// No description provided for @statisticsPerfTotalSamples.
+  ///
+  /// In en, this message translates to:
+  /// **'Total samples'**
+  String get statisticsPerfTotalSamples;
+
+  /// No description provided for @statisticsPerfTotalOutputTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Total output tokens'**
+  String get statisticsPerfTotalOutputTokens;
+
+  /// No description provided for @statisticsPerfAverageThroughput.
+  ///
+  /// In en, this message translates to:
+  /// **'Average throughput'**
+  String get statisticsPerfAverageThroughput;
+
+  /// No description provided for @statisticsViewRecords.
+  ///
+  /// In en, this message translates to:
+  /// **'Records'**
+  String get statisticsViewRecords;
 }
 
 class _AppLocalizationsDelegate

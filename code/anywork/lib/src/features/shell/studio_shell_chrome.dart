@@ -98,7 +98,11 @@ class SessionHeader extends ConsumerWidget {
                   },
                 ),
               ],
-              if (thread != null) _SessionCostChip(sessionId: thread.sessionId),
+              if (thread != null)
+                _SessionCostChip(
+                  sessionId: thread.sessionId,
+                  agents: state.agents,
+                ),
               if (hasWorkspaceTarget) _SessionOpenWorkspaceMenu(state: state),
             ],
           );
@@ -134,34 +138,43 @@ class SessionHeader extends ConsumerWidget {
 }
 
 class _SessionCostChip extends ConsumerWidget {
-  const _SessionCostChip({required this.sessionId});
+  const _SessionCostChip({required this.sessionId, required this.agents});
 
   final String sessionId;
+  final List<StudioAgentView> agents;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final summary = ref.watch(
+    final view = ref.watch(
       visibleSessionCostsProvider(sessionId).select((clock) {
         final state = clock.value;
         if (clock.sync.phase == DomainSyncPhase.failed ||
             state?.readFailed == true) {
-          return _SessionCostAvailability.failed;
+          return const _SessionCostView.state(_SessionCostAvailability.failed);
         }
         if (state != null) {
-          final totals = state.cost?.costs.standard ?? CostTotals.empty;
-          if (totals.completeness != CostCompleteness.empty) return totals;
-          if (state.statisticsPending) return _SessionCostAvailability.loading;
-          if (!state.statisticsGap) return totals;
+          final costs = state.cost?.costs ?? CostSummary.empty;
+          if (costs.standard.completeness != CostCompleteness.empty) {
+            return _SessionCostView.costs(costs);
+          }
+          if (state.statisticsPending) {
+            return const _SessionCostView.state(
+              _SessionCostAvailability.loading,
+            );
+          }
+          if (!state.statisticsGap) return _SessionCostView.costs(costs);
         }
         return switch (clock.sync.phase) {
-          DomainSyncPhase.connecting ||
-          DomainSyncPhase.reconnecting => _SessionCostAvailability.loading,
-          _ => _SessionCostAvailability.unavailable,
+          DomainSyncPhase.connecting || DomainSyncPhase.reconnecting =>
+            const _SessionCostView.state(_SessionCostAvailability.loading),
+          _ => const _SessionCostView.state(
+            _SessionCostAvailability.unavailable,
+          ),
         };
       }),
     );
     final l10n = context.l10n;
-    final unavailableLabel = switch (summary) {
+    final unavailableLabel = switch (view.availability) {
       _SessionCostAvailability.loading => l10n.sessionCostLoading,
       _SessionCostAvailability.failed => l10n.sessionCostReadFailed,
       _ => l10n.sessionCostUnavailable,
@@ -172,18 +185,40 @@ class _SessionCostChip extends ConsumerWidget {
         foregroundColor: context.colors.onSurfaceVariant,
       ),
       onPressed: () {
-        if (summary == _SessionCostAvailability.failed) {
+        if (view.availability == _SessionCostAvailability.failed) {
           ref
               .read(anyworkClientProvider)
               .retryResource(SessionCostsTopic(sessionId: sessionId));
         }
         showDialog<void>(
           context: context,
-          builder: (context) => _SessionCostDetails(sessionId: sessionId),
+          builder: (context) =>
+              _SessionCostDetails(sessionId: sessionId, agents: agents),
         );
       },
-      child: switch (summary) {
-        final CostTotals totals => CostSummaryReadout(totals: totals),
+      child: switch (view.costs) {
+        final costs? => Tooltip(
+          richMessage: TextSpan(
+            children: [
+              TextSpan(
+                text:
+                    '${l10n.costStandard}: '
+                    '${costTotalsLabel(context, costs.standard)}\n',
+              ),
+              TextSpan(
+                text:
+                    '${l10n.costActual}: '
+                    '${costTotalsLabel(context, costs.actual)}\n',
+              ),
+              TextSpan(
+                text:
+                    '${l10n.costTelemetryTitle}: '
+                    '${costCoverageRatio(context, costs.standard.coverage)}',
+              ),
+            ],
+          ),
+          child: CostSummaryReadout(totals: costs.standard),
+        ),
         _ => Tooltip(
           message: unavailableLabel,
           excludeFromSemantics: true,
@@ -196,150 +231,224 @@ class _SessionCostChip extends ConsumerWidget {
 
 enum _SessionCostAvailability { loading, unavailable, failed }
 
+/// One selected session-cost reading: either both dimensions or why there is
+/// none yet. Equality keeps the toolbar from rebuilding on unrelated syncs.
+class _SessionCostView {
+  const _SessionCostView.costs(this.costs) : availability = null;
+  const _SessionCostView.state(this.availability) : costs = null;
+
+  final CostSummary? costs;
+  final _SessionCostAvailability? availability;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _SessionCostView &&
+      other.costs == costs &&
+      other.availability == availability;
+
+  @override
+  int get hashCode => Object.hash(costs, availability);
+}
+
 class _SessionCostDetails extends ConsumerWidget {
-  const _SessionCostDetails({required this.sessionId});
+  const _SessionCostDetails({required this.sessionId, required this.agents});
 
   final String sessionId;
+  final List<StudioAgentView> agents;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final clock = ref.watch(visibleSessionCostsProvider(sessionId));
     final state = clock.value;
-    final cost = state?.cost;
+    final costs = state?.cost?.costs ?? CostSummary.empty;
     final failed = clock.sync.phase == DomainSyncPhase.failed;
-    final l10n = context.l10n;
-    return AlertDialog(
-      title: Text(l10n.sessionAllAgentsCostTooltip),
-      scrollable: true,
-      content: SizedBox(
-        width: 460,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (state == null && !failed)
-              LinearProgressIndicator(semanticsLabel: l10n.statusCost),
-            if (state != null)
-              CostDetails(costs: cost?.costs ?? CostSummary.empty),
-            for (final label in ledgerHealthLabels(
-              context,
-              pending: state?.statisticsPending ?? false,
-              gap: state?.statisticsGap ?? false,
-              readFailed: failed || (state?.readFailed ?? false),
-            ))
-              Text(label),
-            for (final group in cost?.purposeCosts ?? const <PurposeCostView>[])
-              ExpansionTile(
-                key: ValueKey(group.purpose),
-                title: Text(_purposeLabel(context, group.purpose)),
-                children: [CostDetails(costs: group.costs, compact: true)],
-              ),
-            if (state != null)
-              ExpansionTile(
-                key: const ValueKey('session-costs-by-account'),
-                tilePadding: EdgeInsets.zero,
-                title: Text(l10n.costAccountTotals),
-                children: [
-                  _SessionAccountCostGroups(
-                    sessionId: sessionId,
-                    displayedCosts: cost?.costs ?? CostSummary.empty,
-                  ),
-                ],
-              ),
-          ],
-        ),
+    return SessionCostDialog(
+      agentCount: agents.length,
+      costs: state == null && !failed ? null : costs,
+      extraLines: ledgerHealthLabels(
+        context,
+        pending: state?.statisticsPending ?? false,
+        gap: state?.statisticsGap ?? false,
+        readFailed: failed || (state?.readFailed ?? false),
       ),
+      groupsBuilder: (groupBy, dimension, showInlineCoverage) =>
+          _SessionCostGroups(
+            sessionId: sessionId,
+            agents: agents,
+            groupBy: groupBy,
+            dimension: dimension,
+            showInlineCoverage: showInlineCoverage,
+            displayedCosts: costs,
+          ),
     );
   }
 }
 
-class _SessionAccountCostGroups extends ConsumerWidget {
-  const _SessionAccountCostGroups({
+class _SessionCostGroups extends ConsumerStatefulWidget {
+  const _SessionCostGroups({
     required this.sessionId,
+    required this.agents,
+    required this.groupBy,
+    required this.dimension,
+    required this.showInlineCoverage,
     required this.displayedCosts,
   });
 
   final String sessionId;
+  final List<StudioAgentView> agents;
+  final UsageCostGroupBy groupBy;
+  final CostDimension dimension;
+  final bool showInlineCoverage;
   final CostSummary displayedCosts;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_SessionCostGroups> createState() => _SessionCostGroupsState();
+}
+
+class _SessionCostGroupsState extends ConsumerState<_SessionCostGroups> {
+  /// Last ledger stamp this grouping was read for, so one session-cost change
+  /// re-reads once instead of invalidating on every rebuild.
+  Object? _stamp;
+
+  @override
+  Widget build(BuildContext context) {
+    final ref = this.ref;
     final l10n = context.l10n;
     final text = context.text;
     final query = (
-      sessionId: sessionId,
+      sessionId: widget.sessionId,
       startUtc: null,
       endUtc: null,
-      groupBy: UsageCostGroupBy.account,
+      groupBy: widget.groupBy,
     );
-    ref.listen(
-      visibleSessionCostsProvider(sessionId).select((clock) {
+    final stamp = ref.watch(
+      visibleSessionCostsProvider(widget.sessionId).select((clock) {
         final state = clock.value;
         if (state == null) return null;
         final source = state.source;
         return (
-          sessionId,
+          widget.sessionId,
           source?.ownerEpoch,
           source?.ledgerRevision ?? BigInt.from(state.revision),
         );
       }),
-      (_, stamp) {
-        if (stamp != null) ref.invalidate(costLedgerProvider(query));
-      },
     );
+    if (_stamp != null && _stamp != stamp) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.invalidate(costLedgerProvider(query));
+      });
+    }
+    _stamp = stamp;
+
     final ledger = ref.watch(costLedgerProvider(query));
-    final labels = ref.watch(accountsStateProvider).accounts;
+    final accounts = ref.watch(accountsStateProvider).accounts;
     final projection = ledger.value;
+    if (ledger.hasError) {
+      return Text(
+        l10n.costReadFailed,
+        style: text.bodySmall?.copyWith(color: context.colors.error),
+      );
+    }
+    // First ledger read: the bars appear when it resolves. An indeterminate
+    // indicator here would animate forever and never let a test settle.
+    if (projection == null) return const SizedBox.shrink();
+
+    CostBreakdownRow rowFor(CostLedgerGroup group) {
+      switch (widget.groupBy) {
+        case UsageCostGroupBy.agent:
+          final key = group.agent;
+          final agent = key == null
+              ? null
+              : widget.agents
+                    .where(
+                      (agent) =>
+                          agent.agentId == key.agentId &&
+                          agent.sessionId == key.sessionId,
+                    )
+                    .firstOrNull;
+          final task = agent?.task.trim() ?? '';
+          final role = agent?.role.trim() ?? '';
+          final model = agent?.frozenModel?.modelId ?? '';
+          return CostBreakdownRow(
+            id: key?.agentId ?? group.id ?? l10n.costUnknown,
+            label: task.isNotEmpty
+                ? task
+                : role.isNotEmpty
+                ? role
+                : group.id ?? l10n.costUnknown,
+            tag: model.isNotEmpty ? model : null,
+            role: agent?.isChildAgent == true && role.isNotEmpty ? role : null,
+            primary: agent?.isRootAgent ?? false,
+            indented: agent?.isChildAgent ?? false,
+            costs: group.costs,
+          );
+        case UsageCostGroupBy.account:
+          final account = accounts
+              .where((account) => account.identity.accountId == group.id)
+              .firstOrNull;
+          final policy = account?.billingPolicy;
+          return CostBreakdownRow(
+            id: group.id ?? l10n.costUnattributed,
+            label: group.id == null
+                ? l10n.costUnattributed
+                : account?.name ?? group.id!,
+            costs: group.costs,
+            details: policy == null
+                ? null
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(l10n.costCurrentPolicy, style: text.labelSmall),
+                      BillingPolicySummary(
+                        policy: policy,
+                        explicit: account!.billingPolicyOverride != null,
+                      ),
+                    ],
+                  ),
+          );
+        case UsageCostGroupBy.purpose:
+          return CostBreakdownRow(
+            id: group.id ?? l10n.costPurposeUnknown,
+            label: _purposeLabel(context, group.id),
+            costs: group.costs,
+          );
+        case UsageCostGroupBy.model:
+          return CostBreakdownRow(
+            id: group.id ?? l10n.costUnknown,
+            label: group.id ?? l10n.costUnknown,
+            costs: group.costs,
+          );
+        case UsageCostGroupBy.utcDay:
+          return CostBreakdownRow(
+            id: '${group.utcDay}',
+            label: '${group.utcDay}',
+            costs: group.costs,
+          );
+      }
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 8,
       children: [
-        if (ledger.hasError)
-          Text(
-            l10n.costReadFailed,
-            style: text.bodySmall?.copyWith(color: context.colors.error),
-          )
-        else if (projection == null)
-          const LinearProgressIndicator()
-        else ...[
-          if (ledger.isLoading)
-            Text(l10n.costAccountGroupsRefreshing, style: text.bodySmall)
-          // The ledger revision is writer-local. Session costs have their
-          // own publication sequence, so compare their reported cost scopes.
-          else if (projection.costs != displayedCosts)
-            Text(l10n.costAccountGroupsUnaligned, style: text.bodySmall),
-          for (final line in ledgerHealthLabels(
-            context,
-            pending: projection.health.statisticsPending,
-            gap: projection.health.statisticsGap,
-            readFailed: projection.health.readFailed,
-          ))
-            Text(line, style: text.bodySmall),
-          if (projection.groups.isEmpty)
-            Text(l10n.costNoRecords, style: text.bodySmall),
-          for (final group in projection.groups)
-            StatusDetailPanel(
-              title: group.id == null
-                  ? l10n.costUnattributed
-                  : labels
-                            .where((a) => a.identity.accountId == group.id)
-                            .firstOrNull
-                            ?.name ??
-                        group.id!,
-              children: [
-                CostDetails(costs: group.costs, compact: true),
-                for (final account in labels.where(
-                  (a) => a.identity.accountId == group.id,
-                ))
-                  if (account.billingPolicy case final policy?) ...[
-                    Text(l10n.costCurrentPolicy, style: text.labelSmall),
-                    BillingPolicySummary(
-                      policy: policy,
-                      explicit: account.billingPolicyOverride != null,
-                    ),
-                  ],
-              ],
-            ),
-        ],
+        if (ledger.isLoading)
+          Text(l10n.costAccountGroupsRefreshing, style: text.bodySmall)
+        // The ledger revision is writer-local. Session costs have their
+        // own publication sequence, so compare their reported cost scopes.
+        else if (projection.costs != widget.displayedCosts)
+          Text(l10n.costAccountGroupsUnaligned, style: text.bodySmall),
+        for (final label in ledgerHealthLabels(
+          context,
+          pending: projection.health.statisticsPending,
+          gap: projection.health.statisticsGap,
+          readFailed: projection.health.readFailed,
+        ))
+          Text(label, style: text.bodySmall),
+        CostBreakdownBarList(
+          rows: [for (final group in projection.groups) rowFor(group)],
+          dimension: widget.dimension,
+          showInlineCoverage: widget.showInlineCoverage,
+        ),
       ],
     );
   }

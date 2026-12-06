@@ -130,11 +130,22 @@ Widget accountsListRefreshingPreview() => accountListPreview(
   AccountPreviewFixtures.list.copyWith(
     refreshing: true,
     rows: [
-      AccountPreviewFixtures.list.rows.first.copyWith(
-        content: AccountRowContent.native(
-          billing: AccountBilling.metered,
-          usage: AccountPreviewFixtures.balance.copyWith(
-            phase: AccountQueryPhase.loading,
+      for (final row in AccountPreviewFixtures.list.rows)
+        row.copyWith(
+          content: switch (row.content) {
+            final NativeAccountRowContent native when native.usage.canRefresh =>
+              native.copyWith(
+                usage: native.usage.copyWith(phase: AccountQueryPhase.loading),
+              ),
+            final content => content,
+          },
+        ),
+      AccountPreviewFixtures.acpManagedUpToDateRow.copyWith(
+        content: AccountRowContent.acp(
+          status: '已连接',
+          phase: AcpPresentationPhase.connected,
+          usage: AccountPreviewFixtures.acpSubscriptionUsage.copyWith(
+            busy: true,
           ),
         ),
       ),

@@ -90,3 +90,42 @@ int costBarPercent(String value, String maximum) {
       .toInt()
       .clamp(1, 100);
 }
+
+/// Rounded share of [value] inside [total], in whole percent. Unlike
+/// [costBarPercent] a zero share stays zero so a row can show `0%`.
+int costSharePercent(String value, String total) {
+  final a = _decimal(value), b = _decimal(total);
+  if (b.coefficient <= BigInt.zero || a.coefficient <= BigInt.zero) return 0;
+  final scale = a.scale > b.scale ? a.scale : b.scale;
+  final scaled = _atScale(a, scale), whole = _atScale(b, scale);
+  return ((scaled * BigInt.from(200) + whole) ~/ (whole * BigInt.two))
+      .toInt()
+      .clamp(0, 100);
+}
+
+/// Exact sum of canonical decimal amounts, returned at the widest scale.
+String sumCostAmounts(Iterable<String> values) {
+  var scale = 0;
+  for (final value in values) {
+    final number = _decimal(value);
+    if (number.scale > scale) scale = number.scale;
+  }
+  var total = BigInt.zero;
+  for (final value in values) {
+    total += _atScale(_decimal(value), scale);
+  }
+  final digits = total.toString();
+  if (scale == 0) return digits;
+  final padded = digits.padLeft(scale + 1, '0');
+  return '${padded.substring(0, padded.length - scale)}.'
+      '${padded.substring(padded.length - scale)}';
+}
+
+/// One deterministic currency order for every readout: USD first, then the
+/// remaining codes alphabetically, so streaming updates never reorder labels.
+int compareCostCurrencies(String left, String right) {
+  if (left == right) return 0;
+  if (left == 'USD') return -1;
+  if (right == 'USD') return 1;
+  return left.compareTo(right);
+}

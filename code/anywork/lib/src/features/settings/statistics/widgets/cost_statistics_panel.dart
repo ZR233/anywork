@@ -1,4 +1,5 @@
 import 'package:anywork_client/statistics.dart';
+import 'package:anywork_client/models.dart' show StudioAgentView;
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 
@@ -6,10 +7,9 @@ import '../../../../domain/models/cost_ledger.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/billing/cost_format.dart';
 import '../../../../shared/billing/cost_overview.dart';
+import 'cost_statistics_daily_chart.dart';
 
-enum CostPeriod { allTime, lastWeek }
-
-enum CostDimension { standard, actual }
+enum CostPeriod { lastWeek, last30Days, allTime }
 
 class CostStatisticsPanel extends StatefulWidget {
   const CostStatisticsPanel({
@@ -21,13 +21,21 @@ class CostStatisticsPanel extends StatefulWidget {
     required this.period,
     required this.onGroupByChanged,
     required this.onPeriodChanged,
+    this.snapshotGroupBy,
+    this.accountNames = const {},
+    this.agents = const [],
   });
 
   final CostLedgerProjection? projection;
   final bool loading;
   final bool error;
   final UsageCostGroupBy groupBy;
+  // Retained data may belong to the previous grouping until the new query
+  // completes. Its labels/chart must keep their original meaning.
+  final UsageCostGroupBy? snapshotGroupBy;
   final CostPeriod period;
+  final Map<String, String> accountNames;
+  final List<StudioAgentView> agents;
   final ValueChanged<UsageCostGroupBy> onGroupByChanged;
   final ValueChanged<CostPeriod> onPeriodChanged;
 
@@ -37,6 +45,7 @@ class CostStatisticsPanel extends StatefulWidget {
 
 class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
   CostDimension _dimension = CostDimension.standard;
+  bool _showCoverage = false;
   int _page = 0;
   static const _pageSize = 50;
 
@@ -49,302 +58,275 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
     }
   }
 
+  CostBreakdownRow _row(
+    BuildContext context,
+    CostLedgerGroup group,
+    int index,
+  ) {
+    final groupBy = widget.snapshotGroupBy ?? widget.groupBy;
+    final agent = group.agent == null
+        ? null
+        : widget.agents
+              .where(
+                (agent) =>
+                    agent.sessionId == group.agent!.sessionId &&
+                    agent.agentId == group.agent!.agentId,
+              )
+              .firstOrNull;
+    var label = group.id ?? context.l10n.costUnattributed;
+    if (groupBy == UsageCostGroupBy.utcDay && group.utcDay != null) {
+      label = DateFormat.yMMMd(context.l10n.localeName).format(
+        DateTime.fromMillisecondsSinceEpoch(
+          group.utcDay! * Duration.millisecondsPerDay,
+          isUtc: true,
+        ),
+      );
+    } else if (groupBy == UsageCostGroupBy.account) {
+      label = widget.accountNames[group.id] ?? label;
+    } else if (groupBy == UsageCostGroupBy.agent && agent != null) {
+      label = agent.task.isEmpty ? agent.agentId : agent.task;
+    }
+    return CostBreakdownRow(
+      id: group.id ?? group.utcDay?.toString() ?? 'unattributed-$index',
+      label: label,
+      costs: group.costs,
+      primary:
+          groupBy == UsageCostGroupBy.agent && (agent?.isRootAgent ?? false),
+      indented:
+          groupBy == UsageCostGroupBy.agent && (agent?.isChildAgent ?? false),
+      tag: groupBy == UsageCostGroupBy.agent
+          ? agent?.frozenModel?.modelId
+          : null,
+      role:
+          groupBy == UsageCostGroupBy.agent &&
+              agent?.isChildAgent == true &&
+              agent!.role.trim().isNotEmpty
+          ? agent.role.trim()
+          : null,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final data = widget.projection;
-    final ranked =
-        <String, List<({CostLedgerGroup group, CurrencyTotal amount})>>{};
-    final withoutCurrency = <CostLedgerGroup>[];
-    final missing = <CostLedgerGroup>[];
-    CostTotals selected(CostLedgerGroup group) =>
-        _dimension == CostDimension.standard
-        ? group.costs.standard
-        : group.costs.actual;
-    for (final group in data?.groups ?? const <CostLedgerGroup>[]) {
-      final totals = selected(group);
-      if (totals.completeness == CostCompleteness.unknown ||
-          totals.completeness == CostCompleteness.empty ||
-          totals.amounts.isEmpty) {
-        if (totals.completeness == CostCompleteness.completeZero) {
-          withoutCurrency.add(group);
-        } else {
-          missing.add(group);
-        }
-        continue;
-      }
-      for (final amount in totals.amounts) {
-        (ranked[amount.currency] ??= []).add((group: group, amount: amount));
-      }
-    }
-    final currencies = ranked.keys.toList()..sort();
-    final maxAmounts = ranked.map(
-      (currency, entries) => MapEntry(
-        currency,
-        entries
-            .map((row) => row.amount.knownAmount)
-            .reduce((a, b) => compareCostAmounts(a, b) >= 0 ? a : b),
-      ),
-    );
-
-    for (final entries in ranked.values) {
-      if (widget.groupBy == UsageCostGroupBy.utcDay) {
-        entries.sort(
-          (a, b) => (a.group.utcDay ?? 0).compareTo(b.group.utcDay ?? 0),
-        );
+    final byDay =
+        (widget.snapshotGroupBy ?? widget.groupBy) == UsageCostGroupBy.utcDay;
+    final groups = [...?data?.groups];
+    // Page groups, not individual currency entries. A multi-currency group
+    // always remains intact. All amount comparisons retain decimal precision.
+    groups.sort((a, b) {
+      if (byDay) return (a.utcDay ?? 0).compareTo(b.utcDay ?? 0);
+      final aa = [..._dimension.of(a.costs).amounts]
+        ..sort((a, b) => compareCostCurrencies(a.currency, b.currency));
+      final bb = [..._dimension.of(b.costs).amounts]
+        ..sort((a, b) => compareCostCurrencies(a.currency, b.currency));
+      if (aa.isEmpty || bb.isEmpty) {
+        if (aa.isEmpty != bb.isEmpty) return aa.isEmpty ? 1 : -1;
       } else {
-        entries.sort((a, b) {
-          final byAmount = compareCostAmounts(
-            b.amount.knownAmount,
-            a.amount.knownAmount,
-          );
-          return byAmount == 0
-              ? _groupLabel(
-                  context,
-                  a.group,
-                ).compareTo(_groupLabel(context, b.group))
-              : byAmount;
-        });
+        final currency = compareCostCurrencies(
+          aa.first.currency,
+          bb.first.currency,
+        );
+        if (currency != 0) return currency;
+        final amount = compareCostAmounts(
+          bb.first.knownAmount,
+          aa.first.knownAmount,
+        );
+        if (amount != 0) return amount;
       }
-    }
-    final ordered = [
-      for (final currency in currencies)
-        for (final entry in ranked[currency]!)
-          (group: entry.group, amount: entry.amount, currency: currency),
-      for (final group in [...withoutCurrency, ...missing])
-        (group: group, amount: null, currency: null),
+      return (a.id ?? '').compareTo(b.id ?? '');
+    });
+    final pageCount = groups.isEmpty
+        ? 1
+        : (groups.length + _pageSize - 1) ~/ _pageSize;
+    final page = _page.clamp(0, pageCount - 1);
+    final visible = groups.skip(page * _pageSize).take(_pageSize).toList();
+    final rows = [
+      for (final (index, group) in visible.indexed) _row(context, group, index),
     ];
-    final maxPage = ordered.isEmpty ? 0 : (ordered.length - 1) ~/ _pageSize;
-    final page = _page.clamp(0, maxPage);
-    final visible = ordered.skip(page * _pageSize).take(_pageSize);
     return Card.outlined(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Wrap(
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 16,
-              runSpacing: 4,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(
-                  l10n.costStatistics,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                DropdownButton<CostPeriod>(
-                  value: widget.period,
-                  items: [
-                    DropdownMenuItem(
-                      value: CostPeriod.allTime,
-                      child: Text(l10n.costAllTime),
-                    ),
-                    DropdownMenuItem(
-                      value: CostPeriod.lastWeek,
-                      child: Text(l10n.costLastWeek),
-                    ),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) widget.onPeriodChanged(value);
-                  },
-                ),
-              ],
-            ),
-            if (widget.loading) const LinearProgressIndicator(),
-            if (widget.error) Text(l10n.costReadFailed),
-            if (data != null) ...[
-              CostDetails(
-                key: const ValueKey('statistics-dual-cost-overview'),
-                costs: data.costs,
-              ),
-              for (final line in ledgerHealthLabels(
-                context,
-                pending: data.health.statisticsPending,
-                gap: data.health.statisticsGap,
-                readFailed: data.health.readFailed && !widget.error,
-              ))
-                Text(line),
-              const Divider(height: 28),
-              Wrap(
-                spacing: 16,
-                runSpacing: 10,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  SegmentedButton<CostDimension>(
-                    key: const ValueKey('statistics-cost-dimension'),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: SegmentedButton<CostPeriod>(
+                    key: const ValueKey('statistics-cost-period'),
                     showSelectedIcon: false,
                     segments: [
                       ButtonSegment(
-                        value: CostDimension.standard,
-                        label: Text(l10n.costStandard),
+                        value: CostPeriod.lastWeek,
+                        label: Text(l10n.costLastWeek),
                       ),
                       ButtonSegment(
-                        value: CostDimension.actual,
-                        label: Text(l10n.costActual),
+                        value: CostPeriod.last30Days,
+                        label: Text(l10n.costLastMonth),
+                      ),
+                      ButtonSegment(
+                        value: CostPeriod.allTime,
+                        label: Text(l10n.costAllTime),
                       ),
                     ],
-                    selected: {_dimension},
-                    onSelectionChanged: (selection) => setState(() {
-                      _dimension = selection.single;
-                      _page = 0;
-                    }),
+                    selected: {widget.period},
+                    onSelectionChanged: (values) =>
+                        widget.onPeriodChanged(values.single),
                   ),
-                  DropdownButton<UsageCostGroupBy>(
-                    key: const ValueKey('statistics-cost-group'),
-                    value: widget.groupBy,
-                    hint: Text(l10n.costGroupBy),
-                    items: [
-                      for (final group in UsageCostGroupBy.values)
-                        DropdownMenuItem(
-                          value: group,
-                          child: Text(switch (group) {
-                            UsageCostGroupBy.agent => l10n.costGroupAgent,
-                            UsageCostGroupBy.account => l10n.costGroupAccount,
-                            UsageCostGroupBy.model => l10n.costGroupModel,
-                            UsageCostGroupBy.purpose => l10n.costGroupPurpose,
-                            UsageCostGroupBy.utcDay => l10n.costGroupDay,
-                          }),
-                        ),
+                ),
+                if (widget.error) Text(l10n.costReadFailed),
+                if (data == null && widget.loading)
+                  const SizedBox(
+                    height: 24,
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                else if (data == null)
+                  Text(l10n.costNoRecords),
+                if (data != null) ...[
+                  AnimatedOpacity(
+                    opacity: widget.loading ? 0.62 : 1,
+                    duration: const Duration(milliseconds: 150),
+                    child: CostDualKpiStrip(
+                      key: const ValueKey('statistics-dual-cost-overview'),
+                      costs: data.costs,
+                      selected: _dimension,
+                      onSelected: (value) => setState(() {
+                        _dimension = value;
+                        _page = 0;
+                      }),
+                    ),
+                  ),
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 16,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Wrap(
+                        key: const ValueKey('statistics-cost-group'),
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final group in [
+                            UsageCostGroupBy.model,
+                            UsageCostGroupBy.account,
+                            UsageCostGroupBy.purpose,
+                            UsageCostGroupBy.agent,
+                            UsageCostGroupBy.utcDay,
+                          ])
+                            ChoiceChip(
+                              key: ValueKey(
+                                'statistics-cost-group-${group.name}',
+                              ),
+                              label: Text(switch (group) {
+                                UsageCostGroupBy.agent => l10n.costGroupAgent,
+                                UsageCostGroupBy.account =>
+                                  l10n.costGroupAccount,
+                                UsageCostGroupBy.model => l10n.costGroupModel,
+                                UsageCostGroupBy.purpose =>
+                                  l10n.costGroupPurpose,
+                                UsageCostGroupBy.utcDay => l10n.costGroupDay,
+                              }),
+                              selected: widget.groupBy == group,
+                              onSelected: (_) => widget.onGroupByChanged(group),
+                            ),
+                        ],
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(l10n.costTelemetryTitle),
+                          Semantics(
+                            label: l10n.costTelemetryTitle,
+                            child: Switch(
+                              value: _showCoverage,
+                              onChanged: (value) =>
+                                  setState(() => _showCoverage = value),
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
-                    onChanged: (value) {
-                      if (value != null) widget.onGroupByChanged(value);
-                    },
                   ),
-                ],
-              ),
-              if (ordered.isEmpty) Text(l10n.costNoRecords),
-              for (final (index, row) in visible.indexed) ...[
-                if (row.currency != null &&
-                    (index == 0 ||
-                        ordered[page * _pageSize + index - 1].currency !=
-                            row.currency))
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(
-                      row.currency!,
-                      style: Theme.of(context).textTheme.titleSmall,
+                  if (byDay)
+                    CostStatisticsDailyChart(
+                      groups: visible,
+                      dimension: _dimension,
+                      showInlineCoverage: _showCoverage,
+                    )
+                  else
+                    CostBreakdownBarList(
+                      rows: rows,
+                      dimension: _dimension,
+                      showInlineCoverage: _showCoverage,
+                      collapseUnpriced: true,
+                    ),
+                  const Divider(height: 1),
+                  CostTelemetryDrawer(
+                    title: l10n.costLedgerDiagnostics,
+                    costs: data.costs,
+                    extraLines: ledgerHealthLabels(
+                      context,
+                      pending: data.health.statisticsPending,
+                      gap: data.health.statisticsGap,
+                      readFailed: data.health.readFailed,
                     ),
                   ),
-                _CostRankRow(
-                  label: _groupLabel(context, row.group),
-                  totals: selected(row.group),
-                  amount: row.amount,
-                  percent: row.amount == null
-                      ? 0
-                      : costBarPercent(
-                          row.amount!.knownAmount,
-                          maxAmounts[row.currency]!,
+                  Wrap(
+                    key: const ValueKey('statistics-cost-range'),
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        l10n.statisticsItemRange(
+                          groups.isEmpty ? 0 : page * _pageSize + 1,
+                          ((page + 1) * _pageSize).clamp(0, groups.length),
+                          groups.length,
                         ),
-                ),
-              ],
-              if (maxPage > 0)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    IconButton(
-                      tooltip: MaterialLocalizations.of(context)
-                          .previousPageTooltip,
-                      onPressed: page > 0
-                          ? () => setState(() => _page = page - 1)
-                          : null,
-                      icon: const Icon(Icons.chevron_left),
-                    ),
-                    Text('${page + 1}/${maxPage + 1}'),
-                    IconButton(
-                      tooltip: MaterialLocalizations.of(context)
-                          .nextPageTooltip,
-                      onPressed: page < maxPage
-                          ? () => setState(() => _page = page + 1)
-                          : null,
-                      icon: const Icon(Icons.chevron_right),
-                    ),
-                  ],
-                ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-String _groupLabel(BuildContext context, CostLedgerGroup group) {
-  if (group.utcDay case final day?) {
-    return DateFormat.yMMMd(context.l10n.localeName).format(
-      DateTime.fromMillisecondsSinceEpoch(
-        day * Duration.millisecondsPerDay,
-        isUtc: true,
-      ),
-    );
-  }
-  if (group.id == null) return context.l10n.costUnattributed;
-  return group.id!;
-}
-
-class _CostRankRow extends StatelessWidget {
-  const _CostRankRow({
-    required this.label,
-    required this.totals,
-    required this.amount,
-    required this.percent,
-  });
-  final String label;
-  final CostTotals totals;
-  final CurrencyTotal? amount;
-  final int percent;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final amountLabel = amount == null
-        ? switch (totals.completeness) {
-            CostCompleteness.completeZero => l10n.costZero,
-            CostCompleteness.empty => l10n.costNoRecords,
-            _ => l10n.costUnknown,
-          }
-        : costCurrencyLabel(context, amount!);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 12,
-            children: [
-              Expanded(child: Text(label)),
-              Flexible(
-                flex: 2,
-                child: Align(
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: Text(
-                    amountLabel,
-                    textAlign: TextAlign.end,
-                    style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: l10n.statisticsPreviousPage,
+                            onPressed: page > 0
+                                ? () => setState(() => _page = page - 1)
+                                : null,
+                            icon: const Icon(Icons.chevron_left),
+                          ),
+                          Text(
+                            l10n.statisticsPageNumber(
+                              groups.isEmpty ? 0 : page + 1,
+                              groups.isEmpty ? 0 : pageCount,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: l10n.statisticsNextPage,
+                            onPressed: page + 1 < pageCount
+                                ? () => setState(() => _page = page + 1)
+                                : null,
+                            icon: const Icon(Icons.chevron_right),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-                ),
-              ),
-            ],
-          ),
-          if (percent > 0)
-            ExcludeSemantics(
-              child: Row(
-                children: [
-                  Expanded(
-                    flex: percent,
-                    child: ColoredBox(
-                      color: Theme.of(context).colorScheme.primary,
-                      child: const SizedBox(height: 4),
-                    ),
-                  ),
-                  if (percent < 100) Spacer(flex: 100 - percent),
                 ],
-              ),
+              ],
             ),
-          if (totals.completeness == CostCompleteness.partial)
-            Text(l10n.costPartial),
-          CostCoverageView(coverage: totals.coverage),
+          ),
+          if (widget.loading)
+            const Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: LinearProgressIndicator(minHeight: 2),
+            ),
         ],
       ),
     );

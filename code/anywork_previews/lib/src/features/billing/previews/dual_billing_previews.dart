@@ -105,7 +105,7 @@ Widget billingStatisticsEnPreview() =>
 @Preview(
   name: '费用统计 · 中英可切换口径 · 中文窄屏',
   group: billingPreviewGroup,
-  size: Size(360, 800),
+  size: Size(420, 1000),
 )
 Widget billingStatisticsZhPreview() =>
     _preview(const _StatisticsScenario(), 'stats-zh');
@@ -148,12 +148,22 @@ class _StatisticsScenarioState extends State<_StatisticsScenario> {
         (
           id: group == UsageCostGroupBy.utcDay ? null : 'Native A',
           utcDay: group == UsageCostGroupBy.utcDay ? 20750 : null,
+          agent: null,
           costs: CostSummary(
             standard: previewMixedCosts.standard,
             actual: previewZero,
           ),
         ),
-        (id: null, utcDay: null, costs: previewAcpCosts('0.86')),
+        (id: null, utcDay: null, agent: null, costs: previewAcpCosts('0.86')),
+        (
+          id: 'Unpriced model',
+          utcDay: null,
+          agent: null,
+          costs: const CostSummary(
+            standard: previewUnknown,
+            actual: previewUnknown,
+          ),
+        ),
       ],
     ),
     loading: false,

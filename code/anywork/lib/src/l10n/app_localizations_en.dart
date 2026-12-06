@@ -9259,7 +9259,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get costGroupPurpose => 'Purpose';
 
   @override
-  String get costGroupDay => 'UTC day';
+  String get costGroupDay => 'By day';
 
   @override
   String get costUnattributed => 'Unattributed cumulative reports';
@@ -9381,4 +9381,70 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get costEvidenceLegacy => 'Historical estimate';
+
+  @override
+  String get costEstimatedConfirmed => 'Estimated + confirmed';
+
+  @override
+  String get costInlineCoverage => 'Inline coverage';
+
+  @override
+  String get costTelemetryTitle => 'Pricing coverage';
+
+  @override
+  String get costTelemetryStandardBasis => 'Standard basis';
+
+  @override
+  String get costTelemetryActualBasis => 'Actual basis';
+
+  @override
+  String get costMainAgentBadge => 'Main';
+
+  @override
+  String get costLedgerDiagnostics => 'Ledger diagnostics';
+
+  @override
+  String get costLastMonth => 'Last 30 days';
+
+  @override
+  String costUnpricedInline(int count) {
+    return 'Unpriced in this basis · $count items';
+  }
+
+  @override
+  String costUnpricedBucket(int count, int calls) {
+    return 'Unpriced · $count items · $calls calls';
+  }
+
+  @override
+  String costUnpricedItemCalls(int count) {
+    return '$count calls';
+  }
+
+  @override
+  String get sessionCostDialogTitle => 'Session cost';
+
+  @override
+  String get statisticsTabCosts => 'Costs';
+
+  @override
+  String get statisticsTabPerformance => 'Performance';
+
+  @override
+  String get statisticsTabHistory => 'Call records';
+
+  @override
+  String get statisticsPerfModelsCounted => 'Models counted';
+
+  @override
+  String get statisticsPerfTotalSamples => 'Total samples';
+
+  @override
+  String get statisticsPerfTotalOutputTokens => 'Total output tokens';
+
+  @override
+  String get statisticsPerfAverageThroughput => 'Average throughput';
+
+  @override
+  String get statisticsViewRecords => 'Records';
 }

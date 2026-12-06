@@ -762,6 +762,77 @@
       </div>
     </section>
 
+    <section class="sec" aria-label="费用展示、统计三分页与账号零跳动刷新设计稿">
+      <div class="sec-head">
+        <div class="sec-title">
+          <mdui-chip class="chip-tag" tabindex="-1">费用与统计</mdui-chip>
+          <h2>费用展示、统计三分页与账号零跳动刷新</h2>
+        </div>
+        <span class="sec-cnt">4 个交互视图 · 无远程依赖 · 实施方案见 concepts/cost-statistics-layout.md</span>
+      </div>
+      <div class="grid-2">
+        <mdui-card variant="outlined" clickable href="cost-statistics/index.html" class="proto-card">
+          <div>
+            <div class="card-top">
+              <h3>费用、统计与账号刷新总览<span class="card-zh">四视图联调与顶栏定宽模拟</span></h3>
+              <span class="card-arrow"><i data-lucide="arrow-up-right" aria-hidden="true"></i></span>
+            </div>
+            <p>会话顶栏采用与相邻控件一致的无边框纯文字按钮直接展示标准金额（如 $1.31 + ¥0.52），等宽数字配分档定宽槽消除流式增长布局闪烁，不体现部分覆盖标记。</p>
+          </div>
+          <div class="tags">
+            <mdui-chip class="chip-tag" tabindex="-1">纯文字定宽顶栏</mdui-chip>
+            <mdui-chip class="chip-tag" tabindex="-1">实时增长防抖动</mdui-chip>
+            <mdui-chip class="chip-tag" tabindex="-1">零外部依赖</mdui-chip>
+          </div>
+        </mdui-card>
+
+        <mdui-card variant="outlined" clickable href="cost-statistics/index.html?view=dialog" class="proto-card">
+          <div>
+            <div class="card-top">
+              <h3>会话费用详情与子智能体条形图<span class="card-zh">双维对照 / 强弱分离</span></h3>
+              <span class="card-arrow"><i data-lucide="arrow-up-right" aria-hidden="true"></i></span>
+            </div>
+            <p>顶部标准与实际双卡联动驱动下方明细，默认展示主/子智能体分层费用条形图并支持切换用途、账号与模型；各币种严格独立成组，极客覆盖明细折叠收纳。</p>
+          </div>
+          <div class="tags">
+            <mdui-chip class="chip-tag" tabindex="-1">子智能体条形图</mdui-chip>
+            <mdui-chip class="chip-tag" tabindex="-1">分币种独立分组</mdui-chip>
+            <mdui-chip class="chip-tag" tabindex="-1">极客抽屉按需展开</mdui-chip>
+          </div>
+        </mdui-card>
+
+        <mdui-card variant="outlined" clickable href="cost-statistics/index.html?view=stats" class="proto-card">
+          <div>
+            <div class="card-top">
+              <h3>统计页语义三分页<span class="card-zh">费用 / 性能 / 调用记录</span></h3>
+              <span class="card-arrow"><i data-lucide="arrow-up-right" aria-hidden="true"></i></span>
+            </div>
+            <p>按语义拆分为费用、性能、调用记录三页签：费用页支持 7 天 / 30 天 / 全部、按日柱状图与折叠未计价桶；性能页聚焦吞吐与耗时并一键带筛选跳调用记录。</p>
+          </div>
+          <div class="tags">
+            <mdui-chip class="chip-tag" tabindex="-1">语义三分页</mdui-chip>
+            <mdui-chip class="chip-tag" tabindex="-1">未计价折叠区</mdui-chip>
+            <mdui-chip class="chip-tag" tabindex="-1">按日柱状图</mdui-chip>
+          </div>
+        </mdui-card>
+
+        <mdui-card variant="outlined" clickable href="cost-statistics/index.html?view=accounts" class="proto-card">
+          <div>
+            <div class="card-top">
+              <h3>账号用量刷新零跳动加载态<span class="card-zh">新旧方案位移实时对比</span></h3>
+              <span class="card-arrow"><i data-lucide="arrow-up-right" aria-hidden="true"></i></span>
+            </div>
+            <p>刷新时在用量容器内顶边叠层绘制 2px 细进度条并微降既有读数透明度，不再往布局流插入占高进度条与底部提示行，异步刷新期间垂直位移恒为 0px。</p>
+          </div>
+          <div class="tags">
+            <mdui-chip class="chip-tag" tabindex="-1">0px 叠层细进度条</mdui-chip>
+            <mdui-chip class="chip-tag" tabindex="-1">零布局跳动</mdui-chip>
+            <mdui-chip class="chip-tag" tabindex="-1">新旧对比实测</mdui-chip>
+          </div>
+        </mdui-card>
+      </div>
+    </section>
+
     <section class="sec" aria-label="会话时间线与实时状态栏设计稿">
       <div class="sec-head">
         <div class="sec-title">

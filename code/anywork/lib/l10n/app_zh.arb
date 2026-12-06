@@ -3888,11 +3888,11 @@
   },
   "costZero": "0.00",
   "costStatistics": "费用统计",
-  "costGroupAgent": "Agent",
+  "costGroupAgent": "智能体",
   "costGroupAccount": "账号",
   "costGroupModel": "模型",
   "costGroupPurpose": "用途",
-  "costGroupDay": "UTC 日期",
+  "costGroupDay": "按日",
   "costUnattributed": "无归属累计报告",
   "costGroupBy": "分组维度",
   "costAllTime": "全部时间",
@@ -3932,5 +3932,41 @@
   "costReasonNoBillableUsage": "无计费用量",
   "costEvidenceProviderReported": "供应商上报估算",
   "costEvidencePolicy": "计费策略",
-  "costEvidenceLegacy": "历史估算"
+  "costEvidenceLegacy": "历史估算",
+  "costEstimatedConfirmed": "估算+确认",
+  "costInlineCoverage": "行内覆盖率",
+  "costTelemetryTitle": "计价覆盖",
+  "costTelemetryStandardBasis": "标准口径",
+  "costTelemetryActualBasis": "实际口径",
+  "costMainAgentBadge": "主",
+  "costLedgerDiagnostics": "账本诊断",
+  "costLastMonth": "最近 30 天",
+  "costUnpricedInline": "当前口径未计价 · {count} 项",
+  "@costUnpricedInline": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "costUnpricedBucket": "未计价 · {count} 项 · {calls} 次调用",
+  "@costUnpricedBucket": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "calls": { "type": "int" }
+    }
+  },
+  "costUnpricedItemCalls": "{count} 次",
+  "@costUnpricedItemCalls": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "sessionCostDialogTitle": "会话费用",
+  "statisticsTabCosts": "费用",
+  "statisticsTabPerformance": "性能",
+  "statisticsTabHistory": "调用记录",
+  "statisticsPerfModelsCounted": "已统计模型",
+  "statisticsPerfTotalSamples": "累计样本",
+  "statisticsPerfTotalOutputTokens": "总输出词元",
+  "statisticsPerfAverageThroughput": "平均吞吐",
+  "statisticsViewRecords": "记录"
 }

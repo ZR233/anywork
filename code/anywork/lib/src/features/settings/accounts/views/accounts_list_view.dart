@@ -58,11 +58,17 @@ class AccountsListView extends StatelessWidget {
       spacing: 10,
       runSpacing: 8,
       children: [
-        FilledButton.tonalIcon(
-          style: accountActionButtonStyle(context),
-          onPressed: value.canRefresh ? onRefreshAll : null,
-          icon: const Icon(Icons.refresh),
-          label: Text(l10n.settingsRefreshUsage),
+        SizedBox(
+          width: 180 * MediaQuery.textScalerOf(context).scale(1),
+          child: FilledButton.tonalIcon(
+            style: accountActionButtonStyle(context),
+            onPressed: value.canRefresh ? onRefreshAll : null,
+            icon: _AccountRefreshIcon(
+              refreshing:
+                  value.refreshing || value.phase == AccountListPhase.loading,
+            ),
+            label: Text(l10n.settingsRefreshUsage),
+          ),
         ),
         FilledButton.icon(
           style: accountActionButtonStyle(context),
@@ -218,13 +224,6 @@ class AccountsListView extends StatelessWidget {
           },
         ),
         const SizedBox(height: 16),
-        if (value.refreshing || value.phase == AccountListPhase.loading) ...[
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: const LinearProgressIndicator(minHeight: 2),
-          ),
-          const SizedBox(height: 12),
-        ],
         if (value.error != null || value.phase == AccountListPhase.failed)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -313,4 +312,48 @@ class AccountsListView extends StatelessWidget {
       ],
     );
   }
+}
+
+class _AccountRefreshIcon extends StatefulWidget {
+  const _AccountRefreshIcon({required this.refreshing});
+
+  final bool refreshing;
+
+  @override
+  State<_AccountRefreshIcon> createState() => _AccountRefreshIconState();
+}
+
+class _AccountRefreshIconState extends State<_AccountRefreshIcon>
+    with SingleTickerProviderStateMixin {
+  late final _rotation = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.refreshing) _rotation.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AccountRefreshIcon oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.refreshing == oldWidget.refreshing) return;
+    if (widget.refreshing) {
+      _rotation.repeat();
+    } else {
+      _rotation.reset();
+    }
+  }
+
+  @override
+  void dispose() {
+    _rotation.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      RotationTransition(turns: _rotation, child: const Icon(Icons.refresh));
 }

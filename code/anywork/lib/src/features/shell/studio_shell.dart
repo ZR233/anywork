@@ -1,8 +1,9 @@
 import '../../presentation/providers/account_domains.dart';
 import '../../presentation/providers/cost_ledger_provider.dart';
-import '../../shared/status_detail_panel.dart';
+import '../../domain/models/cost_ledger.dart';
 import '../settings/accounts/widgets/account_billing_control.dart';
 import '../../shared/billing/cost_overview.dart';
+import 'session_cost_dialog.dart';
 import '../../presentation/providers/session_costs_store.dart';
 
 import 'dart:async';

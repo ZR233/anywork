@@ -4623,7 +4623,7 @@
   "costGroupAccount": "Account",
   "costGroupModel": "Model",
   "costGroupPurpose": "Purpose",
-  "costGroupDay": "UTC day",
+  "costGroupDay": "By day",
   "costUnattributed": "Unattributed cumulative reports",
   "costGroupBy": "Group by",
   "costAllTime": "All time",
@@ -4663,5 +4663,41 @@
   "costReasonNoBillableUsage": "No billable usage",
   "costEvidenceProviderReported": "Provider-reported estimate",
   "costEvidencePolicy": "Billing policy",
-  "costEvidenceLegacy": "Historical estimate"
+  "costEvidenceLegacy": "Historical estimate",
+  "costEstimatedConfirmed": "Estimated + confirmed",
+  "costInlineCoverage": "Inline coverage",
+  "costTelemetryTitle": "Pricing coverage",
+  "costTelemetryStandardBasis": "Standard basis",
+  "costTelemetryActualBasis": "Actual basis",
+  "costMainAgentBadge": "Main",
+  "costLedgerDiagnostics": "Ledger diagnostics",
+  "costLastMonth": "Last 30 days",
+  "costUnpricedInline": "Unpriced in this basis · {count} items",
+  "@costUnpricedInline": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "costUnpricedBucket": "Unpriced · {count} items · {calls} calls",
+  "@costUnpricedBucket": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "calls": { "type": "int" }
+    }
+  },
+  "costUnpricedItemCalls": "{count} calls",
+  "@costUnpricedItemCalls": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "sessionCostDialogTitle": "Session cost",
+  "statisticsTabCosts": "Costs",
+  "statisticsTabPerformance": "Performance",
+  "statisticsTabHistory": "Call records",
+  "statisticsPerfModelsCounted": "Models counted",
+  "statisticsPerfTotalSamples": "Total samples",
+  "statisticsPerfTotalOutputTokens": "Total output tokens",
+  "statisticsPerfAverageThroughput": "Average throughput",
+  "statisticsViewRecords": "Records"
 }

@@ -16,7 +16,7 @@ class StatisticsViewModel extends _$StatisticsViewModel {
   String? _serviceTierFilter;
   StatisticsObservationFilters _observationFilters = emptyObservationFilters;
   bool _mismatchesOnly = false;
-  StatisticsSection _section = StatisticsSection.summaries;
+  StatisticsSection _section = StatisticsSection.costs;
   int _summaryPageIndex = 0;
   int _historyPageIndex = 0;
   StatisticsSnapshot? _reconciledSnapshot;
@@ -112,6 +112,7 @@ class StatisticsViewModel extends _$StatisticsViewModel {
   }
 
   void selectPage(int pageIndex) {
+    if (_section == StatisticsSection.costs) return;
     final next = pageIndex.clamp(0, state.pageCount - 1);
     if (next == state.pageIndex) return;
     if (_section == StatisticsSection.summaries) {

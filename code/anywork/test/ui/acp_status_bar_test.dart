@@ -993,7 +993,7 @@ void main() {
 
       expect(
         find.descendant(of: costDetailFinder, matching: find.text('覆盖不完整')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.descendant(of: costDetailFinder, matching: find.text('标准费用')),
