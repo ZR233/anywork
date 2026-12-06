@@ -3,147 +3,143 @@ use super::{
     StudioRuntime,
     background_task::{self, BackgroundTask},
 };
-use crate::protocol::StudioProductEventKind;
-use crate::studio::model_binding::{NativeBundleOwner, NativeModelConfiguration};
+use crate::studio::model_binding::{
+    ModelKey, NativeBundleOwner, NativeModelConfiguration, model_dependency_keys,
+};
 use any_agent::thread::{AgentHost, ThreadError, ThreadLifecycle, task::TaskStatus};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Default)]
-struct CatalogSources(BTreeMap<String, String>);
-impl CatalogSources {
-    fn observe_bots(&mut self, snapshot: &crate::BotsStateSnapshot) {
-        self.0.retain(|key, _| !key.starts_with("bot-tools:"));
-        for bot in snapshot.bots.iter().filter(|bot| bot.tools_enabled) {
-            self.0
-                .insert(format!("bot-tools:{}", bot.workspace_id), String::new());
+use pl_remote_helper::ExecutorId;
+use tokio::sync::watch;
+
+#[derive(Clone)]
+struct SourceSubscriptions {
+    native: watch::Receiver<u64>,
+    models: [Option<watch::Receiver<u64>>; 2],
+    profiles: Option<watch::Receiver<u64>>,
+    executor: Option<watch::Receiver<Option<ExecutorId>>>,
+    retry: watch::Receiver<u64>,
+    mcp_authority: Option<watch::Receiver<u64>>,
+    mcp_catalog: Option<watch::Receiver<u64>>,
+    skills: Option<watch::Receiver<u64>>,
+    lsp: Option<watch::Receiver<(u64, bool)>>,
+    bot_config: Option<watch::Receiver<u64>>,
+    members: Option<watch::Receiver<()>>,
+}
+
+#[derive(Clone)]
+struct SourceRevision {
+    native: u64,
+    models: [Option<(ModelKey, u64)>; 2],
+    profiles: Option<u64>,
+    executor: Option<ExecutorId>,
+    retry: u64,
+    mcp_authority: Option<u64>,
+    mcp_catalog: Option<u64>,
+    skills: Option<u64>,
+    lsp: Option<(u64, bool)>,
+    bot_tools: Option<(u64, bool)>,
+    child_tools: Option<(bool, bool)>,
+}
+
+impl SourceRevision {
+    fn same_inputs(&self, previous: &Self) -> bool {
+        self.native == previous.native
+            && self.models == previous.models
+            && self.profiles == previous.profiles
+            && self.executor == previous.executor
+            && self.retry == previous.retry
+            && self.mcp_authority == previous.mcp_authority
+            && self.mcp_catalog == previous.mcp_catalog
+            && self.skills == previous.skills
+            && self.lsp == previous.lsp
+            && self.child_tools == previous.child_tools
+            && self.bot_tools.map(|(_, enabled)| enabled)
+                == previous.bot_tools.map(|(_, enabled)| enabled)
+    }
+}
+
+impl SourceSubscriptions {
+    fn read_and_mark(
+        &mut self,
+        bot_tools: Option<(u64, bool)>,
+        model_keys: &[Option<ModelKey>; 2],
+    ) -> SourceRevision {
+        fn mark<T: Copy>(receiver: &mut Option<watch::Receiver<T>>) -> Option<T> {
+            receiver
+                .as_mut()
+                .map(|updates| *updates.borrow_and_update())
+        }
+        mark(&mut self.members);
+        SourceRevision {
+            native: *self.native.borrow_and_update(),
+            models: std::array::from_fn(|index| {
+                model_keys[index].clone().zip(mark(&mut self.models[index]))
+            }),
+            profiles: mark(&mut self.profiles),
+            executor: mark(&mut self.executor).flatten(),
+            retry: *self.retry.borrow_and_update(),
+            mcp_authority: mark(&mut self.mcp_authority),
+            mcp_catalog: mark(&mut self.mcp_catalog),
+            skills: mark(&mut self.skills),
+            lsp: mark(&mut self.lsp),
+            bot_tools,
+            child_tools: None,
         }
     }
 
-    fn for_project(
-        &self,
-        project: Option<&crate::studio::WorkspaceRecord>,
-        thread_id: &str,
-        child: bool,
-    ) -> Self {
-        let key = project
-            .and_then(|project| project.ssh_alias.as_ref())
-            .map(|server| format!("ssh-ready:{server}"));
-        let mcp_ssh_key = project
-            .and_then(|project| project.ssh_alias.as_ref())
-            .map(|server| format!("mcp-catalog:ssh:{server}"));
-        let thread_lsp_key = format!("thread-lsp:{thread_id}");
-        let thread_mcp_key = format!("thread-mcp:{thread_id}");
-        let skill_key = project.map(|project| format!("skills:{}", project.id));
-        let project_key = project.map(|project| format!("project:{}", project.id));
-        Self(
-            self.0
+    fn is_current(&self, revision: &SourceRevision) -> bool {
+        fn read<T: Copy>(receiver: &Option<watch::Receiver<T>>) -> Option<T> {
+            receiver.as_ref().map(|updates| *updates.borrow())
+        }
+        *self.native.borrow() == revision.native
+            && self
+                .models
                 .iter()
-                .filter(|(name, _)| {
-                    if name.starts_with("ssh-ready:") {
-                        key.as_ref() == Some(name)
-                    } else if name.starts_with("mcp-catalog:ssh:") {
-                        mcp_ssh_key.as_ref() == Some(name)
-                    } else if name.starts_with("thread-mcp:") {
-                        *name == &thread_mcp_key
-                    } else if name.starts_with("thread-lsp:") {
-                        *name == &thread_lsp_key
-                    } else if name.as_str() == "agent-profiles" {
-                        !child
-                    } else if name.starts_with("skills:") {
-                        skill_key.as_ref() == Some(name)
-                    } else if name.starts_with("project:") {
-                        project_key.as_ref() == Some(name)
-                    } else if let Some(workspace_id) = name.strip_prefix("bot-tools:") {
-                        !child && project.is_some_and(|project| project.id == workspace_id)
-                    } else {
-                        true
-                    }
+                .zip(&revision.models)
+                .all(|(updates, expected)| {
+                    read(updates) == expected.as_ref().map(|(_, revision)| *revision)
                 })
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
-        )
+            && read(&self.profiles) == revision.profiles
+            && read(&self.executor).flatten() == revision.executor
+            && *self.retry.borrow() == revision.retry
+            && read(&self.mcp_authority) == revision.mcp_authority
+            && read(&self.mcp_catalog) == revision.mcp_catalog
+            && read(&self.skills) == revision.skills
+            && read(&self.lsp) == revision.lsp
+            && read(&self.bot_config) == revision.bot_tools.map(|(revision, _)| revision)
+            && self
+                .members
+                .as_ref()
+                .is_none_or(|updates| updates.has_changed().is_ok_and(|changed| !changed))
     }
 
-    fn observe(&mut self, event: StudioProductEventKind) {
-        let entry = match event {
-            StudioProductEventKind::ProjectDirectoryChanged(value) => {
-                self.0.retain(|key, _| !key.starts_with("project:"));
-                if let Some(data) = value.state.value() {
-                    for project in &data.projects {
-                        self.0.insert(
-                            format!("project:{}", project.id),
-                            crate::hash::canonical_json_hash(&serde_json::json!((
-                                &project.path,
-                                &project.ssh_alias
-                            ))),
-                        );
-                    }
+    async fn changed(&mut self) -> bool {
+        async fn changed_if_subscribed<T>(receiver: &mut Option<watch::Receiver<T>>) -> bool {
+            match receiver {
+                Some(updates) => updates.changed().await.is_ok(),
+                None => std::future::pending().await,
+            }
+        }
+        let [model, handoff] = &mut self.models;
+        tokio::select! {
+            active = changed_if_subscribed(model) => active,
+            active = changed_if_subscribed(handoff) => active,
+            changed = self.native.changed() => changed.is_ok(),
+            changed = self.retry.changed() => changed.is_ok(),
+            active = changed_if_subscribed(&mut self.profiles) => active,
+            active = changed_if_subscribed(&mut self.executor) => active,
+            active = changed_if_subscribed(&mut self.mcp_authority) => active,
+            active = changed_if_subscribed(&mut self.mcp_catalog) => active,
+            active = changed_if_subscribed(&mut self.skills) => active,
+            active = changed_if_subscribed(&mut self.bot_config) => active,
+            active = changed_if_subscribed(&mut self.members) => active,
+            changed = changed_if_subscribed(&mut self.lsp) => {
+                if !changed {
+                    self.lsp = None;
                 }
-                None
+                true
             }
-            StudioProductEventKind::SkillsStateChanged(value) => Some((
-                format!("skills:{}", value.workspace_id),
-                serde_json::json!(
-                    (value
-                        .state
-                        .value()
-                        .map(|data| (&data.config_fingerprint, data.catalog_revision)))
-                ),
-            )),
-            StudioProductEventKind::LspStateChanged(value) => Some((
-                "lsp".into(),
-                serde_json::json!(value.state.value().map(|data| {
-                    data.lsp_servers
-                        .iter()
-                        .map(|server| {
-                            (
-                                &server.id,
-                                &server.extensions,
-                                &server.language_ids,
-                                &server.phase,
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })),
-            )),
-            // Tool registration consumes the Mode frozen in this Thread; the next turn adopts catalog edits.
-            StudioProductEventKind::ThreadModeCatalogChanged(_) => None,
-            StudioProductEventKind::McpCatalogChanged(value) => {
-                let key = match &value.scope {
-                    crate::McpScope::Host => "mcp-catalog:host".to_owned(),
-                    crate::McpScope::Ssh { ssh_alias } => {
-                        format!("mcp-catalog:ssh:{ssh_alias}")
-                    }
-                };
-                Some((key, serde_json::json!(value.revision)))
-            }
-            StudioProductEventKind::ThreadMcpStateChanged(value) => Some((
-                format!("thread-mcp:{}", value.thread_id),
-                serde_json::json!(value.generation),
-            )),
-            StudioProductEventKind::ThreadLspStateChanged(value) => Some((
-                format!("thread-lsp:{}", value.thread_id),
-                serde_json::json!(value.revision),
-            )),
-            StudioProductEventKind::ThreadDirectoryChanged(_)
-            | StudioProductEventKind::AgentDirectoryChanged(_)
-            | StudioProductEventKind::SettingsConfigStateChanged(_)
-            | StudioProductEventKind::ModelCatalogStateChanged(_)
-            | StudioProductEventKind::RecoveryStateChanged(_)
-            | StudioProductEventKind::ModelPerformanceStateChanged(_)
-            | StudioProductEventKind::SessionCostsChanged(_)
-            | StudioProductEventKind::UpdaterStateChanged(_)
-            | StudioProductEventKind::PersistenceStateChanged(_)
-            | StudioProductEventKind::PersistenceQueueStateChanged(_)
-            | StudioProductEventKind::AgentProfilesStateChanged(_)
-            | StudioProductEventKind::AcpAuthStateChanged(_)
-            | StudioProductEventKind::AcpInstallStateChanged(_)
-            | StudioProductEventKind::AcpLocalDetectionStateChanged(_)
-            | StudioProductEventKind::BotsStateChanged(_)
-            | StudioProductEventKind::ChildInteractionsChanged(_) => None,
-        };
-        if let Some((key, value)) = entry {
-            self.0.insert(key, crate::hash::canonical_json_hash(&value));
         }
     }
 }
@@ -157,7 +153,7 @@ pub(super) struct ToolRefresh {
     #[cfg(test)]
     prepared: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
-    configuration_checked: std::sync::Arc<tokio::sync::Notify>,
+    prepared_pause: std::sync::Arc<crate::studio::io_pause::IoPause>,
     #[cfg(test)]
     scanned: std::sync::Arc<tokio::sync::Notify>,
 }
@@ -171,204 +167,55 @@ impl StudioRuntime {
             return;
         }
         let stopping = self.tool_refresh.stopping.clone();
-        let mut settings = self.config_runtime.subscribe_settings();
-        let mut catalogs = self.config_runtime.subscribe_model_catalogs();
-        let mut profiles = self.config_runtime.subscribe_agent_profiles();
-        let mut events = self.agent_facility.product_events.subscribe_internal();
-        let mut ssh_ready = self.ssh_manager.subscribe_ready();
+        let Ok(native) = self.config_runtime.subscribe_native_tools() else {
+            return;
+        };
         let runtime = self.clone();
         *slot = Some(BackgroundTask::new(tokio::spawn(async move {
-            let mut sources = CatalogSources::default();
-            sources.observe_bots(&runtime.bots.snapshot().await);
-            let mut workers: BTreeMap<
-                String,
-                (AgentHost, tokio::sync::watch::Sender<CatalogSources>),
-            > = BTreeMap::new();
+            let mut workers: BTreeMap<String, AgentHost> = BTreeMap::new();
             let mut tasks = tokio::task::JoinSet::new();
+            #[cfg(test)]
+            runtime.tool_refresh.scanned.notify_one();
             loop {
-                if stopping.is_cancelled() {
-                    break;
-                }
-                settings.borrow_and_update();
-                catalogs.borrow_and_update();
-                let native_revision = runtime.config_runtime.native_runtime_revision().ok();
-                if let Some(revision) = native_revision {
-                    sources.0.insert("settings".into(), revision.to_string());
-                }
-                profiles.borrow_and_update();
-                let profile_generation = match runtime.config_runtime.agent_profiles_snapshot() {
-                    Ok(snapshot) => snapshot.revision.to_string(),
-                    Err(error) => format!("unavailable:{error}"),
-                };
-                sources
-                    .0
-                    .insert("agent-profiles".into(), profile_generation);
-                for (server, revision) in ssh_ready.borrow_and_update().iter() {
-                    sources
-                        .0
-                        .insert(format!("ssh-ready:{server}"), revision.to_string());
-                }
-                #[cfg(test)]
-                runtime
-                    .tool_refresh
-                    .scans
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let active = runtime
-                    .sessions
-                    .observed_threads()
-                    .into_iter()
-                    .filter(|(id, thread)| {
-                        runtime
-                            .session_of(id)
-                            .and_then(|session| session.thread(id))
-                            .is_some_and(|current| current.same_instance(thread))
-                    })
-                    .collect::<Vec<_>>();
-                workers.retain(|id, (owner, _)| {
-                    active.iter().any(|(current_id, current)| {
-                        current_id == id && current.same_instance(owner)
-                    })
-                });
-                for (id, thread) in active {
-                    let project = runtime.thread_factory.tool_project(&id);
-                    let child = thread
-                        .snapshot()
-                        .extensions
-                        .contains_key(crate::studio::model_route::AGENT_PROFILE_EXTENSION);
-                    let mut selected = sources.for_project(project.as_ref(), &id, child);
-                    if !child && let Some(session) = runtime.session_of(&id) {
-                        let (any, native) = session.child_tool_targets(&id);
-                        selected
-                            .0
-                            .insert("child-targets".into(), format!("{any}:{native}"));
-                    }
-                    if let Some((_, updates)) = workers.get(&id) {
-                        updates.send_if_modified(|previous| {
-                            if previous.0 == selected.0 {
-                                return false;
-                            }
-                            *previous = selected;
-                            true
-                        });
-                        continue;
-                    }
-                    let (updates, mut receiver) = tokio::sync::watch::channel(selected);
-                    workers.insert(id.clone(), (thread.clone(), updates));
-                    let runtime = runtime.clone();
-                    let stopping = stopping.clone();
-                    tasks.spawn(async move {
-                        let Ok((_, lifetime)) = runtime.thread_factory.tool_operation(&id) else {
-                            return;
-                        };
-                        let mut snapshots = thread.subscribe();
-                        let mut attempted = None;
-                        let mut observed_ssh_loss = None;
-                        loop {
-                            if stopping.is_cancelled() || lifetime.is_cancelled() {
-                                break;
-                            }
-                            let sources = receiver.borrow_and_update().clone();
-                            let cleanup_was_pending = thread.snapshot().tool_cleanup.pending > 0;
-                            runtime
-                                .refresh_thread_catalog(
-                                    &sources,
-                                    &mut attempted,
-                                    &id,
-                                    &thread,
-                                    &stopping,
-                                    &receiver,
-                                )
-                                .await;
-                            if cleanup_was_pending && thread.snapshot().tool_cleanup.pending == 0 {
-                                continue;
-                            }
-                            let active_ssh = runtime
-                                .thread_factory
-                                .binding_snapshot(&id)
-                                .filter(|binding| {
-                                    !binding.workspace_unavailable
-                                        && !binding.lifetime.target_invalidated()
-                                })
-                                .and_then(|binding| {
-                                    binding
-                                        .remote
-                                        .map(|remote| remote.execution.executor().clone())
-                                })
-                                .filter(|executor| Some(executor.id()) != observed_ssh_loss);
-                            tokio::select! {
-                                generation = async {
-                                    match active_ssh {
-                                        Some(executor) => {
-                                            executor.closed().await;
-                                            Some(executor.id())
-                                        }
-                                        None => std::future::pending().await,
-                                    }
-                                } => {
-                                    observed_ssh_loss = generation;
-                                    // Let normal candidate preparation publish an offline domain
-                                    // through the same bundle boundary as a new connection.
-                                    attempted = None;
-                                },
-                                () = stopping.cancelled() => break,
-                                () = lifetime.cancelled() => break,
-                                changed = receiver.changed() => if changed.is_err() { break; },
-                                // Command writes do not pass through the file backend's LSP
-                                // notification. Observe their deliveries even without pending
-                                // cleanup; the fingerprint below filters unrelated snapshots.
-                                snapshot = snapshots.next() => if snapshot.is_none() { break; },
-                            }
-                        }
-                    });
-                }
-                #[cfg(test)]
-                runtime.tool_refresh.scanned.notify_one();
                 tokio::select! {
                     () = stopping.cancelled() => break,
-                    finished = tasks.join_next(), if !tasks.is_empty() => {
-                        if let Some(Err(error)) = finished { tracing::error!(%error, "tool refresh worker failed"); }
-                        workers.retain(|_, (_, updates)| !updates.is_closed());
-                    },
-                    () = runtime.tool_catalog_updates.notified() => {
-                        let revision = sources.0.get("refresh").and_then(|value| value.parse::<u64>().ok()).unwrap_or_default().saturating_add(1);
-                        sources.0.insert("refresh".into(), revision.to_string());
-                    },
-                    open = async {
-                        loop {
-                            let changed = tokio::select! {
-                                changed = settings.changed() => changed,
-                                changed = catalogs.changed() => changed,
+                    admissions = runtime.thread_factory.next_native_tool_admissions() => {
+                        for id in admissions {
+                            let Some(session) = runtime.session_of(&id) else {
+                                continue;
                             };
-                            if changed.is_err() {
-                                break false;
+                            let Some(thread) = session.thread(&id) else {
+                                continue;
+                            };
+                            if workers.get(&id).is_some_and(|owner| owner.same_instance(&thread)) {
+                                continue;
                             }
-                            // changed() marks the wake before reading the owner. A newer commit
-                            // can still wake us, even if it raced with this qualification read.
-                            let revision = runtime.config_runtime.native_runtime_revision().ok();
                             #[cfg(test)]
-                            runtime.tool_refresh.configuration_checked.notify_one();
-                            if revision != native_revision {
-                                break true;
-                            }
+                            runtime.tool_refresh.scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            workers.insert(id.clone(), thread.clone());
+                            let runtime = runtime.clone();
+                            let stopping = stopping.clone();
+                            let native = native.clone();
+                            tasks.spawn(async move {
+                                runtime.run_tool_refresh_worker(&id, &thread, &session, &stopping, native).await;
+                                (id, thread)
+                            });
                         }
-                    } => if !open { break; },
-                    changed = profiles.changed() => if changed.is_err() { break; },
-                    changed = ssh_ready.changed() => if changed.is_err() { break; },
-                    event = events.recv_catalog_change() => match event {
-                        Ok(Some(StudioProductEventKind::BotsStateChanged(_))) => {
-                            sources.observe_bots(&runtime.bots.snapshot().await);
-                        },
-                        Ok(Some(kind)) => sources.observe(kind),
-                        Ok(None) => {},
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            sources.observe_bots(&runtime.bots.snapshot().await);
-                            sources.0.insert("lag".into(), runtime.agent_facility.product_events.current_sequence().to_string());
-                        },
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     },
+                    finished = tasks.join_next(), if !tasks.is_empty() => {
+                        match finished {
+                            Some(Ok((id, owner))) => {
+                                if workers.get(&id).is_some_and(|current| current.same_instance(&owner)) {
+                                    workers.remove(&id);
+                                }
+                            },
+                            Some(Err(error)) => tracing::error!(%error, "tool refresh worker failed"),
+                            None => {},
+                        }
+                    },
+
                 }
             }
-            drop(workers);
             while let Some(result) = tasks.join_next().await {
                 if let Err(error) = result {
                     tracing::error!(%error, "tool refresh worker failed during shutdown");
@@ -377,14 +224,176 @@ impl StudioRuntime {
         })));
     }
 
+    async fn run_tool_refresh_worker(
+        &self,
+        id: &str,
+        thread: &AgentHost,
+        session: &crate::session::SessionRuntime,
+        stopping: &tokio_util::sync::CancellationToken,
+        native: watch::Receiver<u64>,
+    ) {
+        let Some(binding) = self.thread_factory.binding_snapshot(id) else {
+            return;
+        };
+        let lifetime = binding.lifetime.clone();
+        let project = binding.project;
+        let child = thread
+            .snapshot()
+            .extensions
+            .contains_key(crate::studio::model_route::AGENT_PROFILE_EXTENSION);
+        let mut membership = (!child).then(|| {
+            self.agent_facility
+                .product_events
+                .subscribe_child_membership(session.id().as_str())
+        });
+        let mut membership_reads = membership.as_mut().map(|signal| signal.receiver().clone());
+        let mcp_scope = match &project.ssh_alias {
+            Some(ssh_alias) => crate::McpScope::Ssh {
+                ssh_alias: ssh_alias.clone(),
+            },
+            None => crate::McpScope::Host,
+        };
+        let executor = match &project.ssh_alias {
+            Some(alias) => Some(self.ssh_manager.subscribe_executor(alias).await),
+            None => None,
+        };
+        let bot_config = if child {
+            None
+        } else {
+            Some(self.bots.subscribe_tool_scope(&project.id).await)
+        };
+        let mut subscriptions = SourceSubscriptions {
+            native,
+            models: [None, None],
+            profiles: (!child).then(|| self.config_runtime.subscribe_agent_profiles()),
+            executor,
+            retry: lifetime.refresh_updates.subscribe(),
+            mcp_authority: None,
+            mcp_catalog: None,
+            skills: Some(self.skills.subscribe_tool_catalog(&project.id).await),
+            lsp: None,
+            bot_config,
+            members: membership.as_mut().map(|signal| signal.receiver().clone()),
+        };
+        let mut snapshots = thread.subscribe();
+        let mut attempted = None;
+        let mut observed_ssh_loss = None;
+        let mut lsp_bundle_revision = None;
+        let mut bot_tools = None;
+        let mut child_tools = None;
+        let mut model_keys = [None, None];
+        let mut model_context = None;
+
+        while !stopping.is_cancelled() && !lifetime.cancellation.is_cancelled() {
+            if subscriptions.mcp_authority.is_none() {
+                subscriptions.mcp_authority =
+                    self.config_runtime.subscribe_mcp_authority(&mcp_scope);
+            }
+            if subscriptions.mcp_catalog.is_none() {
+                subscriptions.mcp_catalog = self.thread_factory.subscribe_thread_mcp_catalog(id);
+            }
+            let snapshot = thread.snapshot();
+            if lsp_bundle_revision != Some(snapshot.runtime_bundle.revision) {
+                subscriptions.lsp = self
+                    .thread_factory
+                    .binding_snapshot(id)
+                    .and_then(|binding| binding.lsp_lease)
+                    .filter(|lease| !lease.is_closed())
+                    .map(|lease| lease.subscribe_tool_readiness());
+                lsp_bundle_revision = Some(snapshot.runtime_bundle.revision);
+            }
+            if let Some(updates) = subscriptions.bot_config.as_mut() {
+                let revision = *updates.borrow_and_update();
+                if !bot_tools.is_some_and(|(previous, _)| previous == revision) {
+                    bot_tools = Some((revision, self.bots.has_authorized_bot(&project.id).await));
+                }
+            }
+            let context = ThreadToolRevision::model_context(&snapshot);
+            if model_context != Some(context) {
+                let keys = match model_dependency_keys(&snapshot) {
+                    Ok(keys) => keys,
+                    Err(error) => {
+                        self.publish_tool_refresh_result(id, thread, Some(&error));
+                        [None, None]
+                    }
+                };
+                for (index, key) in keys.iter().enumerate() {
+                    if key != &model_keys[index] {
+                        subscriptions.models[index] = key.clone().and_then(|key| {
+                            self.config_runtime
+                                .subscribe_native_model(key, index == 0)
+                                .ok()
+                        });
+                    }
+                }
+                model_keys = keys;
+                model_context = Some(context);
+            }
+            let mut sources = subscriptions.read_and_mark(bot_tools, &model_keys);
+            if let Some(updates) = membership_reads.as_mut()
+                && (child_tools.is_none() || updates.has_changed().unwrap_or_default())
+            {
+                updates.borrow_and_update();
+                child_tools = Some(session.child_tool_targets(id));
+            }
+            sources.child_tools = child_tools;
+            if !subscriptions.is_current(&sources) {
+                continue;
+            }
+            let cleanup_was_pending = snapshot.tool_cleanup.pending > 0;
+            self.refresh_thread_catalog(
+                &sources,
+                &mut attempted,
+                id,
+                thread,
+                stopping,
+                &subscriptions,
+            )
+            .await;
+            if cleanup_was_pending && thread.snapshot().tool_cleanup.pending == 0 {
+                continue;
+            }
+            let active_ssh = self
+                .thread_factory
+                .binding_snapshot(id)
+                .filter(|binding| {
+                    !binding.workspace_unavailable && !binding.lifetime.target_invalidated()
+                })
+                .and_then(|binding| {
+                    binding
+                        .remote
+                        .map(|remote| remote.execution.executor().clone())
+                })
+                .filter(|executor| Some(executor.id()) != observed_ssh_loss);
+            tokio::select! {
+                generation = async {
+                    match active_ssh {
+                        Some(executor) => {
+                            executor.closed().await;
+                            Some(executor.id())
+                        }
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    observed_ssh_loss = generation;
+                    attempted = None;
+                },
+                () = stopping.cancelled() => break,
+                () = lifetime.cancellation.cancelled() => break,
+                active = subscriptions.changed() => if !active { break; },
+                snapshot = snapshots.next() => if snapshot.is_none() { break; },
+            }
+        }
+    }
+
     async fn refresh_thread_catalog(
         &self,
-        sources: &CatalogSources,
-        attempted: &mut Option<(u64, String)>,
+        sources: &SourceRevision,
+        attempted: &mut Option<(u64, CatalogRevision)>,
         id: &str,
         thread: &AgentHost,
         stopping: &tokio_util::sync::CancellationToken,
-        latest: &tokio::sync::watch::Receiver<CatalogSources>,
+        latest: &SourceSubscriptions,
     ) {
         let Some(resources_scope) = self
             .session_of(id)
@@ -421,16 +430,21 @@ impl StudioRuntime {
         if snapshot.lifecycle != ThreadLifecycle::Open {
             return;
         }
+        if !latest.is_current(sources) {
+            return;
+        }
         let base_revision = snapshot.runtime_bundle.revision;
-        let fingerprint = catalog_fingerprint(sources, &snapshot);
-        if attempted.as_ref().is_some_and(|(revision, previous)| {
-            *revision == base_revision && previous == &fingerprint
+        let thread_revision = ThreadToolRevision::read(&snapshot);
+        if attempted.as_ref().is_some_and(|(base, previous)| {
+            *base == base_revision
+                && previous.sources.same_inputs(sources)
+                && previous.thread == thread_revision
         }) {
             return;
         }
-        // The candidate and its fingerprint describe the same observed authorization.
-        // Reading live bot configuration again could assemble a newer grant under this key.
-        let bot_tools_enabled = sources.0.keys().any(|key| key.starts_with("bot-tools:"));
+        // The candidate and its source revision describe the same observed authorization.
+        // Reading live bot configuration again could assemble a newer grant under this revision.
+        let bot_tools_enabled = sources.bot_tools.is_some_and(|(_, enabled)| enabled);
         #[cfg(test)]
         self.tool_refresh
             .prepared
@@ -447,7 +461,8 @@ impl StudioRuntime {
                     &snapshot,
                     self.store.location_resolver(id),
                 )?;
-                let identity = format!("{}:{fingerprint}", configuration.desired()).into();
+                let attempt_id = uuid::Uuid::new_v4();
+                let identity = format!("{}:{attempt_id}", configuration.desired()).into();
                 configuration
                     .prepare_bundle(
                         NativeBundleOwner {
@@ -461,7 +476,7 @@ impl StudioRuntime {
                         },
                         attempt.clone(),
                         identity,
-                        move || latest_revision.borrow().0 == desired.0,
+                        move || latest_revision.is_current(&desired),
                     )
                     .await
             };
@@ -479,6 +494,10 @@ impl StudioRuntime {
                 },
             }
         };
+        #[cfg(test)]
+        if result.is_ok() {
+            self.tool_refresh.prepared_pause.reach(id).await;
+        }
         // The installed leases remain available while Core defers the swap.
         let transfer = match result {
             Ok(candidate) => {
@@ -516,17 +535,20 @@ impl StudioRuntime {
         }
         // Cache an attempt against its resulting bundle, or its base on failure.
         // A superseding source update can win the wait after Core has installed a
-        // different bundle. Returning to a previous fingerprint must then refresh it.
+        // different bundle. Returning to a previous input value must then refresh it.
         if stopping.is_cancelled()
             || cancellation.is_cancelled()
-            || sources.0 != latest.borrow().0
+            || !latest.is_current(sources)
             || thread.snapshot().lifecycle != ThreadLifecycle::Open
         {
             return;
         }
         *attempted = Some((
             result.as_ref().copied().unwrap_or(base_revision),
-            fingerprint,
+            CatalogRevision {
+                sources: sources.clone(),
+                thread: thread_revision,
+            },
         ));
         self.publish_tool_refresh_result(id, thread, result.as_ref().err());
     }
@@ -596,38 +618,61 @@ fn refresh_was_interrupted(error: &anyhow::Error) -> bool {
     })
 }
 
-fn catalog_fingerprint(
-    sources: &CatalogSources,
-    snapshot: &any_agent::thread::ThreadSnapshot,
-) -> String {
-    // Completed deliveries are handed to history before snapshots are published.
-    // Their bounded terminal task identities remain observable without retaining
-    // tool output bodies or depending on an intermediate snapshot.
-    let mutation = snapshot
-        .terminal_tasks
-        .iter()
-        .rev()
-        .find(|task| task.tool_id == "skill_manage" && task.status == TaskStatus::Succeeded)
-        .map(|task| &task.call_id);
-    // Commands can write configuration without going through the filesystem backend.
-    // Their completed delivery is a safe opportunity to re-scan the bound workspace;
-    // unchanged content does not restart a language server.
-    let workspace_mutation = snapshot
-        .terminal_tasks
-        .iter()
-        .rev()
-        .find(|task| {
-            task.kind == any_agent::thread::task::TaskKind::Process || task.tool_id == "apply_patch"
-        })
-        .map(|task| &task.call_id);
-    crate::hash::canonical_json_hash(&serde_json::json!({
-        "sources": sources.0,
-        "skillMutation": mutation,
-        "workspaceMutation": workspace_mutation,
-        "mode": snapshot.extensions.get(crate::mode::MODE_EXTENSION),
-        "modelRoute": snapshot.extensions.get(crate::studio::model_route::MODEL_ROUTE_EXTENSION),
-        "agentProfile": snapshot.extensions.get(crate::studio::model_route::AGENT_PROFILE_EXTENSION),
-    }))
+struct CatalogRevision {
+    sources: SourceRevision,
+    thread: ThreadToolRevision,
+}
+
+#[derive(PartialEq, Eq)]
+struct ThreadToolRevision {
+    skill_mutation: Option<String>,
+    workspace_mutation: Option<String>,
+    mode: Option<u64>,
+    model_route: Option<u64>,
+    profile: Option<u64>,
+}
+
+impl ThreadToolRevision {
+    fn model_context(
+        snapshot: &any_agent::thread::ThreadSnapshot,
+    ) -> (u64, Option<u64>, Option<u64>, Option<u64>) {
+        let revision = |key| snapshot.extensions.get(key).map(|entry| entry.revision);
+        (
+            snapshot.context.revision,
+            revision(crate::studio::model_route::MODEL_ROUTE_EXTENSION),
+            revision(crate::studio::model_route::AGENT_PROFILE_EXTENSION),
+            revision(crate::context_preparation::LATEST_RECEIPT),
+        )
+    }
+
+    fn read(snapshot: &any_agent::thread::ThreadSnapshot) -> Self {
+        use crate::studio::model_route::{AGENT_PROFILE_EXTENSION, MODEL_ROUTE_EXTENSION};
+        let extension = |id| snapshot.extensions.get(id).map(|entry| entry.revision);
+        // Completed deliveries remain observable in the bounded task ledger without
+        // retaining outputs. Commands may write through channels outside the file backend.
+        let skill_mutation = snapshot
+            .terminal_tasks
+            .iter()
+            .rev()
+            .find(|task| task.tool_id == "skill_manage" && task.status == TaskStatus::Succeeded)
+            .map(|task| task.call_id.clone());
+        let workspace_mutation = snapshot
+            .terminal_tasks
+            .iter()
+            .rev()
+            .find(|task| {
+                task.kind == any_agent::thread::task::TaskKind::Process
+                    || task.tool_id == "apply_patch"
+            })
+            .map(|task| task.call_id.clone());
+        Self {
+            skill_mutation,
+            workspace_mutation,
+            mode: extension(crate::mode::MODE_EXTENSION),
+            model_route: extension(MODEL_ROUTE_EXTENSION),
+            profile: extension(AGENT_PROFILE_EXTENSION),
+        }
+    }
 }
 
 #[cfg(test)]

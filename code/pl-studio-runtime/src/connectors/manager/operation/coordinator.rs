@@ -1001,7 +1001,21 @@ impl BotOperationOwner {
         previous: Option<&BotConfigFile>,
     ) {
         let invalidate = commit.invalidate || auth_invalidate(previous, &commit.config);
-        *managed.config.lock().await = commit.config.clone();
+        let previous_config =
+            std::mem::replace(&mut *managed.config.lock().await, commit.config.clone());
+        let old_scope = previous_config
+            .tools_enabled
+            .then_some(previous_config.workspace_id.as_str());
+        let new_scope = commit
+            .config
+            .tools_enabled
+            .then_some(commit.config.workspace_id.as_str());
+        if old_scope != new_scope {
+            let mut registry = self.runtime.inner.bots.lock().await;
+            for scope in [old_scope, new_scope].into_iter().flatten() {
+                registry.notify_tool_scope(scope);
+            }
+        }
         *managed.credential.lock().await = commit.availability;
         *managed.credential_operation.lock().await = commit.operation.clone();
         {
@@ -1113,6 +1127,9 @@ impl BotOperationOwner {
             let mut records = self.runtime.inner.bots.lock().await;
             if let Some(record) = records.get_mut(&self.bot_id) {
                 record.published = Some(managed.clone());
+                if config.tools_enabled {
+                    records.notify_tool_scope(&config.workspace_id);
+                }
             }
         }
         self.runtime.spawn_connection_watch(&managed).await;

@@ -30,10 +30,12 @@ use super::ids::unix_seconds;
 use super::storage::write_behind::ThreadWriteBehindWriter;
 pub(in crate::studio) use thread_directory::NativeAgentObservation;
 pub(crate) use thread_directory::ThreadMetadataSignal;
+#[cfg(test)]
+pub(in crate::studio) use topics::ProductEventReceiver;
 pub(crate) use topics::ProductTopicSignal;
-pub(in crate::studio) use topics::{ProductEventReceiver, TopicLease, TopicMap};
 use topics::{ProductPublication, TopicChannels};
 pub use topics::{ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError};
+pub(in crate::studio) use topics::{TopicLease, TopicMap};
 
 /// Studio 低频产品状态 owner 与事件通道。
 ///
@@ -43,8 +45,8 @@ pub use topics::{ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRec
 /// `thread_index` 同步维护全部摘要、有序 ID 和查询所需的 Project 搜索投影；
 /// SQLite `thread`/`project` 表只是 write-behind 镜像，运行期不作为第二读事实源。
 ///
-/// GUI 订阅按 typed topic 登记（`subscribe_topic`）；runtime 内部消费者（如工具目录
-/// 刷新）使用显式 `subscribe_internal`，不暴露无作用域的公开订阅。
+/// GUI 订阅按 typed topic 登记（`subscribe_topic`）。工具目录使用领域所有者的
+/// 作用域通知。混合通道仍保留用于验证产品事件交付。
 #[derive(Clone)]
 pub struct ProductEventBus {
     store: StudioStore,
@@ -195,6 +197,7 @@ impl ProductEventBus {
     ///
     /// 该通道只服务 Studio runtime 自己的跨领域观察（工具目录刷新）；GUI transport
     /// 必须使用 typed topic 订阅，不得借用本通道后再在末端丢弃无关领域。
+    #[cfg(test)]
     pub(in crate::studio) fn subscribe_internal(&self) -> ProductEventReceiver {
         // Serialize value demand with AgentDirectory's notification-only commit. A subscriber
         // admitted after that commit reads its baseline; one admitted before it gets a value.

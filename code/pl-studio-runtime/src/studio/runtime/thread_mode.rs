@@ -90,6 +90,7 @@ impl StudioRuntime {
         completion: ModeCompletion,
     ) -> Result<crate::ThreadModeCommandReply> {
         let runtime = self.clone();
+        let thread_id = completion.thread_id.clone();
         let result = self
             .rejected_tools
             .reconfigure(thread, update, operation, move |committed| async move {
@@ -97,7 +98,7 @@ impl StudioRuntime {
             })
             .await;
         if result.is_err() {
-            self.tool_catalog_updates.notify_one();
+            self.thread_factory.retry_tool_refresh(&thread_id);
         }
         result
     }

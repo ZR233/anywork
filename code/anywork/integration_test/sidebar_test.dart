@@ -230,18 +230,14 @@ void main() {
       Finder menuTrigger() =>
           find.descendant(of: menu, matching: find.byType(IconButton));
       await tester.tap(menuTrigger());
+      final renameAction = find
+          .byKey(StudioDriverKeys.renameThread(fixture.thread.id))
+          .hitTestable();
       await scene.until(
-        () =>
-            find
-                .byKey(StudioDriverKeys.renameThread(fixture.thread.id))
-                .evaluate()
-                .length ==
-            1,
-        'Material thread menu opens',
+        () => renameAction.evaluate().length == 1,
+        'thread menu rename action receives pointer events',
       );
-      await tester.tap(
-        find.byKey(StudioDriverKeys.renameThread(fixture.thread.id)),
-      );
+      await tester.tap(renameAction);
       final renameInput = find.byKey(
         StudioDriverKeys.renameThreadInput(fixture.thread.id),
       );
@@ -261,18 +257,14 @@ void main() {
       await pointer.moveTo(tester.getCenter(threadRow));
       await tester.pump();
       await tester.tap(menuTrigger());
+      final archiveAction = find
+          .byKey(StudioDriverKeys.archiveThread(fixture.thread.id))
+          .hitTestable();
       await scene.until(
-        () =>
-            find
-                .byKey(StudioDriverKeys.archiveThread(fixture.thread.id))
-                .evaluate()
-                .length ==
-            1,
-        'thread menu opens for archive',
+        () => archiveAction.evaluate().length == 1,
+        'thread menu archive action receives pointer events',
       );
-      await tester.tap(
-        find.byKey(StudioDriverKeys.archiveThread(fixture.thread.id)),
-      );
+      await tester.tap(archiveAction);
       await scene.until(
         () =>
             find
@@ -382,16 +374,14 @@ void main() {
           find.descendant(of: projectMenu, matching: find.byType(IconButton));
       Future<void> openProjectArchiveDialog() async {
         await tester.tap(projectMenuTrigger());
+        final archiveProjectAction = find
+            .byKey(const ValueKey<String>('project-close'))
+            .hitTestable();
         await scene.until(
-          () =>
-              find
-                  .byKey(const ValueKey<String>('project-close'))
-                  .evaluate()
-                  .length ==
-              1,
-          'project menu opens for archive',
+          () => archiveProjectAction.evaluate().length == 1,
+          'project menu archive action receives pointer events',
         );
-        await tester.tap(find.byKey(const ValueKey<String>('project-close')));
+        await tester.tap(archiveProjectAction);
         await scene.until(
           () =>
               find
@@ -521,18 +511,14 @@ void main() {
         await tester.pump();
 
         await tester.tap(menuTrigger());
+        final deleteAction = find
+            .byKey(StudioDriverKeys.deleteThread(deletedThreadId))
+            .hitTestable();
         await scene.until(
-          () =>
-              find
-                  .byKey(StudioDriverKeys.deleteThread(deletedThreadId))
-                  .evaluate()
-                  .length ==
-              1,
-          'actual root menu exposes delete',
+          () => deleteAction.evaluate().length == 1,
+          'thread menu delete action receives pointer events',
         );
-        await tester.tap(
-          find.byKey(StudioDriverKeys.deleteThread(deletedThreadId)),
-        );
+        await tester.tap(deleteAction);
         final dialog = find.byKey(
           StudioDriverKeys.deleteThreadDialog(deletedThreadId),
         );

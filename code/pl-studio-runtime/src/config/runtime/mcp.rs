@@ -13,6 +13,13 @@ type DocumentCommit =
     std::result::Result<(McpDocumentCommitReceipt, Vec<McpScope>), McpDocumentError>;
 
 impl ConfigRuntime {
+    pub(crate) fn subscribe_mcp_authority(
+        &self,
+        scope: &McpScope,
+    ) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.mcp_catalog.subscribe_authority(scope)
+    }
+
     pub(crate) fn install_mcp_catalog_publisher(
         &self,
         publish: impl Fn(McpCatalogSnapshot) + Send + Sync + 'static,

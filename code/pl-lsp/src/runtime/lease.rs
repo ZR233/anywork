@@ -17,6 +17,7 @@ pub(super) type DirectoryLeases = Arc<Mutex<BTreeMap<PathBuf, Arc<DirectoryLease
 pub(super) struct DirectoryLease {
     gate: tokio::sync::Mutex<()>,
     members: Mutex<DirectoryMembers>,
+    tool_readiness: tokio::sync::watch::Sender<(u64, bool)>,
 }
 
 #[derive(Default)]
@@ -122,6 +123,11 @@ impl std::fmt::Debug for LspWorkspaceLease {
 }
 
 impl LspWorkspaceLease {
+    /// Watches entry and exit from the readiness required to expose language queries.
+    pub fn subscribe_tool_readiness(&self) -> tokio::sync::watch::Receiver<(u64, bool)> {
+        self.0.directory.tool_readiness.subscribe()
+    }
+
     pub fn workspace_root(&self) -> &Path {
         &self.0.root
     }
@@ -262,6 +268,27 @@ impl LspWorkspaceLease {
                 return Ok(());
             }
             let _ = updates.recv().await;
+        }
+    }
+}
+
+impl LspRuntimeRegistry {
+    pub(super) fn publish_tool_readiness(&self, root: &Path, ready: bool) {
+        let directories = self
+            .directories
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(directory) = directories.get(root) {
+            directory
+                .tool_readiness
+                .send_if_modified(|(revision, previous)| {
+                    if *previous == ready {
+                        return false;
+                    }
+                    *revision += 1;
+                    *previous = ready;
+                    true
+                });
         }
     }
 }

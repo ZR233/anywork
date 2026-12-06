@@ -165,6 +165,20 @@ void main() {
               statusActivity.evaluate().isEmpty;
         },
         'Idle hides detached process in status bar and shows it in Agent Info sidebar',
+        diagnostic: () {
+          final current = activity();
+          final tasks = current?.tools.active
+              .map(
+                (task) => '${task.kind.name}/${task.state.name}/${task.taskId}',
+              )
+              .join(', ');
+          final sections = find
+              .byKey(const ValueKey('agent-info-background-tasks'))
+              .evaluate()
+              .length;
+          return 'activity=${current?.kind.name} tasks=[$tasks] '
+              'sidebarSections=$sections statusBars=${statusActivity.evaluate().length}';
+        },
       );
       expect(process.originTurnId, started.turnId);
       expect(process.originProgramId, isNotEmpty);

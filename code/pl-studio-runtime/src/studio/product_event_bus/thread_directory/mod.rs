@@ -63,13 +63,16 @@ pub(crate) struct ThreadMetadataSignal {
 enum DirectorySignalRegistration {
     Thread(TopicLease<String>),
     SessionCosts(TopicLease<String>),
+    ChildMembership(TopicLease<String>),
 }
 
 impl DirectorySignalRegistration {
     #[cfg(test)]
     fn generation(&self) -> u64 {
         match self {
-            Self::Thread(lease) | Self::SessionCosts(lease) => lease.generation(),
+            Self::Thread(lease) | Self::SessionCosts(lease) | Self::ChildMembership(lease) => {
+                lease.generation()
+            }
         }
     }
 }
@@ -92,6 +95,9 @@ impl Drop for ThreadMetadataSignal {
                 DirectorySignalRegistration::Thread(lease) => index.metadata_signals.reclaim(lease),
                 DirectorySignalRegistration::SessionCosts(lease) => {
                     index.session_cost_signals.reclaim(lease)
+                }
+                DirectorySignalRegistration::ChildMembership(lease) => {
+                    index.child_membership_signals.reclaim(lease)
                 }
             }
         }
@@ -149,6 +155,23 @@ impl DirectoryRead {
 }
 
 impl ProductEventBus {
+    pub(in crate::studio) fn subscribe_child_membership(
+        &self,
+        session_id: &str,
+    ) -> ThreadMetadataSignal {
+        let (receiver, registration) = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .child_membership_signals
+            .subscribe(session_id.to_owned());
+        ThreadMetadataSignal {
+            receiver: Some(receiver),
+            index: Arc::downgrade(&self.thread_index),
+            registration: DirectorySignalRegistration::ChildMembership(registration),
+        }
+    }
+
     pub(crate) fn subscribe_thread_metadata(&self, thread_id: &str) -> ThreadMetadataSignal {
         let mut index = self
             .thread_index

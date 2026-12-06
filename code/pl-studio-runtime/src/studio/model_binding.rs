@@ -107,12 +107,30 @@ pub(crate) fn deferred_update(
     crate::agent_host::configured_model(route, config, Some(modes), locations)
 }
 
+pub(crate) type ModelKey = pl_model::config::AccountModelKey;
+
+pub(crate) fn model_dependency_keys(snapshot: &ThreadSnapshot) -> Result<[Option<ModelKey>; 2]> {
+    let selected = if let Some((profile, _)) = super::model_route::saved_profile(snapshot)? {
+        Some(super::model_route::profile_route(&profile)?)
+    } else {
+        super::model_route::saved(snapshot)?.map(|saved| saved.route.model)
+    }
+    .map(|route| ModelKey {
+        account_id: route.account_id.to_string(),
+        model_id: route.model_id,
+    });
+    let source = crate::context_preparation::replay_model_key(snapshot)
+        .filter(|source| Some(source) != selected.as_ref());
+    Ok([selected, source])
+}
+
 /// Prepares matching provider and tools from one settings/catalog cut.
 pub(crate) struct NativeModelConfiguration {
     pub route: ResolvedModelRoute,
     pub model: RuntimeModel,
     pub config: crate::StudioConfig,
     revision: u64,
+    inputs: Vec<(tokio::sync::watch::Receiver<u64>, u64)>,
 }
 
 pub(crate) struct NativeBundleOwner<'a> {
@@ -150,6 +168,19 @@ impl NativeModelConfiguration {
         snapshot: &ThreadSnapshot,
         locations: Arc<dyn pl_model::files::LocationResolver>,
     ) -> Result<Self> {
+        let mut inputs = vec![config_owner.subscribe_native_tools()?];
+        for (index, key) in model_dependency_keys(snapshot)?.into_iter().enumerate() {
+            if let Some(key) = key {
+                inputs.push(config_owner.subscribe_native_model(key, index == 0)?);
+            }
+        }
+        let inputs = inputs
+            .into_iter()
+            .map(|mut updates| {
+                let revision = *updates.borrow_and_update();
+                (updates, revision)
+            })
+            .collect();
         let (config, revision) = config_owner.native_configuration()?;
         let route = resolve_saved(snapshot, &config)?;
         let model = deferred_update(
@@ -163,6 +194,7 @@ impl NativeModelConfiguration {
             model,
             config,
             revision,
+            inputs,
         })
     }
 
@@ -200,7 +232,7 @@ impl NativeModelConfiguration {
                 .context("Thread has no frozen delegation selection")?;
             session.agent_control_tools_for_thread(id, thread, &profiles, selection)?
         };
-        let (tools, _, binding) = factory
+        let (tools, ssh_executor, binding) = factory
             .refresh_thread_tools(
                 id,
                 snapshot,
@@ -218,7 +250,14 @@ impl NativeModelConfiguration {
             .filter_map(|registration| binding.guard_registration(registration))
             .collect();
         let config_owner = config_owner.clone();
-        let revision = self.revision;
+        let inputs = self.inputs;
+        let replay = crate::context_preparation::replay_model_key(snapshot);
+        let context_revision = snapshot.context.revision;
+        let compaction_receipt = snapshot
+            .extensions
+            .get(crate::context_preparation::LATEST_RECEIPT)
+            .map(|receipt| receipt.revision);
+        let observation = thread.clone();
         let profile_revision = profiles.revision;
         let wait_for_model_before_input = snapshot.runtime_bundle.model_identity.as_deref()
             != Some(self.model.identity())
@@ -258,15 +297,26 @@ impl NativeModelConfiguration {
             application: None,
             is_current: Arc::new(move || {
                 !cancellation.is_cancelled()
+                    && ssh_executor.as_ref().is_none_or(|cut| cut.is_current())
                     && (workspace_unavailable
                         || (!workspace_lifetime.target_invalidated()
                             && workspace_authorization.is_active()
                             && workspace_endpoint
                                 .as_ref()
                                 .is_none_or(|executor| !executor.is_closed())))
-                    && config_owner
-                        .native_runtime_revision()
-                        .is_ok_and(|current| current == revision)
+                    && inputs
+                        .iter()
+                        .all(|(source, revision)| *source.borrow() == *revision)
+                    && {
+                        let current = observation.snapshot();
+                        let receipt = current
+                            .extensions
+                            .get(crate::context_preparation::LATEST_RECEIPT)
+                            .map(|receipt| receipt.revision);
+                        (current.context.revision == context_revision
+                            && receipt == compaction_receipt)
+                            || crate::context_preparation::replay_model_key(&current) == replay
+                    }
                     && (child
                         || config_owner
                             .agent_profiles_snapshot()

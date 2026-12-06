@@ -64,6 +64,10 @@ impl LspRuntimeRegistry {
         workspace.binding_identity = identity;
         workspace.defaults = defaults;
         workspace.defaults_directory = directory;
+        self.publish_tool_readiness(
+            root,
+            workspace.servers.values().any(|server| server.healthy()),
+        );
         self.schedule_scan(&mut state, root);
     }
     /// Called by configuration mutation boundaries, never by snapshot/capability readers.
@@ -402,6 +406,10 @@ impl LspRuntimeRegistry {
                 }
             }
             workspace.tasks.extend(tasks);
+            registry.publish_tool_readiness(
+                &root,
+                workspace.servers.values().any(|server| server.healthy()),
+            );
             // Completion also wakes explicit probes when membership is unchanged.
             registry.emit_update();
         });
@@ -419,13 +427,15 @@ impl LspRuntimeRegistry {
         message: Option<String>,
     ) {
         let mut state = self.state.lock().await;
-        if let Some(server) = state
-            .workspaces
-            .get_mut(root)
-            .and_then(|workspace| workspace.servers.get_mut(id))
+        if let Some(workspace) = state.workspaces.get_mut(root)
+            && let Some(server) = workspace.servers.get_mut(id)
             && server.generation == generation
         {
             server.set_phase(phase, message);
+            self.publish_tool_readiness(
+                root,
+                workspace.servers.values().any(|server| server.healthy()),
+            );
             self.emit_update();
         }
     }

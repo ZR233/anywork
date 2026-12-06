@@ -19,8 +19,9 @@ use crate::StudioModelCatalogStatus;
 use crate::mode::ThreadModeDocument;
 use crate::mode::ThreadModeId;
 use crate::mode::ThreadModeManager;
-use pl_model::config::AccountId;
-use std::collections::BTreeMap;
+use pl_model::config::{AccountConfig, AccountId};
+use pl_model::protocol::{StandaloneWebSearchDialect, providers};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Settings desired state 的唯一进程内 owner。
 ///
@@ -48,8 +49,14 @@ pub struct ConfigRuntime {
     mode_documents: Arc<RwLock<BTreeMap<ThreadModeId, ThreadModeDocument>>>,
 }
 
+type NativeModelKey = pl_model::config::AccountModelKey;
+
 struct RuntimeState {
     native_revision: u64,
+    native_tools: watch::Sender<u64>,
+    native_models: BTreeMap<(NativeModelKey, bool), watch::Sender<u64>>,
+    #[cfg(test)]
+    native_search_plan_calls: usize,
     desired: StudioConfig,
     snapshot: ConfigRuntimeSnapshot,
     catalog: ModelCatalogRuntimeSnapshot,
@@ -62,15 +69,159 @@ struct RuntimeState {
 impl RuntimeState {
     fn observe_native_config(&mut self, next: &StudioConfig) {
         let current = &self.snapshot.config;
-        // These are the settings read when building a live provider and its tool registrations.
-        if current.models != next.models
-            || current.runtime != next.runtime
+        let tools_changed = current.runtime != next.runtime
             || current.skills != next.skills
             || current.web_search != next.web_search
-            || current.deepseek_web_search != next.deepseek_web_search
-        {
+            || current.deepseek_web_search != next.deepseek_web_search;
+        if current.models != next.models || tools_changed {
             self.native_revision = self.native_revision.saturating_add(1);
         }
+        // Images is a shared tool, but its only account dependency is the selected backend.
+        // Use the same resolver as Thread assembly and ignore declarations with no usable backend.
+        let accounts_changed = current.models.accounts != next.models.accounts;
+        let image_changed = accounts_changed
+            && match (
+                current.models.image_generation_backend(),
+                next.models.image_generation_backend(),
+            ) {
+                (Ok(before), Ok(after)) => before.backend != after.backend,
+                (Err(_), Err(_)) => false,
+                _ => true,
+            };
+        if tools_changed || image_changed {
+            self.native_tools.send_modify(|revision| *revision += 1);
+        }
+        self.native_models
+            .retain(|_, updates| updates.receiver_count() != 0);
+        if !accounts_changed || self.native_models.is_empty() {
+            return;
+        }
+        let before = &current.models.accounts;
+        let after = &next.models.accounts;
+        let changed_accounts: BTreeSet<_> = before
+            .iter()
+            .filter_map(|(account, config)| (after.get(account) != Some(config)).then_some(account))
+            .chain(
+                after
+                    .keys()
+                    .filter(|account| !before.contains_key(*account)),
+            )
+            .collect();
+        let search_dialects = changed_search_dialects(
+            changed_accounts
+                .iter()
+                .flat_map(|account| [before.get(*account), after.get(*account)])
+                .flatten(),
+        );
+        for ((key, primary), updates) in &self.native_models {
+            let Ok(account) = AccountId::new(key.account_id.clone()) else {
+                continue;
+            };
+            let search_dialects = if *primary {
+                search_dialects.as_slice()
+            } else {
+                &[]
+            };
+            if (changed_accounts.contains(&account) || !search_dialects.is_empty())
+                && native_model_changed(
+                    current,
+                    next,
+                    account,
+                    &key.model_id,
+                    search_dialects,
+                    #[cfg(test)]
+                    &mut self.native_search_plan_calls,
+                )
+            {
+                updates.send_modify(|revision| *revision += 1);
+            }
+        }
+    }
+}
+
+fn changed_search_dialects<'a>(
+    accounts: impl Iterator<Item = &'a AccountConfig>,
+) -> Vec<StandaloneWebSearchDialect> {
+    let supported = [
+        providers::openai::SEARCH_DIALECT,
+        providers::deepseek::SEARCH_DIALECT,
+    ];
+    let mut changed = Vec::new();
+    for account in accounts {
+        match pl_tool::search::standalone_search_candidate_dialect(account) {
+            Ok(Some(dialect)) if supported.contains(&dialect) && !changed.contains(&dialect) => {
+                changed.push(dialect);
+            }
+            Ok(_) => {}
+            Err(_) => return supported.into(),
+        }
+    }
+    changed
+}
+
+fn native_model_changed(
+    before: &StudioConfig,
+    after: &StudioConfig,
+    account_id: AccountId,
+    model_id: &str,
+    search_dialects: &[StandaloneWebSearchDialect],
+    #[cfg(test)] search_plan_calls: &mut usize,
+) -> bool {
+    let selector = pl_model::config::ModelRouteConfig {
+        account_id,
+        model_id: model_id.to_owned(),
+        effort: None,
+    };
+    let role = crate::config::root_agent_route_id();
+    match (
+        before.models.resolve_route(role.clone(), &selector),
+        after.models.resolve_route(role, &selector),
+    ) {
+        (Ok(previous), Ok(next)) => {
+            previous.endpoint != next.endpoint
+                || previous.model != next.model
+                || previous.context != next.context
+                || previous.billing_context != next.billing_context
+                || (previous
+                    .model
+                    .extra
+                    .capabilities
+                    .supports_function_calling()
+                    && search_dialects.iter().any(|dialect| {
+                        #[cfg(test)]
+                        {
+                            *search_plan_calls += 2;
+                        }
+                        search_tool_changed(before, after, &previous, &next, dialect)
+                    }))
+        }
+        (Err(_), Err(_)) => false,
+        _ => true,
+    }
+}
+
+fn search_tool_changed(
+    before: &StudioConfig,
+    after: &StudioConfig,
+    previous: &pl_model::config::ResolvedModelRoute,
+    next: &pl_model::config::ResolvedModelRoute,
+    dialect: &StandaloneWebSearchDialect,
+) -> bool {
+    let plan = |config: &StudioConfig, route: &pl_model::config::ResolvedModelRoute| {
+        if *dialect == providers::openai::SEARCH_DIALECT {
+            pl_tool::search::plan_openai_web_search(&config.models, route, &config.web_search)
+        } else {
+            pl_tool::search::plan_deepseek_web_search(
+                &config.models,
+                route,
+                &crate::agent_host::tools::deepseek_search_options(config),
+            )
+        }
+    };
+    match (plan(before, previous), plan(after, next)) {
+        (Ok(before), Ok(after)) => !before.same_tool_backend(&after),
+        (Err(_), Err(_)) => false,
+        _ => true,
     }
 }
 
@@ -245,6 +396,10 @@ impl ConfigRuntime {
             settings_observer: Arc::new(Mutex::new(Vec::new())),
             state: Arc::new(RwLock::new(RuntimeState {
                 native_revision: 1,
+                native_tools: watch::Sender::new(1),
+                native_models: BTreeMap::new(),
+                #[cfg(test)]
+                native_search_plan_calls: 0,
                 account_projection_revisions: initial_account_projection_revisions(
                     &desired,
                     &acp_snapshot,
@@ -330,6 +485,33 @@ impl ConfigRuntime {
     ) -> ConfigRuntimeResult<(ConfigRuntimeSnapshot, ModelCatalogRuntimeSnapshot)> {
         let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
         Ok((state.snapshot.clone(), state.catalog.clone()))
+    }
+
+    pub(crate) fn subscribe_native_tools(&self) -> ConfigRuntimeResult<watch::Receiver<u64>> {
+        let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
+        Ok(state.native_tools.subscribe())
+    }
+
+    pub(crate) fn subscribe_native_model(
+        &self,
+        key: NativeModelKey,
+        primary: bool,
+    ) -> ConfigRuntimeResult<watch::Receiver<u64>> {
+        let mut state = self.state.write().map_err(|_| config_runtime_poisoned())?;
+        state
+            .native_models
+            .retain(|_, updates| updates.receiver_count() != 0);
+        Ok(state
+            .native_models
+            .entry((key, primary))
+            .or_insert_with(|| watch::Sender::new(1))
+            .subscribe())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn native_search_plan_calls(&self) -> ConfigRuntimeResult<usize> {
+        let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
+        Ok(state.native_search_plan_calls)
     }
 
     pub(crate) fn native_configuration(&self) -> ConfigRuntimeResult<(StudioConfig, u64)> {

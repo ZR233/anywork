@@ -7,7 +7,7 @@ mod mode_workflow;
 
 #[cfg(test)]
 pub(crate) use compaction::decode_receipt;
-pub(crate) use compaction::{CompactionReceipt, LATEST_RECEIPT, preparer};
+pub(crate) use compaction::{CompactionReceipt, LATEST_RECEIPT, preparer, replay_model_key};
 pub(crate) use instructions::{decode_instruction_binding, instruction_binding};
 pub(crate) use migration::migrate_checkpoint_sources;
 
