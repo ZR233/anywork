@@ -1055,6 +1055,7 @@ ThreadMetadataFrame _threadMetadataFrameFromFrb(
   threadId: value.threadId,
   stamp: _resourceStampFromFrb(value.stamp),
   row: value.row == null ? null : _sessionDirectoryRowFromFrb(value.row!),
+  rootThreadId: value.rootThreadId,
 );
 
 AgentDirectoryState _agentDirectoryFromFrb(

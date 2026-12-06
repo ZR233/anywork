@@ -23405,10 +23405,12 @@ impl SseDecode for crate::api::studio::directory::types::BridgeThreadMetadataFra
         let mut var_row = <Option<
             crate::api::studio::types::session_directory::BridgeSessionDirectoryRow,
         >>::sse_decode(deserializer);
+        let mut var_rootThreadId = <Option<String>>::sse_decode(deserializer);
         return crate::api::studio::directory::types::BridgeThreadMetadataFrame {
             thread_id: var_threadId,
             stamp: var_stamp,
             row: var_row,
+            root_thread_id: var_rootThreadId,
         };
     }
 }
@@ -48490,6 +48492,7 @@ impl flutter_rust_bridge::IntoDart
             self.thread_id.into_into_dart().into_dart(),
             self.stamp.into_into_dart().into_dart(),
             self.row.into_into_dart().into_dart(),
+            self.root_thread_id.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -64102,6 +64105,7 @@ impl SseEncode for crate::api::studio::directory::types::BridgeThreadMetadataFra
             self.stamp, serializer,
         );
         <Option<crate::api::studio::types::session_directory::BridgeSessionDirectoryRow>>::sse_encode(self.row, serializer);
+        <Option<String>>::sse_encode(self.root_thread_id, serializer);
     }
 }
 

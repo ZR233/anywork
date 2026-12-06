@@ -2168,16 +2168,30 @@ class DemoStudioTransport extends StudioTransport
   }
 
   ThreadMetadataFrame _readMetadataFrame(String threadId) {
-    final row = _demoAllRows()
-        .where((row) => row.threadId == threadId)
-        .firstOrNull;
+    final rows = _demoAllRows();
+    final row = rows.where((row) => row.threadId == threadId).firstOrNull;
+    final rootThreadId = row == null
+        ? null
+        : rows
+              .where(
+                (candidate) =>
+                    candidate.sessionId == row.sessionId && candidate.isRootRow,
+              )
+              .firstOrNull
+              ?.threadId;
     final stamp = _demoStamp('thread-directory', _threadDirectoryRevision);
     _checkDemoFrameSize({
       'threadId': threadId,
+      'rootThreadId': rootThreadId,
       'stamp': _demoStampWireFields(stamp),
       'row': row == null ? null : _demoRowWireFields(row),
     });
-    return ThreadMetadataFrame(threadId: threadId, stamp: stamp, row: row);
+    return ThreadMetadataFrame(
+      threadId: threadId,
+      stamp: stamp,
+      row: row,
+      rootThreadId: rootThreadId,
+    );
   }
 
   @override

@@ -22383,12 +22383,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return BridgeThreadMetadataFrame(
       threadId: dco_decode_String(arr[0]),
       stamp: dco_decode_bridge_resource_stamp(arr[1]),
       row: dco_decode_opt_box_autoadd_bridge_session_directory_row(arr[2]),
+      rootThreadId: dco_decode_opt_String(arr[3]),
     );
   }
 
@@ -42978,10 +42979,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_row = sse_decode_opt_box_autoadd_bridge_session_directory_row(
       deserializer,
     );
+    var var_rootThreadId = sse_decode_opt_String(deserializer);
     return BridgeThreadMetadataFrame(
       threadId: var_threadId,
       stamp: var_stamp,
       row: var_row,
+      rootThreadId: var_rootThreadId,
     );
   }
 
@@ -63418,6 +63421,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.row,
       serializer,
     );
+    sse_encode_opt_String(self.rootThreadId, serializer);
   }
 
   @protected

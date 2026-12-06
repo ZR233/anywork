@@ -74,6 +74,8 @@ pub struct ThreadMetadataFrame {
     pub thread_id: String,
     pub stamp: super::ResourceStamp,
     pub row: Option<crate::SessionDirectoryRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]

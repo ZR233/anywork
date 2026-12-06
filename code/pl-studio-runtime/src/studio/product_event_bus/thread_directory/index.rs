@@ -416,6 +416,16 @@ impl ThreadDirectoryIndex {
             .collect()
     }
 
+    pub(super) fn root_thread_id(&self, session_id: &str) -> Option<&str> {
+        Some(
+            self.sessions
+                .get(session_id)?
+                .root_agent()?
+                .thread_id
+                .as_str(),
+        )
+    }
+
     pub(super) fn agent_directory_entries(&self) -> Vec<StudioAgentDirectoryEntry> {
         tracing::trace!(
             materialized_agents = self.agent_order.len(),

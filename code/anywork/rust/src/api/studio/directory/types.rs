@@ -40,4 +40,5 @@ pub struct BridgeThreadMetadataFrame {
     pub thread_id: String,
     pub stamp: BridgeResourceStamp,
     pub row: Option<BridgeSessionDirectoryRow>,
+    pub root_thread_id: Option<String>,
 }
