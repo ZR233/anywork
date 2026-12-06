@@ -79,6 +79,18 @@ void main() {
 
     await pumpClientFuture(
       tester,
+      graph.client.directoryCommands.selectThread('thread-main'),
+      'select the root of the same session',
+    );
+    expect(
+      transport.openedTopics.where(
+        (topic) => topic == const SessionAgentsTopic(sessionId: 'thread-main'),
+      ),
+      hasLength(1),
+    );
+
+    await pumpClientFuture(
+      tester,
       graph.client.directoryCommands.selectThread('thread-alt'),
       'switch to different session',
     );
@@ -93,6 +105,7 @@ void main() {
       'replace the session member demand',
     );
     final alternate = graph.client.existingSessionAgents('thread-alt');
+    expect(graph.client.existingSessionAgents('thread-main'), isNull);
     graph.client.applySessionAgents(
       'thread-main',
       AgentDirectoryState(revision: 900),
