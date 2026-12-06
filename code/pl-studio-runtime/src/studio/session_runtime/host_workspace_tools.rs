@@ -22,7 +22,7 @@ pub(crate) struct WorkspaceResources {
     pub program: any_agent::tool::opaque::Registration,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum HostToolDomain {
     Workspace,
     Command,

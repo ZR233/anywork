@@ -7096,6 +7096,8 @@ class DemoStudioTransport extends StudioTransport
       threadId: threadId,
       scope: const HostMcpScope(),
       generation: generation,
+      // The simulated Threads are open members with a live MCP owner.
+      active: true,
       servers: const [
         ThreadMcpServerState(
           id: 'dart',

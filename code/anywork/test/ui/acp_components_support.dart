@@ -98,6 +98,40 @@ final class AcpComponentHarness {
   final AcpConversationSession owner;
   final FakeAgentStatisticsPort agentStatistics;
   final TestConversationTransport _transport;
+  final Set<String> _mcpBaselines = {};
+  int _mcpSequence = 0;
+
+  String get threadId => owner.state.target!.threadId;
+
+  /// 让 Claude 页面提交可见线程的 MCP 需求，从而取得真实线程 MCP 拥有者。
+  void showThreadMcpPage() => client.setVisibleMcpThread(threadId);
+
+  /// 发布一帧线程 MCP 事实：首帧是基线，之后是事件。
+  Future<void> emitThreadMcp(ThreadMcpStateSnapshot snapshot) async {
+    final topic = ThreadMcpTopic(threadId: snapshot.threadId);
+    await _transport.productTopicOpened(topic);
+    if (_mcpBaselines.add(snapshot.threadId)) {
+      _transport.emitProductTopicFrame(
+        ProductTopicBaselineFrame(
+          topic: topic,
+          revision: snapshot.generation,
+          state: ThreadMcpBaseline(snapshot),
+        ),
+      );
+      return;
+    }
+    _transport.emitProductTopicFrame(
+      ProductTopicDataFrame(
+        topic: topic,
+        event: ProductTopicEventEnvelope(
+          eventId: 'thread-mcp-${++_mcpSequence}',
+          sequence: BigInt.from(_mcpSequence),
+          createdAt: DateTime.utc(2025),
+          payload: ThreadMcpStateChangedPayload(snapshot),
+        ),
+      ),
+    );
+  }
 
   static Future<AcpComponentHarness> create({
     String threadId = 'thread',

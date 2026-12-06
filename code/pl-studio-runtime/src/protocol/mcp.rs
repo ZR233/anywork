@@ -163,6 +163,13 @@ pub struct ThreadMcpStateSnapshot {
     pub thread_id: String,
     pub scope: McpScope,
     pub generation: u64,
+    /// 该逻辑 Thread 当前是否存在活动的 MCP owner。
+    ///
+    /// `true` 表示这个 `threadId` 上有一个已登记的 `ThreadMcpOwner`（即使它配置了 0 台
+    /// server）；`false` 表示没有 owner：冷态、尚未启动、已关闭，或因能力关闭、只读、
+    /// 受限成员而不具备资格。空 `servers` 本身不是判断依据。`generation` 仍是跨物理实例
+    /// 单调的观察水位，不因该字段降级。
+    pub active: bool,
     pub servers: Vec<ThreadMcpServerState>,
 }
 

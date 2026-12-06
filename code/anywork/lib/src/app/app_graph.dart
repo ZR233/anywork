@@ -214,6 +214,11 @@ class AppGraph {
       }
     }
     final backend = _backendDemand?.state.value.frame?.row?.backend;
+    // 统一 MCP 订阅目标：只有确认后端的可见业务线程才占用该主题。Native 由
+    // 会话可见镜像提交，ACP 在这里显式提交，不让 ACP 伪装成 Native 会话。
+    client.setVisibleMcpThread(
+      target != null && backend is AcpAgentBackendView ? target : null,
+    );
     if (target != null && backend is! NativeAgentBackendView) {
       conversations.setVisibleThread(null);
       if (backend != null) timeline.noteVisibleSelection(null);

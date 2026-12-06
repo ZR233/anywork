@@ -144,6 +144,7 @@ abstract final class StudioDriverKeys {
   static const skillsDiscover = ValueKey<String>('skills-discover');
   static const mcpRefresh = ValueKey<String>('mcp-refresh');
   static const mcpResetAll = ValueKey<String>('mcp-reset-all');
+  static const mcpSyncRetry = ValueKey<String>('mcp-sync-retry');
   static const lspRefresh = ValueKey<String>('lsp-refresh');
   static const lspProbe = ValueKey<String>('lsp-probe');
   static const lspResetWorkspace = ValueKey<String>('lsp-reset-workspace');

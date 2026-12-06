@@ -655,6 +655,7 @@ ThreadMcpStateSnapshot _threadMcpStateFromFrb(
   threadId: snapshot.threadId,
   scope: _mcpScopeFromFrb(snapshot.scope),
   generation: snapshot.generation.toInt(),
+  active: snapshot.active,
   servers: snapshot.servers.map(_threadMcpServerFromFrb).toList(),
 );
 

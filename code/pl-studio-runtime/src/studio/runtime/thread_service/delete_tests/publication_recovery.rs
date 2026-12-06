@@ -140,7 +140,7 @@ impl crate::thread_assembler::StudioActivationFactory for FailedRestoreFactory {
             "assembly changed the complete canonical checkpoint"
         );
         let scope = self.native.resource_scope(&id).expect("real Native scope");
-        let mcp = scope.mcp.lock().unwrap().clone().expect("real MCP owner");
+        let mcp = scope.mcp.current().expect("real MCP owner");
         install_failed_watcher(&mcp, "cold restoration MCP watcher failed")
             .await
             .map_err(|source| ThreadAssemblyError::Resource {
@@ -242,12 +242,7 @@ async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
             .thread_factory
             .resource_scope(&root.id)
             .context("retained failed Native scope")?;
-        let mcp = scope
-            .mcp
-            .lock()
-            .unwrap()
-            .clone()
-            .context("retained MCP owner")?;
+        let mcp = scope.mcp.current().context("retained MCP owner")?;
         // The restoration close already consumed its failed watcher. The next attempt needs its
         // own recoverable failure to exercise deletion through the same retained resources.
         install_failed_watcher(&mcp, "failed-only deletion MCP watcher failed").await?;
@@ -266,15 +261,13 @@ async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
         );
         assert!(runtime.store.read_thread(&root.id).await?.is_some());
         assert!(session.s2_has_failed_preparation(&root.id));
-        assert!(Arc::ptr_eq(
+        assert!(
             scope
                 .mcp
-                .lock()
-                .unwrap()
-                .as_ref()
-                .context("MCP owner retained after delete failure")?,
-            &mcp,
-        ));
+                .current()
+                .context("MCP owner retained after delete failure")
+                .is_ok_and(|current| Arc::ptr_eq(&current, &mcp)),
+        );
         let retained = runtime.store.thread_preparation(&root.id).await?.unwrap();
         assert_eq!(retained.save, original.save);
         assert!(session.observed_thread(&root.id).is_none());
@@ -287,7 +280,7 @@ async fn delete_waits_for_failed_only_cold_preparation() -> Result<()> {
             DeletePhase::Published
         );
         assert!(!session.s2_has_failed_preparation(&root.id));
-        assert!(scope.mcp.lock().unwrap().is_none());
+        assert!(scope.mcp.current().is_none());
         assert!(session.observed_thread(&root.id).is_none());
         runtime.shutdown_runtime().await?;
         Ok::<_, anyhow::Error>(())

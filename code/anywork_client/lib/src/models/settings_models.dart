@@ -289,12 +289,21 @@ class ThreadMcpStateSnapshot {
     required this.threadId,
     this.scope = const McpScope.host(),
     this.generation = 0,
+    this.active = false,
     this.servers = const [],
   });
 
   final String threadId;
   final McpScope scope;
   final int generation;
+
+  /// 该逻辑 Thread 当前是否存在活动的 MCP owner。
+  ///
+  /// 权威事实来自 Rust：`true` 表示这个 `threadId` 上有已登记的 owner，即使它配置了
+  /// 0 台 server；`false` 表示没有 owner（冷态、尚未启动、已关闭，或因能力关闭、
+  /// 只读、受限而不具备资格）。[servers] 为空本身不能区分这两种情况，界面不得据此
+  /// 推断“已启动且没有服务”。
+  final bool active;
   final List<ThreadMcpServerState> servers;
 }
 

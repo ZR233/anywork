@@ -55,7 +55,8 @@ CanonicalClockState<ThreadMcpStateSnapshot> threadMcp(
   }
   observeClient(
     ref,
-    client.conversations.visibleThreadId,
+    // 可见目标现在同时涵盖 Native 与 ACP，缺失 owner 可按同一目标重试准入。
+    client.visibleMcpThread,
     (_) => ref.invalidateSelf(),
   );
   return CanonicalClockState<ThreadMcpStateSnapshot>(

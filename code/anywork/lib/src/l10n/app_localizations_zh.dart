@@ -1771,6 +1771,20 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusMcpSection => 'MCP';
 
   @override
+  String statusMcpToolCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个工具',
+      one: '1 个工具',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get statusMcpInactive => '未活动';
+
+  @override
   String get statusLspSection => 'LSP';
 
   @override

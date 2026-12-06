@@ -3419,6 +3419,18 @@ abstract class AppLocalizations {
   /// **'MCP'**
   String get statusMcpSection;
 
+  /// No description provided for @statusMcpToolCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 tool} other{{count} tools}}'**
+  String statusMcpToolCount(int count);
+
+  /// No description provided for @statusMcpInactive.
+  ///
+  /// In en, this message translates to:
+  /// **'Not active'**
+  String get statusMcpInactive;
+
   /// No description provided for @statusLspSection.
   ///
   /// In en, this message translates to:

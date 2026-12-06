@@ -10,9 +10,11 @@ mod execution_admission;
 mod execution_cleanup;
 mod lsp_binding;
 pub(in crate::studio) use lsp_binding::{LspHostBinding, PreparedAcpLsp};
+pub(crate) mod acp_mcp;
 pub(crate) mod mcp;
-mod mcp_reconnect_tool;
-mod mcp_refresh_tool;
+pub(crate) mod mcp_index;
+pub(crate) mod mcp_reconnect_tool;
+pub(crate) mod mcp_refresh_tool;
 mod native_assembly;
 pub(crate) mod recovery;
 mod restore_child;
@@ -73,6 +75,8 @@ pub(crate) struct StudioThreadFactory {
     pub(crate) model_preparation_pause: Arc<super::io_pause::IoPause>,
     lsp_binding_updates: Arc<tokio::sync::Notify>,
     native_admissions: Arc<NativeToolAdmissions>,
+    /// Logical `threadId` → current physical MCP owner, shared by Native and ACP instances.
+    mcp_index: Arc<mcp_index::ThreadMcpIndex>,
     scopes: Arc<
         std::sync::Mutex<
             std::collections::BTreeMap<String, std::sync::Weak<crate::session::NativeResources>>,
@@ -246,6 +250,7 @@ impl StudioThreadFactory {
             model_preparation_pause: Default::default(),
             lsp_binding_updates: Arc::new(tokio::sync::Notify::new()),
             native_admissions: Default::default(),
+            mcp_index: Default::default(),
             scopes: Default::default(),
             initial_routes: Default::default(),
         }

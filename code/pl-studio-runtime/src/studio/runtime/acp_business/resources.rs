@@ -23,6 +23,9 @@ use crate::studio::WorkspaceUsageLease;
 use crate::studio::runtime::acp_accounts::AccountConnection;
 use crate::studio::runtime::acp_host_mcp::HostMcp;
 use crate::studio::storage::calls::AcpCostSessionOrigin;
+use crate::studio::thread_factory::StudioThreadFactory;
+use crate::studio::thread_factory::mcp::ThreadMcpOwner;
+use crate::studio::thread_factory::mcp_index::ThreadMcpSlot;
 use crate::{
     AcpHostMcpSummary, AcpLatestTurnHostState, AcpSessionReference, studio::records::AcpPeerTitle,
 };
@@ -161,6 +164,11 @@ pub(crate) struct AcpResources {
     association_gate: Mutex<()>,
     obligations: AtomicBool,
     host_mcp: Mutex<Option<HostMcp>>,
+    /// This member's own MCP owner. Sibling ACP sessions sharing one account process each keep a
+    /// separate slot, so their upstream connections never mix.
+    mcp: ThreadMcpSlot,
+    /// The factory that published the owner's observations; it also owns its close completion.
+    mcp_factory: OnceLock<StudioThreadFactory>,
     pub(crate) program_owner: Arc<OnceLock<any_agent::thread::AgentHost>>,
     pub(in crate::studio::runtime) workspace_tools:
         OnceLock<Arc<super::super::acp_workspace_tools::WorkspaceTools>>,
@@ -237,6 +245,8 @@ impl AcpResources {
             obligations: AtomicBool::new(true),
             association_gate: Mutex::new(()),
             host_mcp: Mutex::new(None),
+            mcp: ThreadMcpSlot::default(),
+            mcp_factory: OnceLock::new(),
             program_owner: Arc::new(OnceLock::new()),
             workspace_tools: OnceLock::new(),
             workflow_plan: OnceLock::new(),
@@ -697,8 +707,38 @@ impl AcpResources {
         if let Some(owner) = self.program_owner.get() {
             owner.request_shutdown();
         }
+        // Producer admission and the catalog installer close with the same cancellation that
+        // stops new work; the ordered join happens in the close path.
+        self.mcp.cancel_producers();
         if let Some(tools) = self.workspace_tools.get() {
             tools.stop();
+        }
+    }
+
+    /// The slot owned by this physical member; only this instance may attach its MCP owner.
+    pub(in crate::studio) fn mcp_slot(&self) -> &ThreadMcpSlot {
+        &self.mcp
+    }
+
+    /// The workspace authors this member installed before its MCP generation was prepared.
+    pub(in crate::studio) fn workspace_tools(
+        &self,
+    ) -> Option<Arc<super::super::acp_workspace_tools::WorkspaceTools>> {
+        self.workspace_tools.get().cloned()
+    }
+
+    /// Binds the factory that publishes and later closes this member's MCP owner.
+    pub(in crate::studio) fn attach_mcp_owner(
+        &self,
+        factory: StudioThreadFactory,
+        owner: &Arc<ThreadMcpOwner>,
+    ) {
+        self.mcp.attach(owner);
+        if self.mcp_factory.set(factory).is_err() {
+            tracing::error!(
+                instance = self.instance,
+                "ACP member attached a second MCP factory; the original keeps closing authority"
+            );
         }
     }
 

@@ -677,6 +677,8 @@
   "statusAgentsCount": "{count} 个智能体",
   "statusSkillsSection": "技能",
   "statusMcpSection": "MCP",
+  "statusMcpToolCount": "{count, plural, =1{1 个工具} other{{count} 个工具}}",
+  "statusMcpInactive": "未活动",
   "statusLspSection": "LSP",
   "agentDetailStatusQueued": "排队中",
   "agentDetailStatusRunning": "运行中",

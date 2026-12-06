@@ -207,6 +207,13 @@ Dart roots separately in each Thread. Closing or reconnecting one Thread must no
 change another's roots or debugging session. Independent HTTP client sessions do
 not isolate global state that an external server itself chooses to share.
 
+ACP sessions follow the same ownership rule: several ACP threads served by one
+account process still never share a connection or stdio child. An ACP member
+starts no configured server at all unless its MCP tool capability is enabled, its
+role is writable and its workspace assignment is not confined to a root that only
+bounds the member's own workspace tools; that boundary is not a sandbox for the
+Host stdio children an MCP server starts.
+
 `discover_tools` searches the calling Thread's frozen directory. After refresh,
 select the updated tool IDs to obtain their current call forms and schemas; do not claim usability solely from a
 saved file or a runtime generation.

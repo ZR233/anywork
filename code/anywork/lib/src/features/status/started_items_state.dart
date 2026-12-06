@@ -25,6 +25,10 @@ abstract class StartedService with _$StartedService {
     required String id,
     required String name,
     required StartedServiceStatus status,
+    // MCP 运行的真实事实：工具数、有效来源与执行位置。LSP 等其它服务不填。
+    int? toolCount,
+    String? source,
+    String? location,
     int? percentage,
     String? diagnostic,
     @Default(true) bool canReconnect,

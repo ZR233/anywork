@@ -23416,6 +23416,7 @@ impl SseDecode for crate::api::studio::types::mcp::BridgeThreadMcpStateSnapshot 
         let mut var_scope =
             <crate::api::studio::types::mcp::BridgeMcpScope>::sse_decode(deserializer);
         let mut var_generation = <u64>::sse_decode(deserializer);
+        let mut var_active = <bool>::sse_decode(deserializer);
         let mut var_servers =
             <Vec<crate::api::studio::types::mcp::BridgeThreadMcpServerState>>::sse_decode(
                 deserializer,
@@ -23424,6 +23425,7 @@ impl SseDecode for crate::api::studio::types::mcp::BridgeThreadMcpStateSnapshot 
             thread_id: var_threadId,
             scope: var_scope,
             generation: var_generation,
+            active: var_active,
             servers: var_servers,
         };
     }
@@ -48521,6 +48523,7 @@ impl flutter_rust_bridge::IntoDart
             self.thread_id.into_into_dart().into_dart(),
             self.scope.into_into_dart().into_dart(),
             self.generation.into_into_dart().into_dart(),
+            self.active.into_into_dart().into_dart(),
             self.servers.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -64173,6 +64176,7 @@ impl SseEncode for crate::api::studio::types::mcp::BridgeThreadMcpStateSnapshot 
         <String>::sse_encode(self.thread_id, serializer);
         <crate::api::studio::types::mcp::BridgeMcpScope>::sse_encode(self.scope, serializer);
         <u64>::sse_encode(self.generation, serializer);
+        <bool>::sse_encode(self.active, serializer);
         <Vec<crate::api::studio::types::mcp::BridgeThreadMcpServerState>>::sse_encode(
             self.servers,
             serializer,

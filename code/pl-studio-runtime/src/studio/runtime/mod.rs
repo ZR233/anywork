@@ -21,8 +21,9 @@ mod acp_detection;
 pub(crate) mod acp_host_mcp;
 mod acp_install;
 mod acp_launch;
+mod acp_mcp_catalog;
 mod acp_ops;
-mod acp_workspace_tools;
+pub(in crate::studio) mod acp_workspace_tools;
 mod agent_info;
 pub use acp_business::{
     AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,

@@ -6,8 +6,19 @@ import 'package:anywork/src/presentation/providers/agent_statistics_providers.da
 import 'package:anywork/src/shared/context_technical_summary.dart';
 import 'package:anywork/src/shared/studio_context_usage_ring.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/features/status/started_items_state.dart';
+import 'package:anywork/src/features/status/started_mcp_section.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/statistics.dart';
+import 'package:anywork_client/studio_client.dart'
+    show
+        DomainSyncPhase,
+        DomainSyncStatus,
+        McpEffectiveSource,
+        McpExecutionLocation,
+        ThreadMcpLifecycleKind,
+        ThreadMcpServerState,
+        ThreadMcpStateSnapshot;
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -672,9 +683,152 @@ void main() {
     expect(find.text('技能'), findsOneWidget);
     expect(find.text('acp-skill-alpha'), findsOneWidget);
     expect(find.text('acp-skill-beta'), findsOneWidget);
-    expect(find.byKey(StudioDriverKeys.mcpResetAll), findsNothing);
-    expect(find.text('MCP'), findsNothing);
+    // ACP 菜单只有技能与 MCP：没有 LSP 契约，也不读取 Native 会话源。
+    expect(find.text('MCP'), findsOneWidget);
     expect(find.text('LSP'), findsNothing);
+    // 该会话此刻没有活动 owner：说明真实状态，不把冷态说成“0 个服务”，也不提供
+    // 无从执行的重连入口。
+    expect(find.text('未活动'), findsOneWidget);
+    expect(find.byKey(StudioDriverKeys.mcpResetAll), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ACP started items follow the authoritative owner fact', (
+    tester,
+  ) async {
+    final h = await AcpComponentHarness.create();
+    addTearDown(() => h.close(tester));
+    await tester.pumpWidget(
+      h.scope(const AcpStatusBarConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+
+    h.showThreadMcpPage();
+    // 活跃 owner 且 0 台 server：这是“已启动但没有配置服务”，不是“没有 owner”。
+    await h.emitThreadMcp(
+      const ThreadMcpStateSnapshot(
+        threadId: 'thread',
+        generation: 2,
+        active: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(StudioDriverKeys.statusStartedItems));
+    await tester.pumpAndSettle();
+    expect(find.text('没有 MCP 服务器'), findsOneWidget);
+    expect(find.text('未活动'), findsNothing);
+    expect(find.byKey(StudioDriverKeys.mcpResetAll), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await h.emitThreadMcp(
+      const ThreadMcpStateSnapshot(
+        threadId: 'thread',
+        generation: 3,
+        active: true,
+        servers: [
+          ThreadMcpServerState(
+            id: 'postgres',
+            effectiveSource: McpEffectiveSource.hostServer,
+            executionLocation: McpExecutionLocation.hostLocal(),
+            transport: 'stdio',
+            endpointSummary: 'uvx mcp-server-postgres',
+            lifecycle: ThreadMcpLifecycleKind.available,
+            toolCount: 2,
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(StudioDriverKeys.mcpServerRow('postgres')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(StudioDriverKeys.mcpResetServer('postgres')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('2'), findsWidgets);
+
+    // owner 退出：不再显示服务行，也不保留任何重连入口。
+    await h.emitThreadMcp(
+      const ThreadMcpStateSnapshot(
+        threadId: 'thread',
+        generation: 4,
+        active: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('未活动'), findsOneWidget);
+    expect(
+      find.byKey(StudioDriverKeys.mcpServerRow('postgres')),
+      findsNothing,
+    );
+    expect(find.byKey(StudioDriverKeys.mcpResetAll), findsNothing);
+    expect(
+      find.byKey(StudioDriverKeys.mcpResetServer('postgres')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('MCP section keeps observation retry separate from reconnect', (
+    tester,
+  ) async {
+    var retries = 0;
+    var reconnects = 0;
+    await tester.pumpWidget(
+      acpTestApp(
+        StartedMcpSection(
+          services: const [
+            StartedService(
+              id: 'postgres',
+              name: 'postgres',
+              status: StartedServiceStatus.ready,
+              toolCount: 2,
+            ),
+          ],
+          sync: const DomainSyncStatus(
+            phase: DomainSyncPhase.failed,
+            errorMessage: 'thread MCP observation unavailable',
+          ),
+          total: 1,
+          onRetrySync: () => retries += 1,
+          onReconnect: (_) => reconnects += 1,
+          onReconnectAll: () => reconnects += 1,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 同步失败入口重新取得分区事实，不冒充重连命令。
+    expect(find.byKey(StudioDriverKeys.mcpSyncRetry), findsOneWidget);
+    await tester.tap(find.byKey(StudioDriverKeys.mcpSyncRetry));
+    await tester.pumpAndSettle();
+    expect(retries, 1);
+    expect(reconnects, 0);
+
+    // 没有同步失败时不出现重试入口，重连入口仍各自可达。
+    await tester.pumpWidget(
+      acpTestApp(
+        StartedMcpSection(
+          services: const [
+            StartedService(
+              id: 'postgres',
+              name: 'postgres',
+              status: StartedServiceStatus.ready,
+              toolCount: 2,
+            ),
+          ],
+          sync: const DomainSyncStatus(phase: DomainSyncPhase.ready),
+          total: 1,
+          onReconnect: (_) => reconnects += 1,
+          onReconnectAll: () => reconnects += 1,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(StudioDriverKeys.mcpSyncRetry), findsNothing);
+    expect(find.byKey(StudioDriverKeys.mcpResetAll), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
