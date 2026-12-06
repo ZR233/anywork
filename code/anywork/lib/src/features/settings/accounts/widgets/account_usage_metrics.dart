@@ -297,52 +297,61 @@ class AcpUsageMetrics extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (value.busy) ...[
-          const LinearProgressIndicator(minHeight: 2),
-          const SizedBox(height: 8),
-        ],
-        if (value.status != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Text(
-              value.status!,
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-          ),
-        for (final group in value.groups) ...[
-          if (group.name.isNotEmpty)
+    final hasContent = value.groups.isNotEmpty;
+    return AnimatedOpacity(
+      opacity: value.busy && hasContent ? .62 : 1,
+      duration: const Duration(milliseconds: 180),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (value.busy && !hasContent)
             Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 4),
+              padding: const EdgeInsets.symmetric(vertical: 4),
               child: Text(
-                group.name,
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-            ),
-          if (group.emptyLabel != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                group.emptyLabel!,
+                AppLocalizations.of(context).settingsUsageRefreshing,
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
-            )
-          else
-            AccountQuotaMetrics(density: density, values: group.quotas),
-        ],
-        if (value.updatedLabel != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              AppLocalizations.of(context)
-                  .settingsUsageUpdated(value.updatedLabel!),
-              style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(fontSize: 14),
             ),
-          ),
-      ],
+          if (value.status != null && (!value.busy || hasContent))
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Text(
+                value.status!,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
+          for (final group in value.groups) ...[
+            if (group.name.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8, bottom: 4),
+                child: Text(
+                  group.name,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+              ),
+            if (group.emptyLabel != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  group.emptyLabel!,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              )
+            else
+              AccountQuotaMetrics(density: density, values: group.quotas),
+          ],
+          if (value.updatedLabel != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                AppLocalizations.of(context)
+                    .settingsUsageUpdated(value.updatedLabel!),
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(fontSize: 14),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

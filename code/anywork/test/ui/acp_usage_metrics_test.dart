@@ -10,6 +10,8 @@ import 'package:anywork/src/features/settings/accounts/state/account_view_key_va
 import 'package:anywork/src/features/settings/accounts/views/account_details_view.dart';
 import 'package:anywork/src/features/settings/accounts/views/acp_account_editor_view.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_models_view.dart';
+import 'package:anywork/src/features/settings/accounts/widgets/account_list_item.dart';
+import 'package:anywork/src/features/settings/accounts/views/accounts_list_view.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_usage_metrics.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_usage_view.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
@@ -25,6 +27,243 @@ import '../support/acp_scene_transport.dart';
 import '../support/pump_client_future.dart';
 
 void main() {
+  const balance = AccountUsagePresentation(
+    phase: AccountQueryPhase.ready,
+    hasLastGood: true,
+    balances: [AccountCurrencyBalance(currency: 'USD', total: '9.25')],
+  );
+  const quota = AccountUsagePresentation(
+    phase: AccountQueryPhase.ready,
+    hasLastGood: true,
+    quotas: [
+      AccountQuotaPresentation(
+        label: 'Monthly',
+        remaining: '32%',
+        remainingFraction: .32,
+      ),
+    ],
+  );
+  const acp = AcpUsagePresentation(
+    queried: true,
+    groups: [
+      AccountQuotaGroupPresentation(
+        name: 'Gemini',
+        quotas: [
+          AccountQuotaPresentation(
+            label: 'Fast',
+            remaining: '37%',
+            remainingFraction: .37,
+          ),
+        ],
+      ),
+    ],
+  );
+  const first = AccountDisplayKey(kind: AccountKind.native, id: 'first');
+  const next = AccountDisplayKey(kind: AccountKind.native, id: 'next');
+  for (final sample in [
+    (
+      name: 'balance',
+      ready: AccountRowContent.native(
+        billing: AccountBilling.metered,
+        usage: balance,
+      ),
+      loading: AccountRowContent.native(
+        billing: AccountBilling.metered,
+        usage: balance.copyWith(phase: AccountQueryPhase.loading),
+      ),
+    ),
+    (
+      name: 'quota',
+      ready: AccountRowContent.native(
+        billing: AccountBilling.subscription,
+        usage: quota,
+      ),
+      loading: AccountRowContent.native(
+        billing: AccountBilling.subscription,
+        usage: quota.copyWith(phase: AccountQueryPhase.loading),
+      ),
+    ),
+    (
+      name: 'ACP',
+      ready: const AccountRowContent.acp(status: 'Connected', usage: acp),
+      loading: AccountRowContent.acp(
+        status: 'Connected',
+        usage: acp.copyWith(busy: true),
+      ),
+    ),
+  ]) {
+    for (final width in [408.0, 1000.0]) {
+      testWidgets('zero-jump refresh ${sample.name} at $width', (tester) async {
+        await tester.binding.setSurfaceSize(Size(width, 1200));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        Future<void> pump({
+          bool refreshing = false,
+          bool cardLoading = false,
+        }) => tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('en'),
+            theme: pureStudioTheme(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: AccountsListView(
+                value: AccountsListPresentation(
+                  members: const [first, next],
+                  totalCount: 2,
+                  refreshing: refreshing,
+                  canRefresh: !refreshing,
+                ),
+                onSearchChanged: (_) {},
+                onAdd: () {},
+                onRefreshAll: () {},
+                onOpen: (_) {},
+                onRowAction: (_, _) {},
+                onRetry: () {},
+                cardBuilder: (context, key, layout, onOpen, onAction) =>
+                    AccountListItem(
+                      key: ValueKey(key.id),
+                      value: AccountRowPresentation(
+                        key: key,
+                        name: key.id,
+                        content: key == first
+                            ? (cardLoading ? sample.loading : sample.ready)
+                            : const AccountRowContent.native(
+                                billing: AccountBilling.metered,
+                                usage: balance,
+                              ),
+                      ),
+                      layout: layout,
+                      onOpen: onOpen,
+                      onAction: onAction,
+                    ),
+              ),
+            ),
+          ),
+        );
+        final below = find.byKey(const ValueKey('next'));
+        final indeterminate = find.byWidgetPredicate(
+          (w) => w is LinearProgressIndicator && w.value == null,
+        );
+        await pump();
+        await tester.pumpAndSettle();
+        expect(below, findsOneWidget);
+        final initialY = tester.getTopLeft(below).dy;
+        final strings = AppLocalizations.of(
+          tester.element(find.byType(AccountsListView)),
+        );
+        final refreshButton = find.widgetWithText(
+          FilledButton,
+          strings.settingsRefreshUsage,
+        );
+        final buttonSize = tester.getSize(refreshButton);
+        expect(indeterminate, findsNothing);
+
+        // The real list toolbar must not insert a bar above the cards.
+        await pump(refreshing: true);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.getTopLeft(below).dy - initialY, 0.0);
+        expect(tester.getSize(refreshButton), buttonSize);
+        final rotation = tester
+            .widget<RotationTransition>(
+              find
+                  .descendant(
+                    of: refreshButton,
+                    matching: find.byType(RotationTransition),
+                  )
+                  .first,
+            )
+            .turns;
+        final turnBefore = rotation.value;
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(rotation.value, isNot(turnBefore));
+
+        // The real first card must not add flow height for a bar or status row.
+        await pump(refreshing: true, cardLoading: true);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.getTopLeft(below).dy - initialY, 0.0);
+        expect(indeterminate, findsOneWidget);
+        expect(tester.getSize(indeterminate).height, 2);
+        final clip = find
+            .ancestor(of: indeterminate, matching: find.byType(ClipRRect))
+            .first;
+        expect(tester.getTopLeft(indeterminate).dy, tester.getTopLeft(clip).dy);
+        final positioned = tester.widget<Positioned>(
+          find
+              .ancestor(of: indeterminate, matching: find.byType(Positioned))
+              .first,
+        );
+        expect(
+          (positioned.top, positioned.left, positioned.right),
+          (0.0, 0.0, 0.0),
+        );
+        expect(find.text(strings.settingsUsageRefreshing), findsNothing);
+        final opacity = tester.widget<AnimatedOpacity>(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('first')),
+                matching: find.byType(AnimatedOpacity),
+              )
+              .first,
+        );
+        expect(opacity.opacity, .62);
+
+        await pump();
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(below).dy - initialY, 0.0);
+        expect(indeterminate, findsNothing);
+        expect(tester.binding.hasScheduledFrame, isFalse);
+      });
+    }
+  }
+
+  for (final kind in ['native', 'ACP']) {
+    testWidgets('cold $kind usage has one loading placeholder', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: pureStudioTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: AccountListItem(
+              value: AccountRowPresentation(
+                key: first,
+                name: 'Cold start',
+                content: kind == 'native'
+                    ? const AccountRowContent.native(
+                        billing: AccountBilling.metered,
+                        usage: AccountUsagePresentation(
+                          phase: AccountQueryPhase.loading,
+                        ),
+                      )
+                    : const AccountRowContent.acp(
+                        status: 'Connected',
+                        usage: AcpUsagePresentation(
+                          busy: true,
+                          status: 'Not queried',
+                        ),
+                      ),
+              ),
+              layout: AccountItemLayout.stacked,
+              onOpen: () {},
+              onAction: (_) {},
+            ),
+          ),
+        ),
+      );
+      final strings = AppLocalizations.of(
+        tester.element(find.byType(AccountListItem)),
+      );
+      expect(find.text(strings.settingsUsageRefreshing), findsOneWidget);
+      expect(find.text('Not queried'), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(
+        tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
+        1,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
+  }
   testWidgets(
     'account usage renders known and unknown currencies without fake separators',
     (tester) async {

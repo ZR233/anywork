@@ -7,6 +7,7 @@ import 'account_identity.dart';
 import 'account_sections.dart';
 import 'account_usage_metrics.dart';
 import 'account_usage_view.dart';
+import 'account_usage_refresh_frame.dart';
 import 'acp_upgrade_banner.dart';
 
 class AccountListItem extends StatelessWidget {
@@ -235,20 +236,29 @@ class AccountListItem extends StatelessWidget {
             ],
             if (hasUsage) ...[
               const SizedBox(height: 12),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerLowest.withValues(alpha: 0.72),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.35),
+              AccountUsageRefreshFrame(
+                refreshing: switch (value.content) {
+                  NativeAccountRowContent(:final usage) =>
+                    usage.phase == AccountQueryPhase.loading,
+                  AcpAccountRowContent(:final usage) => usage?.busy ?? false,
+                },
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerLowest.withValues(
+                      alpha: 0.72,
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: scheme.outlineVariant.withValues(alpha: 0.35),
+                    ),
                   ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    child: usage,
                   ),
-                  child: usage,
                 ),
               ),
             ],
