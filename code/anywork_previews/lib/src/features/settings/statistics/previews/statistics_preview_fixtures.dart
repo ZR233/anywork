@@ -67,18 +67,6 @@ StatisticsSnapshot statisticsServiceTierSnapshot() {
           modelMatchState: StatisticsModelMatchState.matched,
           effort: 'high',
           requestedServiceTier: tiers[index],
-          usage: index == 0
-              ? const UsageCounters(
-                  inputTokens: 1280,
-                  outputTokens: 640,
-                  cacheReadTokens: 256,
-                  cacheWriteTokens: 64,
-                  reasoningTokens: 96,
-                  totalTokens: 2192,
-                )
-              : index == 1
-              ? const UsageCounters(inputTokens: 0, cacheReadTokens: 0)
-              : null,
           completionTokens: 1200,
           ttftMillis: ttftMillis[index],
           decodeMillis: decodeMillis[index],
@@ -92,64 +80,43 @@ StatisticsSnapshot statisticsServiceTierSnapshot() {
   );
 }
 
-/// Isolated, synthetic verified AGY rows for the usage details preview.
+/// Synthetic ledger projections for the AGY usage preview and its widget test.
 StatisticsSnapshot statisticsUsageSnapshot() {
-  final template = statisticsServiceTierSnapshot().history.first.toJson();
-  StatisticsSample sample(String callId, Map<String, Object?> usage) =>
-      StatisticsSample.fromJson({
-        ...template,
-        'threadId': 'thread-agy-synthetic',
-        'callId': callId,
-        'source': 'agYLog',
-        'evidence': 'measured',
-        'unit': 'acpPrompt',
-        'callCount': 3,
-        'modelId': null,
-        'sentModel': null,
-        'reportedModel': 'synthetic-reported-model',
-        'accountId': 'synthetic-agy-archive',
-        'accountDisplayName': 'AGY archive · synthetic',
-        'firstOutputSource': 'legacyUnknown',
-        'ttftAvailability': 'legacyUnknown',
-        'throughputAvailability': 'legacyUnknown',
-        'ttftMillis': null,
-        'decodeMillis': null,
-        'totalResponseMillis': 3000,
-        'completionTokens': 120,
-        'tokensPerSecond': null,
-        'usage': usage,
-      });
-  final full = sample('agy-full', const {
-    'inputTokens': 260,
-    'outputTokens': 120,
-    'cacheReadTokens': 180,
-    'cacheWriteTokens': 10,
-    'reasoningTokens': 30,
-    'totalTokens': 380,
-  });
-  final partial = sample('agy-partial', const {
-    'inputTokens': 0,
-    'outputTokens': 0,
-    'cacheReadTokens': null,
-    'cacheWriteTokens': 0,
-    'reasoningTokens': null,
-    'totalTokens': null,
-  });
-  final noUsage = StatisticsSample.fromJson({
-    ...template,
-    'threadId': 'thread-agy-synthetic',
-    'callId': 'agy-no-usage',
-    'source': 'agYLog',
-    'evidence': 'measured',
-    'unit': 'acpPrompt',
-    'callCount': 1,
-    'modelId': null,
-    'sentModel': null,
-    'reportedModel': 'synthetic-reported-model',
-    'accountId': 'synthetic-agy-archive',
-    'accountDisplayName': 'AGY archive · synthetic',
-    'usage': null,
-  });
+  StatisticsSample sample({
+    required String callId,
+    required int minute,
+    required int calls,
+    required int output,
+    UsageCounters? usage,
+  }) => StatisticsSample(
+    threadId: 'thread-agy-synthetic',
+    callId: callId,
+    purpose: null,
+    source: StatisticsSource.agYLog,
+    evidence: StatisticsEvidence.measured,
+    unit: ObservationUnit.acpPrompt,
+    callCount: calls,
+    usage: usage,
+    firstOutputSource: FirstOutputSource.unobserved,
+    usageStatus: UsageReportStatus.partial,
+    ttftAvailability: MetricAvailability.noVisibleOutput,
+    throughputAvailability: MetricAvailability.available,
+    completedAt: DateTime(2026, 3, 1, 10, minute),
+    accountId: 'synthetic-agy-archive',
+    accountDisplayName: 'AGY archive · synthetic',
+    modelId: null,
+    sentModel: null,
+    reportedModel: 'gemini-4-neon',
+    modelMatchState: StatisticsModelMatchState.legacyUnknown,
+    effort: null,
+    requestedServiceTier: 'notApplicable',
+    completionTokens: output,
+    ttftMillis: null,
+    decodeMillis: null,
+    totalResponseMillis: 3000,
+    tokensPerSecond: output / 3,
+  );
+
   return StatisticsSnapshot(
     ownerEpoch: 'preview-agy-owner',
     feedId: 'preview-agy-feed',
@@ -157,7 +124,34 @@ StatisticsSnapshot statisticsUsageSnapshot() {
     summariesRevision: 1,
     historyRevision: 1,
     summaries: const [],
-    history: [full, partial, noUsage],
+    history: [
+      sample(
+        callId: 'agy-full',
+        minute: 42,
+        calls: 3,
+        output: 120,
+        usage: const UsageCounters(
+          inputTokens: 260,
+          outputTokens: 120,
+          cacheReadTokens: 180,
+          cacheWriteTokens: 10,
+          reasoningTokens: 30,
+          totalTokens: 380,
+        ),
+      ),
+      sample(
+        callId: 'agy-partial',
+        minute: 41,
+        calls: 2,
+        output: 60,
+        usage: const UsageCounters(
+          outputTokens: 60,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        ),
+      ),
+      sample(callId: 'agy-legacy', minute: 40, calls: 1, output: 90),
+    ],
     statisticsPending: false,
     statisticsGap: false,
     readFailed: false,

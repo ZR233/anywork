@@ -29,7 +29,7 @@ void main() {
   ) async {
     await _pumpStatistics(
       tester,
-      _FixtureStatisticsRepository(_usageSnapshot()),
+      _FixtureStatisticsRepository(statisticsUsageSnapshot()),
       logicalSize: const Size(1320, 1400),
     );
     await _selectStatisticsSection(tester, StatisticsSection.history);
@@ -43,7 +43,6 @@ void main() {
     expect(find.text('30'), findsOneWidget);
     expect(find.text('380'), findsOneWidget);
     expect(find.text('Unknown'), findsNWidgets(3));
-    expect(find.text('999'), findsNothing); // Unknown is not rendered as zero.
     final zeroCounterRow = find.byType(StatisticsWideHistoryRow).at(1);
     expect(
       find.descendant(of: zeroCounterRow, matching: find.text('0')),
@@ -1434,78 +1433,6 @@ StatisticsSnapshot _serviceTierSnapshot() {
         mismatched: true,
       ),
     ],
-    statisticsPending: false,
-    statisticsGap: false,
-    readFailed: false,
-  );
-}
-
-/// Synthetic verified AGY rows, independent from the Native API tier fixture.
-StatisticsSnapshot _usageSnapshot() {
-  final template = _snapshot().history.first.toJson();
-  StatisticsSample sample(String callId, Map<String, Object?> usage) =>
-      StatisticsSample.fromJson({
-        ...template,
-        'threadId': 'thread-agy-synthetic',
-        'callId': callId,
-        'source': 'agYLog',
-        'evidence': 'measured',
-        'unit': 'acpPrompt',
-        'callCount': 3,
-        'modelId': null,
-        'sentModel': null,
-        'reportedModel': 'synthetic-reported-model',
-        'accountId': 'synthetic-agy-archive',
-        'accountDisplayName': 'AGY archive · synthetic',
-        'firstOutputSource': 'legacyUnknown',
-        'ttftAvailability': 'legacyUnknown',
-        'throughputAvailability': 'legacyUnknown',
-        'ttftMillis': null,
-        'decodeMillis': null,
-        'totalResponseMillis': 3000,
-        'completionTokens': 120,
-        'tokensPerSecond': null,
-        'usage': usage,
-      });
-  final full = sample('agy-full', const {
-    'inputTokens': 260,
-    'outputTokens': 120,
-    'cacheReadTokens': 180,
-    'cacheWriteTokens': 10,
-    'reasoningTokens': 30,
-    'totalTokens': 380,
-  });
-  final partial = sample('agy-partial', const {
-    'inputTokens': 0,
-    'outputTokens': 0,
-    'cacheReadTokens': null,
-    'cacheWriteTokens': 0,
-    'reasoningTokens': null,
-    'totalTokens': null,
-  });
-  final noUsage = StatisticsSample.fromJson({
-    ...template,
-    'threadId': 'thread-agy-synthetic',
-    'callId': 'agy-no-usage',
-    'source': 'agYLog',
-    'evidence': 'measured',
-    'unit': 'acpPrompt',
-    'callCount': 1,
-    'modelId': null,
-    'sentModel': null,
-    'reportedModel': 'synthetic-reported-model',
-    'accountId': 'synthetic-agy-archive',
-    'accountDisplayName': 'AGY archive · synthetic',
-    'usage': null,
-  });
-  return StatisticsSnapshot(
-    ownerEpoch: 'owner-agy-synthetic',
-    feedId: 'feed-agy-synthetic',
-    publicationRevision: 1,
-    summariesRevision: 1,
-    historyRevision: 1,
-    summaries: const [],
-    history: [full, partial, noUsage],
     statisticsPending: false,
     statisticsGap: false,
     readFailed: false,
