@@ -247,10 +247,21 @@ Future<void> main(List<String> args) async {
           ).firstMatch(status)?.group(1) ??
           '',
     );
+    final stat = File('/proc/$pid/stat').readAsStringSync();
+    final processFields = stat.substring(stat.lastIndexOf(') ') + 2).split(' ');
+    final io = File('/proc/$pid/io').readAsStringSync();
+    int? ioValue(String key) => int.tryParse(
+      RegExp('^$key:\\s+(\\d+)', multiLine: true).firstMatch(io)?.group(1) ??
+          '',
+    );
     return {
       'rssKiB': statusValue('VmRSS'),
       'peakRssKiB': statusValue('VmHWM'),
       'nativeThreads': statusValue('Threads'),
+      'cpuTicks': int.parse(processFields[11]) + int.parse(processFields[12]),
+      'readCalls': ioValue('syscr'),
+      'readCharacters': ioValue('rchar'),
+      'storageReadBytes': ioValue('read_bytes'),
       'dartHeapBytes': vm.heapUsage,
       'dartHeapCapacityBytes': vm.heapCapacity,
       'dartExternalBytes': vm.externalUsage,

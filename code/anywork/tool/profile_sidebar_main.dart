@@ -7,6 +7,7 @@ import 'package:anywork/main.dart' as application;
 import 'package:anywork/src/app/app_composition.dart';
 import 'package:anywork/src/features/conversation/timeline/views/timeline_view.dart';
 import 'package:anywork/src/features/shell/sidebar/sidebar_connectors.dart';
+import 'package:anywork/src/rust/api/studio/types/response.dart';
 import 'package:anywork_client/models.dart';
 import 'package:flutter/foundation.dart' show kProfileMode;
 import 'package:flutter/gestures.dart';
@@ -24,8 +25,23 @@ void main() {
   final clock = Stopwatch()..start();
   final transitions = <Map<String, Object?>>[];
   final startupWireBytes = <int>[];
+  final startupDirectoryRows = <Map<String, int>>[];
   final graph = createProductionAppGraph(
-    bridgeHandler: _StartupHandler(startupWireBytes.add),
+    bridgeHandler: _StartupHandler((bytes, state) {
+      startupWireBytes.add(bytes);
+      if (state is BridgeStudioStateSnapshot) {
+        startupDirectoryRows.add({
+          if (state.projectDirectory case BridgeProjectDirectoryState_Ready(
+            :final value,
+          ))
+            'projects': value.projects.length,
+          if (state.threadDirectory case BridgeThreadDirectoryPage_Ready(
+            :final value,
+          ))
+            'threads': value.rows.length,
+        });
+      }
+    }),
     resourceTrace: (id, scope, owner, ownership, phase) {
       transitions.add({
         'elapsedUs': clock.elapsedMicroseconds,
@@ -252,6 +268,7 @@ void main() {
               .length,
           'topics': topics,
           'startupWireBytes': startupWireBytes,
+          'startupDirectoryRows': startupDirectoryRows,
           'commandObservers': graph.client.threadCommands.source.observerCount,
           'selectedThread': graph.client.selection.state.selectedThreadId,
           'readyThread': readyThread(),
@@ -283,7 +300,7 @@ void main() {
 final class _StartupHandler extends BaseHandler {
   _StartupHandler(this.record);
 
-  final void Function(int) record;
+  final void Function(int, Object?) record;
 
   @override
   Future<S> executeNormal<S, E extends Object>(NormalTask<S, E> task) {
@@ -311,12 +328,12 @@ final class _StartupCodec<S, E extends Object> extends SseCodec<S, E> {
         decodeErrorData: codec.decodeErrorData,
       );
 
-  final void Function(int) record;
+  final void Function(int, Object?) record;
 
   @override
   S decodeObject(dynamic raw) {
     final value = super.decodeObject(raw);
-    if (raw is Uint8List) record(raw.lengthInBytes);
+    if (raw is Uint8List) record(raw.lengthInBytes, value);
     return value;
   }
 }
