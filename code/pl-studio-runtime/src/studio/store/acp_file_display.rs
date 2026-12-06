@@ -169,6 +169,89 @@ mod tests {
     use pl_tool::file_display::FileDisplayOrigin;
 
     #[tokio::test]
+    async fn upgrades_acp_file_display_v1_receipt_and_preserves_originals() -> Result<()> {
+        use any_agent::context::ResourceReader;
+
+        let store = StudioStore::open_memory().await?;
+        let mut thread = crate::Thread::placeholder("acp-v1-receipt");
+        thread.workspace_id = "project-test".into();
+        thread.agent_path = thread.id.clone();
+        crate::test_support::storage::register_test_thread(&store, &thread).await?;
+        let resources = store.session_resources_dir(&thread.id)?;
+        std::fs::create_dir_all(&resources)?;
+        let bytes = b"archived ACP file";
+        let digest = content_hash(bytes);
+        let key = digest.strip_prefix("sha256:").unwrap();
+        let legacy_file = resources.join(key);
+        std::fs::write(&legacy_file, bytes)?;
+        let original = serde_json::json!({"files": [{
+            "status": "ready", "filename": "legacy.txt", "modality": "file",
+            "origin": {"kind": "remote"},
+            "resource": {
+                "id": format!("pl.studio.resource:{key}"), "contentDigest": digest,
+                "byteLen": bytes.len(), "mediaType": "text/plain",
+            },
+        }]})
+        .to_string();
+        let display = "legacy";
+        let kind = object_kind_for(display)?;
+        let row = studio_object::ActiveModel {
+            owner_kind: Set(OWNER_KIND_THREAD.into()),
+            owner_id: Set(thread.id.clone()),
+            object_kind: Set(kind.clone()),
+            revision: Set(1),
+            schema_version: Set(1),
+            payload_json: Set(original.clone()),
+            payload_hash: Set(content_hash(original.as_bytes())),
+            updated_at: Set(1),
+        }
+        .insert(store.database())
+        .await?;
+
+        let receipt = store
+            .load_acp_file_display(&thread.id, display)
+            .await?
+            .expect("upgraded display receipt");
+        let [FileDisplayResult::Ready { resource, .. }] = receipt.files.as_slice() else {
+            anyhow::bail!("upgraded receipt has no ready file");
+        };
+        let key = crate::resource_store::resource_key(resource.id())?;
+        assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
+        let resolved = store
+            .find_acp_file_display_resource(&thread.id, resource.id())
+            .await?
+            .expect("owned resource");
+        assert_eq!(
+            store
+                .session_resources(&thread.id)?
+                .read(resolved, Default::default())
+                .await?
+                .as_ref(),
+            bytes
+        );
+        assert_eq!(std::fs::read(legacy_file)?, bytes);
+        let backup = studio_object::Entity::find_by_id((
+            OWNER_KIND_THREAD.into(),
+            thread.id.clone(),
+            format!("migrationBackup:{kind}"),
+        ))
+        .one(store.database())
+        .await?
+        .expect("original receipt row");
+        assert_eq!(backup.schema_version, 1);
+        assert_eq!(backup.payload_json, original);
+        assert_eq!(backup.payload_hash, row.payload_hash);
+        let upgraded =
+            studio_object::Entity::find_by_id((OWNER_KIND_THREAD.into(), thread.id, kind))
+                .one(store.database())
+                .await?
+                .expect("updated receipt row");
+        assert_eq!(upgraded.schema_version, 2);
+        store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn acp_file_display_receipt_round_trips_and_authorizes_resources() -> Result<()> {
         let store = StudioStore::open_memory().await?;
         let resource = ResourceReference::new(

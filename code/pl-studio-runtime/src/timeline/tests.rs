@@ -57,7 +57,7 @@ async fn visible_window(
         reader.timeline_resource(reference.id()).await?.as_ref(),
         Some(reference)
     );
-    Ok(resources.read_range(&reference, offset, max_bytes).await?)
+    Ok(resources.read_range(reference, offset, max_bytes).await?)
 }
 
 async fn member_detail(

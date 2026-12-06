@@ -208,6 +208,18 @@ fn rewrite_event(
         changed |= rewrite_body(store, &mut value, "deliveryRef")?;
     }
     changed |= rewrite_body(store, &mut value, "receiptRef")?;
+    // The product writer can spill the entire arguments string into this slot.
+    // Only migrate that direct handle; ordinary arguments remain opaque.
+    if schema == crate::history::EVENT_SCHEMA
+        && value["type"] == "tool"
+        && let Some(arguments) = value.get_mut("arguments")
+        && <crate::resource_store::ResourceReference as serde::Deserialize>::deserialize(
+            &*arguments,
+        )
+        .is_ok()
+    {
+        changed |= resource_migration::rewrite_tree(arguments, store.root())?;
+    }
     changed |= resource_migration::rewrite_tree(&mut value, store.root())?;
     Ok(if changed {
         Some(EventUpdate {
@@ -280,6 +292,12 @@ mod tests {
                 json!({"resourceId": format!("pl.studio.resource:{key}"), "bytes": bytes.len(), "mediaType": media_type}),
             )
         };
+        let arguments_text = format!(r#"{{"command":"{}"}}"#, "a".repeat(33 * 1024));
+        let arguments_ref = retain_legacy(arguments_text.as_bytes(), "text/plain")?;
+        let old_arguments_id = arguments_ref["resourceId"].as_str().unwrap();
+        let old_arguments_key = old_arguments_id
+            .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
+            .unwrap();
         let material = retain_legacy(b"output", "text/plain")?;
         let id = material["resourceId"].as_str().unwrap();
         let key = id
@@ -318,8 +336,14 @@ mod tests {
         .await?;
         db.execute_raw(statement(
             "INSERT INTO history_events(seq,event_id,kind,timeline_role,recorded_at,payload_schema,payload_json)
-             VALUES(1,'visible','legacy_observed',2,1,'anywork.event/3',?)",
-            vec![json!({"stdoutRef":material}).to_string().into()],
+             VALUES(1,'visible','tool_completed',2,1,'anywork.event/3',?)",
+            vec![json!({
+                "contract": crate::history::EVENT_SCHEMA,
+                "type": "tool",
+                "arguments": arguments_ref,
+                "data": {"arguments": {"nested": arguments_ref}},
+                "stdoutRef": material,
+            }).to_string().into()],
         )).await?;
         db.execute_raw(statement(
             "INSERT INTO history_events(seq,event_id,kind,timeline_role,recorded_at,entity_id,call_id,payload_schema,payload_json)
@@ -334,8 +358,35 @@ mod tests {
         assert_eq!(std::fs::read(root.join(key))?, b"output");
 
         let new_id = resource_migration::materialize(&root, key, 6)?;
-        let store = FileResourceStore::new(root);
+        let store = FileResourceStore::new(root.clone());
+        let assert_arguments =
+            async |history: &crate::history::HistoryReader| -> anyhow::Result<String> {
+                let event = history
+                    .read_event("visible".into(), HistoryDemand::default())
+                    .await?;
+                let payload: Value = serde_json::from_str(&event.payload_json)?;
+                assert_eq!(payload["data"]["arguments"]["nested"], arguments_ref);
+                let id = payload["arguments"]["resourceId"].as_str().unwrap();
+                let key = crate::resource_store::resource_key(id)?;
+                assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
+                assert!(history.timeline_resource(old_arguments_id).await?.is_none());
+                let reference = history
+                    .timeline_resource(id)
+                    .await?
+                    .expect("visible arguments grant");
+                let window = store
+                    .read_range(&reference, 0, arguments_text.len())
+                    .await?;
+                assert!(window.eof);
+                assert_eq!(window.text.as_deref(), Some(arguments_text.as_str()));
+                assert_eq!(
+                    std::fs::read(root.join(old_arguments_key))?,
+                    arguments_text.as_bytes()
+                );
+                Ok(id.into())
+            };
         let history = HistoryStore::open_reader(&path, "thread", HistoryLimits::default()).await?;
+        let arguments_id = assert_arguments(&history).await?;
         let visible = history
             .timeline_resource(&new_id)
             .await?
@@ -370,6 +421,9 @@ mod tests {
 
         let repeated = super::super::upgrade_history(&path, "thread", directory.path()).await?;
         assert_eq!(repeated.status, UpgradeStatus::AlreadyCurrent);
+        let history = HistoryStore::open_reader(&path, "thread", HistoryLimits::default()).await?;
+        assert_eq!(assert_arguments(&history).await?, arguments_id);
+        history.close().await;
         Ok(())
     }
 }

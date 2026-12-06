@@ -306,6 +306,70 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn upgrades_catalog_v3_snapshot_and_preserves_originals() -> Result<()> {
+        use crate::studio::StudioStore;
+
+        let store = StudioStore::open_memory().await?;
+        let mut thread = crate::Thread::placeholder("catalog-v3-thread");
+        thread.workspace_id = "project-test".into();
+        thread.agent_path = thread.id.clone();
+        crate::test_support::storage::register_test_thread(&store, &thread).await?;
+        let session = store.registered_session_paths(&thread.id)?;
+        let resources = session.resources_dir();
+        std::fs::create_dir_all(&resources)?;
+        let bytes = b"version three attachment";
+        let digest = any_agent::context::content_hash(bytes);
+        let key = digest.strip_prefix("sha256:").unwrap();
+        let legacy_file = resources.join(key);
+        std::fs::write(&legacy_file, bytes)?;
+        let original = format!(
+            r#"schemaVersion = 3
+threadId = "{}"
+[[records]]
+id = "snapshot"
+threadId = "{}"
+modality = "file"
+mediaType = "text/plain"
+createdAt = 1
+[records.storage]
+kind = "snapshot"
+storagePath = "resources/{key}"
+contentSha256 = "{key}"
+byteSize = {}
+"#,
+            thread.id,
+            thread.id,
+            bytes.len()
+        );
+        let path = session.attachments_catalog();
+        std::fs::write(&path, &original)?;
+
+        let (actual, media_type) = store.read_attachment_bytes(&thread.id, "snapshot").await?;
+        assert_eq!(actual, bytes);
+        assert_eq!(media_type, "text/plain");
+        let upgraded = std::fs::read_to_string(&path)?;
+        let catalog = decode(&path, &upgraded)?;
+        assert_eq!(catalog.schema_version, 4);
+        let crate::AttachmentStorage::Snapshot { resource_id, .. } = &catalog.records[0].storage
+        else {
+            anyhow::bail!("upgraded record is not a snapshot");
+        };
+        let key = crate::resource_store::resource_key(resource_id)?;
+        assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
+        assert_eq!(std::fs::read(legacy_file)?, bytes);
+        assert_eq!(
+            std::fs::read_to_string(
+                session
+                    .root()
+                    .join("migration-backups/attachment-catalog-v3/attachments.original.toml")
+            )?,
+            original,
+        );
+        store.close().await?;
+        Ok(())
+    }
+
     #[test]
     fn future_and_missing_catalog_versions_are_typed_document_failures() {
         for input in [

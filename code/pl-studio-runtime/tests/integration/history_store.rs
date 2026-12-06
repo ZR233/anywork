@@ -52,7 +52,7 @@ async fn binary_window(
     offset: u64,
     max: usize,
 ) -> Result<Vec<u8>> {
-    let window = resources.read_range(&resource, offset, max).await?;
+    let window = resources.read_range(resource, offset, max).await?;
     assert_eq!(window.offset, offset);
     Ok(STANDARD.decode(window.bytes_base64.context("binary resource")?)?)
 }

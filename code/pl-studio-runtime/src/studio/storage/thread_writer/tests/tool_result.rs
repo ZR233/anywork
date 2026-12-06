@@ -698,7 +698,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         .committed_tool_receipt_ref(process.call_id.clone(), process_id.clone())
         .await?
         .context("original Process receipt")?;
-    assert!(reader.timeline_resource(&receipt.id()).await?.is_none());
+    assert!(reader.timeline_resource(receipt.id()).await?.is_none());
     let original_bytes = crate::studio::history_resources::read_material(
         &resources,
         &serde_json::to_value(&receipt)?,
