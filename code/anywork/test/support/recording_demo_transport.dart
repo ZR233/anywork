@@ -109,8 +109,12 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   )?
   onLoadMembers;
   Future<ResourceWindow> Function(
-    String threadId, String resourceId, int offset, int maxBytes
-  )? onReadResource;
+    String threadId,
+    String resourceId,
+    int offset,
+    int maxBytes,
+  )?
+  onReadResource;
   Future<TimelineReset> Function(int limit)? onReset;
   TimelineReset Function(TimelineReset patch)? mapReset;
   Future<void> Function()? beforeClose;

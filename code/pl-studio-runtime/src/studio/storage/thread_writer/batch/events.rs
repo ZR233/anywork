@@ -226,17 +226,28 @@ async fn repair_turn(
         .turn_id)
 }
 
+/// Storage and the uncommitted prefix visible while freezing a batch.
+pub(super) struct EffectPreparationContext<'a> {
+    pub(super) history: &'a HistoryStore,
+    pub(super) resources: &'a FileResourceStore,
+    pub(super) local_anchors: &'a mut BTreeSet<String>,
+    pub(super) prior_events: &'a [std::sync::Arc<[HistoryEvent]>],
+}
+
 /// Builds storage-owned rows that precede the effect’s already prepared completion events.
-pub(in crate::studio) async fn prepare_effect_events(
-    history: &HistoryStore,
-    resources: &FileResourceStore,
+pub(super) async fn prepare_effect_events(
+    context: EffectPreparationContext<'_>,
     prepared: &PreparedEffect,
     effect: &any_agent::thread::ThreadEffectBatch,
     recorded_at: i64,
     run: &str,
-    local_anchors: &mut BTreeSet<String>,
-    prior_events: &[std::sync::Arc<[HistoryEvent]>],
 ) -> Result<Vec<HistoryEvent>> {
+    let EffectPreparationContext {
+        history,
+        resources,
+        local_anchors,
+        prior_events,
+    } = context;
     let mut events = Vec::new();
     // Resolve original identities and anchor predicates before publishing resources.
     let mut repaired_turns = BTreeMap::new();

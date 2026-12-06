@@ -10,7 +10,7 @@ import '../../../../platform/external_url_launcher.dart';
 import '../../../../shared/studio_markdown.dart';
 import '../views/markdown_document_body.dart';
 import 'timeline_media_connector.dart';
-import 'timeline_resource_reader.dart';
+import '../widgets/timeline_resource_reader.dart';
 import '../widgets/timeline_resource_range_view.dart';
 
 /// A user-selected read, local to the shell. It never enters business state.

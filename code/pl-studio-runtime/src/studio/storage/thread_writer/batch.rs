@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 pub(crate) mod events;
 
-use events::{millis, run_event};
+use events::{EffectPreparationContext, millis, run_event};
 
 const WINDOW: Duration = Duration::from_millis(20);
 const MAX_EFFECTS: usize = 64;
@@ -142,14 +142,16 @@ async fn freeze_batch(
             events.push(Arc::from([run_event(&run, recorded_at)?]));
         }
         let effect_events = events::prepare_effect_events(
-            history,
-            &inner.resources,
+            EffectPreparationContext {
+                history,
+                resources: &inner.resources,
+                local_anchors: &mut anchors,
+                prior_events: &events,
+            },
             &effect.prepared,
             &effect.write.effect,
             recorded_at,
             &run,
-            &mut anchors,
-            &events,
         )
         .await?;
         if !effect_events.is_empty() {

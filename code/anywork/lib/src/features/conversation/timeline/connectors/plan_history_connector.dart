@@ -6,7 +6,7 @@ import '../state/chat_item_presentation.dart';
 import '../views/plan_detail_view.dart';
 import '../views/plan_receipt_view.dart';
 import 'plan_detail_connector.dart';
-import 'timeline_resource_reader.dart';
+import '../widgets/timeline_resource_reader.dart';
 import '../widgets/timeline_resource_range_view.dart';
 
 /// The selected receipt's public fields and the feed that admitted them.

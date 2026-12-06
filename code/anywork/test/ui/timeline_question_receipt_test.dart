@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/plan_history_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_resource_reader.dart';
+import 'package:anywork/src/features/conversation/timeline/state/chat_payload_reading.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_feed_projection.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/views/question_receipt_view.dart';
@@ -128,21 +129,17 @@ void main() {
   );
 
   testWidgets(
-    'expanding and copying historical receipts reads body fields on demand',
+    'historical receipt renders inline text and reads referenced answers on demand',
     (tester) async {
       final clipboard = _recordClipboard();
       final inline = receipt();
-      final bodies = {
-        for (final field in inline.bodies) field.key: utf8.encode(field.text!),
-      };
-      final refs = {
-        for (final entry in bodies.entries)
-          entry.key: ResourceContentRef(
-            resourceId: entry.key,
-            bytes: entry.value.length,
-            mediaType: 'text/plain',
-          ),
-      };
+      const pagedAnswer = 'tool.user-input.answer.0.1';
+      final answerBytes = utf8.encode(inline.fieldText(pagedAnswer)!);
+      final answerRef = ResourceContentRef(
+        resourceId: pagedAnswer,
+        bytes: answerBytes.length,
+        mediaType: 'text/plain',
+      );
       final item = chatItemPresentationOf(
         timelineFeedMessage(
           TimelineStandaloneTool(
@@ -158,15 +155,19 @@ void main() {
               'meta': {'entityId': inline.id},
               'type': inline.type,
               'content': {
-                for (final entry in refs.entries)
-                  entry.key: resourceFields(entry.value),
+                for (final field in inline.bodies)
+                  field.key: field.key == pagedAnswer
+                      ? resourceFields(answerRef)
+                      : field.text!,
               },
               'data': inline.data,
             }),
           ),
         ),
       )!;
-      const pagedAnswer = 'tool.user-input.answer.0.1';
+      expect(chatResourceLeaves(item.payload).map((leaf) => leaf.path), [
+        '/content/$pagedAnswer',
+      ]);
       final reads = <(String, int)>[];
       final identity = Object();
       await pumpReceipt(
@@ -180,15 +181,13 @@ void main() {
             readResourceWindow:
                 (reference, {required offset, required maxBytes}) async {
                   reads.add((reference, offset));
-                  final bytes = bodies[reference]!;
-                  final end = reference == pagedAnswer && offset == 0
-                      ? 5
-                      : bytes.length;
+                  expect(reference, pagedAnswer);
+                  final end = offset == 0 ? 5 : answerBytes.length;
                   return ResourceWindow(
                     offset: offset,
-                    text: utf8.decode(bytes.sublist(offset, end)),
-                    totalBytes: bytes.length,
-                    eof: end == bytes.length,
+                    text: utf8.decode(answerBytes.sublist(offset, end)),
+                    totalBytes: answerBytes.length,
+                    eof: end == answerBytes.length,
                   );
                 },
           ),
@@ -208,32 +207,20 @@ void main() {
       expect(find.text('free '), findsOneWidget);
       expect(find.text('free second'), findsNothing);
       expect(find.text('公开原始记录'), findsNothing);
-      expect(
-        reads.map((read) => read.$1),
-        unorderedEquals([
-          'tool.user-input.question.0.header',
-          'tool.user-input.question.0.body',
-          'tool.user-input.question.0.option.0.label',
-          'tool.user-input.question.0.option.1.label',
-          'tool.user-input.answer.0.0',
-          'tool.user-input.answer.0.1',
-          'tool.user-input.question.1.header',
-          'tool.user-input.question.1.body',
-          'tool.user-input.answer.1.0',
-        ]),
-      );
-      final displayReads = List.of(reads);
+      expect(reads, [(pagedAnswer, 0)]);
       await tester.tap(copy);
       await tester.pumpAndSettle();
       expect(clipboard.single, _publicReceiptText);
-      expect(
-        reads.skip(displayReads.length),
-        unorderedEquals([...displayReads, (pagedAnswer, 5)]),
-      );
+      final expectedReads = [
+        (pagedAnswer, 0), // Expanded preview.
+        (pagedAnswer, 0), // Copy reads the complete answer.
+        (pagedAnswer, 5),
+      ];
+      expect(reads, expectedReads);
       await tester.tap(find.byKey(StudioDriverKeys.timelineUserInput('qa')));
       await tester.pumpAndSettle();
       expect(copy, findsNothing);
-      expect(reads, hasLength(displayReads.length * 2 + 1));
+      expect(reads, expectedReads);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
     },

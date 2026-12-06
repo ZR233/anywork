@@ -22,7 +22,7 @@ import '../widgets/content_layout_witness.dart';
 import '../widgets/timeline_attachments_view.dart';
 import '../widgets/timeline_image_view.dart';
 import 'file_reading_panel.dart';
-import 'timeline_resource_reader.dart';
+import '../widgets/timeline_resource_reader.dart';
 import 'timeline_location_connector.dart';
 
 /// Mounted media borrows a lease-owned attempt. The item reference ledger, not

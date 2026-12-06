@@ -8,6 +8,7 @@ import '../state/timeline_resource_handoff.dart';
 
 const timelineResourcePageBytes = 8 * 1024;
 
+/// Presentation callback supplied by the owner of the active timeline lease.
 typedef TimelineResourceReader = ({
   Object identity,
   int? generation,

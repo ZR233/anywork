@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_resource_reader.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_data_value.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';

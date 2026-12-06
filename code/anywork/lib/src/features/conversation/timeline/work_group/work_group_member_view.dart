@@ -5,7 +5,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
-import '../connectors/timeline_resource_reader.dart';
+import '../widgets/timeline_resource_reader.dart';
 import '../state/tool_presentation.dart';
 import '../state/timeline_feed_projection.dart';
 import '../state/timeline_resource_handoff.dart';

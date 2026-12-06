@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anywork_client/models.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_resource_reader.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:flutter_chat_core/flutter_chat_core.dart';
 
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';

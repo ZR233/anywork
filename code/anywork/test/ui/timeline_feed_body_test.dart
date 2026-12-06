@@ -69,7 +69,12 @@ void main() {
           );
         }
         return offset == 0
-            ? const ResourceWindow(offset: 0, text: '你', totalBytes: 7, eof: false)
+            ? const ResourceWindow(
+                offset: 0,
+                text: '你',
+                totalBytes: 7,
+                eof: false,
+              )
             : const ResourceWindow(
                 offset: 3,
                 text: 'tail',
@@ -111,7 +116,9 @@ void main() {
       await tester.tap(find.textContaining('body temporarily unavailable'));
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('Resource window does not match the requested interval'),
+        find.textContaining(
+          'Resource window does not match the requested interval',
+        ),
         findsOneWidget,
       );
       expect(find.text('你'), findsNothing);
@@ -144,10 +151,30 @@ void main() {
       expect(find.text('tail'), findsOneWidget);
       expect(next, findsNothing);
       expect(feed.resourceRequests, [
-        (threadId: 'thread-main', resourceId: _reference.resourceId, offset: 0, maxBytes: 8 * 1024),
-        (threadId: 'thread-main', resourceId: _reference.resourceId, offset: 0, maxBytes: 8 * 1024),
-        (threadId: 'thread-main', resourceId: _reference.resourceId, offset: 0, maxBytes: 8 * 1024),
-        (threadId: 'thread-main', resourceId: _reference.resourceId, offset: 3, maxBytes: 8 * 1024),
+        (
+          threadId: 'thread-main',
+          resourceId: _reference.resourceId,
+          offset: 0,
+          maxBytes: 8 * 1024,
+        ),
+        (
+          threadId: 'thread-main',
+          resourceId: _reference.resourceId,
+          offset: 0,
+          maxBytes: 8 * 1024,
+        ),
+        (
+          threadId: 'thread-main',
+          resourceId: _reference.resourceId,
+          offset: 0,
+          maxBytes: 8 * 1024,
+        ),
+        (
+          threadId: 'thread-main',
+          resourceId: _reference.resourceId,
+          offset: 3,
+          maxBytes: 8 * 1024,
+        ),
       ]);
 
       final late = Completer<ResourceWindow>();
@@ -174,7 +201,12 @@ void main() {
       );
       expect(lease.isRetired, isTrue);
       late.complete(
-        const ResourceWindow(offset: 0, text: 'retired', totalBytes: 7, eof: true),
+        const ResourceWindow(
+          offset: 0,
+          text: 'retired',
+          totalBytes: 7,
+          eof: true,
+        ),
       );
       await pumpClientFuture(tester, rejected, 'retired read rejected');
       expect(find.text('retired'), findsNothing);

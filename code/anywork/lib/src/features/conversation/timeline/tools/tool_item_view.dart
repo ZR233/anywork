@@ -11,7 +11,7 @@ import '../state/tool_presentation.dart';
 import 'support/tool_detail_values.dart';
 import '../widgets/timeline_activity_clock.dart';
 import '../widgets/timeline_activity_row.dart';
-import '../connectors/timeline_resource_reader.dart';
+import '../widgets/timeline_resource_reader.dart';
 import '../state/chat_payload_reading.dart';
 import 'support/tool_detail_panel.dart';
 import 'support/tool_status_labels.dart';

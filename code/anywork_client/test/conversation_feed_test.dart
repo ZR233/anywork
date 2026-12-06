@@ -467,7 +467,10 @@ void main() {
     fixture.transport.feedFactory = (_, _) => raw;
     final handle = await fixture.repository.openConversationFeed('thread');
     final pending = handle.readResourceWindow(
-      threadId: 'thread', resourceId: body.resourceId, offset: 4, maxBytes: 2,
+      threadId: 'thread',
+      resourceId: body.resourceId,
+      offset: 4,
+      maxBytes: 2,
     );
     handle.requestClose();
     gate.complete(raw.window);

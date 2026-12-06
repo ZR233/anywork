@@ -25,7 +25,7 @@ import 'timeline_media_connector.dart';
 import 'timeline_file_download.dart';
 import 'timeline_read_demand_viewport.dart';
 import 'completion_run_connector.dart';
-import 'timeline_resource_reader.dart';
+import '../widgets/timeline_resource_reader.dart';
 
 /// The canonical feature entry. It only borrows the selected display: navigation
 /// owns visible demand; providers and widget disposal do not close sessions.

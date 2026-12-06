@@ -9,7 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
-import '../connectors/timeline_resource_reader.dart';
+import 'timeline_resource_reader.dart';
 import '../state/timeline_display_unit.dart';
 import '../state/timeline_resource_handoff.dart';
 import 'content_layout_witness.dart';

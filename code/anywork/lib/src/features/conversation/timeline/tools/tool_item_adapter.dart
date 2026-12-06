@@ -8,7 +8,7 @@ import '../state/tool_data_value.dart';
 import '../state/tool_presentation.dart';
 import '../widgets/timeline_activity_row.dart';
 import '../../../../shared/studio_code_block.dart';
-import '../connectors/timeline_resource_reader.dart';
+import '../widgets/timeline_resource_reader.dart';
 import '../widgets/timeline_resource_range_view.dart';
 import 'support/tool_detail_values.dart';
 import 'support/tool_status_labels.dart';

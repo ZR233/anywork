@@ -9,7 +9,7 @@ import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_code_block.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../connectors/plan_history_connector.dart';
-import '../connectors/timeline_resource_reader.dart';
+import 'timeline_resource_reader.dart';
 import '../state/chat_item_presentation.dart';
 import '../state/chat_payload_reading.dart';
 import '../state/timeline_display_unit.dart';

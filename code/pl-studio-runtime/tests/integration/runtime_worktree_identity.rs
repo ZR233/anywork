@@ -60,10 +60,9 @@ async fn public_history(
                 if matches!(
                     key.as_str(),
                     "text" | "result" | "arguments" | "outputRef" | "stdoutRef" | "stderrRef"
-                ) {
-                    if let Some(bytes) = support::public_event_material(runtime, id, field).await? {
-                        bodies.push(bytes);
-                    }
+                ) && let Some(bytes) = support::public_event_material(runtime, id, field).await?
+                {
+                    bodies.push(bytes);
                 }
             }
             items.push(PublicHistoryItem {

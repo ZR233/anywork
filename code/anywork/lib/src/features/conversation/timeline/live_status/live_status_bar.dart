@@ -2,7 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../connectors/timeline_media_connector.dart';
-import '../connectors/timeline_resource_reader.dart';
+import '../widgets/timeline_resource_reader.dart';
 import '../state/chat_item_presentation.dart';
 import '../view_models/timeline_view_model.dart';
 import 'live_status_surface_view.dart';

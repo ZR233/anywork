@@ -490,7 +490,7 @@ void main() {
     await _until(tester, () async {
       copied = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
       return copied?.contains(_labelAnswer) ?? false;
-    }, 'complete copy through the external receipt directory');
+    }, 'complete copy of the public receipt fields');
     expect(copied, contains(_notesAnswer));
     expect(copied, contains('扩展选项 36'));
     expect(copied, contains(_styleAnswer));
@@ -503,7 +503,7 @@ void main() {
       'receiptItemId': receipt.id,
       'receiptExpanded': true,
       'publicAnswersVisible': true,
-      'externalDirectoryAndCopy': true,
+      'publicReceiptFieldsCopied': true,
       'parentProgramInternalReceiptExcluded': true,
     });
     assertionsPassed = true;
@@ -737,9 +737,11 @@ Future<ChatItemPresentation> _questionReceipt(
   }, 'canonical question receipt renderer');
   expect(receipt.id, status.id);
   expect(receipt.payload.containsKey('receiptRef'), isFalse);
-  final references = chatResourceLeaves(receipt.payload).toList();
-  expect(references, isNotEmpty, reason: reason);
-  await _expectPublicResourcesReadable(lease, references, 'question receipt');
+  await _expectPublicResourcesReadable(
+    lease,
+    chatResourceLeaves(receipt.payload),
+    'question receipt',
+  );
   expect(observed.unit(receipt.id), same(status));
   expect(status.turnId, questionTurnId);
   expect(receipt.compatibility, ChatItemCompatibility.current, reason: reason);
@@ -765,17 +767,19 @@ Future<ChatItemPresentation> _questionReceipt(
   ]);
   expect(answers.last['answerCount'], 1);
   expect(questions.last['optionCount'], 36);
-  final answer = receipt.body('tool.user-input.answer.2.0')!;
-  final answerRef = answer.resource;
-  if (answerRef == null) {
-    expect(answer.text, _labelAnswer);
-  } else {
-    final window = await lease.readResourceWindow(
-      answerRef.resourceId,
-      offset: 0,
-      maxBytes: 64,
-    );
-    expect(window.text, _labelAnswer);
+  // Schema 28 keeps the bounded text in this fixture inline even though the
+  // final question has many options. Named fields are not necessarily refs.
+  final inlineFields = {
+    'tool.user-input.question.0.header': '展示风格',
+    'tool.user-input.question.1.header': '交付说明',
+    'tool.user-input.question.2.header': '发布标签',
+    'tool.user-input.question.2.option.35.label': '扩展选项 36',
+    'tool.user-input.answer.0.0': _styleAnswer,
+    'tool.user-input.answer.1.0': _notesAnswer,
+    'tool.user-input.answer.2.0': _labelAnswer,
+  };
+  for (final field in inlineFields.entries) {
+    expect(receipt.fieldText(field.key), field.value, reason: field.key);
   }
   await _until(tester, () {
     return find
