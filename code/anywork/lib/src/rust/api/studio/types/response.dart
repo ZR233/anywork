@@ -476,14 +476,22 @@ sealed class BridgePersistenceState with _$BridgePersistenceState {
 class BridgePersistenceStateSnapshot {
   final BigInt revision;
   final BridgePersistenceState state;
+  final bool pressurePaused;
+  final bool historyFault;
 
   const BridgePersistenceStateSnapshot({
     required this.revision,
     required this.state,
+    required this.pressurePaused,
+    required this.historyFault,
   });
 
   @override
-  int get hashCode => revision.hashCode ^ state.hashCode;
+  int get hashCode =>
+      revision.hashCode ^
+      state.hashCode ^
+      pressurePaused.hashCode ^
+      historyFault.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -491,7 +499,9 @@ class BridgePersistenceStateSnapshot {
       other is BridgePersistenceStateSnapshot &&
           runtimeType == other.runtimeType &&
           revision == other.revision &&
-          state == other.state;
+          state == other.state &&
+          pressurePaused == other.pressurePaused &&
+          historyFault == other.historyFault;
 }
 
 class BridgeProjectDirectoryData {
@@ -968,7 +978,6 @@ class BridgeStudioStateSnapshot {
   final BridgeThreadModeCatalogSnapshot threadModeCatalog;
   final BridgeUpdaterStateSnapshot updater;
   final BridgePersistenceStateSnapshot persistence;
-  final BridgePersistenceQueueStateSnapshot persistenceQueue;
   final BridgeAgentProfilesStateSnapshot agentProfiles;
 
   const BridgeStudioStateSnapshot({
@@ -986,7 +995,6 @@ class BridgeStudioStateSnapshot {
     required this.threadModeCatalog,
     required this.updater,
     required this.persistence,
-    required this.persistenceQueue,
     required this.agentProfiles,
   });
 
@@ -1006,7 +1014,6 @@ class BridgeStudioStateSnapshot {
       threadModeCatalog.hashCode ^
       updater.hashCode ^
       persistence.hashCode ^
-      persistenceQueue.hashCode ^
       agentProfiles.hashCode;
 
   @override
@@ -1028,7 +1035,6 @@ class BridgeStudioStateSnapshot {
           threadModeCatalog == other.threadModeCatalog &&
           updater == other.updater &&
           persistence == other.persistence &&
-          persistenceQueue == other.persistenceQueue &&
           agentProfiles == other.agentProfiles;
 }
 

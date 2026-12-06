@@ -71,7 +71,11 @@ async fn signal_and_deferred_delivery_publish_no_full_collection_at_scale() -> R
     })?;
     assert_eq!(*work.compared.lock().unwrap(), [1, 1, 1]);
     assert_eq!(events.current_sequence(), sequence + 2);
-    let recovery = events.emit_recovery_state(crate::ObservedResource::ready(1, 0, vec![]));
+    let recovery = events.emit(crate::StudioProductEventKind::RecoveryStateChanged(
+        crate::StudioRecoveryStateSnapshot {
+            state: crate::ObservedResource::ready(1, 0, vec![]),
+        },
+    ));
     capture(&work, || {
         use crate::studio::product_event_bus::topics::ProductPublication;
         for _ in 0..2 {

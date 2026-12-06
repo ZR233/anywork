@@ -273,14 +273,14 @@ impl SkillCatalogRuntime {
                 });
                 if let Ok(decision) = decision {
                     state.state = decision.next_state;
-                    changed.push(state.clone());
+                    changed.push(state.workspace_id.clone());
                 }
             }
         }
         drop(states);
         if let Some(events) = &self.events {
-            for state in changed {
-                events.emit_skills_state(state);
+            for workspace_id in changed {
+                events.notify_topic(&crate::StudioProductTopic::Skills { workspace_id });
             }
         }
     }
@@ -292,7 +292,7 @@ impl SkillCatalogRuntime {
             match entry {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(WorkspaceSkills {
-                        snapshot: snapshot.clone(),
+                        snapshot,
                         tool_updates: None,
                     });
                 }
@@ -305,7 +305,10 @@ impl SkillCatalogRuntime {
                         }
                         (old, new) => old.is_some() != new.is_some(),
                     };
-                    workspace.snapshot = snapshot.clone();
+                    if workspace.snapshot.state.revision() == snapshot.state.revision() {
+                        return;
+                    }
+                    workspace.snapshot = snapshot;
                     if let Some(updates) = &workspace.tool_updates {
                         if updates.receiver_count() == 0 {
                             workspace.tool_updates = None;
@@ -317,7 +320,9 @@ impl SkillCatalogRuntime {
             }
         }
         if let Some(events) = &self.events {
-            events.emit_skills_state(snapshot);
+            events.notify_topic(&crate::StudioProductTopic::Skills {
+                workspace_id: workspace_id.to_owned(),
+            });
         }
     }
 }

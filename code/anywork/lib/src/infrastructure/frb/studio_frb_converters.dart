@@ -694,9 +694,7 @@ StudioBootstrap studioBootstrapFromFrbSnapshot(
     threadModeCatalog: _threadModeCatalogFromFrb(value.threadModeCatalog),
     updaterState: updaterStateFromFrb(value.updater),
     persistenceState: _persistenceStateFromFrb(value.persistence),
-    persistenceQueueState: _persistenceQueueStateFromFrb(
-      value.persistenceQueue,
-    ),
+    persistenceQueueState: null,
     agentProfilesState: _agentProfilesStateFromFrb(value.agentProfiles),
     selectedProjectId: null,
     selectedThreadId: null,
@@ -708,6 +706,8 @@ PersistenceStateSnapshot _persistenceStateFromFrb(
 ) {
   return PersistenceStateSnapshot(
     revision: snapshot.revision.toInt(),
+    pressurePaused: snapshot.pressurePaused,
+    historyFault: snapshot.historyFault,
     state: switch (snapshot.state) {
       frb.BridgePersistenceState_Ready(:final pendingCommits) =>
         ReadyPersistenceState(pendingCommits: pendingCommits.toInt()),

@@ -508,10 +508,8 @@ impl StudioRuntime {
             }
             return Err(error);
         }
-        let issues = self.recovery.remove(&worktree_issue_id(owner_thread_id));
-        self.agent_facility
-            .product_events
-            .emit_recovery_state(issues);
+        self.recovery
+            .remove_issue(&worktree_issue_id(owner_thread_id));
         Ok(())
     }
 
@@ -594,16 +592,8 @@ impl StudioRuntime {
             "Thread cannot use its saved workspace and was not moved to the main workspace: {diagnostic}; {}",
             issue.message
         ));
-        self.recovery.update_if_current(
-            &issue_id,
-            Some(issue),
-            || true,
-            |issues| {
-                self.agent_facility
-                    .product_events
-                    .emit_recovery_state(issues);
-            },
-        );
+        self.recovery
+            .update_if_current(&issue_id, Some(issue), || true);
     }
 
     /// Publishes (or refreshes) the Recovery of one worktree lease from its **current**
@@ -629,16 +619,8 @@ impl StudioRuntime {
             issue.impact = StudioRecoveryImpact::ExecutionBlocked;
         }
         let issue_id = issue.id.clone();
-        self.recovery.update_if_current(
-            &issue_id,
-            Some(issue),
-            || true,
-            |issues| {
-                self.agent_facility
-                    .product_events
-                    .emit_recovery_state(issues);
-            },
-        );
+        self.recovery
+            .update_if_current(&issue_id, Some(issue), || true);
     }
 
     pub(in crate::studio::runtime) async fn append_unavailable_project_recovery_issues(

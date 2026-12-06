@@ -83,31 +83,10 @@ impl ObserverStart {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum RuntimeObserver {
-    Profiles,
-    Persistence,
-    Lsp,
-}
-
-impl RuntimeObserver {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Profiles => "agentProfiles",
-            Self::Persistence => "persistenceObserver",
-            Self::Lsp => "lspState",
-        }
-    }
-}
-
 pub(super) struct RuntimeObservationOwner {
     root: ScopeOwner<ObservationCleanupError>,
-    configuration_closed: CancellationToken,
-    profiles: ScopeOwner<ObservationCleanupError>,
-    persistence_projection: ScopeOwner<ObservationCleanupError>,
+    readers_closed: CancellationToken,
     lsp_projection: ScopeOwner<ObservationCleanupError>,
-    profiles_start: ObserverStart,
-    persistence_start: ObserverStart,
     lsp_start: ObserverStart,
 }
 
@@ -116,57 +95,38 @@ impl RuntimeObservationOwner {
         let root = ScopeOwner::new("runtimeObservers", pl_lifecycle::Handle::current());
         let scope = root.handle();
         Self {
-            profiles: scope.child("agentProfiles").expect("new observer root"),
-            persistence_projection: scope
-                .child("persistenceObserver")
-                .expect("new observer root"),
             lsp_projection: scope.child("lspState").expect("new observer root"),
             root,
-            configuration_closed: CancellationToken::new(),
-            profiles_start: ObserverStart::default(),
-            persistence_start: ObserverStart::default(),
+            readers_closed: CancellationToken::new(),
             lsp_start: ObserverStart::default(),
         }
     }
 
-    fn child(&self, observer: RuntimeObserver) -> &ScopeOwner<ObservationCleanupError> {
-        match observer {
-            RuntimeObserver::Profiles => &self.profiles,
-            RuntimeObserver::Persistence => &self.persistence_projection,
-            RuntimeObserver::Lsp => &self.lsp_projection,
-        }
-    }
-
-    pub(super) fn start<F, Fut>(&self, observer: RuntimeObserver, create: F) -> ObserverOpening
+    pub(super) fn start<F, Fut>(&self, create: F) -> ObserverOpening
     where
         F: FnOnce(CancellationToken) -> Fut + Send + 'static,
         Fut: Future<Output = Result<ObserverTask, ObservationCleanupError>> + Send + 'static,
     {
-        let start = match observer {
-            RuntimeObserver::Profiles => &self.profiles_start,
-            RuntimeObserver::Persistence => &self.persistence_start,
-            RuntimeObserver::Lsp => &self.lsp_start,
-        };
-        start.get_or_init(self.child(observer).handle(), observer.label(), create)
+        self.lsp_start
+            .get_or_init(self.lsp_projection.handle(), "lspState", create)
     }
 
     pub(super) fn request_close(&self) {
-        self.configuration_closed.cancel();
+        self.readers_closed.cancel();
         self.root.request_close();
     }
 
-    pub(super) fn configuration_cancellation(&self) -> CancellationToken {
-        self.configuration_closed.clone()
+    pub(super) fn readers_cancellation(&self) -> CancellationToken {
+        self.readers_closed.clone()
     }
 
     pub(super) async fn close(
         &self,
-        observer: RuntimeObserver,
         deadline: Option<pl_lifecycle::Instant>,
     ) -> CloseReport<ObservationCleanupError> {
         match deadline {
-            Some(deadline) => self.child(observer).close(deadline).await,
-            None => self.child(observer).wait_closed().await,
+            Some(deadline) => self.lsp_projection.close(deadline).await,
+            None => self.lsp_projection.wait_closed().await,
         }
     }
 }

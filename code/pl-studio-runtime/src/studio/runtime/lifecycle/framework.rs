@@ -132,7 +132,7 @@ impl StudioRuntime {
     pub(super) async fn pending_persistence_commits(&self) -> usize {
         let repository = self.agent_facility.persistence.lock().await.clone();
         repository.map_or(0, |repository| repository.pending_commit_count())
-            + usize::try_from(self.store.thread_persistence().snapshot().pending_commits)
+            + usize::try_from(self.store.thread_persistence().progress().pending_commits)
                 .unwrap_or(usize::MAX)
     }
 }

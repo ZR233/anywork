@@ -296,6 +296,11 @@ pub(super) fn advance_processed(shared: &CallsWriter, ticket: u64) {
 }
 
 pub(super) fn publish_status(shared: &CallsWriter) {
+    // Diagnostics pair the queue and its stamp under this same lock.
+    let queue = shared
+        .queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let error = shared
         .last_error
         .lock()
@@ -311,6 +316,8 @@ pub(super) fn publish_status(shared: &CallsWriter) {
         progress.versions.status += 1;
         true
     }) {
+        shared.queue_changed();
+        drop(queue);
         shared.writer_health.send_replace(());
     }
 }

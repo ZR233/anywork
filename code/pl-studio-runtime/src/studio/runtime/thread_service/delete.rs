@@ -382,9 +382,6 @@ impl StudioRuntime {
                 self.agent_facility.worktrees.forget_deleted(id)?;
                 self.recovery.delete_thread(id);
             }
-            self.agent_facility
-                .product_events
-                .emit_recovery_state(self.recovery.state());
             operation.phase = DeletePhase::DataDeleted;
             operation.changed()?;
             self.store.save_thread_delete(&operation).await?;

@@ -14,7 +14,7 @@ use futures::{
     future::{BoxFuture, Shared},
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, watch};
 use tokio::time::{MissedTickBehavior, interval};
 
 use self::io::{InstallerLease, UpdateIo};
@@ -35,7 +35,6 @@ pub enum StudioUpdatePreparationResult {
 
 // A publishing callback keeps clock/error tests independent of the product bus's database.
 // Production installs exactly one callback to the existing ProductEventBus.
-type UpdatePublisher = Arc<dyn Fn(StudioUpdateStateSnapshot) + Send + Sync>;
 
 #[derive(Default)]
 struct PreparedUpdate {
@@ -78,7 +77,7 @@ pub(crate) struct StudioUpdateRuntime {
     io: Arc<dyn UpdateIo>,
     active: Arc<Mutex<Option<Arc<UpdateRound>>>>,
     state: Arc<RwLock<StudioUpdateStateSnapshot>>,
-    events: UpdatePublisher,
+    updates: Arc<watch::Sender<u64>>,
     prepared: Arc<Mutex<PreparedUpdate>>,
 }
 
@@ -127,32 +126,29 @@ impl StudioUpdateRuntime {
         Ok(())
     }
 
-    pub(crate) fn new(events: crate::ProductEventBus) -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let updater = Arc::new(StudioUpdater::new_default()?);
-        let publish = Arc::new(move |state| {
-            events.emit_updater_state(state);
-        });
         let now = unix_seconds();
         let state = if pl_studio_update::StudioUpdatePlatform::current().is_some() {
             StudioUpdateStateSnapshot::idle(now)
         } else {
             StudioUpdateStateSnapshot::disabled(now)
         };
-        Ok(Self::with_publisher(publish, updater, state))
+        Ok(Self::with_io(updater, state))
     }
 
-    fn with_publisher(
-        events: UpdatePublisher,
-        io: Arc<dyn UpdateIo>,
-        state: StudioUpdateStateSnapshot,
-    ) -> Self {
+    fn with_io(io: Arc<dyn UpdateIo>, state: StudioUpdateStateSnapshot) -> Self {
         Self {
             io,
             active: Arc::new(Mutex::new(None)),
+            updates: Arc::new(watch::Sender::new(state.revision())),
             state: Arc::new(RwLock::new(state)),
-            events,
             prepared: Arc::new(Mutex::new(PreparedUpdate::default())),
         }
+    }
+
+    pub(in crate::studio::runtime) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.updates.subscribe()
     }
 
     pub(crate) async fn read(&self) -> StudioUpdateStateSnapshot {
@@ -574,9 +570,10 @@ impl StudioUpdateRuntime {
             .context("verified update has no ready metadata")?;
         // Publish only after the owner holds the lease. Keep the prior lease on any failure above.
         prepared.installer = Some((ready, installer));
-        *self.state.write().await = next.clone();
-        drop(prepared);
-        (self.events)(next);
+        let mut state = self.state.write().await;
+        let revision = next.revision();
+        *state = next;
+        self.updates.send_replace(revision);
         Ok(())
     }
 
@@ -611,14 +608,12 @@ impl StudioUpdateRuntime {
             expected_revision: state.revision(),
             launched_at: unix_seconds(),
         });
-        if let Ok(next) = &projected {
-            *state = next.clone();
-        }
-        drop(state);
-        drop(prepared);
-        drop(active);
         match projected {
-            Ok(next) => (self.events)(next),
+            Ok(next) => {
+                let revision = next.revision();
+                *state = next;
+                self.updates.send_replace(revision);
+            }
             Err(error) => {
                 tracing::error!(%error, "installer launched but update projection failed")
             }
@@ -630,8 +625,7 @@ impl StudioUpdateRuntime {
         let mut current = self.state.write().await;
         let next = current.decide(command)?;
         *current = next.clone();
-        drop(current);
-        (self.events)(next.clone());
+        self.updates.send_replace(next.revision());
         Ok(next)
     }
 

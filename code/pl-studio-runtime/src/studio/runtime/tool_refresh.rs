@@ -571,23 +571,14 @@ impl StudioRuntime {
             worktree: None,
             message: format!("Tool catalog refresh failed: {error:#}"),
         });
-        self.recovery.update_if_current(
-            &issue_id,
-            issue,
-            || {
-                self.session_of(id)
-                    .and_then(|session| session.thread(id))
-                    .is_some_and(|current| {
-                        current.same_instance(thread)
-                            && current.snapshot().lifecycle == ThreadLifecycle::Open
-                    })
-            },
-            |issues| {
-                self.agent_facility
-                    .product_events
-                    .emit_recovery_state(issues);
-            },
-        );
+        self.recovery.update_if_current(&issue_id, issue, || {
+            self.session_of(id)
+                .and_then(|session| session.thread(id))
+                .is_some_and(|current| {
+                    current.same_instance(thread)
+                        && current.snapshot().lifecycle == ThreadLifecycle::Open
+                })
+        });
     }
 
     pub(super) async fn stop_tool_refresh(&self) -> anyhow::Result<()> {

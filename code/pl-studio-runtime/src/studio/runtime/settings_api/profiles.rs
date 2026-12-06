@@ -1,7 +1,6 @@
 use anyhow::Result;
 
 use super::super::StudioRuntime;
-use super::super::observation_lifecycle::{ObservationStartError, ObserverTask, RuntimeObserver};
 
 impl StudioRuntime {
     pub(crate) fn read_agent_profiles_state(
@@ -60,39 +59,5 @@ impl StudioRuntime {
             changed,
             crate::CommandEffectPoint::FutureSession,
         )
-    }
-
-    /// 立即重试待落库事实；查询和停止路径不需要调用本命令。
-    pub(in crate::studio::runtime) async fn start_agent_profiles_forwarder(
-        &self,
-    ) -> anyhow::Result<()> {
-        let bus = self.agent_facility.product_events.clone();
-        let config = self.config_runtime.clone();
-        self.observations
-            .start(RuntimeObserver::Profiles, move |cancellation| async move {
-                let mut updates = config.subscribe_agent_profiles();
-                let task_cancel = cancellation.clone();
-                let task = tokio::spawn(async move {
-                    loop {
-                        tokio::select! {
-                            biased;
-                            _ = task_cancel.cancelled() => break,
-                            change = updates.changed() => if change.is_err() { break; },
-                        }
-                        match config.agent_profiles_snapshot() {
-                            Ok(snapshot) => {
-                                bus.emit_agent_profiles_state(snapshot.into());
-                            }
-                            Err(error) => {
-                                tracing::warn!(%error, "Agent Profiles snapshot read failed")
-                            }
-                        }
-                    }
-                });
-                Ok(ObserverTask::new(cancellation, task))
-            })
-            .await
-            .map(|_| ())
-            .map_err(|error| ObservationStartError(error).into())
     }
 }

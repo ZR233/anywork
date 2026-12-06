@@ -9,7 +9,7 @@ const STATE_THREAD_PAGE_LIMIT: usize = 50;
 impl StudioRuntime {
     /// Explicit full-state request used by the public HTTP compatibility endpoint.
     pub async fn read_state(&self) -> Result<StudioStateSnapshot> {
-        let mut snapshot = self.read_bootstrap_state().await?;
+        let mut snapshot = self.read_state_snapshot(true).await?;
         let directory = self
             .agent_facility
             .product_events
@@ -27,8 +27,12 @@ impl StudioRuntime {
         Ok(snapshot)
     }
 
-    /// Desktop bootstrap has no costs demand. Those reads belong to the active topic leases.
+    /// Desktop bootstrap leaves costs and detailed persistence reads to active topic leases.
     pub async fn read_bootstrap_state(&self) -> Result<StudioStateSnapshot> {
+        self.read_state_snapshot(false).await
+    }
+
+    async fn read_state_snapshot(&self, include_queue: bool) -> Result<StudioStateSnapshot> {
         let runtime = self.runtime_snapshot().await?;
         let project_directory = self
             .agent_facility
@@ -60,6 +64,23 @@ impl StudioRuntime {
                 ));
             }
         }
+        let (persistence, persistence_queue) = if include_queue {
+            self.agent_facility
+                .product_events
+                .persistence_writer()
+                .with_state_snapshot(|directory| {
+                    let (thread, queue) = self
+                        .store
+                        .thread_persistence()
+                        .diagnostic_cut(self.store.calls());
+                    (
+                        super::product_subscription::persistence_health(directory.clone(), thread),
+                        Some(queue),
+                    )
+                })
+        } else {
+            (self.read_persistence_state(), None)
+        };
         Ok(StudioStateSnapshot {
             owner_epoch: self.owner_epoch.clone(),
             runtime,
@@ -82,8 +103,8 @@ impl StudioRuntime {
             session_costs: Vec::new(),
             session_cost_errors: Vec::new(),
             updater: self.read_update_state().await,
-            persistence: self.agent_facility.product_events.persistence_state(),
-            persistence_queue: self.agent_facility.product_events.persistence_queue_state(),
+            persistence,
+            persistence_queue,
             agent_profiles: self.read_agent_profiles_state()?,
             bots: self.bots.snapshot().await,
         })

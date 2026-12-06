@@ -4,14 +4,23 @@ import 'studio_state_snapshots.dart';
 
 /// 持久化 owner 发布的单调快照。
 class PersistenceStateSnapshot {
-  const PersistenceStateSnapshot({required this.revision, required this.state});
+  const PersistenceStateSnapshot({
+    required this.revision,
+    required this.state,
+    this.pressurePaused = false,
+    this.historyFault = false,
+  });
 
   const PersistenceStateSnapshot.ready()
     : revision = 0,
-      state = const ReadyPersistenceState(pendingCommits: 0);
+      state = const ReadyPersistenceState(pendingCommits: 0),
+      pressurePaused = false,
+      historyFault = false;
 
   final int revision;
   final PersistenceState state;
+  final bool pressurePaused;
+  final bool historyFault;
 
   bool get needsAttention => state.needsAttention;
 }

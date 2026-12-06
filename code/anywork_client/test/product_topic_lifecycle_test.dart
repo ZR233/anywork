@@ -1236,6 +1236,33 @@ void main() {
     await client.close(budget: _budget());
   });
 
+  test('persistence queue streaming follows explicit display demand', () async {
+    final transport = _BootstrapTopicTransport();
+    final client = _client(transport, 'queue-display');
+    await client.bootstrap();
+    expect(
+      client.applicationTopics,
+      isNot(contains(const PersistenceQueueTopic())),
+    );
+    expect(
+      client.channels.activeTopicRefCountViews()['persistenceQueue'],
+      isNull,
+    );
+
+    final lease = client.channels.acquirePersistenceQueue();
+    final queue = await transport.opened(client.applicationTopics.length);
+    expect(queue.topic, const PersistenceQueueTopic());
+    expect(client.channels.activeTopicRefCountViews()['persistenceQueue'], 1);
+
+    await lease.release();
+    expect(queue.cancelCalls, 1);
+    expect(
+      client.channels.activeTopicRefCountViews()['persistenceQueue'],
+      isNull,
+    );
+    expect((await client.close(budget: _budget())).complete, isTrue);
+  });
+
   test(
     'bootstrap owns the resident bots topic and releases it on close',
     () async {

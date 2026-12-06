@@ -1578,7 +1578,7 @@ class DemoStudioTransport extends StudioTransport
       threadModeCatalog: _demoThreadModeCatalog(),
       updaterState: _demoUpdaterState(),
       persistenceState: _demoPersistenceState(),
-      persistenceQueueState: _demoPersistenceQueueState(),
+      persistenceQueueState: null,
       agentProfilesState: readAgentProfilesStateSync(),
       selectedProjectId: selectedProjectId,
       selectedThreadId: selectedThreadId,

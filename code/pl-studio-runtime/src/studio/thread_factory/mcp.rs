@@ -356,7 +356,16 @@ impl ThreadMcpOwner {
 
     fn emit_projection(&self, product_events: &ProductEventBus, snapshot: ThreadMcpStateSnapshot) {
         let _publication = self.projection_publication.lock();
-        product_events.emit_thread_mcp_state(snapshot);
+        self.publish_changed(product_events, &snapshot);
+    }
+
+    fn publish_changed(&self, events: &ProductEventBus, snapshot: &ThreadMcpStateSnapshot) {
+        events.emit_observed(
+            &crate::StudioProductTopic::ThreadMcp {
+                thread_id: self.thread_id.clone(),
+            },
+            || crate::StudioProductEventKind::ThreadMcpStateChanged(snapshot.clone()),
+        );
     }
 
     async fn finish_preparation(&self) -> McpCloseResult {
@@ -597,9 +606,7 @@ impl ThreadMcpOwner {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.generation = guard.generation.saturating_add(1);
         guard.servers = next_servers;
-        let snapshot = guard.clone();
-        drop(guard);
-        product_events.emit_thread_mcp_state(snapshot);
+        self.publish_changed(product_events, &guard);
     }
 
     fn publish_shutting_down(&self, product_events: &ProductEventBus) {
@@ -612,9 +619,7 @@ impl ThreadMcpOwner {
             server.lifecycle = ThreadMcpLifecycleKind::ShuttingDown;
         }
         guard.generation = guard.generation.saturating_add(1);
-        let snapshot = guard.clone();
-        drop(guard);
-        product_events.emit_thread_mcp_state(snapshot);
+        self.publish_changed(product_events, &guard);
     }
 
     fn publish_closed(&self, product_events: &ProductEventBus) {
@@ -625,9 +630,7 @@ impl ThreadMcpOwner {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.servers.clear();
         guard.generation = guard.generation.saturating_add(1);
-        let snapshot = guard.clone();
-        drop(guard);
-        product_events.emit_thread_mcp_state(snapshot);
+        self.publish_changed(product_events, &guard);
     }
 
     fn publish_reconnect_failure(&self, server_id: Option<&str>, product_events: &ProductEventBus) {
@@ -658,9 +661,7 @@ impl ThreadMcpOwner {
                 )
             })
             .collect();
-        let snapshot = guard.clone();
-        drop(guard);
-        product_events.emit_thread_mcp_state(snapshot);
+        self.publish_changed(product_events, &guard);
     }
 
     async fn refresh_snapshot(&self, product_events: &ProductEventBus) {
@@ -705,9 +706,7 @@ impl ThreadMcpOwner {
         if runtime_changed || guard.servers != next_servers {
             guard.generation = guard.generation.saturating_add(1);
             guard.servers = next_servers;
-            let snapshot = guard.clone();
-            drop(guard);
-            product_events.emit_thread_mcp_state(snapshot);
+            self.publish_changed(product_events, &guard);
         }
     }
 }
@@ -1573,15 +1572,12 @@ mod refresh_tests {
         let owner_a = owner(factory, &resources_a, "a", a.clone(), temp.path())?;
         let owner_b = owner(factory, &resources_b, "b", b.clone(), temp.path())?;
         let config = &fixture.config;
-        let events = fixture.events.clone();
-        config.install_mcp_catalog_publisher(move |snapshot| {
-            events.emit_mcp_catalog(snapshot);
-        })?;
         config.reload_thread_mcp_catalog(&a)?;
         factory.reconcile_mcp_owner(&owner_a).await?;
         factory.reconcile_mcp_owner(&owner_b).await?;
         owner_b.start_watcher(factory.clone());
         let baseline = config.mcp_catalog_snapshot(&b)?;
+        let mut catalog_updates = config.watch_mcp_catalog(&b)?;
 
         for host_unreadable in [false, true] {
             let previous = owner_b.runtime.acquire_turn_lease().await?.authorization();
@@ -1609,7 +1605,7 @@ mod refresh_tests {
             } else {
                 std::fs::write(&document, &original)?;
             }
-            let mut events = fixture.events.subscribe_internal();
+            catalog_updates.borrow_and_update();
             let (catalog, affected) = config.reload_mcp_catalog(&b)?;
             assert_eq!(catalog, baseline);
             assert_eq!(affected.as_slice(), std::slice::from_ref(&b));
@@ -1629,12 +1625,7 @@ mod refresh_tests {
                 }
             })
             .await?;
-            while let Ok(event) = events.try_recv() {
-                assert!(!matches!(
-                    event.kind,
-                    crate::StudioProductEventKind::McpCatalogChanged(_)
-                ));
-            }
+            assert!(!catalog_updates.has_changed()?);
 
             // Restore the Host scan before the next scenario so H0→failure revokes again.
             config.reload_thread_mcp_catalog(&a)?;

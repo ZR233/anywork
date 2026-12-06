@@ -12,7 +12,7 @@ use super::stages::{
 use crate::studio::StudioRuntime;
 use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
 use crate::studio::runtime::observation_lifecycle::{
-    ObservationCloseError, ObserverTask, RuntimeObservationOwner, RuntimeObserver,
+    ObservationCloseError, ObserverTask, RuntimeObservationOwner,
 };
 
 struct PausedProjection {
@@ -31,7 +31,7 @@ impl PausedProjection {
         let (resume, released) = oneshot::channel();
         let observer = runtime
             .observations
-            .start(RuntimeObserver::Lsp, |cancel| async move {
+            .start(|cancel| async move {
                 let closing_token = cancel.clone();
                 let task = tokio::spawn(async move {
                     closing_token.cancelled().await;
@@ -56,13 +56,7 @@ async fn runtime_with_fresh_observer(root: &std::path::Path) -> Result<StudioRun
     let host = BotArchiveTestHost::new(root).await?;
     let mut runtime = host.runtime.as_ref().clone();
     runtime.observations.request_close();
-    for observer in [
-        RuntimeObserver::Profiles,
-        RuntimeObserver::Persistence,
-        RuntimeObserver::Lsp,
-    ] {
-        assert!(runtime.observations.close(observer, None).await.is_clean());
-    }
+    assert!(runtime.observations.close(None).await.is_clean());
     runtime.observations = Arc::new(RuntimeObservationOwner::new());
     Ok(runtime)
 }
@@ -73,19 +67,11 @@ async fn assert_original_refresh_finished(
 ) {
     let cached = runtime
         .observations
-        .start(RuntimeObserver::Lsp, |_| async {
-            panic!("shutdown must not replace the original watcher")
-        })
+        .start(|_| async { panic!("shutdown must not replace the original watcher") })
         .await
         .unwrap();
     assert!(Arc::ptr_eq(original, &cached));
-    assert!(
-        runtime
-            .observations
-            .close(RuntimeObserver::Lsp, None)
-            .await
-            .is_clean()
-    );
+    assert!(runtime.observations.close(None).await.is_clean());
 }
 
 async fn assert_no_service_started(runtime: &StudioRuntime) {
@@ -153,10 +139,7 @@ async fn projection_timeout_keeps_services_and_original_resource_for_strict_retr
     let pending = fixture
         .runtime
         .observations
-        .close(
-            RuntimeObserver::Lsp,
-            Some(tokio::time::Instant::from_std(deadline)),
-        )
+        .close(Some(tokio::time::Instant::from_std(deadline)))
         .await;
     assert_eq!(pending.pending.len(), 1);
     assert_eq!(pending.pending[0].resource.label, "lspState");
@@ -205,7 +188,7 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
     let runtime = runtime_with_fresh_observer(temp.path()).await?;
     let original = runtime
         .observations
-        .start(RuntimeObserver::Lsp, |cancel| async move {
+        .start(|cancel| async move {
             Ok(ObserverTask::new(
                 cancel,
                 tokio::spawn(async { panic!("retained LSP projection panic") }),
@@ -237,8 +220,6 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
             .count(),
         1
     );
-    assert!(stage(&report, "agentProfiles").is_done());
-    assert!(stage(&report, "persistenceObserver").is_done());
     assert!(!stage(&report, "lspStop").is_done());
     assert!(!stage(&report, "ssh").is_done());
     assert_no_service_started(&runtime).await;
@@ -259,9 +240,7 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
     assert!(Arc::ptr_eq(a, b));
     let cached = runtime
         .observations
-        .start(RuntimeObserver::Lsp, |_| async {
-            panic!("must not restart")
-        })
+        .start(|_| async { panic!("must not restart") })
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&original, &cached));
@@ -278,7 +257,7 @@ async fn strict_observer_wait_has_no_service_cap_and_bounded_wait_uses_first_dea
     let observations = Arc::new(RuntimeObservationOwner::new());
     let (release, released) = oneshot::channel();
     let original = observations
-        .start(RuntimeObserver::Lsp, |cancel| async move {
+        .start(|cancel| async move {
             let task_cancel = cancel.clone();
             let task = tokio::spawn(async move {
                 task_cancel.cancelled().await;
@@ -290,7 +269,6 @@ async fn strict_observer_wait_has_no_service_cap_and_bounded_wait_uses_first_dea
         .unwrap();
     let mut strict = Box::pin(run_observer_stage(
         observations.clone(),
-        RuntimeObserver::Lsp,
         ShutdownBudget::unbounded(),
         stage_order::LSP_STATE,
     ));
@@ -305,7 +283,6 @@ async fn strict_observer_wait_has_no_service_cap_and_bounded_wait_uses_first_dea
     let bounded = ShutdownBudget::at_deadline(deadline.into_std());
     let mut first = Box::pin(run_observer_stage(
         observations.clone(),
-        RuntimeObserver::Lsp,
         bounded,
         stage_order::LSP_STATE,
     ));
@@ -315,18 +292,10 @@ async fn strict_observer_wait_has_no_service_cap_and_bounded_wait_uses_first_dea
         panic!("observer extended the first absolute deadline")
     };
     assert!(matches!(first.status, StageStatus::TimedOut));
-    let again = run_observer_stage(
-        observations.clone(),
-        RuntimeObserver::Lsp,
-        bounded,
-        stage_order::LSP_STATE,
-    )
-    .await;
+    let again = run_observer_stage(observations.clone(), bounded, stage_order::LSP_STATE).await;
     assert!(matches!(again.status, StageStatus::TimedOut));
     let cached = observations
-        .start(RuntimeObserver::Lsp, |_| async {
-            panic!("no replacement on timeout")
-        })
+        .start(|_| async { panic!("no replacement on timeout") })
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&original, &cached));

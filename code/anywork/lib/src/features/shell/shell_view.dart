@@ -370,31 +370,21 @@ AgentWorkspaceView? conversationWorkspace(
 class PersistencePanelView {
   const PersistencePanelView({
     required this.snapshot,
-    required this.queue,
-    required this.connection,
     required this.selectedStorage,
-    required this.pressurePaused,
   });
 
   final PersistenceStateSnapshot snapshot;
-  final PersistenceQueueStateView? queue;
-  final ProductTopicConnectionStateView? connection;
   final ShellStorageFact? selectedStorage;
-  final bool pressurePaused;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is PersistencePanelView &&
           snapshot == other.snapshot &&
-          queue == other.queue &&
-          connection == other.connection &&
-          selectedStorage == other.selectedStorage &&
-          pressurePaused == other.pressurePaused;
+          selectedStorage == other.selectedStorage;
 
   @override
-  int get hashCode =>
-      Object.hash(snapshot, queue, connection, selectedStorage, pressurePaused);
+  int get hashCode => Object.hash(snapshot, selectedStorage);
 }
 
 class ShellStorageFact {
@@ -422,7 +412,9 @@ class ShellStorageFact {
 
 @riverpod
 PersistencePanelView persistencePanelView(Ref ref) {
-  final persistence = ref.watch(persistenceStoreProvider);
+  final snapshot = ref.watch(
+    persistenceStoreProvider.select((value) => value.persistence),
+  );
   final selection = ref.watch(selectionStoreProvider);
   ShellStorageFact? selectedStorage;
   final selectedId = selection.selectedThreadId;
@@ -439,15 +431,9 @@ PersistencePanelView persistencePanelView(Ref ref) {
       );
     }
   }
-  final queue = persistence.queue;
   return PersistencePanelView(
-    snapshot: persistence.persistence ?? const PersistenceStateSnapshot.ready(),
-    queue: queue,
-    connection: connectionFromSync(persistence.queueSync),
+    snapshot: snapshot ?? const PersistenceStateSnapshot.ready(),
     selectedStorage: selectedStorage,
-    pressurePaused:
-        queue?.queue.pressurePaused == true ||
-        selectedStorage?.storage.pressurePaused == true,
   );
 }
 

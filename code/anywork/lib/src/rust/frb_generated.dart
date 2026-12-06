@@ -20204,11 +20204,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return BridgePersistenceStateSnapshot(
       revision: dco_decode_u_64(arr[0]),
       state: dco_decode_bridge_persistence_state(arr[1]),
+      pressurePaused: dco_decode_bool(arr[2]),
+      historyFault: dco_decode_bool(arr[3]),
     );
   }
 
@@ -21967,8 +21969,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 16)
-      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+    if (arr.length != 15)
+      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
     return BridgeStudioStateSnapshot(
       ownerEpoch: dco_decode_String(arr[0]),
       runtime: dco_decode_runtime_snapshot(arr[1]),
@@ -21986,10 +21988,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       ),
       updater: dco_decode_bridge_updater_state_snapshot(arr[12]),
       persistence: dco_decode_bridge_persistence_state_snapshot(arr[13]),
-      persistenceQueue: dco_decode_bridge_persistence_queue_state_snapshot(
-        arr[14],
-      ),
-      agentProfiles: dco_decode_bridge_agent_profiles_state_snapshot(arr[15]),
+      agentProfiles: dco_decode_bridge_agent_profiles_state_snapshot(arr[14]),
     );
   }
 
@@ -40235,9 +40234,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_revision = sse_decode_u_64(deserializer);
     var var_state = sse_decode_bridge_persistence_state(deserializer);
+    var var_pressurePaused = sse_decode_bool(deserializer);
+    var var_historyFault = sse_decode_bool(deserializer);
     return BridgePersistenceStateSnapshot(
       revision: var_revision,
       state: var_state,
+      pressurePaused: var_pressurePaused,
+      historyFault: var_historyFault,
     );
   }
 
@@ -42537,8 +42540,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_persistence = sse_decode_bridge_persistence_state_snapshot(
       deserializer,
     );
-    var var_persistenceQueue =
-        sse_decode_bridge_persistence_queue_state_snapshot(deserializer);
     var var_agentProfiles = sse_decode_bridge_agent_profiles_state_snapshot(
       deserializer,
     );
@@ -42557,7 +42558,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       threadModeCatalog: var_threadModeCatalog,
       updater: var_updater,
       persistence: var_persistence,
-      persistenceQueue: var_persistenceQueue,
       agentProfiles: var_agentProfiles,
     );
   }
@@ -61553,6 +61553,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_64(self.revision, serializer);
     sse_encode_bridge_persistence_state(self.state, serializer);
+    sse_encode_bool(self.pressurePaused, serializer);
+    sse_encode_bool(self.historyFault, serializer);
   }
 
   @protected
@@ -63313,10 +63315,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     );
     sse_encode_bridge_updater_state_snapshot(self.updater, serializer);
     sse_encode_bridge_persistence_state_snapshot(self.persistence, serializer);
-    sse_encode_bridge_persistence_queue_state_snapshot(
-      self.persistenceQueue,
-      serializer,
-    );
     sse_encode_bridge_agent_profiles_state_snapshot(
       self.agentProfiles,
       serializer,

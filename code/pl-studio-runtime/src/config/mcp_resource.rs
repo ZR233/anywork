@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::{
     CreateMcpDocumentRequest, DeleteMcpDocumentRequest, McpCatalogEntry, McpCatalogSnapshot,
@@ -136,13 +136,10 @@ struct ScopeAdoption {
     affected_scopes: Vec<McpScope>,
 }
 
-type CatalogPublisher = dyn Fn(McpCatalogSnapshot) + Send + Sync;
-
 #[derive(Clone, Default)]
 pub struct McpCatalogResource {
     scopes: Arc<Mutex<BTreeMap<McpScope, ScopeResourceState>>>,
     write_lock: Arc<Mutex<()>>,
-    publisher: Arc<OnceLock<Box<CatalogPublisher>>>,
     #[cfg(test)]
     scan: Option<Arc<ScopeScanner>>,
 }
@@ -153,7 +150,6 @@ impl McpCatalogResource {
         Self {
             scopes: self.scopes.clone(),
             write_lock: self.write_lock.clone(),
-            publisher: self.publisher.clone(),
             scan: Some(scan),
         }
     }
@@ -164,15 +160,6 @@ impl McpCatalogResource {
         resource
     }
 
-    pub(super) fn install_publisher(
-        &self,
-        publish: impl Fn(McpCatalogSnapshot) + Send + Sync + 'static,
-    ) -> Result<()> {
-        self.publisher.set(Box::new(publish)).map_err(|_| {
-            PureError::ConfigError("MCP catalog publisher is already installed".into())
-        })
-    }
-
     pub fn read_catalog(
         &self,
         paths: &ConfigPaths,
@@ -180,6 +167,15 @@ impl McpCatalogResource {
         scope: &McpScope,
     ) -> Result<McpCatalogSnapshot> {
         self.with_scope(paths, models, scope, |state| state.snapshot(scope))
+    }
+
+    pub(super) fn watch_catalog(
+        &self,
+        paths: &ConfigPaths,
+        models: &pl_model::config::AgentModelConfig,
+        scope: &McpScope,
+    ) -> Result<watch::Receiver<u64>> {
+        self.with_scope(paths, models, scope, |state| state.updates.subscribe())
     }
 
     pub fn subscribe(
@@ -397,21 +393,9 @@ impl McpCatalogResource {
                 }
             }
         }
-        let publication = self.publisher.get().map(|publish| {
-            let snapshots = catalog_changed
-                .iter()
-                .map(|scope| scopes[scope].snapshot(scope))
-                .collect::<Vec<_>>();
-            (publish, snapshots)
-        });
         drop(scopes);
         for (updates, revision) in notifications {
             publish_revision(&updates, revision);
-        }
-        if let Some((publish, snapshots)) = publication {
-            for snapshot in snapshots {
-                publish(snapshot);
-            }
         }
         scope_error.map_or(
             Ok(ScopeAdoption {
@@ -1836,16 +1820,7 @@ mod tests {
             ssh_alias: "fixture".into(),
         };
         let (_, mut ssh_updates) = resource.subscribe(&paths, &models, &ssh)?;
-        let publications = Arc::new(Mutex::new(Vec::new()));
-        resource.install_publisher({
-            let publications = publications.clone();
-            move |snapshot| {
-                publications
-                    .lock()
-                    .unwrap()
-                    .push((snapshot.scope, snapshot.revision))
-            }
-        })?;
+        let mut host_updates = resource.watch_catalog(&paths, &models, &McpScope::Host)?;
         let (receipt, changed) = resource.create_document(
             &paths,
             &models,
@@ -1858,17 +1833,11 @@ mod tests {
         assert_eq!(&changed, &[McpScope::Host, ssh.clone()]);
         let ssh_revision = resource.read_catalog(&paths, &models, &ssh)?.revision;
         assert_eq!(*ssh_updates.borrow_and_update(), ssh_revision);
-        assert_eq!(
-            *publications.lock().unwrap(),
-            [
-                (McpScope::Host, receipt.snapshot.revision),
-                (ssh.clone(), ssh_revision),
-            ]
-        );
+        assert_eq!(*host_updates.borrow_and_update(), receipt.snapshot.revision);
         let (_, changed) =
             resource.adopt_scan_with_inheritance(&paths, &models, &McpScope::Host)?;
         assert_eq!(changed, [McpScope::Host]);
-        assert_eq!(publications.lock().unwrap().len(), 2);
+        assert!(!host_updates.has_changed().unwrap());
         assert!(!ssh_updates.has_changed().unwrap());
 
         let mut prepared_host = None;

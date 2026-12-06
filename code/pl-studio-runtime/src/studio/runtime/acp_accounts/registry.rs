@@ -320,10 +320,14 @@ impl AcpAccountInner {
     }
 
     pub(super) fn emit(&self, snapshot: AcpAuthSnapshot) {
+        self.publish(|| snapshot);
+    }
+
+    pub(super) fn publish(&self, snapshot: impl FnOnce() -> AcpAuthSnapshot) {
         self.events
-            .emit(crate::StudioProductEventKind::AcpAuthStateChanged(
-                Box::new(snapshot),
-            ));
+            .emit_observed(&crate::StudioProductTopic::AcpAuth, || {
+                crate::StudioProductEventKind::AcpAuthStateChanged(Box::new(snapshot()))
+            });
     }
 
     /// 与已提交的 canonical Settings 对齐连接身份：新接入登记、身份变化撤旧代次、删除标记退役。
@@ -338,138 +342,136 @@ impl AcpAccountInner {
         settings_revision: u64,
         config: &AcpDefinitionsSnapshot,
     ) {
-        let snapshot = {
-            let mut registry = self.lock();
-            if settings_revision < registry.settings_revision {
-                tracing::debug!(
-                    observed = registry.settings_revision,
-                    incoming = settings_revision,
-                    "ignoring stale ACP settings observation"
-                );
-                return;
-            }
-            registry.settings_revision = settings_revision;
-            let mut changed = false;
-            let mut cancelled = 0usize;
-            let mut retiring = Vec::new();
-            for (account_id, account) in &config.definitions {
-                let identity = ConnectionIdentity::of(account);
-                if !registry.slots.contains_key(account_id) {
-                    let revision = account.connection_revision;
-                    registry.slots.insert(
-                        account_id.clone(),
-                        Slot {
-                            identity,
-                            revision,
-                            state: AcpAuthState::Unchecked,
-                            usage: None,
-                            initial_configuration: None,
-                            config_cache_loaded: false,
-                            configuration_stale: false,
-                            configuration_retry_at: 0,
-                            connection_requested: false,
-                            retired: false,
-                            operation: None,
-                            connection: None,
-                            background_scheduled: false,
-                            lifecycle: Default::default(),
-                        },
-                    );
-                    changed = true;
-                    continue;
-                }
-                let stale = registry
-                    .slots
-                    .get(account_id)
-                    .is_some_and(|slot| slot.retired || slot.identity != identity);
-                if !stale {
-                    continue;
-                }
-                // 定义连接身份或启用资格变化：旧认证操作立即撤销，但保留真实收束责任。
+        let mut registry = self.lock();
+        if settings_revision < registry.settings_revision {
+            tracing::debug!(
+                observed = registry.settings_revision,
+                incoming = settings_revision,
+                "ignoring stale ACP settings observation"
+            );
+            return;
+        }
+        registry.settings_revision = settings_revision;
+        let mut changed = false;
+        let mut cancelled = 0usize;
+        let mut retiring = Vec::new();
+        for (account_id, account) in &config.definitions {
+            let identity = ConnectionIdentity::of(account);
+            if !registry.slots.contains_key(account_id) {
                 let revision = account.connection_revision;
-                let Some(slot) = registry.slots.get_mut(account_id) else {
-                    continue;
-                };
-                let pending = slot
-                    .operation
-                    .as_ref()
-                    .map(|operation| operation.operation_id.clone());
-                slot.identity = identity;
-                slot.background_scheduled = false;
-                slot.lifecycle.reset();
-                if let Some(connection) = slot.connection.take() {
-                    connection.signal_cancel();
-                    slot.lifecycle.state = crate::AcpConnectionState::Stopping;
-                    retiring.push(connection);
-                }
-                slot.retired = false;
-                slot.revision = revision;
-                slot.usage = None;
-                slot.initial_configuration = None;
-                slot.config_cache_loaded = false;
-                slot.configuration_stale = false;
-                slot.configuration_retry_at = 0;
-                // 旧 owner 仍被占用时，新代次显示为 busy 非终态，不能谎称空闲。
-                slot.state = match pending.as_ref() {
-                    Some(operation_id) => AcpAuthState::Closing {
-                        operation_id: operation_id.clone(),
-                        failure: None,
+                registry.slots.insert(
+                    account_id.clone(),
+                    Slot {
+                        identity,
+                        revision,
+                        state: AcpAuthState::Unchecked,
+                        usage: None,
+                        initial_configuration: None,
+                        config_cache_loaded: false,
+                        configuration_stale: false,
+                        configuration_retry_at: 0,
+                        connection_requested: false,
+                        retired: false,
+                        operation: None,
+                        connection: None,
+                        background_scheduled: false,
+                        lifecycle: Default::default(),
                     },
-                    None => AcpAuthState::Unchecked,
-                };
-                if pending.is_some() {
-                    if let Some(operation) = slot.operation.as_ref() {
-                        operation.cancel.cancel();
-                    }
-                    cancelled += 1;
-                }
+                );
                 changed = true;
+                continue;
             }
-            let known: std::collections::BTreeSet<&String> = config.definitions.keys().collect();
-            let removed: Vec<String> = registry
+            let stale = registry
                 .slots
-                .keys()
-                .filter(|account_id| !known.contains(account_id))
-                .cloned()
-                .collect();
-            for account_id in removed {
-                let Some(slot) = registry.slots.get_mut(&account_id) else {
-                    continue;
-                };
-                if slot.retired {
-                    continue;
-                }
-                slot.retired = true;
-                if let Some(connection) = slot.connection.take() {
-                    connection.signal_cancel();
-                    slot.lifecycle.state = crate::AcpConnectionState::Stopping;
-                    retiring.push(connection);
-                }
+                .get(account_id)
+                .is_some_and(|slot| slot.retired || slot.identity != identity);
+            if !stale {
+                continue;
+            }
+            // 定义连接身份或启用资格变化：旧认证操作立即撤销，但保留真实收束责任。
+            let revision = account.connection_revision;
+            let Some(slot) = registry.slots.get_mut(account_id) else {
+                continue;
+            };
+            let pending = slot
+                .operation
+                .as_ref()
+                .map(|operation| operation.operation_id.clone());
+            slot.identity = identity;
+            slot.background_scheduled = false;
+            slot.lifecycle.reset();
+            if let Some(connection) = slot.connection.take() {
+                connection.signal_cancel();
+                slot.lifecycle.state = crate::AcpConnectionState::Stopping;
+                retiring.push(connection);
+            }
+            slot.retired = false;
+            slot.revision = revision;
+            slot.usage = None;
+            slot.initial_configuration = None;
+            slot.config_cache_loaded = false;
+            slot.configuration_stale = false;
+            slot.configuration_retry_at = 0;
+            // 旧 owner 仍被占用时，新代次显示为 busy 非终态，不能谎称空闲。
+            slot.state = match pending.as_ref() {
+                Some(operation_id) => AcpAuthState::Closing {
+                    operation_id: operation_id.clone(),
+                    failure: None,
+                },
+                None => AcpAuthState::Unchecked,
+            };
+            if pending.is_some() {
                 if let Some(operation) = slot.operation.as_ref() {
                     operation.cancel.cancel();
-                    cancelled += 1;
                 }
-                changed = true;
+                cancelled += 1;
             }
-            // 已退役且没有在途操作的记录不再持有任何资源责任。
-            registry.retiring.extend(retiring);
-            self.retirement_wake.notify_one();
-            registry
-                .slots
-                .retain(|_, slot| !(slot.retired && slot.operation.is_none()));
-            if cancelled > 0 {
-                tracing::info!(
-                    accounts = cancelled,
-                    "cancelled ACP auth operations after connection identity change"
-                );
+            changed = true;
+        }
+        let known: std::collections::BTreeSet<&String> = config.definitions.keys().collect();
+        let removed: Vec<String> = registry
+            .slots
+            .keys()
+            .filter(|account_id| !known.contains(account_id))
+            .cloned()
+            .collect();
+        for account_id in removed {
+            let Some(slot) = registry.slots.get_mut(&account_id) else {
+                continue;
+            };
+            if slot.retired {
+                continue;
             }
-            if !changed {
-                return;
+            slot.retired = true;
+            if let Some(connection) = slot.connection.take() {
+                connection.signal_cancel();
+                slot.lifecycle.state = crate::AcpConnectionState::Stopping;
+                retiring.push(connection);
             }
-            registry.bump();
-            registry.snapshot()
-        };
-        self.emit(snapshot);
+            if let Some(operation) = slot.operation.as_ref() {
+                operation.cancel.cancel();
+                cancelled += 1;
+            }
+            changed = true;
+        }
+        // 已退役且没有在途操作的记录不再持有任何资源责任。
+        registry.retiring.extend(retiring);
+        self.retirement_wake.notify_one();
+        registry
+            .slots
+            .retain(|_, slot| !(slot.retired && slot.operation.is_none()));
+        if cancelled > 0 {
+            tracing::info!(
+                accounts = cancelled,
+                "cancelled ACP auth operations after connection identity change"
+            );
+        }
+        if !changed {
+            return;
+        }
+        registry.bump();
+        self.publish(|| registry.snapshot());
+        drop(registry);
     }
 
     /// 在当前操作代次内应用一次状态转换；任何身份/代次不匹配都是迟到或过期结果，直接丢弃。
@@ -480,47 +482,45 @@ impl AcpAccountInner {
         connection_revision: u64,
         apply: impl FnOnce(&AcpAuthState) -> Option<AcpAuthState>,
     ) {
-        let snapshot = {
-            let mut registry = self.lock();
-            let Some(slot) = registry.slots.get_mut(account_id) else {
-                return;
-            };
-            if slot.retired || slot.revision != connection_revision {
-                tracing::debug!(
-                    account = %account_id,
-                    "dropping ACP auth result for a stale connection identity"
-                );
-                return;
-            }
-            let current = slot
-                .operation
-                .as_ref()
-                .is_some_and(|operation| operation.generation == generation);
-            if !current {
-                tracing::debug!(
-                    account = %account_id,
-                    "dropping ACP auth result for a superseded operation"
-                );
-                return;
-            }
-            let Some(next) = apply(&slot.state) else {
-                return;
-            };
-            if slot.state == next {
-                return;
-            }
-            if matches!(
-                next,
-                AcpAuthState::Required { .. } | AcpAuthState::Authenticating { .. }
-            ) {
-                slot.initial_configuration = None;
-                slot.config_cache_loaded = true;
-            }
-            slot.state = next;
-            registry.bump();
-            registry.snapshot()
+        let mut registry = self.lock();
+        let Some(slot) = registry.slots.get_mut(account_id) else {
+            return;
         };
-        self.emit(snapshot);
+        if slot.retired || slot.revision != connection_revision {
+            tracing::debug!(
+                account = %account_id,
+                "dropping ACP auth result for a stale connection identity"
+            );
+            return;
+        }
+        let current = slot
+            .operation
+            .as_ref()
+            .is_some_and(|operation| operation.generation == generation);
+        if !current {
+            tracing::debug!(
+                account = %account_id,
+                "dropping ACP auth result for a superseded operation"
+            );
+            return;
+        }
+        let Some(next) = apply(&slot.state) else {
+            return;
+        };
+        if slot.state == next {
+            return;
+        }
+        if matches!(
+            next,
+            AcpAuthState::Required { .. } | AcpAuthState::Authenticating { .. }
+        ) {
+            slot.initial_configuration = None;
+            slot.config_cache_loaded = true;
+        }
+        slot.state = next;
+        registry.bump();
+        self.publish(|| registry.snapshot());
+        drop(registry);
     }
 
     /// 发布协议进度：只允许从活跃阶段推进，取消中/收束中/终态一律不被覆盖；
@@ -590,49 +590,47 @@ impl AcpAccountInner {
         usage_update: Option<AcpUsageObservation>,
         configuration: Option<super::config_cache::ConfigurationObservation>,
     ) {
-        let snapshot = {
-            let mut registry = self.lock();
-            let Some(slot) = registry.slots.get_mut(account_id) else {
-                return;
-            };
-            let checking_config = slot
-                .operation
-                .as_ref()
-                .is_some_and(|operation| matches!(operation.action, crate::AcpAuthAction::Check));
-            let Some(retired) =
-                slot.finish_operation(generation, connection_revision, terminal, usage_update)
-            else {
-                return;
-            };
-            // 退役记录不再回显，资源确认停止后直接移除。
-            if retired {
-                registry.slots.remove(account_id);
-            } else if slot.revision == connection_revision {
-                if checking_config && matches!(slot.state, AcpAuthState::Failed { .. }) {
-                    slot.configuration_retry_at =
-                        unix_seconds() + super::config_cache::FAILURE_BACKOFF_SECONDS;
-                }
-                match &slot.state {
-                    AcpAuthState::Verified { .. } => {
-                        if let Some(configuration) = configuration {
-                            slot.initial_configuration = Some(configuration);
-                            slot.config_cache_loaded = true;
-                            slot.configuration_stale = false;
-                            slot.configuration_retry_at = 0;
-                        }
-                    }
-                    AcpAuthState::Failed { failure }
-                        if failure.code == crate::AcpAuthFailureCode::Authentication =>
-                    {
-                        slot.initial_configuration = None;
-                    }
-                    _ => {}
-                }
-            }
-            registry.bump();
-            registry.snapshot()
+        let mut registry = self.lock();
+        let Some(slot) = registry.slots.get_mut(account_id) else {
+            return;
         };
-        self.emit(snapshot);
+        let checking_config = slot
+            .operation
+            .as_ref()
+            .is_some_and(|operation| matches!(operation.action, crate::AcpAuthAction::Check));
+        let Some(retired) =
+            slot.finish_operation(generation, connection_revision, terminal, usage_update)
+        else {
+            return;
+        };
+        // 退役记录不再回显，资源确认停止后直接移除。
+        if retired {
+            registry.slots.remove(account_id);
+        } else if slot.revision == connection_revision {
+            if checking_config && matches!(slot.state, AcpAuthState::Failed { .. }) {
+                slot.configuration_retry_at =
+                    unix_seconds() + super::config_cache::FAILURE_BACKOFF_SECONDS;
+            }
+            match &slot.state {
+                AcpAuthState::Verified { .. } => {
+                    if let Some(configuration) = configuration {
+                        slot.initial_configuration = Some(configuration);
+                        slot.config_cache_loaded = true;
+                        slot.configuration_stale = false;
+                        slot.configuration_retry_at = 0;
+                    }
+                }
+                AcpAuthState::Failed { failure }
+                    if failure.code == crate::AcpAuthFailureCode::Authentication =>
+                {
+                    slot.initial_configuration = None;
+                }
+                _ => {}
+            }
+        }
+        registry.bump();
+        self.publish(|| registry.snapshot());
+        drop(registry);
         // The lifecycle driver alone schedules follow-up work after this operation.
         self.retirement_wake.notify_one();
     }

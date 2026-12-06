@@ -294,7 +294,8 @@ pub struct StudioStateSnapshot {
     pub session_cost_errors: Vec<StudioSessionCostReadFailure>,
     pub updater: StudioUpdateStateSnapshot,
     pub persistence: PersistenceStateSnapshot,
-    pub persistence_queue: StudioPersistenceQueueStateSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistence_queue: Option<StudioPersistenceQueueStateSnapshot>,
     pub agent_profiles: StudioAgentProfilesStateSnapshot,
     pub bots: crate::BotsStateSnapshot,
 }

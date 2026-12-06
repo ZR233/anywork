@@ -4,7 +4,7 @@ use crate::{ChildInteractionSummary, ObservedResource, SessionDirectoryRow};
 use any_agent::thread::{ThreadLifecycle, ThreadSnapshot};
 use anyhow::Result;
 
-use crate::{StudioChildInteractionsState, StudioProductEventEnvelope, StudioProductEventKind};
+use crate::{StudioChildInteractionsState, StudioProductTopic};
 
 use super::{
     ChildInteractionsHost, ChildInteractionsMember, ChildInteractionsProjection, ProductEventBus,
@@ -49,8 +49,8 @@ impl ProductEventBus {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             remove_entries(&mut projection, removed)
         };
-        for state in changed {
-            self.emit(StudioProductEventKind::ChildInteractionsChanged(state));
+        for host_thread_id in changed {
+            self.notify_topic(&StudioProductTopic::ChildInteractions { host_thread_id });
         }
     }
 
@@ -62,7 +62,7 @@ impl ProductEventBus {
         &self,
         thread_id: &str,
         snapshot: &ThreadSnapshot,
-    ) -> Result<Option<StudioProductEventEnvelope>> {
+    ) -> Result<bool> {
         let summaries = if snapshot.lifecycle == ThreadLifecycle::Open {
             crate::thread_assembler::project_pending_child_interactions(thread_id, snapshot)?
         } else {
@@ -91,7 +91,12 @@ impl ProductEventBus {
                 eligible,
             )
         };
-        Ok(changed.map(|state| self.emit(StudioProductEventKind::ChildInteractionsChanged(state))))
+        if let Some(host_thread_id) = changed {
+            self.notify_topic(&StudioProductTopic::ChildInteractions { host_thread_id });
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 }
 
@@ -123,10 +128,7 @@ pub(super) fn prepare_entries(
     }
 }
 
-fn remove_entries(
-    projection: &mut ChildInteractionsProjection,
-    removed: &[String],
-) -> Vec<StudioChildInteractionsState> {
+fn remove_entries(projection: &mut ChildInteractionsProjection, removed: &[String]) -> Vec<String> {
     let mut changed_hosts = std::collections::BTreeSet::new();
     for id in removed {
         if projection.hosts.contains_key(id) {
@@ -168,7 +170,8 @@ fn remove_entries(
     let mut changed = Vec::new();
     for host_thread_id in changed_hosts {
         if host_ready(projection, &host_thread_id) {
-            changed.push(changed_state(projection, &host_thread_id));
+            mark_changed(projection, &host_thread_id);
+            changed.push(host_thread_id);
         }
     }
     changed
@@ -180,7 +183,7 @@ fn update_member(
     commit_sequence: u64,
     summaries: Vec<ChildInteractionSummary>,
     eligible: bool,
-) -> Option<StudioChildInteractionsState> {
+) -> Option<String> {
     // Only the authoritative directory establishes membership. A snapshot alone cannot prove
     // that the host's complete roster was registered; the host is the registered member's
     // directory parent (a direct child of the session root), never a Native snapshot field.
@@ -208,8 +211,10 @@ fn update_member(
         host.children.insert(thread_id.to_owned(), summaries);
         true
     };
-    (host_ready(projection, &host_thread_id) && (changed || !was_ready))
-        .then(|| changed_state(projection, &host_thread_id))
+    (host_ready(projection, &host_thread_id) && (changed || !was_ready)).then(|| {
+        mark_changed(projection, &host_thread_id);
+        host_thread_id
+    })
 }
 
 fn host_ready(projection: &ChildInteractionsProjection, host_thread_id: &str) -> bool {
@@ -244,10 +249,7 @@ fn initialize_host(projection: &mut ChildInteractionsProjection, host_thread_id:
         });
 }
 
-fn changed_state(
-    projection: &mut ChildInteractionsProjection,
-    host_thread_id: &str,
-) -> StudioChildInteractionsState {
+fn mark_changed(projection: &mut ChildInteractionsProjection, host_thread_id: &str) {
     let host = projection
         .hosts
         .get_mut(host_thread_id)
@@ -257,10 +259,6 @@ fn changed_state(
         .checked_add(1)
         .expect("child interaction revision exhausted");
     host.updated_at = crate::studio::unix_seconds();
-    StudioChildInteractionsState {
-        host_thread_id: host_thread_id.to_owned(),
-        state: ObservedResource::ready(host.revision, host.updated_at, flatten(host)),
-    }
 }
 
 fn flatten(host: &ChildInteractionsHost) -> Vec<ChildInteractionSummary> {
@@ -334,9 +332,10 @@ mod tests {
 
         let ready = update_member(&mut projection, "second", 9, vec![], true)
             .expect("the last authoritative member establishes the complete empty set");
-        assert!(matches!(&ready.state, ObservedResource::Ready(_)));
-        assert!(ready.state.value().unwrap().is_empty());
-        let revision = ready.state.revision();
+        let ready = resource_state(&projection, &ready);
+        assert!(matches!(&ready, ObservedResource::Ready(_)));
+        assert!(ready.value().unwrap().is_empty());
+        let revision = ready.revision();
         assert!(update_member(&mut projection, "first", 8, vec![], true).is_none());
         assert_eq!(resource_state(&projection, "root").revision(), revision);
     }
@@ -351,9 +350,10 @@ mod tests {
         assert!(update_member(&mut projection, "first", 3, vec![], true).is_none());
         let changed = remove_entries(&mut projection, std::slice::from_ref(&second.thread_id));
         assert_eq!(changed.len(), 1);
-        assert_eq!(changed[0].host_thread_id, "root");
-        assert!(matches!(&changed[0].state, ObservedResource::Ready(_)));
-        assert!(changed[0].state.value().unwrap().is_empty());
+        assert_eq!(changed[0], "root");
+        let ready = resource_state(&projection, &changed[0]);
+        assert!(matches!(&ready, ObservedResource::Ready(_)));
+        assert!(ready.value().unwrap().is_empty());
         assert!(matches!(
             resource_state(&projection, "another-root"),
             ObservedResource::Uninitialized(_)
