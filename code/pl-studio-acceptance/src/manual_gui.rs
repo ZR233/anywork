@@ -5545,7 +5545,7 @@ mod plan_recovery_history_tests {
         event.entity_id = Some(id.into());
         event.payload_schema = pl_studio_runtime::history::EVENT_SCHEMA.into();
         event.payload_json = serde_json::json!({
-            "contract": "anywork.event/1",
+            "contract": pl_studio_runtime::history::EVENT_SCHEMA,
             "type": "plan",
             "turnId": turn,
             "meta": {
