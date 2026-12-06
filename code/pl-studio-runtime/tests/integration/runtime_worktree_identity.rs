@@ -1357,14 +1357,9 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 Ok::<_, anyhow::Error>(format!("{}; result: {result}", event.payload_json))
             }
             .await;
-            let details = match diagnostic {
-                Ok(details) => details,
-                Err(error) => format!("could not read committed History: {error:#}"),
-            };
-            return Err(wait_error.context(format!(
-                "eval-send-2 completion: {details}; persistence: {:?}",
-                env.runtime.persistence_diagnostics(),
-            )));
+            let details = diagnostic
+                .unwrap_or_else(|error| format!("could not read committed completion: {error:#}"));
+            return Err(wait_error.context(format!("eval-send-2 completion: {details}")));
         }
 
         let child_turns = completed_turns(&env.runtime, &child_id, 2).await?;
