@@ -207,7 +207,7 @@ pub fn sidebar_profile_script() -> Vec<Step> {
             Step::prompt(
                 Protocol::ResponsesHttp,
                 format!("Sidebar profile agent {index}"),
-                index,
+                index - 1,
                 Reply::PacedEvents {
                     initial_delay_ms: 0,
                     step_millis: 200,
@@ -6127,6 +6127,33 @@ fn paced_sse_reply(
         Body::from_stream(body),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod sidebar_profile_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sidebar_profile_accepts_all_five_streams_in_order() -> Result<()> {
+        let fixture = FixtureServer::start(sidebar_profile_script()).await?;
+        let client = reqwest::Client::new();
+        let url = format!("{}/responses", fixture.base_url());
+
+        for index in 1..=5 {
+            let response = client
+                .post(&url)
+                .json(&json!({
+                    "stream": true,
+                    "input": [{"role": "user", "content": format!("Sidebar profile agent {index}")}]
+                }))
+                .send()
+                .await?;
+            response.error_for_status()?;
+        }
+
+        assert_eq!(fixture.finish().await?.len(), 5);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
