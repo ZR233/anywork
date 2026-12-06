@@ -2428,7 +2428,9 @@ return [=[雪\n"quoted"]=]''';
       );
       await tester.pumpAndSettle();
       expect(_row(tester).label, '已评估子智能体 rust-worker · 全部契约与单测通过');
-      expect(_visible(tester), contains('5/5 · 5/5'));
+      expect(_visible(tester), contains(_zh.modelDetailQuality));
+      expect(_visible(tester), contains(_zh.modelDetailInstructionFollowing));
+      expect(_visible(tester), contains('5/5'));
     },
   );
 

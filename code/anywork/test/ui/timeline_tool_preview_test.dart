@@ -33,6 +33,12 @@ const _expectedReadableText = <String, String>{
   'builtin.apply_patch@1': '修改片段',
   'builtin.spawn_agent@1': '核对离线搜索结果的标题',
   'builtin.send_message@1': '已确认失败状态与错误正文均可见。',
+  'builtin.read_agent_session@1': '已完成子代理会话中的定向检查。',
+  'builtin.evaluate_agent@1': '已核对输入与回执。',
+  'builtin.list_agents@1': 'preview-reviewer',
+  'builtin.interrupt_agent@1': 'preview-interrupt-target',
+  'builtin.close_agent@1': '工作树仍有未提交的改动。',
+  'builtin.wait_agent@1': '子代理已完成报告。',
   'builtin.wait@1': '已成功',
   'builtin.sleep@1': '1.2 秒',
   'builtin.view_image@1': 'chart.png',
@@ -84,6 +90,80 @@ Widget _host(Widget child, {double scale = 1}) => MaterialApp(
 );
 
 void main() {
+  testWidgets('nested evaluation stays visible when close cleanup fails', (
+    tester,
+  ) async {
+    await tester.pumpWidget(evaluateAgentToolDetailPreview());
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(TimelineToolItemView)),
+    );
+    expect(find.text(l10n.modelDetailQuality), findsWidgets);
+    expect(find.text(l10n.modelDetailInstructionFollowing), findsWidgets);
+    expect(find.text('5/5'), findsNWidgets(2));
+    expect(find.text('4/5'), findsNWidgets(2));
+    expect(find.text(l10n.agentInfoRevision), findsOneWidget);
+
+    await tester.pumpWidget(closeAgentToolDetailPreview());
+    await tester.pumpAndSettle();
+    final row = tester.widget<TimelineActivityRow>(
+      find.byType(TimelineActivityRow).first,
+    );
+    expect(row.isIssue, isTrue);
+    expect(find.text(l10n.timelineToolStateClosed), findsOneWidget);
+    expect(find.text(l10n.settingsWorktreeCleanup), findsOneWidget);
+    expect(find.text(l10n.agentInfoRevision), findsOneWidget);
+    expect(find.text('4/5'), findsNWidgets(2));
+    expect(find.text('工作树仍有未提交的改动。'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Native wait shows the report without treating cancellation as success',
+    (tester) async {
+      await tester.pumpWidget(waitAgentToolDetailPreview());
+      await tester.pumpAndSettle();
+      expect(find.text('子代理已完成报告。'), findsOneWidget);
+      expect(find.textContaining('commitSequence'), findsNothing);
+
+      await tester.pumpWidget(cancelledCollaborationToolDetailPreview());
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(TimelineToolItemView)),
+      );
+      final row = tester.widget<TimelineActivityRow>(
+        find.byType(TimelineActivityRow),
+      );
+      expect(row.label, contains(l10n.timelineToolStateCancelled));
+      expect(row.label, isNot(contains(l10n.timelineToolWaitAgentSucceeded)));
+      expect(find.text('子代理已完成报告。'), findsNothing);
+    },
+  );
+
+  testWidgets('note metadata is readable with no body or invalid line range', (
+    tester,
+  ) async {
+    final item = ToolDetailPreviewFixture(
+      name: 'read_session_note',
+      contract: 'builtin.read_session_note@1',
+      arguments: '',
+      payload: const {
+        'path': 'session-note.md',
+        'lineRange': {'startLine': 1, 'endLine': 0},
+        'revision': 17,
+        'totalBytes': 0,
+      },
+    ).toPresentation('preview-empty-note');
+    await tester.pumpWidget(_host(toolDetailPreviewItem(item)));
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(TimelineToolItemView)),
+    );
+    expect(find.text(l10n.agentInfoRevision), findsOneWidget);
+    expect(find.text('17'), findsOneWidget);
+    expect(find.text(l10n.timelineToolDetailBytes), findsOneWidget);
+    expect(find.text('1–0'), findsNothing);
+  });
+
   testWidgets(
     'ACP Host and Native comparison previews present the same Lua and result',
     (tester) async {

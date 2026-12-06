@@ -220,17 +220,8 @@ Widget spawnAgentToolDetailPreview() => _tool('builtin.spawn_agent@1');
 @Preview(name: '工具展开 / send_message', group: '工具详情', size: Size(960, 640))
 Widget sendMessageToolDetailPreview() => _tool('builtin.send_message@1');
 @Preview(name: '工具展开 / read_agent_session', group: '工具详情', size: Size(960, 640))
-Widget readAgentSessionToolDetailPreview() => _toolHost(
-  TimelineToolItemView(
-    item: ToolDetailPreviewFixture(
-      name: 'read_agent_session',
-      contract: 'builtin.read_agent_session@1',
-      arguments: const {'target': 'thread-66137cebcce11-a', 'limit': 20},
-      output: '{"items":[{"summary":"已核对历史工作组与实时工作组接口一致","status":"completed"}],"nextCursor":"cursor-2"}',
-    ).toPresentation('preview-read-agent-session'),
-    initiallyExpanded: true,
-  ),
-);
+Widget readAgentSessionToolDetailPreview() =>
+    _tool('builtin.read_agent_session@1');
 @Preview(name: '工具展开 / wait', group: '工具详情', size: Size(960, 640))
 Widget waitToolDetailPreview() => _tool('builtin.wait@1');
 @Preview(name: '工具展开 / sleep', group: '工具详情', size: Size(960, 640))
@@ -389,6 +380,18 @@ Widget planNextToolDetailPreview() => _tool('builtin.plan_next@1');
 Widget planHistoryToolDetailPreview() => _tool('builtin.plan_history@1');
 @Preview(name: '工具展开 / plan_submit', group: '工具详情', size: Size(960, 640))
 Widget planSubmitToolDetailPreview() => _tool('builtin.plan_submit@1');
+@Preview(name: '工具展开 / evaluate_agent', group: '工具详情', size: Size(960, 760))
+Widget evaluateAgentToolDetailPreview() => _tool('builtin.evaluate_agent@1');
+@Preview(name: '工具展开 / list_agents', group: '工具详情', size: Size(960, 760))
+Widget listAgentsToolDetailPreview() => _tool('builtin.list_agents@1');
+@Preview(name: '工具展开 / interrupt_agent', group: '工具详情', size: Size(960, 760))
+Widget interruptAgentToolDetailPreview() => _tool('builtin.interrupt_agent@1');
+@Preview(name: '工具展开 / close_agent', group: '工具详情', size: Size(960, 760))
+Widget closeAgentToolDetailPreview() => _tool('builtin.close_agent@1');
+@Preview(name: '工具展开 / wait_agent', group: '工具详情', size: Size(960, 760))
+Widget waitAgentToolDetailPreview() => _tool('builtin.wait_agent@1');
+@Preview(name: '工具展开 / plan_transition', group: '工具详情', size: Size(960, 760))
+Widget planTransitionToolDetailPreview() => _tool('builtin.plan_transition@1');
 @Preview(name: '工具展开 / plan_restart', group: '工具详情', size: Size(960, 640))
 Widget planRestartToolDetailPreview() => _tool('builtin.plan_restart@1');
 @Preview(name: '工具展开 / workflow_current', group: '工具详情', size: Size(960, 640))
@@ -433,6 +436,37 @@ Widget failedToolDetailPreview() => _toolHost(
     initiallyExpanded: true,
   ),
 );
+@Preview(name: '工具详情 / 动态工具归档 JSON', group: '工具详情', size: Size(960, 760))
+Widget archivedDynamicToolDetailPreview() => _toolHost(
+  toolDetailPreviewItem(
+    ToolDetailPreviewFixture(
+      name: 'mcp__preview__lookup',
+      contract: 'generic@1',
+      arguments: {'query': 'release notes'},
+      output: '查找已完成，附带归档数据。',
+      payload: {
+        'toolDataRef': TimelinePreviewFixtures.resource(
+          'preview-dynamic-archive',
+          '{"found":true,"items":[{"title":"发行说明"}]}',
+          mediaType: 'application/json',
+        ),
+      },
+    ).toPresentation('preview-dynamic-archive'),
+  ),
+);
+
+@Preview(name: '工具详情 / 协作取消', group: '工具详情', size: Size(960, 640))
+Widget cancelledCollaborationToolDetailPreview() => _toolHost(
+  toolDetailPreviewItem(
+    const ToolDetailPreviewFixture(
+      name: 'wait_agent',
+      contract: 'builtin.wait_agent@1',
+      arguments: {'target': 'agent-preview', 'timeoutMs': 15000},
+      status: 'cancelled',
+    ).toPresentation('preview-cancelled-wait-agent'),
+  ),
+);
+
 @Preview(name: '工具详情 / 执行超时', group: '工具详情', size: Size(960, 640))
 Widget timedOutToolDetailPreview() => _toolHost(
   TimelineToolItemView(

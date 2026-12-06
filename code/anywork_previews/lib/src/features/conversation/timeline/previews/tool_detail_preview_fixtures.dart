@@ -159,6 +159,66 @@ Map<String, Object?> _workflowSnapshot({
 };
 
 /// One concrete fixture per exact built-in display contract (plus generic@1).
+const _evaluationInput = {
+  'expectedTurnId': 'turn-preview-agent',
+  'expectedRevision': 0,
+  'taskCategory': 'coding',
+  'outcome': 'passed',
+  'quality': 5,
+  'instructionFollowing': 4,
+  'comment': '已核对输入与回执。',
+};
+const _evaluationReceipt = {
+  'target': 'agent-preview',
+  'write': 'created',
+  'evaluation': {
+    'agentId': 'agent-preview',
+    'profileId': 'preview-reviewer',
+    'turnId': 'turn-preview-agent',
+    'revision': 1,
+    'taskCategory': 'coding',
+    'outcome': 'passed',
+    'quality': 5,
+    'instructionFollowing': 4,
+    'comment': '已核对输入与回执。',
+  },
+};
+const _cleanupError = {
+  'code': 'worktree_cleanup_failed',
+  'message': '工作树仍有未提交的改动。',
+  'retryable': true,
+};
+
+final _nativeWaitReport = () {
+  final content = jsonEncode({
+    'childId': 'agent-preview',
+    'commitSequence': 1,
+    'turn': {
+      'turnId': 'turn-preview-agent',
+      'state': {'kind': 'finished', 'value': 'completed'},
+      'modelSteps': 1,
+    },
+    'message': '子代理已完成报告。',
+    'messages': [],
+    'runningTasks': [],
+    'pendingInteractions': [],
+    'permissions': [],
+  });
+  return {
+    'id': 'preview-terminal-report',
+    'sourceId': 'studio.child:agent-preview',
+    'kind': 'report',
+    'payload': {
+      'format': 'pl.studio.turn-report',
+      'version': 3,
+      'content': content,
+    },
+    'context': [
+      {'kind': 'text', 'text': content},
+    ],
+  };
+}();
+
 final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
   ToolDetailPreviewFixture(
     name: 'run_code',
@@ -207,6 +267,9 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
       'path': 'session-note.md',
       'revision': 1,
       'lineRange': {'startLine': 1, 'endLine': 1},
+      'totalBytes': 117,
+      'totalLines': 3,
+      'nextStartLine': 2,
       'contentRef': TimelinePreviewFixtures.resource(
         'preview-note-read',
         '会话约定：先验证调用方，再更新行为。',
@@ -220,10 +283,11 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
     payload: {
       'path': 'session-note.md',
       'query': '时间线',
+      'revision': 1,
       'count': 1,
       'contentRef': TimelinePreviewFixtures.resource(
         'preview-note-search',
-        '[{"line":12,"column":1,"text":"时间线工具详情由生产组件渲染。"}]',
+        '[{"line":12,"column":1,"text":"时间线工具详情由生产组件渲染。","before":[],"after":[]}]',
         mediaType: 'application/json',
       ),
     },
@@ -235,6 +299,9 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
     payload: {
       'path': 'session-note.md',
       'status': 'written',
+      'revision': 2,
+      'totalBytes': 42,
+      'totalLines': 1,
       'contentRef': TimelinePreviewFixtures.resource(
         'preview-note-write',
         '下一步：核对窄屏布局。',
@@ -247,10 +314,13 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
     arguments: '',
     payload: {
       'path': 'session-note.md',
-      'status': 'applied',
+      'status': 'patched',
+      'revision': 3,
+      'totalBytes': 66,
+      'totalLines': 2,
       'contentRef': TimelinePreviewFixtures.resource(
         'preview-note-patch',
-        '*** Begin Patch\\n*** Update File: session-note.md\\n@@\\n-旧记录\\n+核对窄屏布局\\n*** End Patch',
+        '*** Begin Patch\n*** Update File: session-note.md\n@@\n-旧记录\n+核对窄屏布局\n*** End Patch',
       ),
     },
   ),
@@ -284,6 +354,90 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
       'target': 'agent-preview',
       'messageId': 'agent-message:14:thread-preview:call-preview-send',
       'sequence': 1,
+    }),
+  ),
+  ToolDetailPreviewFixture(
+    name: 'read_agent_session',
+    contract: 'builtin.read_agent_session@1',
+    arguments: {'target': 'agent-preview', 'limit': 10},
+    toolData: ToolDataArtifactPresent({
+      'agentId': 'agent-preview',
+      'path': ['root-preview', 'agent-preview'],
+      'historyThroughSeq': 12,
+      'order': 'descending',
+      'detail': 'text',
+      'items': [
+        {
+          'seq': 12,
+          'turnId': 'turn-preview-agent',
+          'payloadJson': '{"text":"已完成子代理会话中的定向检查。"}',
+        },
+      ],
+      'hasMore': false,
+    }),
+  ),
+  ToolDetailPreviewFixture(
+    name: 'evaluate_agent',
+    contract: 'builtin.evaluate_agent@1',
+    arguments: {'target': 'agent-preview', 'evaluation': _evaluationInput},
+    toolData: const ToolDataArtifactPresent(_evaluationReceipt),
+  ),
+  ToolDetailPreviewFixture(
+    name: 'list_agents',
+    contract: 'builtin.list_agents@1',
+    arguments: {},
+    toolData: const ToolDataArtifactPresent([
+      {
+        'id': 'preview-reviewer',
+        'parentId': 'root-preview',
+        'lifecycle': {'kind': 'open'},
+        'pendingInputs': 0,
+        'runningTasks': 0,
+      },
+    ]),
+  ),
+  ToolDetailPreviewFixture(
+    name: 'interrupt_agent',
+    contract: 'builtin.interrupt_agent@1',
+    arguments: {'target': 'preview-interrupt-target'},
+    toolData: const ToolDataArtifactPresent({
+      'target': 'preview-interrupt-target',
+      'executionId': 'turn-preview-agent',
+      'interrupted': true,
+    }),
+  ),
+  ToolDetailPreviewFixture(
+    name: 'close_agent',
+    contract: 'builtin.close_agent@1',
+    arguments: {'target': 'agent-preview', 'evaluation': _evaluationInput},
+    status: 'failed',
+    toolData: const ToolDataArtifactPresent({
+      'target': 'agent-preview',
+      'agents': [
+        {
+          'agentId': 'agent-preview',
+          'executionClosed': true,
+          'worktreeCleanup': {
+            'kind': 'failed',
+            'path': '/workspace/sample-project/review',
+            'error': _cleanupError,
+          },
+        },
+      ],
+      'evaluation': _evaluationReceipt,
+      'error': _cleanupError,
+    }),
+  ),
+  ToolDetailPreviewFixture(
+    name: 'wait_agent',
+    contract: 'builtin.wait_agent@1',
+    arguments: {'target': 'agent-preview', 'timeoutMs': 15000},
+    toolData: ToolDataArtifactPresent({
+      'target': 'agent-preview',
+      'cursor': 'preview-terminal-cursor',
+      'reports': [_nativeWaitReport],
+      'timedOut': false,
+      'gap': false,
     }),
   ),
   ToolDetailPreviewFixture(
@@ -449,6 +603,26 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
       'code': 'submitted',
       'operation': 'submit',
       'operationRevision': 1,
+      'snapshot': _planSnapshot(
+        revision: 1,
+        state: 'awaitingConfirmation',
+        pendingInteractionId: 'plan_confirmation',
+      ),
+    }),
+  ),
+  ToolDetailPreviewFixture(
+    name: 'plan_transition',
+    contract: 'builtin.plan_transition@1',
+    arguments: {
+      'targetState': 'awaitingConfirmation',
+      'expectedRevision': 0,
+      'content': _previewPlanMarkdown,
+    },
+    toolData: ToolDataArtifactPresent({
+      'accepted': true,
+      'forced': false,
+      'replayed': false,
+      'awaitingConfirmation': true,
       'snapshot': _planSnapshot(
         revision: 1,
         state: 'awaitingConfirmation',
