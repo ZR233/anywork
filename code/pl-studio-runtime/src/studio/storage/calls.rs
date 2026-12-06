@@ -1059,6 +1059,14 @@ impl CallsStore {
     /// 四项在同一个读事务内得到，快照的金额与 revision 因此来自同一次提交切面；
     /// 身份不存在的 Agent 返回 `exists == false`，由服务层区分 NotFound 与空快照。
     pub(crate) async fn read_agent_material(&self, agent: &CallAgentKey) -> Result<AgentMaterial> {
+        self.read_agent_material_for_thread(agent, None).await
+    }
+
+    pub(crate) async fn read_agent_material_for_thread(
+        &self,
+        agent: &CallAgentKey,
+        thread_id: Option<&str>,
+    ) -> Result<AgentMaterial> {
         let tx = self.writer.db.begin().await?;
         let exists = agent_read::exists(&tx, agent).await?;
         let (totals, cost, committed_revision, cost_source_gap) =
@@ -1068,6 +1076,10 @@ impl CallsStore {
         } else {
             None
         };
+        let native_thread_usage = match thread_id {
+            Some(thread) => Some(Arc::new(native::read_thread_usage(&tx, thread).await?)),
+            None => None,
+        };
         tx.commit().await?;
         let (totals, usage_overflow) = totals.snapshot();
         Ok(AgentMaterial {
@@ -1076,6 +1088,7 @@ impl CallsStore {
             usage_overflow,
             cost_source_gap,
             committed_revision,
+            native_thread_usage,
             cost,
             completed,
         })

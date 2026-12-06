@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use any_agent::thread::UsageSummary;
 #[cfg(test)]
 use pl_studio_statistics::ActiveStatistics;
 use pl_studio_statistics::{
@@ -27,7 +28,7 @@ pub(super) const LIVE_PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
 /// 槽向订阅者发布的最新值；`Deleted` 之后流结束。
 #[derive(Clone)]
 pub(super) enum Publication {
-    Snapshot(Arc<AgentStatisticsSnapshot>),
+    Snapshot(Arc<AgentStatisticsSnapshot>, Option<Arc<UsageSummary>>),
     Deleted(u64),
 }
 
@@ -103,6 +104,9 @@ struct AgentSlot {
     committed: Committed,
     health: StatisticsHealth,
     storage_key: CallAgentKey,
+    native_thread: Option<String>,
+    native_usage: Option<Arc<UsageSummary>>,
+    read_retry_at: Option<Instant>,
     loaded_commit: u64,
     revision: u64,
     published: Option<Arc<AgentStatisticsSnapshot>>,
@@ -132,6 +136,9 @@ impl AgentSlot {
                 agent_id: agent.agent_id.as_str().to_owned(),
             },
             loaded_commit: 0,
+            native_thread: None,
+            native_usage: None,
+            read_retry_at: None,
             revision: 0,
             refreshed: false,
             published: Some(Arc::new(AgentStatisticsSnapshot::empty(
@@ -139,9 +146,14 @@ impl AgentSlot {
                 owner_epoch,
                 unix_seconds(),
             ))),
-            watch: watch::channel(Publication::Snapshot(Arc::new(
-                AgentStatisticsSnapshot::empty(agent.clone(), owner_epoch, unix_seconds()),
-            )))
+            watch: watch::channel(Publication::Snapshot(
+                Arc::new(AgentStatisticsSnapshot::empty(
+                    agent.clone(),
+                    owner_epoch,
+                    unix_seconds(),
+                )),
+                None,
+            ))
             .0,
             leases: 0,
             live_dirty: false,
@@ -185,6 +197,17 @@ pub(super) struct AgentProjection {
     slots: Mutex<HashMap<AgentKey, AgentSlot>>,
     /// 测试观测：实际发生的按 Agent 读事务次数。
     reads: AtomicU64,
+    #[cfg(test)]
+    native_read_controls: Mutex<HashMap<String, NativeReadControl>>,
+}
+
+#[cfg(test)]
+pub(in crate::studio::runtime) enum NativeReadControl {
+    Fail,
+    Pause {
+        entered: tokio_util::sync::CancellationToken,
+        resume: tokio_util::sync::CancellationToken,
+    },
 }
 
 impl AgentProjection {
@@ -194,6 +217,8 @@ impl AgentProjection {
             owner_epoch,
             slots: Mutex::new(HashMap::new()),
             reads: AtomicU64::new(0),
+            #[cfg(test)]
+            native_read_controls: Default::default(),
         }
     }
 
@@ -211,7 +236,40 @@ impl AgentProjection {
     pub(super) async fn read_material(&self, agent: &AgentKey) -> anyhow::Result<AgentMaterial> {
         let key = storage_key(agent)?;
         self.reads.fetch_add(1, AtomicOrdering::AcqRel);
-        self.calls.read_agent_material(&key).await
+        let native_thread = self
+            .lock()
+            .get(agent)
+            .and_then(|slot| slot.native_thread.clone());
+        #[cfg(test)]
+        if let Some(thread) = &native_thread {
+            let control = self.native_read_controls.lock().unwrap().remove(thread);
+            match control {
+                Some(NativeReadControl::Fail) => {
+                    anyhow::bail!("injected Native statistics read failure")
+                }
+                Some(NativeReadControl::Pause { entered, resume }) => {
+                    entered.cancel();
+                    resume.cancelled().await;
+                }
+                None => {}
+            }
+        }
+        match native_thread.as_deref() {
+            Some(thread) => {
+                self.calls
+                    .read_agent_material_for_thread(&key, Some(thread))
+                    .await
+            }
+            None => self.calls.read_agent_material(&key).await,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_native_read_control(&self, thread: &str, control: NativeReadControl) {
+        self.native_read_controls
+            .lock()
+            .unwrap()
+            .insert(thread.to_owned(), control);
     }
 
     /// 测试观测：reducer 当前的前台状态，不经过节流发布。
@@ -400,11 +458,33 @@ impl AgentProjection {
 
     /// 订阅前登记接收者；槽不存在时按空快照建立（基线由随后的刷新产生）。
     pub(super) fn subscribe(&self, agent: &AgentKey) -> watch::Receiver<Publication> {
+        self.register(agent, None)
+    }
+
+    pub(super) fn subscribe_thread(
+        &self,
+        agent: &AgentKey,
+        thread_id: &str,
+    ) -> watch::Receiver<Publication> {
+        self.register(agent, Some(thread_id))
+    }
+
+    fn register(&self, agent: &AgentKey, thread_id: Option<&str>) -> watch::Receiver<Publication> {
         let mut slots = self.lock();
         let slot = slots
             .entry(agent.clone())
             .or_insert_with(|| AgentSlot::new(agent, &self.owner_epoch, ""));
         let receiver = slot.watch.subscribe();
+        if let Some(thread_id) = thread_id {
+            debug_assert!(
+                slot.native_thread
+                    .as_deref()
+                    .is_none_or(|existing| existing == thread_id)
+            );
+            if slot.native_thread.is_none() {
+                slot.native_thread = Some(thread_id.to_owned());
+            }
+        }
         // 无观察者期间收集的 Live 状态从未发布：新订阅者的基线必须带上当前前台状态，而不是
         // 等到下一条传输层样本。
         if slot.live.active().is_some()
@@ -419,14 +499,14 @@ impl AgentProjection {
     }
 
     fn apply(&self, slot: &mut AgentSlot, agent: &AgentKey, material: &AgentMaterial) {
+        if let Some(usage) = &material.native_thread_usage {
+            slot.native_usage = Some(Arc::clone(usage));
+        }
         if !material.exists && material.committed_revision == 0 {
             // A first empty query leaves the unobserved live baseline in memory.
             slot.refreshed = true;
-            let health = slot.health;
             slot.health.read_failed = false;
-            if health != slot.health {
-                self.publish(slot, agent, true);
-            }
+            self.publish(slot, agent, true);
             return;
         }
         let completed_run = material.completed.as_ref().and_then(|latest| {
@@ -481,9 +561,21 @@ impl AgentProjection {
                 if health != slot.health {
                     self.publish(slot, agent, true);
                 }
-                (slot.observed() && dirty).then(|| agent.clone())
+                let native_baseline = slot.native_thread.is_some()
+                    && slot.native_usage.is_none()
+                    && slot.read_retry_at.is_none();
+                let retry_due = slot.read_retry_at.is_some_and(|at| at <= Instant::now());
+                (slot.observed() && (dirty || native_baseline || retry_due)).then(|| agent.clone())
             })
             .collect()
+    }
+
+    pub(super) fn next_read_retry(&self) -> Option<Instant> {
+        self.lock()
+            .values()
+            .filter(|slot| slot.observed())
+            .filter_map(|slot| slot.read_retry_at)
+            .min()
     }
 
     /// 查询使用同一槽与已提交水位，且可以重试之前失败的读取。
@@ -581,7 +673,11 @@ impl AgentProjection {
                 && published.costs == snapshot.costs
                 && published.health == snapshot.health
         });
-        if unchanged {
+        let same_native_usage = match &*slot.watch.borrow() {
+            Publication::Snapshot(_, previous) => previous == &slot.native_usage,
+            Publication::Deleted(_) => false,
+        };
+        if unchanged && same_native_usage {
             return;
         }
         slot.revision += 1;
@@ -590,7 +686,8 @@ impl AgentProjection {
         slot.published = Some(Arc::clone(&snapshot));
         slot.flush_due = false;
         slot.last_live_publish = Some(Instant::now());
-        slot.watch.send_replace(Publication::Snapshot(snapshot));
+        slot.watch
+            .send_replace(Publication::Snapshot(snapshot, slot.native_usage.clone()));
     }
 
     /// 返回事务内的身份存在性，供订阅基线与冷查询使用同一套身份判断。
@@ -625,9 +722,15 @@ impl AgentProjection {
                 .map_or(commit, |material| material.committed_revision);
             self.sync_progress(slot);
             match &result {
-                Ok(material) => self.apply(slot, agent, material),
+                Ok(material) => {
+                    slot.read_retry_at = None;
+                    self.apply(slot, agent, material);
+                }
                 Err(_) => {
                     slot.health.mark(StatisticsGapKind::ReadFailed);
+                    if slot.native_thread.is_some() {
+                        slot.read_retry_at = Some(Instant::now() + Duration::from_secs(1));
+                    }
                     self.publish(slot, agent, true);
                 }
             }

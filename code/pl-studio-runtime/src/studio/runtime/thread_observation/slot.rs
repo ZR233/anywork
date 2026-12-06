@@ -100,11 +100,16 @@ impl ObservationSlot {
         self.bus_tx.subscribe()
     }
 
-    pub(in crate::studio::runtime) fn set_last_turn(&self, turn: Arc<crate::Turn>) {
-        self.state
+    pub(super) fn set_last_turn(&self, turn: crate::Turn) -> bool {
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .last_turn = Some(turn);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.last_turn.as_deref() == Some(&turn) {
+            return false;
+        }
+        state.last_turn = Some(Arc::new(turn));
+        true
     }
 
     pub(in crate::studio::runtime) fn last_turn(&self) -> Option<Arc<crate::Turn>> {

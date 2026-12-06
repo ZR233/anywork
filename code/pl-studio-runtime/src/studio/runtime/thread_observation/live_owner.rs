@@ -15,7 +15,6 @@ use crate::thread_assembler::agent_review::ReviewDeliverySource;
 use crate::timeline::{MetaEventBus, SessionMetaSnapshot};
 use any_agent::thread::{AgentHost, HistoryExport, ThreadSnapshot, UsageSummary};
 use anyhow::{Context, Result};
-use futures::FutureExt;
 use std::sync::Arc;
 
 /// 同一稳定 Store 的串行执行驱动；借用投影，退出时将原批次归还 Store。
@@ -67,13 +66,14 @@ pub(super) struct LiveOwner {
     pub(super) binding: Arc<crate::studio::ThreadStorageBinding>,
     activity_published: Option<crate::ThreadActivity>,
     runtime_published: Option<crate::ThreadRuntimeSnapshot>,
-    calls: crate::studio::storage::calls::CallsStore,
-    committed_usage: UsageSummary,
-    committed_usage_revision: Option<u64>,
+    committed_usage: Option<Arc<UsageSummary>>,
+    incomplete_usage: bool,
     model_route_published: Option<crate::ThreadModelRouteSnapshot>,
     storage_published: Option<crate::ThreadStorageState>,
-    last_turn_published: Option<crate::Turn>,
     displayed_owner_revision: Option<u64>,
+    terminal_display_dirty: bool,
+    #[cfg(test)]
+    test_worker: Arc<WorkerState>,
     meta_revision: u64,
     pub(super) channel: Arc<HistoryChannel>,
     thread: crate::Thread,
@@ -94,7 +94,8 @@ pub(super) enum HandoffMode {
 
 pub(super) struct DisplayInputs<'a> {
     pub(super) history: &'a HistoryStatus,
-    pub(super) committed_usage_revision: Option<u64>,
+    pub(super) committed_usage: Option<&'a Arc<UsageSummary>>,
+    pub(super) incomplete_usage: bool,
     pub(super) live_usage: Option<&'a crate::ThreadRuntimeLiveUsage>,
 }
 
@@ -108,6 +109,10 @@ pub(in crate::studio) struct PendingHandoff {
 }
 
 impl LiveOwner {
+    pub(super) fn terminal_display_is_dirty(&self) -> bool {
+        self.terminal_display_dirty
+    }
+
     pub(super) async fn open(
         projector: &ObservationServices,
         handle: &AgentHost,
@@ -168,19 +173,8 @@ impl LiveOwner {
                 .await?;
             let retained = ProjectionLease::claim(conversation.clone())?;
             let storage_published = Some(storage_state(snapshot, display.history));
-            let calls = projector.store.calls().clone();
-            let (committed_usage, committed_usage_revision) = match calls.thread_usage(&id).await {
-                Ok(summary) => (summary, display.committed_usage_revision),
-                Err(error) => {
-                    tracing::warn!(thread_id = id, %error, "could not read committed call usage");
-                    (UsageSummary::default(), None)
-                }
-            };
-            let usage = crate::studio::thread_projection::conversation_usage(
-                &committed_usage,
-                &snapshot.usage_summary,
-            );
-            let runtime = crate::studio::thread_projection::project_runtime(
+            let usage = usage_for_display(display.committed_usage.map(Arc::as_ref), snapshot);
+            let mut runtime = crate::studio::thread_projection::project_runtime(
                 &id,
                 snapshot,
                 thread.updated_at,
@@ -197,9 +191,10 @@ impl LiveOwner {
                 &thread,
                 &config.config,
             )?;
+            runtime.usage.has_incomplete_usage |=
+                display.incomplete_usage || display.committed_usage.is_none();
             let runtime_published = Some(runtime);
             let model_route_published = model_route;
-            let last_turn_published = slot.last_turn().map(|turn| (*turn).clone());
             let mut owner = Self {
                 history_reader,
                 native_directory: state.native_directory.clone(),
@@ -214,13 +209,14 @@ impl LiveOwner {
                 binding,
                 activity_published: None,
                 runtime_published,
-                calls,
-                committed_usage,
-                committed_usage_revision,
+                committed_usage: display.committed_usage.cloned(),
+                incomplete_usage: display.incomplete_usage || display.committed_usage.is_none(),
                 model_route_published,
                 storage_published,
-                last_turn_published,
                 displayed_owner_revision: None,
+                terminal_display_dirty: false,
+                #[cfg(test)]
+                test_worker: state.clone(),
                 meta_revision: 1,
                 channel,
                 thread,
@@ -368,11 +364,6 @@ impl LiveOwner {
             .await;
         }
         self.complete_handoff();
-        let latest_last_turn = self.slot.last_turn().map(|turn| (*turn).clone());
-        if latest_last_turn != self.last_turn_published {
-            self.last_turn_published = latest_last_turn;
-            self.publish_session_meta(snapshot)?;
-        }
         Ok(())
     }
 
@@ -531,7 +522,7 @@ impl LiveOwner {
         if let Some(turn) =
             crate::studio::thread_projection::prepared_terminal_turn(&pending.prepared)
         {
-            self.slot.set_last_turn(Arc::new(turn));
+            self.terminal_display_dirty |= self.slot.set_last_turn(turn);
         }
         let terminal = pending.terminal;
         if let Some(terminal) = terminal {
@@ -615,48 +606,64 @@ impl LiveOwner {
         Ok(())
     }
 
-    pub(super) async fn publish_display(
+    pub(super) fn publish_display(
         &mut self,
         snapshot: &ThreadSnapshot,
         display: &DisplayInputs<'_>,
     ) {
-        let result = std::panic::AssertUnwindSafe(self.stream(snapshot, display))
-            .catch_unwind()
-            .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("Thread display projection panicked")));
+        #[cfg(test)]
+        self.test_worker
+            .display_passes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = self.stream(snapshot, display);
+            if result.is_err() {
+                self.publish_storage(snapshot, display.history);
+            }
+            result
+        }))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("Thread display projection panicked")));
         if let Err(error) = result {
             tracing::warn!(thread_id = self.thread.id, %error, "could not publish Thread display");
-            self.publish_storage(snapshot, display.history);
+            self.displayed_owner_revision = None;
         }
     }
 
-    async fn stream(
-        &mut self,
-        snapshot: &ThreadSnapshot,
-        display: &DisplayInputs<'_>,
-    ) -> Result<()> {
+    fn stream(&mut self, snapshot: &ThreadSnapshot, display: &DisplayInputs<'_>) -> Result<()> {
         let owner_changed = self.displayed_owner_revision != Some(snapshot.observation_revision);
-        let usage_changed = display
-            .committed_usage_revision
-            .is_some_and(|revision| Some(revision) != self.committed_usage_revision)
-            || self
-                .runtime_published
-                .as_ref()
-                .and_then(|runtime| runtime.live_usage.as_ref())
-                != display.live_usage;
+        let usage_changed = display.committed_usage.is_some()
+            && display.committed_usage != self.committed_usage.as_ref();
+        let incomplete_usage = display.incomplete_usage || display.committed_usage.is_none();
+        let live_usage_changed = self
+            .runtime_published
+            .as_ref()
+            .and_then(|runtime| runtime.live_usage.as_ref())
+            != display.live_usage;
         let model_changed = self
             .model_updates
             .as_ref()
             .is_some_and(|updates| *updates.borrow() != self.qualification_revision);
-        let runtime_dirty = owner_changed || usage_changed || model_changed;
+        let runtime_dirty = owner_changed
+            || usage_changed
+            || model_changed
+            || live_usage_changed
+            || incomplete_usage != self.incomplete_usage;
         if runtime_dirty {
-            self.observe_runtime(snapshot, display).await?;
+            if usage_changed {
+                self.committed_usage = display.committed_usage.cloned();
+            }
+            self.incomplete_usage = incomplete_usage;
+            self.observe_runtime(snapshot, display)?;
         }
         if owner_changed {
             self.observe_activity(snapshot);
         }
-        if self.update_storage(snapshot, display.history) || runtime_dirty {
+        if self.update_storage(snapshot, display.history)
+            || runtime_dirty
+            || self.terminal_display_dirty
+        {
             self.publish_session_meta(snapshot)?;
+            self.terminal_display_dirty = false;
         }
         self.displayed_owner_revision = Some(snapshot.observation_revision);
         Ok(())
@@ -674,7 +681,7 @@ impl LiveOwner {
         std::future::pending::<()>().await;
     }
 
-    async fn observe_runtime(
+    fn observe_runtime(
         &mut self,
         snapshot: &ThreadSnapshot,
         display: &DisplayInputs<'_>,
@@ -683,25 +690,7 @@ impl LiveOwner {
             .runtime_published
             .as_ref()
             .map_or(self.thread.updated_at, |runtime| runtime.updated_at);
-        // Per-Thread pricing details retain information such as cache savings. Only the
-        // owning Agent's committed statistics revision can invalidate this narrow read.
-        if let Some(revision) = display.committed_usage_revision
-            && Some(revision) != self.committed_usage_revision
-        {
-            match self.calls.thread_usage(&self.thread.id).await {
-                Ok(usage) => {
-                    self.committed_usage = usage;
-                    self.committed_usage_revision = Some(revision);
-                }
-                Err(error) => {
-                    tracing::warn!(thread_id = self.thread.id, %error, "could not refresh committed call usage")
-                }
-            }
-        }
-        let usage = crate::studio::thread_projection::conversation_usage(
-            &self.committed_usage,
-            &snapshot.usage_summary,
-        );
+        let usage = usage_for_display(self.committed_usage.as_deref(), snapshot);
         let mut runtime = crate::studio::thread_projection::project_runtime(
             &self.thread.id,
             snapshot,
@@ -710,6 +699,7 @@ impl LiveOwner {
         )?;
         let mut model_route = crate::studio::model_route::projected(snapshot)?;
         runtime.live_usage = display.live_usage.cloned();
+        runtime.usage.has_incomplete_usage |= self.incomplete_usage;
         let previous_model = self.model_route_published.as_ref();
         let same_model = match (previous_model, model_route.as_ref()) {
             (Some(previous), Some(current)) => {
@@ -788,17 +778,25 @@ impl LiveOwner {
     }
 
     fn publish_session_meta(&mut self, snapshot: &ThreadSnapshot) -> Result<()> {
+        #[cfg(test)]
+        if self.terminal_display_dirty
+            && self
+                .test_worker
+                .fail_terminal_display
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.test_worker
+                .terminal_display_failures
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            anyhow::bail!("injected post-handoff metadata failure");
+        }
         self.meta_revision = self.meta_revision.saturating_add(1);
         let active_turn = crate::studio::thread_projection::project_active_turn(
             &self.thread.id,
             snapshot,
             crate::studio::unix_seconds(),
         )?;
-        let last_turn = self
-            .slot
-            .last_turn()
-            .map(|turn| (*turn).clone())
-            .or_else(|| self.last_turn_published.clone());
+        let last_turn = self.slot.last_turn().as_deref().cloned();
         let interactions = project_interactions(&self.thread.id, snapshot)?;
         let pending_interaction_count = u32::try_from(interactions.len()).unwrap_or(u32::MAX);
         let plan = self
@@ -824,10 +822,7 @@ impl LiveOwner {
             active_turn,
             last_turn,
             activity: self.activity_published.clone(),
-            usage: crate::studio::thread_projection::conversation_usage(
-                &self.committed_usage,
-                &snapshot.usage_summary,
-            ),
+            usage: usage_for_display(self.committed_usage.as_deref(), snapshot),
             context_metrics,
             model_route: self.model_route_published.clone(),
             runtime: self.runtime_published.clone(),
@@ -840,6 +835,31 @@ impl LiveOwner {
         };
         self.bus.update_session_meta(meta);
         Ok(())
+    }
+}
+
+fn usage_for_display(committed: Option<&UsageSummary>, snapshot: &ThreadSnapshot) -> UsageSummary {
+    match committed {
+        Some(committed) => {
+            crate::studio::thread_projection::conversation_usage(committed, &snapshot.usage_summary)
+        }
+        None => {
+            let missing = UsageSummary {
+                pricing: any_agent::thread::UsagePricingSummary {
+                    standard: any_agent::thread::UsageCostSummary {
+                        incomplete: true,
+                        ..Default::default()
+                    },
+                    actual: any_agent::thread::UsageCostSummary {
+                        incomplete: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            crate::studio::thread_projection::conversation_usage(&missing, &snapshot.usage_summary)
+        }
     }
 }
 

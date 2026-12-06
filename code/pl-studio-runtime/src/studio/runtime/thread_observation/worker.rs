@@ -4,7 +4,7 @@ use super::directory;
 use super::live_owner::{DisplayInputs, HandoffMode, LiveOwner, PendingHandoff};
 use super::registry::ObservationServices;
 use super::slot::ObservationSlot;
-use crate::studio::runtime::statistics::{AgentStatisticsEvent, AgentStatisticsSubscription};
+use crate::studio::runtime::statistics::{ThreadStatisticsFrame, ThreadStatisticsObservation};
 use crate::studio::storage::thread_writer::HistoryChannel;
 use crate::{ThreadRuntimeLiveUsage, ThreadRuntimeUsageState};
 use any_agent::thread::{
@@ -62,6 +62,12 @@ pub(in crate::studio::runtime) struct Progress {
 pub(super) struct WorkerState {
     #[cfg(test)]
     pub(super) projection_passes: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(super) display_passes: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(super) fail_terminal_display: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(super) terminal_display_failures: std::sync::atomic::AtomicUsize,
     /// Frozen at observer installation, before any asynchronous history preparation can finish late.
     pub(super) native_directory: Option<crate::studio::product_event_bus::NativeAgentObservation>,
     pub(super) deletion: tokio_util::sync::CancellationToken,
@@ -138,8 +144,8 @@ pub(super) async fn run(
     let mut updates = thread.subscribe();
     // 实时用量只来自唯一统计服务的 Agent 快照（它拥有每个 Native 执行的低层转发任务）；
     // 目录暂不认识该 thread 或服务已关闭时没有实时用量，不阻塞投影。
-    let mut agent_statistics: Option<AgentStatisticsSubscription> = None;
-    let mut statistics: Option<Arc<AgentStatisticsSnapshot>> = None;
+    let mut agent_statistics: Option<ThreadStatisticsObservation> = None;
+    let mut statistics: Option<ThreadStatisticsFrame> = None;
     let mut statistics_closed = false;
     let mut handoff = state.channel.subscribe();
     let mut current = updates
@@ -200,16 +206,8 @@ pub(super) async fn run(
             None
         };
         if agent_statistics.is_none() && !statistics_closed {
-            match worker
-                .services
-                .statistics
-                .subscribe_thread(&worker.id)
-                .await
-            {
-                Ok(Some(mut subscription)) => {
-                    statistics = subscription.take_baseline();
-                    agent_statistics = Some(subscription);
-                }
+            match worker.services.statistics.observe_thread(&worker.id) {
+                Ok(Some(subscription)) => agent_statistics = Some(subscription),
                 Ok(None) => {}
                 Err(crate::studio::runtime::statistics::StatisticsQueryError::Closed) => {
                     statistics_closed = true;
@@ -225,12 +223,13 @@ pub(super) async fn run(
         }
         let rate = statistics
             .as_ref()
-            .and_then(|statistics| live_usage(&current, statistics));
+            .and_then(|statistics| live_usage(&current, &statistics.statistics));
         let display = DisplayInputs {
             history: &history,
-            committed_usage_revision: statistics
-                .as_ref()
-                .map(|snapshot| snapshot.committed_revision),
+            committed_usage: statistics.as_ref().and_then(|frame| frame.usage.as_ref()),
+            incomplete_usage: statistics.as_ref().is_some_and(|frame| {
+                frame.statistics.health.read_failed || frame.statistics.health.statistics_gap
+            }),
             live_usage: rate.as_ref(),
         };
         let mut result = std::panic::AssertUnwindSafe(worker.project(&current, products, &display))
@@ -361,7 +360,7 @@ pub(super) async fn run(
                 // Archive faults do not revoke the original Current publisher. Its latest RAM
                 // preview and State keep following this physical owner without a history read.
                 if let Some(live) = worker.live.as_mut() {
-                    live.publish_display(&current, &display).await;
+                    live.publish_display(&current, &display);
                     live.retained
                         .projection
                         .confirm_sources(history.committed_sequence);
@@ -404,25 +403,11 @@ pub(super) async fn run(
                         None => std::future::pending::<()>().await,
                     }
                 } => {}
-                event = async {
-                    let subscription = agent_statistics.as_mut()?;
-                    Some(subscription.next().await)
-                }, if agent_statistics.is_some() => {
-                    match event {
-                        Some(Ok(Some(AgentStatisticsEvent::Snapshot(snapshot)))) => {
-                            statistics = Some(snapshot);
-                        }
-                        Some(Ok(Some(AgentStatisticsEvent::Deleted { .. })))
-                        | Some(Ok(None))
-                        | None => {
-                            agent_statistics = None;
-                            statistics = None;
-                        }
-                        Some(Err(error)) => {
-                            tracing::debug!(%error, thread = %worker.id, "agent statistics subscription failed");
-                            agent_statistics = None;
-                            statistics = None;
-                        }
+                event = async { agent_statistics.as_mut()?.next().await }, if agent_statistics.is_some() => {
+                    statistics = event;
+                    if statistics.is_none() {
+                        agent_statistics = None;
+                        statistics_closed = true;
                     }
                 }
                 update = updates.next_shared() => {
@@ -456,15 +441,17 @@ pub(super) async fn run(
                 let history = handoff.borrow().clone();
                 let live_usage = statistics
                     .as_ref()
-                    .and_then(|statistics| live_usage(&current, statistics));
+                    .and_then(|statistics| live_usage(&current, &statistics.statistics));
                 let display = DisplayInputs {
                     history: &history,
-                    committed_usage_revision: statistics
-                        .as_ref()
-                        .map(|snapshot| snapshot.committed_revision),
+                    committed_usage: statistics.as_ref().and_then(|frame| frame.usage.as_ref()),
+                    incomplete_usage: statistics.as_ref().is_some_and(|frame| {
+                        frame.statistics.health.read_failed
+                            || frame.statistics.health.statistics_gap
+                    }),
                     live_usage: live_usage.as_ref(),
                 };
-                live.publish_display(&current, &display).await;
+                live.publish_display(&current, &display);
             }
         }
     }
@@ -673,7 +660,7 @@ impl ProjectionWorker {
         let live = live
             .as_mut()
             .expect("live projection owner was just installed");
-        live.publish_display(snapshot, display).await;
+        live.publish_display(snapshot, display);
         live.first_send &= *continuous;
         // The projection owner is the single producer of realtime content: it folds every admitted
         // fact exactly once, publishes it into the shared session and broadcasts the typed change,
@@ -748,6 +735,9 @@ impl ProjectionWorker {
         live.retained
             .projection
             .confirm_sources(display.history.committed_sequence);
+        if live.terminal_display_is_dirty() {
+            live.publish_display(snapshot, display);
+        }
         if !products {
             return Ok(());
         }

@@ -123,7 +123,7 @@ impl CallsStore {
     }
 }
 
-async fn read_thread_usage(
+pub(super) async fn read_thread_usage(
     db: &impl ConnectionTrait,
     thread_id: &str,
 ) -> Result<any_agent::thread::UsageSummary> {

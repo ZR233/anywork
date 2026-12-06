@@ -149,6 +149,111 @@ impl Fixture {
     }
 }
 
+#[tokio::test]
+async fn failed_thread_statistics_reads_keep_the_scope_and_retry_while_idle() -> Result<()> {
+    use crate::studio::storage::calls::{CallIdentity, native_call_fixture};
+    use any_agent::thread::ApiCallEventSink;
+
+    let target = member("stats-session", "stats-agent", "stats-thread", "stats-root");
+    let other = member("other-session", "other-agent", "other-thread", "other-root");
+    let fixture = fixture(&[target.clone(), other.clone()]).await?;
+    let thread = target.thread_id.as_str();
+    let projection = &fixture.service.inner.projection;
+    let mut unrelated = fixture
+        .service
+        .observe_thread(other.thread_id.as_str())?
+        .context("known unrelated thread")?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while unrelated
+            .next()
+            .await
+            .context("unrelated observation closed")?
+            .usage
+            .is_none()
+        {}
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    let mut observation = {
+        fixture
+            .service
+            .set_thread_read_control(thread, NativeReadControl::Fail);
+        fixture
+            .service
+            .observe_thread(thread)?
+            .context("known target")?
+    };
+    let observed = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut failures = 0;
+        loop {
+            let frame = observation
+                .next()
+                .await
+                .context("statistics observation ended")?;
+            if frame.statistics.health.read_failed {
+                assert!(
+                    frame.usage.is_none(),
+                    "a failed baseline must not present zero"
+                );
+                failures += 1;
+            }
+            if let Some(usage) = frame.usage {
+                assert_eq!(usage.totals.inference_count, 0);
+                assert!(failures > 0, "baseline failure must be observable");
+                break;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?;
+    observed?;
+    let reads_after_baseline = projection.reads();
+    let calls = fixture.store.calls();
+    let sink = calls.native_call_sink_for_agent(
+        target.root_thread_id.as_str(),
+        thread,
+        None,
+        Some(CallIdentity::new(
+            target.storage_key(),
+            "stats-test-instance",
+        )?),
+    );
+    fixture
+        .service
+        .set_thread_read_control(thread, NativeReadControl::Fail);
+    sink.publish(native_call_fixture("after-baseline", 10, 0.25)?);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut saw_failure = false;
+        loop {
+            let frame = observation
+                .next()
+                .await
+                .context("statistics observation ended")?;
+            if frame.statistics.health.read_failed {
+                let usage = frame.usage.as_ref().context("last successful value")?;
+                assert_eq!(usage.totals.inference_count, 0);
+                assert_eq!(frame.statistics.committed_revision, 0);
+                saw_failure = true;
+            }
+            if frame
+                .usage
+                .as_ref()
+                .is_some_and(|usage| usage.totals.inference_count == 1)
+            {
+                assert!(!frame.statistics.health.read_failed);
+                assert!(saw_failure, "the committed read failure must be observable");
+                break;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(projection.reads() - reads_after_baseline, 2);
+    drop(observation);
+    drop(unrelated);
+    fixture.close().await
+}
+
 /// 等唯一 writer 处理到已受理水位；受理入口同步分配 ticket。
 async fn settle(store: &StudioStore) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -2097,19 +2202,16 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
     assert_eq!(collected.context_used_tokens, Some(116));
 
     // 目录是 thread → Agent 的权威解析：按 thread 订阅得到同一前台状态；未知 thread 不伪造订阅。
-    assert!(
-        fixture
-            .service
-            .subscribe_thread("thread-unknown")
-            .await?
-            .is_none()
-    );
+    assert!(fixture.service.observe_thread("thread-unknown")?.is_none());
     let mut subscription = fixture
         .service
-        .subscribe_thread(member.thread_id.as_str())
-        .await?
+        .observe_thread(member.thread_id.as_str())?
         .expect("directory member");
-    let observed = next_snapshot(&mut subscription).await?;
+    let observed = subscription
+        .next()
+        .await
+        .context("thread baseline")?
+        .statistics;
     let active = observed.active.as_ref().expect("foreground state");
     assert!(rate_is(active, 8, 100));
     assert_eq!(active.context_used_tokens, Some(116));
@@ -2129,7 +2231,18 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
     fixture.service.end_native_execution(&execution).await;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(snapshot.active.is_none());
-    let cleared = wait_for(&mut subscription, |snapshot| snapshot.active.is_none()).await?;
+    let cleared = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = subscription
+                .next()
+                .await
+                .context("thread statistics ended")?;
+            if frame.statistics.active.is_none() {
+                break Ok::<_, anyhow::Error>(frame.statistics);
+            }
+        }
+    })
+    .await??;
     assert!(cleared.active.is_none());
     assert!(!cleared.health.live_gap);
     assert!(

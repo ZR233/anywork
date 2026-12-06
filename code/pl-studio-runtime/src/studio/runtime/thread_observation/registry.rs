@@ -466,6 +466,12 @@ impl ThreadObservations {
         let state = Arc::new(WorkerState {
             #[cfg(test)]
             projection_passes: Default::default(),
+            #[cfg(test)]
+            display_passes: Default::default(),
+            #[cfg(test)]
+            fail_terminal_display: Default::default(),
+            #[cfg(test)]
+            terminal_display_failures: Default::default(),
             native_directory: self.0.projector.events.begin_native_observation(&id),
             deletion: Default::default(),
             join_failure: Default::default(),

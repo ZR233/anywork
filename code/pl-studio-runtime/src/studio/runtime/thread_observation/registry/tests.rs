@@ -13,6 +13,138 @@ pub(super) struct SourceSelectionPause {
 }
 
 #[tokio::test]
+async fn terminal_history_and_current_close_while_display_and_statistics_are_failed() -> Result<()>
+{
+    use crate::config::{ConfigPaths, ConfigStore};
+    use crate::studio::runtime::discovery_fixture;
+    use crate::studio::runtime::statistics::NativeReadControl;
+    use any_agent::context::ContextContent;
+    use any_agent::thread::{ModelStepLimit, TurnInput, TurnOutcome};
+    use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let endpoint = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesHttp,
+        "terminal-cut",
+        0,
+        Reply::Sse(responses_text(
+            "saved response",
+            "response-id",
+            "standalone-model",
+        )),
+    )])
+    .await?;
+    let config = discovery_fixture::configuration(&endpoint)?;
+    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let entered = CancellationToken::new();
+    let resume = CancellationToken::new();
+    let id = "terminal-display-fault";
+    runtime.statistics().set_thread_read_control(
+        id,
+        NativeReadControl::Pause {
+            entered: entered.clone(),
+            resume: resume.clone(),
+        },
+    );
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let project = runtime.open_project(&workspace).await?;
+        runtime
+            .create_thread_with_id(id, &project.id, "Terminal observation")
+            .await?;
+        let owner = runtime.ensure_thread_owner(id).await?;
+        entered.cancelled().await;
+        runtime.synchronize_thread_observation(id).await?;
+        let current_writer = runtime
+            .store
+            .thread_persistence()
+            .conversation_store(id)
+            .and_then(|store| store.registered_current_writer())
+            .context("Current writer was registered")?;
+        let observer = runtime
+            .thread_observations
+            .observations(Some(id))
+            .pop()
+            .context("reliable observer was installed")?
+            .1;
+        observer
+            .state
+            .fail_terminal_display
+            .store(true, Ordering::Relaxed);
+        let completion = owner
+            .run_turn(TurnInput {
+                turn_id: "terminal-cut".into(),
+                attempt_prefix: "terminal-cut".into(),
+                content: vec![ContextContent::Text {
+                    text: "terminal-cut".into(),
+                }],
+                max_model_steps: ModelStepLimit::Unlimited,
+                cancellation: CancellationToken::new(),
+            })
+            .await?;
+        assert_eq!(completion.outcome, TurnOutcome::Completed);
+        runtime.synchronize_thread_observation(id).await?;
+        assert!(
+            observer
+                .state
+                .terminal_display_failures
+                .load(Ordering::Relaxed)
+                > 0
+        );
+        runtime.require_session(id)?.close(id).await?;
+        let progress = observer.state.progress.borrow().clone();
+        assert!(progress.finished);
+        assert!(progress.error.is_none());
+        assert!(progress.handoff > 0);
+        assert!(
+            observer
+                .state
+                .channel
+                .subscribe()
+                .borrow()
+                .committed_sequence
+                >= progress.handoff
+        );
+        assert!(
+            !resume.is_cancelled(),
+            "the scoped statistics read must still be blocked"
+        );
+        let path = runtime.store.registered_session_paths(id)?.current_file();
+        let saved =
+            any_agent::thread::current::ThreadCurrent::from_json(&std::fs::read(path)?, id)?;
+        assert_eq!(saved.state.lifecycle, ThreadLifecycle::Closed);
+        assert!(saved.state.execution.is_none());
+        let final_save = current_writer.snapshot();
+        assert_eq!(
+            final_save.lifecycle,
+            crate::agent_host::current_writer::CurrentLifecycle::Closed
+        );
+        assert!(!final_save.observer_registered);
+        assert!(!final_save.dirty);
+        assert_eq!(
+            final_save
+                .receipt
+                .context("final Current save receipt")?
+                .snapshot_revision,
+            saved.snapshot_revision
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    resume.cancel();
+    let shutdown = runtime.shutdown_runtime().await;
+    let requests = endpoint.finish().await;
+    result??;
+    shutdown?;
+    requests?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -> Result<()> {
     use crate::studio::storage::calls::{CallAgentKey, CallIdentity, native_call_fixture};
     use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
@@ -51,7 +183,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                 thread_id: pl_protocol::ThreadId::new("ledger-thread")?,
                 parent_agent_id: None,
             };
-            let (mut entry, _, _) = DirectoryDelta::register_session_with_identity(
+            let (entry, _, _) = DirectoryDelta::register_session_with_identity(
                 SessionDirectoryUpsert {
                     session_id: identity.session_id.to_string(),
                     workspace_id: &project.id,
@@ -64,9 +196,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                 identity.clone(),
                 crate::studio::unix_seconds(),
             )?;
-            seed.session_upserts.append(&mut entry.session_upserts);
-            seed.agent_upserts.append(&mut entry.agent_upserts);
-            runtime.agent_facility.product_events.commit_directory(seed).await?;
+            runtime.agent_facility.product_events.commit_directory(entry).await?;
 
             let target = identity.thread_id.as_str();
             let mut pins = vec![runtime.residency.pin_many([target.to_owned()])];
@@ -90,6 +220,9 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                 .await??;
                 host.flush().await?;
             }
+            // Seed cold rows after the fixture's owners have bound their workspace. The measured
+            // commit still sees the full directory; fixture creation need not repeat that work.
+            runtime.agent_facility.product_events.commit_directory(seed).await?;
             runtime.thread_observations.synchronize(None).await?;
             let feed = runtime.open_conversation_feed(target, 8).await?;
             let expected_owner_revision = owner.snapshot_shared().observation_revision;
@@ -110,7 +243,10 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                 observations
                     .iter()
                     .filter(|(id, _)| id != target)
-                    .map(|(_, observation)| observation.state.projection_passes.load(Ordering::Relaxed))
+                    .map(|(_, observation)| (
+                        observation.state.projection_passes.load(Ordering::Relaxed),
+                        observation.state.display_passes.load(Ordering::Relaxed),
+                    ))
                     .collect::<Vec<_>>()
             };
             let others_before = passes();
