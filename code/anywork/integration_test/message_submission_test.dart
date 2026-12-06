@@ -524,7 +524,7 @@ void main() {
               'outcome': item.outcome,
               'finalTurnDelivery': item.isFinalTurnDelivery,
               'textLength': item.text.length,
-              'bodyBytes': item.bodyRef?.byteLength,
+              'resourceBytes': item.contentRef?.bytes,
               'containsFirstReply': item.text.contains(_firstReply),
               'containsSecondReply': item.text.contains(_secondReply),
             },
@@ -909,26 +909,22 @@ class _SubmissionConversationFeed implements ConversationFeedHandle {
   }) => original.readWorkMemberDetail(reference: reference, cursor: cursor);
 
   @override
-  Future<TimelineContentPage> readEventContents({
-    required String catalog,
-    String? cursor,
-    List<String> keys = const [],
-  }) => original.readEventContents(catalog: catalog, cursor: cursor);
-
-  @override
   Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
       original.readBoundaryDetail(eventId: eventId);
 
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
-  }) => original.readBodyWindow(
-    reference: reference,
+  }) => original.readResourceWindow(
+    threadId: threadId,
+    resourceId: resourceId,
     offset: offset,
     maxBytes: maxBytes,
   );
+
   @override
   Future<SessionDetailWindow> readSessionDetail({
     required SessionDetailKind kind,

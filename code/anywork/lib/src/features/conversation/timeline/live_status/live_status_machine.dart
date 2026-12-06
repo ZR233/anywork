@@ -164,7 +164,6 @@ abstract final class LiveStatusMachine {
               resultPreview:
                   _nonEmpty(task.outputPreview) ?? tool.resultPreview,
               payloadJson: tool.payloadJson,
-              bodies: tool.bodies,
               waitJson: tool.waitJson,
               startedAtMs: tool.startedAtMs ?? task.startedAtMs,
               finishedAtMs: null,
@@ -192,7 +191,6 @@ abstract final class LiveStatusMachine {
           arguments: null,
           resultPreview: _nonEmpty(task.outputPreview),
           payloadJson: '{}',
-          bodies: const [],
           startedAtMs: task.startedAtMs,
           finishedAtMs: null,
         ),

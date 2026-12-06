@@ -30,14 +30,18 @@ abstract interface class ConversationFeedHandle {
     required String reference,
     String? cursor,
   });
-  Future<TimelineContentPage> readEventContents({
-    required String catalog,
-    String? cursor,
-    List<String> keys = const [],
-  });
   Future<TimelineItem> readBoundaryDetail({required String eventId});
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+
+  /// Reads one bounded window of a thread-visible resource.
+  ///
+  /// Native FRB resolves this operation by [threadId], not by the feed handle;
+  /// closing the feed does not revoke it while the runtime remains open.
+  ///
+  /// The resource ID is the only input identity: callers cannot supply a media type, size or
+  /// path. Advance the cursor by the actually returned byte length, never by [maxBytes].
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
   });

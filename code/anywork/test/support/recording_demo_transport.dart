@@ -93,7 +93,8 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   final detailRequests = <(String, String?)>[];
   Future<WorkMemberDetail> Function(String, String?)? onReadWorkMember;
 
-  final bodyRequests = <({BodyRef reference, int offset, int maxBytes})>[];
+  final resourceRequests =
+      <({String threadId, String resourceId, int offset, int maxBytes})>[];
   final sessionDetailRequests =
       <({SessionDetailKind kind, int offset, int maxBytes})>[];
   final resetRequests = <int>[];
@@ -107,8 +108,13 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
     String? cursor,
   )?
   onLoadMembers;
-  Future<BodyWindow> Function(BodyRef reference, int offset, int maxBytes)?
-  onReadBody;
+  Future<ResourceWindow> Function(
+    String threadId,
+    String resourceId,
+    int offset,
+    int maxBytes,
+  )?
+  onReadResource;
   Future<TimelineReset> Function(int limit)? onReset;
   TimelineReset Function(TimelineReset patch)? mapReset;
   Future<void> Function()? beforeClose;
@@ -237,31 +243,26 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   }
 
   @override
-  Future<TimelineContentPage> readEventContents({
-    required String catalog,
-    String? cursor,
-    List<String> keys = const [],
-  }) => inner.readEventContents(catalog: catalog, cursor: cursor);
-
-  @override
   Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
       inner.readBoundaryDetail(eventId: eventId);
 
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
   }) async {
-    _checkOpen();
-    bodyRequests.add((
-      reference: reference,
+    resourceRequests.add((
+      threadId: threadId,
+      resourceId: resourceId,
       offset: offset,
       maxBytes: maxBytes,
     ));
-    return onReadBody?.call(reference, offset, maxBytes) ??
-        inner.readBodyWindow(
-          reference: reference,
+    return onReadResource?.call(threadId, resourceId, offset, maxBytes) ??
+        inner.readResourceWindow(
+          threadId: threadId,
+          resourceId: resourceId,
           offset: offset,
           maxBytes: maxBytes,
         );

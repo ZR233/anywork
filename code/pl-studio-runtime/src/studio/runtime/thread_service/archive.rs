@@ -566,7 +566,9 @@ impl StudioRuntime {
             "{}",
             binding.mismatch
         );
-        clean_host_temp(binding.host_session, binding.host_temp).await
+        clean_host_temp(binding.host_session, binding.host_temp).await?;
+        self.store.forget_resources_at(&current.resources_dir());
+        Ok(())
     }
 
     pub(super) async fn archive_published(

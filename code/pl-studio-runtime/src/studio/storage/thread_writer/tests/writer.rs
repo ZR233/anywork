@@ -365,9 +365,13 @@ async fn assert_saved_tool_payload_is_queryable(
     assert_eq!(status.committed_sequence, 0);
     assert_eq!(channel.handoff_ticket(), 0);
     assert!(
-        crate::studio::storage::tool_task::read(&history.reader(), &task.id)
-            .await?
-            .is_none()
+        crate::studio::storage::tool_task::read(
+            &history.reader(),
+            &fixture.sink.0.resources,
+            &task.id
+        )
+        .await?
+        .is_none()
     );
     assert!(
         fixture
@@ -441,12 +445,13 @@ async fn assert_saved_tool_payload_is_queryable(
         crate::history::HistoryLimits::default(),
     )
     .await?;
-    let saved = crate::studio::storage::tool_task::read(&reader, &task.id)
-        .await?
-        .context("completed task must be read from its original History fact")?;
+    let saved =
+        crate::studio::storage::tool_task::read(&reader, &fixture.sink.0.resources, &task.id)
+            .await?
+            .context("completed task must be read from its original History fact")?;
     assert_eq!(saved.task, task);
     assert_eq!(
-        crate::studio::storage::tool_task::read(&reader, &task.call_id)
+        crate::studio::storage::tool_task::read(&reader, &fixture.sink.0.resources, &task.call_id)
             .await?
             .unwrap()
             .task,
@@ -454,7 +459,7 @@ async fn assert_saved_tool_payload_is_queryable(
     );
     assert_delivery(&saved.delivery.context("complete original tool delivery")?)?;
     assert!(
-        crate::studio::storage::tool_task::read(&reader, "task:unknown")
+        crate::studio::storage::tool_task::read(&reader, &fixture.sink.0.resources, "task:unknown")
             .await?
             .is_none()
     );
@@ -534,10 +539,14 @@ async fn resume_feedback_uses_operation_sources_and_immutable_original_receipts(
                 },
             )
             .await?;
-        let bytes =
-            crate::history::read_event_body_bytes(&reader, &detail, "payload", Some(64 * 1024))
-                .await?
-                .context("immutable resume payload")?;
+        let document: serde_json::Value = serde_json::from_str(&detail.payload_json)?;
+        let bytes = crate::studio::history_resources::read_material(
+            &fixture.sink.0.resources,
+            &document["content"]["payload"],
+            Some(64 * 1024),
+        )
+        .await?
+        .context("immutable resume payload")?;
         let payload: any_agent::context::OpaquePayload = serde_json::from_slice(&bytes)?;
         assert_eq!(payload.format(), "pl.core.resume-operation");
         let saved: ContinuationOperation = serde_json::from_str(payload.content())?;
@@ -682,8 +691,8 @@ async fn reprojecting_an_unchanged_effect_keeps_semantics_before_admission() -> 
         .iter()
         .zip(second.history_events.iter())
     {
-        // Body UUIDs are minted at admission. Fresh projection passes must retain the same
-        // event semantics, while the SQL retry regression below protects the frozen identity.
+        // Fresh projection passes must retain the same event semantics. The SQL retry
+        // regression below also protects the exact immutable event and resource identities.
         assert_eq!(first.event_id, second.event_id);
         assert_eq!(first.kind, second.kind);
         assert_eq!(first.timeline_role, second.timeline_role);
@@ -696,25 +705,14 @@ async fn reprojecting_an_unchanged_effect_keeps_semantics_before_admission() -> 
             (Some(first_json), Some(second_json)) => assert_eq!(first_json, second_json),
             _ => assert_eq!(first.payload_json, second.payload_json),
         }
-        assert_eq!(first.bodies.len(), second.bodies.len());
-        for (first, second) in first.bodies.iter().zip(second.bodies.iter()) {
-            assert_eq!(first.body_key, second.body_key);
-            assert_eq!(first.role, second.role);
-            match (
-                normalized_event_body(&first.bytes),
-                normalized_event_body(&second.bytes),
-            ) {
-                (Some(first), Some(second)) => assert_eq!(first, second),
-                _ => assert_eq!(first.bytes, second.bytes),
-            }
-        }
     }
     fixture.sink.0.channel.stop_and_join_for_deletion().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() -> Result<()> {
+async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_resource_refs() -> Result<()>
+{
     let id = "batch-atomic-retry";
     let mut fixture = Fixture::new(id).await?;
     let first = visible_input_ticket(id, 1, "input-1")?;
@@ -787,8 +785,7 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() 
         .map(|event| {
             let event_id = event.event_id.clone();
             let payload_json = event.payload_json.clone();
-            let body_id = event.bodies.first().map(|body| body.body_id.clone());
-            (event_id, payload_json, body_id)
+            (event_id, payload_json)
         })
         .collect();
     db.execute_unprepared("DROP TRIGGER reject_third_effect")
@@ -804,7 +801,7 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() 
     }
     assert_eq!(lock_progress(&fixture.sink.0).durable, 3);
 
-    for (event_id, payload_json, _body_id) in originals {
+    for (event_id, payload_json) in originals {
         let event = reader
             .read_event(
                 event_id,
@@ -1329,6 +1326,9 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
         channel.clone(),
         None,
         Some(IsolatedHistory {
+            resources: crate::resource_store::FileResourceStore::new(
+                directory.path().join("resources"),
+            ),
             epoch: thread.runtime_epoch(),
             files: None,
             completion: None,
@@ -1387,6 +1387,9 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
         channel.clone(),
         None,
         Some(IsolatedHistory {
+            resources: crate::resource_store::FileResourceStore::new(
+                directory.path().join("resources"),
+            ),
             epoch: restored.runtime_epoch(),
             files: None,
             completion: None,
@@ -1463,7 +1466,12 @@ async fn external_inbox_original_survives_ack_and_cold_window_release() -> Resul
     )
     .await?;
     let owner = AgentHost::start_external(thread.into())?;
-    let channel = ThreadStorageSink::attach_external(history.clone(), &owner).await?;
+    let channel = ThreadStorageSink::attach_external(
+        history.clone(),
+        crate::resource_store::FileResourceStore::new(directory.path().join("resources")),
+        &owner,
+    )
+    .await?;
     let report = ThreadMessage {
         id: "child-report".into(),
         source_id: "child-agent".into(),

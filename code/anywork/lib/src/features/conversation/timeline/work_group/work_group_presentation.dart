@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:anywork_client/models.dart';
 import 'package:flutter/foundation.dart' show immutable, listEquals;
 
+import '../state/chat_item_presentation.dart';
 import '../state/chat_payload_reading.dart';
 import '../state/timeline_feed_projection.dart';
 import 'items/tool_member_item.dart';
@@ -112,8 +113,8 @@ int? historicalToolExitCode(ToolMemberHead head) {
 bool historicalToolPresentsFiles(MemberHeadKind kind) {
   if (kind case ToolMemberHead(
     presentationContract: ShowFilesToolItem.contractId,
-    :final preview,
     :final status,
+    :final preview,
   )) {
     return ShowFilesToolItem.presentsFiles(
       status,
@@ -224,16 +225,27 @@ bool _terminal(String status) => const {
 bool _canPresentTerminal(WorkGroupToolCall member) {
   if (!_terminal(member.status)) return false;
   final item = timelineFeedMember(member);
+  if (item.compatibility != ChatItemCompatibility.current) {
+    final raw = member.payloadJson.trim();
+    return raw.isEmpty || raw == '{}';
+  }
   final reading = item.toolCard;
   // Lightweight live atoms have no envelope. A malformed full card must stay
   // separate until it can actually expose the forwarding call's details.
-  return !item.data.containsKey('invocation') ||
+  final invocation = item.data['invocation'];
+  if (invocation == null) return !item.data.containsKey('invocation');
+  final meta = item.payload['meta'];
+  final tool = meta is Map ? meta['tool'] : null;
+  final authoredName =
+      (invocation is Map ? chatText(invocation['name']) : null) ??
+      (tool is Map ? chatText(tool['name']) : null);
+  return authoredName?.isNotEmpty == true &&
       reading is DecodedToolCard &&
-          const {
-            'succeeded',
-            'failed',
-            'denied',
-            'cancelled',
-            'interrupted',
-          }.contains(reading.value.statusString);
+      const {
+        'succeeded',
+        'failed',
+        'denied',
+        'cancelled',
+        'interrupted',
+      }.contains(reading.value.statusString);
 }

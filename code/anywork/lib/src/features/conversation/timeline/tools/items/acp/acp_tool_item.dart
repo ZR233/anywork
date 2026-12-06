@@ -307,21 +307,6 @@ class AcpToolItem extends TimelineToolItemAdapter {
       ],
     );
   }
-
-  @override
-  Widget buildWindowBody(
-    TimelineToolItemContext context,
-    String windowText, {
-    required bool isInput,
-    ToolAcceptanceProjection? acceptance,
-  }) => StudioCodeBlock(
-    text: windowText,
-    language: isInput
-        ? context.l10n.timelineToolArguments
-        : context.l10n.timelineToolOutput,
-    horizontalScroll: false,
-    backgroundColor: context.buildContext.colors.surfaceContainerLowest,
-  );
 }
 
 class _AcpToolMetaRow extends StatelessWidget {

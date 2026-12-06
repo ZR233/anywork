@@ -14,6 +14,13 @@ fn bot_err(error: crate::connectors::manager::FeishuError) -> anyhow::Error {
 }
 
 impl StudioRuntime {
+    pub(crate) fn connector_resources_at(
+        &self,
+        root: std::path::PathBuf,
+    ) -> crate::resource_store::FileResourceStore {
+        self.store.resources_at(root)
+    }
+
     pub(crate) async fn connector_skills(
         &self,
         root: &std::path::Path,

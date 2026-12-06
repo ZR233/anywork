@@ -1,16 +1,15 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';
 import '../state/chat_item_presentation.dart';
-import '../state/timeline_display_unit.dart';
-import '../state/tool_data_artifact.dart';
+import '../state/timeline_resource_handoff.dart';
+import '../state/tool_data_value.dart';
 import '../state/tool_presentation.dart';
 import '../widgets/timeline_activity_row.dart';
-import '../widgets/timeline_content_range_view.dart';
+import '../../../../shared/studio_code_block.dart';
+import '../widgets/timeline_resource_reader.dart';
+import '../widgets/timeline_resource_range_view.dart';
 import 'support/tool_detail_values.dart';
 import 'support/tool_status_labels.dart';
 
@@ -324,7 +323,6 @@ class TimelineToolRowSummary {
 class TimelineToolBodyPolicy {
   const TimelineToolBodyPolicy({
     this.requiresJsonObjectArguments = true,
-    this.readsArgumentsWindow = false,
     this.omitSuccessOutput = false,
     this.readsStructuredOutput = true,
     this.requiresAcceptance = false,
@@ -332,9 +330,6 @@ class TimelineToolBodyPolicy {
 
   /// Whether non-empty JSON arguments must decode to a JSON object.
   final bool requiresJsonObjectArguments;
-
-  /// Whether large `tool.arguments` bodies should open a window reader.
-  final bool readsArgumentsWindow;
 
   /// Whether succeeded calls with no rejection omit the `tool.result` window.
   final bool omitSuccessOutput;
@@ -357,19 +352,8 @@ class TimelineToolItemController extends ChangeNotifier {
 
   TimelineToolPresentation _item;
   TimelineToolIcon? _iconOverride;
-  Object _callbackEpoch = Object();
-  ToolDataArtifact? _windowToolData;
-  String? _windowArtifactKey;
-  int? _windowArtifactLength;
-  int _nextArtifactOffset = 0;
-  final BytesBuilder _artifactBytes = BytesBuilder(copy: false);
-
   TimelineToolPresentation get item => _item;
-
-  ToolDataArtifact get toolData => _windowToolData ?? _item.toolData;
-
-  /// Current frame epoch token bound to declared-content callbacks.
-  Object get callbackEpoch => _callbackEpoch;
+  ToolDataArtifact get toolData => _item.toolData;
 
   /// Dynamic icon override set programmatically by this tool or its widgets.
   TimelineToolIcon? get iconOverride => _iconOverride;
@@ -391,147 +375,14 @@ class TimelineToolItemController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Updates the current [TimelineToolPresentation] without retiring state.
-  void updateItem(TimelineToolPresentation nextItem) {
-    final sameArtifactSource =
-        _item.outputArtifactIdentity == nextItem.outputArtifactIdentity &&
-        _sameStrings(_item.outputArtifacts, nextItem.outputArtifacts);
-    if (!sameArtifactSource) _resetToolDataWindow();
-    _item = nextItem;
-    onItemUpdated();
-  }
+  void updateItem(TimelineToolPresentation nextItem) => _item = nextItem;
 
-  static bool _sameStrings(List<String> left, List<String> right) {
-    if (identical(left, right)) return true;
-    if (left.length != right.length) return false;
-    for (var index = 0; index < left.length; index++) {
-      if (left[index] != right[index]) return false;
-    }
-    return true;
-  }
-
-  /// Retires the active callback epoch, resets programmatic icon override and
-  /// subclass transient state.
   void retireTransientState({bool notify = true}) {
-    _callbackEpoch = Object();
     _iconOverride = null;
-    onRetireTransientState();
     if (notify) notifyListeners();
-  }
-
-  /// Validates and delivers an output window snapshot against [epoch] and
-  /// the enclosing [group] lifecycle.
-  void notifyOutputWindowRead(
-    Object epoch,
-    BodyWindow window, {
-    TimelineExpansionIntent? group,
-  }) {
-    if (!identical(epoch, _callbackEpoch) ||
-        (group != null && (!group.bodyActive || group.isRetired)) ||
-        !window.eof ||
-        window.offset != 0) {
-      return;
-    }
-    onAcceptedOutputWindow(window);
-  }
-
-  /// Accumulates successive, authorized windows of the explicit artifact body.
-  /// The artifact is decoded only after the complete JSON value has arrived.
-  void notifyToolDataArtifactWindowRead(
-    Object epoch,
-    String bodyKey,
-    int bodyByteLength,
-    BodyWindow window, {
-    TimelineExpansionIntent? group,
-  }) {
-    if (!identical(epoch, _callbackEpoch) ||
-        (group != null && (!group.bodyActive || group.isRetired)) ||
-        window.totalBytes != bodyByteLength) {
-      return;
-    }
-    if (window.offset == 0) {
-      _resetToolDataWindow();
-      _windowArtifactKey = bodyKey;
-      _windowArtifactLength = bodyByteLength;
-      if (bodyByteLength > timelineBodyWindowMaxBytes) {
-        _windowToolData = const ToolDataArtifactInvalid(
-          'toolData artifact 超过 64 KiB 解析上限；结构化数据未显示',
-        );
-        notifyListeners();
-        return;
-      }
-    }
-    if (_windowArtifactKey != bodyKey ||
-        _windowArtifactLength != bodyByteLength ||
-        window.offset != _nextArtifactOffset) {
-      return;
-    }
-    if (_windowToolData is ToolDataArtifactInvalid) return;
-    final encoded = window.bytesBase64;
-    final List<int> bytes;
-    try {
-      bytes = encoded == null
-          ? utf8.encode(window.text ?? '')
-          : base64Decode(encoded);
-    } on FormatException {
-      _artifactBytes.clear();
-      _windowToolData = const ToolDataArtifactInvalid(
-        'toolData artifact window 编码无效',
-      );
-      notifyListeners();
-      return;
-    }
-    if (_nextArtifactOffset + bytes.length > timelineBodyWindowMaxBytes) {
-      _artifactBytes.clear();
-      _windowToolData = const ToolDataArtifactInvalid(
-        'toolData artifact 超过 64 KiB 解析上限；结构化数据未显示',
-      );
-      notifyListeners();
-      return;
-    }
-    _artifactBytes.add(bytes);
-    _nextArtifactOffset += bytes.length;
-    if (!window.eof) return;
-    if (_nextArtifactOffset != bodyByteLength) {
-      _windowToolData = const ToolDataArtifactInvalid(
-        'toolData artifact 正文长度不匹配',
-      );
-    } else {
-      try {
-        _windowToolData = ToolDataArtifact.parseArtifacts([
-          utf8.decode(_artifactBytes.takeBytes()),
-        ]);
-      } on FormatException {
-        _windowToolData = const ToolDataArtifactInvalid(
-          'toolData artifact 不是有效 UTF-8',
-        );
-      }
-    }
-    notifyListeners();
-  }
-
-  void _resetToolDataWindow() {
-    _windowToolData = null;
-    _windowArtifactKey = null;
-    _windowArtifactLength = null;
-    _nextArtifactOffset = 0;
-    _artifactBytes.clear();
-  }
-
-  @protected
-  void onItemUpdated() {}
-
-  @protected
-  void onAcceptedOutputWindow(BodyWindow window) {}
-
-  @protected
-  void onRetireTransientState() {
-    _resetToolDataWindow();
   }
 }
 
-/// Exposes the current item's [TimelineToolItemController] to icon builders
-/// and expanded body widgets.
 class TimelineToolItemScope
     extends InheritedNotifier<TimelineToolItemController> {
   const TimelineToolItemScope({
@@ -575,13 +426,13 @@ class TimelineToolItemScope
 
 /// Expanded detail slots constructed uniformly by [TimelineToolItemView].
 class TimelineToolExpandedSlots {
-  const TimelineToolExpandedSlots({this.declaredContents, this.standardPanel});
+  const TimelineToolExpandedSlots({this.resourceBodies, this.standardPanel});
 
   /// On-demand window readers when `declaredContentBuilder` was supplied, or
   /// `null` on inline-only paths.
-  final List<Widget>? declaredContents;
+  final List<Widget>? resourceBodies;
 
-  /// Default disclosure body wrapped in `TimelineBodyReadQualification`, or
+  /// Default disclosure body, or
   /// `null` when empty.
   final Widget? standardPanel;
 }
@@ -595,6 +446,8 @@ class TimelineToolItemContext {
     required this.controller,
     this.markdownBuilder,
     this.additionalContentBuilder,
+    this.reader,
+    this.contentWitness,
     this.staticObservation = false,
   });
 
@@ -605,6 +458,36 @@ class TimelineToolItemContext {
   final TimelineToolMarkdownBuilder? markdownBuilder;
   final WidgetBuilder? additionalContentBuilder;
   final bool staticObservation;
+  final TimelineResourceReader? reader;
+  final Widget Function(String, Widget)? contentWitness;
+
+  Widget resourceView(
+    String field,
+    String label, {
+    String? text,
+    ResourceContentRef? resource,
+    bool disclosed = false,
+    Widget Function(String)? bodyBuilder,
+  }) => TimelineResourceRangeView(
+    key: ValueKey((item.id, field)),
+    itemId: item.id,
+    handoffId: timelineHandoffId(item.id, item.toolCallId),
+    field: field,
+    label: label,
+    text: text,
+    resource: resource,
+    reader: reader,
+    disclosed: disclosed,
+    bodyBuilder:
+        bodyBuilder ??
+        (text) => StudioCodeBlock(
+          text: text,
+          horizontalScroll: false,
+          showCopyButton: false,
+        ),
+    witness: contentWitness,
+    maxBodyHeight: 244,
+  );
 }
 
 /// Single-file interface defining a timeline tool item's matching, icon,
@@ -621,7 +504,7 @@ abstract class TimelineToolItemAdapter {
   /// Argument decoding and body-window reading rules for this tool.
   TimelineToolBodyPolicy get bodyPolicy => const TimelineToolBodyPolicy();
 
-  /// Whether this adapter consumes explicit values from `tool.output-artifacts`.
+  /// Whether this adapter consumes explicit producer `toolData`.
   /// This is independent of whether authored `tool.result` text is read.
   bool get readsToolData => true;
 
@@ -630,17 +513,14 @@ abstract class TimelineToolItemAdapter {
   /// showing the text receipt again once its structured streams are available.
   bool showsOutputWindow(TimelineToolItemContext context) => true;
 
-  /// Whether attachments are backed by `tool.output-artifacts` media records.
-  bool get usesFileArtifactsMedia => false;
+  /// Whether the event publishes a structured file-display receipt.
+  bool get usesFileReceiptMedia => false;
 
   /// Whether a successful tool expands directly to its image thumbnails.
   bool get usesCompactImageResult => false;
 
   /// Whether completed items show `elapsed` metadata (reserved for `exec`).
   bool get showsElapsedDuration => false;
-
-  /// Whether declared-window expansion prepends decoded arguments inline.
-  bool get showsDeclaredPrefixInput => !bodyPolicy.readsArgumentsWindow;
 
   /// Whether [item] promotes its artifacts as a standalone timeline media group
   /// instead of a standard inline tool disclosure row.
@@ -742,9 +622,10 @@ abstract class TimelineToolItemAdapter {
     ToolDataArtifact data,
   ) => decodeOutput(l10n, text);
 
-  /// Safely decodes artifact payload summaries into immutable detail values.
-  List<ToolDetailValue> decodeArtifacts(AppLocalizations l10n, String text) =>
-      const [];
+  List<ToolDetailValue> decodeOutputArtifacts(
+    AppLocalizations l10n,
+    Object? value,
+  ) => const [];
 
   /// Builds the single-line collapsed row presentation (icon, title, meta,
   /// active/issue flags).
@@ -762,18 +643,15 @@ abstract class TimelineToolItemAdapter {
     ToolAcceptanceProjection? acceptance,
   });
 
-  /// Builds the projection for explicit `tool.output-artifacts` program data.
+  /// Resource paths this adapter already presents semantically.
+  bool handlesResourcePath(String path) => false;
+
+  List<Widget> buildResourceBodies(TimelineToolItemContext context) => const [];
+
+  /// Builds the projection for explicit producer JSON.
   /// This is independent of authored result text and its read policy.
   Widget? buildToolDataBody(
     TimelineToolItemContext context, {
     ToolAcceptanceProjection? acceptance,
   }) => null;
-
-  /// Builds window body content when an on-demand declared content reader loads.
-  Widget buildWindowBody(
-    TimelineToolItemContext context,
-    String windowText, {
-    required bool isInput,
-    ToolAcceptanceProjection? acceptance,
-  });
 }

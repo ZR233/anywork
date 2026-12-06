@@ -13,10 +13,10 @@ pub use args::{
 pub use direct::{Api, DirectArgs};
 pub use signals::SignalListener;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use pl_studio_runtime::history::{
     HISTORY_PROTOCOL_VERSION, HistoryBusinessRowHead, HistoryCut, HistoryDemand, HistoryReader,
-    HistoryTurnState, read_event_body_bytes,
+    HistoryTurnState,
 };
 use pl_studio_runtime::{
     BuildInfoV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionOutcome, RESULT_SCHEMA_VERSION,
@@ -624,7 +624,8 @@ async fn wait_for_input(
         .await?;
     let initial = async {
         let cut = history.capture().await?;
-        let terminal = terminal_turn_for_input(&history, thread_id, input_id, cut.clone()).await?;
+        let terminal =
+            terminal_turn_for_input(runtime, &history, thread_id, input_id, cut.clone()).await?;
         Ok::<_, anyhow::Error>((cut, terminal))
     }
     .await;
@@ -649,7 +650,7 @@ async fn wait_for_input(
     let observed = async {
         let mut cut = initial_cut;
         loop {
-            if let Some(turn) = terminal_turn_for_input(&history, thread_id, input_id, cut.clone()).await? {
+            if let Some(turn) = terminal_turn_for_input(runtime, &history, thread_id, input_id, cut.clone()).await? {
                 return Ok(InputObservation::Terminal(Box::new(turn)));
             }
             let meta = feed.session_meta_snapshot();
@@ -677,6 +678,7 @@ fn is_target_terminal(turn: &Turn, input_id: &str) -> bool {
 }
 
 async fn terminal_turn_for_input(
+    runtime: &StudioRuntime,
     history: &HistoryReader,
     thread_id: &str,
     input_id: &str,
@@ -702,12 +704,10 @@ async fn terminal_turn_for_input(
             {
                 continue;
             }
-            let event_id = head
-                .detail_event_id
-                .context("terminal History Turn omitted its immutable detail")?;
-            let turn = read_history_turn(history, &event_id).await?;
+            let turn_id = head.turn_id.clone();
+            let turn = runtime.read_history_turn(thread_id, head).await?;
             ensure!(
-                turn.id == head.turn_id
+                turn.id == turn_id
                     && turn.thread_id == thread_id
                     && is_target_terminal(&turn, input_id),
                 "terminal History Turn identity does not match the submitted input"
@@ -723,16 +723,6 @@ async fn terminal_turn_for_input(
         );
         page_cursor = Some(next);
     }
-}
-
-async fn read_history_turn(history: &HistoryReader, event_id: &str) -> Result<Turn> {
-    let detail = history
-        .read_event(event_id.to_owned(), history_demand())
-        .await?;
-    let bytes = read_event_body_bytes(history, &detail, "turn_detail", None)
-        .await?
-        .context("terminal History Turn omitted its typed detail body")?;
-    serde_json::from_slice(&bytes).context("History Turn detail is not a typed Turn")
 }
 
 fn history_demand() -> HistoryDemand {

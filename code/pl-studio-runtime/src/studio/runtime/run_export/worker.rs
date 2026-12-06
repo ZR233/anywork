@@ -65,6 +65,7 @@ struct WriterMemberState {
     workspace_id: String,
     initial_effect_seq: u64,
     history: HistoryReader,
+    resources: crate::resource_store::FileResourceStore,
     exported_history_seq: u64,
     last_history_cut: HistoryCut,
     admitted_effects: BTreeMap<u64, String>,
@@ -206,6 +207,7 @@ impl WriterWorker {
                 initial_history_cut,
                 initial_history_seq,
                 history,
+                resources,
             } => {
                 if let Some(existing) = self.members.get(&thread_id) {
                     ensure!(
@@ -227,6 +229,7 @@ impl WriterWorker {
                         workspace_id: workspace_id.clone(),
                         initial_effect_seq,
                         history,
+                        resources,
                         exported_history_seq: initial_history_seq,
                         last_history_cut: initial_history_cut.clone(),
                         admitted_effects: BTreeMap::new(),
@@ -347,13 +350,21 @@ impl WriterWorker {
         requested_cut: HistoryCut,
         requested_seq: u64,
     ) -> Result<()> {
-        let (history, mut after_seq, mut active_cut, mut active_through, mut active_pivot) = {
+        let (
+            history,
+            resources,
+            mut after_seq,
+            mut active_cut,
+            mut active_through,
+            mut active_pivot,
+        ) = {
             let member = self
                 .members
                 .get(thread_id)
                 .with_context(|| format!("missing member {thread_id}"))?;
             (
                 member.history.clone(),
+                member.resources.clone(),
                 member.exported_history_seq,
                 member.scan_cut.clone(),
                 member.scan_through,
@@ -378,9 +389,14 @@ impl WriterWorker {
                     (cut, through, after_seq)
                 }
             };
-            let page =
-                export_history_originals_window(&history, through, pivot, &mut self.blob_sink)
-                    .await?;
+            let page = export_history_originals_window(
+                &history,
+                &resources,
+                through,
+                pivot,
+                &mut self.blob_sink,
+            )
+            .await?;
             active_cut = page.has_more.then(|| cut.clone());
             active_through = page.has_more.then_some(page.through);
             active_pivot = page.next_pivot;

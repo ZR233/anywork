@@ -58,7 +58,8 @@ abstract class _FrbRawResource implements ClientResource {
   Future<void> closeChildren() async {}
   Future<void> closeDart() async {}
 
-  /// Native reads are admitted only while open, before and after the await.
+  /// Handle-scoped operations are admitted only while open, before and after
+  /// the await. Thread-scoped FRB operations do not use this guard.
   void _checkOpen() {
     if (stopping) throw _conversationClosedFailure;
   }
@@ -1823,7 +1824,7 @@ class FrbStudioTransport
     );
     return _publishRaw(entry, (raw) {
       raw.bind(entry);
-      return FrbConversationFeedHandle._(entry, raw);
+      return FrbConversationFeedHandle._(entry, raw, _ensureReady);
     });
   }
 

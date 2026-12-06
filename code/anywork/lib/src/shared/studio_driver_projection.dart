@@ -423,16 +423,15 @@ TimelineItemFacts _loadedItemFacts(
     omittedBytes: item.compatibility == ChatItemCompatibility.current
         ? item.bodies.fold<int>(
             0,
-            (bytes, body) =>
-                bytes + body.byteLength - (body.inline?.length ?? 0),
+            (bytes, body) => bytes + (body.resource?.bytes ?? 0),
           )
         : null,
     payloadByteLength: item.raw == null ? null : utf8.encode(item.raw!).length,
     kind: item.type,
     status: status,
     text:
-        item.inlineText('body') ??
-        item.inlineText('plan.document') ??
+        item.fieldText('body') ??
+        item.fieldText('plan.document') ??
         _diagnosticString(data['notice']) ??
         '',
     channel: switch (feedItem) {
@@ -454,7 +453,7 @@ TimelineItemFacts _loadedItemFacts(
         TimelineDetailFacts(
           field: body.key,
           totalBytes: body.byteLength,
-          previewBytes: body.inline?.length ?? 0,
+          previewBytes: body.hasText ? body.byteLength : 0,
           hasReference: body.hasReference,
         ),
     ],
@@ -500,8 +499,8 @@ TimelineItemFacts _loadedItemFacts(
                     ? data['documentVersion']! as int
                     : null,
                 contentHash: _diagnosticString(data['contentHash']),
-                document: item.inlineText('plan.document'),
-                feedback: item.inlineText('plan.feedback'),
+                document: item.fieldText('plan.document'),
+                feedback: item.fieldText('plan.feedback'),
               ),
             _ => null,
           }

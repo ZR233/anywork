@@ -270,7 +270,7 @@ impl StudioThreadFactory {
             environment,
             lsp,
             skills,
-            store: crate::resource_store::FileResourceStore::new(
+            store: self.services.store.resources_at(
                 self.services
                     .store
                     .session_resources_dir_for(&project.id, id)?,

@@ -482,24 +482,44 @@ mod tests {
             "/api/v1/threads/{thread_id}/history/timeline",
             "/api/v1/threads/{thread_id}/history/turns",
             "/api/v1/threads/{thread_id}/history/event",
-            "/api/v1/threads/{thread_id}/history/body",
             "/api/v1/threads/{thread_id}/history/changed",
             "/api/v1/threads/{thread_id}/history/close",
             "/api/v1/threads/{thread_id}/feed/open",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/older",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/work-group",
-            "/api/v1/threads/{thread_id}/feed/{feed_id}/body",
+            "/api/v1/threads/{thread_id}/feed/{feed_id}/work-member",
+            "/api/v1/threads/{thread_id}/feed/{feed_id}/boundary-detail",
+            "/api/v1/threads/{thread_id}/feed/{feed_id}/resource-window",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/detail",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/reset",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/close",
         ] {
-            assert!(paths[path]["post"].is_object(), "{path}");
+            assert!(
+                paths
+                    .get(path)
+                    .is_some_and(|value| value["post"].is_object()),
+                "missing POST {path}"
+            );
         }
         for path in [
             "/api/v1/threads/{thread_id}/feed/{feed_id}/events",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/meta",
         ] {
-            assert!(paths[path]["get"].is_object(), "{path}");
+            assert!(
+                paths
+                    .get(path)
+                    .is_some_and(|value| value["get"].is_object()),
+                "missing GET {path}"
+            );
+        }
+        for path in [
+            "/api/v1/threads/{thread_id}/history/body",
+            "/api/v1/threads/{thread_id}/feed/{feed_id}/body",
+        ] {
+            assert!(
+                !paths.contains_key(path),
+                "retired body route remains: {path}"
+            );
         }
         assert!(
             paths.keys().all(|path| !path.contains("/current/")),

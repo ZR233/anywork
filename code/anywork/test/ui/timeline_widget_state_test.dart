@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
-import 'package:anywork/src/features/conversation/timeline/state/tool_data_artifact.dart';
+import 'package:anywork/src/features/conversation/timeline/state/tool_data_value.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_image_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_reasoning_view.dart';

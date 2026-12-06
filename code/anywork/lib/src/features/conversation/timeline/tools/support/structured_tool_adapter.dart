@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../../l10n/app_localizations.dart';
 import '../../../../../shared/typed_json.dart';
-import '../../state/tool_data_artifact.dart';
+import '../../state/tool_data_value.dart';
 import '../../state/tool_presentation.dart';
 import '../../widgets/timeline_activity_clock.dart';
 import '../tool_item_adapter.dart';
@@ -43,10 +43,6 @@ abstract class StructuredTimelineToolAdapter extends TimelineToolItemAdapter {
   /// into semantic detail values.
   List<ToolDetailValue> output(AppLocalizations l10n, Object? result) =>
       toolProject(l10n, result, const {});
-
-  /// Extracts semantic values from `outputArtifacts`.
-  List<ToolDetailValue> artifacts(AppLocalizations l10n, String text) =>
-      const [];
 
   /// Evaluates acceptance state from a decoded JSON output object/list.
   ToolAcceptanceProjection acceptanceFromResult(Object? result) =>
@@ -132,7 +128,7 @@ abstract class StructuredTimelineToolAdapter extends TimelineToolItemAdapter {
         return [
           ToolDetailUnavailable(l10n.timelineToolContentMalformed(message)),
         ];
-      case ToolDataArtifactAbsent() || ToolDataArtifactPending():
+      case ToolDataArtifactAbsent():
         return const [];
     }
   }
@@ -144,10 +140,6 @@ abstract class StructuredTimelineToolAdapter extends TimelineToolItemAdapter {
     if (value is Map && value.isEmpty) return '{}';
     return null;
   }
-
-  @override
-  List<ToolDetailValue> decodeArtifacts(AppLocalizations l10n, String text) =>
-      decodeToolValues(l10n, () => artifacts(l10n, text));
 
   @override
   TimelineToolRowSummary buildRowSummary(TimelineToolItemContext context) {
@@ -191,7 +183,9 @@ abstract class StructuredTimelineToolAdapter extends TimelineToolItemAdapter {
   }) {
     final item = context.item;
     final l10n = context.l10n;
-    final inputValues = decodeInput(l10n, item.arguments);
+    final inputValues = item.arguments.isEmpty
+        ? const <ToolDetailValue>[]
+        : decodeInput(l10n, item.arguments);
     final outputValues =
         readsOutput(
           item.statusString,
@@ -231,20 +225,5 @@ abstract class StructuredTimelineToolAdapter extends TimelineToolItemAdapter {
         ? acceptanceDetails(context.l10n, acceptance)
         : decodeOutputData(context.l10n, context.item.output, data);
     return values.isEmpty ? null : TimelineToolSemanticBody(values: values);
-  }
-
-  @override
-  Widget buildWindowBody(
-    TimelineToolItemContext context,
-    String windowText, {
-    required bool isInput,
-    ToolAcceptanceProjection? acceptance,
-  }) {
-    final l10n = context.l10n;
-    return TimelineToolSemanticBody(
-      values: isInput
-          ? decodeInput(l10n, windowText)
-          : decodeOutput(l10n, windowText),
-    );
   }
 }

@@ -2355,6 +2355,7 @@ class DemoStudioTransport extends StudioTransport
     display.declareDisplay('turn-demo:work', [
       'turn-demo:reasoning',
       'turn-demo:tool',
+      'turn-demo:large-patch',
     ], work: true);
     display.declareDisplay('turn-demo:final', ['turn-demo:final'], work: false);
     _installDemoHistory(thread.id, [
@@ -2389,11 +2390,51 @@ class DemoStudioTransport extends StudioTransport
           invocation: const _DemoInvocation(
             toolCallId: 'turn-demo:tool-call',
             name: 'exec',
-            presentationContract: 'builtin.exec@2',
+            presentationContract: 'builtin.exec@3',
           ),
-          arguments: '{"command":"cargo test -p pl-studio-bridge"}',
+          arguments: '{"command":"demo-verify --verbose"}',
           outcome: _demoToolSucceeded(agentCreatedAt),
-          result: '1 passed; bridge envelope uses typed payload.',
+          result: 'Verification complete · stdout: 1,400 records · stderr: 1,400 records',
+          stdout: List.generate(
+            1400,
+            (i) => '[stdout ${i + 1}] 已核对资源范围：记录索引和 UTF-8 边界一致。\\n',
+          ).join(),
+          stderr: List.generate(
+            1400,
+            (i) => '[stderr ${i + 1}] 注入的诊断样例：原始错误流单独保留。\\n',
+          ).join(),
+        ),
+      ),
+      _DemoItem(
+        id: 'turn-demo:large-patch',
+        threadId: thread.id,
+        turnId: 'turn-demo',
+        updatedAt: agentCreatedAt,
+        content: _demoTool(
+          invocation: const _DemoInvocation(
+            toolCallId: 'turn-demo:large-patch-call',
+            name: 'apply_patch',
+            presentationContract: 'builtin.apply_patch@1',
+          ),
+          arguments: [
+            '*** Begin Patch',
+            '*** Update File: docs/verification-log.md',
+            '@@',
+            for (var i = 0; i < 1000; i++) ...[
+              '-${i + 1}: Verification record, previous description.',
+              '+${i + 1}: Verification record, description with resource windows.',
+            ],
+            '*** End Patch',
+          ].join('\\n'),
+          outcome: _demoToolSucceeded(agentCreatedAt),
+          files: const [
+            {
+              'path': 'docs/verification-log.md',
+              'op': 'update',
+              'addedLines': 1000,
+              'removedLines': 1000,
+            },
+          ],
         ),
       ),
       _messageItem(
@@ -5333,7 +5374,7 @@ class DemoStudioTransport extends StudioTransport
           invocation: _DemoInvocation(
             toolCallId: '$turnId:tool-call',
             name: 'exec',
-            presentationContract: 'builtin.exec@2',
+            presentationContract: 'builtin.exec@3',
           ),
         ),
       ),

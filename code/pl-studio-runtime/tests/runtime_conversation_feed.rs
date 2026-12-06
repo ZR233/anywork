@@ -9,10 +9,7 @@ use futures::FutureExt;
 use pl_provider_fixture::{Protocol, ReplyStage, Step, WebSocketAction};
 use pl_studio_runtime::{
     ChatScope, StudioError, StudioErrorCode, ThreadStatus, ThreadWorkspaceMode, TurnState,
-    history::{
-        HistoryDemand, HistoryEventRecord, HistoryEventsQuery, HistoryReader,
-        decode_event_envelope, read_event_body_bytes,
-    },
+    history::{HistoryDemand, HistoryEventsQuery, HistoryReader, decode_event_envelope},
     timeline::{ConversationEvent, LiveStatusPhase, TimelineItem, TimelinePatch},
 };
 use std::collections::HashSet;
@@ -75,19 +72,29 @@ async fn closing_a_thread_waiting_for_input_drains_history_and_saves_current() -
 }
 
 async fn original_bodies(
-    reader: &HistoryReader,
-    event: &HistoryEventRecord,
+    runtime: &pl_studio_runtime::StudioRuntime,
+    thread: &str,
     envelope: &pl_studio_runtime::history::EventPayloadEnvelope,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let mut bodies = Vec::new();
-    for entry in &envelope.bodies {
-        if entry.role == "canonical_payload" || entry.role == "canonical_metadata" {
-            continue;
-        }
-        let bytes = read_event_body_bytes(reader, event, &entry.key, None)
+    let fields = envelope
+        .fields
+        .get("content")
+        .and_then(serde_json::Value::as_object);
+    for (key, material) in envelope
+        .fields
+        .get("text")
+        .map(|text| ("text", text))
+        .into_iter()
+        .chain(fields.into_iter().flatten().filter_map(|(key, value)| {
+            (key.starts_with("part.") && (value.is_string() || value.get("resourceId").is_some()))
+                .then_some((key.as_str(), value))
+        }))
+    {
+        let bytes = support::public_event_material(runtime, thread, material)
             .await?
-            .with_context(|| format!("missing body {} for {}", entry.key, event.event_id))?;
-        bodies.push((entry.key.clone(), bytes));
+            .context("output material")?;
+        bodies.push((key.to_owned(), bytes));
     }
     Ok(bodies)
 }
@@ -137,7 +144,11 @@ async fn connection_boundaries(reader: &HistoryReader) -> Result<Vec<(String, se
     Ok(events)
 }
 
-async fn public_history(reader: &HistoryReader) -> Result<PublicHistory> {
+async fn public_history(
+    runtime: &pl_studio_runtime::StudioRuntime,
+    thread: &str,
+    reader: &HistoryReader,
+) -> Result<PublicHistory> {
     let demand = HistoryDemand {
         max_rows: 128,
         max_bytes: 1024 * 1024,
@@ -165,7 +176,7 @@ async fn public_history(reader: &HistoryReader) -> Result<PublicHistory> {
                 continue;
             }
             let envelope = decode_event_envelope(&event)?;
-            ensure!(envelope.contract == "anywork.event/1");
+            ensure!(envelope.contract == pl_studio_runtime::history::EVENT_SCHEMA);
             let payload = event.payload_json.as_bytes().to_vec();
             let output = envelope.item_type == "thinking"
                 || (envelope.item_type == "text"
@@ -176,7 +187,7 @@ async fn public_history(reader: &HistoryReader) -> Result<PublicHistory> {
             if !output {
                 continue;
             }
-            let bodies = original_bodies(reader, &event, &envelope).await?;
+            let bodies = original_bodies(runtime, thread, &envelope).await?;
             ensure!(
                 !bodies.is_empty(),
                 "public output omitted its original body"
@@ -503,7 +514,7 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
             "websocket reconnect did not complete: {terminal:?}"
         );
         ensure!(terminal.id == live.active_turn.context("live Turn")?.id);
-        let published = public_history(&history).await?;
+        let published = public_history(&env.runtime, id, &history).await?;
         let conn_events = connection_boundaries(&history).await?;
         ensure!(
             published.recoveries.len() == 2
@@ -587,7 +598,7 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
             .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
             .await?;
         ensure!(
-            public_history(&restored_history).await? == published
+            public_history(&env.runtime, id, &restored_history).await? == published
                 && connection_boundaries(&restored_history).await? == conn_events,
             "restart changed websocket output identities, order, connection boundaries or bytes"
         );
@@ -640,7 +651,7 @@ async fn current_and_history_2000_item_scale() -> Result<()> {
             terminal.state,
             pl_studio_runtime::TurnState::Completed(_)
         ));
-        let published = public_history(&history).await?;
+        let published = public_history(&env.runtime, id, &history).await?;
         let conn_events = connection_boundaries(&history).await?;
         ensure!(
             output_shape(&published) == (ITEMS, OUTPUT_BYTES)
@@ -659,7 +670,7 @@ async fn current_and_history_2000_item_scale() -> Result<()> {
             .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
             .await?;
         ensure!(
-            public_history(&restored).await? == published,
+            public_history(&env.runtime, id, &restored).await? == published,
             "cold History changed scale identities, order or bytes"
         );
         restored.close().await;

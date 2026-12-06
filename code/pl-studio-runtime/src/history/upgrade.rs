@@ -1,17 +1,18 @@
-//! Explicit legacy history upgrades and maintenance through current schema 27.
+//! Explicit legacy history upgrades and maintenance through current schema 28.
 //!
 //! The upgrade entry holds the history writer lease and publishes a logical backup before
 //! transforming the database in an Immediate transaction. Legacy sources can also supply
 //! the initial standalone Current file.
 
-pub(super) mod event_envelope;
 mod input;
+pub(super) mod legacy_bodies;
 mod provider_failure;
 pub(super) mod schema26_manifest;
-pub(super) mod tool_results;
+
 mod v25_schema;
 mod v25_to_v26;
 mod v26_to_v27;
+mod v27_to_v28;
 
 pub(in crate::history) use v25_schema::{
     HistoryEntityHeadV25, HistoryEventKindV25, HistoryEventV25, HistoryRowHeadV25,
@@ -21,9 +22,8 @@ pub(super) use v25_to_v26::migrate_v25_to_v26;
 pub(super) use v26_to_v27::migrate_v26_to_v27;
 
 use super::{
-    BODY_CHUNK_BYTES, HEAD_MAX_BYTES, HistoryBody, HistoryBodyRole, HistoryError,
-    HistoryEventBodyRef, HistorySingleVisibility, HistorySource, HistoryTurnState, HistoryWaitHead,
-    HistoryWaitIntentHead, Result,
+    HistoryError, HistorySingleVisibility, HistorySource, HistoryTurnState, HistoryWaitIntentHead,
+    Result,
     db::{self, statement},
     import::{
         HistoryBodySource, HistoryImport, HistoryImportBody, V24Body, V24BodyReader,
@@ -46,6 +46,10 @@ use any_agent::{
     thread::current::{RuntimeEpoch, ThreadCurrent, ThreadCurrentState},
 };
 use input::{INPUT_FACT_BODY_KEY, InputAdmission, InputFact, InputIdentityEntry, input_event};
+use legacy_bodies::{
+    BODY_CHUNK_BYTES, HEAD_MAX_BYTES, HistoryBody, HistoryBodyRole, HistoryEventBodyRef,
+    HistoryWaitHead,
+};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -139,6 +143,7 @@ enum SourceFormat {
     Schema25,
     Schema26,
     Schema27,
+    Schema28,
 }
 
 #[derive(PartialEq, Eq)]
@@ -215,31 +220,42 @@ pub(crate) async fn history_maintenance(
             true
         }
         SourceFormat::Schema27 => {
-            schema::identity(&read, thread_id).await?;
-            event_envelope::upgrade_needed(&read).await?
+            schema::migration_identity_v27(&read, thread_id).await?;
+            true
+        }
+        SourceFormat::Schema28 => {
+            schema::require_current(&read, thread_id).await?;
+            false
         }
     };
     read.close().await?;
     if required {
         return Ok(HistoryMaintenance::Upgrade);
     }
+    if has_pending_history_report(session_dir)? {
+        Ok(HistoryMaintenance::PendingReport)
+    } else {
+        Ok(HistoryMaintenance::Current)
+    }
+}
+
+fn has_pending_history_report(session_dir: &Path) -> Result<bool> {
     for directory in [
         BACKUP_ROOT,
         BACKUP_ROOT_V25_TO_V26,
         BACKUP_ROOT_V26_TO_V27,
         BACKUP_ROOT_SCHEMA27,
-        tool_results::BACKUP_ROOT,
-        event_envelope::BACKUP_ROOT,
+        v27_to_v28::BACKUP_ROOT,
     ] {
         if session_dir
             .join(directory)
             .join(PENDING_REPORT_FILE)
             .try_exists()?
         {
-            return Ok(HistoryMaintenance::PendingReport);
+            return Ok(true);
         }
     }
-    Ok(HistoryMaintenance::Current)
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -260,7 +276,7 @@ async fn healthy_history_skips_upgrade_but_all_recovery_markers_require_maintena
         BACKUP_ROOT_V25_TO_V26,
         BACKUP_ROOT_V26_TO_V27,
         BACKUP_ROOT_SCHEMA27,
-        tool_results::BACKUP_ROOT,
+        v27_to_v28::BACKUP_ROOT,
     ] {
         let backup = session.path().join(directory);
         std::fs::create_dir_all(&backup)?;
@@ -307,28 +323,41 @@ async fn upgrade_history_with_files(
     session_dir: &Path,
     files: UpgradeFiles,
 ) -> Result<UpgradeReport> {
-    let previous = upgrade_through_schema27(history_path, thread_id, session_dir, files).await?;
-    let results = tool_results::upgrade(
-        history_path,
-        session_dir,
-        thread_id,
-        &previous.database_id,
-        files,
-    )
-    .await?;
-    let envelope = event_envelope::upgrade(
-        history_path,
-        session_dir,
-        thread_id,
-        &previous.database_id,
-        files,
-    )
-    .await?;
-    Ok(if previous.status == UpgradeStatus::AlreadyCurrent {
-        results.or(envelope).unwrap_or(previous)
+    if thread_id.is_empty() {
+        return Err(HistoryError::InvalidEvent(
+            "Thread identity is empty".into(),
+        ));
+    }
+    if !preserved_file_exists(history_path)? {
+        return Err(HistoryError::NotFound(history_path.display().to_string()));
+    }
+    let read = schema::connect(history_path, true, false).await?;
+    let format = classify_source(&read).await?;
+    if format == SourceFormat::Schema28 && !has_pending_history_report(session_dir)? {
+        let (database_id, _) = schema::require_current(&read, thread_id).await?;
+        read.close().await?;
+        return Ok(UpgradeReport {
+            operation_id: "already-schema-28".into(),
+            thread_id: thread_id.to_owned(),
+            database_id,
+            status: UpgradeStatus::AlreadyCurrent,
+            backup: None,
+            current_original_backup: None,
+            source_table_rows: BTreeMap::new(),
+            imported_categories: BTreeMap::new(),
+            backup_only_categories: BTreeMap::new(),
+        });
+    }
+    read.close().await?;
+    let previous = if format == SourceFormat::Schema28 {
+        None
     } else {
-        previous
-    })
+        Some(upgrade_through_schema27(history_path, thread_id, session_dir, files).await?)
+    };
+    let current = v27_to_v28::upgrade(history_path, session_dir, thread_id, files).await?;
+    Ok(previous
+        .filter(|report| report.status == UpgradeStatus::Upgraded)
+        .unwrap_or(current))
 }
 
 async fn upgrade_through_schema27(
@@ -374,7 +403,7 @@ async fn upgrade_through_schema27(
         && !pending_maintenance.path.try_exists()?
         && !pending_schema_upgrade.try_exists()?
     {
-        let (database_id, _) = schema::identity(&read, thread_id).await?;
+        let (database_id, _) = schema::migration_identity_v27(&read, thread_id).await?;
         if !schema26_manifest::repair_needed(&read).await? {
             read.close().await?;
             return complete_schema27_entry(pending_v24, thread_id, database_id, files);
@@ -384,14 +413,16 @@ async fn upgrade_through_schema27(
     let _lease = WriterLease::acquire(history_path)?;
     let read = schema::connect(history_path, true, false).await?;
     let format = classify_source(&read).await?;
-    if format != SourceFormat::Schema27 && pending_maintenance.path.try_exists()? {
+    if !matches!(format, SourceFormat::Schema27 | SourceFormat::Schema28)
+        && pending_maintenance.path.try_exists()?
+    {
         return Err(HistoryError::Conflict(
             "pre-schema 27 history has a pending schema 27 maintenance report".into(),
         ));
     }
     match format {
         SourceFormat::Schema27 => {
-            let (database_id, _) = schema::identity(&read, thread_id).await?;
+            let (database_id, _) = schema::migration_identity_v27(&read, thread_id).await?;
             let repair_needed = schema26_manifest::repair_needed(&read).await?;
             read.close().await?;
             let pending_legacy = if pending_schema_upgrade.try_exists()? {
@@ -475,6 +506,11 @@ async fn upgrade_through_schema27(
                 files,
             )
             .await;
+        }
+        SourceFormat::Schema28 => {
+            let (database_id, _) = schema::require_current(&read, thread_id).await?;
+            read.close().await?;
+            return complete_schema27_entry(pending_v24, thread_id, database_id, files);
         }
         SourceFormat::Legacy(_) => {}
     }
@@ -585,7 +621,7 @@ async fn upgrade_through_schema27(
             return Err(error);
         }
     }
-    let (database_id, _) = schema::identity(&writer, thread_id).await?;
+    let (database_id, _) = schema::migration_identity_v27(&writer, thread_id).await?;
     writer.close().await?;
     source.close().await?;
     complete_pending_report(
@@ -660,7 +696,7 @@ async fn upgrade_v25_to_v26(
         stage_pending_report(&stage_path, &report, files)
     });
     schema::run_upgrade_v25(&writer, thread_id, stage_v25_report).await?;
-    let (confirmed_db_id, _) = schema::identity(&writer, thread_id).await?;
+    let (confirmed_db_id, _) = schema::migration_identity_v27(&writer, thread_id).await?;
     writer.close().await?;
     complete_pending_report(
         pending_report,
@@ -734,7 +770,7 @@ async fn upgrade_v26_to_v27(
         stage_pending_report(&stage_path, &report, files)
     });
     schema::run_upgrade_v26(&writer, thread_id, stage_v26_report).await?;
-    let (confirmed_db_id, _) = schema::identity(&writer, thread_id).await?;
+    let (confirmed_db_id, _) = schema::migration_identity_v27(&writer, thread_id).await?;
     writer.close().await?;
     complete_pending_report(
         pending_report,
@@ -793,7 +829,7 @@ async fn schema25_identity(db: &DatabaseConnection, thread_id: &str) -> Result<S
     Ok(database_id)
 }
 
-async fn history_table_rows(db: &DatabaseConnection) -> Result<BTreeMap<String, u64>> {
+async fn history_table_rows(db: &impl ConnectionTrait) -> Result<BTreeMap<String, u64>> {
     let mut counts = BTreeMap::new();
     for table in ["history_events", "history_bodies", "history_body_chunks"] {
         let row = db
@@ -838,6 +874,7 @@ async fn classify_source(db: &DatabaseConnection) -> Result<SourceFormat> {
                 25 => Ok(SourceFormat::Schema25),
                 26 => Ok(SourceFormat::Schema26),
                 27 => Ok(SourceFormat::Schema27),
+                28 => Ok(SourceFormat::Schema28),
                 other => Err(HistoryError::Integrity(format!(
                     "unsupported history schema version {other}"
                 ))),
@@ -1367,7 +1404,7 @@ async fn upgrade_schema27_revision(
 
     let temporary = vacuum_backup_candidate(history_path, &operation_dir, 27).await?;
     let backup = schema::connect(&temporary, true, false).await?;
-    let (backup_id, _) = schema::identity(&backup, thread_id).await?;
+    let (backup_id, _) = schema::migration_identity_v27(&backup, thread_id).await?;
     if backup_id != database_id || !schema26_manifest::repair_needed(&backup).await? {
         return Err(HistoryError::Integrity(
             "schema 27 maintenance backup identity or revision differs".into(),
@@ -1421,7 +1458,7 @@ fn complete_schema27_entry(
 ) -> Result<UpgradeReport> {
     if !pending.path.try_exists()? {
         return Ok(UpgradeReport {
-            operation_id: "already-schema-26".into(),
+            operation_id: "already-schema-27".into(),
             thread_id: thread_id.to_owned(),
             database_id,
             status: UpgradeStatus::AlreadyCurrent,
@@ -2754,14 +2791,16 @@ async fn import_tool_tasks<C: ConnectionTrait>(
                     delivery_event.payload_body_id =
                         Some(deterministic_body_id(&delivery_id, "canonical_payload"));
                 }
-                let receipt = crate::studio::storage::tool_task::body(&task, &delivery)?;
+                let receipt = crate::studio::storage::tool_task::encode_receipt(&task, &delivery)?;
                 copy_vector_body(
                     import,
                     &delivery_id,
-                    &receipt.body_key,
-                    receipt.role,
+                    "native.tool-task.v2",
+                    HistoryBodyRole::Other {
+                        name: "native_tool_task".into(),
+                    },
                     1,
-                    receipt.bytes.to_vec(),
+                    receipt,
                 )
                 .await?;
                 import.insert_event(delivery_event).await?;
@@ -4307,7 +4346,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn schema26_read_coexists_with_its_live_history_writer() -> Result<()> {
+    async fn current_history_read_coexists_with_its_live_history_writer() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite");
         let store = crate::history::HistoryStore::open(
@@ -4322,6 +4361,12 @@ mod tests {
         assert!(!directory.path().join(BACKUP_ROOT).try_exists()?);
         assert!(!directory.path().join(BACKUP_ROOT_V25_TO_V26).try_exists()?);
         assert!(!directory.path().join(BACKUP_ROOT_V26_TO_V27).try_exists()?);
+        assert!(
+            !directory
+                .path()
+                .join(v27_to_v28::BACKUP_ROOT)
+                .try_exists()?
+        );
         assert!(!directory.path().join("current.json").try_exists()?);
 
         let reader = store.reader();
@@ -4360,8 +4405,8 @@ mod migration_tests {
     use super::*;
     use crate::history::{
         HistoryBusinessRowHead, HistoryDelivery, HistoryEntityKind, HistoryEntityState,
-        HistoryEventKind as CurrentHistoryEventKind, HistoryToolIdentity, body,
-        decode_event_envelope, read_event_body_bytes,
+        HistoryEventKind as CurrentHistoryEventKind, HistoryToolIdentity, decode_event_envelope,
+        event::decode_business_head_from_record,
     };
     use crate::studio::storage::history_migration::schema24::v24_presentation::BlockOrder;
     use crate::studio::storage::history_migration::schema24::v24_presentation_types as v24_display;
@@ -4438,10 +4483,12 @@ mod migration_tests {
         let large_text = format!("large-{}-{}", "正文".repeat(BODY_CHUNK_BYTES), "tail");
         let large_body = large_text.clone().into_bytes();
         let empty_body = Vec::new();
-        let host_body = (0..=255u8)
-            .cycle()
-            .take(BODY_CHUNK_BYTES + 123)
-            .collect::<Vec<_>>();
+        // A declared tool artifact is a structured JSON list, not an opaque
+        // binary blob. Keep it multipage without relying on an invalid encoding.
+        let host_body = serde_json::to_vec(&vec![
+            serde_json::json!({"fixtureFlag": true});
+            BODY_CHUNK_BYTES / 16
+        ])?;
         let items = [
             text_item(thread_id, "original-large", 1, &large_text),
             text_item(thread_id, "original-empty", 2, ""),
@@ -5100,25 +5147,17 @@ mod migration_tests {
         })
     }
 
-    async fn read_all_body(
-        reader: &crate::history::HistoryReader,
-        reference: HistoryEventBodyRef,
-    ) -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        let mut offset = 0;
-        while offset < reference.byte_length {
-            let window = reader
-                .read_body(reference.clone(), offset, BODY_CHUNK_BYTES as u32)
-                .await?;
-            if window.bytes.is_empty() {
-                return Err(HistoryError::Integrity(
-                    "history body stopped before its declared length".into(),
-                ));
-            }
-            offset += window.bytes.len() as u64;
-            bytes.extend_from_slice(&window.bytes);
-        }
-        Ok(bytes)
+    async fn read_migrated_material(
+        resources: &FileResourceStore,
+        event: &crate::history::HistoryEventRecord,
+        pointer: &str,
+        max_bytes: Option<usize>,
+    ) -> Result<Option<Vec<u8>>> {
+        let document: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+        let Some(material) = document.pointer(pointer) else {
+            return Ok(None);
+        };
+        Ok(crate::studio::history_resources::read_material(resources, material, max_bytes).await?)
     }
 
     #[tokio::test]
@@ -5173,7 +5212,12 @@ mod migration_tests {
             head.context_disposition,
             ThreadContextDisposition::RolledBack
         );
-        let turn = crate::studio::runtime::history_turn(&reader, head.clone()).await?;
+        let turn = crate::studio::runtime::history_turn(
+            &reader,
+            &FileResourceStore::new(directory.path().join("resources")),
+            head.clone(),
+        )
+        .await?;
         let crate::TurnState::Failed(state) = turn.state else {
             panic!("expected a failed Turn")
         };
@@ -5189,9 +5233,14 @@ mod migration_tests {
                 HistoryDemand::default(),
             )
             .await?;
-        let bytes = body::read_event_body_bytes(&reader, &detail, "turn_detail", None)
-            .await?
-            .unwrap();
+        let bytes = read_migrated_material(
+            &FileResourceStore::new(directory.path().join("resources")),
+            &detail,
+            "/content/turn_detail",
+            None,
+        )
+        .await?
+        .unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&bytes)?;
         let retry = &stored["state"]["data"]["failure"]["retry"];
         assert_eq!(retry["retryAfterMs"].as_str(), Some("18446744073709551615"));
@@ -5893,7 +5942,7 @@ mod migration_tests {
             )
             .await?;
         assert!(matches!(
-            body::decode_business_head_from_record(&source_event)?,
+            decode_business_head_from_record(&source_event)?,
             HistoryBusinessRowHead::Source(head) if head.lifecycle == ChatSourceLifecycle::Active
         ));
         let resources = FileResourceStore::new(directory.path().join("resources"));
@@ -5957,120 +6006,55 @@ mod migration_tests {
                 .ok_or_else(|| HistoryError::NotFound(item_id.clone()))?;
             let actual = decode_event_envelope(event)?;
             let expected: serde_json::Value = serde_json::from_slice(expected)?;
-            assert_eq!(actual.contract, "anywork.event/1");
+            assert_eq!(actual.contract, crate::history::EVENT_SCHEMA);
             assert_eq!(Some(actual.item_type.as_str()), expected["type"].as_str());
             assert_eq!(actual.data, expected["data"]);
             assert_eq!(
                 actual.source_order,
                 Some(if item_id == "original-large" { 1 } else { 2 })
             );
-            for body in &actual.bodies {
-                if let Some(reference) = &body.reference {
-                    assert_eq!(reference.byte_length, body.byte_length);
-                } else {
-                    assert!(body.inline_text.is_some() || body.byte_length == 0);
-                }
-                if body.key == "inline-preview" {
-                    let bytes = read_event_body_bytes(&reader, event, "inline-preview", None)
-                        .await?
-                        .expect("inline preview body readable");
-                    assert_eq!(bytes, INLINE_BODY);
-                    inline_body_verified = true;
-                }
+            if let Some(bytes) =
+                read_migrated_material(&resources, event, "/content/inline-preview", None).await?
+            {
+                assert_eq!(bytes, INLINE_BODY);
+                inline_body_verified = true;
             }
         }
         assert!(inline_body_verified);
 
-        let target = schema::connect(&history_path, true, false).await?;
         for (item_id, expected) in [
             (&fixture.large_id, fixture.large_body.as_slice()),
             (&fixture.empty_id, fixture.empty_body.as_slice()),
         ] {
-            let row = target
-                .query_one_raw(statement(
-                    "SELECT body_id,byte_length FROM history_bodies
-                     WHERE owner_event_id=? AND body_key='legacy-content:body'",
-                    vec![item_id.clone().into()],
-                ))
+            let event = reader
+                .read_event(item_id.clone(), HistoryDemand::default())
+                .await?;
+            let bytes = read_migrated_material(&resources, &event, "/text", None)
                 .await?
-                .ok_or_else(|| HistoryError::NotFound(item_id.clone()))?;
-            let reference = HistoryEventBodyRef {
-                database_id: fixture.database_id.clone(),
-                owner_event_id: item_id.clone(),
-                body_key: "legacy-content:body".into(),
-                body_id: row.try_get("", "body_id")?,
-                byte_start: 0,
-                byte_length: db_u64(row.try_get("", "byte_length")?, "history body length")?,
-            };
-            assert_eq!(read_all_body(&reader, reference).await?, expected);
+                .ok_or_else(|| HistoryError::NotFound(format!("migrated text for {item_id}")))?;
+            assert_eq!(bytes, expected);
         }
-        let host_row = target
-            .query_one_raw(statement(
-                "SELECT body_id,byte_length FROM history_bodies \
-                 WHERE owner_event_id=? AND body_key='legacy-content:tool.output-artifacts'",
-                vec![fixture.large_id.clone().into()],
-            ))
-            .await?
-            .ok_or_else(|| HistoryError::NotFound("host artifact body".into()))?;
-        let host_reference = HistoryEventBodyRef {
-            database_id: fixture.database_id.clone(),
-            owner_event_id: fixture.large_id.clone(),
-            body_key: "legacy-content:tool.output-artifacts".into(),
-            body_id: host_row.try_get("", "body_id")?,
-            byte_start: 0,
-            byte_length: db_u64(
-                host_row.try_get::<i64>("", "byte_length")?,
-                "host artifact body length",
-            )?,
-        };
+        let host = reader
+            .read_event(fixture.large_id.clone(), HistoryDemand::default())
+            .await?;
+        let host_payload: serde_json::Value = serde_json::from_str(&host.payload_json)?;
         assert_eq!(
-            read_all_body(&reader, host_reference).await?,
-            fixture.host_body
+            host_payload["outputArtifacts"],
+            serde_json::from_slice::<serde_json::Value>(&fixture.host_body)?
         );
-        let metadata_row = target
-            .query_one_raw(statement(
-                "SELECT body_id,byte_length FROM history_bodies \
-                 WHERE owner_event_id=? AND role='legacy_metadata'",
-                vec![fixture.large_id.clone().into()],
-            ))
-            .await?
-            .ok_or_else(|| HistoryError::NotFound("legacy metadata body".into()))?;
-        let metadata_reference = HistoryEventBodyRef {
-            database_id: fixture.database_id.clone(),
-            owner_event_id: fixture.large_id.clone(),
-            body_key: "legacy_metadata".into(),
-            body_id: metadata_row.try_get("", "body_id")?,
-            byte_start: 0,
-            byte_length: db_u64(
-                metadata_row.try_get::<i64>("", "byte_length")?,
-                "legacy metadata body length",
-            )?,
-        };
-        let metadata: HistoryEntityHead =
-            serde_json::from_slice(&read_all_body(&reader, metadata_reference).await?)?;
-        assert_eq!(metadata.entity_id, "original-large");
-        let boundary_event = display_member_event_id("work-1", "member-1");
-        let row = target
-            .query_one_raw(statement(
-                "SELECT body_id,byte_length FROM history_bodies \
-                 WHERE owner_event_id=? AND body_key='legacy-display:body'",
-                vec![boundary_event.clone().into()],
-            ))
-            .await?
-            .ok_or_else(|| HistoryError::NotFound("frozen observation body".into()))?;
-        let boundary_reference = HistoryEventBodyRef {
-            database_id: fixture.database_id.clone(),
-            owner_event_id: boundary_event,
-            body_key: "legacy-display:body".into(),
-            body_id: row.try_get("", "body_id")?,
-            byte_start: 0,
-            byte_length: db_u64(row.try_get::<i64>("", "byte_length")?, "frozen body length")?,
-        };
-        assert_eq!(
-            read_all_body(&reader, boundary_reference).await?,
-            b"frozen body \xF0\x9F\xA6\x80".to_vec()
-        );
+
+        let target = schema::connect(&history_path, true, false).await?;
+        assert!(!table_exists(&target, "history_bodies").await?);
+        assert!(!table_exists(&target, "history_body_chunks").await?);
         target.close().await?;
+        let boundary_event = display_member_event_id("work-1", "member-1");
+        let boundary = reader
+            .read_event(boundary_event.clone(), HistoryDemand::default())
+            .await?;
+        assert_eq!(
+            read_migrated_material(&resources, &boundary, "/text", None).await?,
+            Some("frozen body 🦀".as_bytes().to_vec())
+        );
 
         let main = reader
             .timeline_page(None, None, HistoryDemand::default())
@@ -6079,7 +6063,7 @@ mod migration_tests {
             .entries
             .iter()
             .map(|entry| &entry.event)
-            .filter_map(|rec| body::decode_event_envelope(rec).ok().map(|env| (rec, env)))
+            .filter_map(|rec| decode_event_envelope(rec).ok().map(|env| (rec, env)))
             .filter(|(_, env)| {
                 env.meta.entity_id == "draft-plan"
                     && env.data["legacyUnavailable"] == serde_json::Value::Bool(true)
@@ -6114,12 +6098,10 @@ mod migration_tests {
             .find(|ev| ev.event_id == boundary_event)
             .ok_or_else(|| HistoryError::NotFound("frozen observation".into()))?;
         let observation: serde_json::Value = serde_json::from_str(&boundary_rec.payload_json)?;
-        assert_eq!(observation["contract"], "anywork.event/1");
+        assert_eq!(observation["contract"], crate::history::EVENT_SCHEMA);
         assert_eq!(observation["capturedAt"], 2);
-        assert_eq!(
-            observation["bodies"][0]["reference"]["ownerEventId"],
-            boundary_event
-        );
+        assert!(observation.get("bodies").is_none());
+        assert_eq!(boundary_rec.event_id, boundary_event);
         let original_member_event = display_member_event_id("work-1", "member-2");
         let original_member_rec = members
             .events
@@ -6134,21 +6116,19 @@ mod migration_tests {
             original_member_rec.payload_schema,
             crate::history::EVENT_SCHEMA
         );
-        let m2_env = body::decode_event_envelope(original_member_rec)?;
+        let m2_env = decode_event_envelope(original_member_rec)?;
         assert!(m2_env.captured_at.is_none());
-        assert!(m2_env.bodies.iter().all(|b| b.role != "legacy_metadata"));
-        let mut seen_m2_keys = std::collections::BTreeSet::new();
-        for entry in &m2_env.bodies {
-            assert!(
-                seen_m2_keys.insert(entry.key.clone()),
-                "duplicate lifted body key {} on migrated member",
-                entry.key
-            );
-        }
+        assert!(!m2_env.fields.contains_key("legacy_metadata"));
+        assert!(!m2_env.fields.contains_key("bodies"));
         assert_eq!(
-            body::read_event_body_bytes(&reader, original_member_rec, "body", None)
-                .await?
-                .as_deref(),
+            read_migrated_material(
+                &FileResourceStore::new(directory.path().join("resources")),
+                original_member_rec,
+                "/text",
+                None
+            )
+            .await?
+            .as_deref(),
             Some(fixture.empty_body.as_slice())
         );
 
@@ -6176,7 +6156,7 @@ mod migration_tests {
             CurrentHistoryEventKind::TurnRolledBack
         );
         assert!(matches!(
-            body::decode_business_head_from_record(&turn.entries[0])?,
+            decode_business_head_from_record(&turn.entries[0])?,
             HistoryBusinessRowHead::Turn(head)
                 if head.context_disposition == ThreadContextDisposition::RolledBack
         ));
@@ -6284,9 +6264,14 @@ mod migration_tests {
             assert_eq!(event.attempt_id.as_deref(), *attempt);
             assert!(event.run_id.is_none(), "{id}: no invented runtime epoch");
             assert_eq!(event.occurred_at, finished_at.map(|at| at * 1000), "{id}");
-            let payload_bytes = read_event_body_bytes(&reader, event, "canonical_payload", None)
-                .await?
-                .expect("lifecycle payload");
+            let payload_bytes = read_migrated_material(
+                &FileResourceStore::new(directory.path().join("resources")),
+                event,
+                "/canonicalPayload",
+                None,
+            )
+            .await?
+            .expect("lifecycle payload");
             let payload: serde_json::Value = serde_json::from_slice(&payload_bytes)?;
             assert_eq!(payload["attemptId"], serde_json::to_value(attempt)?, "{id}");
             assert_eq!(payload["started"].is_object(), *started, "{id}");
@@ -6351,10 +6336,14 @@ mod migration_tests {
                         },
                     )
                     .await?;
-                let body =
-                    read_event_body_bytes(&reader, &detail, INPUT_FACT_BODY_KEY, Some(16 * 1024))
-                        .await?
-                        .expect("preserved admission body");
+                let body = read_migrated_material(
+                    &FileResourceStore::new(directory.path().join("resources")),
+                    &detail,
+                    &format!("/content/{INPUT_FACT_BODY_KEY}"),
+                    Some(16 * 1024),
+                )
+                .await?
+                .expect("preserved admission body");
                 let saved: any_agent::context::OpaquePayload = serde_json::from_slice(&body)?;
                 let saved: serde_json::Value = serde_json::from_str(saved.content())?;
                 assert_eq!(saved["kind"], "admission");
@@ -7214,13 +7203,18 @@ mod migration_tests {
         assert_eq!(work.events[0].call_id.as_deref(), Some("call_bg_1"));
         assert_eq!(work.events[0].tool_name.as_deref(), Some("exec"));
         assert_eq!(work.events[0].payload_schema, crate::history::EVENT_SCHEMA);
-        let exec_env = body::decode_event_envelope(&work.events[0])?;
+        let exec_env = decode_event_envelope(&work.events[0])?;
         assert_eq!(exec_env.item_type, "tool");
         assert_eq!(exec_env.data["state"]["kind"], "backgroundStarted");
 
-        let read_big = body::read_event_body_bytes(&reader, div, "body", None)
-            .await?
-            .expect("zero-copy big body readable");
+        let read_big = read_migrated_material(
+            &FileResourceStore::new(directory.path().join("resources")),
+            div,
+            "/text",
+            None,
+        )
+        .await?
+        .expect("zero-copy big body readable");
         assert_eq!(read_big, big_bytes);
 
         let turns = reader
@@ -7232,7 +7226,12 @@ mod migration_tests {
         let HistoryBusinessRowHead::Turn(head) = &entry.head else {
             panic!("expected a Turn row")
         };
-        let turn = crate::studio::runtime::history_turn(&reader, head.clone()).await?;
+        let turn = crate::studio::runtime::history_turn(
+            &reader,
+            &FileResourceStore::new(directory.path().join("resources")),
+            head.clone(),
+        )
+        .await?;
         let crate::TurnState::Failed(state) = turn.state else {
             panic!("expected a failed Turn")
         };
@@ -7240,9 +7239,14 @@ mod migration_tests {
         let detail = reader
             .read_event(failure_event_id.into(), HistoryDemand::default())
             .await?;
-        let bytes = body::read_event_body_bytes(&reader, &detail, "turn_detail", None)
-            .await?
-            .unwrap();
+        let bytes = read_migrated_material(
+            &FileResourceStore::new(directory.path().join("resources")),
+            &detail,
+            "/content/turn_detail",
+            None,
+        )
+        .await?
+        .unwrap();
         let actual: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert_eq!(
             actual
@@ -7760,7 +7764,13 @@ mod migration_tests {
         let report = upgrade_history(&history_path, thread_id, directory.path()).await?;
         assert_eq!(report.status, UpgradeStatus::Upgraded);
 
-        let verify_conn = schema::connect(&history_path, true, false).await?;
+        let backup_parent = directory.path().join(v27_to_v28::BACKUP_ROOT);
+        let v27_backup = std::fs::read_dir(backup_parent)?
+            .next()
+            .expect("v27-to-v28 backup")?
+            .path()
+            .join("history.v27.sqlite");
+        let verify_conn = schema::connect(&v27_backup, true, false).await?;
         let post_body_count = verify_conn
             .query_one_raw(statement(
                 "SELECT COUNT(*) AS c FROM history_bodies",
@@ -7780,6 +7790,10 @@ mod migration_tests {
         assert_eq!(post_body_count, pre_body_count);
         assert_eq!(post_chunk_count, pre_chunk_count);
         verify_conn.close().await?;
+        let current = schema::connect(&history_path, true, false).await?;
+        assert!(!table_exists(&current, "history_bodies").await?);
+        assert!(!table_exists(&current, "history_body_chunks").await?);
+        current.close().await?;
 
         let store = crate::history::HistoryStore::open(
             &history_path,
@@ -7796,20 +7810,32 @@ mod migration_tests {
 
         let text_div = &timeline.entries[0].event;
         assert_eq!(text_div.kind, CurrentHistoryEventKind::TextCompleted);
-        let text_env = body::decode_event_envelope(text_div)?;
+        let text_env = decode_event_envelope(text_div)?;
         assert_eq!(text_env.item_type, "text");
-        assert!(text_env.bodies.iter().all(|b| b.role != "legacy_metadata"));
+        assert!(!text_env.fields.contains_key("legacy_metadata"));
         assert_eq!(
-            body::read_event_body_bytes(&reader, text_div, "body", None).await?,
+            read_migrated_material(
+                &FileResourceStore::new(directory.path().join("resources")),
+                text_div,
+                "/text",
+                None
+            )
+            .await?,
             Some(b"final assistant reply".to_vec())
         );
 
         let plan_div = &timeline.entries[1].event;
         assert_eq!(plan_div.kind, CurrentHistoryEventKind::PlanResolved);
-        let plan_env = body::decode_event_envelope(plan_div)?;
+        let plan_env = decode_event_envelope(plan_div)?;
         assert_eq!(plan_env.item_type, "plan");
         assert_eq!(
-            body::read_event_body_bytes(&reader, plan_div, "plan.document", None).await?,
+            read_migrated_material(
+                &FileResourceStore::new(directory.path().join("resources")),
+                plan_div,
+                "/content/plan.document",
+                None
+            )
+            .await?,
             Some(b"# Step 1".to_vec())
         );
 
@@ -7831,28 +7857,52 @@ mod migration_tests {
 
         assert_eq!(reason_ev.kind, CurrentHistoryEventKind::ReasoningCompleted);
         assert_eq!(
-            body::read_event_body_bytes(&reader, reason_ev, "part.summaryText.0", None).await?,
+            read_migrated_material(
+                &FileResourceStore::new(directory.path().join("resources")),
+                reason_ev,
+                "/content/part.summaryText.0",
+                None
+            )
+            .await?,
             Some(b"thinking summary".to_vec())
         );
 
         assert_eq!(tool_ev.kind, CurrentHistoryEventKind::ToolCompleted);
         assert_eq!(
-            body::read_event_body_bytes(&reader, tool_ev, "tool.arguments", None).await?,
+            read_migrated_material(
+                &FileResourceStore::new(directory.path().join("resources")),
+                tool_ev,
+                "/arguments",
+                None
+            )
+            .await?,
             Some(b"{\"cmd\":\"ls\"}".to_vec())
         );
         assert_eq!(
-            body::read_event_body_bytes(&reader, tool_ev, "tool.result", None).await?,
+            read_migrated_material(
+                &FileResourceStore::new(directory.path().join("resources")),
+                tool_ev,
+                "/result",
+                None
+            )
+            .await?,
             Some(b"ok output".to_vec())
         );
 
         assert_eq!(unavail_ev.kind, CurrentHistoryEventKind::LegacyObserved);
-        let unavail_env = body::decode_event_envelope(unavail_ev)?;
+        let unavail_env = decode_event_envelope(unavail_ev)?;
         assert_eq!(unavail_env.captured_at, Some(9_000));
         assert_eq!(unavail_env.data["legacyUnavailable"], true);
 
         assert_eq!(input_div.kind, CurrentHistoryEventKind::InputAccepted);
         assert_eq!(
-            body::read_event_body_bytes(&reader, input_div, "body", None).await?,
+            read_migrated_material(
+                &FileResourceStore::new(directory.path().join("resources")),
+                input_div,
+                "/text",
+                None
+            )
+            .await?,
             Some(b"hello user prompt".to_vec())
         );
 
@@ -7862,7 +7912,7 @@ mod migration_tests {
     }
 
     #[tokio::test]
-    async fn direct_v26_to_v27_upgrade_preserves_bodies_and_maps_roles() -> Result<()> {
+    async fn direct_v26_upgrade_preserves_content_and_maps_roles() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let history_path = directory.path().join("history.sqlite");
         let thread_id = "thread-v26-to-v27";
@@ -7960,13 +8010,13 @@ mod migration_tests {
         let src_json = serde_json::to_string(&HistorySource::Input {
             input_id: "in-1".into(),
         })?;
-        let ev4_payload = serde_json::to_string(&crate::history::body::EventPayloadEnvelope {
+        let ev4_payload = serde_json::to_string(&legacy_bodies::EventPayloadEnvelope {
             head: None,
             data_ref: None,
             content_catalog: None,
             contract: "anywork.event/1".into(),
             item_type: "text".into(),
-            meta: crate::history::HistoryEventMeta {
+            meta: legacy_bodies::HistoryEventMeta {
                 entity_id: "ev-4".into(),
                 entity_kind: crate::ChatAtomKind::Text,
                 delivery: crate::ChatDeliveryKind::Foreground,
@@ -7985,7 +8035,7 @@ mod migration_tests {
                 tool: None,
             },
             data: serde_json::json!({ "channel": "final" }),
-            bodies: vec![crate::history::HistoryBodyManifestEntry {
+            bodies: vec![legacy_bodies::HistoryBodyManifestEntry {
                 key: "body".into(),
                 role: "body".into(),
                 byte_length: 70_000,
@@ -8004,14 +8054,32 @@ mod migration_tests {
             turn_id: None,
             captured_at: None,
         })?;
+        let input_payload = serde_json::json!({
+            "contract": "anywork.event/1", "type": "text",
+            "meta": {
+                "entityId": "ev-1", "entityKind": "text", "delivery": "foreground",
+                "state": {"kind": "knownTerminal", "outcome": "completed"},
+                "textChannel": "user", "singleVisibility": "content"
+            },
+            "data": {"channel": "user", "inputId": "in-1"}
+        });
+        let tool_payload = serde_json::json!({
+            "contract": "anywork.event/1", "type": "tool",
+            "meta": {
+                "entityId": "ev-2", "entityKind": "toolCall", "delivery": "foreground",
+                "state": {"kind": "knownTerminal", "outcome": "completed"},
+                "tool": {"callId": "ev-2", "name": "fixture-tool"}
+            },
+            "data": {}
+        });
         db.execute_raw(statement(
             "INSERT INTO history_events(seq,event_id,kind,timeline_role,occurred_at,recorded_at,source_kind,source_id,payload_schema,payload_json) \
              VALUES \
-             (1,'ev-1','input_accepted','divider',10,10,'input',?,'anywork.event/1','{\"contract\":\"anywork.event/1\",\"type\":\"text\"}'), \
-             (2,'ev-2','tool_completed','work',20,20,NULL,NULL,'anywork.event/1','{}'), \
-             (3,'ev-3','run_started','hidden',30,30,NULL,NULL,'anywork.event/1','{}'), \
+             (1,'ev-1','input_accepted','divider',10,10,'input',?,'anywork.event/1',?), \
+             (2,'ev-2','tool_completed','work',20,20,NULL,NULL,'anywork.event/1',?), \
+             (3,'ev-3','run_started','hidden',30,30,NULL,NULL,'anywork.business/1','{\"type\":\"run_started\"}'), \
              (4,'ev-4','text_completed','divider',40,40,NULL,NULL,'anywork.event/1',?)",
-            vec![src_json.into(), ev4_payload.into()],
+            vec![src_json.into(), input_payload.to_string().into(), tool_payload.to_string().into(), ev4_payload.into()],
         ))
         .await?;
         db.execute_raw(statement(
@@ -8098,7 +8166,13 @@ mod migration_tests {
         assert_eq!(folded.events.len(), 1);
         assert_eq!(folded.events[0].event_id, "ev-2");
         assert_eq!(
-            body::read_event_body_bytes(&reader, text_bound, "body", None).await?,
+            read_migrated_material(
+                &FileResourceStore::new(directory.path().join("resources")),
+                text_bound,
+                "/text",
+                None
+            )
+            .await?,
             Some(large_bytes)
         );
         reader.close().await;

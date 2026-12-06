@@ -343,6 +343,11 @@ impl StudioThreadFactory {
                     spawn_tool_call_id: None,
                     initial_effect_seq: saved.commit_sequence,
                     history: export_history,
+                    resources: self
+                        .services
+                        .store
+                        .session_resources(id)
+                        .map_err(|error| resource_error("open export resources", error))?,
                 },
                 prepared.catalog.as_deref(),
             )

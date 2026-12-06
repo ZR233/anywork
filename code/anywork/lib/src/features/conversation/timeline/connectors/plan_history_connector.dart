@@ -6,7 +6,8 @@ import '../state/chat_item_presentation.dart';
 import '../views/plan_detail_view.dart';
 import '../views/plan_receipt_view.dart';
 import 'plan_detail_connector.dart';
-import 'timeline_feed_body_connector.dart';
+import '../widgets/timeline_resource_reader.dart';
+import '../widgets/timeline_resource_range_view.dart';
 
 /// The selected receipt's public fields and the feed that admitted them.
 final class PlanHistoryRequest {
@@ -22,7 +23,7 @@ final class PlanHistoryRequest {
   final PlanReceiptDecision decision;
   final ChatBodyPresentation? document;
   final ChatBodyPresentation? feedback;
-  final TimelineFeedBodyReader? reader;
+  final TimelineResourceReader? reader;
 }
 
 class PlanHistoryScope extends InheritedWidget {
@@ -68,15 +69,16 @@ class PlanHistoryConnector extends StatelessWidget {
               isCurrent: reader?.isActive,
             )
           : StudioPlainText(id: id, text: value);
-      if (body.hasInline) return text(body.text!);
-      return TimelineFeedBodyConnector(
+      return TimelineResourceRangeView(
+        key: ValueKey((request.itemId, body.key)),
         itemId: request.itemId,
-        reference: body.feedReference!,
+        field: body.key,
+        resource: body.resource,
+        text: body.text,
+        reader: reader,
         label: context.l10n.interactionPlanDetailsTitle,
         disclosed: true,
-        showInlineCopy: true,
         bodyBuilder: text,
-        witness: (_, child) => child,
       );
     }
 
@@ -91,14 +93,6 @@ class PlanHistoryConnector extends StatelessWidget {
         null => null,
       },
     );
-    return reader == null
-        ? detail
-        : TimelineFeedContent(
-            identity: reader.identity,
-            generation: reader.generation,
-            isActive: reader.isActive,
-            readBodyWindow: reader.readBodyWindow,
-            child: detail,
-          );
+    return detail;
   }
 }

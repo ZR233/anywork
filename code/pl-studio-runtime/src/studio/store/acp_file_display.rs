@@ -91,7 +91,7 @@ impl StudioStore {
         decode_row(row).map(Some)
     }
 
-    pub(in crate::studio) async fn find_acp_file_display_resource(
+    pub(crate) async fn find_acp_file_display_resource(
         &self,
         thread_id: &str,
         resource_id: &str,

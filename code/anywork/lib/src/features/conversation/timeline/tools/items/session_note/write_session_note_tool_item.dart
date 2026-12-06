@@ -6,6 +6,7 @@ import '../../support/structured_tool_adapter.dart';
 import '../../support/tool_detail_values.dart';
 import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
+import 'session_note_resource_bodies.dart';
 
 /// Adapter for `builtin.write_session_note@1`.
 class WriteSessionNoteToolItem extends StructuredTimelineToolAdapter {
@@ -54,4 +55,14 @@ class WriteSessionNoteToolItem extends StructuredTimelineToolAdapter {
     code: true,
     required: true,
   );
+
+  @override
+  bool handlesResourcePath(String path) => path == '/contentRef';
+
+  @override
+  List<Widget> buildResourceBodies(TimelineToolItemContext context) =>
+      sessionNoteResourceBodies(
+        context,
+        context.l10n.timelineToolDetailContent,
+      );
 }

@@ -15,12 +15,14 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/domain/timeline_file_download.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_file_download.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_media_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
-import 'package:anywork/src/features/conversation/timeline/state/tool_data_artifact.dart';
+import 'package:anywork/src/features/conversation/timeline/state/tool_data_value.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_file_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_attachments_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_image_view.dart';
+import 'package:anywork/src/features/conversation/timeline/tools/tool_item_registry.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 
@@ -80,25 +82,54 @@ ThemeData _theme(Brightness brightness) {
 ToolDetailPreviewFixture _fixture(String contract) =>
     toolDetailPreviewFixtures.singleWhere((f) => f.contract == contract);
 
-Widget _tool(String contract, {bool expanded = true}) {
+Widget _tool(
+  String contract, {
+  bool expanded = true,
+  Brightness brightness = Brightness.light,
+}) {
   final fixture = _fixture(contract);
-  final item = fixture.toPresentation('preview-${fixture.name}');
   return _toolHost(
-    TimelineToolItemView(
+    toolDetailPreviewItem(
+      fixture.toPresentation('preview-${fixture.name}'),
+      expanded: expanded,
+    ),
+    brightness: brightness,
+  );
+}
+
+/// Mounts a tool fixture with the preview's resource reader and media slot.
+Widget toolDetailPreviewItem(
+  TimelineToolPresentation item, {
+  bool expanded = true,
+  bool workGroupMember = false,
+}) {
+  final hasFileReceipt =
+      timelineToolItemRegistry
+          .resolveForPresentation(item)
+          .usesFileReceiptMedia &&
+      item.payload['files'] != null;
+  return TimelineResourceScope(
+    reader: TimelinePreviewFixtures.resourceReader(item, () => true),
+    child: TimelineToolItemView(
       item: item,
       initiallyExpanded: expanded,
-      additionalContentBuilder:
-          item.attachments.isEmpty && item.outputArtifacts.isEmpty
+      workGroupMember: workGroupMember,
+      additionalContentBuilder: item.attachments.isEmpty && !hasFileReceipt
           ? null
-          : (_) => toolDetailPreviewMediaSlot(item),
+          : (_) => _toolDetailPreviewMediaSlot(
+              item,
+              hasFileReceipt
+                  ? TimelineFilesPresentation.fromPayload(item.payload)
+                  : null,
+            ),
     ),
   );
 }
 
-Widget toolDetailPreviewMediaSlot(TimelineToolPresentation item) {
-  final files = item.outputArtifacts.isEmpty
-      ? null
-      : TimelineFilesPresentation.fromArtifacts(item.outputArtifacts.single);
+Widget _toolDetailPreviewMediaSlot(
+  TimelineToolPresentation item,
+  TimelineFilesPresentation? files,
+) {
   final attachments = files == null
       ? item.attachments
       : [for (final file in files.files) ?file.attachment];
@@ -120,7 +151,7 @@ Widget toolDetailPreviewMediaSlot(TimelineToolPresentation item) {
 @Preview(name: '工具展开 / run_code', group: '工具详情', size: Size(960, 640))
 Widget runCodeToolDetailPreview() => _tool('builtin.run_code@3');
 @Preview(name: '工具展开 / exec', group: '工具详情', size: Size(960, 640))
-Widget execToolDetailPreview() => _tool('builtin.exec@2');
+Widget execToolDetailPreview() => _tool('builtin.exec@3');
 @Preview(name: '工具展开 / exec 失败与退出码', group: '工具详情', size: Size(960, 640))
 Widget failedExecToolDetailPreview() => _toolHost(
   TimelineToolItemView(
@@ -433,13 +464,8 @@ Widget largeTextToolDetailPreview() => _toolHost(
   size: Size(960, 640),
   brightness: Brightness.dark,
 )
-Widget darkToolDetailPreview() => _toolHost(
-  TimelineToolItemView(
-    item: _fixture('builtin.exec@2').toPresentation('preview-dark-exec'),
-    initiallyExpanded: true,
-  ),
-  brightness: Brightness.dark,
-);
+Widget darkToolDetailPreview() =>
+    _tool('builtin.exec@3', brightness: Brightness.dark);
 @Preview(name: '工具详情 / 长结果', group: '工具详情', size: Size(960, 640))
 Widget longToolResultPreview() {
   final base = _fixture('builtin.deepseek_web_search@1');
@@ -486,13 +512,12 @@ Widget expandedWorkGroupScrollToolPreview() => _toolHost(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final fixture in [
-          toolDetailPreviewFixtures.first,
-          _fixture('builtin.exec@2'),
-          toolDetailPreviewFixtures.last,
+          _fixture('builtin.run_code@3'),
+          _fixture('builtin.exec@3'),
+          _fixture('generic@1'),
         ])
-          TimelineToolItemView(
-            item: fixture.toPresentation('preview-group-${fixture.name}'),
-            initiallyExpanded: true,
+          toolDetailPreviewItem(
+            fixture.toPresentation('preview-group-${fixture.name}'),
           ),
       ],
     ),
@@ -546,17 +571,28 @@ Widget _runCodeComparison({Brightness brightness = Brightness.light}) {
           location: WorkDisplayLocation.history,
           initiallyExpanded: true,
           childBuilder: (_) => TimelineExpandedItems(
-            child: TimelineToolItemView(
-              item: TimelineToolPresentation(
+            child: toolDetailPreviewItem(
+              TimelineToolPresentation(
                 id: 'preview-native-code',
                 toolCallId: 'preview-native-code',
                 name: 'run_code',
                 presentationContract: 'builtin.run_code@3',
                 statusString: 'succeeded',
-                arguments: _comparisonLua,
-                output: _comparisonOutput,
+                arguments: '',
+                output: '',
+                payload: {
+                  'language': 'lua',
+                  'codeRef': TimelinePreviewFixtures.resource(
+                    'preview-comparison-lua',
+                    _comparisonLua,
+                  ),
+                  'outputRef': TimelinePreviewFixtures.resource(
+                    'preview-comparison-output',
+                    _comparisonOutput,
+                    mediaType: 'application/json',
+                  ),
+                },
               ),
-              initiallyExpanded: true,
               workGroupMember: true,
             ),
           ),

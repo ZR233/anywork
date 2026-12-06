@@ -15,93 +15,7 @@ import 'thread_stream.dart';
 import 'thread_stream/item.dart';
 part 'presentation.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
-
-class BridgeBodyRef {
-  final String databaseId;
-  final String bodyId;
-  final String ownerEventId;
-  final String bodyKey;
-  final String? logicalKey;
-  final String role;
-  final BigInt byteLength;
-  final String? mediaType;
-  final String? inlineText;
-
-  const BridgeBodyRef({
-    required this.databaseId,
-    required this.bodyId,
-    required this.ownerEventId,
-    required this.bodyKey,
-    this.logicalKey,
-    required this.role,
-    required this.byteLength,
-    this.mediaType,
-    this.inlineText,
-  });
-
-  @override
-  int get hashCode =>
-      databaseId.hashCode ^
-      bodyId.hashCode ^
-      ownerEventId.hashCode ^
-      bodyKey.hashCode ^
-      logicalKey.hashCode ^
-      role.hashCode ^
-      byteLength.hashCode ^
-      mediaType.hashCode ^
-      inlineText.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeBodyRef &&
-          runtimeType == other.runtimeType &&
-          databaseId == other.databaseId &&
-          bodyId == other.bodyId &&
-          ownerEventId == other.ownerEventId &&
-          bodyKey == other.bodyKey &&
-          logicalKey == other.logicalKey &&
-          role == other.role &&
-          byteLength == other.byteLength &&
-          mediaType == other.mediaType &&
-          inlineText == other.inlineText;
-}
-
-class BridgeBodyWindow {
-  final BigInt offset;
-  final String? text;
-  final String? bytesBase64;
-  final BigInt totalBytes;
-  final bool eof;
-
-  const BridgeBodyWindow({
-    required this.offset,
-    this.text,
-    this.bytesBase64,
-    required this.totalBytes,
-    required this.eof,
-  });
-
-  @override
-  int get hashCode =>
-      offset.hashCode ^
-      text.hashCode ^
-      bytesBase64.hashCode ^
-      totalBytes.hashCode ^
-      eof.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeBodyWindow &&
-          runtimeType == other.runtimeType &&
-          offset == other.offset &&
-          text == other.text &&
-          bytesBase64 == other.bytesBase64 &&
-          totalBytes == other.totalBytes &&
-          eof == other.eof;
-}
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 @freezed
 sealed class BridgeConversationEvent with _$BridgeConversationEvent {
@@ -199,42 +113,6 @@ sealed class BridgeCurrentStateField with _$BridgeCurrentStateField {
     required BridgeCurrentCollectionRef reference,
     required BigInt count,
   }) = BridgeCurrentStateField_Collection;
-}
-
-class BridgeDeferredBoundaryContent {
-  final String eventId;
-  final BridgeBodyRef? dataRef;
-  final String? catalog;
-
-  const BridgeDeferredBoundaryContent({
-    required this.eventId,
-    this.dataRef,
-    this.catalog,
-  });
-
-  @override
-  int get hashCode => eventId.hashCode ^ dataRef.hashCode ^ catalog.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeDeferredBoundaryContent &&
-          runtimeType == other.runtimeType &&
-          eventId == other.eventId &&
-          dataRef == other.dataRef &&
-          catalog == other.catalog;
-}
-
-@freezed
-sealed class BridgeEventContent with _$BridgeEventContent {
-  const BridgeEventContent._();
-
-  const factory BridgeEventContent.inline({required String json}) =
-      BridgeEventContent_Inline;
-  const factory BridgeEventContent.ref({required BridgeBodyRef reference}) =
-      BridgeEventContent_Ref;
-  const factory BridgeEventContent.invalid({required String reason}) =
-      BridgeEventContent_Invalid;
 }
 
 @freezed
@@ -372,6 +250,67 @@ enum BridgeModelRecoveryPhase {
   exhausted,
   failed,
   cancelled,
+}
+
+/// A session-local resource identity. No filesystem or database identity is on the wire.
+class BridgeResourceContentRef {
+  final String resourceId;
+  final BigInt bytes;
+  final String mediaType;
+
+  const BridgeResourceContentRef({
+    required this.resourceId,
+    required this.bytes,
+    required this.mediaType,
+  });
+
+  @override
+  int get hashCode => resourceId.hashCode ^ bytes.hashCode ^ mediaType.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeResourceContentRef &&
+          runtimeType == other.runtimeType &&
+          resourceId == other.resourceId &&
+          bytes == other.bytes &&
+          mediaType == other.mediaType;
+}
+
+/// One bounded window of a resource. Rust decides text versus Base64; both are exclusive.
+class BridgeResourceWindow {
+  final BigInt offset;
+  final String? text;
+  final String? bytesBase64;
+  final BigInt totalBytes;
+  final bool eof;
+
+  const BridgeResourceWindow({
+    required this.offset,
+    this.text,
+    this.bytesBase64,
+    required this.totalBytes,
+    required this.eof,
+  });
+
+  @override
+  int get hashCode =>
+      offset.hashCode ^
+      text.hashCode ^
+      bytesBase64.hashCode ^
+      totalBytes.hashCode ^
+      eof.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeResourceWindow &&
+          runtimeType == other.runtimeType &&
+          offset == other.offset &&
+          text == other.text &&
+          bytesBase64 == other.bytesBase64 &&
+          totalBytes == other.totalBytes &&
+          eof == other.eof;
 }
 
 enum BridgeSessionDetailKind {
@@ -514,24 +453,6 @@ class BridgeSessionMetaSnapshot {
           executionPresent == other.executionPresent;
 }
 
-class BridgeTimelineContentPage {
-  final List<BridgeBodyRef> contents;
-  final String? next;
-
-  const BridgeTimelineContentPage({required this.contents, this.next});
-
-  @override
-  int get hashCode => contents.hashCode ^ next.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeTimelineContentPage &&
-          runtimeType == other.runtimeType &&
-          contents == other.contents &&
-          next == other.next;
-}
-
 @freezed
 sealed class BridgeTimelineItem with _$BridgeTimelineItem {
   const BridgeTimelineItem._();
@@ -539,27 +460,26 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
   const factory BridgeTimelineItem.userMessage({
     required String id,
     required BigInt seq,
-    BridgeDeferredBoundaryContent? deferred_,
     String? turnId,
     String? inputId,
     required String channel,
     required String text,
-    BridgeBodyRef? bodyRef,
+    BridgeResourceContentRef? contentRef,
     required String attachmentsJson,
     PlatformInt64? occurredAtMs,
   }) = BridgeTimelineItem_UserMessage;
   const factory BridgeTimelineItem.assistantText({
     required String id,
     required BigInt seq,
-    BridgeDeferredBoundaryContent? deferred_,
     String? turnId,
     String? attemptId,
     required String channel,
     required String text,
-    BridgeBodyRef? bodyRef,
+    BridgeResourceContentRef? contentRef,
     required bool isFinalTurnDelivery,
     required String outcome,
     BridgeModelRecoveryNotice? modelRecovery,
+    BridgeResourceContentRef? modelRecoveryFailureRef,
     PlatformInt64? occurredAtMs,
   }) = BridgeTimelineItem_AssistantText;
   const factory BridgeTimelineItem.workGroup({
@@ -577,7 +497,6 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
   const factory BridgeTimelineItem.compaction({
     required String id,
     required BigInt seq,
-    BridgeDeferredBoundaryContent? deferred_,
     String? turnId,
     required String summary,
     required String outcome,
@@ -588,18 +507,17 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
   const factory BridgeTimelineItem.planResolution({
     required String id,
     required BigInt seq,
-    BridgeDeferredBoundaryContent? deferred_,
     String? turnId,
     required String decision,
     String? document,
-    BridgeBodyRef? documentRef,
+    BridgeResourceContentRef? documentRef,
     String? feedback,
+    BridgeResourceContentRef? feedbackRef,
     PlatformInt64? occurredAtMs,
   }) = BridgeTimelineItem_PlanResolution;
   const factory BridgeTimelineItem.connectionNotice({
     required String id,
     required BigInt seq,
-    BridgeDeferredBoundaryContent? deferred_,
     String? turnId,
     required String scope,
     required String state,
@@ -609,24 +527,24 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
     required int maxAttempts,
     required bool recoverable,
     String? reason,
+    BridgeResourceContentRef? reasonRef,
     BigInt? durationMs,
     PlatformInt64? occurredAtMs,
   }) = BridgeTimelineItem_ConnectionNotice;
   const factory BridgeTimelineItem.turnOutcome({
     required String id,
     required BigInt seq,
-    BridgeDeferredBoundaryContent? deferred_,
     String? turnId,
     String? inputId,
     required String outcome,
     String? message,
     BridgeTurnFailureDto? turnFailure,
+    BridgeResourceContentRef? messageRef,
     PlatformInt64? occurredAtMs,
   }) = BridgeTimelineItem_TurnOutcome;
   const factory BridgeTimelineItem.standaloneTool({
     required String id,
     required BigInt seq,
-    BridgeDeferredBoundaryContent? deferred_,
     String? turnId,
     required String callId,
     required String toolName,
@@ -634,13 +552,11 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
     required String state,
     required String summary,
     required String payloadJson,
-    required List<BridgeBodyRef> bodies,
     PlatformInt64? occurredAtMs,
   }) = BridgeTimelineItem_StandaloneTool;
   const factory BridgeTimelineItem.fallback({
     required String id,
     required BigInt seq,
-    BridgeDeferredBoundaryContent? deferred_,
     required String eventId,
     required String eventKind,
     required String reason,
@@ -1118,7 +1034,8 @@ sealed class BridgeWorkGroupMember with _$BridgeWorkGroupMember {
     required BigInt seq,
     required String text,
     required String summary,
-    BridgeBodyRef? bodyRef,
+    required String payloadJson,
+    BridgeResourceContentRef? contentRef,
     required String outcome,
     PlatformInt64? startedAtMs,
     PlatformInt64? finishedAtMs,
@@ -1136,7 +1053,6 @@ sealed class BridgeWorkGroupMember with _$BridgeWorkGroupMember {
     String? arguments,
     String? resultPreview,
     required String payloadJson,
-    required List<BridgeBodyRef> bodies,
     String? waitJson,
     PlatformInt64? startedAtMs,
     PlatformInt64? finishedAtMs,
@@ -1157,7 +1073,6 @@ sealed class BridgeWorkGroupMember with _$BridgeWorkGroupMember {
     required BigInt seq,
     required String summary,
     required String payloadJson,
-    required List<BridgeBodyRef> bodies,
     PlatformInt64? occurredAtMs,
   }) = BridgeWorkGroupMember_FileChange;
   const factory BridgeWorkGroupMember.skill({
@@ -1276,17 +1191,13 @@ class BridgeWorkMemberStage {
   final BigInt seq;
   final String eventId;
   final String contract;
-  final BridgeEventContent data;
-  final List<BridgeBodyRef> contents;
-  final String? catalog;
+  final String payloadJson;
 
   const BridgeWorkMemberStage({
     required this.seq,
     required this.eventId,
     required this.contract,
-    required this.data,
-    required this.contents,
-    this.catalog,
+    required this.payloadJson,
   });
 
   @override
@@ -1294,9 +1205,7 @@ class BridgeWorkMemberStage {
       seq.hashCode ^
       eventId.hashCode ^
       contract.hashCode ^
-      data.hashCode ^
-      contents.hashCode ^
-      catalog.hashCode;
+      payloadJson.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1306,7 +1215,5 @@ class BridgeWorkMemberStage {
           seq == other.seq &&
           eventId == other.eventId &&
           contract == other.contract &&
-          data == other.data &&
-          contents == other.contents &&
-          catalog == other.catalog;
+          payloadJson == other.payloadJson;
 }

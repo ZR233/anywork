@@ -9,7 +9,6 @@ use serde_json::{Map, Value, json};
 
 pub(super) const MODEL_ATTACHMENT_FORMAT: &str = "pl.model.attachment";
 pub(super) const LEGACY_PAYLOAD_FIELD: &str = "legacyPayload";
-pub(crate) const OUTPUT_ARTIFACTS_KEY: &str = "tool.output-artifacts";
 
 /// Converts only the two known producer artifacts. The archived query page has a different
 /// contract from today's author data, so retain its complete original envelope.

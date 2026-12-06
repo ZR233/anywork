@@ -91,20 +91,15 @@ async fn maximum_history_body_window_reads_the_full_64k_original() -> Result<()>
         crate::history::HistoryTimelineRole::Hidden,
         1,
     );
-    let manifest = crate::history::pack_bodies(
-        &mut event,
-        vec![crate::history::PendingBody::new(
-            "canonical",
-            crate::history::HistoryBodyRole::CanonicalPayload,
-            Some("application/octet-stream".into()),
-            payload.clone(),
-        )],
-        store.database_id(),
-    )?;
+    let resources =
+        crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
+    let reference = resources
+        .store_bytes_if_non_empty(&payload, "application/octet-stream")?
+        .context("canonical resource")?;
     event.payload_schema = "anywork.business/1".into();
     event.payload_json = serde_json::to_string(&serde_json::json!({
         "type": "background_delivery",
-        "bodies": manifest,
+        "canonicalPayload": reference,
     }))?;
     store.accept_batch(&[event]).await?;
     store.flush().await?;
@@ -119,10 +114,27 @@ async fn maximum_history_body_window_reads_the_full_64k_original() -> Result<()>
             },
         )
         .await?;
-    let body =
-        crate::history::read_event_body_bytes(&reader, &original, "canonical", Some(64 * 1024))
+    use base64::Engine as _;
+    let payload_json: serde_json::Value = serde_json::from_str(&original.payload_json)?;
+    let reference: crate::resource_store::ResourceContentRef =
+        serde_json::from_value(payload_json["canonicalPayload"].clone())?;
+    assert!(
+        reader
+            .timeline_resource(&reference.resource_id)
             .await?
-            .context("canonical large body")?;
+            .is_none()
+    );
+    let window = resources
+        .read_range(
+            &reference.resource_id,
+            Some(&reference.media_type),
+            0,
+            64 * 1024,
+        )
+        .await?;
+    assert!(window.eof);
+    let body = base64::engine::general_purpose::STANDARD
+        .decode(window.bytes_base64.context("canonical bytes")?)?;
     assert_eq!(body.len(), 65_536);
     assert_eq!(body, payload);
     reader.close().await;

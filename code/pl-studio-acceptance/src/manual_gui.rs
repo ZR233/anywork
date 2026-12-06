@@ -6149,48 +6149,46 @@ pub(super) fn history_lock_watermark(database: &Path) -> Result<HistoryLockWater
     })
 }
 
-/// Bounded inspection of one immutable body; invocation text is not execution.
+/// Read one named value from an original in the isolated history fixture.
+async fn history_material_bytes(
+    resources: &pl_studio_runtime::resource_store::FileResourceStore,
+    value: &serde_json::Value,
+) -> Result<Vec<u8>> {
+    use any_agent::context::ResourceReader as _;
+    if let Some(text) = value.as_str() {
+        return Ok(text.as_bytes().to_vec());
+    }
+    let reference: pl_studio_runtime::ResourceContentRef = serde_json::from_value(value.clone())?;
+    Ok(resources
+        .read(reference.to_resource_reference()?, Default::default())
+        .await?
+        .to_vec())
+}
+
+fn history_fixture_resources(
+    database: &Path,
+) -> pl_studio_runtime::resource_store::FileResourceStore {
+    pl_studio_runtime::resource_store::FileResourceStore::new(database.with_file_name("resources"))
+}
+
 async fn history_content_contains(
-    connection: &mut SqliteConnection,
-    owner: &str,
-    key: &str,
+    resources: &pl_studio_runtime::resource_store::FileResourceStore,
+    fields: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
     needle: &str,
 ) -> Result<bool> {
     ensure!(!needle.is_empty(), "empty history marker");
-    let (body_id, length): (String, i64) = sea_orm::sqlx::query_as(
-        "SELECT body_id,byte_length FROM history_bodies WHERE owner_event_id=?1 AND body_key=?2",
-    )
-    .bind(owner)
-    .bind(key)
-    .fetch_one(&mut *connection)
-    .await?;
-    let length = u64::try_from(length)?;
-    let mut offset = 0u64;
-    let mut chunk = 0i64;
-    let mut carry = Vec::new();
-    let mut found = false;
-    while offset < length {
-        let data: Vec<u8> = sea_orm::sqlx::query_scalar(
-            "SELECT data FROM history_body_chunks WHERE body_id=?1 AND chunk_no=?2",
-        )
-        .bind(&body_id)
-        .bind(chunk)
-        .fetch_one(&mut *connection)
-        .await?;
-        ensure!(
-            data.len() == usize::try_from((length - offset).min(64 * 1024))?,
-            "immutable body has a gap or invalid chunk length"
-        );
-        offset += data.len() as u64;
-        chunk += 1;
-        carry.extend_from_slice(&data);
-        found |= carry
-            .windows(needle.len())
-            .any(|window| window == needle.as_bytes());
-        let retained = needle.len().saturating_sub(1).min(carry.len());
-        carry.drain(..carry.len() - retained);
+    for key in keys {
+        if let Some(value) = fields.get(*key)
+            && history_material_bytes(resources, value)
+                .await?
+                .windows(needle.len())
+                .any(|bytes| bytes == needle.as_bytes())
+        {
+            return Ok(true);
+        }
     }
-    Ok(found)
+    Ok(false)
 }
 
 fn history_fault_originals(database: &Path) -> Result<HistoryFaultOriginals> {
@@ -6200,6 +6198,7 @@ fn history_fault_originals(database: &Path) -> Result<HistoryFaultOriginals> {
         .enable_all()
         .build()?;
     runtime.block_on(async {
+        let resources = history_fixture_resources(database);
         let mut connection = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(database)
@@ -6238,31 +6237,20 @@ fn history_fault_originals(database: &Path) -> Result<HistoryFaultOriginals> {
                 ) {
                     continue;
                 }
-                let (needle, role, originals) = if head.entity_kind == HistoryEntityKind::Text
+                let (needle, keys, originals) = if head.entity_kind == HistoryEntityKind::Text
                     && head.text_channel == Some(ThreadTextChannel::Final)
                 {
-                    (pl_provider_fixture::GUI_HISTORY_FAULT_ANSWER, "body", &mut originals.answers)
+                    (pl_provider_fixture::GUI_HISTORY_FAULT_ANSWER, &["text"][..], &mut originals.answers)
                 } else {
                     match head.tool.as_ref().map(|tool| tool.name.as_str()) {
-                        Some("run_code") => (pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER, "tool_output", &mut originals.programs),
-                        Some("exec") => (pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER, "tool_output", &mut originals.processes),
+                        Some("run_code") => (pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER, &["outputRef", "result"][..], &mut originals.programs),
+                        Some("exec") => (pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER, &["stdoutRef", "stderrRef", "result"][..], &mut originals.processes),
                         _ => continue,
                     }
                 };
-                let mut present = false;
-                for entry in &envelope.bodies {
-                    if entry.role != role {
-                        continue;
-                    }
-                    if let Some(inline) = &entry.inline_text {
-                        present |= inline.contains(needle);
-                    } else if entry.reference.is_some() {
-                        present |= history_content_contains(&mut connection, &event_id, &entry.key, needle).await?;
-                    }
-                }
-                if present {
+                if history_content_contains(&resources, &envelope.fields, keys, needle).await? {
                     let task_id = envelope.data.pointer("/invocation/taskId").and_then(serde_json::Value::as_str).map(str::to_owned);
-                    let exit_code = envelope.data.pointer("/state/output/exitCode")
+                    let exit_code = envelope.fields.get("exitCode").or_else(|| envelope.data.pointer("/state/output/exitCode"))
                         .and_then(serde_json::Value::as_i64).map(i32::try_from).transpose()?;
                     originals.push(HistoryFaultItemIdentity {
                         item_id: event_id,
@@ -6280,13 +6268,14 @@ fn history_fault_originals(database: &Path) -> Result<HistoryFaultOriginals> {
     })
 }
 
-/// Counts canonical original bodies containing the exact fixture marker.
+/// Counts canonical original content containing the exact fixture marker.
 fn history_payload_count(database: &Path, needle: &str) -> Result<i64> {
     ensure!(!needle.is_empty(), "empty history marker");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
+        let resources = history_fixture_resources(database);
         let mut connection = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(database)
@@ -6296,8 +6285,8 @@ fn history_payload_count(database: &Path, needle: &str) -> Result<i64> {
         let mut after = 0i64;
         let mut found = 0i64;
         loop {
-            let events: Vec<(i64, String, String, String)> = sea_orm::sqlx::query_as(
-                "SELECT seq,event_id,payload_schema,payload_json FROM history_events WHERE query_class IS NOT NULL AND seq>?1 ORDER BY seq LIMIT 128",
+            let events: Vec<(i64, String, String)> = sea_orm::sqlx::query_as(
+                "SELECT seq,payload_schema,payload_json FROM history_events WHERE query_class IS NOT NULL AND seq>?1 ORDER BY seq LIMIT 128",
             )
             .bind(after)
             .fetch_all(&mut connection)
@@ -6305,31 +6294,16 @@ fn history_payload_count(database: &Path, needle: &str) -> Result<i64> {
             if events.is_empty() {
                 break;
             }
-            for (seq, event_id, payload_schema, payload_json) in events {
+            for (seq, payload_schema, payload_json) in events {
                 after = seq;
                 if payload_schema != pl_studio_runtime::history::EVENT_SCHEMA {
                     continue;
                 }
                 let envelope: pl_studio_runtime::history::EventPayloadEnvelope =
                     serde_json::from_str(&payload_json)?;
-                let mut matched = false;
-                for entry in &envelope.bodies {
-                    if !matches!(entry.role.as_str(), "body" | "tool_output") {
-                        continue;
-                    }
-                    if let Some(inline) = &entry.inline_text {
-                        matched |= inline.contains(needle);
-                    } else if entry.reference.is_some() {
-                        matched |= history_content_contains(
-                            &mut connection,
-                            &event_id,
-                            &entry.key,
-                            needle,
-                        )
-                        .await?;
-                    }
-                }
-                if matched {
+                if history_content_contains(
+                    &resources, &envelope.fields, &["text", "result", "outputRef", "stdoutRef", "stderrRef"], needle,
+                ).await? {
                     found += 1;
                 }
             }
@@ -6820,13 +6794,11 @@ mod history_fault_tests {
             .build()?;
         runtime.block_on(async {
             use pl_studio_runtime::history::{
-                EventPayloadEnvelope, HistoryBodyRole, HistoryEntityState, HistoryEvent,
+                EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityState, HistoryEvent,
                 HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryOriginalInfo,
-                HistorySingleVisibility, HistoryStore, HistoryTimelineRole, PendingBody,
-                pack_bodies,
+                HistorySingleVisibility, HistoryStore, HistoryTimelineRole,
             };
             let store = HistoryStore::open(path, "thread", HistoryLimits::default()).await?;
-            let database_id = store.database_id().to_owned();
             let mut events = Vec::new();
             for (id, atom, key, body) in items {
                 let is_tool = atom.kind == ChatAtomKind::ToolCall;
@@ -6854,30 +6826,18 @@ mod history_fault_tests {
                 });
                 event.call_id = atom.tool.as_ref().map(|tool| tool.call_id.clone());
                 event.tool_name = atom.tool.as_ref().map(|tool| tool.name.clone());
-                let body_role = if key == "body" {
-                    HistoryBodyRole::Body
-                } else {
-                    HistoryBodyRole::ToolOutput
+                let key = match key.as_str() {
+                    "body" => "text",
+                    "tool.arguments" => "arguments",
+                    "tool.result" => "result",
+                    other => other,
                 };
-                let manifest = pack_bodies(
-                    &mut event,
-                    vec![PendingBody::new(
-                        key.clone(),
-                        body_role,
-                        None,
-                        body.as_bytes().to_vec(),
-                    )],
-                    &database_id,
-                )?;
                 let envelope = EventPayloadEnvelope {
                     head: is_tool.then(|| pl_studio_runtime::history::EventDisplayHead {
                         status: "succeeded".into(),
                         preview: None,
                     }),
-                    data_ref: None,
-
-        content_catalog: None,
-                    contract: "anywork.event/1".into(),
+                    contract: EVENT_SCHEMA.into(),
                     item_type: if is_tool { "tool" } else { "text" }.into(),
                     meta: HistoryEventMeta {
                         entity_id: atom.id.clone(),
@@ -6905,12 +6865,14 @@ mod history_fault_tests {
                     } else {
                         serde_json::json!({})
                     },
-                    bodies: manifest,
+                    fields: serde_json::Map::from_iter([(key.into(), body.clone().into())]),
+                    receipt_ref: None,
                     source_order: None,
                     turn_id: atom.turn_id.clone(),
                     captured_at: None,
                 };
-                pl_studio_runtime::history::prepare_event_envelope(&mut event, &database_id, envelope)?;
+                event.payload_schema = EVENT_SCHEMA.into();
+                event.payload_json = serde_json::to_string(&envelope)?;
                 events.push(event);
             }
             store.accept_batch(&events).await?;
@@ -6926,9 +6888,9 @@ mod history_fault_tests {
             .build()?;
         runtime.block_on(async {
             use pl_studio_runtime::history::{
-                EventDisplayHead, EventPayloadEnvelope, HistoryBodyRole, HistoryEntityState,
+                EVENT_SCHEMA, EventDisplayHead, EventPayloadEnvelope, HistoryEntityState,
                 HistoryEvent, HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryStore,
-                HistoryTimelineRole, PendingBody, pack_bodies,
+                HistoryTimelineRole,
             };
             let (_, mut atom, _, body) = tool(
                 "boundary-result",
@@ -6950,25 +6912,12 @@ mod history_fault_tests {
             event.source = Some(atom.source.clone());
             event.call_id = atom.tool.as_ref().map(|tool| tool.call_id.clone());
             event.tool_name = atom.tool.as_ref().map(|tool| tool.name.clone());
-            let manifest = pack_bodies(
-                &mut event,
-                vec![PendingBody::new(
-                    "tool.result",
-                    HistoryBodyRole::ToolOutput,
-                    None,
-                    body.as_bytes().to_vec(),
-                )],
-                store.database_id(),
-            )?;
             let envelope = EventPayloadEnvelope {
                 head: Some(EventDisplayHead {
                     status: "backgrounded".into(),
                     preview: None,
                 }),
-                data_ref: None,
-
-                content_catalog: None,
-                contract: "anywork.event/1".into(),
+                contract: EVENT_SCHEMA.into(),
                 item_type: "tool".into(),
                 meta: HistoryEventMeta {
                     entity_id: atom.id,
@@ -6989,16 +6938,14 @@ mod history_fault_tests {
                     tool: atom.tool,
                 },
                 data: serde_json::json!({ "state": { "kind": "backgroundStarted" } }),
-                bodies: manifest,
+                fields: serde_json::Map::from_iter([("result".into(), body.into())]),
+                receipt_ref: None,
                 source_order: None,
                 turn_id: atom.turn_id,
                 captured_at: Some(0),
             };
-            pl_studio_runtime::history::prepare_event_envelope(
-                &mut event,
-                store.database_id(),
-                envelope,
-            )?;
+            event.payload_schema = EVENT_SCHEMA.into();
+            event.payload_json = serde_json::to_string(&envelope)?;
             let events = [event];
             store.accept_batch(&events).await?;
             store.flush().await?;
@@ -7070,17 +7017,15 @@ mod history_fault_tests {
                     pl_studio_runtime::history::HistoryDemand::default(),
                 )
                 .await?;
-            let bytes = pl_studio_runtime::history::read_event_body_bytes(
-                &reader,
-                &event,
-                "tool.result",
-                None,
-            )
-            .await?
-            .context("nonterminal background tool result body")?;
+            let envelope = pl_studio_runtime::history::decode_event_envelope(&event)?;
             assert!(
-                String::from_utf8_lossy(&bytes)
-                    .contains(pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER)
+                history_content_contains(
+                    &history_fixture_resources(&database),
+                    &envelope.fields,
+                    &["result"],
+                    pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER,
+                )
+                .await?
             );
             reader.close().await;
             store.close().await?;

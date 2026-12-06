@@ -11,9 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::StudioShutdownReport;
 use crate::history::{
-    EventPayloadEnvelope, HistoryBodyRole, HistoryBusinessRowScope, HistoryCut, HistoryEvent,
-    HistoryEventBodyRef, HistoryEventKind, HistoryEventMeta, HistoryEventRecord,
-    HistoryOriginalInfo, HistorySource, HistoryTimelineRole,
+    EventPayloadEnvelope, HistoryBusinessRowScope, HistoryCut, HistoryEvent, HistoryEventKind,
+    HistoryEventMeta, HistoryEventRecord, HistoryOriginalInfo, HistorySource, HistoryTimelineRole,
 };
 
 /// Schema version for `run.json`.
@@ -463,10 +462,9 @@ pub struct ExportedBlobV4 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportedContentV4 {
-    pub body_key: String,
-    pub native_ref: Option<HistoryEventBodyRef>,
+    pub json_pointer: String,
+    pub resource_ref: crate::resource_store::ResourceContentRef,
     pub role: Option<ChatContentRole>,
-    pub history_role: HistoryBodyRole,
     pub path: String,
     pub byte_length: u64,
     pub sha256: String,
@@ -503,10 +501,7 @@ pub struct ExecutionLifecycleExportV4 {
 
 impl ExecutionLifecycleExportV4 {
     pub fn from_history_event(event: &HistoryEvent) -> anyhow::Result<Option<Self>> {
-        if !matches!(
-            event.payload_schema.as_str(),
-            crate::history::EVENT_SCHEMA | "anywork.event/1"
-        ) {
+        if event.payload_schema != crate::history::EVENT_SCHEMA {
             return Ok(None);
         }
         let envelope: EventPayloadEnvelope = serde_json::from_str(&event.payload_json)?;

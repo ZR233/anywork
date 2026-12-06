@@ -14,6 +14,7 @@ import '../../features/conversation/timeline/state/timeline_display_diagnostics.
 import '../../features/conversation/timeline/state/timeline_display_unit.dart';
 import '../../features/conversation/timeline/state/timeline_feed_projection.dart';
 import '../../features/conversation/timeline/state/timeline_image_resources.dart';
+import '../../features/conversation/timeline/state/timeline_resource_handoff.dart';
 import '../../features/conversation/timeline/state/timeline_ui_controllers.dart';
 import '../../features/conversation/timeline/state/timeline_view_state.dart';
 
@@ -46,6 +47,7 @@ final class TimelineDisplayLease implements TimelineUiControllers {
   final int selectionId;
   final int? selectionStartedMicros;
   final TimelineImageResources imageResources;
+  final resourceHandoff = TimelineResourceHandoff();
   final retirement = ValueNotifier(false);
   final _controller = InMemoryChatController();
   final _scrollController = ScrollController(keepScrollOffset: false);
@@ -100,6 +102,7 @@ final class TimelineDisplayLease implements TimelineUiControllers {
   void _retire() {
     if (isRetired) return;
     retirement.value = true;
+    resourceHandoff.retire();
     imageResources.retire();
     for (final expansion in _expansions.values) {
       expansion.retire();
@@ -152,13 +155,16 @@ final class TimelineDisplayLease implements TimelineUiControllers {
   Future<TimelineItem> readBoundaryDetail(String eventId) =>
       _query((feed) => feed.readBoundaryDetail(eventId: eventId));
 
-  Future<BodyWindow> readBodyWindow(
-    BodyRef reference, {
+  /// Borrows the thread-scoped reader for this UI generation. Retiring this
+  /// lease drops late UI results; it does not revoke the FRB thread operation.
+  Future<ResourceWindow> readResourceWindow(
+    String resourceId, {
     required int offset,
     required int maxBytes,
   }) => _query(
-    (feed) => feed.readBodyWindow(
-      reference: reference,
+    (feed) => feed.readResourceWindow(
+      threadId: threadId,
+      resourceId: resourceId,
       offset: offset,
       maxBytes: maxBytes,
     ),
@@ -180,15 +186,6 @@ final class TimelineDisplayLease implements TimelineUiControllers {
     }
     return detail;
   });
-
-  Future<TimelineContentPage> readEventContents(
-    String catalog, {
-    String? cursor,
-    List<String> keys = const [],
-  }) => _query(
-    (feed) =>
-        feed.readEventContents(catalog: catalog, cursor: cursor, keys: keys),
-  );
 
   Future<T> _query<T>(Future<T> Function(ConversationFeedHandle) run) async {
     if (!canRead) throw StateError('Timeline display retired');

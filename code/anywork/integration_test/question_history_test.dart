@@ -14,10 +14,10 @@ import 'package:anywork/src/features/conversation/composer/view_models/composer_
 import 'package:anywork/src/features/conversation/composer/views/composer_dock_view.dart';
 import 'package:anywork/src/features/conversation/composer/views/prompt_composer_view.dart';
 import 'package:anywork/src/features/conversation/interactions/views/user_input_view.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/state/chat_payload_reading.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_content_range_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_range_view.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/presentation/providers/thread_session_store.dart';
@@ -425,12 +425,9 @@ void main() {
     final captureRequested =
         Platform.environment['ANYWORK_PRESENTATION_SCREENSHOTS']?.isNotEmpty ??
         false;
-    final catalog = receipt.contentCatalog!;
     Finder namedBody(String key) => scoped(
       find.byWidgetPredicate(
-        (widget) =>
-            widget is TimelineFeedBodyConnector &&
-            (widget.reference.logicalKey ?? widget.reference.bodyKey) == key,
+        (widget) => widget is TimelineResourceRangeView && widget.field == key,
       ),
     );
     final questions = [
@@ -440,7 +437,7 @@ void main() {
     ];
     for (var index = 0; index < questions.length; index++) {
       final (answer, header, screenshot) = questions[index];
-      final question = scoped(find.byKey(ValueKey((catalog, index))));
+      final question = namedBody('tool.user-input.question.$index.header');
       await Scrollable.ensureVisible(tester.element(question), alignment: 0.2);
       await _until(
         tester,
@@ -478,7 +475,7 @@ void main() {
         await capture(
           screenshot,
           'completed question receipt; expanded',
-          'Original answer read through the external question directory.',
+          'Original answer shown from the named receipt field.',
           receiptId: receipt.id,
           receiptBlockId: receipt.id,
         );
@@ -493,7 +490,7 @@ void main() {
     await _until(tester, () async {
       copied = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
       return copied?.contains(_labelAnswer) ?? false;
-    }, 'complete copy through the external receipt directory');
+    }, 'complete copy of the public receipt fields');
     expect(copied, contains(_notesAnswer));
     expect(copied, contains('扩展选项 36'));
     expect(copied, contains(_styleAnswer));
@@ -506,7 +503,7 @@ void main() {
       'receiptItemId': receipt.id,
       'receiptExpanded': true,
       'publicAnswersVisible': true,
-      'externalDirectoryAndCopy': true,
+      'publicReceiptFieldsCopied': true,
       'parentProgramInternalReceiptExcluded': true,
     });
     assertionsPassed = true;
@@ -724,7 +721,6 @@ Future<ChatItemPresentation> _questionReceipt(
   expect(completedQuestion(status), isTrue);
   final lease = observed.lease;
   await _expectParentProgram(tester, observed, lease, questionTurnId);
-  await _expectPublicBodyRefsReadable(lease, status.bodies, 'question receipt');
   final reason =
       'Canonical question receipt must restore through its original renderer: '
       '${status.id}/${status.callId}';
@@ -740,20 +736,12 @@ Future<ChatItemPresentation> _questionReceipt(
     return true;
   }, 'canonical question receipt renderer');
   expect(receipt.id, status.id);
-  expect(status.deferred, isNotNull);
-  final catalog = receipt.contentCatalog;
-  expect(catalog, isNotNull, reason: reason);
-  expect(
-    receipt.bodies.where((body) => body.key.startsWith('tool.user-input.')),
-    isEmpty,
+  expect(receipt.payload.containsKey('receiptRef'), isFalse);
+  await _expectPublicResourcesReadable(
+    lease,
+    chatResourceLeaves(receipt.payload),
+    'question receipt',
   );
-  final directory = await lease.readEventContents(catalog!);
-  expect(directory.next, isNotNull);
-  final continued = await lease.readEventContents(
-    catalog,
-    cursor: directory.next,
-  );
-  expect(continued.contents, isNotEmpty);
   expect(observed.unit(receipt.id), same(status));
   expect(status.turnId, questionTurnId);
   expect(receipt.compatibility, ChatItemCompatibility.current, reason: reason);
@@ -779,13 +767,20 @@ Future<ChatItemPresentation> _questionReceipt(
   ]);
   expect(answers.last['answerCount'], 1);
   expect(questions.last['optionCount'], 36);
-  final answerPage = await lease.readEventContents(
-    catalog,
-    keys: const ['tool.user-input.answer.2.0'],
-  );
-  final answer = answerPage.contents.single;
-  final window = await lease.readBodyWindow(answer, offset: 0, maxBytes: 64);
-  expect(window.text, _labelAnswer);
+  // Schema 28 keeps the bounded text in this fixture inline even though the
+  // final question has many options. Named fields are not necessarily refs.
+  final inlineFields = {
+    'tool.user-input.question.0.header': '展示风格',
+    'tool.user-input.question.1.header': '交付说明',
+    'tool.user-input.question.2.header': '发布标签',
+    'tool.user-input.question.2.option.35.label': '扩展选项 36',
+    'tool.user-input.answer.0.0': _styleAnswer,
+    'tool.user-input.answer.1.0': _notesAnswer,
+    'tool.user-input.answer.2.0': _labelAnswer,
+  };
+  for (final field in inlineFields.entries) {
+    expect(receipt.fieldText(field.key), field.value, reason: field.key);
+  }
   await _until(tester, () {
     return find
         .byKey(StudioDriverKeys.timelineUserInput(receipt.id))
@@ -829,41 +824,41 @@ Future<void> _expectParentProgram(
   expect(terminals.length, 1, reason: 'parent Program terminal rows');
   expect(terminals.single.status, 'succeeded');
   for (final row in programRows) {
-    await _expectPublicBodyRefsReadable(lease, row.bodies, 'parent Program');
+    final payload = jsonDecode(row.payloadJson) as Map<String, Object?>;
+    expect(payload.containsKey('receiptRef'), isFalse);
+    await _expectPublicResourcesReadable(
+      lease,
+      chatResourceLeaves(payload),
+      'parent Program',
+    );
   }
 }
 
-Future<void> _expectPublicBodyRefsReadable(
+Future<void> _expectPublicResourcesReadable(
   TimelineDisplayLease lease,
-  Iterable<BodyRef> refs,
+  Iterable<ChatResourceLeaf> refs,
   String owner,
 ) async {
-  for (final ref in refs) {
-    final location = '$owner body ${ref.bodyKey}';
-    expect(ref.bodyKey, isNot('native.tool-task.v2'), reason: location);
-    if (ref.inlineText != null) continue;
+  for (final (:path, resource: ref) in refs) {
+    final location = '$owner field $path';
     final body = BytesBuilder(copy: false);
-    while (body.length < ref.byteLength) {
+    while (body.length < ref.bytes) {
       final offset = body.length;
-      final window = await lease.readBodyWindow(
-        ref,
+      final window = await lease.readResourceWindow(
+        ref.resourceId,
         offset: offset,
-        maxBytes: timelineBodyWindowMaxBytes,
+        maxBytes: 64 * 1024,
       );
       final encoded = window.bytesBase64;
       final bytes = encoded == null
           ? utf8.encode(window.text ?? '')
           : base64Decode(encoded);
       expect(window.offset, offset, reason: location);
-      expect(window.totalBytes, ref.byteLength, reason: location);
-      expect(
-        bytes.length,
-        inInclusiveRange(1, timelineBodyWindowMaxBytes),
-        reason: location,
-      );
+      expect(window.totalBytes, ref.bytes, reason: location);
+      expect(bytes.length, inInclusiveRange(1, 64 * 1024), reason: location);
       body.add(bytes);
-      expect(body.length, lessThanOrEqualTo(ref.byteLength), reason: location);
-      expect(window.eof, body.length == ref.byteLength, reason: location);
+      expect(body.length, lessThanOrEqualTo(ref.bytes), reason: location);
+      expect(window.eof, body.length == ref.bytes, reason: location);
     }
   }
 }

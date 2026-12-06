@@ -8,12 +8,16 @@ use crate::{
 };
 use crate::{ExecutionItem, ExecutionShape};
 mod history;
+#[cfg(test)]
+pub(crate) use history::prepare_product_history;
+pub(crate) use resource_payload::publish_event_resources;
+mod resource_payload;
 use crate::chat::{ChatContent, ChatContentKey, ChatKey, ContentData, ContentDescriptor};
 use any_agent::model::{ContentBlock, presentation::PresentationPart};
 use anyhow::{Result, ensure};
 pub(crate) use history::{
     build_active_state_event, build_active_tool_event, build_connection_event,
-    build_event_from_draft, prepare_product_history,
+    build_event_from_draft,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -95,21 +99,6 @@ pub(in crate::studio) fn atom_contents<'a>(
             },
         })
     })
-}
-
-pub(crate) fn atom_content_role_by_key(key: &str) -> Option<crate::ChatContentRole> {
-    let parsed = if key == "body" {
-        BodyKey::Body
-    } else if key.starts_with("part.outputText.") {
-        BodyKey::Part(PresentationPart::OutputText(0))
-    } else if key.starts_with("part.reasoningText.") {
-        BodyKey::Part(PresentationPart::ReasoningText(0))
-    } else if key.starts_with("part.summaryText.") {
-        BodyKey::Part(PresentationPart::SummaryText(0))
-    } else {
-        BodyKey::Host(key.to_owned())
-    };
-    atom_content_role(&parsed)
 }
 
 /// Freezes one terminal canonical item together with an optional original producer body.
@@ -941,14 +930,14 @@ mod tests {
     #[tokio::test]
     async fn show_files_producer_keeps_real_receipts_with_out_of_line_data() -> Result<()> {
         use crate::history::{
-            EventData, HistoryDemand, HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore,
-            HistoryTimelineRole, decode_event_envelope, read_event_body_bytes, resolve_event_data,
+            HistoryDemand, HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore,
+            HistoryTimelineRole, decode_event_envelope,
         };
         use crate::protocol::{
             FailedThreadTool, SucceededThreadTool, ThreadToolFailure, ThreadToolFailureKind,
             ThreadToolOutput,
         };
-        use crate::timeline::{EventContent, MemberHeadKind, TimelineDataLayer, WorkGroupMember};
+        use crate::timeline::{MemberHeadKind, TimelineDataLayer, WorkGroupMember};
         use anyhow::Context as _;
 
         let temp = tempfile::tempdir()?;
@@ -958,11 +947,13 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
+        let resources =
+            crate::resource_store::FileResourceStore::new(temp.path().join("resources"));
         let artifact = serde_json::json!({
             "fileDisplay": {"caption": "Published files", "files": [{
                 "status":"failed", "filename":"missing.pdf", "message":"file missing"
             }]},
-            "displayHead": {"originalAuthorData": "x".repeat(24 * 1024)},
+            "displayHead": {"originalAuthorData": "x".repeat(40 * 1024)},
         });
         for (call, failed) in [("succeeded", false), ("failed", true)] {
             let output =
@@ -1000,13 +991,10 @@ mod tests {
                 HistoryTimelineRole::Work,
                 11,
             );
-            build_event_from_draft(
-                &mut event,
-                &draft.atom,
-                &draft,
-                store.database_id(),
-                Vec::new(),
-            )?;
+            build_event_from_draft(&mut event, &draft.atom, &draft)?;
+            let mut document = serde_json::from_str(&event.payload_json)?;
+            publish_event_resources(&resources, "show_files", &mut document, None)?;
+            event.payload_json = serde_json::to_string(&document)?;
             store.accept_batch(&[event]).await?;
         }
 
@@ -1031,34 +1019,32 @@ mod tests {
             );
             let detail =
                 TimelineDataLayer::read_work_member_detail(&reader, head.reference, None).await?;
-            let Some(EventContent::Ref { .. }) = detail.latest.map(|stage| stage.data) else {
-                anyhow::bail!("show_files Data should remain externally backed");
-            };
-            let Some(WorkGroupMember::ToolCall { bodies, status, .. }) = detail.member.as_deref()
-            else {
+            let stage = detail.latest.context("show_files lacks a terminal stage")?;
+            assert_eq!(stage.event_id, call_id);
+            let Some(WorkGroupMember::ToolCall { status, .. }) = detail.member.as_deref() else {
                 anyhow::bail!("show_files lacks a detail");
             };
             assert_eq!(status, &call_id);
             let event = reader.read_event(call_id, HistoryDemand::default()).await?;
             let envelope = decode_event_envelope(&event)?;
-            assert!(matches!(envelope.data_content()?, EventData::Ref(_)));
-            let data = resolve_event_data(&reader, &envelope, 64 * 1024).await?;
+            assert_eq!(envelope.fields["files"], artifact["fileDisplay"]["files"]);
             assert_eq!(
-                data["state"]["output"]["displayHead"],
-                artifact["displayHead"]
+                envelope.fields["caption"],
+                artifact["fileDisplay"]["caption"]
             );
-            let stored = bodies
-                .iter()
-                .find(|body| body.body_key == "tool.output-artifacts")
-                .context("published result remains on the media adapter")?;
-            let bytes = read_event_body_bytes(&reader, &event, "tool.output-artifacts", None)
-                .await?
-                .expect("original file receipt");
+            let author_data =
+                &envelope.data["state"]["output"]["displayHead"]["originalAuthorData"];
+            let actual =
+                crate::studio::history_resources::read_material(&resources, author_data, None)
+                    .await?
+                    .context("original display head data")?;
             assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&bytes)?,
-                serde_json::json!([artifact])
+                actual,
+                artifact["displayHead"]["originalAuthorData"]
+                    .as_str()
+                    .unwrap()
+                    .as_bytes()
             );
-            assert_eq!(stored.owner_event_id, event.event_id);
         }
         reader.close().await;
         store.close().await?;
@@ -1431,6 +1417,7 @@ mod tests {
             height: None,
             byte_size: Some(1),
             storage: crate::AttachmentPresentationStorage::Snapshot,
+            resource_ref: None,
         };
         let item = text("image-only", String::new()).with_state(ExecutionShape::Text(
             ThreadTextItem::new(

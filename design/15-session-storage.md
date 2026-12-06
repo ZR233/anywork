@@ -12,7 +12,7 @@ Native 会话严格区分**实时纯内存区**与**持久化及冷启动区**�
 | --- | --- | --- |
 | 执行、上下文与瞬态观察 | 驻留 `Thread` 与最新状态快照 | 运行期在内存推进，模型传输遥测单独发布 |
 | 完整执行检查点与冷页面暂停信息 | 每会话 `current.json` | 异步原子替换，准备新一代执行时读取 |
-| 不可变对话历史与正文 | 每会话 Schema 27 `history.sqlite` | 可靠队列交给后台写入器，SQLite 提交后开放查询 |
+| 不可变对话历史与资源引用 | 每会话 Schema 28 `history.sqlite` + 会话 `resources/` | 资源 Write-Ahead 落盘后再由后台写入器原子提交 SQLite，提交后开放查询 |
 | 实际模型调用、费用与性能样本 | 全局 Schema 14 `calls.sqlite`（Native 与 ACP 共用的终态账本） | 经绑定 Agent 身份的统计写端非阻塞受理，后台唯一 writer 记账 |
 
 主循环、输入受理、工具执行与进度使用驻留状态。当前态保存、历史事务和调用账本各自确认提交。时间线观察者从 SQLite 按已提交序号读取和封组。依赖可靠执行意图的操作继续通过 Current 保存边界取得派发授权。
@@ -41,13 +41,13 @@ Native 会话严格区分**实时纯内存区**与**持久化及冷启动区**�
 
 <a id="独立追加历史"></a>
 
-## 15.2 独立追加历史（Schema 27）
+## 15.2 独立追加历史（Schema 28）
 
-每个 Native Thread 只有一个 Schema 27 `HistoryStore`。`history_store_meta` 保存数据库、Thread 与 schema 身份；`history_events`、`history_bodies`、`history_body_chunks` 是唯一业务表，均由数据库触发器禁止更新和删除。`history_events` 由用于稀疏索引的标量列与开放动态字段（`payload_schema` + `payload_json`）构成，数据库不对 `kind` 设枚举 `CHECK`；**`timeline_role`（`0=hidden` / `1=work` / `2=boundary`）是主时间线直接展示与分组隔断的唯一权威标识**。
+每个 Native Thread 只有一个 Schema 28 `HistoryStore`。`history_store_meta` 保存数据库、Thread 与 schema 身份；`history_events` 是唯一业务表（Schema 28 已移除 `history_bodies` 与 `history_body_chunks`），由数据库触发器禁止更新和删除。`history_events` 由用于稀疏索引的标量列与开放动态字段（`payload_schema` + `payload_json`）构成，数据库不对 `kind` 设枚举 `CHECK`；**`timeline_role`（`0=hidden` / `1=work` / `2=boundary`）是主时间线直接展示与分组隔断的唯一权威标识**。所有外置正文、工具大输出与二进制附件共享唯一的会话级内容寻址物理存储 `FileResourceStore`（`sessions/<thread-key>/resources/<sha256>`）。
 
-- **唯一 History 写入所有者**：驻留投影在可靠队列交接对话事实。后台写入器冻结一个就绪前缀，通过 `HistoryStore` 在同一 `BEGIN IMMEDIATE` 事务中写入事件、正文、引用及报告。稳定身份、行锚和正文身份沿用 SQLite 索引。可靠写入失败时保留原批次用于重试，提交水位只在成功后推进。SSH 连接观察可直接向同一个 `HistoryStore` 提交连接边界事件，不经过对话交接队列，也不取得该队列的重试保证。
-- **16 KiB 混合正文**：单正文及单事件累计内联均不超过 16 KiB 的有效 UTF-8 文本直接以内联 `inlineText` 写入。超限正文或二进制附件写入正文表，按 64 KiB 窗口随机读取。
-- **固定历史切面**：分页、展开、正文和导出查询使用 SQLite 短读事务。只读连接可看到后续 WAL 提交，旧分页仍以原水位为上界。
+- **唯一 History 写入所有者与 Write-Ahead 落盘顺序**：驻留投影在可靠队列交接对话事实。后台写入器冻结一个就绪前缀，严格遵守 **资源文件落盘（`sync_all` + 原子 `rename`）→ 构造事件 → 校验 → `BEGIN IMMEDIATE` SQLite 事务提交** 顺序。零字节输出以 `None` 表示，不创建空文件。稳定身份与行锚沿用 SQLite 索引；可靠写入失败时保留原批次用于重试，提交水位只在成功后推进。SSH 连接观察可直接向同一个 `HistoryStore` 提交连接边界事件，不经过对话交接队列，也不取得该队列的重试保证。
+- **统一资源引用（`ResourceContentRef`）与 32 KiB / 64 KiB 叶子外置阀门**：通用事件结构不再对整个外层 JSON 做多阶段缩水或双态分流。业务工具的流式大输出（如 `exec` 的 `stdoutRef`/`stderrRef`、`apply_patch` 的 `patchRef`、`native.tool-task.v2` 的 `receiptRef`）直接以 `ResourceContentRef`（`{ resourceId, bytes, mediaType }`）写入事件载荷；通用事件写入边界对任意 JSON 字符串叶子执行 **32 KiB 单叶外置阀门** 与 **64 KiB 单事件聚合护栏**（总长超 64 KiB 时贪心外置剩余 >512 B 字符串叶子），保留外层 JSON 骨架完好。所有引用通过 `read_resource_window` 按 1..=65536 B 窗口按需读取。
+- **固定历史切面**：分页、展开、资源可见性核验和导出查询使用 SQLite 短读事务。只读连接可看到后续 WAL 提交，旧分页仍以原水位为上界。
 
 ### 15.2.1 事实、身份与序号
 
@@ -63,24 +63,22 @@ Native 会话严格区分**实时纯内存区**与**持久化及冷启动区**�
 
 ### 15.2.2 通用 Index、Head 与 Data
 
-History 的唯一追加写入者原子保存事件、正文目录及分块。SQL 只解释稳定身份、顺序、可见分类、关联和实际查询维度。在三个现有表内，三种逻辑职责如下。
+History 的唯一追加写入者在 `history_events` 中原子保存不可变事件，SQL 只解释稳定身份、顺序、可见分类、关联和实际查询维度；大内容字节由会话级 `FileResourceStore` 单点承载。三种逻辑职责如下：
 
 | 职责 | 位置 | 可解释字段与用途 |
 | --- | --- | --- |
 | Index | `history_events` 固定列 | `seq/event_id` 指定查询切面和事实身份；`kind/timeline_role` 选择分组与边界；`call_id/entity_id` 定位工作成员；时间列给出事件时序；`turn_id/source_id` 支持轮次及来源查询 |
 | Index | 现有原始事件及业务行列 | `query_class/parent_id/original_kind` 选择原始事实；`row_scope/row_key/is_anchor` 定位业务锚与当前行；既有运行、尝试、消息及工具标识保持原查询合同 |
 | Head | `payload_json` 的通用信封 | 公共类型、身份、状态、时间、精确呈现契约与作者可选预览。预览为开放 JSON，通用查询透传 |
-| Data | 有界信封或原正文目录 | 与作者输出等价的 JSON 或真实内容引用；`history_bodies` 校验所有权、键、序号、长度、媒体类型和摘要；`history_body_chunks` 按范围读取 |
+| Data | `payload_json` 与会话 `resources/` | 与作者输出等价的 JSON；大字段与二进制内容统一表达为 `ResourceContentRef`（`{ resourceId: "pl.studio.resource:<sha256>", bytes, mediaType }`），物理字节唯一存于会话 `FileResourceStore` 并通过 `read_resource_window` 按范围读取 |
 
-通用事件格式 `anywork.event/2` 通过列 `payload_schema` 标识。信封含 `contract`、`type`、公共 `meta`、可选 `head`、`data` 和正文描述。其中 `data` 描述内联值或真实 `BodyRef`。呈现契约的版本由作者管理，与事件格式和表版本各自独立。空值、缺少预览、明确清除预览分别表示原业务值、继承可用的已有头和清除头。多个事件各自保留 Data，框架只归并已定义的公共状态。
+通用事件格式 `anywork.event/3` 通过列 `payload_schema` 标识。信封含 `contract`、`type`、公共 `meta`、可选 `head` 与 `data`（不再维护平行的正文目录或 `BodyRef`/`inlineText` 双态封装）。呈现契约的版本由作者管理，与事件格式和表版本各自独立。空值、缺少预览、明确清除预览分别表示原业务值、继承可用的已有头和清除头。多个事件各自保留 Data，框架只归并已定义的公共状态。
 
-写入先确定真实索引与元数据，再验证两者身份一致并准备预览。自定义预览编码上限为 4 KiB，编码后的信封根上限目标为 16 KiB，正文按 64 KiB 分块。超限 Data 或清单保存为原字节及真实引用，保留原结构和逻辑键。可选预览超限时可缺省或提供显式的精确关系引用。展示文字可给出短摘要，真实标识不得按显示长度截断。历史事件、正文元数据、分块在同一事务受理，发布的提交事实与实际落盘事实一致。原始生产者、统计锚和内部恢复回执沿用各自契约。
+写入先确定真实索引与元数据，再在事务前将需外置的资源字节按 Write-Ahead 顺序落盘到会话 `FileResourceStore`（`sync_all` + 原子 `rename`），随后执行 32 KiB 叶子外置与 64 KiB 聚合护栏并校验索引/身份一致性，最后在同一 `BEGIN IMMEDIATE` 事务内写入 `history_events`。展示文字可给出短摘要，真实标识与外层 JSON 骨架绝不按显示长度截断。原始生产者、统计锚和内部恢复回执沿用各自契约（`native.tool-task.v2` 始终以隐藏事件落盘 `receiptRef: ResourceContentRef`）。
 
-快照读通过索引限定原会话与序号范围。验证引用时核对数据库、事件所有者、逻辑键、物理正文以及被许可范围。过期或越权引用按原错误语义拒绝。冷读遇到需维护的格式明确报告维护需求，升级使用 [持久化维护](17-studio-storage.md#1725-history-信封维护修订-4)；工作组层次与呈现见 [时间线](26-timeline-content.md#264-混合正文工作组折叠与单条回退)。
+快照读通过索引限定原会话与序号范围。公开窗口读取接口 `read_resource_window(thread_id, resource_id, offset, max_bytes)` 以 `resourceId` 作为唯一不透明授权标识，由上层结合 `HistoryReader` 可见性查询与会话 `FileResourceStore` 协同鉴权：严格拒绝非法 `resourceId`/路径穿越、跨线程资源以及**仅被 `timeline_role = 0 (hidden)` 事件（如 `native.tool-task.v2.receiptRef`）引用**的资源。`FileResourceStore::read_range` 在首次读取时校验文件 SHA-256 并缓存在共享内存集合中，按 UTF-8 边界对齐（最多回退 3 字节）返回窗口；调用方游标按**实际返回的字节长度**推进。冷读遇到 `< 28` 的旧格式库明确 fail-closed 报告维护需求，升级使用 [持久化维护](17-studio-storage.md#1726-schema-27-到-28-单一事实源与资源引用迁移)；工作组层次与呈现见 [时间线](26-timeline-content.md#264-资源引用分页工作组折叠与单条回退)。
 
-生产者在可靠交接前完成产品事件准备。通用 writer 校验已知格式、根和预览预算、公共身份及引用归属，再按原子事务追加。未准备的旧产品信封由显式维护入口解码，正常 writer 拒绝。原始 Data 使用内联值或完整正文引用；内联 null 是真实值，外置引用中的 null 只是存储占位。只在明确需要完整 JSON 且符合调用方预算时解析引用；超限由正文窗口读取。
-
-公开逻辑内容采用完整小清单或外置目录。外置目录以事件身份和逻辑键精确定位，按原顺序和实际返回 ordinal 分页。物理正文能表达逻辑清单时直接使用正文行；需要保留跨所有者、不同逻辑键或部分引用时，使用现有表中的小型目录描述记录，引用原字节。目录描述编码上限为 16 KiB，写入与读取采用相同的正文清单结构校验，读取先检查大小。维护转换遇到无法表达的旧条目时保留原库及备份，由维护入口报告具体错误。描述记录、外置 Data 与内部回执不属于公开附件列表。
+生产者在可靠交接前完成产品事件准备。通用 writer 校验已知格式、公共身份与引用合法性，再按 Write-Ahead 顺序落盘资源并原子追加 `history_events`。未升级的旧格式事件由显式维护入口转换，正常 writer 与冷读统一拒绝。内部回执与外置叶子资源均不属于公开用户附件列表。
 
 ## 15.3 传输与客户端边界
 

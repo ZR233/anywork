@@ -1,18 +1,21 @@
 //! Frozen product Turn failures from before schema 26 maintenance revision 2.
 
-use crate::history::{
-    HistoryBodyManifestEntry, HistoryError, HistoryEventBodyRef, HistoryTurnHead,
-    INLINE_BODY_MAX_BYTES, INLINE_EVENT_MAX_BYTES, Result,
-    db::{self, statement},
-};
+use crate::history::{HistoryError, HistoryTurnHead, Result, db::statement};
 use crate::{Turn, TurnState};
 use sea_orm::ConnectionTrait;
 use serde_json::Value;
 
-use super::{LEGACY_EVENT_PREFIX, v25_to_v26::insert_migrated_inline_blob};
+use super::{
+    LEGACY_EVENT_PREFIX,
+    legacy_bodies::{
+        self, HistoryBodyManifestEntry, HistoryEventBodyRef, INLINE_BODY_MAX_BYTES,
+        INLINE_EVENT_MAX_BYTES,
+    },
+    v25_to_v26::insert_migrated_inline_blob,
+};
 
-const TURN_DETAIL: &str = "turn_detail";
-const MIGRATED_TURN_DETAIL: &str = "turn_detail.v2";
+pub(super) const TURN_DETAIL: &str = "turn_detail";
+pub(super) const MIGRATED_TURN_DETAIL: &str = "turn_detail.v2";
 
 fn rewrite_failed_state(state: &mut Value) -> Result<bool> {
     if state.get("kind").and_then(Value::as_str) != Some("failed") {
@@ -121,9 +124,11 @@ async fn read_detail(
     match (&entry.inline_text, &entry.reference) {
         (Some(text), None) if text.len() == length => Ok(text.as_bytes().to_vec()),
         (None, Some(reference)) => {
-            let body = db::body(db, &reference.body_id).await?.ok_or_else(|| {
-                HistoryError::Integrity(format!("missing Turn body {}", reference.body_id))
-            })?;
+            let body = legacy_bodies::body(db, &reference.body_id)
+                .await?
+                .ok_or_else(|| {
+                    HistoryError::Integrity(format!("missing Turn body {}", reference.body_id))
+                })?;
             if reference.database_id != database_id
                 || reference.owner_event_id != event_id
                 || reference.byte_start != 0
@@ -137,7 +142,7 @@ async fn read_detail(
                     "Turn detail reference differs from its body".into(),
                 ));
             }
-            db::read_verified_body(db, &body).await
+            legacy_bodies::read_verified_body(db, &body).await
         }
         _ => Err(HistoryError::Integrity(
             "invalid Turn detail manifest entry".into(),

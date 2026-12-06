@@ -5,33 +5,37 @@ import '../../../../l10n/studio_l10n.dart';
 import '../state/patch_presentation.dart';
 import 'timeline_copy_path_button.dart';
 
-/// apply_patch 参数/窗口正文到修改片段的统一入口。
-///
-/// 正文为空时返回 null（沿用普通空态）；无法完整解析时返回明确的不可用
-/// 提示，不回退原始参数或控制标记（design/26 §26.9.1）。
-Widget? timelineApplyPatchBody(String raw) {
-  if (raw.trim().isEmpty) return null;
-  final document = parseTimelinePatch(timelineApplyPatchSource(raw));
-  if (document == null) return const TimelinePatchUnavailableHint();
-  return TimelinePatchDiffView(document: document);
-}
+/// Colors the wire diff's line markers without interpreting file/hunk
+/// structure or counting lines. A byte window can start/end mid-line.
+class TimelinePatchWindow extends StatelessWidget {
+  const TimelinePatchWindow(this.text, {super.key});
 
-/// 已声明正文窗口（toolArguments 的有界段）适配 TimelineBodyReadIntent：
-/// 窗口已有内容，空段同样按不可完整解析提示，不回退原文。
-Widget timelineApplyPatchWindowBody(String text) {
-  return timelineApplyPatchBody(text) ?? const TimelinePatchUnavailableHint();
-}
-
-/// 截断窗口、缺失片段归属或不支持语法时的统一提示。
-class TimelinePatchUnavailableHint extends StatelessWidget {
-  const TimelinePatchUnavailableHint({super.key});
+  final String text;
 
   @override
   Widget build(BuildContext context) {
-    return Text(
-      context.l10n.timelinePatchUnavailableHint,
-      style: context.text.bodySmall?.copyWith(
-        color: context.colors.onSurfaceVariant,
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final lines = text.split('\n');
+    return SelectionArea(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < lines.length; i++)
+            if (i < lines.length - 1 || lines[i].isNotEmpty)
+              ColoredBox(
+                color: lines[i].startsWith('+')
+                    ? (dark ? _darkAddition : _lightAddition)
+                    : lines[i].startsWith('-')
+                    ? (dark ? _darkDeletion : _lightDeletion)
+                    : Colors.transparent,
+                child: Text(
+                  lines[i],
+                  style: context.text.bodySmall?.copyWith(
+                    fontFamily: studioCodeFontFamily,
+                  ),
+                ),
+              ),
+        ],
       ),
     );
   }

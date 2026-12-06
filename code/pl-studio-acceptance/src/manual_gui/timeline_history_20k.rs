@@ -84,8 +84,8 @@ impl fmt::Debug for HistoryAudit {
             .field("database_bytes", &self.database_bytes)
             .field("wal_bytes", &self.wal_bytes)
             .field("conversation_record_rows", &self.canonical_events.len())
-            .field("content_manifest_rows", &self.content_manifests.len())
-            .field("content_chunk_rows", &self.content_chunks.len())
+            .field("resource_reference_rows", &self.content_manifests.len())
+            .field("verified_resource_files", &self.content_chunks.len())
             .field("history_item_rows", &self.lifecycle_records.len())
             .field("history_turn_rows", &self.history_turn_records.len())
             .finish()
@@ -693,17 +693,34 @@ fn history_audit(database: &Path) -> Result<HistoryAudit> {
         .fetch_all(&mut connection)
         .await
         .with_context(|| format!("failed to read canonical inventory from {}", display.display()))?;
-        // Compare every immutable directory and chunk, including boundary observations.
-        // Current lives in JSON and is intentionally outside this history inventory.
-        let content_manifests = sea_orm::sqlx::query_scalar::<_, String>(
-            "SELECT json_array(body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,hex(digest))
-             FROM history_bodies ORDER BY owner_event_id,ordinal",
-        ).fetch_all(&mut connection).await
-            .context("failed to audit immutable body directories")?;
-        let content_chunks = sea_orm::sqlx::query_scalar::<_, String>(
-            "SELECT json_array(body_id,chunk_no,hex(data)) FROM history_body_chunks ORDER BY body_id,chunk_no",
-        ).fetch_all(&mut connection).await
-            .context("failed to audit immutable body chunks")?;
+        // Audit all references (including hidden recovery evidence), then verify each unique
+        // file's hash and declared byte count. Current is outside the immutable inventory.
+        let content_inventory: Vec<(String, String, String)> = sea_orm::sqlx::query_as(
+            "SELECT e.event_id, node.fullkey, node.value
+               FROM history_events e JOIN json_tree(e.payload_json) node
+              WHERE CASE WHEN node.type='object' THEN
+                    json_type(node.value,'$.resourceId')='text'
+                    AND json_type(node.value,'$.bytes')='integer'
+                    AND json_type(node.value,'$.mediaType')='text'
+                ELSE 0 END
+              ORDER BY e.seq, node.fullkey",
+        ).fetch_all(&mut connection).await.context("failed to audit immutable resource references")?;
+        let resources = super::history_fixture_resources(&query_database);
+        let mut content_manifests = Vec::with_capacity(content_inventory.len());
+        let mut verified = std::collections::BTreeMap::new();
+        for (event_id, pointer, value) in content_inventory {
+            let reference: pl_studio_runtime::ResourceContentRef = serde_json::from_str(&value)?;
+            let bytes = if let Some(bytes) = verified.get(&reference.resource_id) {
+                *bytes
+            } else {
+                let window = resources.read_range(&reference.resource_id, Some(&reference.media_type), 0, 1).await?;
+                verified.insert(reference.resource_id.clone(), window.total_bytes);
+                window.total_bytes
+            };
+            ensure!(bytes == reference.bytes, "resource length differs from its committed reference");
+            content_manifests.push(serde_json::to_string(&(event_id, pointer, reference))?);
+        }
+        let content_chunks = verified.into_iter().map(|entry| serde_json::to_string(&entry)).collect::<Result<Vec<_>, _>>()?;
         let lifecycle_records = sea_orm::sqlx::query_scalar::<_, String>(
             "SELECT json_array(seq,event_id,kind,timeline_role,occurred_at,recorded_at,run_id,turn_id,attempt_id,call_id,entity_id,message_id,tool_name,source_kind,source_id,row_scope,row_key,is_anchor,payload_schema,payload_json)
              FROM history_events WHERE query_class IS NULL AND row_scope IS NOT 'turn' ORDER BY seq",

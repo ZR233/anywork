@@ -11,22 +11,42 @@ ChatItemPresentation chatPresentation(
   required Map<String, Object?> data,
   List<Map<String, Object?>> bodies = const [],
   int? sealedAt,
-  String contract = 'anywork.chat/1',
+  String contract = 'anywork.event/3',
 }) => ChatItemPresentation.decodePayloadJson(
   id,
   jsonEncode({
     'contract': contract,
     'type': type,
     'data': data,
-    'bodies': bodies,
+    'meta': {'entityId': id},
+    'text': ?_fixtureField(bodies, 'body'),
+    'arguments': ?_fixtureField(bodies, 'tool.arguments'),
+    'result': ?_fixtureField(bodies, 'tool.result'),
+    'content': {
+      for (final entry in bodies)
+        if (!const {
+          'body',
+          'tool.arguments',
+          'tool.result',
+        }.contains(entry['key']))
+          entry['key'] as String: entry['value'],
+    },
     'sealedAt': ?sealedAt,
   }),
 );
 
+Object? _fixtureField(List<Map<String, Object?>> fields, String key) =>
+    fields.where((entry) => entry['key'] == key).firstOrNull?['value'];
+
 Map<String, Object?> inlineBody(String key, String text) => {
   'key': key,
-  'byteLength': utf8.encode(text).length,
-  'inline': utf8.encode(text),
+  'value': text,
+};
+
+Map<String, Object?> resourceFields(ResourceContentRef ref) => {
+  'resourceId': ref.resourceId,
+  'bytes': ref.bytes,
+  'mediaType': ref.mediaType,
 };
 
 ThreadWorkspace chatWorkspace(String threadId) {

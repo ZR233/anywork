@@ -76,7 +76,6 @@ WorkGroupToolCall _readImageMember({
     status: status,
     summary: 'Read chart.png',
     payloadJson: item.raw!,
-    bodies: const [],
   );
 }
 

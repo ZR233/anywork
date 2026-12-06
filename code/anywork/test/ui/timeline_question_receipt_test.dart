@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/plan_history_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/state/chat_payload_reading.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_feed_projection.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/views/question_receipt_view.dart';
@@ -128,22 +129,17 @@ void main() {
   );
 
   testWidgets(
-    'expanding and copying historical receipts reads body fields on demand',
+    'historical receipt renders inline text and reads referenced answers on demand',
     (tester) async {
       final clipboard = _recordClipboard();
       final inline = receipt();
-      final bodies = {for (final body in inline.bodies) body.key: body.inline!};
-      final refs = [
-        for (final entry in bodies.entries)
-          BodyRef(
-            databaseId: 'db',
-            ownerEventId: 'event',
-            bodyKey: entry.key,
-            bodyId: 'body-${entry.key}',
-            role: 'body',
-            byteLength: entry.value.length,
-          ),
-      ];
+      const pagedAnswer = 'tool.user-input.answer.0.1';
+      final answerBytes = utf8.encode(inline.fieldText(pagedAnswer)!);
+      final answerRef = ResourceContentRef(
+        resourceId: pagedAnswer,
+        bytes: answerBytes.length,
+        mediaType: 'text/plain',
+      );
       final item = chatItemPresentationOf(
         timelineFeedMessage(
           TimelineStandaloneTool(
@@ -154,39 +150,47 @@ void main() {
             state: 'succeeded',
             summary: 'Question receipt',
             presentationContract: 'generic@1',
-            bodies: refs,
             payloadJson: jsonEncode({
-              'contract': 'anywork.event/1',
+              'contract': 'anywork.event/3',
+              'meta': {'entityId': inline.id},
               'type': inline.type,
+              'content': {
+                for (final field in inline.bodies)
+                  field.key: field.key == pagedAnswer
+                      ? resourceFields(answerRef)
+                      : field.text!,
+              },
               'data': inline.data,
             }),
           ),
         ),
       )!;
-      const pagedAnswer = 'tool.user-input.answer.0.1';
+      expect(chatResourceLeaves(item.payload).map((leaf) => leaf.path), [
+        '/content/$pagedAnswer',
+      ]);
       final reads = <(String, int)>[];
       final identity = Object();
       await pumpReceipt(
         tester,
         item,
-        wrap: (child) => TimelineFeedContent(
-          identity: identity,
-          isActive: () => true,
-          readBodyWindow:
-              (reference, {required offset, required maxBytes}) async {
-                expect(reference.ownerEventId, 'event');
-                reads.add((reference.bodyKey, offset));
-                final bytes = bodies[reference.bodyKey]!;
-                final end = reference.bodyKey == pagedAnswer && offset == 0
-                    ? 5
-                    : bytes.length;
-                return BodyWindow(
-                  offset: offset,
-                  text: utf8.decode(bytes.sublist(offset, end)),
-                  totalBytes: bytes.length,
-                  eof: end == bytes.length,
-                );
-              },
+        wrap: (child) => TimelineResourceScope(
+          reader: (
+            generation: null,
+            identity: identity,
+            isActive: () => true,
+            readResourceWindow:
+                (reference, {required offset, required maxBytes}) async {
+                  reads.add((reference, offset));
+                  expect(reference, pagedAnswer);
+                  final end = offset == 0 ? 5 : answerBytes.length;
+                  return ResourceWindow(
+                    offset: offset,
+                    text: utf8.decode(answerBytes.sublist(offset, end)),
+                    totalBytes: answerBytes.length,
+                    eof: end == answerBytes.length,
+                  );
+                },
+          ),
           child: child,
         ),
       );
@@ -203,32 +207,20 @@ void main() {
       expect(find.text('free '), findsOneWidget);
       expect(find.text('free second'), findsNothing);
       expect(find.text('公开原始记录'), findsNothing);
-      expect(
-        reads.map((read) => read.$1),
-        unorderedEquals([
-          'tool.user-input.question.0.header',
-          'tool.user-input.question.0.body',
-          'tool.user-input.question.0.option.0.label',
-          'tool.user-input.question.0.option.1.label',
-          'tool.user-input.answer.0.0',
-          'tool.user-input.answer.0.1',
-          'tool.user-input.question.1.header',
-          'tool.user-input.question.1.body',
-          'tool.user-input.answer.1.0',
-        ]),
-      );
-      final displayReads = List.of(reads);
+      expect(reads, [(pagedAnswer, 0)]);
       await tester.tap(copy);
       await tester.pumpAndSettle();
       expect(clipboard.single, _publicReceiptText);
-      expect(
-        reads.skip(displayReads.length),
-        unorderedEquals([...displayReads, (pagedAnswer, 5)]),
-      );
+      final expectedReads = [
+        (pagedAnswer, 0), // Expanded preview.
+        (pagedAnswer, 0), // Copy reads the complete answer.
+        (pagedAnswer, 5),
+      ];
+      expect(reads, expectedReads);
       await tester.tap(find.byKey(StudioDriverKeys.timelineUserInput('qa')));
       await tester.pumpAndSettle();
       expect(copy, findsNothing);
-      expect(reads, hasLength(displayReads.length * 2 + 1));
+      expect(reads, expectedReads);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
     },
@@ -519,13 +511,10 @@ void main() {
             id: 'plan-deferred',
             seq: 2,
             decision: 'approved',
-            documentRef: BodyRef(
-              databaseId: 'db',
-              ownerEventId: 'plan-event',
-              bodyKey: 'plan.document',
-              bodyId: 'body-plan-doc',
-              role: 'body',
-              byteLength: bytes.length,
+            documentRef: ResourceContentRef(
+              resourceId: 'plan.document',
+              bytes: bytes.length,
+              mediaType: 'text/plain',
             ),
           ),
         ),
@@ -533,19 +522,22 @@ void main() {
       await pumpReceipt(
         tester,
         deferredItem,
-        wrap: (child) => TimelineFeedContent(
-          identity: identity,
-          isActive: () => true,
-          readBodyWindow:
-              (reference, {required offset, required maxBytes}) async {
-                reads.add(reference.bodyKey);
-                return BodyWindow(
-                  offset: 0,
-                  text: doc,
-                  totalBytes: bytes.length,
-                  eof: true,
-                );
-              },
+        wrap: (child) => TimelineResourceScope(
+          reader: (
+            generation: null,
+            identity: identity,
+            isActive: () => true,
+            readResourceWindow:
+                (reference, {required offset, required maxBytes}) async {
+                  reads.add(reference);
+                  return ResourceWindow(
+                    offset: 0,
+                    text: doc,
+                    totalBytes: bytes.length,
+                    eof: true,
+                  );
+                },
+          ),
           child: child,
         ),
       );

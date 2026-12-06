@@ -433,7 +433,10 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
             crate::command::CommandCaptureStream::Stderr,
         ] {
             // A disconnected or abandoned stream has no trustworthy prefix to retain.
-            if snapshot.confirmed_bytes(stream).is_none() {
+            if snapshot
+                .confirmed_bytes(stream)
+                .is_none_or(|bytes| bytes == 0)
+            {
                 continue;
             }
             match super::capture_retention::retain(&**archive, &context.owner_id, snapshot, stream)
@@ -465,7 +468,7 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
         }
         let snapshot = &result.snapshot;
         let receipt = super::output::current_receipt(&context);
-        let authored = result
+        let mut authored = result
             .result_with_execution(
                 &resources,
                 receipt.as_deref(),
@@ -477,15 +480,36 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
                 target.output_root.as_deref(),
             )
             .map_err(ToolError::new)?;
+        let capture_retained = [
+            crate::command::CommandCaptureStream::Stdout,
+            crate::command::CommandCaptureStream::Stderr,
+        ]
+        .into_iter()
+        .all(|stream| {
+            snapshot.confirmed_bytes(stream).is_some_and(|bytes| {
+                bytes == 0 || resources.iter().any(|(retained, _)| *retained == stream)
+            })
+        });
+        if capture_retained && let Some(mut details) = authored.details().cloned() {
+            details["command"]["archiveStatus"] = "retained".into();
+            authored = authored.with_details(details);
+        }
         let mut output = ToolOutput::new(
             authored.map_content(|text| ContextContent::Text { text: text.into() }),
         )
         .with_committed_external_effect();
         if let Some(handoff) = handoff {
-            let retained = resources
-                .iter()
-                .map(|(stream, _)| super::capture_retention::process_capture_stream(*stream))
-                .collect::<Vec<_>>();
+            let retained = [
+                crate::command::CommandCaptureStream::Stdout,
+                crate::command::CommandCaptureStream::Stderr,
+            ]
+            .into_iter()
+            .filter(|stream| {
+                snapshot.confirmed_bytes(*stream) == Some(0)
+                    || resources.iter().any(|(retained, _)| retained == stream)
+            })
+            .map(super::capture_retention::process_capture_stream)
+            .collect::<Vec<_>>();
             output =
                 output.with_process_output_handoff(move || handoff.acknowledge_original(&retained));
         }

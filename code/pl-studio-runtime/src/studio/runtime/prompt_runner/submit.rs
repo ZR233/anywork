@@ -22,7 +22,6 @@ use crate::studio::store::attachment::authority::{ComposerDestination, FileVersi
 use crate::{
     AttachmentRecord, AttachmentStorage, HostAttachmentAuthorization, MessagePresentation,
     composer::{ComposerChannel, submit},
-    resource_store::FileResourceStore,
 };
 
 fn ensure_live(cancel: Option<&CancellationToken>) -> Result<()> {
@@ -562,7 +561,7 @@ async fn prepare_native_part(
     };
     let thread_id = &io.fence.thread_id;
     let cancel = &io.fence.operation_cancel;
-    let store = FileResourceStore::new(destination.resources.clone());
+    let store = destination.resource_store.clone();
     let (storage, content, authorities, temporary) = if location {
         let prepared = source.location(destination, thread_id, cancel).await?;
         prepared.note(destination.remote)?;

@@ -555,10 +555,15 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
         assert_eq!(receipt_sequence, first_sequence);
         assert_eq!(receipt_digest, first_digest);
         assert_eq!(
-            history_parent_report(&store.history("child").await?, "child", sequence)
-                .await?
-                .context("unchanged original report")?
-                .digest(),
+            history_parent_report(
+                &store.history("child").await?,
+                &store.session_resources("child")?,
+                "child",
+                sequence
+            )
+            .await?
+            .context("unchanged original report")?
+            .digest(),
             message.digest()
         );
 
@@ -641,10 +646,15 @@ async fn prove_report_and_reactivate(fixture: &Fixture, saved: &SavedClose) -> R
     );
     let child_history = store.history("child").await?;
     assert_eq!(
-        history_parent_report(&child_history, "child", saved.sequence)
-            .await?
-            .context("unchanged original body")?
-            .digest(),
+        history_parent_report(
+            &child_history,
+            &store.session_resources("child")?,
+            "child",
+            saved.sequence
+        )
+        .await?
+        .context("unchanged original body")?
+        .digest(),
         saved.message.digest()
     );
     let SavedMessageIdentity { digest, .. } =

@@ -387,6 +387,11 @@ impl StudioThreadFactory {
                     spawn_tool_call_id: Some(request.call_id.clone()),
                     initial_effect_seq: 0,
                     history: export_history,
+                    resources: self
+                        .services
+                        .store
+                        .session_resources(&request.id)
+                        .map_err(|error| resource_error("open export resources", error))?,
                 },
                 prepared_tools.catalog.as_deref(),
             )

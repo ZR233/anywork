@@ -148,7 +148,7 @@ final class AcpFileDisplayProvider
   }
 }
 
-String _$acpFileDisplayHash() => r'2c724c529ec3e64aa7468db6ed54f22632c38ab1';
+String _$acpFileDisplayHash() => r'1a278a6930ddceaa1262a3f68f12d0473158d2d8';
 
 final class AcpFileDisplayFamily extends $Family
     with

@@ -65,9 +65,25 @@ AcpTimelineToolCallItem _tool({
   ),
   diffs: patch
       ? [
-          parseTimelinePatch(
-            '*** Begin Patch\n*** Add File: sample.txt\n+new\n*** End Patch',
-          )!,
+          const TimelinePatchDocument(
+            files: [
+              TimelinePatchFile(
+                op: TimelinePatchFileOp.add,
+                path: 'sample.txt',
+                chunks: [
+                  TimelinePatchChunk(
+                    context: null,
+                    lines: [
+                      TimelinePatchLine(
+                        kind: TimelinePatchLineKind.addition,
+                        text: 'new',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
         ]
       : const [],
 );

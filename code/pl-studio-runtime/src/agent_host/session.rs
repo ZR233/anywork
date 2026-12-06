@@ -138,6 +138,7 @@ impl ComposedAgentSession {
         let completion = Arc::new(ConnectorCompletion::default());
         let channel = match ThreadStorageSink::attach_isolated(
             history.clone(),
+            resources.clone(),
             &thread,
             history_budget,
             files,

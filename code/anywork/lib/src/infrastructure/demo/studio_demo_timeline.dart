@@ -126,22 +126,19 @@ final class DemoConversationFeedHandle
   }) async => _resource.readMember(reference, cursor);
 
   @override
-  Future<TimelineContentPage> readEventContents({
-    required String catalog,
-    String? cursor,
-    List<String> keys = const [],
-  }) async => throw _demoQueryFailure('Invalid Demo work member catalog');
-
-  @override
   Future<TimelineItem> readBoundaryDetail({required String eventId}) async =>
-      throw StateError('Demo history has no deferred boundaries');
+      throw _demoMissing();
 
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
-  }) async => _resource.readBody(reference, offset, maxBytes);
+  }) async {
+    if (threadId != this.threadId) throw _demoMissing();
+    return _resource._history.readResource(resourceId, offset, maxBytes);
+  }
 
   @override
   Future<SessionDetailWindow> readSessionDetail({
@@ -319,44 +316,6 @@ final class _DemoConversationFeedResource implements ClientResource {
     throw _demoMissing();
   }
 
-  BodyWindow readBody(BodyRef reference, int offset, int maxBytes) {
-    _checkOpen();
-    if (reference.databaseId != _history.epoch) throw _demoMissing();
-    final stored = _history.completed[reference.ownerEventId]?.textFor(
-      reference.bodyKey,
-    );
-    if (stored == null ||
-        reference.bodyId !=
-            _demoBodyId(reference.ownerEventId, reference.bodyKey)) {
-      throw _demoMissing();
-    }
-    final bytes = utf8.encode(stored);
-    if (offset < 0 ||
-        offset > bytes.length ||
-        maxBytes < 0 ||
-        reference.byteLength != bytes.length) {
-      throw _demoQueryFailure('Invalid Demo body window');
-    }
-    final end = (offset + maxBytes.clamp(1, 64 * 1024)).clamp(
-      offset,
-      bytes.length,
-    );
-    final window = bytes.sublist(offset, end);
-    String? text;
-    try {
-      text = utf8.decode(window);
-    } on FormatException {
-      // The range can split a UTF-8 character. Preserve the original bytes.
-    }
-    return BodyWindow(
-      offset: offset,
-      text: text,
-      bytesBase64: text == null ? base64Encode(window) : null,
-      totalBytes: bytes.length,
-      eof: end == bytes.length,
-    );
-  }
-
   void _changed(ThreadWorkspace workspace) {
     if (_closed) return;
     final end = _history.displayBlocks.length;
@@ -425,7 +384,7 @@ final class _DemoConversationFeedResource implements ClientResource {
               for (final item in pending)
                 if (item.content.invocation case final invocation?)
                   WorkGroupToolCall(
-                    id: item.id,
+                    id: 'call:${invocation.toolCallId}',
                     seq: 0,
                     callId: invocation.toolCallId,
                     turnId: item.turnId,
@@ -434,7 +393,8 @@ final class _DemoConversationFeedResource implements ClientResource {
                     status: 'running',
                     summary: activity?.summary ?? invocation.name,
                     payloadJson: _history._toolPayload(item),
-                    bodies: _history._toolBodies(item),
+                    arguments: item.textFor('tool.arguments'),
+                    resultPreview: item.textFor('tool.result'),
                     startedAtMs: item.updatedAt.millisecondsSinceEpoch,
                   ),
             ],
@@ -649,49 +609,116 @@ SessionMetaSnapshot _demoSessionMeta(
   );
 }
 
-String _demoBodyId(String owner, String key) => jsonEncode([owner, key]);
-
 extension _DemoFeedProjection on _DemoHistory {
-  BodyRef _bodyRef(_DemoItem item, String key, String role) {
-    final text = item.content.fields[key]!;
-    final length = utf8.encode(text).length;
-    return BodyRef(
-      databaseId: epoch,
-      bodyId: _demoBodyId(item.id, key),
-      ownerEventId: item.id,
-      bodyKey: key,
-      role: role,
-      byteLength: length,
-      mediaType: 'text/plain',
-      inlineText: length <= 4096 ? text : null,
+  ResourceWindow readResource(String id, int offset, int maxBytes) {
+    final bytes = resources[id];
+    if (bytes == null) throw _demoMissing();
+    if (offset < 0 || offset > bytes.length || maxBytes < 0) {
+      throw _demoQueryFailure('Invalid Demo resource window');
+    }
+    bool continuation(int position) =>
+        position < bytes.length && bytes[position] & 0xc0 == 0x80;
+    var start = offset;
+    while (start > 0 && continuation(start)) {
+      start--;
+    }
+    var end = (start + maxBytes.clamp(1, 64 * 1024)).clamp(start, bytes.length);
+    while (end > start && continuation(end)) {
+      end--;
+    }
+    if (end == start && start < bytes.length) {
+      end++;
+      while (continuation(end)) {
+        end++;
+      }
+    }
+    return ResourceWindow(
+      offset: start,
+      text: utf8.decode(bytes.sublist(start, end)),
+      totalBytes: bytes.length,
+      eof: end == bytes.length,
     );
   }
 
-  Iterable<BodyRef> _toolBodies(_DemoItem item) sync* {
-    for (final key in item.content.fields.keys) {
-      yield _bodyRef(
-        item,
-        key,
-        key == 'tool.arguments' ? 'tool_arguments' : 'tool_output',
-      );
-    }
+  ResourceContentRef? _retain(String? text, {String mediaType = 'text/plain'}) {
+    if (text == null || text.isEmpty) return null;
+    final bytes = utf8.encode(text);
+    // Fixture-only opaque identity. Demo never invokes the native digest store.
+    final id = resourceIdsByText.putIfAbsent(
+      text,
+      () => 'demo:$epoch:${resources.length}',
+    );
+    final stored = resources.putIfAbsent(id, () => bytes);
+    return ResourceContentRef(
+      resourceId: id,
+      bytes: stored.length,
+      mediaType: mediaType,
+    );
   }
 
-  String _toolPayload(_DemoItem item) => jsonEncode({
-    'contract': 'anywork.event/1',
-    'type': 'tool',
-    'data': item.content.descriptor!['data'],
-    'bodies': [
-      for (final ref in _toolBodies(item))
+  String? _shortText(String? text) => _needsResource(text) ? null : text;
+  bool _needsResource(String? text) =>
+      text != null && utf8.encode(text).length > 32 * 1024;
+  ResourceContentRef? _fieldRef(String? text) =>
+      _needsResource(text) ? _retain(text) : null;
+  Object? _field(String? text) => _demoResourceJson(_fieldRef(text)) ?? text;
+
+  String _toolPayload(_DemoItem item) {
+    final invocation = item.content.invocation!;
+    final data =
+        item.content.descriptor?['data'] ??
         {
-          'key': ref.bodyKey,
-          'role': ref.role,
-          'byteLength': ref.byteLength,
-          'mediaType': ref.mediaType,
-          if (ref.inlineText != null) 'inlineText': ref.inlineText,
-        },
-    ],
-  });
+          'invocation': invocation.toJson(),
+          'state': {'kind': 'running'},
+        };
+    final settled = completed.containsKey(item.id);
+    final args = item.textFor('tool.arguments');
+    final result = item.textFor('tool.result');
+    final fields = <String, Object?>{
+      'contract': 'anywork.event/3',
+      'type': 'tool',
+      'meta': {
+        'tool': {'name': invocation.name, 'callId': invocation.toolCallId},
+        'presentationContract': invocation.presentationContract,
+      },
+      'data': data,
+      if (settled) 'result': ?_field(result),
+    };
+    if (invocation.name == 'exec') {
+      Object? command;
+      if (args != null && args.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(args);
+          if (decoded is Map) command = decoded['command'];
+        } on FormatException {
+          // An active script can show partially delivered arguments.
+        }
+      }
+      fields.addAll({
+        'command': command is String && settled ? _field(command) : command,
+        'cwd': null,
+        'domain': 'local',
+        'exitCode': settled ? 0 : null,
+        'signal': null,
+        'timedOut': false,
+        'durationMs': settled ? 1250 : null,
+        if (settled) 'archiveStatus': 'retained',
+        if (settled) 'captureStatus': 'complete',
+        if (settled)
+          'stdoutRef': ?_demoResourceJson(_retain(item.textFor('stdout'))),
+        if (settled)
+          'stderrRef': ?_demoResourceJson(_retain(item.textFor('stderr'))),
+      });
+    } else if (invocation.name == 'apply_patch' && settled) {
+      fields.addAll({
+        'files': item.content.descriptor?['files'] ?? const [],
+        'patchRef': ?_demoResourceJson(_retain(args)),
+      });
+    } else {
+      fields['arguments'] = settled ? _field(args) : args;
+    }
+    return jsonEncode(fields);
+  }
 
   TimelineItem timelineItem(_DemoSealedBlock block) {
     if (block.work) {
@@ -727,7 +754,8 @@ extension _DemoFeedProjection on _DemoHistory {
           turnId: item.turnId,
           inputId: item.id,
           channel: item.content.textChannel!.name,
-          text: item.textFor('body')!,
+          text: _shortText(item.textFor('body')) ?? '',
+          contentRef: _fieldRef(item.textFor('body')),
           attachments: data['attachments'] as List<Object?>,
           occurredAtMs: occurredAt,
         ),
@@ -744,7 +772,6 @@ extension _DemoFeedProjection on _DemoHistory {
         state: _demoItemOutcome(data, 'state'),
         summary: (data['invocation'] as Map)['name'] as String,
         payloadJson: _toolPayload(item),
-        bodies: _toolBodies(item),
         occurredAtMs: occurredAt,
       ),
       'turn' => TimelineTurnOutcome(
@@ -788,7 +815,8 @@ extension _DemoFeedProjection on _DemoHistory {
     _DemoItem item,
     int occurredAt,
   ) {
-    final body = _bodyRef(item, 'body', 'body');
+    final body = item.textFor('body');
+    final resource = _fieldRef(body);
     final data = _demoItemData(item);
     final channel = item.content.textChannel!;
     final outcome = _demoItemOutcome(data, 'outcome');
@@ -800,8 +828,8 @@ extension _DemoFeedProjection on _DemoHistory {
       channel: channel == ThreadTextChannel.finalAnswer
           ? 'final'
           : channel.name,
-      text: body.inlineText ?? '',
-      bodyRef: body,
+      text: resource == null ? body ?? '' : '',
+      contentRef: resource,
       isFinalTurnDelivery:
           channel == ThreadTextChannel.finalAnswer && outcome == 'completed',
       outcome: outcome,
@@ -816,15 +844,19 @@ extension _DemoFeedProjection on _DemoHistory {
     Map<String, Object?> data,
     int occurredAt,
   ) {
-    final document = _bodyRef(item, 'plan.document', 'body');
+    final document = item.textFor('plan.document');
+    final feedback = item.textFor('plan.feedback');
+    final documentRef = _fieldRef(document);
+    final feedbackRef = _fieldRef(feedback);
     return TimelinePlanResolution(
       id: id,
       seq: seq,
       turnId: item.turnId,
       decision: data['decision'] as String,
-      document: document.inlineText,
-      documentRef: document,
-      feedback: item.textFor('plan.feedback'),
+      document: documentRef == null ? document : null,
+      documentRef: documentRef,
+      feedback: feedbackRef == null ? feedback : null,
+      feedbackRef: feedbackRef,
       occurredAtMs: occurredAt,
     );
   }
@@ -841,31 +873,35 @@ extension _DemoFeedProjection on _DemoHistory {
         presentationContract: invocation.presentationContract,
         status: _demoItemOutcome(data, 'state'),
         summary: invocation.name,
-        arguments: _bodyRef(
-          item,
-          'tool.arguments',
-          'tool_arguments',
-        ).inlineText,
-        resultPreview: item.textFor('tool.result') == null
+        arguments: invocation.name == 'apply_patch'
             ? null
-            : _bodyRef(item, 'tool.result', 'tool_output').inlineText,
+            : _shortText(item.textFor('tool.arguments')),
+        resultPreview: switch (_field(item.textFor('tool.result'))) {
+          final String text => text,
+          _ => null,
+        },
         payloadJson: _toolPayload(item),
-        bodies: _toolBodies(item),
         finishedAtMs: occurredAt,
       );
     }
-    final summary = item.textFor('part.summaryText.0') ?? '';
-    final body = item.textFor('part.reasoningText.0') != null
-        ? _bodyRef(item, 'part.reasoningText.0', 'body')
-        : item.textFor('part.summaryText.0') != null
-        ? _bodyRef(item, 'part.summaryText.0', 'reasoning_summary')
-        : null;
+    final text = item.textFor('part.reasoningText.0');
+    final summary = item.textFor('part.summaryText.0');
     return WorkGroupReasoning(
       id: item.id,
       seq: seq,
-      text: body?.inlineText ?? '',
-      summary: summary,
-      bodyRef: body,
+      text: _shortText(text) ?? '',
+      summary: _shortText(summary) ?? '',
+      contentRef: _fieldRef(text),
+      payloadJson: jsonEncode({
+        'contract': 'anywork.event/3',
+        'type': 'thinking',
+        'meta': <String, Object?>{},
+        'data': data,
+        'content': {
+          for (final field in item.content.fields.entries)
+            field.key: _field(field.value),
+        },
+      }),
       outcome: _demoItemOutcome(data, 'outcome'),
       finishedAtMs: occurredAt,
     );
@@ -980,3 +1016,12 @@ Map<String, Object?> _demoToolOutput(String payload) {
   }
   return const {};
 }
+
+Map<String, Object?>? _demoResourceJson(ResourceContentRef? resource) =>
+    resource == null
+    ? null
+    : {
+        'resourceId': resource.resourceId,
+        'bytes': resource.bytes,
+        'mediaType': resource.mediaType,
+      };

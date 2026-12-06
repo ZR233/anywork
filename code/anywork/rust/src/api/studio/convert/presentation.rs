@@ -72,36 +72,16 @@ fn model_recovery_notice(value: protocol::ModelRecoveryNotice) -> BridgeModelRec
     }
 }
 
-fn body_ref(value: protocol::BodyRef) -> BridgeBodyRef {
-    BridgeBodyRef {
-        database_id: value.database_id,
-        body_id: value.body_id,
-        owner_event_id: value.owner_event_id,
-        body_key: value.body_key,
-        logical_key: value.logical_key,
-        role: value.role,
-        byte_length: value.byte_length,
+fn resource_content_ref(value: protocol::ResourceContentRef) -> BridgeResourceContentRef {
+    BridgeResourceContentRef {
+        resource_id: value.resource_id,
+        bytes: value.bytes,
         media_type: value.media_type,
-        inline_text: value.inline_text,
     }
 }
 
-pub(crate) fn runtime_body_ref(value: BridgeBodyRef) -> protocol::BodyRef {
-    protocol::BodyRef {
-        database_id: value.database_id,
-        body_id: value.body_id,
-        owner_event_id: value.owner_event_id,
-        body_key: value.body_key,
-        logical_key: value.logical_key,
-        role: value.role,
-        byte_length: value.byte_length,
-        media_type: value.media_type,
-        inline_text: value.inline_text,
-    }
-}
-
-pub(crate) fn body_window(value: protocol::BodyWindow) -> BridgeBodyWindow {
-    BridgeBodyWindow {
+pub(crate) fn resource_window(value: protocol::ResourceWindow) -> BridgeResourceWindow {
+    BridgeResourceWindow {
         offset: value.offset,
         text: value.text,
         bytes_base64: value.bytes_base64,
@@ -147,64 +127,54 @@ fn work_group_status(value: protocol::WorkGroupStatus) -> BridgeWorkGroupStatus 
     }
 }
 
-fn deferred_boundary(value: protocol::DeferredBoundaryContent) -> BridgeDeferredBoundaryContent {
-    BridgeDeferredBoundaryContent {
-        event_id: value.event_id,
-        data_ref: value.data_ref.map(body_ref),
-        catalog: value.catalog,
-    }
-}
-
 pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
     Ok(match value {
         protocol::TimelineItem::UserMessage {
             id,
             seq,
-            deferred,
             turn_id,
             input_id,
             channel,
             text,
-            body_ref: text_body,
+            content_ref: text_content,
             attachments,
             occurred_at_ms,
         } => BridgeTimelineItem::UserMessage {
             id,
             seq,
-            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             input_id,
             channel,
             text,
-            body_ref: text_body.map(body_ref),
+            content_ref: text_content.map(resource_content_ref),
             attachments_json: serde_json::to_string(&attachments)?,
             occurred_at_ms,
         },
         protocol::TimelineItem::AssistantText {
             id,
             seq,
-            deferred,
             turn_id,
             attempt_id,
             channel,
             text,
-            body_ref: reference,
+            content_ref: text_content,
             is_final_turn_delivery,
             outcome,
             model_recovery,
+            model_recovery_failure_ref,
             occurred_at_ms,
         } => BridgeTimelineItem::AssistantText {
             id,
             seq,
-            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             attempt_id,
             channel,
             text,
-            body_ref: reference.map(body_ref),
+            content_ref: text_content.map(resource_content_ref),
             is_final_turn_delivery,
             outcome,
             model_recovery: model_recovery.map(|notice| Box::new(model_recovery_notice(*notice))),
+            model_recovery_failure_ref: model_recovery_failure_ref.map(resource_content_ref),
             occurred_at_ms,
         },
         protocol::TimelineItem::WorkGroup {
@@ -233,7 +203,6 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         protocol::TimelineItem::Compaction {
             id,
             seq,
-            deferred,
             turn_id,
             summary,
             outcome,
@@ -243,7 +212,6 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         } => BridgeTimelineItem::Compaction {
             id,
             seq,
-            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             summary,
             outcome,
@@ -254,28 +222,27 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         protocol::TimelineItem::PlanResolution {
             id,
             seq,
-            deferred,
             turn_id,
             decision,
             document,
             document_ref,
             feedback,
+            feedback_ref,
             occurred_at_ms,
         } => BridgeTimelineItem::PlanResolution {
             id,
             seq,
-            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             decision,
             document,
-            document_ref: document_ref.map(body_ref),
+            document_ref: document_ref.map(resource_content_ref),
             feedback,
+            feedback_ref: feedback_ref.map(resource_content_ref),
             occurred_at_ms,
         },
         protocol::TimelineItem::ConnectionNotice {
             id,
             seq,
-            deferred,
             turn_id,
             scope,
             state,
@@ -285,12 +252,12 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             max_attempts,
             recoverable,
             reason,
+            reason_ref,
             duration_ms,
             occurred_at_ms,
         } => BridgeTimelineItem::ConnectionNotice {
             id,
             seq,
-            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             scope,
             state,
@@ -300,35 +267,35 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             max_attempts,
             recoverable,
             reason,
+            reason_ref: reason_ref.map(resource_content_ref),
             duration_ms,
             occurred_at_ms,
         },
         protocol::TimelineItem::TurnOutcome {
             id,
             seq,
-            deferred,
             turn_id,
             input_id,
             outcome,
             message,
             turn_failure,
+            message_ref,
             occurred_at_ms,
         } => BridgeTimelineItem::TurnOutcome {
             id,
             seq,
-            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             input_id,
             outcome,
             message,
             turn_failure: turn_failure
                 .map(|failure| Box::new(thread_stream::bridge_turn_failure(*failure))),
+            message_ref: message_ref.map(resource_content_ref),
             occurred_at_ms,
         },
         protocol::TimelineItem::StandaloneTool {
             id,
             seq,
-            deferred,
             turn_id,
             call_id,
             tool_name,
@@ -336,12 +303,10 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             state,
             summary,
             payload_json,
-            bodies,
             occurred_at_ms,
         } => BridgeTimelineItem::StandaloneTool {
             id,
             seq,
-            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             call_id,
             tool_name,
@@ -349,13 +314,11 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             state,
             summary,
             payload_json,
-            bodies: bodies.into_iter().map(body_ref).collect(),
             occurred_at_ms,
         },
         protocol::TimelineItem::Fallback {
             id,
             seq,
-            deferred,
             event_id,
             event_kind,
             reason,
@@ -364,7 +327,6 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         } => BridgeTimelineItem::Fallback {
             id,
             seq,
-            deferred: deferred.map(|value| deferred_boundary(*value)),
             event_id,
             event_kind,
             reason,
@@ -462,26 +424,7 @@ fn work_member_stage(stage: protocol::WorkMemberStage) -> BridgeWorkMemberStage 
         seq: stage.seq,
         event_id: stage.event_id,
         contract: stage.contract,
-        data: match stage.data {
-            protocol::EventContent::Inline { value } => BridgeEventContent::Inline {
-                json: value.to_string(),
-            },
-            protocol::EventContent::Ref { reference } => BridgeEventContent::Ref {
-                reference: body_ref(reference),
-            },
-            protocol::EventContent::Invalid { reason } => BridgeEventContent::Invalid { reason },
-        },
-        contents: stage.contents.into_iter().map(body_ref).collect(),
-        catalog: stage.catalog,
-    }
-}
-
-pub(crate) fn timeline_content_page(
-    value: protocol::TimelineContentPage,
-) -> BridgeTimelineContentPage {
-    BridgeTimelineContentPage {
-        contents: value.contents.into_iter().map(body_ref).collect(),
-        next: value.next,
+        payload_json: stage.payload_json,
     }
 }
 
@@ -492,7 +435,8 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             seq,
             text,
             summary,
-            body_ref: reference,
+            payload_json,
+            content_ref,
             outcome,
             started_at_ms,
             finished_at_ms,
@@ -501,7 +445,8 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             seq,
             text,
             summary,
-            body_ref: reference.map(body_ref),
+            payload_json,
+            content_ref: content_ref.map(resource_content_ref),
             outcome,
             started_at_ms,
             finished_at_ms,
@@ -519,7 +464,6 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             arguments,
             result_preview,
             payload_json,
-            bodies,
             wait_json,
             started_at_ms,
             finished_at_ms,
@@ -536,7 +480,6 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             arguments,
             result_preview,
             payload_json,
-            bodies: bodies.into_iter().map(body_ref).collect(),
             wait_json,
             started_at_ms,
             finished_at_ms,
@@ -567,14 +510,12 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             seq,
             summary,
             payload_json,
-            bodies,
             occurred_at_ms,
         } => BridgeWorkGroupMember::FileChange {
             id,
             seq,
             summary,
             payload_json,
-            bodies: bodies.into_iter().map(body_ref).collect(),
             occurred_at_ms,
         },
         protocol::WorkGroupMember::Skill {
@@ -911,15 +852,15 @@ mod tests {
             let item = protocol::TimelineItem::AssistantText {
                 id: "msg:7".into(),
                 seq: 7,
-                deferred: None,
                 turn_id: Some("turn".into()),
                 attempt_id: None,
                 channel: "commentary".into(),
                 text: "Recovered output".into(),
-                body_ref: None,
+                content_ref: None,
                 is_final_turn_delivery: false,
                 outcome: "completed".into(),
                 model_recovery: Some(Box::new(notice)),
+                model_recovery_failure_ref: None,
                 occurred_at_ms: None,
             };
             assert_eq!(

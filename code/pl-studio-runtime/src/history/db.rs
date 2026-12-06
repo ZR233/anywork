@@ -1,5 +1,4 @@
 use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, QueryResult, SqlErr, Statement, Value};
-use sha2::{Digest, Sha256};
 
 use super::{types::source_key, *};
 
@@ -131,31 +130,122 @@ pub(super) async fn event(db: &impl ConnectionTrait, id: &str) -> Result<Option<
     .transpose()
 }
 
-/// The live original has a fixed event ID. Imported receipts may have a historical event ID and
-/// always have a chunked body, which can be located through the existing call and owner indexes.
+/// Imported receipts may have historical event IDs. The call index identifies both paths.
 pub(super) async fn tool_receipt_events(
     db: &impl ConnectionTrait,
     call_id: &str,
     original_id: &str,
-    body_key: &str,
-) -> Result<Vec<(Record, bool)>> {
-    let rows = db
-        .query_all_raw(statement(
-            &format!(
-                "SELECT {COLUMNS}, b.body_id IS NOT NULL AS chunked \
-                 FROM history_events AS e LEFT JOIN history_bodies AS b \
-                   ON b.owner_event_id=e.event_id AND b.body_key=? \
-                 WHERE e.call_id=? AND (e.event_id=? OR b.body_id IS NOT NULL) LIMIT 3"
-            ),
-            vec![body_key.into(), call_id.into(), original_id.into()],
+) -> Result<Vec<Record>> {
+    db.query_all_raw(statement(
+        &format!(
+            "SELECT {COLUMNS} FROM history_events
+             WHERE call_id=? AND (event_id=? OR json_type(payload_json,'$.receiptRef') IS NOT NULL)
+             LIMIT 3"
+        ),
+        vec![call_id.into(), original_id.into()],
+    ))
+    .await?
+    .into_iter()
+    .map(decode_row)
+    .collect()
+}
+
+pub(super) async fn timeline_resource(
+    db: &impl ConnectionTrait,
+    id: &str,
+) -> Result<Option<crate::resource_store::ResourceContentRef>> {
+    // A visible event is necessary, but only producer-owned fields are grants.
+    // Never traverse receiptRef, toolData, or arbitrary producer data for grants.
+    let row = db
+        .query_one_raw(statement(
+            "SELECT node.value AS resource
+         FROM history_events e JOIN json_tree(e.payload_json) node
+         WHERE e.timeline_role IN (1,2)
+           AND instr(e.payload_json, ?1) > 0
+           AND e.payload_schema='anywork.event/3'
+           AND node.type='object'
+           AND CASE WHEN node.type='object' THEN
+                json_extract(node.value,'$.resourceId')=?1
+                AND json_type(node.value,'$.bytes')='integer'
+                AND json_extract(node.value,'$.bytes')>0
+                AND json_type(node.value,'$.mediaType')='text'
+                AND (SELECT count(*) FROM json_each(node.value))=3
+               ELSE 0 END
+           AND (
+                node.fullkey IN (
+                    '$.text', '$.arguments', '$.result', '$.resource',
+                    '$.command', '$.error', '$.stdoutRef', '$.stderrRef', '$.patchRef', '$.codeRef',
+                    '$.outputRef', '$.contentRef', '$.toolDataRef', '$.caption',
+                    '$.modelRecoveryFailureRef'
+                )
+                OR node.path='$.content'
+                OR (node.fullkey='$.meta.wait.presentation'
+                    AND json_extract(e.payload_json,'$.meta.wait.kind')='deferred')
+                OR (node.fullkey IN ('$.data.path', '$.data.summary')
+                    AND json_extract(e.payload_json,'$.meta.entityKind')='fileChange')
+                OR EXISTS (
+                    SELECT 1 FROM json_each(e.payload_json, '$.outputArtifacts') part
+                    WHERE typeof(part.key)='integer' AND node.fullkey IN (
+                        printf('$.outputArtifacts[%d]', part.key),
+                        printf('$.outputArtifacts[%d].payload.content', part.key),
+                        printf('$.outputArtifacts[%d].fileDisplay.caption', part.key)
+                    )
+                )
+                OR EXISTS (
+                    SELECT 1 FROM json_each(e.payload_json, '$.outputArtifacts') part
+                    JOIN json_each(
+                        CASE WHEN part.type='object' THEN part.value ELSE '{}' END,
+                        '$.fileDisplay.files'
+                    ) file
+                    WHERE typeof(part.key)='integer' AND typeof(file.key)='integer'
+                    AND node.fullkey IN (
+                        printf('$.outputArtifacts[%d].fileDisplay.files[%d].resource', part.key, file.key),
+                        printf('$.outputArtifacts[%d].fileDisplay.files[%d].filename', part.key, file.key),
+                        printf('$.outputArtifacts[%d].fileDisplay.files[%d].message', part.key, file.key),
+                        printf('$.outputArtifacts[%d].fileDisplay.files[%d].url', part.key, file.key),
+                        printf('$.outputArtifacts[%d].fileDisplay.files[%d].origin.path', part.key, file.key)
+                    )
+                )
+                OR EXISTS (
+                    SELECT 1 FROM json_each(e.payload_json, '$.files') file
+                    WHERE typeof(file.key)='integer' AND node.fullkey IN (
+                        printf('$.files[%d].resource', file.key),
+                        printf('$.files[%d].path', file.key),
+                        printf('$.files[%d].from', file.key),
+                        printf('$.files[%d].filename', file.key),
+                        printf('$.files[%d].message', file.key),
+                        printf('$.files[%d].url', file.key),
+                        printf('$.files[%d].origin.path', file.key)
+                    )
+                )
+                OR EXISTS (
+                    SELECT 1 FROM json_each(e.payload_json, '$.data.attachments') attachment
+                    WHERE typeof(attachment.key)='integer' AND node.fullkey IN (
+                        printf('$.data.attachments[%d].resourceRef', attachment.key),
+                        printf('$.data.attachments[%d].filename', attachment.key)
+                    )
+                )
+                OR EXISTS (
+                    SELECT 1 FROM json_each(e.payload_json, '$.data.state.output.attachments') attachment
+                    WHERE typeof(attachment.key)='integer' AND node.fullkey IN (
+                        printf('$.data.state.output.attachments[%d].resourceRef', attachment.key),
+                        printf('$.data.state.output.attachments[%d].filename', attachment.key)
+                    )
+                )
+           )
+         ORDER BY e.seq DESC LIMIT 1",
+            vec![id.into()],
         ))
         .await?;
-    rows.into_iter()
-        .map(|row| {
-            let chunked = row.try_get::<i64>("", "chunked")? != 0;
-            Ok((decode_row(row)?, chunked))
-        })
-        .collect()
+    row.map(|row| {
+        let value: String = row.try_get("", "resource")?;
+        let reference: crate::resource_store::ResourceContentRef = serde_json::from_str(&value)?;
+        reference
+            .to_resource_reference()
+            .map_err(anyhow::Error::from)?;
+        Ok(reference)
+    })
+    .transpose()
 }
 
 pub(super) const EVENT_HEAD_SQL: &str = "SELECT COALESCE(MAX(seq),0) AS seq FROM history_events";
@@ -407,7 +497,7 @@ pub(super) struct WorkRecord {
 fn work_display_columns(head: &str) -> String {
     format!(
         "
-    CASE WHEN payload_schema='anywork.event/2' THEN json_object(
+    CASE WHEN payload_schema='anywork.event/3' THEN json_object(
         'contract', payload_json -> '$.contract',
         'type', payload_json -> '$.type',
         'meta', json_object(
@@ -612,21 +702,13 @@ pub(super) async fn work_content_provider(
     between: std::ops::Range<u64>,
     logical_key: &str,
 ) -> Result<Option<Record>> {
-    let link_key = super::body::catalog_link_key(logical_key);
     let identity = work_member_id("d.");
     let query = format!(
         "SELECT {D_COLUMNS} FROM history_events d
          WHERE d.seq>=?1 AND d.seq<?2 AND d.timeline_role=1
            AND (d.call_id=substr(?3,6) OR d.entity_id=?3 OR d.event_id=?3)
-           AND ({identity})=?3 AND d.payload_schema=?6 AND json_valid(d.payload_json)
-           AND CASE json_extract(d.payload_json,'$.contentCatalog')
-             WHEN 'bodies' THEN EXISTS (SELECT 1 FROM history_bodies b
-                   WHERE b.owner_event_id=d.event_id AND b.body_key=?4)
-             WHEN 'links' THEN EXISTS (SELECT 1 FROM history_bodies b
-                   WHERE b.owner_event_id=d.event_id AND b.body_key=?5)
-             ELSE EXISTS (SELECT 1 FROM json_each(d.payload_json,'$.bodies') b
-                   WHERE b.type='object' AND b.value ->> '$.key'=?4)
-           END
+           AND ({identity})=?3 AND d.payload_schema=?5
+           AND json_type(d.payload_json,?4) NOT IN ('null')
          ORDER BY d.seq DESC LIMIT 1"
     );
     db.query_one_raw(statement(
@@ -635,8 +717,7 @@ pub(super) async fn work_content_provider(
             number(between.start)?.into(),
             number(between.end)?.into(),
             member.into(),
-            logical_key.into(),
-            link_key.into(),
+            format!("$.{logical_key}").into(),
             super::EVENT_SCHEMA.into(),
         ],
     ))
@@ -795,398 +876,6 @@ pub(super) async fn events_filtered(
     rows.into_iter().map(decode_row).collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Body {
-    pub id: String,
-    pub owner: String,
-    pub ordinal: u64,
-    pub key: String,
-    pub role: HistoryBodyRole,
-    pub length: u64,
-    pub media_type: Option<String>,
-    pub digest: Vec<u8>,
-}
-
-impl Body {
-    pub fn from_event(event: &HistoryEvent, ordinal: usize) -> Self {
-        let body = &event.bodies[ordinal];
-        Self {
-            id: body.body_id.clone(),
-            owner: event.event_id.clone(),
-            ordinal: ordinal as u64,
-            key: body.body_key.clone(),
-            role: body.role.clone(),
-            length: body.bytes.len() as u64,
-            media_type: body.media_type.clone(),
-            digest: body.digest(),
-        }
-    }
-
-    pub fn reference(&self, database: &str) -> HistoryEventBodyRef {
-        HistoryEventBodyRef {
-            database_id: database.into(),
-            owner_event_id: self.owner.clone(),
-            body_key: self.key.clone(),
-            body_id: self.id.clone(),
-            byte_start: 0,
-            byte_length: self.length,
-        }
-    }
-
-    pub fn entry(&self, database: &str) -> HistoryBodyEntry {
-        HistoryBodyEntry {
-            ordinal: self.ordinal,
-            body_key: self.key.clone(),
-            role: self.role.clone(),
-            reference: self.reference(database),
-            media_type: self.media_type.clone(),
-        }
-    }
-}
-
-fn decode_body(row: QueryResult) -> Result<Body> {
-    let role: String = row.try_get("", "role")?;
-    let ordinal = u64::try_from(row.try_get::<i64>("", "ordinal")?)
-        .map_err(|_| HistoryError::Integrity("negative body ordinal".into()))?;
-    let length = u64::try_from(row.try_get::<i64>("", "byte_length")?)
-        .map_err(|_| HistoryError::Integrity("negative body byte_length".into()))?;
-    let digest: Vec<u8> = row.try_get("", "digest")?;
-    if digest.len() != 32 {
-        return Err(HistoryError::Integrity("invalid body digest length".into()));
-    }
-    Ok(Body {
-        id: row.try_get("", "body_id")?,
-        owner: row.try_get("", "owner_event_id")?,
-        ordinal,
-        key: row.try_get("", "body_key")?,
-        role: HistoryBodyRole::from_string(role),
-        length,
-        media_type: row.try_get("", "media_type")?,
-        digest,
-    })
-}
-
-pub(super) async fn body(db: &impl ConnectionTrait, id: &str) -> Result<Option<Body>> {
-    // Import prepares bodies before publishing their event rows.
-    query_body(db, id, "").await
-}
-
-pub(super) async fn body_by_key(
-    db: &impl ConnectionTrait,
-    owner: &str,
-    key: &str,
-) -> Result<Option<Body>> {
-    db.query_one_raw(statement(
-        "SELECT body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest
-         FROM history_bodies WHERE owner_event_id=? AND body_key=?",
-        vec![owner.into(), key.into()],
-    ))
-    .await?
-    .map(decode_body)
-    .transpose()
-}
-
-pub(super) async fn event_sequence(db: &impl ConnectionTrait, id: &str) -> Result<Option<u64>> {
-    db.query_one_raw(statement(
-        "SELECT seq FROM history_events WHERE event_id=?",
-        vec![id.into()],
-    ))
-    .await?
-    .map(|row| {
-        u64::try_from(row.try_get::<i64>("", "seq")?)
-            .map_err(|_| HistoryError::Integrity("negative event sequence".into()))
-    })
-    .transpose()
-}
-
-pub(super) async fn owned_body(db: &impl ConnectionTrait, id: &str) -> Result<Option<Body>> {
-    let result = query_body(
-        db,
-        id,
-        "AND EXISTS (SELECT 1 FROM history_events e WHERE e.event_id=b.owner_event_id)",
-    )
-    .await?;
-    let bytes = result.as_ref().map_or(0, |body| {
-        body.id.len()
-            + body.owner.len()
-            + body.key.len()
-            + body.role.as_str().len()
-            + body.media_type.as_deref().map_or(0, str::len)
-            + body.digest.len()
-            + 2 * size_of::<i64>()
-    });
-    tracing::debug!(
-        target: "conversation_work",
-        history_sql_read = 1u64,
-        history_body_metadata_rows = usize::from(result.is_some()),
-        history_body_metadata_bytes = bytes,
-        "history body identity read"
-    );
-    Ok(result)
-}
-
-async fn query_body(
-    db: &impl ConnectionTrait,
-    id: &str,
-    owner_check: &str,
-) -> Result<Option<Body>> {
-    db.query_one_raw(statement(
-        &format!(
-            "SELECT b.body_id,b.owner_event_id,b.ordinal,b.body_key,b.role,b.byte_length,b.media_type,b.digest \
-             FROM history_bodies b WHERE b.body_id=? {owner_check}"
-        ),
-        vec![id.into()],
-    ))
-    .await?
-    .map(decode_body)
-    .transpose()
-}
-
-pub(super) async fn bodies(
-    db: &impl ConnectionTrait,
-    owner: &str,
-    after: Option<u64>,
-    limit: usize,
-) -> Result<Vec<Body>> {
-    query_bodies(db, owner, after, limit, "").await
-}
-
-pub(super) async fn catalog_bodies(
-    db: &impl ConnectionTrait,
-    owner: &str,
-    after: Option<u64>,
-    limit: usize,
-    catalog: super::ContentCatalog,
-) -> Result<Vec<Body>> {
-    use super::{EVENT_DATA, body::CONTENT_LINK};
-    use crate::studio::storage::tool_task::BODY_KEY;
-    let filter = match catalog {
-        super::ContentCatalog::Links => format!("AND role='{CONTENT_LINK}'"),
-        super::ContentCatalog::Bodies => {
-            format!("AND role NOT IN ('{CONTENT_LINK}','{EVENT_DATA}') AND body_key!='{BODY_KEY}'")
-        }
-    };
-    query_bodies(db, owner, after, limit, &filter).await
-}
-
-pub(super) async fn public_bodies(
-    db: &impl ConnectionTrait,
-    owner: &str,
-    after: Option<u64>,
-    limit: usize,
-) -> Result<Vec<Body>> {
-    use super::body::CONTENT_LINK;
-    use crate::studio::storage::tool_task::BODY_KEY;
-    query_bodies(
-        db,
-        owner,
-        after,
-        limit,
-        &format!("AND role!='{CONTENT_LINK}' AND body_key!='{BODY_KEY}'"),
-    )
-    .await
-}
-
-async fn query_bodies(
-    db: &impl ConnectionTrait,
-    owner: &str,
-    after: Option<u64>,
-    limit: usize,
-    visibility: &str,
-) -> Result<Vec<Body>> {
-    if limit == 0 {
-        return Ok(Vec::new());
-    }
-    let (filter, mut values) = if let Some(after) = after {
-        (
-            "owner_event_id=? AND ordinal>?",
-            vec![owner.into(), number(after)?.into()],
-        )
-    } else {
-        ("owner_event_id=?", vec![owner.into()])
-    };
-    values.push(number(limit as u64)?.into());
-    let rows = db
-        .query_all_raw(statement(
-            &format!(
-                "SELECT body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest \
-                 FROM history_bodies WHERE {filter} {visibility} ORDER BY ordinal ASC LIMIT ?"
-            ),
-            values,
-        ))
-        .await
-        .inspect(|_| {
-            tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "history SQL read completed");
-        })?;
-    rows.into_iter().map(decode_body).collect()
-}
-
-pub(super) async fn window(
-    db: &impl ConnectionTrait,
-    body: &Body,
-    offset: u64,
-    length: u32,
-) -> Result<Vec<u8>> {
-    if offset > body.length {
-        return Err(HistoryError::InvalidDemand(
-            "body read offset exceeds body length".into(),
-        ));
-    }
-    let want = (body.length - offset).min(length.min(BODY_CHUNK_BYTES as u32) as u64) as usize;
-    if want == 0 {
-        return Ok(Vec::new());
-    }
-    let first_chunk = offset / BODY_CHUNK_BYTES as u64;
-    let last_chunk = (offset + want as u64 - 1) / BODY_CHUNK_BYTES as u64;
-    let rows = db
-        .query_all_raw(statement(
-            "SELECT chunk_no, data FROM history_body_chunks \
-             WHERE body_id=? AND chunk_no>=? AND chunk_no<=? ORDER BY chunk_no ASC",
-            vec![
-                body.id.clone().into(),
-                number(first_chunk)?.into(),
-                number(last_chunk)?.into(),
-            ],
-        ))
-        .await
-        .inspect(|_| {
-            tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "history SQL read completed");
-        })?;
-    let mut expected_chunk = first_chunk;
-    let mut assembled = Vec::with_capacity(want);
-    let mut loaded_bytes: u64 = 0;
-    let mut chunk_start = (offset % BODY_CHUNK_BYTES as u64) as usize;
-    for row in rows {
-        let chunk_no = u64::try_from(row.try_get::<i64>("", "chunk_no")?)
-            .map_err(|_| HistoryError::Integrity("negative chunk index".into()))?;
-        if chunk_no != expected_chunk {
-            return Err(HistoryError::Integrity(format!(
-                "body {} has chunk gap before {}",
-                body.id, expected_chunk
-            )));
-        }
-        let data: Vec<u8> = row.try_get("", "data")?;
-        loaded_bytes = loaded_bytes.saturating_add(data.len() as u64);
-        if chunk_start >= data.len() {
-            return Err(HistoryError::Integrity(format!(
-                "body {} chunk {} truncated before offset",
-                body.id, chunk_no
-            )));
-        }
-        let remaining = want - assembled.len();
-        let end = (chunk_start + remaining).min(data.len());
-        assembled.extend_from_slice(&data[chunk_start..end]);
-        chunk_start = 0;
-        expected_chunk += 1;
-    }
-    if expected_chunk <= last_chunk || assembled.len() != want {
-        return Err(HistoryError::Integrity(format!(
-            "body {} truncated while reading window",
-            body.id
-        )));
-    }
-    tracing::debug!(
-        target: "conversation_work",
-        history_body_bytes_read = loaded_bytes,
-        history_body_returned_bytes = assembled.len() as u64,
-        "history body window read"
-    );
-    Ok(assembled)
-}
-
-async fn validate_chunk_layout(db: &impl ConnectionTrait, body: &Body) -> Result<()> {
-    let chunk_size = BODY_CHUNK_BYTES as u64;
-    let chunk_count = body.length.div_ceil(chunk_size);
-    let final_chunk = chunk_count.saturating_sub(1);
-    let final_size = body.length - final_chunk * chunk_size;
-    // Range reads can end inside a chunk. Validate the complete layout before hashing the body.
-    let layout = db
-        .query_one_raw(statement(
-            "SELECT count(*) AS chunks, coalesce(sum(length(data)),0) AS bytes,
-                count(CASE WHEN chunk_no<0 OR chunk_no>=? OR typeof(data)<>'blob'
-                      OR length(data)<>CASE WHEN chunk_no=? THEN ? ELSE ? END
-                      THEN 1 END) AS malformed
-             FROM history_body_chunks WHERE body_id=?",
-            vec![
-                number(chunk_count)?.into(),
-                number(final_chunk)?.into(),
-                number(final_size)?.into(),
-                number(chunk_size)?.into(),
-                body.id.clone().into(),
-            ],
-        ))
-        .await?
-        .ok_or_else(|| {
-            HistoryError::Integrity("stored body chunk layout summary is missing".into())
-        })?;
-    // The body id and chunk number form the primary key, so count plus range
-    // validates continuity without reading the BLOBs into a second buffer.
-    if layout.try_get::<i64>("", "chunks")? != number(chunk_count)?
-        || layout.try_get::<i64>("", "bytes")? != number(body.length)?
-        || layout.try_get::<i64>("", "malformed")? != 0
-    {
-        return Err(HistoryError::Integrity(format!(
-            "stored body chunk layout differs from body {}",
-            body.id
-        )));
-    }
-    Ok(())
-}
-
-/// Materializes one whole immutable body, checking its layout and digest in the same SQL snapshot.
-pub(super) async fn read_verified_body(db: &impl ConnectionTrait, body: &Body) -> Result<Vec<u8>> {
-    let length = usize::try_from(body.length)
-        .map_err(|_| HistoryError::Integrity("history body exceeds addressable memory".into()))?;
-    validate_chunk_layout(db, body).await?;
-    let mut bytes = Vec::new();
-    while bytes.len() < length {
-        let chunk = window(db, body, bytes.len() as u64, BODY_CHUNK_BYTES as u32).await?;
-        if chunk.is_empty() {
-            return Err(HistoryError::Integrity("history body stopped early".into()));
-        }
-        bytes.try_reserve(chunk.len()).map_err(|error| {
-            HistoryError::Integrity(format!("cannot allocate stored history body: {error}"))
-        })?;
-        bytes.extend_from_slice(&chunk);
-    }
-    if Sha256::digest(&bytes).as_slice() != body.digest.as_slice() {
-        return Err(HistoryError::Integrity(
-            "stored body digest mismatch".into(),
-        ));
-    }
-    Ok(bytes)
-}
-
-pub(super) async fn insert_bodies(db: &impl ConnectionTrait, event: &HistoryEvent) -> Result<()> {
-    insert_bodies_from(db, event, 0).await
-}
-
-pub(super) async fn insert_bodies_from(
-    db: &impl ConnectionTrait,
-    event: &HistoryEvent,
-    first_ordinal: u64,
-) -> Result<()> {
-    for ordinal in 0..event.bodies.len() {
-        let mut header = Body::from_event(event, ordinal);
-        header.ordinal += first_ordinal;
-        insert_body_header(db, &header).await?;
-        let raw = &event.bodies[ordinal].bytes;
-        for (chunk_no, chunk) in raw.chunks(BODY_CHUNK_BYTES).enumerate() {
-            db.execute_raw(statement(
-                "INSERT INTO history_body_chunks(body_id,chunk_no,data) VALUES(?,?,?)",
-                vec![
-                    header.id.clone().into(),
-                    number(chunk_no as u64)?.into(),
-                    chunk.to_vec().into(),
-                ],
-            ))
-            .await?;
-            tracing::debug!(target: "conversation_work", history_sql_write = 1u64, "history SQL chunk write completed");
-        }
-    }
-    Ok(())
-}
-
 pub(super) async fn insert_event(
     db: &impl ConnectionTrait,
     event: &HistoryEvent,
@@ -1251,27 +940,6 @@ pub(super) async fn insert_event(
     } else {
         Ok(None)
     }
-}
-
-pub(super) async fn insert_body_header(db: &impl ConnectionTrait, body: &Body) -> Result<()> {
-    db.execute_raw(statement(
-        "INSERT INTO history_bodies(body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest) \
-         VALUES(?,?,?,?,?,?,?,?)",
-        vec![
-            body.id.clone().into(),
-            body.owner.clone().into(),
-            number(body.ordinal)?.into(),
-            body.key.clone().into(),
-            body.role.as_str().to_owned().into(),
-            number(body.length)?.into(),
-            body.media_type.clone().into(),
-            body.digest.clone().into(),
-        ],
-    ))
-    .await
-    .map_err(insert_error)?;
-    tracing::debug!(target: "conversation_work", history_sql_write = 1u64, "history SQL body header write completed");
-    Ok(())
 }
 
 fn insert_error(error: DbErr) -> HistoryError {

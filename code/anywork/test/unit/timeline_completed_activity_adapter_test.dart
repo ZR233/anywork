@@ -13,6 +13,7 @@ void main() {
     final item = timelineFeedMember(
       const WorkGroupReasoning(
         id: 'reasoning',
+        payloadJson: '{}',
         seq: 2,
         text: 'Reasoning',
         summary: 'Summary',

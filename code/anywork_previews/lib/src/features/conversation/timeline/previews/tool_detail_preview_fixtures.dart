@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:anywork_client/models.dart';
-import 'package:anywork/src/features/conversation/timeline/state/tool_data_artifact.dart';
+import 'package:anywork/src/features/conversation/timeline/state/tool_data_value.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
 
 import 'timeline_preview_fixtures.dart';
@@ -20,7 +20,7 @@ final class ToolDetailPreviewFixture {
     this.exitCode,
     this.timedOut = false,
     this.attachments = const [],
-    this.outputArtifacts = const [],
+    this.payload = const {},
   });
 
   final String name;
@@ -33,7 +33,7 @@ final class ToolDetailPreviewFixture {
   final int? exitCode;
   final bool timedOut;
   final List<ThreadAttachmentView> attachments;
-  final List<String> outputArtifacts;
+  final Map<String, Object?> payload;
 
   TimelineToolPresentation toPresentation(String id) =>
       TimelineToolPresentation(
@@ -54,7 +54,7 @@ final class ToolDetailPreviewFixture {
         exitCode: exitCode,
         timedOut: timedOut,
         attachments: attachments,
-        outputArtifacts: outputArtifacts,
+        payload: payload,
         completedAt: DateTime.utc(2025, 1, 1),
       );
 }
@@ -163,23 +163,26 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
   ToolDetailPreviewFixture(
     name: 'run_code',
     contract: 'builtin.run_code@3',
-    arguments:
-        'local res = proc.wait(tools.exec{command="pwd"})\nreturn res.stdout',
-    toolData: const ToolDataArtifactPresent({
-      'output': '/workspace/sample-project',
-      'error': null,
-    }),
+    arguments: '',
+    payload: {
+      'language': 'lua',
+      'status': 'succeeded',
+      'codeRef': TimelinePreviewFixtures.resource(
+        'preview-lua-code',
+        'return "资源窗口"',
+      ),
+      'outputRef': TimelinePreviewFixtures.resource(
+        'preview-lua-output',
+        '资源窗口',
+      ),
+    },
   ),
   ToolDetailPreviewFixture(
     name: 'exec',
-    contract: 'builtin.exec@2',
-    arguments: {'command': 'cargo test -p pl-core'},
-    toolData: const ToolDataArtifactPresent({
-      'taskId': 'task:internal-preview',
-      'stdout': 'Finished unit tests: 18 passed',
-      'stderr': '',
-      'exitCode': 0,
-    }),
+    contract: 'builtin.exec@3',
+    arguments: '',
+    output: 'Verification complete · 2,800 records',
+    payload: TimelinePreviewFixtures.execFields,
     exitCode: 0,
   ),
   ToolDetailPreviewFixture(
@@ -199,65 +202,63 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
   ToolDetailPreviewFixture(
     name: 'read_session_note',
     contract: 'builtin.read_session_note@1',
-    arguments: {},
-    toolData: ToolDataArtifactPresent({
+    arguments: '',
+    payload: {
+      'path': 'session-note.md',
       'revision': 1,
-      'contentHash': 'sha256:790ef20055fe99ad6a2ba68f9187e49572ee7a6116ad7eb623a065aceef47b90',
-      'totalBytes': 54,
-      'totalLines': 1,
-      'startLine': 1,
-      'endLine': 1,
-      'nextStartLine': null,
-      'text': '会话约定：先验证调用方，再更新行为。',
-    }),
+      'lineRange': {'startLine': 1, 'endLine': 1},
+      'contentRef': TimelinePreviewFixtures.resource(
+        'preview-note-read',
+        '会话约定：先验证调用方，再更新行为。',
+      ),
+    },
   ),
   ToolDetailPreviewFixture(
     name: 'search_session_note',
     contract: 'builtin.search_session_note@1',
-    arguments: {'query': '时间线', 'contextLines': 1},
-    toolData: ToolDataArtifactPresent({
+    arguments: '',
+    payload: {
+      'path': 'session-note.md',
       'query': '时间线',
-      'revision': 2,
-      'contentHash': 'sha256:0412cd81f64465362d9d170aa7bf37f85a618e8366d0790ea99e93b1b8233199',
-      'matches': [
-        {
-          'line': 12,
-          'column': 1,
-          'text': '时间线工具详情由生产组件渲染。',
-          'before': [
-            {'line': 11, 'text': '第 11 行：调用说明。'},
-          ],
-          'after': [
-            {'line': 13, 'text': '第 13 行：校验来源。'},
-          ],
-        },
-      ],
       'count': 1,
-      'nextCursor': null,
-    }),
+      'contentRef': TimelinePreviewFixtures.resource(
+        'preview-note-search',
+        '[{"line":12,"column":1,"text":"时间线工具详情由生产组件渲染。"}]',
+        mediaType: 'application/json',
+      ),
+    },
   ),
   ToolDetailPreviewFixture(
     name: 'write_session_note',
     contract: 'builtin.write_session_note@1',
-    arguments: {'content': '下一步：核对窄屏布局。', 'expectedRevision': 1},
-    output: '',
+    arguments: '',
+    payload: {
+      'path': 'session-note.md',
+      'status': 'written',
+      'contentRef': TimelinePreviewFixtures.resource(
+        'preview-note-write',
+        '下一步：核对窄屏布局。',
+      ),
+    },
   ),
   ToolDetailPreviewFixture(
     name: 'apply_session_note_patch',
     contract: 'builtin.apply_session_note_patch@1',
-    arguments: {
-      'patch': '*** Begin Patch\n*** Update File: session-note.md\n@@\n-旧记录\n+核对窄屏布局\n*** End Patch',
-      'expectedRevision': 2,
+    arguments: '',
+    payload: {
+      'path': 'session-note.md',
+      'status': 'applied',
+      'contentRef': TimelinePreviewFixtures.resource(
+        'preview-note-patch',
+        '*** Begin Patch\\n*** Update File: session-note.md\\n@@\\n-旧记录\\n+核对窄屏布局\\n*** End Patch',
+      ),
     },
-    output: '',
   ),
   ToolDetailPreviewFixture(
     name: 'apply_patch',
     contract: 'builtin.apply_patch@1',
-    arguments: {
-      'input': '*** Begin Patch\n*** Update File: lib/example.dart\n@@\n-旧结果\n+核验后的结果\n*** End Patch',
-    },
-    output: '',
+    arguments: '',
+    payload: TimelinePreviewFixtures.patchFields,
   ),
   ToolDetailPreviewFixture(
     name: 'spawn_agent',
@@ -331,7 +332,7 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
       'caption': '搜索结果摘要附件',
     },
     output: '',
-    outputArtifacts: [_showFilesArtifact],
+    payload: _showFilesPayload,
   ),
   ToolDetailPreviewFixture(
     name: 'lsp_query',
@@ -642,27 +643,22 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
   ),
 ]);
 
-final _showFilesArtifact = jsonEncode([
-  {
-    'fileDisplay': {
-      'caption': '搜索结果摘要附件',
-      'files': [
-        {
-          'filename': 'synthetic-landscape-320x180.png',
-          'status': 'ready',
-          'resource': {
-            'id': TimelinePreviewFixtures.imageAttachment.id,
-            'contentDigest': 'sha256:ea87b62b175ebce0eebcf5b19d6130789ed17bc61bfe59e8a4b0555f49faf602',
-            'mediaType': TimelinePreviewFixtures.imageAttachment.mediaType,
-            'byteLen': TimelinePreviewFixtures.imageBytes.length,
-          },
-          'modality': 'image',
-          'origin': {'kind': 'archive'},
-        },
-      ],
+final _showFilesPayload = {
+  'caption': '搜索结果摘要附件',
+  'files': [
+    {
+      'filename': 'synthetic-landscape-320x180.png',
+      'status': 'ready',
+      'resource': {
+        'resourceId': TimelinePreviewFixtures.imageAttachment.id,
+        'mediaType': TimelinePreviewFixtures.imageAttachment.mediaType,
+        'bytes': TimelinePreviewFixtures.imageBytes.length,
+      },
+      'modality': 'image',
+      'origin': {'kind': 'archive'},
     },
-  },
-]);
+  ],
+};
 
 /// Dedicated edge-state fixtures used by previews and the lightweight UI test.
 final failedToolPreviewFixture = ToolDetailPreviewFixture(

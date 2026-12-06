@@ -26,6 +26,22 @@ Future<BridgeConversationFeed> openConversationFeed({
   initialLimit: initialLimit,
 );
 
+/// Reads a bounded window of a committed visible resource or an owned attachment.
+///
+/// Thread-scoped rather than feed-scoped, so a resource card may keep reading after its feed
+/// closes. Rust resolves visibility and decides text versus Base64; the bridge only forwards.
+Future<BridgeResourceWindow> readResourceWindow({
+  required String threadId,
+  required String resourceId,
+  required BigInt offset,
+  required int maxBytes,
+}) => RustLib.instance.api.crateApiStudioHandlersTimelineReadResourceWindow(
+  threadId: threadId,
+  resourceId: resourceId,
+  offset: offset,
+  maxBytes: maxBytes,
+);
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeConversationFeed>>
 abstract class BridgeConversationFeed implements RustOpaqueInterface {
   Future<void> close();
@@ -47,19 +63,7 @@ abstract class BridgeConversationFeed implements RustOpaqueInterface {
   /// The first event is the backend's initial Timeline Reset. A single consumer pulls in order.
   Future<BridgeConversationEvent?> nextEvent();
 
-  Future<BridgeBodyWindow> readBodyWindow({
-    required BridgeBodyRef reference,
-    required BigInt offset,
-    required int maxBytes,
-  });
-
   Future<BridgeTimelineItem> readBoundaryDetail({required String eventId});
-
-  Future<BridgeTimelineContentPage> readEventContents({
-    required String catalog,
-    String? cursor,
-    required List<String> keys,
-  });
 
   Future<BridgeSessionDetailWindow> readSessionDetail({
     required BridgeSessionDetailKind kind,

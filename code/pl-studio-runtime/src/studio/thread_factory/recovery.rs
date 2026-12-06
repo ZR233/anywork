@@ -57,10 +57,11 @@ async fn reconcile_plan_tail(
         }
         Err(error) => return Err(error),
     };
+    let resources = store.session_resources(thread_id)?;
     let result = async {
         for id in ids {
             if let Some(original) =
-                crate::studio::storage::tool_task::read_by_call(&reader, &id).await?
+                crate::studio::storage::tool_task::read_by_call(&reader, &resources, &id).await?
             {
                 current.add_plan_tail_result(original)?;
             }
