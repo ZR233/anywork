@@ -402,14 +402,16 @@ async fn read_retained(
 ) -> Result<ProcessReadPage, ProcessError> {
     use tokio::io::AsyncReadExt;
     let result = saved_process_result(task, delivery)?;
-    let (stream, expected_id) = match fd {
+    let (stream, expected_id, confirmed_key) = match fd {
         1 => (
             crate::command::CommandCaptureStream::Stdout,
             result.stdout_ref.as_deref(),
+            "stdoutConfirmedBytes",
         ),
         2 => (
             crate::command::CommandCaptureStream::Stderr,
             result.stderr_ref.as_deref(),
+            "stderrConfirmedBytes",
         ),
         _ => {
             return Err(ProcessError::new(
@@ -418,6 +420,30 @@ async fn read_retained(
             ));
         }
     };
+    let command = delivery
+        .output
+        .details()
+        .and_then(|details| details.get("command"));
+    // Preview truncation is independent of the retained original. Only capture failure
+    // makes a retained byte stream partial.
+    let capture_partial = command
+        .and_then(|details| details["captureStatus"].as_str())
+        .is_some_and(|status| status != "complete");
+    if expected_id.is_none()
+        && command.and_then(|details| details[confirmed_key].as_u64()) == Some(0)
+    {
+        return crate::command::process_manager::capture_page(
+            &task.id,
+            fd,
+            options,
+            crate::command::CommandCapturePage {
+                bytes: Vec::new(),
+                available_bytes: 0,
+            },
+            true,
+            capture_partial,
+        );
+    }
     let limit = options.limit.unwrap_or(16_384);
     if !(1..=65_536).contains(&limit) {
         return Err(ProcessError::new(
@@ -486,13 +512,6 @@ async fn read_retained(
             "verified capture page is incomplete",
         ));
     }
-    // Preview truncation is independent of the retained original. Only capture failure
-    // makes a retained byte stream partial.
-    let capture_partial = delivery
-        .output
-        .details()
-        .and_then(|details| details["command"]["captureStatus"].as_str())
-        .is_some_and(|status| status != "complete");
     crate::command::process_manager::capture_page(
         &task.id,
         fd,
