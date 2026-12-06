@@ -250,103 +250,36 @@ class _SessionCostView {
   int get hashCode => Object.hash(costs, availability);
 }
 
-class _SessionCostDetails extends ConsumerStatefulWidget {
+class _SessionCostDetails extends ConsumerWidget {
   const _SessionCostDetails({required this.sessionId, required this.agents});
 
   final String sessionId;
   final List<StudioAgentView> agents;
 
   @override
-  ConsumerState<_SessionCostDetails> createState() =>
-      _SessionCostDetailsState();
-}
-
-class _SessionCostDetailsState extends ConsumerState<_SessionCostDetails> {
-  var _dimension = CostDimension.standard;
-  var _groupBy = UsageCostGroupBy.agent;
-  var _inlineCoverage = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final clock = ref.watch(visibleSessionCostsProvider(widget.sessionId));
+  Widget build(BuildContext context, WidgetRef ref) {
+    final clock = ref.watch(visibleSessionCostsProvider(sessionId));
     final state = clock.value;
     final costs = state?.cost?.costs ?? CostSummary.empty;
     final failed = clock.sync.phase == DomainSyncPhase.failed;
-    final l10n = context.l10n;
-    return AlertDialog(
-      title: Row(
-        children: [
-          Expanded(child: Text(l10n.sessionCostDialogTitle)),
-          Text(
-            l10n.statusAgentsCount(widget.agents.length),
-            style: context.text.labelSmall?.copyWith(
-              color: context.colors.onSurfaceVariant,
-            ),
+    return SessionCostDialog(
+      agentCount: agents.length,
+      costs: state == null && !failed ? null : costs,
+      extraLines: ledgerHealthLabels(
+        context,
+        pending: state?.statisticsPending ?? false,
+        gap: state?.statisticsGap ?? false,
+        readFailed: failed || (state?.readFailed ?? false),
+      ),
+      groupsBuilder: (groupBy, dimension, showInlineCoverage) =>
+          _SessionCostGroups(
+            sessionId: sessionId,
+            agents: agents,
+            groupBy: groupBy,
+            dimension: dimension,
+            showInlineCoverage: showInlineCoverage,
+            displayedCosts: costs,
           ),
-        ],
-      ),
-      scrollable: true,
-      content: SizedBox(
-        width: 460,
-        child: state == null && !failed
-            ? LinearProgressIndicator(semanticsLabel: l10n.statusCost)
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 12,
-                children: [
-                  CostDualKpiStrip(
-                    costs: costs,
-                    selected: _dimension,
-                    onSelected: (value) => setState(() => _dimension = value),
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: SegmentedButton<UsageCostGroupBy>(
-                          showSelectedIcon: false,
-                          segments: [
-                            for (final (groupBy, label) in [
-                              (UsageCostGroupBy.agent, l10n.costGroupAgent),
-                              (UsageCostGroupBy.purpose, l10n.costGroupPurpose),
-                              (UsageCostGroupBy.account, l10n.costGroupAccount),
-                              (UsageCostGroupBy.model, l10n.costGroupModel),
-                            ])
-                              ButtonSegment(value: groupBy, label: Text(label)),
-                          ],
-                          selected: {_groupBy},
-                          onSelectionChanged: (values) =>
-                              setState(() => _groupBy = values.single),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilterChip(
-                        label: Text(l10n.costInlineCoverage),
-                        selected: _inlineCoverage,
-                        onSelected: (value) =>
-                            setState(() => _inlineCoverage = value),
-                      ),
-                    ],
-                  ),
-                  _SessionCostGroups(
-                    sessionId: widget.sessionId,
-                    agents: widget.agents,
-                    groupBy: _groupBy,
-                    dimension: _dimension,
-                    showInlineCoverage: _inlineCoverage,
-                    displayedCosts: costs,
-                  ),
-                  CostTelemetryDrawer(
-                    costs: costs,
-                    extraLines: ledgerHealthLabels(
-                      context,
-                      pending: state?.statisticsPending ?? false,
-                      gap: state?.statisticsGap ?? false,
-                      readFailed: failed || (state?.readFailed ?? false),
-                    ),
-                  ),
-                ],
-              ),
-      ),
     );
   }
 }
@@ -443,10 +376,8 @@ class _SessionCostGroupsState extends ConsumerState<_SessionCostGroups> {
                 : role.isNotEmpty
                 ? role
                 : group.id ?? l10n.costUnknown,
-            tag: [
-              if (agent?.isChildAgent ?? false) role,
-              model,
-            ].where((value) => value.isNotEmpty).join(' · '),
+            tag: model.isNotEmpty ? model : null,
+            role: agent?.isChildAgent == true && role.isNotEmpty ? role : null,
             primary: agent?.isRootAgent ?? false,
             indented: agent?.isChildAgent ?? false,
             costs: group.costs,

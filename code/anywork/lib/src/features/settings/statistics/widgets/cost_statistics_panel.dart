@@ -94,11 +94,14 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
           groupBy == UsageCostGroupBy.agent && (agent?.isRootAgent ?? false),
       indented:
           groupBy == UsageCostGroupBy.agent && (agent?.isChildAgent ?? false),
-      tag: groupBy == UsageCostGroupBy.agent && agent != null
-          ? [
-              agent.role,
-              if (agent.frozenModel != null) agent.frozenModel!.modelId,
-            ].join(' · ')
+      tag: groupBy == UsageCostGroupBy.agent
+          ? agent?.frozenModel?.modelId
+          : null,
+      role:
+          groupBy == UsageCostGroupBy.agent &&
+              agent?.isChildAgent == true &&
+              agent!.role.trim().isNotEmpty
+          ? agent.role.trim()
           : null,
     );
   }
@@ -199,6 +202,7 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                     ),
                   ),
                   Wrap(
+                    alignment: WrapAlignment.spaceBetween,
                     spacing: 16,
                     runSpacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
@@ -236,12 +240,15 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Switch(
-                            value: _showCoverage,
-                            onChanged: (value) =>
-                                setState(() => _showCoverage = value),
+                          Text(l10n.costTelemetryTitle),
+                          Semantics(
+                            label: l10n.costTelemetryTitle,
+                            child: Switch(
+                              value: _showCoverage,
+                              onChanged: (value) =>
+                                  setState(() => _showCoverage = value),
+                            ),
                           ),
-                          Text(l10n.costInlineCoverage),
                         ],
                       ),
                     ],
@@ -260,11 +267,8 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                       collapseUnpriced: true,
                     ),
                   const Divider(height: 1),
-                  Text(
-                    l10n.costLedgerDiagnostics,
-                    style: Theme.of(context).textTheme.labelMedium,
-                  ),
                   CostTelemetryDrawer(
+                    title: l10n.costLedgerDiagnostics,
                     costs: data.costs,
                     extraLines: ledgerHealthLabels(
                       context,

@@ -1,5 +1,5 @@
+import 'package:anywork/src/features/shell/session_cost_dialog.dart';
 import 'package:anywork/src/shared/billing/cost_overview.dart';
-import 'package:anywork/src/l10n/studio_l10n.dart';
 import 'package:anywork_client/statistics.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
@@ -52,6 +52,11 @@ CostSummary _summary(
   actual: _priced(actual ?? standard, completeness: completeness),
 );
 
+const _actual = [
+  CurrencyTotal(currency: 'USD', knownAmount: '4.20', confirmedAmount: '4.20'),
+  CurrencyTotal(currency: 'CNY', knownAmount: '1.20', confirmedAmount: '1.20'),
+];
+
 final _session = _summary([
   const CurrencyTotal(
     currency: 'USD',
@@ -63,7 +68,7 @@ final _session = _summary([
     knownAmount: '2.00',
     confirmedAmount: '2.00',
   ),
-]);
+], actual: _actual);
 
 @Preview(
   name: '会话顶栏费用读数 · 直出金额、无部分标记',
@@ -91,116 +96,99 @@ Widget sessionCostReadoutPreview() => _host(
 @Preview(
   name: '会话费用详情 · 双卡联动 + 分币种智能体条形图 + 诊断抽屉',
   group: sessionCostPreviewGroup,
-  size: Size(540, 820),
+  size: Size(640, 735),
 )
-Widget sessionCostDetailsPreview() =>
-    _host(const _SessionCostScenario(), 'session-details');
+Widget sessionCostDetailsPreview() => accountPreviewHost(
+  (_) => SessionCostDialog(
+    agentCount: _agentRows.length,
+    costs: _session,
+    groupsBuilder: (groupBy, dimension, coverage) => CostBreakdownBarList(
+      dimension: dimension,
+      showInlineCoverage: coverage,
+      rows: switch (groupBy) {
+        UsageCostGroupBy.agent => _agentRows,
+        UsageCostGroupBy.purpose => [
+          CostBreakdownRow(id: 'turn', label: '对话轮次', costs: _session),
+        ],
+        UsageCostGroupBy.account => [
+          CostBreakdownRow(id: 'primary', label: '开发账号', costs: _session),
+        ],
+        UsageCostGroupBy.model => [
+          CostBreakdownRow(id: 'model', label: '模型合计', costs: _session),
+        ],
+        UsageCostGroupBy.utcDay => const [],
+      },
+    ),
+  ),
+  scenarioIdentity: 'session-details',
+);
 
 Widget _host(Widget child, String id) => accountPreviewHost(
   (_) => SingleChildScrollView(padding: const EdgeInsets.all(16), child: child),
   scenarioIdentity: id,
 );
 
-class _SessionCostScenario extends StatefulWidget {
-  const _SessionCostScenario();
-
-  @override
-  State<_SessionCostScenario> createState() => _SessionCostScenarioState();
-}
-
-class _SessionCostScenarioState extends State<_SessionCostScenario> {
-  var _dimension = CostDimension.standard;
-  var _inlineCoverage = false;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    spacing: 12,
-    children: [
-      CostDualKpiStrip(
-        costs: _session,
-        selected: _dimension,
-        onSelected: (value) => setState(() => _dimension = value),
+final _agentRows = <CostBreakdownRow>[
+  CostBreakdownRow(
+    id: 'main',
+    label: '重构智能体费用展示与统计页面',
+    tag: 'gpt-5.5',
+    primary: true,
+    costs: _summary([
+      const CurrencyTotal(
+        currency: 'USD',
+        knownAmount: '6.10',
+        estimatedAmount: '6.10',
       ),
-      Row(
-        children: [
-          const Expanded(child: SizedBox.shrink()),
-          FilterChip(
-            label: Text(context.l10n.costInlineCoverage),
-            selected: _inlineCoverage,
-            onSelected: (value) => setState(() => _inlineCoverage = value),
-          ),
-        ],
+      const CurrencyTotal(
+        currency: 'CNY',
+        knownAmount: '1.20',
+        confirmedAmount: '1.20',
       ),
-      CostBreakdownBarList(
-        dimension: _dimension,
-        showInlineCoverage: _inlineCoverage,
-        rows: [
-          CostBreakdownRow(
-            id: 'main',
-            label: '重构智能体费用展示与统计页面',
-            tag: 'gpt-5.5',
-            primary: true,
-            costs: _summary([
-              const CurrencyTotal(
-                currency: 'USD',
-                knownAmount: '6.10',
-                estimatedAmount: '6.10',
-              ),
-              const CurrencyTotal(
-                currency: 'CNY',
-                knownAmount: '1.20',
-                confirmedAmount: '1.20',
-              ),
-            ]),
-          ),
-          CostBreakdownRow(
-            id: 'implement',
-            label: '实现统计三分页',
-            tag: '实现 · gpt-5.5',
-            indented: true,
-            costs: _summary([
-              const CurrencyTotal(
-                currency: 'USD',
-                knownAmount: '2.40',
-                estimatedAmount: '2.40',
-              ),
-            ]),
-          ),
-          CostBreakdownRow(
-            id: 'explore',
-            label: '核对账本分组与账号显示名',
-            tag: '探索 · deepseek-flash',
-            indented: true,
-            costs: _summary([
-              const CurrencyTotal(
-                currency: 'USD',
-                knownAmount: '0.92',
-                estimatedAmount: '0.92',
-              ),
-              const CurrencyTotal(
-                currency: 'CNY',
-                knownAmount: '0.80',
-                estimatedAmount: '0.80',
-              ),
-            ]),
-          ),
-          CostBreakdownRow(
-            id: 'review',
-            label: '独立复核费用口径',
-            tag: '审查 · gpt-5.5',
-            indented: true,
-            costs: CostSummary(
-              standard: _priced(
-                const [],
-                completeness: CostCompleteness.unknown,
-              ),
-              actual: _priced(const [], completeness: CostCompleteness.unknown),
-            ),
-          ),
-        ],
+    ], actual: _actual),
+  ),
+  CostBreakdownRow(
+    id: 'implement',
+    label: '实现统计三分页',
+    tag: 'gpt-5.5',
+    role: '实现',
+    indented: true,
+    costs: _summary([
+      const CurrencyTotal(
+        currency: 'USD',
+        knownAmount: '2.40',
+        estimatedAmount: '2.40',
       ),
-      CostTelemetryDrawer(costs: _session),
-    ],
-  );
-}
+    ], actual: const []),
+  ),
+  CostBreakdownRow(
+    id: 'explore',
+    label: '核对账本分组与账号显示名',
+    tag: 'deepseek-flash',
+    role: '探索',
+    indented: true,
+    costs: _summary([
+      const CurrencyTotal(
+        currency: 'USD',
+        knownAmount: '0.92',
+        estimatedAmount: '0.92',
+      ),
+      const CurrencyTotal(
+        currency: 'CNY',
+        knownAmount: '0.80',
+        estimatedAmount: '0.80',
+      ),
+    ]),
+  ),
+  CostBreakdownRow(
+    id: 'review',
+    label: '独立复核费用口径',
+    tag: 'gpt-5.5',
+    role: '审查',
+    indented: true,
+    costs: CostSummary(
+      standard: _priced(const [], completeness: CostCompleteness.unknown),
+      actual: _priced(const [], completeness: CostCompleteness.unknown),
+    ),
+  ),
+];

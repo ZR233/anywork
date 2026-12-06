@@ -474,8 +474,9 @@ class _CostKpiCard extends StatelessWidget {
             spacing: 6,
             children: [
               Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Expanded(
+                  Flexible(
                     child: Text(
                       dimension == CostDimension.standard
                           ? l10n.costStandard
@@ -551,6 +552,7 @@ class CostBreakdownRow {
     required this.label,
     required this.costs,
     this.tag,
+    this.role,
     this.primary = false,
     this.indented = false,
     this.details,
@@ -559,6 +561,7 @@ class CostBreakdownRow {
   final String id;
   final String label;
   final String? tag;
+  final String? role;
   final bool primary;
   final bool indented;
   final CostSummary costs;
@@ -765,107 +768,140 @@ class _CostBarRow extends StatelessWidget {
             child: Column(
               spacing: 4,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Row(
-                        children: [
-                          if (row.indented) ...[
-                            Text(
-                              '↳',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: colors.onSurfaceVariant,
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final amount = costMoneyLabel(
+                      context,
+                      currency,
+                      entry.amount.knownAmount,
+                    );
+                    final coverageLabel =
+                        showInlineCoverage && coverage.total > 0
+                        ? Text(
+                            l10n.costCoverage(
+                              '${coverage.known}',
+                              '${coverage.total}',
+                            ),
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                              fontFeatures: tabular,
+                            ),
+                          )
+                        : null;
+                    final coverageFits = constraints.maxWidth >= 360;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      spacing: 2,
+                      children: [
+                        Row(
+                          spacing: 8,
+                          children: [
+                            Expanded(
+                              child: Row(
+                                spacing: 4,
+                                children: [
+                                  if (row.indented)
+                                    Text(
+                                      '↳',
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: colors.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  if (row.primary)
+                                    _CostTag(
+                                      text: l10n.costMainAgentBadge,
+                                      color: colors.primary,
+                                      prominent: true,
+                                    )
+                                  else if (row.role case final role?)
+                                    Flexible(
+                                      child: _CostTag(
+                                        text: role,
+                                        color: colors.tertiary,
+                                      ),
+                                    ),
+                                  Flexible(
+                                    flex: 3,
+                                    child: Text(
+                                      row.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodyMedium,
+                                    ),
+                                  ),
+                                  if (row.tag case final tag?)
+                                    Flexible(
+                                      flex: 2,
+                                      child: Text(
+                                        tag,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              color: colors.onSurfaceVariant,
+                                            ),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
-                            const SizedBox(width: 4),
-                          ],
-                          if (row.primary) ...[
-                            _CostTag(
-                              text: l10n.costMainAgentBadge,
-                              color: colors.primary,
+                            if (coverageFits && coverageLabel != null)
+                              coverageLabel,
+                            Text(
+                              '${costSharePercent(entry.amount.knownAmount, total)}%',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: colors.onSurfaceVariant,
+                                fontFeatures: tabular,
+                              ),
                             ),
-                            const SizedBox(width: 6),
-                          ],
-                          Flexible(
-                            child: Text(
-                              row.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodyMedium,
-                            ),
-                          ),
-                          if (row.tag case final tag?) ...[
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                tag,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: colors.onSurfaceVariant,
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minWidth: 56,
+                                maxWidth:
+                                    constraints.maxWidth.clamp(224.0, 448.0) /
+                                    4,
+                              ),
+                              child: Tooltip(
+                                message: amount,
+                                excludeFromSemantics: true,
+                                child: Text(
+                                  amount,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.end,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: tabular,
+                                  ),
                                 ),
                               ),
                             ),
                           ],
-                        ],
-                      ),
-                    ),
-                    if (showInlineCoverage && coverage.total > 0) ...[
-                      const SizedBox(width: 8),
-                      Text(
-                        l10n.costCoverage(
-                          '${coverage.known}',
-                          '${coverage.total}',
                         ),
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                          fontFeatures: tabular,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(width: 8),
-                    Text(
-                      '${costSharePercent(entry.amount.knownAmount, total)}%',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                        fontFeatures: tabular,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        costMoneyLabel(
-                          context,
-                          currency,
-                          entry.amount.knownAmount,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.end,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          fontFeatures: tabular,
-                        ),
-                      ),
-                    ),
-                  ],
+                        if (!coverageFits && coverageLabel != null)
+                          coverageLabel,
+                      ],
+                    );
+                  },
                 ),
                 Container(
-                  height: 4,
+                  height: 6,
                   decoration: BoxDecoration(
                     color: colors.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(2),
+                    borderRadius: BorderRadius.circular(3),
                   ),
                   child: Align(
-                    alignment: Alignment.centerLeft,
+                    alignment: AlignmentDirectional.centerStart,
                     child: FractionallySizedBox(
+                      heightFactor: 1,
                       widthFactor:
                           costBarPercent(entry.amount.knownAmount, maximum) /
                           100,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
                           color: row.primary ? colors.primary : colors.tertiary,
-                          borderRadius: BorderRadius.circular(2),
+                          borderRadius: BorderRadius.circular(3),
                         ),
                       ),
                     ),
@@ -997,10 +1033,12 @@ class CostTelemetryDrawer extends StatefulWidget {
   const CostTelemetryDrawer({
     super.key,
     required this.costs,
+    this.title,
     this.extraLines = const <String>[],
   });
 
   final CostSummary costs;
+  final String? title;
   final List<String> extraLines;
 
   @override
@@ -1038,7 +1076,7 @@ class _CostTelemetryDrawerState extends State<CostTelemetryDrawer> {
                 ),
                 const SizedBox(width: 6),
                 Text(
-                  l10n.costTelemetryTitle,
+                  widget.title ?? l10n.costTelemetryTitle,
                   style: theme.textTheme.labelMedium,
                 ),
                 const SizedBox(width: 8),
@@ -1174,21 +1212,30 @@ class _CostDetailLine extends StatelessWidget {
 }
 
 class _CostTag extends StatelessWidget {
-  const _CostTag({required this.text, required this.color});
+  const _CostTag({
+    required this.text,
+    required this.color,
+    this.prominent = false,
+  });
 
   final String text;
   final Color color;
+  final bool prominent;
 
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
     decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.14),
+      color: prominent ? color : color.withValues(alpha: 0.14),
       borderRadius: BorderRadius.circular(4),
     ),
     child: Text(
       text,
-      style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+        color: prominent ? Theme.of(context).colorScheme.onPrimary : color,
+      ),
     ),
   );
 }

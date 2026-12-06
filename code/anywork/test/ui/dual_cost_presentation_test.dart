@@ -205,7 +205,17 @@ void main() {
                     indented: true,
                     tag: 'explore · model-b',
                     costs: CostSummary(
-                      standard: _priced('0.52', currency: 'CNY'),
+                      standard: const CostTotals(
+                        amounts: [
+                          CurrencyTotal(
+                            currency: 'USD',
+                            knownAmount: '6172839450617283945.00005',
+                          ),
+                          CurrencyTotal(currency: 'CNY', knownAmount: '0.52'),
+                        ],
+                        coverage: CostCoverage.empty,
+                        completeness: CostCompleteness.complete,
+                      ),
                       actual: _zero,
                     ),
                   ),
@@ -226,8 +236,31 @@ void main() {
     expect(find.text('USD'), findsOneWidget);
     expect(find.text('JPY'), findsOneWidget);
     expect(find.text('Main agent'), findsNWidgets(2));
-    expect(find.text('Child agent'), findsOneWidget);
+    expect(find.text('Child agent'), findsNWidgets(2));
     expect(find.text('Unpriced in this basis · 1 items'), findsOneWidget);
+
+    Size fillSize(String row) {
+      final fill = find.descendant(
+        of: find.byKey(ValueKey(row)),
+        matching: find.byType(FractionallySizedBox),
+      );
+      return tester.getSize(
+        find.descendant(of: fill, matching: find.byType(DecoratedBox)),
+      );
+    }
+
+    final usd = fillSize('USD/main');
+    expect(fillSize('USD/child').width, closeTo(usd.width / 2, 0.01));
+    expect(
+      usd.height,
+      greaterThan(0),
+      reason: 'The fill must paint a visible bar',
+    );
+    expect(
+      fillSize('CNY/child'),
+      usd,
+      reason: 'Each currency has its own scale',
+    );
 
     await tester.tap(find.text('Actual Cost'));
     await tester.pumpAndSettle();
