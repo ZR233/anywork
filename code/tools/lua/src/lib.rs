@@ -367,15 +367,25 @@ async fn run<H: ToolHost>(
         .map_err(|e| ExecError::Worker(e.to_string()))?;
     let instruction_budget_exhausted = CancellationToken::new();
     let hook_exhausted = instruction_budget_exhausted.clone();
+    let hook_cancellation = cancellation.clone();
     let hook_count = AtomicUsize::new(0);
-    // A budget exhausted inside Lua cannot be reset by pcall.
     lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(HOOK_INSTRUCTIONS),
         move |_, _| {
-            if hook_count.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_INSTRUCTION_HOOKS {
+            let exhausted = hook_count.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_INSTRUCTION_HOOKS;
+            if exhausted {
                 hook_exhausted.cancel();
             }
-            Ok(VmState::Yield)
+            // A hook yield can interrupt the resumption of an async callback.
+            // Hand control to the outer stop handler only when a limit is reached.
+            let stopped = exhausted
+                || hook_cancellation.is_cancelled()
+                || deadline.is_some_and(|deadline| Instant::now() >= deadline);
+            Ok(if stopped {
+                VmState::Yield
+            } else {
+                VmState::Continue
+            })
         },
     )
     .map_err(|e| ExecError::Worker(e.to_string()))?;
