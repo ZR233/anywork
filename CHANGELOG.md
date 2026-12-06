@@ -22,6 +22,30 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.79.0](https://github.com/ZR233/anywork/compare/v6.78.0...v6.79.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** 资源引用统一为 resourceId、bytes 和 mediaType，运行态不再读取旧 SHA 地址。显式存储维护自动升级 History、Current、附件目录与 ACP 回执，并保留原始文件和备份。
+
+### Features
+
+* **studio:** 为 ACP 会话复用宿主 MCP 与程序工具能力 ([#785](https://github.com/ZR233/anywork/issues/785)) ([56e53b5](https://github.com/ZR233/anywork/commit/56e53b5361697b0a700aabae8c1272ca636a2cfd))
+
+
+### Bug Fixes
+
+* **studio:** 修复锁定工作树阻塞会话永久删除 ([#786](https://github.com/ZR233/anywork/issues/786)) ([fb90aa0](https://github.com/ZR233/anywork/commit/fb90aa061ad1622f2732aeeac21841f681db37f7))
+* **studio:** 对齐 Native 工具卡片与实际回执 ([#789](https://github.com/ZR233/anywork/issues/789)) ([6f566d0](https://github.com/ZR233/anywork/commit/6f566d036645af4df2d2d3242c801cf483dbe541))
+* **studio:** 统一 UUIDv7 资源引用与读取授权 ([#792](https://github.com/ZR233/anywork/issues/792)) ([42af404](https://github.com/ZR233/anywork/commit/42af404d9af1f8541a7fa937b138c0ebb0fa43b5))
+
+
+### Refactoring
+
+* **studio:** 收敛工作流命令并完成运行时重构验收 ([#793](https://github.com/ZR233/anywork/issues/793)) ([c1d2987](https://github.com/ZR233/anywork/commit/c1d2987ac7bb49d45dda095f4cc5becb3d8bd6e6))
+* **studio:** 缩小桌面启动切面并移除混合广播 ([#787](https://github.com/ZR233/anywork/issues/787)) ([2160b42](https://github.com/ZR233/anywork/commit/2160b42ff7b352cc789450a7fc6bea4a35eba20a))
+
 ## [6.78.0](https://github.com/ZR233/anywork/compare/v6.77.0...v6.78.0) (2026-12-06)
 
 
