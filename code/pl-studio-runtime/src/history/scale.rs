@@ -415,7 +415,6 @@ fn separate_payload(directory: &std::path::Path) -> Result<String> {
 }
 
 async fn assert_separate_payload(directory: &std::path::Path, payload: &str) -> Result<()> {
-    use base64::Engine as _;
     let json: serde_json::Value = serde_json::from_str(payload)?;
     let reference: crate::resource_store::ResourceContentRef =
         serde_json::from_value(json["text"].clone())?;
@@ -423,11 +422,10 @@ async fn assert_separate_payload(directory: &std::path::Path, payload: &str) -> 
     let body = store
         .read_range(&reference.resource_id, Some(&reference.media_type), 0, 4096)
         .await?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(
-        body.bytes_base64
-            .context("scale fixture resource bytes missing")?,
-    )?;
-    assert_eq!(bytes, SENTINEL);
+    assert_eq!(body.total_bytes, reference.bytes);
+    assert!(body.eof);
+    let text = body.text.context("scale fixture text resource missing")?;
+    assert_eq!(text.as_bytes(), SENTINEL);
     Ok(())
 }
 
