@@ -69,6 +69,12 @@ Widget billingNativeSubscriptionPreview() => _preview(
 )
 Widget billingAcpReportedPreview() => _preview(
   CostDetails(costs: previewAcpCosts('0.86')),
+  (
+    id: 'Unpriced model',
+    utcDay: null,
+    agent: null,
+    costs: const CostSummary(standard: previewUnknown, actual: previewUnknown),
+  ),
   'acp-report',
   const Locale('en'),
 );
@@ -105,7 +111,7 @@ Widget billingStatisticsEnPreview() =>
 @Preview(
   name: '费用统计 · 中英可切换口径 · 中文窄屏',
   group: billingPreviewGroup,
-  size: Size(360, 800),
+  size: Size(420, 1000),
 )
 Widget billingStatisticsZhPreview() =>
     _preview(const _StatisticsScenario(), 'stats-zh');
@@ -155,6 +161,15 @@ class _StatisticsScenarioState extends State<_StatisticsScenario> {
           ),
         ),
         (id: null, utcDay: null, agent: null, costs: previewAcpCosts('0.86')),
+        (
+          id: 'Unpriced model',
+          utcDay: null,
+          agent: null,
+          costs: const CostSummary(
+            standard: previewUnknown,
+            actual: previewUnknown,
+          ),
+        ),
       ],
     ),
     loading: false,

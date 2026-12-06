@@ -16,6 +16,7 @@ class StatisticsView extends StatefulWidget {
   const StatisticsView({
     required this.state,
     this.costStatistics,
+    this.costRefreshing = false,
     required this.visible,
     required this.onModelChanged,
     required this.onEffortChanged,
@@ -31,6 +32,7 @@ class StatisticsView extends StatefulWidget {
 
   final StatisticsViewState state;
   final Widget? costStatistics;
+  final bool costRefreshing;
   final bool visible;
   final ValueChanged<String?> onModelChanged;
   final ValueChanged<String?> onEffortChanged;
@@ -89,6 +91,8 @@ class _StatisticsViewState extends State<StatisticsView> {
       _optionsHistory = sourceHistory;
       _optionsSummaries = summaries;
     }
+    final isCosts = state.section == StatisticsSection.costs;
+    final refreshing = isCosts ? widget.costRefreshing : state.isRefreshing;
     final isHistory = state.section == StatisticsSection.history;
     final pageHistory = state.pageHistory;
     return LayoutBuilder(
@@ -111,31 +115,32 @@ class _StatisticsViewState extends State<StatisticsView> {
                   ),
                   FilledButton.tonalIcon(
                     key: StudioDriverKeys.statisticsRefresh,
-                    onPressed: widget.visible && !state.isRefreshing
+                    onPressed: widget.visible && !refreshing
                         ? widget.onRefresh
                         : null,
-                    icon: state.isRefreshing
+                    icon: refreshing
                         ? const SizedBox.square(
                             dimension: 16,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.refresh, size: 18),
                     label: Text(
-                      state.isRefreshing
+                      refreshing
                           ? context.l10n.statisticsRefreshing
                           : context.l10n.statisticsRefresh,
                     ),
                   ),
                 ],
               ),
-              if (widget.visible &&
+              if (!isCosts &&
+                  widget.visible &&
                   snapshot != null &&
                   (snapshot.statisticsGap || snapshot.readFailed))
                 Padding(
                   padding: const EdgeInsets.only(top: 10),
                   child: StatisticsStatusLine(snapshot: snapshot),
                 ),
-              if (widget.visible)
+              if (!isCosts && widget.visible)
                 StatisticsConnectionStatus(
                   state: state.connection,
                   onRefresh: widget.onRefresh,
@@ -151,12 +156,16 @@ class _StatisticsViewState extends State<StatisticsView> {
                   showSelectedIcon: false,
                   segments: [
                     ButtonSegment(
+                      value: StatisticsSection.costs,
+                      label: Text(context.l10n.statisticsTabCosts),
+                    ),
+                    ButtonSegment(
                       value: StatisticsSection.summaries,
-                      label: Text(context.l10n.settingsStatisticsSummaryTitle),
+                      label: Text(context.l10n.statisticsTabPerformance),
                     ),
                     ButtonSegment(
                       value: StatisticsSection.history,
-                      label: Text(context.l10n.settingsStatisticsHistoryTitle),
+                      label: Text(context.l10n.statisticsTabHistory),
                     ),
                   ],
                   selected: {state.section},
@@ -183,17 +192,25 @@ class _StatisticsViewState extends State<StatisticsView> {
               ],
             ],
           ),
-          footer: _StatisticsPagination(
-            state: state,
-            onPageChanged: widget.onPageChanged,
-          ),
+          footer: isCosts
+              ? null
+              : _StatisticsPagination(
+                  state: state,
+                  onPageChanged: widget.onPageChanged,
+                ),
           child: CustomScrollView(
             key: StudioDriverKeys.statisticsHistory,
             controller: _scroll,
             slivers: [
-              if (widget.costStatistics case final costs?)
-                SliverToBoxAdapter(child: costs),
-              if (!isHistory)
+              if (isCosts)
+                SliverToBoxAdapter(
+                  child: widget.costStatistics ?? const SizedBox.shrink(),
+                ),
+              if (state.section == StatisticsSection.summaries)
+                SliverToBoxAdapter(
+                  child: StatisticsPerformanceMetrics(summaries: summaries),
+                ),
+              if (state.section == StatisticsSection.summaries)
                 SliverToBoxAdapter(
                   child: StatisticsSummarySection(
                     compact: compact,
@@ -202,7 +219,7 @@ class _StatisticsViewState extends State<StatisticsView> {
                     onOpenHistoryForModel: widget.onOpenHistoryForModel,
                   ),
                 )
-              else if (state.filteredHistory.isEmpty) ...[
+              else if (isHistory && state.filteredHistory.isEmpty) ...[
                 if (snapshot != null &&
                     !(sourceHistory.isEmpty &&
                         (snapshot.statisticsPending ||
@@ -221,7 +238,7 @@ class _StatisticsViewState extends State<StatisticsView> {
                       ),
                     ),
                   ),
-              ] else ...[
+              ] else if (isHistory) ...[
                 if (!compact)
                   const SliverToBoxAdapter(
                     child: StatisticsWideHistoryHeader(),

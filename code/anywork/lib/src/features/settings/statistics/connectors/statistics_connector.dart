@@ -1,6 +1,9 @@
-import 'package:anywork_client/models.dart' show UsageCostGroupBy;
+import 'package:anywork_client/models.dart'
+    show UsageCostGroupBy, StudioAgentView;
 
 import '../../../../domain/models/cost_ledger.dart';
+import '../../../../presentation/providers/account_domains.dart';
+import '../../../../presentation/providers/project_store.dart';
 import '../../../../presentation/providers/cost_ledger_provider.dart';
 import '../widgets/cost_statistics_panel.dart';
 
@@ -27,13 +30,18 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
   var _period = CostPeriod.lastWeek;
   var _endUtc = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
 
+  CostLedgerProjection? _lastProjection;
+  UsageCostGroupBy? _lastGroupBy;
+
   CostLedgerQuery get _query => (
     sessionId: null,
     groupBy: _groupBy,
-    startUtc: _period == CostPeriod.lastWeek
-        ? _endUtc - const Duration(days: 7).inSeconds
-        : null,
-    endUtc: _period == CostPeriod.lastWeek ? _endUtc : null,
+    startUtc: switch (_period) {
+      CostPeriod.lastWeek => _endUtc - const Duration(days: 7).inSeconds,
+      CostPeriod.last30Days => _endUtc - const Duration(days: 30).inSeconds,
+      CostPeriod.allTime => null,
+    },
+    endUtc: _period == CostPeriod.allTime ? null : _endUtc,
   );
 
   @override
@@ -60,15 +68,36 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
     final state = ref.watch(statisticsViewModelProvider);
     final viewModel = ref.read(statisticsViewModelProvider.notifier);
     final query = _query;
-    final ledger =
-        widget.visible && state.section == StatisticsSection.summaries
+    final ledger = widget.visible && state.section == StatisticsSection.costs
         ? ref.watch(costLedgerProvider(query))
         : null;
+    if (ledger?.value case final projection?) {
+      _lastProjection = projection;
+      _lastGroupBy = _groupBy;
+    }
+    // These are display projections only. Do not acquire unrelated directory
+    // demands while the costs pane is hidden.
+    final displayGroup = ledger?.value == null ? _lastGroupBy : _groupBy;
+    final accountNames =
+        ledger != null && displayGroup == UsageCostGroupBy.account
+        ? {
+            for (final account in ref.watch(accountsStateProvider).accounts)
+              account.identity.accountId: account.name,
+          }
+        : const <String, String>{};
+    final agents = ledger != null && displayGroup == UsageCostGroupBy.agent
+        ? ref.watch(projectStoreProvider).agents?.values.toList() ??
+              const <StudioAgentView>[]
+        : const <StudioAgentView>[];
     return StatisticsView(
+      costRefreshing: ledger?.isLoading ?? false,
       costStatistics: ledger == null
           ? null
           : CostStatisticsPanel(
-              projection: ledger.value,
+              projection: ledger.value ?? _lastProjection,
+              snapshotGroupBy: ledger.value == null ? _lastGroupBy : _groupBy,
+              accountNames: accountNames,
+              agents: agents,
               loading: ledger.isLoading,
               error: ledger.hasError,
               groupBy: _groupBy,
@@ -88,7 +117,7 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
         setState(
           () => _endUtc = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000,
         );
-        viewModel.refresh();
+        if (state.section != StatisticsSection.costs) viewModel.refresh();
       },
       onSectionChanged: viewModel.selectSection,
       onPageChanged: viewModel.selectPage,

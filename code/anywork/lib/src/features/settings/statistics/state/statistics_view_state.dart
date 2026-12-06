@@ -1,6 +1,6 @@
 import 'package:anywork_client/statistics.dart';
 
-enum StatisticsSection { summaries, history }
+enum StatisticsSection { costs, summaries, history }
 
 typedef StatisticsObservationFilters = ({
   StatisticsSource? source,
@@ -26,7 +26,7 @@ final class StatisticsViewState {
     this.observationFilters = emptyObservationFilters,
     required this.mismatchesOnly,
     required Iterable<StatisticsSample> filteredHistory,
-    this.section = StatisticsSection.summaries,
+    this.section = StatisticsSection.costs,
     this.summaryPageIndex = 0,
     this.historyPageIndex = 0,
   }) : filteredHistory = StatisticsMaterial.freeze(filteredHistory);
@@ -51,13 +51,18 @@ final class StatisticsViewState {
     _ => false,
   };
 
-  int get itemCount => section == StatisticsSection.summaries
-      ? snapshot?.summaries.length ?? 0
-      : filteredHistory.length;
+  // Costs owns its ledger range and pagination in CostStatisticsPanel.
+  int get itemCount => switch (section) {
+    StatisticsSection.costs => 0,
+    StatisticsSection.summaries => snapshot?.summaries.length ?? 0,
+    StatisticsSection.history => filteredHistory.length,
+  };
   int get pageCount => pagesFor(itemCount);
-  int get pageIndex => section == StatisticsSection.summaries
-      ? summaryPageIndex
-      : historyPageIndex;
+  int get pageIndex => switch (section) {
+    StatisticsSection.costs => 0,
+    StatisticsSection.summaries => summaryPageIndex,
+    StatisticsSection.history => historyPageIndex,
+  };
   int get firstItem => itemCount == 0 ? 0 : pageIndex * pageSize + 1;
   int get lastItem => ((pageIndex + 1) * pageSize).clamp(0, itemCount);
   List<StatisticsSummary> get pageSummaries =>
