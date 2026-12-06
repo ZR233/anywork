@@ -59,12 +59,16 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
         let owner = runtime.ensure_thread_owner(id).await?;
         entered.cancelled().await;
         runtime.synchronize_thread_observation(id).await?;
+        let path = runtime.store.registered_session_paths(id)?.current_file();
         let current_writer = runtime
             .store
             .thread_persistence()
-            .conversation_store(id)
-            .and_then(|store| store.registered_current_writer())
-            .context("Current writer was registered")?;
+            .current_writer(id, path.parent().context("Current directory")?.to_owned())
+            .await?;
+        assert_eq!(
+            current_writer.snapshot().runtime_epoch,
+            Some(owner.runtime_epoch())
+        );
         let observer = runtime
             .thread_observations
             .observations(Some(id))
@@ -113,11 +117,11 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
             !resume.is_cancelled(),
             "the scoped statistics read must still be blocked"
         );
-        let path = runtime.store.registered_session_paths(id)?.current_file();
         let saved =
             any_agent::thread::current::ThreadCurrent::from_json(&std::fs::read(path)?, id)?;
         assert_eq!(saved.state.lifecycle, ThreadLifecycle::Closed);
         assert!(saved.state.execution.is_none());
+        assert!(current_writer.is_joined());
         let final_save = current_writer.snapshot();
         assert_eq!(
             final_save.lifecycle,
