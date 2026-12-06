@@ -1313,57 +1313,59 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
 
         spawned.release();
         reached(&child_round1_done).await?;
-        let reader = env
-            .runtime
-            .open_history_reader(
-                &root.thread.id,
-                pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION,
-            )
-            .await?;
         child_round1_done.release();
-        let send = tokio::select! {
-            reached = reached(&send2_done) => reached,
-            failed = async {
-                use pl_studio_runtime::history::{HistoryEntityState, HistoryEventKind};
-
-                let mut cut = reader.capture().await?;
-                loop {
-                    let page = reader.events_page(
-                        HistoryEventsQuery::Call { call_id: "eval-send-2".into() },
-                        Some(cut.clone()),
+        if let Err(wait_error) = reached(&send2_done).await {
+            // Diagnose a failed wait without adding observers to the successful path.
+            let diagnostic = async {
+                let reader = env
+                    .runtime
+                    .open_history_reader(
+                        &root.thread.id,
+                        pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION,
+                    )
+                    .await?;
+                let page = reader
+                    .events_page(
+                        HistoryEventsQuery::Call {
+                            call_id: "eval-send-2".into(),
+                        },
+                        None,
                         None,
                         HistoryDemand::default(),
-                    ).await?;
-                    for event in page.entries {
-                        if event.kind != HistoryEventKind::ToolCompleted {
-                            continue;
-                        }
-                        let envelope = decode_event_envelope(&event)?;
-                        if matches!(
-                            envelope.meta.state,
-                            HistoryEntityState::KnownTerminal { outcome }
-                                if outcome != pl_studio_runtime::ChatTerminalOutcome::Completed
-                        ) {
-                            let payload = serde_json::from_str::<serde_json::Value>(&event.payload_json)?;
-                            let result = support::public_event_material(
-                                &env.runtime, &root.thread.id, &payload["result"],
-                            ).await?;
-                            anyhow::bail!(
-                                "follow-up Program failed in committed History: {}; result: {:?}",
-                                event.payload_json,
-                                result.as_deref().map(String::from_utf8_lossy),
-                            );
-                        }
-                    }
-                    cut = reader.wait_changed(cut).await?;
-                }
-            } => failed,
-        };
-        reader.close().await;
-        send.with_context(|| format!(
-            "wait for follow-up Program; persistence: {:?}",
-            env.runtime.persistence_diagnostics(),
-        ))?;
+                    )
+                    .await;
+                reader.close().await;
+                let event = page?
+                    .entries
+                    .into_iter()
+                    .find(|event| {
+                        event.kind == pl_studio_runtime::history::HistoryEventKind::ToolCompleted
+                    })
+                    .context("no committed ToolCompleted for eval-send-2")?;
+                let payload: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+                let result = support::public_event_material(
+                    &env.runtime,
+                    &root.thread.id,
+                    &payload["result"],
+                )
+                .await;
+                let result = match result {
+                    Ok(Some(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Ok(None) => "no public result field".into(),
+                    Err(error) => format!("read result failed: {error:#}"),
+                };
+                Ok::<_, anyhow::Error>(format!("{}; result: {result}", event.payload_json))
+            }
+            .await;
+            let details = match diagnostic {
+                Ok(details) => details,
+                Err(error) => format!("could not read committed History: {error:#}"),
+            };
+            return Err(wait_error.context(format!(
+                "eval-send-2 completion: {details}; persistence: {:?}",
+                env.runtime.persistence_diagnostics(),
+            )));
+        }
 
         let child_turns = completed_turns(&env.runtime, &child_id, 2).await?;
         let turn1 = &child_turns[0];
