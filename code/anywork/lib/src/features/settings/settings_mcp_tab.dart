@@ -58,11 +58,6 @@ class _McpTabState extends ConsumerState<McpTab> {
   @override
   Widget build(BuildContext context) {
     final visible = ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
-    watchSettingsScope(
-      ref,
-      visible: visible,
-      kind: BridgeSettingsScopeKind.mcp,
-    );
     final mcp = ref.watch(settingsScopedMcpViewProvider(_selectedScope));
     final entries = mcp.entries;
     final diagnostics = mcp.diagnostics;

@@ -412,7 +412,7 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
 -> anyhow::Result<()> {
     use pl_tool::command::ProcessControl;
     const OWNER: &str = "process-handoff";
-    const COMMANDS: usize = 8;
+    const COMMANDS: usize = 9;
     let root = tempfile::tempdir()?;
     let original_grant = ToolAuthorization::new("workspace");
     let archive = Archive(root.path().join("archive"));
@@ -440,6 +440,7 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
         for i=1,args.count do
           local cmd = ({"cat; printf stdout; printf stderr >&2",
                         "cat; printf stderr >&2", "cat; printf stdout"})[(i-1)%3+1]
+          if i == args.count then cmd = "cat" end
           local pid = tools.exec({command=cmd,interactive=true})
           assert(proc.close(pid, 0).closed)
           assert(proc.wait(pid).code==0)
@@ -536,12 +537,18 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
           assert(proc.wait(pid).code==0)
           local stdout = (i-1)%3==1 and '' or 'stdout'
           local stderr = (i-1)%3==2 and '' or 'stderr'
+          if i == #args.pids then stdout, stderr = '', '' end
           for fd, expected in ipairs({stdout,stderr}) do
             local first = proc.read(pid, fd, {limit=2})
             assert(first.data==expected:sub(1,2))
             assert(first.eof == (#expected==0))
             local rest = proc.read(pid, fd, {cursor=first.nextCursor})
             assert(first.data..rest.data==expected and rest.nextCursor==#expected and rest.eof)
+            if expected == '' then
+              assert(not first.truncated and first.nextCursor == 0)
+              local ok, err = pcall(proc.read, pid, fd, {cursor=1})
+              assert(not ok and err.code == 'stale_cursor')
+            end
           end
           assert(proc.close(pid, 0).closed)
         end
@@ -566,6 +573,54 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
         .expect("cold Lua delivery");
     assert_eq!(result(delivery)["output"], "original streams");
     assert!(history.cold_reads.load(Ordering::Relaxed) >= COMMANDS);
+
+    // Inject a write-side capture fault into one fd of the last saved command.
+    // The reopened reader must use each descriptor's own evidence.
+    let empty_pid = pids.last().expect("both descriptors are empty");
+    let path = history.path(empty_pid);
+    let (task, mut delivery): (any_agent::thread::task::TaskRecord, ToolDelivery) =
+        serde_json::from_slice(&std::fs::read(&path)?)?;
+    let mut details = delivery.output.details().expect("command details").clone();
+    let command = &mut details["command"];
+    assert_eq!(command["capture"]["stdout"]["confirmedBytes"], 0);
+    assert_eq!(command["capture"]["stderr"]["state"], "complete");
+    command["capture"]["stdout"]["state"] = "ioFailed".into();
+    command["capture"]["stdout"]["error"] = json!({"kind":"Other", "rawOsError":null});
+    command["captureStatus"] = "partial".into();
+    delivery.output =
+        any_agent::tool::ToolOutput::new(delivery.output.result().clone().with_details(details));
+    std::fs::write(&path, serde_json::to_vec(&(task, delivery))?)?;
+    let faulted = processes
+        .start(
+            OWNER,
+            calls([program(
+                r#"
+        local ok, err = pcall(proc.read, args.pid, 1)
+        assert(not ok and err.code == 'not_available')
+        local sibling = proc.read(args.pid, 2)
+        assert(sibling.data == '' and sibling.eof and not sibling.truncated)
+        assert(sibling.cursor == 0 and sibling.nextCursor == 0)
+        return 'isolated capture fault'
+        "#,
+                json!({"pid":empty_pid}),
+            )]),
+            [],
+        )
+        .await;
+    faulted
+        .attach_history(HistorySinkHandle::new(ProcessHistoryGate {
+            commits: None,
+            ..history.clone()
+        }))
+        .await?;
+    let read = run(&faulted, "cold-read-partial").await;
+    let effects = faulted.effects().await?;
+    faulted.close().await?;
+    read?;
+    let delivery = deliveries(&effects)
+        .find(|delivery| delivery.tool_id == "run_code")
+        .expect("cold Lua delivery with one failed descriptor");
+    assert_eq!(result(delivery)["output"], "isolated capture fault");
     original_grant.revoke();
     let replacement = Processes {
         manager: processes.manager.clone(),

@@ -85,7 +85,9 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
               account.identity.accountId: account.name,
           }
         : const <String, String>{};
-    final agents = ledger != null && displayGroup == UsageCostGroupBy.agent
+    final showAgents = ledger != null && displayGroup == UsageCostGroupBy.agent;
+    if (showAgents) ref.watch(agentDirectoryDemandProvider);
+    final agents = showAgents
         ? ref.watch(projectStoreProvider).agents?.values.toList() ??
               const <StudioAgentView>[]
         : const <StudioAgentView>[];

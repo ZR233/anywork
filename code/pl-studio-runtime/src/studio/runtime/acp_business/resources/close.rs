@@ -20,6 +20,7 @@ impl AcpResources {
             tokio::time::timeout_at(self.cleanup.deadline(), self.composer_publication.lock())
                 .await
         else {
+            tracing::warn!("ACP Composer publication remains pending during member close");
             let mut outcome = self.outcome().await;
             outcome.local_complete = false;
             outcome
@@ -104,6 +105,25 @@ impl AcpResources {
             && host_mcp.is_none()
             && workspace_complete
             && mcp_complete;
+        if !local_complete {
+            tracing::warn!(
+                driver_pending = owned.join.is_some(),
+                association_pending = owned.association.is_some(),
+                projection_pending = owned.activity_join.is_some()
+                    || owned.title_join.is_some()
+                    || owned.report_join.is_some()
+                    || owned.measurement_join.is_some(),
+                statistics_complete,
+                persistence_complete,
+                host_transport_complete = host_calls_complete,
+                host_tools_retained = host_mcp.is_some(),
+                installer_complete,
+                program_complete,
+                workspace_complete,
+                mcp_complete,
+                "ACP member retained resources after its close attempt"
+            );
+        }
         let closed_account = if local_complete {
             self.mcp_frontend
                 .lock()

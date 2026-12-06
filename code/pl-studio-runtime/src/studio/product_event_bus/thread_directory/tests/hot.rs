@@ -20,13 +20,14 @@ async fn assert_serial_publication(mutation: HotMutation) -> Result<()> {
         .stamp
         .revision;
     let mut topic = events.subscribe_topic(&crate::StudioProductTopic::ThreadDirectory);
-    let mut internal = events.subscribe_internal();
+    let mut agents = events.subscribe_topic(&crate::StudioProductTopic::AgentDirectory);
     let worker_events = events.clone();
     let runtime = tokio::runtime::Handle::current();
-    let (first_event, second_event, held_index) = tokio::task::spawn_blocking(move || {
-        // Stop the real final dispatch after internal.send. A second identity must not pass the
-        // first mutation until its row, revision and topic dispatch all leave the index scope.
+    let held_index = tokio::task::spawn_blocking(move || {
+        // Hold typed dispatch while a second writer attempts to use the same index.
         let topics = worker_events.topics.lock().unwrap();
+        let before = worker_events.current_sequence();
+        let agent_before = worker_events.revision(&worker_events.revisions.agent).0;
         std::thread::scope(|scope| {
             let first_writer = scope.spawn(|| -> Result<()> {
                 let _runtime = runtime.enter();
@@ -58,8 +59,12 @@ async fn assert_serial_publication(mutation: HotMutation) -> Result<()> {
                 }
                 Ok(())
             });
-            let first_publication = runtime.block_on(internal.recv_publication()).unwrap();
-            let held_index = worker_events.thread_index.try_lock().is_err();
+            let reached =
+                crate::studio::product_event_bus::snapshots_tests::reaches_dispatch(|| {
+                    worker_events.current_sequence() > before
+                        || worker_events.revision(&worker_events.revisions.agent).0 > agent_before
+                });
+            let held_index = reached && worker_events.thread_index.try_lock().is_err();
             let (attempted, started) = std::sync::mpsc::sync_channel(0);
             let runtime = &runtime;
             let worker_events = &worker_events;
@@ -72,35 +77,19 @@ async fn assert_serial_publication(mutation: HotMutation) -> Result<()> {
             drop(topics);
             first_writer.join().unwrap().unwrap();
             second_writer.join().unwrap();
-            let mut published = vec![first_publication.materialize()];
-            published.extend(std::iter::from_fn(|| internal.try_recv().ok()));
-            let expected_agent_events = usize::from(!matches!(mutation, HotMutation::UserMessage));
-            assert_eq!(
-                published
-                    .iter()
-                    .filter(|event| matches!(
-                        event.kind,
-                        StudioProductEventKind::AgentDirectoryChanged(_)
-                    ))
-                    .count(),
-                expected_agent_events
-            );
-            let mut thread_events = published.into_iter().filter(|event| {
-                matches!(
-                    event.kind,
-                    StudioProductEventKind::ThreadDirectoryChanged(_)
-                )
-            });
-            let first_event = thread_events.next().expect("first thread publication");
-            let second_event = thread_events.next().expect("second thread publication");
-            assert!(thread_events.next().is_none());
-            (first_event, second_event, held_index)
+            held_index
         })
     })
     .await?;
     assert!(held_index, "{mutation:?} released index before dispatch");
-    assert_eq!(topic.try_recv()?, first_event);
-    assert_eq!(topic.try_recv()?, second_event);
+    let first_event = topic.try_recv()?;
+    let second_event = topic.try_recv()?;
+    assert!(topic.try_recv().is_err());
+    let expected_agents = usize::from(!matches!(mutation, HotMutation::UserMessage));
+    assert_eq!(
+        std::iter::from_fn(|| agents.try_recv().ok()).count(),
+        expected_agents
+    );
     assert!(first_event.sequence < second_event.sequence);
     let first_delta = event_delta(first_event);
     let second_delta = event_delta(second_event);

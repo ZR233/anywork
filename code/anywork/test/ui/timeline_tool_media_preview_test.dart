@@ -10,7 +10,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('docs/verification-log.md'), findsWidgets);
-    expect(find.byType(TimelineDiffStatBadge), findsOneWidget);
+    expect(find.byType(TimelineDiffStatBadge), findsNWidgets(2));
     expect(find.byType(TimelineAttachmentsView), findsNothing);
   });
 

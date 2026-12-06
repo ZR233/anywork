@@ -9,7 +9,7 @@ fn project_snapshot_and_dispatch_share_the_owner_lock_and_identical_values_do_no
         .enable_all()
         .build()?;
     let (_temp, events) = runtime.block_on(fixture(vec![], vec![]))?;
-    let mut internal = events.subscribe_internal();
+    let mut receiver = events.subscribe_topic(&crate::StudioProductTopic::ProjectDirectory);
     let publish = |updated_at| -> Result<()> {
         let mut entry =
             crate::WorkspaceRecord::from(&project("project", "Workspace", "/workspace"));
@@ -18,18 +18,17 @@ fn project_snapshot_and_dispatch_share_the_owner_lock_and_identical_values_do_no
         Ok(())
     };
     let topics = events.topics.lock().unwrap();
-    let (received, locked) = std::thread::scope(|scope| -> Result<_> {
+    let before = events.current_sequence();
+    std::thread::scope(|scope| -> Result<()> {
         let writer = scope.spawn(|| publish(1));
-        let received = runtime.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), internal.recv()).await
-        });
-        let locked = events.project_snapshot.try_lock().is_err();
+        let held = reaches_dispatch(|| events.current_sequence() > before)
+            && events.project_snapshot.try_lock().is_err();
         drop(topics);
         writer.join().unwrap()?;
-        Ok((received, locked))
+        assert!(held, "a project reader must wait for dispatch");
+        Ok(())
     })?;
-    assert!(locked, "a project reader or writer must wait for dispatch");
-    let StudioProductEventKind::ProjectDirectoryChanged(state) = received??.kind else {
+    let StudioProductEventKind::ProjectDirectoryChanged(state) = receiver.try_recv()?.kind else {
         anyhow::bail!("expected a project directory event");
     };
     assert_eq!(runtime.block_on(events.read_project_directory())?, state);
@@ -37,9 +36,9 @@ fn project_snapshot_and_dispatch_share_the_owner_lock_and_identical_values_do_no
     let revision = state.state.revision();
     assert!(revision > 0);
     publish(1)?;
-    assert!(internal.try_recv().is_err());
+    assert!(receiver.try_recv().is_err());
     publish(2)?;
-    let StudioProductEventKind::ProjectDirectoryChanged(state) = internal.try_recv()?.kind else {
+    let StudioProductEventKind::ProjectDirectoryChanged(state) = receiver.try_recv()?.kind else {
         anyhow::bail!("expected a project directory event");
     };
     assert_eq!(state.state.revision(), revision + 1);
@@ -99,4 +98,16 @@ async fn ordered_topics_materialize_only_for_the_registered_scope() -> Result<()
     assert_eq!(events.current_sequence(), initial_sequence + 2);
     events.writer.shutdown().await?;
     Ok(())
+}
+
+/// Wait for the mutation to reach dispatch while the test holds the topic lock.
+pub(super) fn reaches_dispatch(committed: impl Fn() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !committed() {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
 }

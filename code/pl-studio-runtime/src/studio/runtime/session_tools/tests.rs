@@ -539,22 +539,12 @@ async fn hot_history_pages_full_text_and_chunked_search_leave_desktop_stream_liv
         );
         assert_eq!(search["coverageComplete"], true);
 
-        let manifest = call(
-            &read,
-            &fixture,
-            "detail",
-            json!({
-                "sessionId": thread, "readScope": page["readScope"], "itemId": first["eventId"]
-            }),
-        )
-        .await?;
-        let reference = &manifest["manifest"]["entries"][0]["reference"];
         let body = call(
             &read,
             &fixture,
             "body",
             json!({
-                "sessionId": thread, "readScope": page["readScope"], "bodyRef": reference,
+                "sessionId": thread, "readScope": page["readScope"], "itemId": first["eventId"],
                 "range": {"offset": 0, "maxBytes": 65536}
             }),
         )

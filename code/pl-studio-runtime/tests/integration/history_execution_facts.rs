@@ -3,7 +3,10 @@ use crate::support;
 use anyhow::{Context, Result, ensure};
 use pl_studio_runtime::{
     ChatAtomKind, ChatScope, ThreadWorkspaceMode,
-    history::{HistoryBusinessRowHead, HistoryDemand, HistoryEventsQuery, decode_event_envelope},
+    history::{
+        HISTORY_SCHEMA_VERSION, HistoryBusinessRowHead, HistoryDemand, HistoryEventsQuery,
+        decode_event_envelope,
+    },
 };
 use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
 use support::{Environment, completed_prompt, prompt_step, text_reply};
@@ -108,7 +111,7 @@ async fn durable_reopen_uses_original_records_without_execution_or_run_copies() 
                 ))
                 .await?
                 .context("history identity")?;
-            ensure!(identity.try_get::<i64>("", "schema_version")? == 27);
+            ensure!(identity.try_get::<i64>("", "schema_version")? == i64::from(HISTORY_SCHEMA_VERSION));
             ensure!(identity.try_get::<String>("", "thread_id")?.as_str() == id.as_str());
             Ok(())
         }

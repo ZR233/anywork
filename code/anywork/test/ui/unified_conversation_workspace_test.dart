@@ -9,6 +9,7 @@ import 'package:anywork/src/features/conversation/acp/view_models/acp_session_vi
 import 'package:anywork/src/features/conversation/interactions/views/plan_confirmation_view.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/file_reading_panel.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_detail_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
 import 'package:anywork/src/features/todo/todo_panel.dart';
@@ -671,12 +672,17 @@ void main() {
           threadId: threadId,
           resourceId: oldRef.resourceId,
           offset: 0,
-          maxBytes: 64 * 1024,
+          maxBytes: timelineResourcePageBytes,
         ));
         expect(historyTab.hitTestable(), findsOneWidget);
         expect(currentTab, findsOneWidget);
         expect(divider, findsOneWidget);
-        expect(body, findsNothing);
+        expect(
+          find.byWidgetPredicate(
+            (widget) => widget is StudioMarkdown && widget.text == pending,
+          ),
+          findsNothing,
+        );
         expect(find.descendant(of: sidebar, matching: approve), findsNothing);
 
         await tester.tap(revisedCard);

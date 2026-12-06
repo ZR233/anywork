@@ -10,16 +10,7 @@ import 'package:anywork/src/presentation/providers/composer_draft_controller.dar
 import 'package:anywork/src/presentation/providers/start_session_controller.dart';
 import 'package:anywork/src/presentation/providers/skills_store.dart';
 import 'package:anywork_client/studio_client.dart'
-    show
-        AgentDirectoryState,
-        CloseReport,
-        DelegationMode,
-        DelegationPreference,
-        DomainSyncPhase,
-        FailedComposerThreadState,
-        IdleStudioAgent,
-        NativeStudioAgentActivity,
-        StudioAgentView;
+    show CloseReport, DomainSyncPhase, FailedComposerThreadState;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -129,27 +120,7 @@ void main() {
       );
       addTearDown(() => graph.close(budget: testBudgetUntil(_deadline())));
       await graph.client.bootstrap();
-      const sessionId = 'fixture-session';
-      graph.client.project.applyAgentDirectory(
-        AgentDirectoryState(
-          revision: 10,
-          values: [
-            StudioAgentView(
-              agentId: 'fixture-agent',
-              sessionId: sessionId,
-              threadId: 'thread-main',
-              role: 'root',
-              delegationMode: DelegationMode.automatic,
-              delegationPreference: DelegationPreference.fast,
-              task: 'root',
-              activity: const NativeStudioAgentActivity(
-                state: IdleStudioAgent(),
-              ),
-              updatedAt: DateTime.utc(2026),
-            ),
-          ],
-        ),
-      );
+      const sessionId = 'thread-main';
       await (graph
             ..timeline.updateReadDemand(chatDemand)
             ..setConversationPageVisible(true))
@@ -167,10 +138,10 @@ void main() {
       final composerOwner = graph.client.drafts.existingComposer(
         'thread-main',
       )!;
-      expect(graph.client.existingSkills(workspaceId), isNotNull);
       expect(
-        graph.client.project.state.agents?.values.single.sessionId,
-        sessionId,
+        graph.client.existingSkills(workspaceId),
+        isNull,
+        reason: 'selecting a workspace does not subscribe to its skills',
       );
       expect(
         graph.client.existingSessionCosts(sessionId),

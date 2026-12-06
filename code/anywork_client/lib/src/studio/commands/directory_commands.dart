@@ -678,7 +678,10 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
   List<StudioAgentView> _sessionMembers(String sessionId) =>
       AgentDirectoryQueries.forSession(
         sessionId: sessionId,
-        agents: _client.project.state.agents?.values ?? const [],
+        agents:
+            _client.existingSessionAgents(sessionId)?.values ??
+            _client.project.state.agents?.values ??
+            const [],
       );
 
   bool _isRemovalPending(String threadId, {String? sessionId}) =>

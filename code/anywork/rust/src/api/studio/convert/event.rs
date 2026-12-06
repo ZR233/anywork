@@ -31,6 +31,9 @@ pub(crate) fn bridge_product_event(
                     "thread directory events use the dedicated directory observation feed"
                 )
             }
+            StudioProductEventKind::SessionAgentsChanged(state) => {
+                BridgeProductEventPayload::SessionAgentsChanged(bridge_session_agents(state))
+            }
             StudioProductEventKind::AgentDirectoryChanged(state) => {
                 BridgeProductEventPayload::AgentDirectoryChanged(bridge_agent_directory(
                     state.state,
@@ -124,6 +127,9 @@ pub(crate) fn bridge_product_baseline(
         StudioProductBaselineState::ThreadDirectory(_) => {
             anyhow::bail!("thread directory baselines use the dedicated directory observation feed")
         }
+        StudioProductBaselineState::SessionAgents(state) => {
+            BridgeProductBaseline::SessionAgents(bridge_session_agents(*state))
+        }
         StudioProductBaselineState::AgentDirectory(state) => {
             BridgeProductBaseline::AgentDirectory(bridge_agent_directory(state.state))
         }
@@ -200,6 +206,15 @@ fn bridge_child_interactions_state(
         host_thread_id: value.host_thread_id,
         state: super::runtime::bridge_child_interactions_resource(value.state)?,
     })
+}
+
+fn bridge_session_agents(
+    state: pl_studio_runtime::StudioSessionAgentsState,
+) -> BridgeSessionAgentsState {
+    BridgeSessionAgentsState {
+        session_id: state.session_id,
+        directory: bridge_agent_directory(state.directory.state),
+    }
 }
 
 #[cfg(test)]

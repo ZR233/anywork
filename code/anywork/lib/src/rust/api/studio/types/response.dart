@@ -10,7 +10,6 @@ import 'billing.dart';
 import 'chatgpt_auth.dart';
 import 'cost.dart';
 import 'delegation.dart';
-import 'mcp.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
@@ -19,7 +18,6 @@ import 'runtime.dart';
 import 'session_directory.dart';
 import 'settings.dart';
 import 'thread_stream.dart';
-import 'updater.dart';
 part 'response.freezed.dart';
 
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
@@ -968,34 +966,18 @@ class BridgeStudioStateSnapshot {
 
   /// Thread directory page snapshot carried by the Studio response model.
   final BridgeThreadDirectoryPage threadDirectory;
-  final BridgeAgentDirectoryState agentDirectory;
   final BridgeSettingsConfigStateSnapshot settingsConfig;
-  final BridgeModelCatalogStateSnapshot modelCatalog;
   final BridgeRecoveryStateSnapshot recovery;
-  final BridgeMcpCatalogSnapshot hostMcpCatalog;
-  final BridgeLspStateSnapshot lsp;
-  final List<BridgeSkillsStateSnapshot> skillsByProject;
-  final BridgeThreadModeCatalogSnapshot threadModeCatalog;
-  final BridgeUpdaterStateSnapshot updater;
   final BridgePersistenceStateSnapshot persistence;
-  final BridgeAgentProfilesStateSnapshot agentProfiles;
 
   const BridgeStudioStateSnapshot({
     required this.ownerEpoch,
     required this.runtime,
     required this.projectDirectory,
     required this.threadDirectory,
-    required this.agentDirectory,
     required this.settingsConfig,
-    required this.modelCatalog,
     required this.recovery,
-    required this.hostMcpCatalog,
-    required this.lsp,
-    required this.skillsByProject,
-    required this.threadModeCatalog,
-    required this.updater,
     required this.persistence,
-    required this.agentProfiles,
   });
 
   @override
@@ -1004,17 +986,9 @@ class BridgeStudioStateSnapshot {
       runtime.hashCode ^
       projectDirectory.hashCode ^
       threadDirectory.hashCode ^
-      agentDirectory.hashCode ^
       settingsConfig.hashCode ^
-      modelCatalog.hashCode ^
       recovery.hashCode ^
-      hostMcpCatalog.hashCode ^
-      lsp.hashCode ^
-      skillsByProject.hashCode ^
-      threadModeCatalog.hashCode ^
-      updater.hashCode ^
-      persistence.hashCode ^
-      agentProfiles.hashCode;
+      persistence.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1025,17 +999,9 @@ class BridgeStudioStateSnapshot {
           runtime == other.runtime &&
           projectDirectory == other.projectDirectory &&
           threadDirectory == other.threadDirectory &&
-          agentDirectory == other.agentDirectory &&
           settingsConfig == other.settingsConfig &&
-          modelCatalog == other.modelCatalog &&
           recovery == other.recovery &&
-          hostMcpCatalog == other.hostMcpCatalog &&
-          lsp == other.lsp &&
-          skillsByProject == other.skillsByProject &&
-          threadModeCatalog == other.threadModeCatalog &&
-          updater == other.updater &&
-          persistence == other.persistence &&
-          agentProfiles == other.agentProfiles;
+          persistence == other.persistence;
 }
 
 @freezed

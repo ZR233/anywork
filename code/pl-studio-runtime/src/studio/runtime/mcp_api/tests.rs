@@ -325,7 +325,11 @@ async fn wait_state(
     server: &str,
     state: Lifecycle,
 ) -> Result<()> {
-    let mut events = runtime.agent_facility.product_events.subscribe_internal();
+    let mut events = runtime.agent_facility.product_events.subscribe_topic(
+        &crate::StudioProductTopic::ThreadMcp {
+            thread_id: id.to_owned(),
+        },
+    );
 
     loop {
         if runtime
@@ -338,7 +342,7 @@ async fn wait_state(
             return Ok(());
         }
         match events.recv().await {
-            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Ok(_) | Err(crate::ProductTopicRecvError::Lagged(_)) => {}
             Err(error) => return Err(error.into()),
         }
     }
@@ -353,11 +357,7 @@ async fn wait_tool(
     id: String,
 ) -> Result<()> {
     let mut snapshots = thread.subscribe();
-    let mut events = env
-        .runtime
-        .agent_facility
-        .product_events
-        .subscribe_internal();
+    let mut recovery = env.runtime.recovery.subscribe();
     let mut checked_revision = None;
 
     loop {
@@ -377,7 +377,7 @@ async fn wait_tool(
         }
         tokio::select! {
             snapshot = snapshots.next() => { snapshot.context("Thread closed before MCP tool refresh")?; }
-            event = events.recv() => { event?; }
+            changed = recovery.changed() => { changed?; }
         }
     }
 }

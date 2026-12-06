@@ -154,25 +154,11 @@ String? sidebarSelectedRootThreadId(Ref ref) {
     selectionStoreProvider.select((state) => state.selectedThreadId),
   );
   if (selectedId == null) return null;
-  final identity = ref.watch(
-    threadMetadataStoreProvider(selectedId).select((state) {
-      final row = state.frame?.row;
-      return (sessionId: row?.sessionId, root: row?.isRootRow ?? false);
-    }),
-  );
-  if (identity.root) return selectedId;
-  if (identity.sessionId == null) return null;
   return ref.watch(
-    projectStoreProvider.select(
-      (state) => state.agents?.values
-          .where(
-            (agent) =>
-                agent.sessionId == identity.sessionId &&
-                agent.parentAgentId == null,
-          )
-          .firstOrNull
-          ?.threadId,
-    ),
+    threadMetadataStoreProvider(selectedId).select((state) {
+      final frame = state.frame;
+      return frame?.row?.isRootRow == true ? selectedId : frame?.rootThreadId;
+    }),
   );
 }
 
@@ -242,31 +228,24 @@ SidebarThreadView sidebarThreadView(Ref ref, String threadId) {
 HeaderView headerView(Ref ref) {
   final selection = ref.watch(selectionStoreProvider);
   final projects = ref.watch(projectStoreProvider);
-  final agents = projects.agents?.values ?? const <StudioAgentView>[];
   final selectedId = selection.selectedThreadId;
-  final selected = selectedId == null
+  final metadata = selectedId == null
       ? null
-      : ref.watch(threadMetadataStoreProvider(selectedId)).frame?.row;
-  final sessionId = selected?.sessionId;
-  final rootAgent = sessionId == null
-      ? null
-      : agents
-            .where(
-              (agent) =>
-                  agent.sessionId == sessionId && agent.parentAgentId == null,
-            )
-            .firstOrNull;
-  final root = selected == null
-      ? null
-      : selected.isRootRow
+      : ref.watch(threadMetadataStoreProvider(selectedId)).frame;
+  final selected = metadata?.row;
+  final rootThreadId = metadata?.rootThreadId;
+  final root = selected?.isRootRow == true
       ? selected
-      : rootAgent == null
+      : rootThreadId == null
       ? null
-      : ref.watch(threadMetadataStoreProvider(rootAgent.threadId)).frame?.row;
+      : ref.watch(threadMetadataStoreProvider(rootThreadId)).frame?.row;
   final workspaceId = root?.workspaceId ?? selection.selectedProjectId;
   final workspaceAgents = AgentDirectoryQueries.forSession(
     sessionId: root?.sessionId,
-    agents: agents,
+    agents: root == null
+        ? const []
+        : ref.watch(sessionAgentsProvider(root.sessionId))?.value?.values ??
+              const [],
   );
   final workspaceRows = [
     if (root != null && root.isRootRow) root,
@@ -309,31 +288,24 @@ AgentWorkspaceView? conversationWorkspace(
   if (!needsOpen) {
     session = ref.watch(threadSessionStoreProvider(threadId));
   }
-  final row = ref.watch(threadMetadataStoreProvider(threadId)).frame?.row;
+  final metadata = ref.watch(threadMetadataStoreProvider(threadId)).frame;
+  final row = metadata?.row;
   if (row == null) return null;
-  final agents =
-      ref.watch(projectStoreProvider).agents?.values ??
-      const <StudioAgentView>[];
-  final sessionId = row.sessionId;
-  final rootAgent = row.isRootRow
-      ? null
-      : agents
-            .where(
-              (agent) =>
-                  agent.sessionId == sessionId && agent.parentAgentId == null,
-            )
-            .firstOrNull;
+  final rootThreadId = metadata?.rootThreadId;
   final root = row.isRootRow
       ? row
-      : rootAgent == null
+      : rootThreadId == null
       ? null
-      : ref.watch(threadMetadataStoreProvider(rootAgent.threadId)).frame?.row;
+      : ref.watch(threadMetadataStoreProvider(rootThreadId)).frame?.row;
   if (root == null) return null;
   if (row.backend is! NativeAgentBackendView) {
     throw StateError(
       'Native workspace projection cannot consume an ACP session',
     );
   }
+  final agents =
+      ref.watch(sessionAgentsProvider(row.sessionId))?.value?.values ??
+      const <StudioAgentView>[];
   final settings = ref.watch(settingsStoreProvider);
   final canonical = settings.canonical;
   return AgentWorkspaceView(
@@ -360,7 +332,7 @@ AgentWorkspaceView? conversationWorkspace(
     modeModelRoutes: canonical?.modeModelRoutes ?? const [],
     roles: canonical?.roles ?? const [],
     agents: AgentDirectoryQueries.forSession(
-      sessionId: sessionId,
+      sessionId: row.sessionId,
       agents: agents,
     ),
   );

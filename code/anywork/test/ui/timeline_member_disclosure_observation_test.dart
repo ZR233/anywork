@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
@@ -41,13 +39,7 @@ ChatItemPresentation _presentation(
             'output': {'exitCode': 0, 'attachments': []},
           },
         },
-  bodies: [
-    {
-      'key': key,
-      'byteLength': utf8.encode(text).length,
-      'inline': utf8.encode(text),
-    },
-  ],
+  bodies: [inlineBody(key, text)],
 );
 
 Widget _host(

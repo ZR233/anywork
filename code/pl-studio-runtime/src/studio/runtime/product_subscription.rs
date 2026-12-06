@@ -113,6 +113,8 @@ impl PullSignal for OwnerSignal {
 }
 
 enum OwnerQuery {
+    AgentDirectory(ProductEventBus),
+    SessionAgents(ProductEventBus, String),
     Persistence(ThreadWriteBehindWriter, ThreadPersistenceCoordinator),
     PersistenceQueue(CallsStore, ThreadPersistenceCoordinator),
     McpCatalog(ConfigRuntime, crate::McpScope),
@@ -128,6 +130,18 @@ impl OwnerQuery {
     async fn read(&self, previous: Option<u64>) -> Result<Option<StudioProductBaselineState>> {
         use StudioProductBaselineState as State;
         Ok(Some(match self {
+            Self::AgentDirectory(events) => {
+                let Some(state) = events.read_agent_directory_if_changed(previous) else {
+                    return Ok(None);
+                };
+                State::AgentDirectory(Box::new(state))
+            }
+            Self::SessionAgents(events, session_id) => {
+                let Some(state) = events.read_session_agents(session_id, previous) else {
+                    return Ok(None);
+                };
+                State::SessionAgents(Box::new(state))
+            }
             Self::Persistence(writer, coordinator) => {
                 State::Persistence(Box::new(read_persistence_state(writer, coordinator)))
             }
@@ -512,6 +526,12 @@ impl StudioProductTopicSubscription {
             TopicSource::Owner(read) => {
                 return Ok(read.next(&self.topic).await?.map(|frame| {
                     let kind = match frame.state {
+                        StudioProductBaselineState::SessionAgents(state) => {
+                            StudioProductEventKind::SessionAgentsChanged(*state)
+                        }
+                        StudioProductBaselineState::AgentDirectory(state) => {
+                            StudioProductEventKind::AgentDirectoryChanged(*state)
+                        }
                         StudioProductBaselineState::Persistence(state) => {
                             StudioProductEventKind::PersistenceStateChanged(*state)
                         }
@@ -645,6 +665,14 @@ impl StudioRuntime {
         }
         let events = &self.agent_facility.product_events;
         let owner = match &topic {
+            StudioProductTopic::AgentDirectory => Some((
+                OwnerQuery::AgentDirectory(events.clone()),
+                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
+            )),
+            StudioProductTopic::SessionAgents { session_id } => Some((
+                OwnerQuery::SessionAgents(events.clone(), session_id.clone()),
+                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
+            )),
             StudioProductTopic::Persistence => {
                 let writer = events.persistence_writer();
                 let coordinator = self.store.thread_persistence();
@@ -753,6 +781,14 @@ impl StudioRuntime {
                         .product_events
                         .read_thread_directory_page(None, BASELINE_THREAD_PAGE_LIMIT)
                         .await?,
+                ))
+            }
+            StudioProductTopic::SessionAgents { session_id } => {
+                StudioProductBaselineState::SessionAgents(Box::new(
+                    self.agent_facility
+                        .product_events
+                        .read_session_agents(session_id, None)
+                        .expect("no prior session member revision"),
                 ))
             }
             StudioProductTopic::AgentDirectory => {
@@ -897,13 +933,7 @@ mod tests {
         };
         assert_eq!(counts(), (0, 0));
         assert_eq!(coordinator.queue_queries_for_test(), 0);
-        assert!(
-            runtime
-                .read_bootstrap_state()
-                .await?
-                .persistence_queue
-                .is_none()
-        );
+        runtime.read_bootstrap_state().await?;
         assert_eq!(coordinator.queue_queries_for_test(), 0);
 
         let owner = coordinator.claim("diagnostic-thread", 1)?;
@@ -1279,7 +1309,6 @@ mod tests {
         .await?;
         let owner = &runtime.config_runtime;
         let before = owner.read()?;
-        let mut internal = runtime.agent_facility.product_events.subscribe_internal();
         let settings_topic = StudioProductTopic::SettingsConfig;
         let catalog_topic = StudioProductTopic::ModelCatalog;
         owner.update(before.revision, |desired| {
@@ -1337,14 +1366,6 @@ mod tests {
             )))
         );
         assert!(futures::poll!(Box::pin(catalogs.recv())).is_pending());
-        while let Ok(event) = internal.try_recv() {
-            assert!(!matches!(
-                event.kind,
-                StudioProductEventKind::ModelCatalogStateChanged(_)
-                    | StudioProductEventKind::SettingsConfigStateChanged(_)
-            ));
-        }
-
         let cancel = CancellationToken::new();
         let mut reopened = runtime
             .subscribe_product_topic_until(catalog_topic, cancel.clone())

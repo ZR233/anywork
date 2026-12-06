@@ -39,6 +39,11 @@ ProductTopicEventPayload _productPayloadFromFrb(
   return switch (payload) {
     frb.BridgeProductEventPayload_ProjectDirectoryChanged(:final field0) =>
       ProjectDirectoryChangedPayload(_projectDirectoryFromFrb(field0)),
+    frb.BridgeProductEventPayload_SessionAgentsChanged(:final field0) =>
+      SessionAgentsChangedPayload(
+        field0.sessionId,
+        _agentDirectoryFromFrb(field0.directory),
+      ),
     frb.BridgeProductEventPayload_AgentDirectoryChanged(:final field0) =>
       AgentDirectoryChangedPayload(_agentDirectoryFromFrb(field0)),
     frb.BridgeProductEventPayload_SettingsConfigStateChanged(:final field0) =>
@@ -128,6 +133,8 @@ ProductTopic _productTopicFromBridge(frb_topic_types.BridgeProductTopic topic) {
   return switch (topic) {
     frb_topic_types.BridgeProductTopic_ProjectDirectory() =>
       const ProjectDirectoryTopic(),
+    frb_topic_types.BridgeProductTopic_SessionAgents(:final sessionId) =>
+      SessionAgentsTopic(sessionId: sessionId),
     frb_topic_types.BridgeProductTopic_AgentDirectory() =>
       const AgentDirectoryTopic(),
     frb_topic_types.BridgeProductTopic_SettingsConfig() =>
@@ -167,6 +174,8 @@ ProductTopic _productPayloadTopicFromBridge(
   return switch (payload) {
     frb.BridgeProductEventPayload_ProjectDirectoryChanged() =>
       const ProjectDirectoryTopic(),
+    frb.BridgeProductEventPayload_SessionAgentsChanged(:final field0) =>
+      SessionAgentsTopic(sessionId: field0.sessionId),
     frb.BridgeProductEventPayload_AgentDirectoryChanged() =>
       const AgentDirectoryTopic(),
     frb.BridgeProductEventPayload_SettingsConfigStateChanged() =>
@@ -208,6 +217,8 @@ frb_topic_types.BridgeProductTopic bridgeProductTopic(ProductTopic topic) {
     ThreadDirectoryTopic() => throw UnsupportedError(
       'ThreadDirectoryTopic uses the dedicated directory observation feed',
     ),
+    SessionAgentsTopic(:final sessionId) =>
+      frb_topic_types.BridgeProductTopic.sessionAgents(sessionId: sessionId),
     AgentDirectoryTopic() =>
       const frb_topic_types.BridgeProductTopic.agentDirectory(),
     SettingsConfigTopic() =>
@@ -251,6 +262,11 @@ ProductTopicBaselineState _productBaselineFromFrb(
   return switch (baseline) {
     frb_topic_types.BridgeProductBaseline_ProjectDirectory(:final field0) =>
       ProjectDirectoryBaseline(_projectDirectoryFromFrb(field0)),
+    frb_topic_types.BridgeProductBaseline_SessionAgents(:final field0) =>
+      SessionAgentsBaseline(
+        field0.sessionId,
+        _agentDirectoryFromFrb(field0.directory),
+      ),
     frb_topic_types.BridgeProductBaseline_AgentDirectory(:final field0) =>
       AgentDirectoryBaseline(_agentDirectoryFromFrb(field0)),
     frb_topic_types.BridgeProductBaseline_SettingsConfig(:final field0) =>
@@ -662,43 +678,13 @@ ThreadMcpStateSnapshot _threadMcpStateFromFrb(
 StudioBootstrap studioBootstrapFromFrbSnapshot(
   frb.BridgeStudioStateSnapshot value,
 ) {
-  final projectDirectory = _projectDirectoryFromFrb(value.projectDirectory);
-  final threadPage = _threadDirectoryPageFromFrb(value.threadDirectory);
-  final configSnapshot = _settingsConfigStateFromFrb(value.settingsConfig);
-  final catalogSnapshot = _modelCatalogStateFromFrb(value.modelCatalog);
-  var settingsProjection = const SettingsProjectionState();
-  if (configSnapshot.state.value != null) {
-    settingsProjection = mergeSettingsProjection(
-      settingsProjection,
-      configSnapshot,
-      scope: SettingsMergeScope.configOnly,
-    );
-    settingsProjection = mergeSettingsProjection(
-      settingsProjection,
-      catalogSnapshot,
-      scope: SettingsMergeScope.catalogOnly,
-    );
-  }
   return StudioBootstrap(
     ownerEpoch: value.ownerEpoch,
-    projectDirectory: projectDirectory,
-    threadDirectory: threadPage,
-    agentDirectory: _agentDirectoryFromFrb(value.agentDirectory),
-    settingsState: settingsProjection.canonical ?? configSnapshot,
+    projectDirectory: _projectDirectoryFromFrb(value.projectDirectory),
+    threadDirectory: _threadDirectoryPageFromFrb(value.threadDirectory),
+    settingsState: _settingsConfigStateFromFrb(value.settingsConfig),
     recoveryState: _recoveryStateFromFrb(value.recovery),
-    mcpCatalog: _mcpCatalogFromFrb(value.hostMcpCatalog),
-    lspState: _lspStateFromFrb(value.lsp),
-    skillsByProject: {
-      for (final snapshot in value.skillsByProject)
-        snapshot.workspaceId: _skillsStateFromFrb(snapshot),
-    },
-    threadModeCatalog: _threadModeCatalogFromFrb(value.threadModeCatalog),
-    updaterState: updaterStateFromFrb(value.updater),
     persistenceState: _persistenceStateFromFrb(value.persistence),
-    persistenceQueueState: null,
-    agentProfilesState: _agentProfilesStateFromFrb(value.agentProfiles),
-    selectedProjectId: null,
-    selectedThreadId: null,
   );
 }
 
@@ -1085,6 +1071,7 @@ ThreadMetadataFrame _threadMetadataFrameFromFrb(
   threadId: value.threadId,
   stamp: _resourceStampFromFrb(value.stamp),
   row: value.row == null ? null : _sessionDirectoryRowFromFrb(value.row!),
+  rootThreadId: value.rootThreadId,
 );
 
 AgentDirectoryState _agentDirectoryFromFrb(
