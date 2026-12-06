@@ -822,6 +822,13 @@ http_headers = { "Authorization" = "Bearer secret", "X-Custom" = "val" }
 
 #[tokio::test]
 async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -> Result<()> {
+    use crate::studio::storage::tool_task;
+    use any_agent::{
+        thread::{ToolDelivery, ToolDeliveryTarget, ToolOutcome, task::TaskRecord},
+        tool::ToolOutput,
+    };
+    use serde_json::json;
+
     let dir = tempfile::tempdir()?;
     let studio_home = dir.path().join("home");
     std::fs::create_dir_all(&studio_home)?;
@@ -874,6 +881,40 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
         event.payload_json = serde_json::to_string(&document)?;
         events.push(event);
     }
+    let task: TaskRecord = serde_json::from_value(json!({
+        "id": "task:export-tool", "callId": "export-tool", "toolId": "probe",
+        "turnId": "turn-258", "revision": 2, "status": "succeeded", "startedSequence": 258
+    }))?;
+    let delivery = ToolDelivery {
+        target: ToolDeliveryTarget::CallResult,
+        call_id: task.call_id.clone(),
+        tool_id: task.tool_id.clone(),
+        output: ToolOutput::json(json!({"body": "private original tool result"})),
+        delivered_context: Vec::new(),
+        outcome: ToolOutcome::Succeeded,
+        cancellation_cause: None,
+    };
+    let expected_receipt = tool_task::encode_receipt(&task, &delivery)?;
+    let receipt = tool_task::store_receipt(&resources, &task, &delivery)?;
+    let mut tool = text_original(258, crate::ThreadTextChannel::Final, "public tool result")?;
+    let mut envelope = decode_event_envelope(&tool.to_record())?;
+    tool.kind = HistoryEventKind::ToolCompleted;
+    tool.timeline_role = HistoryTimelineRole::Work;
+    tool.call_id = Some(task.call_id.clone());
+    tool.tool_name = Some(task.tool_id.clone());
+    let original = tool.original.as_mut().expect("original fixture");
+    original.original_kind = crate::ChatAtomKind::ToolCall;
+    original.tool_name = tool.tool_name.clone();
+    envelope.item_type = "tool".into();
+    envelope.meta.entity_kind = crate::ChatAtomKind::ToolCall;
+    envelope.meta.text_channel = None;
+    envelope.meta.single_visibility = None;
+    envelope.fields = serde_json::Map::from_iter([("result".into(), "public tool result".into())]);
+    envelope.receipt_ref = Some(receipt.clone());
+    crate::studio::runtime::chat_item::prepare_product_history(&mut tool, envelope)?;
+    let tool_event_id = tool.event_id.clone();
+    let expected_payload = tool.payload_json.clone();
+    events.push(tool);
     history.accept_batch(&events).await?;
     history.flush().await?;
     let final_history = history_checkpoint(&history_reader).await?;
@@ -915,10 +956,11 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(completions.len(), 257);
+    assert_eq!(completions.len(), 258);
     assert!(
         completions
             .iter()
+            .filter(|(event, ..)| event.source.history_event_id.as_deref() != Some(&tool_event_id))
             .all(|(event, atom, ..)| event.source.history_event_id.is_some()
                 && event.source.history_event_seq.is_some()
                 && atom.entity_kind == crate::ChatAtomKind::Text
@@ -957,6 +999,26 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
             .iter()
             .any(|content| { content.json_pointer == "/text" && content.resource_ref == text })
     );
+    let (event, atom, payload, manifest) = completions
+        .iter()
+        .find(|(event, ..)| event.source.history_event_id.as_deref() == Some(&tool_event_id))
+        .context("completed tool original was not exported")?;
+    assert_eq!(event.source.history_event_seq, Some(258));
+    assert_eq!(atom.entity_kind, crate::ChatAtomKind::ToolCall);
+    let payload_bytes = std::fs::read(out_dir.join(&payload.path))?;
+    assert_eq!(payload_bytes, expected_payload.as_bytes());
+    let document: serde_json::Value = serde_json::from_slice(&payload_bytes)?;
+    let entries = read_contents_manifest(&out_dir, manifest)?;
+    let entry = entries
+        .iter()
+        .find(|entry| entry.json_pointer == "/receiptRef")
+        .context("tool receipt is missing from the contents manifest")?;
+    assert_eq!(document.pointer(&entry.json_pointer), Some(&json!(receipt)));
+    assert_eq!(entry.resource_ref, receipt);
+    let receipt_bytes = std::fs::read(out_dir.join(&entry.path))?;
+    assert_eq!(receipt_bytes, expected_receipt);
+    assert_eq!(entry.byte_length, receipt_bytes.len() as u64);
+    assert_eq!(entry.sha256, super::sha256_hex(&receipt_bytes));
     Ok(())
 }
 

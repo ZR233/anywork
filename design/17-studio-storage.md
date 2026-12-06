@@ -196,7 +196,7 @@ v2 目录记录转换到当前结构时完整保留既有权威数据，不继�
 
 Studio 在分配宿主执行根前保存线程身份和分配意图，再排他创建目录并记录同一分配的凭据。归档、永久删除和未发布成员回收用原分配记录核对根目录及凭据。缺少归属证据的既有目录保留。归档转入永久删除时沿用前序 `temp/` 的删除意图，先确认原操作是否完成，再删除该分配的整棵目录。
 
-“会话根路径解析”与“相对子目录布局（`temp/`、`artifacts/`、`temp/commands/`、按需 `temp/uploads/` 与 `temp/.venv/`）”解耦：本地项目与本地工作树的 `host` 域别名指向同一 `workspace` 执行器与物理会话目录（不创建 `host-workspaces` 目录；SSH 环回连接不视作本地别名）；SSH 远程项目同时拥有远端 `<workspace>/.anywork/sessions/<thread-key>/` 与本机 `<Studio home>/host-workspaces/<workspace-key>/<thread-key>/` 两套互不干扰的会话目录。会话宿主数据目录下的 `data/workspaces/.../temp/` 仅用于内部传输暂存，绝不作为 `host` 域默认工作目录或模型 `scratch`。命令输出与工具媒体在完成可靠内容寻址归档后才对外发布稳定资源引用，此后执行侧临时文件即便被清理也不会破坏历史记录读取。
+“会话根路径解析”与“相对子目录布局（`temp/`、`artifacts/`、`temp/commands/`、按需 `temp/uploads/` 与 `temp/.venv/`）”解耦：本地项目与本地工作树的 `host` 域别名指向同一 `workspace` 执行器与物理会话目录（不创建 `host-workspaces` 目录；SSH 环回连接不视作本地别名）；SSH 远程项目同时拥有远端 `<workspace>/.anywork/sessions/<thread-key>/` 与本机 `<Studio home>/host-workspaces/<workspace-key>/<thread-key>/` 两套互不干扰的会话目录。会话宿主数据目录下的 `data/workspaces/.../temp/` 仅用于内部传输暂存，绝不作为 `host` 域默认工作目录或模型 `scratch`。命令输出与工具媒体在完成可靠归档后才对外发布稳定资源引用，此后执行侧临时文件即便被清理也不会破坏历史记录读取。
 
 执行侧文件访问与临时目录迁移统一绑定具体 Executor 和目标根目录；本地与 SSH 使用同一文件适配和 SessionTempBackend，不再维护两套物理清理逻辑。读取与目录迭代增量执行，取消观察后在途系统 I/O 仍有登记所有者。迁移保留已有意图记录、原虚拟环境及用户原件；删除前的明确缺失可以幂等成功，发出删除后的失败或断线不能改判为“未执行”。命令原始输出只按每流已确认长度归档，未知长度不记作零，不重新执行命令修复历史。
 
@@ -781,7 +781,7 @@ v24 的 `conversation_items`、内容表与 typed metadata 只由迁移器读取
 
 Native 展示不再有独立 `conversation_display_blocks`／`conversation_display_members` 运行表、`history_meta` 展示水位、`studio.display-delta` 写入链、持久化 `Work`/`Member` 锚点、`group_*` 派生事件、`BoundaryObserved` 截断观察，以及 `history_bodies` / `history_body_chunks` 分块表。主时间线的 `boundary`（`timeline_role = 2`）、工作过程 `work`（`timeline_role = 1`）与内部事件 `hidden`（`timeline_role = 0`）均作为独立原子事件按序追加至 `history_events`（前导纯索引标量列，无 `kind`/`source_kind` 冗余列，尾部为 `payload_schema = 'anywork.event/3'` + `payload_json`）；所有大正文、工具大输出（如 `exec` `stdoutRef`/`stderrRef`、`apply_patch` `patchRef`、`native.tool-task.v2` `receiptRef`）及超 32 KiB 叶子 / 64 KiB 事件聚合护栏溢出的字符串统一以 `ResourceReference` 指向会话 `resources/<uuid>`，由 `FileResourceStore` 单点持久化并提供范围窗口读取。只有受控引用槽与显式 retained 事实参与引用校验；普通 Schema、参数 JSON、嵌套数据和开放 `toolData` 不因字段外形被识别为资源或获得读取权限。
 
-一次可靠 effect 可产生多个独立原子事件。产品分类器直接在类型化材料上确定完成事件和资源引用，按 schema 29 编码一次。追加任务冻结一个队列前缀，先通过会话 `FileResourceStore` 将外置资源按 Write-Ahead 顺序落盘（`sync_all` + 原子 `rename`），再在单一 SQLite 事务中写入 `history_events`。SQLite 失败后重试复用相同 `event_id` 与已分配的资源 ID；这不等于两次独立 retain 按内容去重。数据库归属在写入器启动前校验。非工具类的进行中模型/压缩/子智能体起始状态仅保留在 Current 内存，不再向 `history_events` 写入无消费者的活跃 `hidden` 起始行。
+一次可靠 effect 可产生多个独立原子事件。产品分类器直接在类型化材料上确定完成事件和资源引用，按 schema 29 编码一次。追加任务冻结一个队列前缀，先通过会话 `FileResourceStore` 将外置资源按 Write-Ahead 顺序同步后不可覆盖地发布，再在单一 SQLite 事务中写入 `history_events`。SQLite 失败后重试复用相同 `event_id` 与已分配的资源 ID；这不等于两次独立 retain 按内容去重。数据库归属在写入器启动前校验。非工具类的进行中模型/压缩/子智能体起始状态仅保留在 Current 内存，不再向 `history_events` 写入无消费者的活跃 `hidden` 起始行。
 
 历史查询先固定 SQLite 已提交切面，主时间线通过稀疏部分索引 `idx_events_boundaries(seq DESC) WHERE timeline_role = 2` 读取直展事件，并以相关性 `EXISTS` 沿单列稀疏部分索引 `idx_events_work(seq DESC) WHERE timeline_role = 1` 在 **1 条 SQL** 内短路探测相邻直展条目间是否存在 `work` 过程（并顺带为无后继直接展示的已结束尾段定位末条工作时间 `tail_folded_ended_at`）。展开后通过 `work_range_page(after_seq, before_seq)` 返回原始 `timeline_role = 1` 原子事件，由 Rust 在同区间内按 `call_id` / `entity_id` 折叠为最新态展示行。队列压力、故障与重试由可靠通道负责，物理事务与行序号由 HistoryStore 负责。
 

@@ -1097,6 +1097,43 @@ impl HistoryReader {
         ascending: bool,
         demand: HistoryDemand,
     ) -> Result<(u64, Vec<HistoryEventRecord>, bool)> {
+        self.read_events_window(query, through, pivot, ascending, demand, public_event)
+            .await
+    }
+
+    /// RunExport needs the stored original, including the private tool receipt.
+    /// This does not confer any public History or timeline resource grant.
+    pub(crate) async fn export_originals_window(
+        &self,
+        through: u64,
+        pivot: u64,
+        demand: HistoryDemand,
+    ) -> Result<(u64, Vec<HistoryEventRecord>, bool)> {
+        self.read_events_window(
+            HistoryEventsQuery::Originals {
+                scope: crate::ChatScope {
+                    query_class: crate::ChatClassFilter::All {},
+                    parent_id: None,
+                },
+            },
+            Some(through),
+            Some(pivot),
+            true,
+            demand,
+            Ok,
+        )
+        .await
+    }
+
+    async fn read_events_window(
+        &self,
+        query: HistoryEventsQuery,
+        through: Option<u64>,
+        pivot: Option<u64>,
+        ascending: bool,
+        demand: HistoryDemand,
+        project: fn(HistoryEventRecord) -> Result<HistoryEventRecord>,
+    ) -> Result<(u64, Vec<HistoryEventRecord>, bool)> {
         validate::query(&query)?;
         self.run(move |reader| async move {
             demand.validate()?;
@@ -1140,7 +1177,7 @@ impl HistoryReader {
                     has_more = true;
                     break;
                 }
-                entries.push(public_event(row.record.clone())?);
+                entries.push(project(row.record.clone())?);
                 if !demand.fits(&entries)? {
                     entries.pop();
                     if entries.is_empty() {

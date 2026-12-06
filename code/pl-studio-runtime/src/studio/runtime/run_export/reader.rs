@@ -2,15 +2,13 @@
 
 use crate::ChatContentRole;
 use crate::resource_store::{FileResourceStore, ResourceReference};
-use crate::{ChatClassFilter, ChatScope};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt as _;
 
 use crate::history::{
-    HistoryDemand, HistoryEventMeta, HistoryEventRecord, HistoryEventsQuery, HistoryReader,
-    decode_event_envelope,
+    HistoryDemand, HistoryEventMeta, HistoryEventRecord, HistoryReader, decode_event_envelope,
 };
 
 use super::blob_sink::{BlobChunkWriter, ContentBlobSink};
@@ -59,18 +57,7 @@ pub async fn export_history_originals_window<S: ContentBlobSink>(
     sink: &mut S,
 ) -> Result<HistoryExportPage> {
     let (through, entries, has_more) = history
-        .events_window(
-            HistoryEventsQuery::Originals {
-                scope: ChatScope {
-                    query_class: ChatClassFilter::All {},
-                    parent_id: None,
-                },
-            },
-            Some(through),
-            Some(pivot),
-            true,
-            demand(),
-        )
+        .export_originals_window(through, pivot, demand())
         .await?;
     let next_pivot = entries.last().map(|detail| detail.seq).unwrap_or(pivot);
     let mut records = Vec::with_capacity(entries.len());
