@@ -23,11 +23,12 @@ mod sink;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::{Context, Result};
+use futures::stream::{FuturesUnordered, StreamExt};
 use pl_protocol::{AgentId, SessionId, ThreadId};
 use pl_studio_statistics::{
     AgentExecutionKey, AgentKey, AgentStatisticsPage, AgentStatisticsRecord,
@@ -37,7 +38,9 @@ use pl_studio_statistics::{
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::studio::storage::calls::{CallAgentKey, CallsStore, ThreadAgentMapping};
+use crate::studio::storage::calls::{
+    CALLS_DB_CONNECTIONS, CallAgentKey, CallsStore, ThreadAgentMapping,
+};
 use crate::studio::{ProductEventBus, StudioStore};
 
 #[cfg(test)]
@@ -46,7 +49,9 @@ pub(crate) use global_projection::GlobalStatisticsProjection;
 pub(super) use session_costs::SessionCostsObservation;
 pub(crate) use sink::StatisticsSink;
 
-use agent_projection::{AgentProjection, Publication, cold_snapshot, storage_key};
+use agent_projection::{
+    AgentProjection, Publication, ThreadUsageDemand, cold_snapshot, storage_key,
+};
 use ingress::Ingress;
 use sink::Lease;
 
@@ -283,6 +288,7 @@ pub(crate) struct AgentStatisticsSubscription {
 
 pub(in crate::studio::runtime) struct ThreadStatisticsObservation {
     receiver: tokio::sync::watch::Receiver<Publication>,
+    demand: Arc<ThreadUsageDemand>,
 }
 
 pub(in crate::studio::runtime) struct ThreadStatisticsFrame {
@@ -296,7 +302,10 @@ impl ThreadStatisticsObservation {
         match &*self.receiver.borrow_and_update() {
             Publication::Snapshot(statistics, usage) => Some(ThreadStatisticsFrame {
                 statistics: Arc::clone(statistics),
-                usage: usage.clone(),
+                usage: usage
+                    .as_ref()
+                    .filter(|usage| std::ptr::eq(usage.demand.as_ptr(), Arc::as_ptr(&self.demand)))
+                    .map(|usage| Arc::clone(&usage.value)),
             }),
             Publication::Deleted(_) => None,
         }
@@ -863,10 +872,13 @@ impl StatisticsService {
         let Some(agent) = agent else {
             return Ok(None);
         };
-        let mut receiver = self.inner.projection.subscribe_thread(&agent, thread_id);
+        let (mut receiver, demand) =
+            self.inner
+                .projection
+                .subscribe_thread(&agent, thread_id, &self.inner.wake);
         receiver.mark_changed();
         self.inner.wake.notify_one();
-        Ok(Some(ThreadStatisticsObservation { receiver }))
+        Ok(Some(ThreadStatisticsObservation { receiver, demand }))
     }
 
     /// 当前快照；未知 Agent 为 NotFound，存在但无数据为空快照（未知用量/费用，不伪造 0）。
@@ -1041,63 +1053,78 @@ impl StatisticsService {
 ///
 /// 任务只持 `Weak`：服务释放即退出，不留下持有已关闭数据库的后台任务。
 async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToken) {
-    let Some(mut materials) = weak
+    let Some((mut materials, wake)) = weak
         .upgrade()
-        .map(|inner| inner.calls.subscribe_materials())
+        .map(|inner| (inner.calls.subscribe_materials(), inner.wake.clone()))
     else {
         return;
     };
     let mut timer: Option<Pin<Box<tokio::time::Sleep>>> = None;
     let mut live_deadline: Option<std::time::Instant> = None;
+    let mut refreshing = HashSet::new();
+    let mut reads = FuturesUnordered::new();
     loop {
-        {
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            let live_wait = async {
-                match &mut timer {
-                    Some(sleep) => sleep.await,
-                    None => std::future::pending::<()>().await,
-                }
-            };
-            tokio::select! {
-                _ = cancellation.cancelled() => return,
-                _ = inner.wake.notified() => {}
-                changed = materials.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    materials.borrow_and_update();
-                }
-                _ = live_wait => {
-                    if live_deadline.is_some_and(|deadline| deadline <= std::time::Instant::now()) {
-                        inner.projection.flush_due();
-                    }
-                }
+        let live_wait = async {
+            match &mut timer {
+                Some(sleep) => sleep.await,
+                None => std::future::pending::<()>().await,
             }
-        }
-        let Some(inner) = weak.upgrade() else {
-            return;
         };
+        let flush_live = tokio::select! {
+            _ = cancellation.cancelled() => break,
+            _ = wake.notified() => false,
+            Some(agent) = reads.next(), if !reads.is_empty() => {
+                refreshing.remove(&agent);
+                false
+            }
+            changed = materials.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                materials.borrow_and_update();
+                false
+            }
+            _ = live_wait => live_deadline.is_some_and(|deadline| deadline <= std::time::Instant::now()),
+        };
+        let Some(inner) = weak.upgrade() else {
+            break;
+        };
+        if flush_live {
+            inner.projection.flush_due();
+        }
         drain_live(&inner);
         live_deadline = inner
             .projection
             .publish_live()
             .map(|wait| std::time::Instant::now() + wait);
         for agent in inner.projection.take_dirty() {
-            if let Err(error) = inner.projection.refresh(&agent).await {
-                tracing::warn!(%error, agent = %agent.agent_id, "agent statistics refresh failed");
+            if reads.len() == CALLS_DB_CONNECTIONS {
+                break;
+            }
+            if refreshing.insert(agent.clone()) {
+                let projection = inner.projection.clone();
+                reads.push(async move {
+                    if let Err(error) = projection.refresh_observed(&agent).await {
+                        tracing::warn!(%error, agent = %agent.agent_id, "agent statistics refresh failed");
+                    }
+                    agent
+                });
             }
         }
+        let retry = (reads.len() < CALLS_DB_CONNECTIONS)
+            .then(|| inner.projection.next_read_retry(&refreshing))
+            .flatten();
         timer = live_deadline
             .into_iter()
-            .chain(inner.projection.next_read_retry())
+            .chain(retry)
             .min()
             .map(|deadline| Box::pin(tokio::time::sleep_until(deadline.into())));
         if cancellation.is_cancelled() {
-            return;
+            break;
         }
     }
+    // Storage remains owned by this service until every admitted read has returned.
+    while reads.next().await.is_some() {}
 }
 
 /// 把每个执行实例的最新 Live 样本折叠进其 Agent 槽；中间样本可合并，最后值不丢。

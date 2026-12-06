@@ -149,6 +149,164 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
 }
 
 #[tokio::test]
+async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()> {
+    use crate::config::{ConfigPaths, ConfigStore, UserAgentProfile};
+    use crate::studio::runtime::discovery_fixture;
+    use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step, responses_text};
+    use pl_tool::collaboration::control::AgentCallContext;
+    use pl_tool::collaboration::thread::AgentControlHost;
+    use std::time::Duration;
+
+    let temporary = tempfile::tempdir()?;
+    let home = temporary.path().join("home");
+    let workspace = temporary.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let terminal = ReplyStage::new();
+    let mut frames = responses_text("child report body", "child-report", "standalone-model");
+    let terminal_frames = frames.split_off(1);
+    let protocol = Protocol::ResponsesHttp;
+    let endpoint = FixtureServer::start(vec![
+        Step::prompt(
+            protocol,
+            "child task",
+            0,
+            terminal.gated(frames, terminal_frames),
+        ),
+        Step::agent_report(
+            protocol,
+            "child report body",
+            1,
+            Reply::Sse(responses_text(
+                "report received",
+                "parent-reply",
+                "standalone-model",
+            )),
+        )
+        .optional(),
+    ])
+    .await?;
+    let config = discovery_fixture::configuration(&endpoint)?;
+    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        runtime.save_user_agent_profile(
+            "save-terminal-fixture".into(),
+            None,
+            "terminal-fixture",
+            &UserAgentProfile {
+                enabled: true,
+                display_name: "Terminal fixture".into(),
+                description: "Run one child Turn".into(),
+                when_to_use: "Test terminal delivery".into(),
+                workspace_mode: crate::AgentWorkspaceMode::Directory,
+                binding: crate::AgentBinding::Native(crate::NativeAgentConfig {
+                    route: Some(crate::NewThreadModelRoute {
+                        account_id: "standalone-fixture".into(),
+                        model_id: "standalone-model".into(),
+                        effort: None,
+                    }),
+                    system_instructions: Some("Finish the fixture task.".into()),
+                }),
+            },
+        )?;
+        let project = runtime.open_project(&workspace).await?;
+        let root = runtime
+            .create_thread(&project.id, "Report recipient")
+            .await?;
+        let parent = runtime.ensure_thread_owner(&root.id).await?;
+        let session = runtime.require_session(&root.id)?;
+        let (caller, _, _) = runtime
+            .agent_facility
+            .product_events
+            .agent_execution_identity(&root.id)
+            .context("parent execution identity")?;
+        let profiles = runtime.config_runtime.agent_profiles_snapshot()?;
+        let delegation = crate::studio::delegation::saved(&parent.snapshot_shared())?
+            .context("parent delegation configuration")?;
+        let host = session.native_agent_host(
+            &caller,
+            &session.native_resources(&parent)?,
+            &profiles,
+            delegation,
+        )?;
+        let mut parent_updates = parent.subscribe();
+        let inbox_before = parent.snapshot_shared().inbox_sequence;
+        let spawned = host
+            .spawn(
+                AgentCallContext {
+                    caller: caller.agent_id.clone(),
+                    call_id: "terminal-fixture-spawn".into(),
+                    cancellation: CancellationToken::new(),
+                },
+                serde_json::from_value(serde_json::json!({
+                    "profileId": "terminal-fixture",
+                    "taskSummary": "Send one terminal report",
+                    "message": "child task",
+                }))?,
+            )
+            .await?;
+        assert!(
+            spawned.receipt.message_accepted,
+            "{:?}",
+            spawned.message_error
+        );
+        let child = runtime
+            .agent_facility
+            .product_events
+            .member_identity(
+                &caller.session_id,
+                &crate::AgentId::new(spawned.receipt.agent_id)?,
+            )
+            .context("child execution identity")?;
+        let id = child.thread_id.as_str();
+        terminal.wait_reached().await;
+        runtime.synchronize_thread_observation(id).await?;
+        let observer = runtime
+            .thread_observations
+            .observations(Some(id))
+            .pop()
+            .context("child's reliable observation")?
+            .1;
+        observer
+            .state
+            .fail_terminal_display
+            .store(true, Ordering::Relaxed);
+        terminal.release();
+        while parent_updates
+            .next_shared()
+            .await
+            .context("parent closed before delivery")?
+            .inbox_sequence
+            <= inbox_before
+        {}
+        session.close(id).await?;
+        assert!(
+            observer
+                .state
+                .terminal_display_failures
+                .load(Ordering::Relaxed)
+                > 0
+        );
+        assert_eq!(parent.snapshot_shared().inbox_sequence, inbox_before + 1);
+        let progress = observer.state.progress.borrow();
+        assert!(progress.finished && progress.error.is_none());
+        let status = observer.state.channel.subscribe();
+        assert!(status.borrow().committed_sequence >= progress.handoff);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    terminal.release();
+    let shutdown = runtime.shutdown_runtime().await;
+    let requests = endpoint.finish().await;
+    result.context(
+        "child terminal report or close did not finish while display publication failed",
+    )??;
+    shutdown?;
+    requests?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -> Result<()> {
     use crate::studio::storage::calls::{CallAgentKey, CallIdentity, native_call_fixture};
     use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};

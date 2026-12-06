@@ -80,6 +80,7 @@ use event::CallLogRecord;
 use log::{CallLog, LOG_CLEANUP_INTERVAL};
 
 pub(crate) const CALLS_SCHEMA_VERSION: i64 = 14;
+pub(crate) const CALLS_DB_CONNECTIONS: usize = 2;
 /// `calls` 目录下日志段所在子目录名。
 const CALL_LOG_DIR_NAME: &str = "logs";
 /// 一天对应的秒数；日志轮转/保留期以 UTC 自然日为准。
@@ -478,8 +479,8 @@ impl CallsStore {
         )
         .await?;
         options
-            .max_connections(2)
-            .min_connections(2)
+            .max_connections(CALLS_DB_CONNECTIONS as u32)
+            .min_connections(CALLS_DB_CONNECTIONS as u32)
             .connect_timeout(Duration::from_secs(8))
             .acquire_timeout(Duration::from_secs(8))
             .sqlx_logging(false);
