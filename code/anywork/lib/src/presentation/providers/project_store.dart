@@ -3,6 +3,7 @@ import 'package:anywork_client/studio_client.dart'
         AgentDirectoryState,
         AgentDirectoryTopic,
         BridgeTopicLease,
+        CanonicalClockState,
         ProjectStoreState;
 import 'package:flutter_riverpod/flutter_riverpod.dart' show Provider;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -35,7 +36,18 @@ final agentDirectoryDemandProvider = Provider.autoDispose<BridgeTopicLease>((
 });
 
 final sessionAgentsProvider = Provider.autoDispose
-    .family<AgentDirectoryState?, String>((ref, sessionId) {
-      final source = ref.watch(anyworkClientProvider).sessionAgents(sessionId);
-      return observeClient(ref, source, (_) => ref.invalidateSelf());
+    .family<CanonicalClockState<AgentDirectoryState>?, String>((
+      ref,
+      sessionId,
+    ) {
+      final client = ref.watch(anyworkClientProvider);
+      observeClient(
+        ref,
+        client.sessionAgentRegistrations,
+        (_) => ref.invalidateSelf(),
+      );
+      final source = client.sessionAgentSource(sessionId);
+      return source == null
+          ? null
+          : observeClient(ref, source, (_) => ref.invalidateSelf());
     });

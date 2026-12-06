@@ -244,7 +244,8 @@ HeaderView headerView(Ref ref) {
     sessionId: root?.sessionId,
     agents: root == null
         ? const []
-        : ref.watch(sessionAgentsProvider(root.sessionId))?.values ?? const [],
+        : ref.watch(sessionAgentsProvider(root.sessionId))?.value?.values ??
+              const [],
   );
   final workspaceRows = [
     if (root != null && root.isRootRow) root,
@@ -303,7 +304,7 @@ AgentWorkspaceView? conversationWorkspace(
     );
   }
   final agents =
-      ref.watch(sessionAgentsProvider(row.sessionId))?.values ??
+      ref.watch(sessionAgentsProvider(row.sessionId))?.value?.values ??
       const <StudioAgentView>[];
   final settings = ref.watch(settingsStoreProvider);
   final canonical = settings.canonical;

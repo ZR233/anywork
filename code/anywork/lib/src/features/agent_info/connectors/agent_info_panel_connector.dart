@@ -42,7 +42,7 @@ class NativeAgentInfoPanelConnector extends ConsumerWidget {
     );
     final agents = sessionId == null
         ? null
-        : ref.watch(sessionAgentsProvider(sessionId));
+        : ref.watch(sessionAgentsProvider(sessionId))?.value;
     return _AgentInfoQuery(
       request: (client, threadId, metadata),
       read: () => client.readThreadAgentInfo(threadId),

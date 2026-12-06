@@ -39,7 +39,8 @@ import 'stores/bots_store.dart';
 import 'stores/bots_send_store.dart';
 import 'stores/child_interaction_store.dart';
 import 'update_client.dart';
-import 'stores/domain_sync.dart' show typedCommandFailure;
+import 'stores/canonical_clock.dart';
+import 'stores/domain_sync.dart' show DomainSyncStatus, typedCommandFailure;
 
 /// Application-instance owner. Providers borrow read models; navigation and exit
 /// change resource demand explicitly. No state is shared with another client.
@@ -515,18 +516,31 @@ class AnyworkClient {
     ],
   ).unresolved;
 
-  // Mirrors are created by actual session member demand and retired with it.
-  final _sessionAgents = <String, LatestValue<AgentDirectoryState?>>{};
+  final _sessionAgents =
+      <String, LatestValue<CanonicalClockState<AgentDirectoryState>>>{};
+  final _sessionAgentRegistrations = LatestValue<int>(0);
 
-  LatestValue<AgentDirectoryState?> sessionAgents(String sessionId) =>
-      _sessionAgents.putIfAbsent(sessionId, () => LatestValue(null));
+  ValueObservation<int> get sessionAgentRegistrations =>
+      _sessionAgentRegistrations;
+
+  ValueObservation<CanonicalClockState<AgentDirectoryState>>?
+  sessionAgentSource(String sessionId) => _sessionAgents[sessionId];
+
+  void admitSessionAgents(String sessionId) {
+    if (_sessionAgents.containsKey(sessionId)) return;
+    _sessionAgents[sessionId] = LatestValue(
+      const CanonicalClockState<AgentDirectoryState>(),
+    );
+    _sessionAgentRegistrations.publish(_sessionAgentRegistrations.value + 1);
+  }
 
   AgentDirectoryState? existingSessionAgents(String sessionId) =>
-      _sessionAgents[sessionId]?.value;
+      _sessionAgents[sessionId]?.value.value;
 
   StudioAgentView? observedAgent(String threadId) {
     for (final source in _sessionAgents.values) {
-      for (final agent in source.value?.values ?? const <StudioAgentView>[]) {
+      for (final agent
+          in source.value.value?.values ?? const <StudioAgentView>[]) {
         if (agent.threadId == threadId) return agent;
       }
     }
@@ -537,15 +551,23 @@ class AnyworkClient {
 
   void applySessionAgents(String sessionId, AgentDirectoryState state) {
     final source = _sessionAgents[sessionId];
-    if (source == null || (source.value?.revision ?? -1) > state.revision)
-      return;
-    source.publish(state);
+    if (source == null) return;
+    final next = source.value.applyRevision(state, state.revision);
+    if (next != source.value) source.publish(next);
+  }
+
+  void applySessionAgentsTransport(String sessionId, DomainSyncStatus sync) {
+    final source = _sessionAgents[sessionId];
+    if (source == null) return;
+    final next = source.value.withSync(sync);
+    if (next != source.value) source.publish(next);
   }
 
   void retireSessionAgents(String sessionId) {
     final source = _sessionAgents.remove(sessionId);
-    source?.publish(null);
-    source?.close();
+    if (source == null) return;
+    _sessionAgentRegistrations.publish(_sessionAgentRegistrations.value + 1);
+    source.close();
   }
 
   McpStore? existingMcpCatalog(McpScope scope) =>
@@ -1280,6 +1302,9 @@ class AnyworkClient {
 
   void _releaseMirrorsIfResolved() {
     if (!_closed || unresolvedResources.isNotEmpty) return;
+    for (final sessionId in List.of(_sessionAgents.keys)) {
+      retireSessionAgents(sessionId);
+    }
   }
 
   void _ensureOpen() {

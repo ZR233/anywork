@@ -106,7 +106,8 @@ final class ComposerProjections {
       sessionId: rootSessionId,
       agents: rootSessionId == null
           ? const []
-          : ref.watch(sessionAgentsProvider(rootSessionId))?.values ?? const [],
+          : ref.watch(sessionAgentsProvider(rootSessionId))?.value?.values ??
+                const [],
     );
     final storage = session.storage;
     return ComposerDockViewState(

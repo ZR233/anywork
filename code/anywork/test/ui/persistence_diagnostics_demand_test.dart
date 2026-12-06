@@ -7,6 +7,7 @@ import 'package:anywork/src/features/shell/shell_view.dart';
 import 'package:anywork/src/features/settings/settings_mcp_tab.dart';
 import 'package:anywork/src/features/settings/settings_scope.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/presentation/providers/project_store.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,8 +36,18 @@ void main() {
       sidebarSelectedRootThreadIdProvider,
       (_, _) {},
     );
+    final originalMembers = container.listen(
+      sessionAgentsProvider('thread-main'),
+      (_, _) {},
+    );
+    final alternateMembers = container.listen(
+      sessionAgentsProvider('thread-alt'),
+      (_, _) {},
+    );
     addTearDown(() async {
       root.close();
+      originalMembers.close();
+      alternateMembers.close();
       container.dispose();
       final report = await pumpClientFuture(
         tester,
@@ -59,6 +70,15 @@ void main() {
       () => root.read() == 'thread-main',
       'resolve root',
     );
+    await pumpClientUntil(
+      tester,
+      () => originalMembers.read()?.sync.phase == DomainSyncPhase.reconnecting,
+      'first member baseline failed',
+    );
+    expect(originalMembers.read()?.loaded, isFalse);
+    expect(originalMembers.read()?.value, isNull);
+    await tester.pump(const Duration(milliseconds: 260));
+
     await pumpClientUntil(
       tester,
       () =>
@@ -86,7 +106,7 @@ void main() {
       transport.openedTopics.where(
         (topic) => topic == const SessionAgentsTopic(sessionId: 'thread-main'),
       ),
-      hasLength(1),
+      hasLength(2),
     );
 
     await pumpClientFuture(
@@ -115,6 +135,18 @@ void main() {
       transport.openedTopics,
       isNot(contains(const AgentDirectoryTopic())),
     );
+    expect(alternateMembers.read()?.loaded, isTrue);
+    graph.setHostVisible(false);
+    await pumpClientUntil(
+      tester,
+      () =>
+          alternateMembers.read() == null &&
+          graph.client.channels
+                  .activeTopicRefCountViews()['sessionAgents:thread-alt'] ==
+              null,
+      'hidden mounted member view does not recreate a mirror',
+    );
+    expect(graph.client.sessionAgentSource('thread-alt'), isNull);
   });
 
   testWidgets('MCP settings only acquires its catalog while visible', (
@@ -366,6 +398,7 @@ final class _PersistenceTransport extends RecordingDemoTransport {
 final class _SuspendedGlobalDirectoryTransport extends RecordingDemoTransport {
   final globalDirectory = Completer<ProductTopicObservation>();
   final openedTopics = <ProductTopic>[];
+  var failFirstMembers = true;
 
   @override
   Future<ProductTopicObservation> openProductTopic(
@@ -374,6 +407,11 @@ final class _SuspendedGlobalDirectoryTransport extends RecordingDemoTransport {
   }) {
     openedTopics.add(topic);
     if (topic is AgentDirectoryTopic) return globalDirectory.future;
+    if (topic == const SessionAgentsTopic(sessionId: 'thread-main') &&
+        failFirstMembers) {
+      failFirstMembers = false;
+      return Future.error(StateError('fixture member baseline unavailable'));
+    }
     return super.openProductTopic(topic, resourceId: resourceId);
   }
 }

@@ -49,7 +49,7 @@ class StudioChannels {
       case SkillsTopic(:final workspaceId):
         _client.skills(workspaceId);
       case SessionAgentsTopic(:final sessionId):
-        _client.sessionAgents(sessionId);
+        _client.admitSessionAgents(sessionId);
       case SessionCostsTopic(:final sessionId):
         _client.sessionCosts(sessionId);
       case ChildInteractionsTopic(:final hostThreadId):
@@ -344,7 +344,9 @@ class StudioChannels {
         _client.project.applyProjectTransport(sync);
       case AgentDirectoryTopic():
         _client.project.applyAgentTransport(sync);
-      case ThreadDirectoryTopic() || SessionAgentsTopic():
+      case SessionAgentsTopic(:final sessionId):
+        _client.applySessionAgentsTransport(sessionId, sync);
+      case ThreadDirectoryTopic():
         break;
       case SettingsConfigTopic():
         _client.settings.applyConfigTransport(sync);
