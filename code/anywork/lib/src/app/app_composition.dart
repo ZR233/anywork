@@ -1,4 +1,5 @@
 import 'package:anywork_client/lifecycle.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show BaseHandler;
 
 import '../infrastructure/demo/statistics/demo_agent_statistics_port.dart';
 import '../infrastructure/demo/statistics/demo_statistics_feed.dart';
@@ -13,9 +14,15 @@ import 'frb_startup_host.dart';
 import 'studio_startup_host.dart';
 
 /// Production composition root. The only module that names FRB adapters.
-AppGraph createProductionAppGraph({ClientResourceTrace? resourceTrace}) {
+AppGraph createProductionAppGraph({
+  ClientResourceTrace? resourceTrace,
+  BaseHandler? bridgeHandler,
+}) {
   final root = ClientScope(owner: 'application', resourceTrace: resourceTrace);
-  final runtime = FrbRuntimeOwner(startupScope: root.child('startup'));
+  final runtime = FrbRuntimeOwner(
+    startupScope: root.child('startup'),
+    bridgeHandler: bridgeHandler,
+  );
   final content = root.child('transport-content');
   final progress = root.child('shutdown-progress');
   return AppGraph(

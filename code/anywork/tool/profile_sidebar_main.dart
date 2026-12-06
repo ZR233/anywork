@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:developer';
 import 'dart:io' show Platform;
+import 'dart:typed_data' show Uint8List;
 
 import 'package:anywork/main.dart' as application;
 import 'package:anywork/src/app/app_composition.dart';
@@ -10,6 +11,8 @@ import 'package:flutter/foundation.dart' show kProfileMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_driver/driver_extension.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show BaseHandler, NormalTask, SseCodec;
 
 /// Opt-in Native Profile application. The ordinary product has no probe or timer.
 void main() {
@@ -19,7 +22,9 @@ void main() {
   enableFlutterDriverExtension();
   final clock = Stopwatch()..start();
   final transitions = <Map<String, Object?>>[];
+  final startupWireBytes = <int>[];
   final graph = createProductionAppGraph(
+    bridgeHandler: _StartupHandler(startupWireBytes.add),
     resourceTrace: (id, scope, owner, ownership, phase) {
       transitions.add({
         'elapsedUs': clock.elapsedMicroseconds,
@@ -200,6 +205,7 @@ void main() {
               .toSet()
               .length,
           'topics': topics,
+          'startupWireBytes': startupWireBytes,
           'commandObservers': graph.client.threadCommands.source.observerCount,
           'selectedThread': graph.client.selection.state.selectedThreadId,
           'readyThread':
@@ -231,6 +237,47 @@ void main() {
   });
 
   application.bootstrapStudio(graph: graph);
+}
+
+final class _StartupHandler extends BaseHandler {
+  _StartupHandler(this.record);
+
+  final void Function(int) record;
+
+  @override
+  Future<S> executeNormal<S, E extends Object>(NormalTask<S, E> task) {
+    final codec = task.codec;
+    if (task.constMeta.debugName != 'read_studio_state' ||
+        codec is! SseCodec<S, E>) {
+      return super.executeNormal(task);
+    }
+    return super.executeNormal(
+      NormalTask<S, E>(
+        callFfi: task.callFfi,
+        codec: _StartupCodec(codec, record),
+        constMeta: task.constMeta,
+        argValues: task.argValues,
+        apiImpl: task.apiImpl,
+      ),
+    );
+  }
+}
+
+final class _StartupCodec<S, E extends Object> extends SseCodec<S, E> {
+  _StartupCodec(SseCodec<S, E> codec, this.record)
+    : super(
+        decodeSuccessData: codec.decodeSuccessData,
+        decodeErrorData: codec.decodeErrorData,
+      );
+
+  final void Function(int) record;
+
+  @override
+  S decodeObject(dynamic raw) {
+    final value = super.decodeObject(raw);
+    if (raw is Uint8List) record(raw.lengthInBytes);
+    return value;
+  }
 }
 
 Rect? globalRect(RenderObject? render) {

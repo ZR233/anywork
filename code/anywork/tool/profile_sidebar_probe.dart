@@ -311,6 +311,12 @@ Future<void> main(List<String> args) async {
           return state['selectedThread'] == expected &&
               state['readyThread'] == expected;
         });
+        final wireBytes =
+            (report['startup'] as Map)['startupWireBytes'] as List;
+        if (wireBytes.isEmpty ||
+            wireBytes.any((bytes) => bytes is! int || bytes <= 0)) {
+          throw StateError('The startup bridge response was not observed');
+        }
         report['memory'] = await memory();
         save();
         return;
