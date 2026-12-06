@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../../../l10n/app_localizations.dart';
 import '../../../../../../shared/typed_json.dart';
 import '../../../state/lsp_presentation.dart';
-import '../../../state/tool_data_artifact.dart';
+import '../../../state/tool_data_value.dart';
 import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_lsp_tool_view.dart';
 import '../../support/structured_tool_adapter.dart';
@@ -29,9 +29,6 @@ class LspQueryToolItem extends StructuredTimelineToolAdapter {
   @override
   TimelineToolBodyPolicy get bodyPolicy =>
       const TimelineToolBodyPolicy(readsStructuredOutput: true);
-
-  @override
-  bool get showsDeclaredPrefixInput => false;
 
   @override
   List<String> get targetFields => const ['filePath', 'query', 'languageId'];
@@ -174,29 +171,6 @@ class LspQueryToolItem extends StructuredTimelineToolAdapter {
       itemId: context.item.id,
       presentation: presentation,
       markdownBuilder: context.markdownBuilder,
-    );
-  }
-
-  @override
-  Widget buildWindowBody(
-    TimelineToolItemContext context,
-    String windowText, {
-    required bool isInput,
-    ToolAcceptanceProjection? acceptance,
-  }) {
-    if (isInput) {
-      return super.buildWindowBody(
-        context,
-        windowText,
-        isInput: true,
-        acceptance: acceptance,
-      );
-    }
-    return super.buildWindowBody(
-      context,
-      windowText,
-      isInput: false,
-      acceptance: acceptance,
     );
   }
 }

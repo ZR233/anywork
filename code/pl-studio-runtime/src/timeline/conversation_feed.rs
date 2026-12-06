@@ -10,11 +10,13 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use any_agent::thread::UsageSummary;
 
 use crate::history::HistoryReader;
+use crate::studio::store::StudioStore;
+use crate::{StudioError, StudioErrorCode, resource_store::ResourceWindow};
 
 use super::meta_bus::MetaEventBus;
 use super::models::{
-    BodyRef, BodyWindow, ConversationEvent, LiveStatusPhase, LiveStatusSnapshot,
-    SessionMetaSnapshot, TimelinePatch, WorkGroupMemberPage, WorkMemberDetail, WorkMemberRef,
+    ConversationEvent, LiveStatusPhase, LiveStatusSnapshot, SessionMetaSnapshot, TimelinePatch,
+    WorkGroupMemberPage, WorkMemberDetail, WorkMemberRef,
 };
 use super::session_detail::{SessionDetailKind, SessionDetailSnapshot, SessionDetailWindow};
 use super::timeline_layer::TimelineDataLayer;
@@ -105,6 +107,7 @@ impl SessionMetaLayer {
 }
 
 struct FeedInner {
+    store: StudioStore,
     thread_id: String,
     reader: Mutex<Option<HistoryReader>>,
     timeline: tokio::sync::Mutex<TimelineDataLayer>,
@@ -200,7 +203,8 @@ impl std::fmt::Debug for ConversationFeed {
 
 impl ConversationFeed {
     /// Opens a feed at a SQLite cut and follows its writer across cold and live transitions.
-    pub async fn open(
+    pub(crate) async fn open(
+        store: StudioStore,
         thread_id: impl Into<String>,
         reader: HistoryReader,
         mut bus_rx: watch::Receiver<Option<MetaEventBus>>,
@@ -231,6 +235,7 @@ impl ConversationFeed {
         ];
 
         let inner = Arc::new(FeedInner {
+            store,
             thread_id,
             reader: Mutex::new(Some(reader)),
             timeline: tokio::sync::Mutex::new(tl),
@@ -349,16 +354,30 @@ impl ConversationFeed {
         Ok(members)
     }
 
-    pub async fn read_body_window(
+    pub async fn read_resource_window(
         &self,
-        reference: &BodyRef,
+        resource_id: &str,
         offset: u64,
         max_bytes: u32,
-    ) -> Result<BodyWindow> {
-        let reader = self.history_reader()?;
-        let window =
-            TimelineDataLayer::read_body_window(&reader, reference, offset, max_bytes).await?;
-        self.ensure_active()?;
+    ) -> std::result::Result<ResourceWindow, StudioError> {
+        let retired = || {
+            StudioError::new(
+                StudioErrorCode::StaleRevision,
+                "ConversationFeed is closed or retired",
+                false,
+            )
+        };
+        let reader = self.history_reader().map_err(|_| retired())?;
+        let window = TimelineDataLayer::read_resource_window(
+            &self.inner.store,
+            Some(&reader),
+            self.thread_id(),
+            resource_id,
+            offset,
+            max_bytes,
+        )
+        .await?;
+        self.ensure_active().map_err(|_| retired())?;
         Ok(window)
     }
 
@@ -373,70 +392,23 @@ impl ConversationFeed {
         Ok(detail)
     }
 
-    pub async fn read_event_contents(
-        &self,
-        catalog: String,
-        cursor: Option<String>,
-        keys: Vec<String>,
-    ) -> Result<super::TimelineContentPage> {
-        let reader = self.history_reader()?;
-        let page = reader
-            .timeline_event_contents(catalog, cursor, keys)
-            .await?;
-        self.ensure_active()?;
-        Ok(page)
-    }
-
     pub async fn read_boundary_detail(&self, event_id: String) -> Result<super::TimelineItem> {
-        use crate::history::{
-            HistoryDemand, HistoryError, HistoryTimelineRole, decode_event_envelope,
-            resolve_event_data,
-        };
+        use crate::history::{HistoryDemand, HistoryError, HistoryTimelineRole};
         let reader = self.history_reader()?;
         let record = reader
             .read_event(
                 event_id,
                 HistoryDemand {
                     max_rows: 1,
-                    max_bytes: 64 * 1024,
+                    max_bytes: super::timeline_layer::TIMELINE_DEMAND_BYTES,
                 },
             )
             .await?;
         if record.timeline_role != HistoryTimelineRole::Boundary {
             return Err(HistoryError::InvalidCursor.into());
         }
-        let mut envelope = decode_event_envelope(&record)?;
-        const DATA_BUDGET: usize = 512 * 1024;
-        if envelope
-            .data_ref
-            .as_ref()
-            .is_some_and(|reference| reference.byte_length <= DATA_BUDGET as u64)
-        {
-            envelope.data = resolve_event_data(&reader, &envelope, DATA_BUDGET).await?;
-            envelope.data_ref = None;
-        }
-        let catalog = if envelope.content_catalog.is_some() {
-            let through = reader.head().await?;
-            let keys: &[&str] = if record.kind == crate::history::HistoryEventKind::PlanResolved {
-                &["plan.document", "plan.feedback"]
-            } else if envelope.meta.tool.is_some() {
-                &["tool.arguments", "tool.result", "tool.output-artifacts"]
-            } else {
-                &["body"]
-            };
-            envelope.bodies.extend(
-                reader
-                    .named_catalog_contents(&record, through, keys)
-                    .await?,
-            );
-            Some(reader.content_catalog_ref(&record, through)?)
-        } else {
-            None
-        };
         self.ensure_active()?;
-        Ok(super::decoder::decode_boundary_content(
-            &record, &envelope, catalog,
-        ))
+        Ok(super::decoder::decode_boundary_item(&record))
     }
 
     pub async fn reset_to_latest(&self, limit: u32) -> Result<TimelinePatch> {

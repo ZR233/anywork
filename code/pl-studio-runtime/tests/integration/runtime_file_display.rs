@@ -4,10 +4,9 @@ use anyhow::{Context, Result, ensure};
 use pl_provider_fixture::{Protocol, Step};
 use pl_studio_runtime::{
     ChatScope, ThreadWorkspaceMode,
-    history::{HistoryDemand, HistoryEventsQuery, HistoryTimelineRole, read_event_body_bytes},
+    history::{HistoryDemand, HistoryEventsQuery, HistoryTimelineRole},
     resource_store::RESOURCE_ID_PREFIX,
 };
-use pl_tool::file_display::saved_file_display_receipt;
 use serde_json::json;
 
 #[tokio::test]
@@ -142,7 +141,7 @@ async fn public_artifact(
     runtime: &pl_studio_runtime::StudioRuntime,
     thread: &str,
     turn: &str,
-) -> Result<(serde_json::Value, serde_json::Value)> {
+) -> Result<serde_json::Value> {
     let demand = HistoryDemand {
         max_rows: 128,
         max_bytes: 256 * 1024,
@@ -176,24 +175,13 @@ async fn public_artifact(
             ensure!(event.turn_id.as_deref() == Some(turn));
             ensure!(event.timeline_role == HistoryTimelineRole::Boundary);
             ensure!(value["data"]["invocation"]["presentationContract"] == "builtin.show_files@1");
-            let bytes = read_event_body_bytes(&reader, &event, "tool.output-artifacts", None)
-                .await?
-                .context("file display artifact manifest")?;
-            let artifacts: serde_json::Value = serde_json::from_slice(&bytes)?;
-            let artifact = artifacts
-                .as_array()
-                .context("artifact array")?
-                .iter()
-                .find(|item| item.get("fileDisplay").is_some())
-                .context("file display artifact")?;
-            ensure!(artifact.get("payload").is_none());
-            let data = artifacts
-                .as_array()
-                .context("artifact array")?
-                .iter()
-                .find_map(|item| item.get("toolData"))
-                .context("author program value")?;
-            return Ok((artifact.clone(), data.clone()));
+            ensure!(value.get("receiptRef").is_none());
+            ensure!(
+                value["files"].is_array(),
+                "typed public file result is missing"
+            );
+            let receipt = json!({"caption": value.get("caption"), "files": value["files"]});
+            return Ok(receipt);
         }
         anyhow::bail!("completed public tool original missing")
     }
@@ -315,11 +303,11 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
         let thread = started.thread.id;
         let turn = support::completed_prompt(&env.runtime, &thread, "display").await?;
         let live_artifact = public_artifact(&env.runtime, &thread, &turn.id).await?;
-        ensure!(live_artifact.1["caption"] == "selected files");
-        ensure!(live_artifact.1["files"][0]["resource"]["id"] == id);
+        ensure!(live_artifact["caption"] == "selected files");
+        ensure!(live_artifact["files"][0]["resource"]["resourceId"] == id);
         ensure!(
-            live_artifact.1["files"][1]["filename"] == "missing.txt"
-                && live_artifact.1["files"][1]["status"] == "failed"
+            live_artifact["files"][1]["filename"] == "missing.txt"
+                && live_artifact["files"][1]["status"] == "failed"
         );
         let requests = env.root_provider.recorded();
         for request in &requests {
@@ -392,13 +380,14 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
         for request in &requests[calls_before_read..] {
             assert_native_catalog(&request.body)?;
         }
-        let (archive_artifact, archive_data) =
-            public_artifact(&env.runtime, &thread, &archive_turn.id).await?;
-        let receipt =
-            saved_file_display_receipt(Some(&archive_artifact))?.context("archive file receipt")?;
-        ensure!(receipt.caption.is_none());
-        ensure!(receipt.files.len() == 3);
-        ensure!(archive_data["files"][0]["resource"]["id"] == id);
+        let archive_data = public_artifact(&env.runtime, &thread, &archive_turn.id).await?;
+        ensure!(archive_data["caption"].is_null());
+        ensure!(
+            archive_data["files"]
+                .as_array()
+                .is_some_and(|files| files.len() == 3)
+        );
+        ensure!(archive_data["files"][0]["resource"]["resourceId"] == id);
         ensure!(archive_data["files"][1]["status"] == "failed");
         ensure!(archive_data["files"][2]["status"] == "failed");
         ensure!(

@@ -7,7 +7,6 @@ import '../../../../presentation/view_models/timeline_session_owner.dart';
 import '../state/timeline_display_diagnostics.dart';
 import '../state/timeline_display_unit.dart';
 import '../state/timeline_image_resources.dart';
-import '../widgets/timeline_content_range_view.dart';
 import '../work_group/work_group_member_view.dart';
 import '../work_group/work_group_presentation.dart';
 import '../widgets/timeline_expanded_items.dart';
@@ -119,40 +118,38 @@ class _MembersState extends State<CompletionRunConnector>
       if (page == null) return const SizedBox.shrink();
       final next = page.next;
       final localizations = MaterialLocalizations.of(context);
-      return TimelineBodyReadIntent(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _members(page.members),
-            if (_previousCursors.isNotEmpty || next != null)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  IconButton(
-                    tooltip: localizations.previousPageTooltip,
-                    onPressed: _previousCursors.isEmpty
-                        ? null
-                        : () => setState(() {
-                            _cursor = _previousCursors.removeLast();
-                            _request();
-                          }),
-                    icon: const Icon(Icons.chevron_left),
-                  ),
-                  IconButton(
-                    tooltip: localizations.nextPageTooltip,
-                    onPressed: next == null
-                        ? null
-                        : () => setState(() {
-                            _previousCursors.add(_cursor);
-                            _cursor = next;
-                            _request();
-                          }),
-                    icon: const Icon(Icons.chevron_right),
-                  ),
-                ],
-              ),
-          ],
-        ),
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _members(page.members),
+          if (_previousCursors.isNotEmpty || next != null)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconButton(
+                  tooltip: localizations.previousPageTooltip,
+                  onPressed: _previousCursors.isEmpty
+                      ? null
+                      : () => setState(() {
+                          _cursor = _previousCursors.removeLast();
+                          _request();
+                        }),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                IconButton(
+                  tooltip: localizations.nextPageTooltip,
+                  onPressed: next == null
+                      ? null
+                      : () => setState(() {
+                          _previousCursors.add(_cursor);
+                          _cursor = next;
+                          _request();
+                        }),
+                  icon: const Icon(Icons.chevron_right),
+                ),
+              ],
+            ),
+        ],
       );
     },
   );
@@ -175,8 +172,6 @@ class _MembersState extends State<CompletionRunConnector>
               isCurrent: isCurrent,
               cursor: cursor,
             ),
-            readCatalog: (catalog, cursor) =>
-                widget.content.readEventContents(catalog, cursor: cursor),
             bodyBuilder: widget.bodyBuilder,
             monotonicMicros: widget.monotonicMicros,
             onContentLayout: widget.onContentLayout,

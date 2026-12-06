@@ -214,7 +214,6 @@ impl LiveProjection {
                 placement: &mut self.placement,
                 previews: &mut self.previews,
                 current_owner_id: self.owner_id.as_deref(),
-                history_database_id: self.database_id.as_deref(),
             },
         )?;
         let ProjectedContent {
@@ -233,7 +232,6 @@ impl LiveProjection {
                 placement: &mut self.placement,
                 previews: &mut self.previews,
                 current_owner_id: self.owner_id.as_deref(),
-                history_database_id: self.database_id.as_deref(),
             },
         )?;
         self.retire_effect_source(effect)?;

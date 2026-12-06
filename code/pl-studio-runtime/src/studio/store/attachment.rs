@@ -248,6 +248,28 @@ impl StudioStore {
         Ok(ordered)
     }
 
+    pub(crate) async fn attachment_resource(
+        &self,
+        thread_id: &str,
+        resource_id: &str,
+    ) -> Result<Option<crate::resource_store::ResourceContentRef>> {
+        let Some(digest) = resource_id.strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .list_thread_attachments(thread_id)
+            .await?
+            .iter()
+            .filter_map(attachment_content_ref)
+            .find(|reference| {
+                reference
+                    .resource_id
+                    .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
+                    == Some(digest)
+            }))
+    }
+
     pub(crate) async fn read_attachment_bytes(
         &self,
         thread_id: &str,
@@ -277,8 +299,7 @@ impl StudioStore {
                 return Err(crate::StudioError::invalid_argument("位置附件没有归档预览。").into());
             }
         };
-        let store =
-            crate::resource_store::FileResourceStore::new(self.session_resources_dir(thread_id)?);
+        let store = self.session_resources(thread_id)?;
         let reference = any_agent::context::ResourceReference::new(
             format!(
                 "{}{content_sha256}",
@@ -657,9 +678,36 @@ fn encode_jpeg(rgb: &image::RgbImage, quality: u8) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn attachment_content_ref(
+    record: &AttachmentRecord,
+) -> Option<crate::resource_store::ResourceContentRef> {
+    let (sha256, bytes, media_type) = match &record.storage {
+        AttachmentStorage::Snapshot {
+            content_sha256,
+            byte_size,
+            ..
+        } => (content_sha256, *byte_size, &record.media_type),
+        AttachmentStorage::Location {
+            preview: Some(preview),
+            ..
+        } => (
+            &preview.content_sha256,
+            preview.byte_size,
+            &preview.media_type,
+        ),
+        AttachmentStorage::Location { preview: None, .. } => return None,
+    };
+    Some(crate::resource_store::ResourceContentRef {
+        resource_id: format!("{}{sha256}", crate::resource_store::RESOURCE_ID_PREFIX),
+        bytes,
+        media_type: media_type.clone(),
+    })
+}
+
 pub(crate) fn thread_attachment(record: &AttachmentRecord) -> ThreadAttachment {
     ThreadAttachment {
         id: record.id.clone(),
+        resource_ref: attachment_content_ref(record),
         modality: record.modality.into(),
         media_type: record.media_type.clone(),
         filename: record.filename.clone(),

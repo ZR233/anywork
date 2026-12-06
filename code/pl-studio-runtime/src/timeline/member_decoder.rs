@@ -3,118 +3,37 @@
 
 use crate::ChatTerminalOutcome;
 use crate::history::{
-    EventPayloadEnvelope, HistoryBodyManifestEntry, HistoryBodyRole, HistoryEntityKind,
-    HistoryEntityState, HistoryEventKind, HistoryEventMeta, HistoryEventRecord,
-    decode_event_envelope,
+    EventPayloadEnvelope, HistoryEntityKind, HistoryEntityState, HistoryEventKind,
+    HistoryEventMeta, HistoryEventRecord, decode_event_envelope,
 };
 
-use super::models::{BodyRef, MemberHeadKind, WorkGroupMember, WorkMemberHead};
+use super::models::{MemberHeadKind, WorkGroupMember, WorkMemberHead};
+use crate::resource_store::ResourceContentRef;
+use serde_json::Value;
 
-pub(super) fn manifest_to_body_ref(
-    entry: &HistoryBodyManifestEntry,
-    _owner_event_id: &str,
-) -> Option<BodyRef> {
-    if let Some(reference) = &entry.reference {
-        return Some(BodyRef {
-            database_id: reference.database_id.clone(),
-            body_id: reference.body_id.clone(),
-            owner_event_id: reference.owner_event_id.clone(),
-            body_key: reference.body_key.clone(),
-            logical_key: (entry.key != reference.body_key).then(|| entry.key.clone()),
-            role: entry.role.clone(),
-            byte_length: entry.byte_length,
-            media_type: entry.media_type.clone(),
-            inline_text: entry.inline_text.clone(),
-        });
-    }
-    None
-}
-
-pub(crate) fn data_body_ref(reference: &crate::history::HistoryEventBodyRef) -> BodyRef {
-    BodyRef {
-        database_id: reference.database_id.clone(),
-        body_id: reference.body_id.clone(),
-        owner_event_id: reference.owner_event_id.clone(),
-        body_key: reference.body_key.clone(),
-        logical_key: None,
-        role: reference.body_key.clone(),
-        byte_length: reference.byte_length,
-        media_type: Some("application/json".into()),
-        inline_text: None,
-    }
-}
-
-pub(crate) fn manifest_content(entry: &HistoryBodyManifestEntry, owner_event_id: &str) -> BodyRef {
-    manifest_to_body_ref(entry, owner_event_id).unwrap_or_else(|| BodyRef {
-        database_id: String::new(),
-        body_id: String::new(),
-        owner_event_id: owner_event_id.to_owned(),
-        body_key: entry.key.clone(),
-        logical_key: None,
-        role: entry.role.clone(),
-        byte_length: entry.byte_length,
-        media_type: entry.media_type.clone(),
-        inline_text: Some(entry.inline_text.clone().unwrap_or_default()),
+pub(crate) fn named_content<'a>(
+    envelope: &'a EventPayloadEnvelope,
+    key: &str,
+) -> Option<&'a Value> {
+    envelope.fields.get(key).or_else(|| {
+        envelope
+            .fields
+            .get("content")
+            .and_then(|value| value.get(key))
     })
 }
 
-pub(super) fn manifest_bodies(
-    envelope: &EventPayloadEnvelope,
-    owner_event_id: &str,
-) -> Vec<BodyRef> {
-    envelope
-        .bodies
-        .iter()
-        .filter_map(|entry| manifest_to_body_ref(entry, owner_event_id))
-        .collect()
+pub(super) fn content_text(envelope: &EventPayloadEnvelope, key: &str) -> Option<String> {
+    named_content(envelope, key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
-pub(super) fn find_inline_text(
+pub(super) fn content_ref(
     envelope: &EventPayloadEnvelope,
-    roles: &[&str],
-    keys: &[&str],
-) -> Option<String> {
-    for key in keys {
-        if let Some(inline) = envelope
-            .bodies
-            .iter()
-            .find(|b| b.key == *key)
-            .and_then(|b| b.inline_text.as_ref())
-        {
-            return Some(inline.clone());
-        }
-    }
-    for role in roles {
-        let joined: Vec<&str> = envelope
-            .bodies
-            .iter()
-            .filter(|b| b.role == *role)
-            .filter_map(|b| b.inline_text.as_deref())
-            .collect();
-        if !joined.is_empty() {
-            return Some(joined.join(""));
-        }
-    }
-    None
-}
-
-pub(super) fn find_primary_body_ref(
-    envelope: &EventPayloadEnvelope,
-    owner_event_id: &str,
-    preferred_keys: &[&str],
-) -> Option<BodyRef> {
-    for key in preferred_keys {
-        if let Some(entry) = envelope.bodies.iter().find(|b| b.key == *key)
-            && let Some(r) = manifest_to_body_ref(entry, owner_event_id)
-        {
-            return Some(r);
-        }
-    }
-    envelope
-        .bodies
-        .iter()
-        .find(|b| b.role == HistoryBodyRole::Body.as_str())
-        .and_then(|b| manifest_to_body_ref(b, owner_event_id))
+    key: &str,
+) -> Option<ResourceContentRef> {
+    serde_json::from_value(named_content(envelope, key)?.clone()).ok()
 }
 
 pub(crate) fn outcome_label(state: &HistoryEntityState) -> &'static str {
@@ -159,21 +78,26 @@ fn decode_reasoning_member(
     entity_id: String,
     occurred_at_ms: Option<i64>,
 ) -> WorkGroupMember {
-    let text = find_inline_text(envelope, &[HistoryBodyRole::Body.as_str()], &["body"])
+    let text = content_text(envelope, "text")
+        .or_else(|| content_text(envelope, "part.reasoningText.0"))
         .unwrap_or_default();
-    let summary = find_inline_text(
-        envelope,
-        &[HistoryBodyRole::ReasoningSummary.as_str()],
-        &["part.summaryText.0"],
-    )
-    .unwrap_or_else(|| text.chars().take(120).collect());
-    let body_ref = find_primary_body_ref(envelope, &record.event_id, &["body"]);
+    let summary = envelope
+        .head
+        .as_ref()
+        .and_then(|head| head.preview.as_ref())
+        .and_then(|preview| preview["summary"].as_str())
+        .map(str::to_owned)
+        .or_else(|| content_text(envelope, "part.summaryText.0"))
+        .unwrap_or_else(|| text.chars().take(120).collect());
+    let content_ref =
+        content_ref(envelope, "text").or_else(|| content_ref(envelope, "part.reasoningText.0"));
     WorkGroupMember::Reasoning {
         id: entity_id,
         seq: record.seq,
         text,
         summary,
-        body_ref,
+        content_ref,
+        payload_json: record.payload_json.clone(),
         outcome: reasoning_outcome(&record.kind, &envelope.meta.state, &envelope.data).to_owned(),
         started_at_ms: envelope.meta.started_at.or(occurred_at_ms),
         finished_at_ms: envelope.meta.finished_at,
@@ -194,16 +118,8 @@ fn decode_tool_call_member(
     let (call_id, tool_name) = tool_identity(record, &envelope.meta, &entity_id);
     let call_id = call_id.to_owned();
     let tool_name = tool_name.to_owned();
-    let arguments = find_inline_text(
-        envelope,
-        &[HistoryBodyRole::ToolArguments.as_str()],
-        &["tool.arguments"],
-    );
-    let result_preview = find_inline_text(
-        envelope,
-        &[HistoryBodyRole::ToolOutput.as_str()],
-        &["tool.result"],
-    );
+    let arguments = content_text(envelope, "arguments");
+    let result_preview = content_text(envelope, "result");
     let wait_json = envelope
         .data
         .get("wait")
@@ -229,7 +145,7 @@ fn decode_tool_call_member(
         arguments,
         result_preview,
         payload_json: record.payload_json.clone(),
-        bodies: manifest_bodies(envelope, &record.event_id),
+
         wait_json,
         started_at_ms: envelope.meta.started_at.or(occurred_at_ms),
         finished_at_ms: envelope.meta.finished_at,
@@ -329,7 +245,7 @@ fn decode_file_change_member(
             .unwrap_or_else(|| file_label(&envelope.data))
             .to_owned(),
         payload_json: record.payload_json.clone(),
-        bodies: manifest_bodies(envelope, &record.event_id),
+
         occurred_at_ms,
     }
 }
@@ -761,7 +677,7 @@ pub(crate) fn merge_work_member_list_head(previous: &mut WorkMemberHead, mut nex
 }
 
 /// Decodes one `HistoryEventRecord` into a `WorkGroupMember`. Returns `None` when the record
-/// has no valid `anywork.event/1` envelope or represents a non-member entity kind.
+/// has no valid `anywork.event/3` envelope or represents a non-member entity kind.
 #[must_use]
 pub fn decode_work_group_member(record: &HistoryEventRecord) -> Option<WorkGroupMember> {
     decode_member(record, &decode_event_envelope(record).ok()?, None)
@@ -773,17 +689,6 @@ pub(crate) fn decode_history_work_member(
     id: &str,
 ) -> Option<WorkGroupMember> {
     decode_member(record, envelope, Some(id))
-}
-
-/// Named content expected by the existing card adapters.
-pub(crate) fn work_card_content_keys(member: &WorkGroupMember) -> &'static [&'static str] {
-    match member {
-        WorkGroupMember::ToolCall { .. } => {
-            &["tool.arguments", "tool.result", "tool.output-artifacts"]
-        }
-        WorkGroupMember::FileChange { .. } => &["body"],
-        _ => &[],
-    }
 }
 
 fn decode_member(
@@ -835,8 +740,14 @@ fn decode_member(
     }
 }
 
+fn payload_has_field(payload: &str, key: &str) -> bool {
+    serde_json::from_str::<Value>(payload)
+        .ok()
+        .is_some_and(|value| value.get(key).is_some())
+}
+
 /// Merges an incoming `WorkGroupMember` update into an existing folded member entry,
-/// preserving initial discovery fields (`started_at_ms`, `arguments`, `bodies`, etc.).
+/// preserving initial discovery fields (`started_at_ms`, `arguments`, etc.).
 pub fn merge_work_group_member(existing: &mut WorkGroupMember, incoming: WorkGroupMember) {
     if matches!(incoming, WorkGroupMember::Fallback { .. })
         && !matches!(existing, WorkGroupMember::Fallback { .. })
@@ -855,7 +766,6 @@ pub fn merge_work_group_member(existing: &mut WorkGroupMember, incoming: WorkGro
                 arguments,
                 result_preview,
                 payload_json,
-                bodies,
                 wait_json,
                 started_at_ms,
                 finished_at_ms,
@@ -871,7 +781,6 @@ pub fn merge_work_group_member(existing: &mut WorkGroupMember, incoming: WorkGro
                 arguments: new_args,
                 result_preview: new_res,
                 payload_json: new_payload,
-                bodies: new_bodies,
                 wait_json: new_wait,
                 started_at_ms: new_start,
                 finished_at_ms: new_end,
@@ -892,28 +801,13 @@ pub fn merge_work_group_member(existing: &mut WorkGroupMember, incoming: WorkGro
             if !new_summary.is_empty() {
                 *summary = new_summary;
             }
-            for (inline, incoming_text, key) in [
-                (arguments, new_args, "tool.arguments"),
-                (result_preview, new_res, "tool.result"),
-            ] {
-                if incoming_text.is_some() {
-                    *inline = incoming_text;
-                    bodies.retain(|body| body.content_key() != key);
-                } else if new_bodies.iter().any(|body| body.content_key() == key) {
-                    *inline = None;
-                }
+            if new_args.is_some() || payload_has_field(&new_payload, "arguments") {
+                *arguments = new_args;
+            }
+            if new_res.is_some() || payload_has_field(&new_payload, "result") || new_end.is_some() {
+                *result_preview = new_res;
             }
             *payload_json = new_payload;
-            for body in new_bodies {
-                if let Some(existing_body) = bodies
-                    .iter_mut()
-                    .find(|existing_body| existing_body.content_key() == body.content_key())
-                {
-                    *existing_body = body;
-                } else {
-                    bodies.push(body);
-                }
-            }
             if new_wait.is_some() {
                 *wait_json = new_wait;
             }

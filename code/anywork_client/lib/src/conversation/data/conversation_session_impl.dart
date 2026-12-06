@@ -477,22 +477,6 @@ final class _ObservedFeed implements ConversationFeedHandle {
   }
 
   @override
-  Future<TimelineContentPage> readEventContents({
-    required String catalog,
-    String? cursor,
-    List<String> keys = const [],
-  }) async {
-    if (owner._retired) throw const ClientResourceClosed();
-    final page = await native.readEventContents(
-      catalog: catalog,
-      cursor: cursor,
-      keys: keys,
-    );
-    if (owner._retired) throw const ClientResourceClosed();
-    return page;
-  }
-
-  @override
   Future<TimelineItem> readBoundaryDetail({required String eventId}) async {
     if (owner._retired) throw const ClientResourceClosed();
     final item = await native.readBoundaryDetail(eventId: eventId);
@@ -501,12 +485,14 @@ final class _ObservedFeed implements ConversationFeedHandle {
   }
 
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
-  }) => native.readBodyWindow(
-    reference: reference,
+  }) => native.readResourceWindow(
+    threadId: threadId,
+    resourceId: resourceId,
     offset: offset,
     maxBytes: maxBytes,
   );

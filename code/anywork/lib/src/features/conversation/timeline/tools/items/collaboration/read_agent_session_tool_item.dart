@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
@@ -72,6 +74,29 @@ class ReadAgentSessionToolItem extends StructuredTimelineToolAdapter {
       return toolAgentResult(l10n, result);
     }
     final values = <ToolDetailValue>[];
+    // Both providers return an already-bounded window. A resident ACP
+    // item has no archived resource authority; don't synthesize an ID for it.
+    if (result['window'] case final Map window) {
+      final text = switch ((window['text'], window['bytesBase64'])) {
+        (final String value, _) => value,
+        (null, final String value) => utf8.decode(
+          base64Decode(value),
+          allowMalformed: true,
+        ),
+        _ => null,
+      };
+      if (text != null) {
+        values.add(
+          ToolDetailText(l10n.timelineToolDetailContent, text, code: true),
+        );
+      }
+    }
+    if (result['event'] case final Map event) {
+      final payload = event['payload'];
+      if ((payload is Map ? payload['text'] : null) case final String text) {
+        values.add(ToolDetailText(l10n.timelineToolDetailContent, text));
+      }
+    }
     final items = result['items'];
     if (items is List) {
       values.add(
@@ -137,15 +162,8 @@ class ReadAgentSessionToolItem extends StructuredTimelineToolAdapter {
       if (summary != null) {
         results.add(ToolDetailText(l10n.timelineToolDetailSummary, summary));
       }
-      final bodies = envelope['bodies'];
-      if (bodies is List) {
-        for (final body in bodies) {
-          final bodyMap = jsonObject(body);
-          final text = jsonStringValue(bodyMap['inlineText']);
-          if (text != null) {
-            results.add(ToolDetailText(l10n.timelineToolDetailMessage, text));
-          }
-        }
+      if (envelope['text'] case final String text) {
+        results.add(ToolDetailText(l10n.timelineToolDetailMessage, text));
       }
     }
     for (final (key, label) in [

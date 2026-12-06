@@ -34,7 +34,9 @@ Future<TimelineFilesPresentation?> acpFileDisplay(
       .read(anyworkClientProvider)
       .readAcpFileDisplay(threadId, displayId);
   if (raw == null || raw.isEmpty) return null;
-  return TimelineFilesPresentation.fromReceipt(raw);
+  return TimelineFilesPresentation.fromAcpReceipt(
+    jsonDecode(raw) as Map<String, Object?>,
+  );
 }
 
 const int _maxSafeExternalUrlBytes = 8 * 1024;

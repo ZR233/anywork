@@ -439,7 +439,7 @@ impl StudioThreadFactory {
                 ));
             }
         }
-        let resources = crate::resource_store::FileResourceStore::new(
+        let resources = self.services.store.resources_at(
             self.services
                 .store
                 .session_resources_dir_for(&thread.workspace_id, &thread.id)

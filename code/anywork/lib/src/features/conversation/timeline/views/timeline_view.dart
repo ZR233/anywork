@@ -17,12 +17,9 @@ import '../../composer/views/composer_submission_status.dart';
 import '../../../../shared/latest_scroll.dart';
 import '../state/chat_item_presentation.dart';
 import '../state/timeline_display_unit.dart';
-import '../state/timeline_feed_projection.dart';
-import '../connectors/timeline_feed_body_connector.dart';
 import '../state/timeline_ui_controllers.dart';
 import '../state/timeline_view_state.dart';
 import '../../../../shared/studio_markdown.dart';
-import '../widgets/timeline_event_content.dart';
 import '../widgets/chat_item_view.dart';
 
 typedef CanonicalPresentationBuilder = Widget Function(
@@ -323,8 +320,7 @@ class _TimelineViewState extends State<TimelineView> {
           if (isRemoved == true) {
             return const SizedBox.shrink();
           }
-          if (timelineFeedItemOf(message)?.deferred == null &&
-              chatItemPresentationOf(message)?.isKnownEmptyText == true) {
+          if (chatItemPresentationOf(message)?.isKnownEmptyText == true) {
             return const SizedBox.shrink();
           }
           return ChatMessage(
@@ -370,93 +366,8 @@ class _TimelineViewState extends State<TimelineView> {
       isDisplayActive: widget.isDisplayActive,
       groupMembersBuilder: widget.groupMembersBuilder,
     );
-    final original =
+    final rendered =
         widget.canonicalPresentationBuilder?.call(item, render) ?? render(item);
-    final model = timelineFeedItemOf(message);
-    final deferred = model?.deferred;
-    final Widget rendered;
-    if (model != null && deferred != null) {
-      rendered = TimelineVisibleRead<TimelineItem>(
-        key: ValueKey(deferred),
-        pending: Column(
-          children: [
-            if (model is TimelineUserMessage || model is TimelineAssistantText)
-              original,
-            const LinearProgressIndicator(minHeight: 1),
-          ],
-        ),
-        read: (feed, current) async {
-          final read = feed.readBoundaryDetail;
-          if (read == null) {
-            throw StateError('Boundary detail reader unavailable');
-          }
-          final resolved = await read(deferred.eventId);
-          if (!current() ||
-              resolved.id != model.id ||
-              resolved.seq != model.seq ||
-              (resolved.deferred != null &&
-                  resolved.deferred!.eventId != deferred.eventId)) {
-            throw StateError(
-              'Boundary detail no longer matches the visible event',
-            );
-          }
-          return resolved;
-        },
-        builder: (resolved) {
-          final presentation = chatItemPresentationOf(
-            timelineFeedMessage(resolved),
-          )!;
-          final rendered = render(presentation);
-          final content = resolved.deferred;
-          if (content == null) return rendered;
-          final visibleBodies = {
-            for (final body in presentation.bodies) ?body.feedReference,
-          };
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              rendered,
-              if (content.dataRef case final reference?
-                  when resolved is! TimelineStandaloneTool)
-                timelineContentWindow(
-                  item.id,
-                  reference,
-                  context.l10n.timelineMemberData,
-                ),
-              if (content.catalog case final catalog?)
-                Builder(
-                  builder: (context) {
-                    final feed = TimelineFeedContent.of(context);
-                    return TimelineContentPager<TimelineContentPage>(
-                      key: ValueKey(catalog),
-                      label: context.l10n.timelineMemberContentDirectory,
-                      read: (cursor) async {
-                        final read = feed?.readEventContents;
-                        if (read == null || !(feed?.isActive() ?? false)) {
-                          throw StateError('Event contents reader unavailable');
-                        }
-                        return read(catalog, cursor: cursor);
-                      },
-                      next: (page) => page.next,
-                      entries: (page) => [
-                        for (final body in page.contents)
-                          if (!visibleBodies.contains(body))
-                            timelineContentWindow(
-                              item.id,
-                              body,
-                              body.logicalKey ?? body.bodyKey,
-                            ),
-                      ],
-                    );
-                  },
-                ),
-            ],
-          );
-        },
-      );
-    } else {
-      rendered = original;
-    }
     if (!promptBubble) return rendered;
     return Align(
       alignment: AlignmentDirectional.centerEnd,

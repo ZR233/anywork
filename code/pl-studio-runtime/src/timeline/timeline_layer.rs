@@ -3,22 +3,23 @@
 //! strictly on `Boundary` (`timeline_role = 2`), independently of live status or persistence.
 
 use anyhow::Result;
-use base64::Engine as _;
 
 use crate::history::{
     HistoryCut, HistoryDemand, HistoryEventKind, HistoryEventRecord, HistoryReader,
     HistoryTimelineEntry, HistoryTimelinePage, HistoryTimelineRole,
 };
+use crate::resource_store::{RESOURCE_ID_PREFIX, ResourceContentRef, ResourceWindow};
+use crate::studio::store::StudioStore;
+use crate::{StudioError, StudioErrorCode};
 
 use super::decoder::{WorkGroupSummary, decode_boundary_item};
 use super::models::{
-    BodyRef, BodyWindow, ConversationEvent, TimelineItem, TimelinePatch, WorkGroupMemberPage,
-    WorkMemberDetail, WorkMemberRef,
+    ConversationEvent, TimelineItem, TimelinePatch, WorkGroupMemberPage, WorkMemberDetail,
+    WorkMemberRef,
 };
 
 pub const DEFAULT_TIMELINE_PAGE_ROWS: u32 = 64;
 pub const TIMELINE_DEMAND_BYTES: u32 = 1024 * 1024;
-pub const BODY_CHUNK_READ_BYTES: u32 = 64 * 1024;
 
 fn demand(max_rows: u32) -> HistoryDemand {
     HistoryDemand {
@@ -134,43 +135,77 @@ impl TimelineDataLayer {
         Ok(reader.work_member_detail(reference, cursor).await?)
     }
 
-    /// Reads one bounded 64 KiB body chunk window (seamlessly merging `Pending` + `history.sqlite`).
-    pub async fn read_body_window(
-        reader: &HistoryReader,
-        body_ref: &BodyRef,
+    /// Reads a window only after resolving a committed visible event or an owned attachment.
+    pub(crate) async fn read_resource_window(
+        store: &StudioStore,
+        reader: Option<&HistoryReader>,
+        thread_id: &str,
+        resource_id: &str,
         offset: u64,
         max_bytes: u32,
-    ) -> Result<BodyWindow> {
-        let clamped = max_bytes.clamp(1, BODY_CHUNK_READ_BYTES);
-        let window = reader
-            .read_body(
-                crate::history::HistoryEventBodyRef {
-                    database_id: body_ref.database_id.clone(),
-                    body_id: body_ref.body_id.clone(),
-                    owner_event_id: body_ref.owner_event_id.clone(),
-                    body_key: body_ref.body_key.clone(),
-                    byte_start: 0,
-                    byte_length: body_ref.byte_length,
-                },
-                offset,
-                clamped,
+    ) -> std::result::Result<ResourceWindow, StudioError> {
+        let valid = resource_id
+            .strip_prefix(RESOURCE_ID_PREFIX)
+            .is_some_and(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            });
+        if !valid {
+            return Err(StudioError::invalid_argument("Invalid resource ID"));
+        }
+
+        let unavailable = || {
+            StudioError::new(
+                StudioErrorCode::NotFound,
+                "Resource is not visible to this thread",
+                false,
             )
-            .await?;
-        let eof = window.offset.saturating_add(window.bytes.len() as u64) >= window.total_length;
-        let (text, bytes_base64) = match String::from_utf8(window.bytes) {
-            Ok(text) => (Some(text), None),
-            Err(error) => (
-                None,
-                Some(base64::engine::general_purpose::STANDARD.encode(error.as_bytes())),
-            ),
         };
-        Ok(BodyWindow {
-            offset: window.offset,
-            text,
-            bytes_base64,
-            total_bytes: window.total_length,
-            eof,
-        })
+        let storage = || {
+            StudioError::new(
+                StudioErrorCode::Internal,
+                "Could not read thread resource",
+                false,
+            )
+        };
+        let mut reference = match reader {
+            Some(reader) => reader
+                .timeline_resource(resource_id)
+                .await
+                .map_err(|_| storage())?,
+            None => None,
+        };
+        if reference.is_none() {
+            reference = store
+                .attachment_resource(thread_id, resource_id)
+                .await
+                .map_err(|_| storage())?;
+        }
+        if reference.is_none() {
+            reference = store
+                .find_acp_file_display_resource(thread_id, resource_id)
+                .await
+                .map_err(|_| storage())?
+                .as_ref()
+                .map(ResourceContentRef::from);
+        }
+        let reference = reference.ok_or_else(unavailable)?;
+        let resources = store.session_resources(thread_id).map_err(|_| storage())?;
+        let window = resources
+            .read_range(
+                resource_id,
+                Some(&reference.media_type),
+                offset,
+                max_bytes as usize,
+            )
+            .await
+            .map_err(|_| storage())?;
+        if window.total_bytes != reference.bytes {
+            return Err(storage());
+        }
+        Ok(window)
     }
 
     /// Applies the next committed history record.

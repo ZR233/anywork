@@ -125,6 +125,8 @@ class WebSearchToolItem extends StructuredTimelineToolAdapter {
       toolTextResult(l10n, result);
 
   @override
-  List<ToolDetailValue> artifacts(AppLocalizations l10n, String text) =>
-      toolWebArtifacts(l10n, text);
+  List<ToolDetailValue> decodeOutputArtifacts(
+    AppLocalizations l10n,
+    Object? value,
+  ) => toolWebArtifacts(l10n, value);
 }

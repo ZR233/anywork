@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/plan_history_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_feed_projection.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/views/question_receipt_view.dart';
@@ -132,18 +132,17 @@ void main() {
     (tester) async {
       final clipboard = _recordClipboard();
       final inline = receipt();
-      final bodies = {for (final body in inline.bodies) body.key: body.inline!};
-      final refs = [
+      final bodies = {
+        for (final field in inline.bodies) field.key: utf8.encode(field.text!),
+      };
+      final refs = {
         for (final entry in bodies.entries)
-          BodyRef(
-            databaseId: 'db',
-            ownerEventId: 'event',
-            bodyKey: entry.key,
-            bodyId: 'body-${entry.key}',
-            role: 'body',
-            byteLength: entry.value.length,
+          entry.key: ResourceContentRef(
+            resourceId: entry.key,
+            bytes: entry.value.length,
+            mediaType: 'text/plain',
           ),
-      ];
+      };
       final item = chatItemPresentationOf(
         timelineFeedMessage(
           TimelineStandaloneTool(
@@ -154,10 +153,14 @@ void main() {
             state: 'succeeded',
             summary: 'Question receipt',
             presentationContract: 'generic@1',
-            bodies: refs,
             payloadJson: jsonEncode({
-              'contract': 'anywork.event/1',
+              'contract': 'anywork.event/3',
+              'meta': {'entityId': inline.id},
               'type': inline.type,
+              'content': {
+                for (final entry in refs.entries)
+                  entry.key: resourceFields(entry.value),
+              },
               'data': inline.data,
             }),
           ),
@@ -169,24 +172,26 @@ void main() {
       await pumpReceipt(
         tester,
         item,
-        wrap: (child) => TimelineFeedContent(
-          identity: identity,
-          isActive: () => true,
-          readBodyWindow:
-              (reference, {required offset, required maxBytes}) async {
-                expect(reference.ownerEventId, 'event');
-                reads.add((reference.bodyKey, offset));
-                final bytes = bodies[reference.bodyKey]!;
-                final end = reference.bodyKey == pagedAnswer && offset == 0
-                    ? 5
-                    : bytes.length;
-                return BodyWindow(
-                  offset: offset,
-                  text: utf8.decode(bytes.sublist(offset, end)),
-                  totalBytes: bytes.length,
-                  eof: end == bytes.length,
-                );
-              },
+        wrap: (child) => TimelineResourceScope(
+          reader: (
+            generation: null,
+            identity: identity,
+            isActive: () => true,
+            readResourceWindow:
+                (reference, {required offset, required maxBytes}) async {
+                  reads.add((reference, offset));
+                  final bytes = bodies[reference]!;
+                  final end = reference == pagedAnswer && offset == 0
+                      ? 5
+                      : bytes.length;
+                  return ResourceWindow(
+                    offset: offset,
+                    text: utf8.decode(bytes.sublist(offset, end)),
+                    totalBytes: bytes.length,
+                    eof: end == bytes.length,
+                  );
+                },
+          ),
           child: child,
         ),
       );
@@ -519,13 +524,10 @@ void main() {
             id: 'plan-deferred',
             seq: 2,
             decision: 'approved',
-            documentRef: BodyRef(
-              databaseId: 'db',
-              ownerEventId: 'plan-event',
-              bodyKey: 'plan.document',
-              bodyId: 'body-plan-doc',
-              role: 'body',
-              byteLength: bytes.length,
+            documentRef: ResourceContentRef(
+              resourceId: 'plan.document',
+              bytes: bytes.length,
+              mediaType: 'text/plain',
             ),
           ),
         ),
@@ -533,19 +535,22 @@ void main() {
       await pumpReceipt(
         tester,
         deferredItem,
-        wrap: (child) => TimelineFeedContent(
-          identity: identity,
-          isActive: () => true,
-          readBodyWindow:
-              (reference, {required offset, required maxBytes}) async {
-                reads.add(reference.bodyKey);
-                return BodyWindow(
-                  offset: 0,
-                  text: doc,
-                  totalBytes: bytes.length,
-                  eof: true,
-                );
-              },
+        wrap: (child) => TimelineResourceScope(
+          reader: (
+            generation: null,
+            identity: identity,
+            isActive: () => true,
+            readResourceWindow:
+                (reference, {required offset, required maxBytes}) async {
+                  reads.add(reference);
+                  return ResourceWindow(
+                    offset: 0,
+                    text: doc,
+                    totalBytes: bytes.length,
+                    eof: true,
+                  );
+                },
+          ),
           child: child,
         ),
       );

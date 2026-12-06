@@ -1,10 +1,8 @@
 //! Bot history projection over the resident ACP owner. Tokens hold boundaries,
 //! not observer handles or a second copy of the transcript.
 
-use super::{
-    BodyRef, ChatScope, ReadDemand, ReadInput, StudioRuntime, acp, decode, encode, output,
-};
-use crate::timeline::BodyWindow;
+use super::{ChatScope, ReadDemand, ReadInput, StudioRuntime, acp, decode, encode, output};
+use crate::resource_store::ResourceWindow;
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use pl_acp::session::{
@@ -62,13 +60,6 @@ impl Cut {
 struct Before {
     cut: Cut,
     before: usize,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BodyKey {
-    cut: Cut,
-    entry: usize,
 }
 
 pub(super) fn event_id(resident: &acp::Resident, index: usize) -> Result<String> {
@@ -139,44 +130,6 @@ pub(super) fn read(
 ) -> Result<any_agent::tool::ToolOutput> {
     let read_scope = args.read_scope.as_deref().map(decode::<Cut>).transpose()?;
     let budget = demand.max_bytes as usize;
-    if let Some(reference) = args.body_ref {
-        let range = args.range.context("range is required for a bodyRef read")?;
-        let BodyKey { cut, entry } =
-            decode(&reference.body_id).context("invalid body reference")?;
-        cut.validate(resident)?;
-        if let Some(scope) = &read_scope {
-            ensure!(scope == &cut, "bodyRef belongs to another read scope");
-        }
-        ensure!(
-            reference.database_id == cut.generation
-                && reference.body_key == "body"
-                && reference.owner_event_id == event_id(resident, entry)?
-                && selected(&cut.scope),
-            "bodyRef belongs to another resident history scope"
-        );
-        let entry = runtime
-            .acp_history_entry(&resident.target, cut.sdk(), entry)
-            .map_err(acp::business_error)?;
-        ensure!(range.max_bytes > 0, "invalid body range");
-        let offset = usize::try_from(range.offset)?;
-        let body = entry_window(
-            &entry,
-            offset,
-            range.max_bytes.min(crate::timeline::BODY_CHUNK_READ_BYTES) as usize,
-        )?;
-        ensure!(
-            offset <= body.total,
-            "body range starts after the end of the entry"
-        );
-        ensure!(
-            reference.byte_length == body.total as u64,
-            "history body changed; read the item again"
-        );
-        return output(&json!({
-            "readScope": encode(&cut)?,
-            "window": body.into_window(),
-        }));
-    }
     if let Some(item) = args.item_id {
         let cut = match read_scope {
             Some(cut) => cut,
@@ -199,47 +152,27 @@ pub(super) fn read(
         let entry = runtime
             .acp_history_entry(&resident.target, cut.sdk(), index)
             .map_err(acp::business_error)?;
-        let body = entry_window(&entry, 0, budget.min(1024))?;
-        let token = encode(&cut)?;
-        let media_type = if is_plain_text(&entry) {
-            "text/plain"
-        } else {
-            "application/json"
-        };
-        let inline_text = (body.bytes.len() == body.total)
-            .then(|| String::from_utf8(body.bytes).expect("entry body is UTF-8"));
-        let body_id = encode(&BodyKey {
-            cut: cut.clone(),
-            entry: index,
-        })?;
-        let reference = BodyRef {
-            database_id: cut.generation,
-            body_id,
-            owner_event_id: item.clone(),
-            body_key: "body".into(),
-            logical_key: None,
-            role: "body".into(),
-            byte_length: body.total as u64,
-            media_type: Some(media_type.into()),
-            inline_text,
-        };
-        let mut manifest = json!({
-            "ownerEventId": item,
-            "entries": [{"ordinal": 0, "bodyKey": "body", "role": "body",
-                         "reference": reference, "mediaType": media_type}],
-            "next": null,
+        let (offset, max_bytes) = args.range.map_or((0, budget.min(1024)), |range| {
+            (
+                usize::try_from(range.offset).unwrap_or(usize::MAX),
+                range.max_bytes as usize,
+            )
         });
-        if serde_json::to_vec(&manifest)?.len() > budget {
-            manifest["entries"][0]["reference"]
-                .as_object_mut()
-                .expect("body reference")
-                .remove("inlineText");
-        }
+        let window = entry_window(
+            &entry,
+            offset,
+            max_bytes.clamp(1, crate::resource_store::RESOURCE_WINDOW_MAX_BYTES),
+        )?;
+        let value = json!({
+            "readScope": encode(&cut)?, "itemId": item,
+            "mediaType": if is_plain_text(&entry) { "text/plain" } else { "application/json" },
+            "window": window.into_window(),
+        });
         ensure!(
-            serde_json::to_vec(&manifest)?.len() <= budget,
-            "demand cannot fit the body manifest"
+            serde_json::to_vec(&value)?.len() <= budget,
+            "ACP entry window exceeds requested demand"
         );
-        return output(&json!({"readScope": token, "itemId": item, "manifest": manifest}));
+        return output(&value);
     }
 
     ensure!(
@@ -400,7 +333,7 @@ impl Write for ByteWindow {
 }
 
 impl ByteWindow {
-    fn into_window(self) -> BodyWindow {
+    fn into_window(self) -> ResourceWindow {
         let eof = self.offset + self.bytes.len() >= self.total;
         let (text, bytes_base64) = match String::from_utf8(self.bytes) {
             Ok(text) => (Some(text), None),
@@ -409,7 +342,7 @@ impl ByteWindow {
                 Some(base64::engine::general_purpose::STANDARD.encode(error.as_bytes())),
             ),
         };
-        BodyWindow {
+        ResourceWindow {
             offset: self.offset as u64,
             text,
             bytes_base64,

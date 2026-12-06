@@ -116,6 +116,7 @@ impl Cursor {
 enum Source {
     Native {
         history: crate::history::HistoryReader,
+        resources: crate::resource_store::FileResourceStore,
         thread_id: String,
         last_cut: Option<crate::history::HistoryCut>,
         thread: Option<Box<any_agent::thread::AgentHost>>,
@@ -140,6 +141,7 @@ impl Source {
             Self::Native {
                 history,
                 last_cut,
+                resources,
                 thread_id,
                 thread,
                 ..
@@ -161,6 +163,7 @@ impl Source {
                 };
                 let page = crate::studio::history_delivery::reports(
                     history,
+                    resources,
                     thread_id,
                     pivot,
                     pivot.is_some(),
@@ -371,6 +374,10 @@ impl super::agents::StudioAgentHost {
                     .await
                     .map_err(service)?;
                 Source::Native {
+                    resources: services
+                        .store
+                        .session_resources(identity.thread_id.as_str())
+                        .map_err(service)?,
                     history,
                     thread_id: identity.thread_id.to_string(),
                     last_cut: None,

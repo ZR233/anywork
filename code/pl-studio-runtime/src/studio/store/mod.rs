@@ -1,7 +1,12 @@
 use sea_orm::DatabaseConnection;
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use crate::history::{HistoryLimits, HistoryStore};
+use crate::resource_store::FileResourceStore;
 use crate::studio::paths::StudioPaths;
 use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
 use crate::studio::storage::history_migration::{
@@ -41,6 +46,7 @@ pub struct StudioStore {
     attachment_locks: std::sync::Arc<attachment::AttachmentCatalogLocks>,
     history_admission: std::sync::Arc<tokio::sync::RwLock<()>>,
     paths: StudioPaths,
+    session_resource_stores: Arc<Mutex<HashMap<PathBuf, FileResourceStore>>>,
     legacy_retirements: std::sync::Arc<std::collections::BTreeSet<String>>,
     // Only the in-memory test store owns a temporary home. Drop recycles it after the
     // database fields above have closed their files.
@@ -276,6 +282,28 @@ impl StudioStore {
     }
 
     /// 每会话资源（工具持久化媒体等）根目录；与附件 blob 根同属一个会话目录。
+    pub(crate) fn session_resources(&self, thread_id: &str) -> anyhow::Result<FileResourceStore> {
+        Ok(self.resources_at(self.session_resources_dir(thread_id)?))
+    }
+
+    pub(crate) fn resources_at(&self, root: PathBuf) -> FileResourceStore {
+        let mut stores = self
+            .session_resource_stores
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        stores
+            .entry(root.clone())
+            .or_insert_with(|| FileResourceStore::new(root))
+            .clone()
+    }
+
+    pub(crate) fn forget_resources_at(&self, root: &std::path::Path) {
+        self.session_resource_stores
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(root);
+    }
+
     pub(crate) fn session_resources_dir(&self, thread_id: &str) -> anyhow::Result<PathBuf> {
         Ok(self.registered_session_paths(thread_id)?.resources_dir())
     }

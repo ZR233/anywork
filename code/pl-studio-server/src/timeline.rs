@@ -25,14 +25,12 @@ use pl_studio_runtime::history::HistoryReader;
 use pl_studio_runtime::{
     StudioError, StudioErrorCode, StudioErrorReason,
     history::{
-        HistoryAccountingHead, HistoryBodyPage, HistoryBodyWindow, HistoryBusinessPage, HistoryCut,
-        HistoryDemand, HistoryEventBodyRef, HistoryEventRecord, HistoryEventsPage,
-        HistoryEventsQuery, HistoryTimelinePage, HistoryWorkRangePage,
+        HistoryAccountingHead, HistoryBusinessPage, HistoryCut, HistoryDemand, HistoryEventRecord,
+        HistoryEventsPage, HistoryEventsQuery, HistoryTimelinePage, HistoryWorkRangePage,
     },
     timeline::{
-        BodyRef, BodyWindow, ConversationFeed, LiveStatusSnapshot, SessionDetailKind,
-        SessionDetailWindow, SessionMetaSnapshot, TimelineContentPage, TimelinePatch,
-        WorkGroupMemberPage, WorkMemberDetail, WorkMemberRef,
+        ConversationFeed, LiveStatusSnapshot, SessionDetailKind, SessionDetailWindow,
+        SessionMetaSnapshot, TimelinePatch, WorkGroupMemberPage, WorkMemberDetail, WorkMemberRef,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -721,24 +719,6 @@ pub(crate) struct HistoryEventRequest {
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct HistoryBodiesRequest {
-    event_id: String,
-    cursor: Option<String>,
-    #[schema(value_type = Object)]
-    demand: HistoryDemand,
-}
-
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct HistoryBodyRequest {
-    #[schema(value_type = Object)]
-    reference: HistoryEventBodyRef,
-    offset: u64,
-    max_bytes: u32,
-}
-
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HistoryCutRequest {
     #[schema(value_type = Object)]
     cut: HistoryCut,
@@ -878,50 +858,6 @@ pub(crate) async fn event(
         lease
             .history()?
             .read_event(request.event_id, request.demand)
-            .await?,
-    ))
-}
-
-#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/history/bodies",
-    operation_id = "thread.listHistoryBodies",
-    params(("thread_id" = String, Path), ("X-Anywork-Conversation" = String, Header)),
-    request_body = HistoryBodiesRequest,
-    responses(StudioApiErrors, (status = 200, body = Object)))]
-pub(crate) async fn bodies(
-    State(state): State<AppState>,
-    Path(thread_id): Path<String>,
-    headers: HeaderMap,
-    ApiJson(request): ApiJson<HistoryBodiesRequest>,
-) -> Result<Json<HistoryBodyPage>, ApiError> {
-    let lease = state
-        .timelines
-        .borrow(&thread_id, &headers, &state.shutdown)?;
-    Ok(Json(
-        lease
-            .history()?
-            .list_bodies(request.event_id, request.cursor, request.demand)
-            .await?,
-    ))
-}
-
-#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/history/body",
-    operation_id = "thread.readHistoryBody",
-    params(("thread_id" = String, Path), ("X-Anywork-Conversation" = String, Header)),
-    request_body = HistoryBodyRequest,
-    responses(StudioApiErrors, (status = 200, body = Object)))]
-pub(crate) async fn body(
-    State(state): State<AppState>,
-    Path(thread_id): Path<String>,
-    headers: HeaderMap,
-    ApiJson(request): ApiJson<HistoryBodyRequest>,
-) -> Result<Json<HistoryBodyWindow>, ApiError> {
-    let lease = state
-        .timelines
-        .borrow(&thread_id, &headers, &state.shutdown)?;
-    Ok(Json(
-        lease
-            .history()?
-            .read_body(request.reference, request.offset, request.max_bytes)
             .await?,
     ))
 }
@@ -1072,9 +1008,8 @@ pub(crate) struct FeedWorkMemberRequest {
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct FeedBodyRequest {
-    #[schema(value_type = Object)]
-    reference: BodyRef,
+pub(crate) struct ResourceWindowRequest {
+    resource_id: String,
     offset: u64,
     max_bytes: u32,
 }
@@ -1217,36 +1152,6 @@ pub(crate) async fn feed_work_member(
 
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct FeedEventContentsRequest {
-    catalog: String,
-    cursor: Option<String>,
-    #[serde(default)]
-    keys: Vec<String>,
-}
-
-#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/event-contents",
-    operation_id = "thread.readFeedEventContents",
-    params(("thread_id" = String, Path), ("feed_id" = String, Path)),
-    request_body = FeedEventContentsRequest,
-    responses(StudioApiErrors, (status = 200, body = Object)))]
-pub(crate) async fn feed_event_contents(
-    State(state): State<AppState>,
-    Path((thread_id, feed_id)): Path<(String, String)>,
-    ApiJson(request): ApiJson<FeedEventContentsRequest>,
-) -> Result<Json<TimelineContentPage>, ApiError> {
-    let lease = state
-        .timelines
-        .borrow_by_id(&thread_id, &feed_id, &state.shutdown)?;
-    Ok(Json(
-        lease
-            .feed()?
-            .read_event_contents(request.catalog, request.cursor, request.keys)
-            .await?,
-    ))
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FeedBoundaryDetailRequest {
     event_id: String,
 }
@@ -1269,25 +1174,42 @@ pub(crate) async fn feed_boundary_detail(
     ))
 }
 
-#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/body",
-    operation_id = "thread.readFeedBody",
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ResourceWindowResponse {
+    offset: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes_base64: Option<String>,
+    total_bytes: u64,
+    eof: bool,
+}
+
+#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/resource-window",
+    operation_id = "thread.readFeedResourceWindow",
     params(("thread_id" = String, Path), ("feed_id" = String, Path)),
-    request_body = FeedBodyRequest,
-    responses(StudioApiErrors, (status = 200, body = Object)))]
-pub(crate) async fn feed_body(
+    request_body = ResourceWindowRequest,
+    responses(StudioApiErrors, (status = 200, body = ResourceWindowResponse)))]
+pub(crate) async fn read_resource_window(
     State(state): State<AppState>,
     Path((thread_id, feed_id)): Path<(String, String)>,
-    ApiJson(request): ApiJson<FeedBodyRequest>,
-) -> Result<Json<BodyWindow>, ApiError> {
+    ApiJson(request): ApiJson<ResourceWindowRequest>,
+) -> Result<Json<ResourceWindowResponse>, ApiError> {
     let lease = state
         .timelines
         .borrow_by_id(&thread_id, &feed_id, &state.shutdown)?;
-    Ok(Json(
-        lease
-            .feed()?
-            .read_body_window(&request.reference, request.offset, request.max_bytes)
-            .await?,
-    ))
+    let window = lease
+        .feed()?
+        .read_resource_window(&request.resource_id, request.offset, request.max_bytes)
+        .await?;
+    Ok(Json(ResourceWindowResponse {
+        offset: window.offset,
+        text: window.text,
+        bytes_base64: window.bytes_base64,
+        total_bytes: window.total_bytes,
+        eof: window.eof,
+    }))
 }
 
 #[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/detail",
@@ -1390,6 +1312,44 @@ mod tests {
     use std::path::{Path as FsPath, PathBuf};
     use tokio_util::sync::CancellationToken;
 
+    #[test]
+    fn resource_window_wire_shape_is_strict_camel_case() -> serde_json::Result<()> {
+        use serde_json::json;
+
+        let request: ResourceWindowRequest = serde_json::from_value(json!({
+            "resourceId": "fixture", "offset": 4, "maxBytes": 32
+        }))?;
+        assert_eq!(
+            (
+                request.resource_id.as_str(),
+                request.offset,
+                request.max_bytes
+            ),
+            ("fixture", 4, 32)
+        );
+        for invalid in [
+            json!({"resource_id":"fixture","offset":4,"maxBytes":32}),
+            json!({"resourceId":"fixture","offset":4,"max_bytes":32}),
+            json!({"resourceId":"fixture","offset":4,"maxBytes":32,"threadId":"other"}),
+        ] {
+            assert!(serde_json::from_value::<ResourceWindowRequest>(invalid).is_err());
+        }
+        let response = ResourceWindowResponse {
+            offset: 4,
+            text: None,
+            bytes_base64: Some("AQI=".into()),
+            total_bytes: 6,
+            eof: true,
+        };
+        assert_eq!(
+            serde_json::to_value(response)?,
+            json!({
+                "offset":4, "bytesBase64":"AQI=", "totalBytes":6, "eof":true
+            })
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn registered_history_reader_returns_events_and_closes() -> anyhow::Result<()> {
         const FIXTURE: &str = "STUDIO_TIMELINE_READ_TEST_DIR";
@@ -1482,13 +1442,68 @@ mod tests {
     #[tokio::test]
     async fn http_work_group_pages_preserve_the_cut_and_close_with_the_feed() -> anyhow::Result<()>
     {
+        use pl_model::{
+            config::{AccountConfig, AccountId, ModelRouteConfig},
+            model::ModelDefinition,
+        };
+        use pl_studio_runtime::{StudioConfig, StudioConfigurationSource};
+
         let home = tempfile::tempdir()?;
-        let store = HistoryStore::open(
-            home.path().join("history.sqlite"),
-            "http-page",
-            HistoryLimits::default(),
-        )
-        .await?;
+        let studio_home = home.path().join("studio");
+        let project = home.path().join("project");
+        tokio::fs::create_dir(&project).await?;
+        // The fixture now creates a saved Thread through the product runtime.
+        // Give that preparation a local, credential-free binding; no prompt is submitted.
+        let account_id = AccountId::new("http-page-fixture")?;
+        let model_id = "http-page-fixture";
+        let mut config = StudioConfig::default_config()?;
+        config.models.accounts.clear();
+        config.models.accounts.insert(
+            account_id.clone(),
+            AccountConfig::from_explicit_models(
+                pl_model::protocol::providers::openai::compatible_endpoint(
+                    "http-page-fixture",
+                    "http://127.0.0.1:9",
+                ),
+                vec![ModelDefinition::compatible(model_id)],
+            ),
+        );
+        for route in config
+            .models
+            .routes
+            .values_mut()
+            .chain(config.mode_model_routes.values_mut())
+        {
+            *route = ModelRouteConfig {
+                account_id: account_id.clone(),
+                model_id: model_id.into(),
+                effort: None,
+            };
+        }
+        let options = || StudioRuntimeOptions {
+            host: StudioHostKind::Test,
+            configuration: StudioConfigurationSource::Transient(Box::new(config.clone())),
+            ..StudioRuntimeOptions::http_server(Some(studio_home.clone()))
+        };
+        let runtime = StudioRuntime::initialize(options()).await?;
+        let project = runtime.open_project(project).await?;
+        let thread_id = runtime.create_thread(&project.id, "HTTP page").await?.id;
+        runtime.shutdown_runtime().await?;
+
+        // This isolated Studio home has exactly one Workspace and one Session.
+        // Seed the real saved database with its runtime writer stopped.
+        let only_dir = |parent: &FsPath| -> anyhow::Result<PathBuf> {
+            let mut entries = std::fs::read_dir(parent)?;
+            let entry = entries.next().ok_or_else(|| {
+                anyhow::anyhow!("missing fixture directory in {}", parent.display())
+            })??;
+            anyhow::ensure!(entry.file_type()?.is_dir() && entries.next().is_none());
+            Ok(entry.path())
+        };
+        let workspace_dir = only_dir(&studio_home.join("data/workspaces"))?;
+        let session_dir = only_dir(&workspace_dir.join("sessions"))?;
+        let database = session_dir.join("history.sqlite");
+        let store = HistoryStore::open(&database, &thread_id, HistoryLimits::default()).await?;
         let work = |id: &str| {
             HistoryEvent::new(
                 id,
@@ -1499,27 +1514,16 @@ mod tests {
         };
         store.accept_batch(&[work("one"), work("two")]).await?;
         store.flush().await?;
-        let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
-            host: StudioHostKind::Test,
-            ..StudioRuntimeOptions::http_server(Some(home.path().join("studio")))
-        })
-        .await?;
+        store.close().await?;
+        let runtime = StudioRuntime::initialize(options()).await?;
         let state = AppState::new(runtime.clone(), CancellationToken::new());
-        let (_bus, updates) = tokio::sync::watch::channel(None);
-        let feed = ConversationFeed::open(
-            "http-page",
-            store.reader(),
-            updates,
-            pl_studio_runtime::timeline::SessionMetaLayer::empty("http-page").snapshot(),
-            1,
-        )
-        .await?;
+        let feed = runtime.open_conversation_feed(&thread_id, 1).await?;
         let owner = TimelineOwner::feed(
-            "http-page".into(),
+            thread_id.clone(),
             feed,
             state.streams.clone().try_acquire_owned()?,
         );
-        let feed_id = next_owner("feed", "http-page");
+        let feed_id = next_owner("feed", &thread_id);
         state
             .timelines
             .register(&state, feed_id.clone(), Arc::new(owner))
@@ -1527,7 +1531,7 @@ mod tests {
         let query = |cursor| {
             feed_work_group(
                 State(state.clone()),
-                Path(("http-page".into(), feed_id.clone())),
+                Path((thread_id.clone(), feed_id.clone())),
                 ApiJson(FeedWorkGroupRequest {
                     limit: Some(1),
                     cursor,
@@ -1539,6 +1543,7 @@ mod tests {
         let Json(first) = query(None).await.map_err(|error| error.0)?;
         assert_eq!(first.members[0].id(), "one");
         assert!(first.next.is_some());
+        let store = HistoryStore::open(&database, &thread_id, HistoryLimits::default()).await?;
         store.accept_batch(&[work("three")]).await?;
         store.flush().await?;
         let Json(second) = query(first.next.clone()).await.map_err(|error| error.0)?;
@@ -1551,7 +1556,7 @@ mod tests {
         let detail = |reference| {
             feed_work_member(
                 State(state.clone()),
-                Path(("http-page".into(), feed_id.clone())),
+                Path((thread_id.clone(), feed_id.clone())),
                 ApiJson(FeedWorkMemberRequest {
                     reference,
                     cursor: None,
@@ -1573,7 +1578,7 @@ mod tests {
 
         close_feed(
             State(state.clone()),
-            Path(("http-page".into(), feed_id.clone())),
+            Path((thread_id.clone(), feed_id.clone())),
         )
         .await
         .map_err(|error| error.0)?;

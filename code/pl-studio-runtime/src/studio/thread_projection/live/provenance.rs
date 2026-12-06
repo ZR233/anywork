@@ -4,9 +4,7 @@ use super::memory_budget::{RETAINED_ENTRY_OVERHEAD, RetainedBytes};
 use super::placement_window::PlacementWindow;
 use super::preview_cache::{LivePreview, PreviewCache};
 use super::{LIVE_ITEM_WINDOW, ProjectionError, completion_ready, history_millis};
-use crate::history::{
-    HistoryEvent, HistoryEventKind, HistoryOriginalInfo, HistoryTimelineRole, PendingBody,
-};
+use crate::history::{HistoryEvent, HistoryEventKind, HistoryOriginalInfo, HistoryTimelineRole};
 use crate::studio::runtime::chat_item::CompletionDraft;
 use crate::studio::runtime::chat_item::static_state;
 use crate::{
@@ -125,13 +123,12 @@ fn set_event_atom_columns(
 }
 
 #[derive(Copy, Clone)]
-struct HistoryEventStamp<'a> {
+struct HistoryEventStamp {
     run: RuntimeEpoch,
     recorded_at: i64,
-    database_id: &'a str,
 }
 
-impl HistoryEventStamp<'_> {
+impl HistoryEventStamp {
     fn emit_active_state_event(
         self,
         id: String,
@@ -144,11 +141,7 @@ impl HistoryEventStamp<'_> {
         let mut event = HistoryEvent::new(id, kind, HistoryTimelineRole::Hidden, self.recorded_at);
         set_event_atom_columns(&mut event, atom, self.run, occurred_at, None)?;
         crate::studio::runtime::chat_item::build_active_state_event(
-            &mut event,
-            atom,
-            item_type,
-            state,
-            self.database_id,
+            &mut event, atom, item_type, state,
         )
         .map_err(|error| ProjectionError::History(error.to_string()))?;
         Ok(event)
@@ -159,7 +152,6 @@ impl HistoryEventStamp<'_> {
         atom: &ChatAtom,
         draft: &CompletionDraft,
         message_id: Option<&str>,
-        extra_bodies: Vec<PendingBody>,
     ) -> Result<HistoryEvent, ProjectionError> {
         let mut event = HistoryEvent::new(
             draft.item_id.clone(),
@@ -183,14 +175,8 @@ impl HistoryEventStamp<'_> {
             original_kind: atom.kind,
             tool_name: atom.tool.as_ref().map(|tool| tool.name.clone()),
         });
-        crate::studio::runtime::chat_item::build_event_from_draft(
-            &mut event,
-            atom,
-            draft,
-            self.database_id,
-            extra_bodies,
-        )
-        .map_err(|error| ProjectionError::History(error.to_string()))?;
+        crate::studio::runtime::chat_item::build_event_from_draft(&mut event, atom, draft)
+            .map_err(|error| ProjectionError::History(error.to_string()))?;
         Ok(event)
     }
 }
@@ -369,7 +355,6 @@ pub(super) struct ProvenanceWindow<'a> {
     pub(super) placement: &'a mut PlacementWindow,
     pub(super) previews: &'a mut PreviewCache,
     pub(super) current_owner_id: Option<&'a str>,
-    pub(super) history_database_id: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -464,7 +449,6 @@ impl ProvenanceLedger {
             placement,
             previews,
             current_owner_id,
-            history_database_id,
         } = window;
         let recorded_at = history_millis(effect.committed_at)?;
         let audit_position = position(effect, 0)?;
@@ -668,7 +652,6 @@ impl ProvenanceLedger {
             crate::studio::runtime::chat_item::build_connection_event(
                 &mut history_event,
                 serde_json::Value::Object(data),
-                history_database_id.unwrap_or_default(),
             )
             .map_err(|error| ProjectionError::History(error.to_string()))?;
             staged.push((at, history_event));
@@ -782,21 +765,13 @@ impl ProvenanceLedger {
             placement,
             previews,
             current_owner_id,
-            history_database_id,
         } = window;
         let (mut staged, mut sources) = staged_changes;
         let current_owner_id = current_owner_id
             .ok_or_else(|| ProjectionError::History("missing runtime owner identity".into()))?
             .to_owned();
-        let history_database_id = history_database_id
-            .ok_or_else(|| ProjectionError::History("missing history database identity".into()))?
-            .to_owned();
         let recorded_at = history_millis(effect.committed_at)?;
-        let events = HistoryEventStamp {
-            run,
-            recorded_at,
-            database_id: &history_database_id,
-        };
+        let events = HistoryEventStamp { run, recorded_at };
 
         for (item_index, item) in items.iter().enumerate().filter(|(_, item)| {
             !completion_ready(item)
@@ -971,7 +946,6 @@ impl ProvenanceLedger {
                             &atom,
                             item,
                             cancel_requested,
-                            &history_database_id,
                         )
                         .map_err(|error| ProjectionError::History(error.to_string()))?;
                         staged.push((item_pos, history_event));
@@ -1046,7 +1020,7 @@ impl ProvenanceLedger {
                     },
                     &mut sources,
                 )?;
-                let history_event = events.emit_draft_event(&atom, draft, None, Vec::new())?;
+                let history_event = events.emit_draft_event(&atom, draft, None)?;
                 staged.push((terminal_position, history_event));
                 continue;
             }
@@ -1182,32 +1156,8 @@ impl ProvenanceLedger {
                     self.emitted_tool_stages.remove(&tool.call_id);
                 }
             }
-            let mut extra_bodies = Vec::new();
-            if let Some(tool) = &atom.tool
-                && let Some(task) = effect
-                    .tasks
-                    .iter()
-                    .find(|task| task.call_id == tool.call_id)
-                && let Some(delivery) = effect
-                    .deliveries
-                    .iter()
-                    .find(|delivery| delivery.call_id == tool.call_id)
-            {
-                let saved = crate::studio::storage::tool_task::body(task, delivery)
-                    .map_err(|error| ProjectionError::History(error.to_string()))?;
-                extra_bodies.push(PendingBody::new(
-                    saved.body_key,
-                    saved.role,
-                    saved.media_type,
-                    saved.bytes,
-                ));
-            }
-            let history_event = events.emit_draft_event(
-                &atom,
-                draft,
-                matched_message_id.as_deref(),
-                extra_bodies,
-            )?;
+            let history_event =
+                events.emit_draft_event(&atom, draft, matched_message_id.as_deref())?;
             staged.push((terminal_position, history_event));
         }
 

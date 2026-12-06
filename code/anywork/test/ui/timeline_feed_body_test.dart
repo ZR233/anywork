@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_range_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart';
@@ -15,13 +15,10 @@ import '../support/recording_demo_transport.dart';
 import '../support/test_app_lifecycle.dart';
 import '../support/test_statistics_feed.dart';
 
-const _reference = BodyRef(
-  databaseId: 'database',
-  bodyId: 'body',
-  ownerEventId: 'event',
-  bodyKey: 'body',
-  role: 'body',
-  byteLength: 7,
+const _reference = ResourceContentRef(
+  resourceId: 'resource',
+  bytes: 7,
+  mediaType: 'text/plain',
 );
 
 void main() {
@@ -58,13 +55,13 @@ void main() {
       );
       final feed = transport.feedFor('thread-main');
       var requests = 0;
-      feed.onReadBody = (_, offset, _) async {
+      feed.onReadResource = (_, _, offset, _) async {
         requests++;
         if (requests == 1) {
           throw StateError('body temporarily unavailable');
         }
         if (requests == 2) {
-          return const BodyWindow(
+          return const ResourceWindow(
             offset: 0,
             text: '你',
             totalBytes: 7,
@@ -72,8 +69,8 @@ void main() {
           );
         }
         return offset == 0
-            ? const BodyWindow(offset: 0, text: '你', totalBytes: 7, eof: false)
-            : const BodyWindow(
+            ? const ResourceWindow(offset: 0, text: '你', totalBytes: 7, eof: false)
+            : const ResourceWindow(
                 offset: 3,
                 text: 'tail',
                 totalBytes: 7,
@@ -87,44 +84,38 @@ void main() {
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
-            body: TimelineFeedContent(
-              identity: lease,
-              isActive: () => lease.canRead,
-              readBodyWindow: lease.readBodyWindow,
-              child: TimelineFeedBodyConnector(
-                itemId: 'row',
-                reference: _reference,
-                label: 'Deferred body',
-                witness: (_, child) => child,
+            body: TimelineResourceRangeView(
+              itemId: 'row',
+              field: 'body',
+              label: 'Deferred body',
+              resource: _reference,
+              reader: (
+                identity: lease,
+                generation: null,
+                isActive: () => lease.canRead,
+                readResourceWindow: lease.readResourceWindow,
               ),
             ),
           ),
         ),
       );
-      expect(feed.bodyRequests, isEmpty);
-      await tester.tap(
-        find.byKey(StudioDriverKeys.timelineContentOpen('row', 'body')),
-      );
+      expect(feed.resourceRequests, isEmpty);
+      await tester.tap(find.text('Deferred body'));
       await tester.pumpAndSettle();
-      expect(feed.bodyRequests.single.reference, _reference);
-      expect(feed.bodyRequests.single.offset, 0);
+      expect(feed.resourceRequests.single.resourceId, _reference.resourceId);
+      expect(feed.resourceRequests.single.offset, 0);
       expect(
         find.textContaining('body temporarily unavailable'),
         findsOneWidget,
       );
-      final disclosure = find.text('Deferred body');
-      await tester.tap(disclosure);
-      await tester.pumpAndSettle();
-      await tester.tap(disclosure);
+      await tester.tap(find.textContaining('body temporarily unavailable'));
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('Body window does not match its fixed reference'),
+        find.textContaining('Resource window does not match the requested interval'),
         findsOneWidget,
       );
       expect(find.text('你'), findsNothing);
-      await tester.tap(disclosure);
-      await tester.pumpAndSettle();
-      await tester.tap(disclosure);
+      await tester.tap(find.textContaining('Resource window does not match'));
       await tester.pumpAndSettle();
       expect(find.text('你'), findsOneWidget);
       String? copied;
@@ -152,17 +143,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('tail'), findsOneWidget);
       expect(next, findsNothing);
-      expect(feed.bodyRequests, [
-        (reference: _reference, offset: 0, maxBytes: 64 * 1024),
-        (reference: _reference, offset: 0, maxBytes: 64 * 1024),
-        (reference: _reference, offset: 0, maxBytes: 64 * 1024),
-        (reference: _reference, offset: 3, maxBytes: 64 * 1024),
+      expect(feed.resourceRequests, [
+        (threadId: 'thread-main', resourceId: _reference.resourceId, offset: 0, maxBytes: 8 * 1024),
+        (threadId: 'thread-main', resourceId: _reference.resourceId, offset: 0, maxBytes: 8 * 1024),
+        (threadId: 'thread-main', resourceId: _reference.resourceId, offset: 0, maxBytes: 8 * 1024),
+        (threadId: 'thread-main', resourceId: _reference.resourceId, offset: 3, maxBytes: 8 * 1024),
       ]);
 
-      final late = Completer<BodyWindow>();
-      feed.onReadBody = (_, _, _) => late.future;
-      final pending = lease.readBodyWindow(
-        _reference,
+      final late = Completer<ResourceWindow>();
+      feed.onReadResource = (_, _, _, _) => late.future;
+      final pending = lease.readResourceWindow(
+        _reference.resourceId,
         offset: 0,
         maxBytes: 64 * 1024,
       );
@@ -183,7 +174,7 @@ void main() {
       );
       expect(lease.isRetired, isTrue);
       late.complete(
-        const BodyWindow(offset: 0, text: 'retired', totalBytes: 7, eof: true),
+        const ResourceWindow(offset: 0, text: 'retired', totalBytes: 7, eof: true),
       );
       await pumpClientFuture(tester, rejected, 'retired read rejected');
       expect(find.text('retired'), findsNothing);

@@ -1,6 +1,6 @@
 import '../../../../../l10n/app_localizations.dart';
 import '../../../../../shared/typed_json.dart';
-import '../../state/tool_data_artifact.dart';
+import '../../state/tool_data_value.dart';
 import '../../state/tool_presentation.dart';
 import 'task_state_values_support.dart';
 import 'tool_detail_values.dart';

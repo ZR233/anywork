@@ -1,10 +1,12 @@
 //! Bounded schema-24 conversion primitives. Production replacement, backups and current extraction
 //! remain at the explicit upgrade boundary in issue #470.
 
+use super::upgrade::legacy_bodies as legacy;
 use super::{
     db::{self, statement},
     *,
 };
+use legacy::{BODY_CHUNK_BYTES, HEAD_MAX_BYTES, HistoryBodyRole, HistoryEventBodyRef};
 use sea_orm::QueryResult;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use sha2::{Digest, Sha256};
@@ -92,7 +94,7 @@ impl<'a, C: ConnectionTrait> HistoryImport<'a, C> {
             hash.update(&bytes);
             offset += bytes.len() as u64;
         }
-        let metadata = db::Body {
+        let metadata = legacy::Body {
             id: body.body_id,
             owner: body.owner_event_id,
             ordinal: body.ordinal,
@@ -102,7 +104,7 @@ impl<'a, C: ConnectionTrait> HistoryImport<'a, C> {
             media_type: body.media_type,
             digest: hash.finalize().to_vec(),
         };
-        db::insert_body_header(self.connection, &metadata).await?;
+        legacy::insert_body_header(self.connection, &metadata).await?;
         let mut verify = Sha256::new();
         let mut offset = 0u64;
         let mut chunk = 0i64;
@@ -152,7 +154,7 @@ impl<'a, C: ConnectionTrait> HistoryImport<'a, C> {
             return Err(HistoryError::Conflict(event.header.event_id));
         }
         if let Some(payload) = &event.payload_body_id {
-            let body = db::body(self.connection, payload)
+            let body = legacy::body(self.connection, payload)
                 .await?
                 .ok_or_else(|| HistoryError::Integrity("import payload body is missing".into()))?;
             if body.owner != event.header.event_id || body.role != HistoryBodyRole::CanonicalPayload
@@ -175,7 +177,7 @@ impl<'a, C: ConnectionTrait> HistoryImport<'a, C> {
                 ) => head.clone(),
                 _ => {
                     let bodies =
-                        db::bodies(self.connection, &event.header.event_id, None, 512).await?;
+                        legacy::bodies(self.connection, &event.header.event_id, None, 512).await?;
                     let metadata = bodies
                         .into_iter()
                         .find(|body| body.role == HistoryBodyRole::CanonicalMetadata)
@@ -195,7 +197,7 @@ impl<'a, C: ConnectionTrait> HistoryImport<'a, C> {
                         )
                     })?;
                     serde_json::from_slice::<super::upgrade::HistoryEntityHeadV25>(
-                        &db::window(self.connection, &metadata, 0, read_len).await?,
+                        &legacy::window(self.connection, &metadata, 0, read_len).await?,
                     )?
                 }
             };
@@ -218,7 +220,7 @@ impl<'a, C: ConnectionTrait> HistoryImport<'a, C> {
         Ok(self.sequence)
     }
     pub async fn validate_body_reference(&self, reference: &HistoryEventBodyRef) -> Result<()> {
-        let body = db::body(self.connection, &reference.body_id)
+        let body = legacy::body(self.connection, &reference.body_id)
             .await?
             .ok_or_else(|| HistoryError::Integrity("typed reference body is missing".into()))?;
         if reference.database_id != self.database_id
@@ -766,7 +768,7 @@ mod tests {
                 item_id: "original".into(),
             })
             .await?;
-        let reference = importer
+        let legacy_ref = importer
             .copy_body(
                 HistoryImportBody {
                     body_id: uuid::Uuid::new_v4().to_string(),
@@ -804,23 +806,17 @@ mod tests {
             .read_event("original".into(), HistoryDemand::default())
             .await?;
         assert_eq!(event_rec.payload_schema, "anywork.business/1");
-        let env: super::body::BusinessFactEnvelope = serde_json::from_str(&event_rec.payload_json)?;
-        assert_eq!(env.bodies.len(), 1);
-        let upgraded_ref = env.bodies[0]
-            .reference
-            .clone()
-            .expect("large streamed v24 body remains external BLOB");
-        assert_eq!(upgraded_ref.body_id, reference.body_id);
-        reader.verify_body(upgraded_ref.clone()).await?;
-        let mut actual = Vec::new();
-        while actual.len() < payload.len() {
-            actual.extend(
-                reader
-                    .read_body(upgraded_ref.clone(), actual.len() as u64, 65_536)
-                    .await?
-                    .bytes,
-            );
-        }
+        let envelope: serde_json::Value = serde_json::from_str(&event_rec.payload_json)?;
+        let upgraded_ref: crate::resource_store::ResourceContentRef =
+            serde_json::from_value(envelope["text"].clone())?;
+        assert_eq!(upgraded_ref.bytes, legacy_ref.byte_length);
+        assert_eq!(upgraded_ref.bytes, payload.len() as u64);
+        let resources =
+            crate::resource_store::FileResourceStore::new(temp.path().join("resources"));
+        let actual =
+            crate::studio::history_resources::read_material(&resources, &envelope["text"], None)
+                .await?
+                .expect("large streamed v24 body remains external resource");
         assert_eq!(actual, payload);
         reader.close().await;
         reopened.close().await?;

@@ -1,30 +1,9 @@
 CREATE TABLE history_store_meta (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-    schema_version INTEGER NOT NULL CHECK(schema_version = 27),
+    schema_version INTEGER NOT NULL CHECK(schema_version = 28),
     database_id TEXT NOT NULL UNIQUE,
     thread_id TEXT NOT NULL
 );
-
-CREATE TABLE history_bodies (
-    body_id TEXT PRIMARY KEY NOT NULL,
-    owner_event_id TEXT NOT NULL REFERENCES history_events(event_id)
-        DEFERRABLE INITIALLY DEFERRED,
-    ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
-    body_key TEXT NOT NULL,
-    role TEXT NOT NULL,
-    byte_length INTEGER NOT NULL CHECK(byte_length >= 0),
-    media_type TEXT,
-    digest BLOB NOT NULL CHECK(length(digest) = 32),
-    UNIQUE(owner_event_id, ordinal),
-    UNIQUE(owner_event_id, body_key)
-) WITHOUT ROWID;
-
-CREATE TABLE history_body_chunks (
-    body_id TEXT NOT NULL REFERENCES history_bodies(body_id),
-    chunk_no INTEGER NOT NULL CHECK(chunk_no >= 0),
-    data BLOB NOT NULL CHECK(length(data) BETWEEN 1 AND 65536),
-    PRIMARY KEY(body_id, chunk_no)
-) WITHOUT ROWID;
 
 CREATE TABLE history_events (
     seq INTEGER PRIMARY KEY CHECK(seq > 0),
@@ -90,20 +69,4 @@ END;
 CREATE TRIGGER history_events_no_delete
 BEFORE DELETE ON history_events BEGIN
     SELECT RAISE(ABORT, 'history events are append-only');
-END;
-CREATE TRIGGER history_bodies_no_update
-BEFORE UPDATE ON history_bodies BEGIN
-    SELECT RAISE(ABORT, 'history bodies are immutable');
-END;
-CREATE TRIGGER history_bodies_no_delete
-BEFORE DELETE ON history_bodies BEGIN
-    SELECT RAISE(ABORT, 'history bodies are immutable');
-END;
-CREATE TRIGGER history_body_chunks_no_update
-BEFORE UPDATE ON history_body_chunks BEGIN
-    SELECT RAISE(ABORT, 'history body chunks are immutable');
-END;
-CREATE TRIGGER history_body_chunks_no_delete
-BEFORE DELETE ON history_body_chunks BEGIN
-    SELECT RAISE(ABORT, 'history body chunks are immutable');
 END;

@@ -1,5 +1,6 @@
 //! Unified domain DTOs for Native timeline patches, live status state machine, and session metadata.
 
+use crate::resource_store::ResourceContentRef;
 use serde::{Deserialize, Serialize};
 
 use any_agent::thread::UsageSummary;
@@ -98,62 +99,10 @@ pub struct WorkMemberStage {
     pub seq: u64,
     pub event_id: String,
     pub contract: String,
-    pub data: EventContent,
-    pub contents: Vec<BodyRef>,
-    pub catalog: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum EventContent {
-    Inline { value: serde_json::Value },
-    Ref { reference: BodyRef },
-    Invalid { reason: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimelineContentPage {
-    pub contents: Vec<BodyRef>,
-    pub next: Option<String>,
+    pub payload_json: String,
 }
 
 pub type TimelineItemId = String;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BodyRef {
-    pub database_id: String,
-    pub body_id: String,
-    pub owner_event_id: String,
-    pub body_key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub logical_key: Option<String>,
-    pub role: String,
-    pub byte_length: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inline_text: Option<String>,
-}
-
-impl BodyRef {
-    pub(crate) fn content_key(&self) -> &str {
-        self.logical_key.as_deref().unwrap_or(&self.body_key)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BodyWindow {
-    pub offset: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bytes_base64: Option<String>,
-    pub total_bytes: u64,
-    pub eof: bool,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -175,15 +124,13 @@ pub enum TimelineItem {
         id: TimelineItemId,
         seq: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        deferred: Option<Box<DeferredBoundaryContent>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_id: Option<String>,
         channel: String,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        body_ref: Option<BodyRef>,
+        content_ref: Option<ResourceContentRef>,
         attachments: Vec<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
@@ -192,19 +139,19 @@ pub enum TimelineItem {
         id: TimelineItemId,
         seq: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        deferred: Option<Box<DeferredBoundaryContent>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attempt_id: Option<String>,
         channel: String,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        body_ref: Option<BodyRef>,
+        content_ref: Option<ResourceContentRef>,
         is_final_turn_delivery: bool,
         outcome: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model_recovery: Option<Box<crate::ModelRecoveryNotice>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_recovery_failure_ref: Option<ResourceContentRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
@@ -228,8 +175,6 @@ pub enum TimelineItem {
         id: TimelineItemId,
         seq: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        deferred: Option<Box<DeferredBoundaryContent>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         summary: String,
         outcome: String,
@@ -244,24 +189,22 @@ pub enum TimelineItem {
         id: TimelineItemId,
         seq: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        deferred: Option<Box<DeferredBoundaryContent>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         decision: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         document: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        document_ref: Option<BodyRef>,
+        document_ref: Option<ResourceContentRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         feedback: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feedback_ref: Option<ResourceContentRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
     ConnectionNotice {
         id: TimelineItemId,
         seq: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        deferred: Option<Box<DeferredBoundaryContent>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         scope: String,
@@ -275,6 +218,8 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason_ref: Option<ResourceContentRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
@@ -282,8 +227,6 @@ pub enum TimelineItem {
     TurnOutcome {
         id: TimelineItemId,
         seq: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        deferred: Option<Box<DeferredBoundaryContent>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -294,13 +237,13 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_failure: Option<Box<crate::TurnFailure>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_ref: Option<ResourceContentRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
     StandaloneTool {
         id: TimelineItemId,
         seq: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        deferred: Option<Box<DeferredBoundaryContent>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         call_id: String,
@@ -310,15 +253,12 @@ pub enum TimelineItem {
         state: String,
         summary: String,
         payload_json: String,
-        bodies: Vec<BodyRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
     Fallback {
         id: TimelineItemId,
         seq: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        deferred: Option<Box<DeferredBoundaryContent>>,
         event_id: String,
         event_kind: String,
         reason: String,
@@ -327,15 +267,6 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeferredBoundaryContent {
-    pub event_id: String,
-    pub data_ref: Option<BodyRef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub catalog: Option<String>,
 }
 
 impl TimelineItem {
@@ -382,8 +313,9 @@ pub enum WorkGroupMember {
         seq: u64,
         text: String,
         summary: String,
+        payload_json: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        body_ref: Option<BodyRef>,
+        content_ref: Option<ResourceContentRef>,
         outcome: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started_at_ms: Option<i64>,
@@ -408,7 +340,6 @@ pub enum WorkGroupMember {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result_preview: Option<String>,
         payload_json: String,
-        bodies: Vec<BodyRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_json: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -434,7 +365,6 @@ pub enum WorkGroupMember {
         seq: u64,
         summary: String,
         payload_json: String,
-        bodies: Vec<BodyRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },

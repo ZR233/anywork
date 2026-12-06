@@ -7,7 +7,7 @@ use pl_studio_runtime::{
     StudioRecoveryImpact, StudioRecoveryIssueAction, StudioRecoveryIssueCategory,
     StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner, StudioWorktreeInspection,
     StudioWorktreeRecoveryPreview, SubmitPromptRequest, ThreadWorkspaceMode,
-    history::{HistoryDemand, HistoryEventsQuery, decode_event_envelope, read_event_body_bytes},
+    history::{HistoryDemand, HistoryEventsQuery, decode_event_envelope},
 };
 use std::{path::Path, time::Duration};
 use support::{Environment, completed_prompt, git, held_reply, prompt_step, reached};
@@ -53,16 +53,18 @@ async fn public_history(
         for event in page.entries {
             let original = event.original.clone();
             let envelope_typed = decode_event_envelope(&event)?;
-            ensure!(envelope_typed.contract == "anywork.event/1");
+            ensure!(envelope_typed.contract == pl_studio_runtime::history::EVENT_SCHEMA);
             let envelope = Some(serde_json::from_str(&event.payload_json)?);
             let mut bodies = Vec::new();
-            for entry in &envelope_typed.bodies {
-                let bytes = read_event_body_bytes(&reader, &event, &entry.key, None)
-                    .await?
-                    .with_context(|| {
-                        format!("missing body {} for {}", entry.key, event.event_id)
-                    })?;
-                bodies.push(bytes);
+            for (key, field) in &envelope_typed.fields {
+                if matches!(
+                    key.as_str(),
+                    "text" | "result" | "arguments" | "outputRef" | "stdoutRef" | "stderrRef"
+                ) {
+                    if let Some(bytes) = support::public_event_material(runtime, id, field).await? {
+                        bodies.push(bytes);
+                    }
+                }
             }
             items.push(PublicHistoryItem {
                 event_id: event.event_id,
@@ -1195,12 +1197,7 @@ async fn completed_turns(
                         continue;
                     };
                     if matches!(head.state, HistoryTurnState::Completed) {
-                        let event = head.detail_event_id.context("turn detail event")?;
-                        let detail = reader.read_event(event, demand).await?;
-                        let bytes = read_event_body_bytes(&reader, &detail, "turn_detail", None)
-                            .await?
-                            .context("turn detail bytes")?;
-                        let turn: pl_studio_runtime::Turn = serde_json::from_slice(&bytes)?;
+                        let turn = runtime.read_history_turn(id, head).await?;
                         completed.push((entry.anchor_seq, turn));
                     }
                 }

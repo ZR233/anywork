@@ -218,32 +218,20 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
             if let ConversationEvent::Timeline(TimelinePatch::Append { items }) = event {
                 for item in items {
                     match item {
-                        TimelineItem::StandaloneTool { tool_name, deferred, .. }
+                        TimelineItem::StandaloneTool { tool_name, payload_json, .. }
                             if tool_name == "request_user_input" =>
                         {
-                            let event = deferred.context("deferred question contents")?;
-                            let item = feed.read_boundary_detail(event.event_id).await?;
-                            let TimelineItem::StandaloneTool { deferred: Some(detail), .. } = item
-                            else {
-                                anyhow::bail!("question detail lost its logical directory");
-                            };
-                            let catalog = detail.catalog.context("question directory reference")?;
+                            let payload: serde_json::Value = serde_json::from_str(&payload_json)?;
                             let answers = [
                                 GUI_QUESTION_HISTORY_STYLE_ANSWER,
                                 GUI_QUESTION_HISTORY_NOTES_ANSWER,
                                 GUI_QUESTION_HISTORY_LABEL_ANSWER,
                             ];
-                            let keys = (0..answers.len())
-                                .map(|position| format!("tool.user-input.answer.{position}.0"))
-                                .collect();
-                            let page = feed.read_event_contents(catalog, None, keys).await?;
-                            ensure!(page.contents.len() == answers.len() && page.next.is_none());
-                            for (body, expected) in page.contents.iter().zip(answers) {
-                                let window = feed.read_body_window(body, 0, 4096).await?;
-                                ensure!(
-                                    window.eof && window.text.as_deref() == Some(expected),
-                                    "the public question receipt lost an original answer"
-                                );
+                            for (position, expected) in answers.iter().enumerate() {
+                                let value = &payload["content"][format!("tool.user-input.answer.{position}.0")];
+                                let bytes = support::public_event_material(&env.runtime, &id, value).await?
+                                    .context("named public answer")?;
+                                ensure!(bytes == expected.as_bytes(), "the public question receipt lost an original answer");
                             }
                             saw_question = true;
                         }
@@ -273,17 +261,7 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
             }).with_context(|| format!("missing saved {tool} completion"))?;
             let detail = reader.read_event(original.event_id.clone(), demand()).await?;
             let envelope = decode_event_envelope(&detail)?;
-            ensure!(
-                envelope.bodies.iter().all(|body|
-                    body.key != "native.tool-task.v2"
-                ),
-                "the public {tool} event advertised a private body"
-            );
-            let listed = reader.list_bodies(original.event_id.clone(), None, demand()).await?;
-            ensure!(
-                listed.entries.iter().all(|entry| entry.reference.body_key != "native.tool-task.v2"),
-                "the public {tool} body list advertised an internal receipt"
-            );
+            ensure!(envelope.receipt_ref.is_none(), "the public {tool} event advertised a private receipt");
         }
         reader.close().await;
         feed.close().await;
@@ -451,10 +429,7 @@ return {first, second}"#});
             let detail = reader.read_event(event.event_id.clone(), demand()).await?;
             let payload = decode_event_envelope(&detail)?;
             ensure!(
-                payload
-                    .bodies
-                    .iter()
-                    .all(|entry| entry.key != "native.tool-task.v2"),
+                payload.receipt_ref.is_none(),
                 "cold history advertised an internal execution receipt"
             );
             match event.tool_name.as_deref() {
@@ -466,35 +441,50 @@ return {first, second}"#});
                         "the real Program did not produce both forwarding identities"
                     );
                     ensure!(
-                        payload
-                            .bodies
-                            .iter()
-                            .any(|entry| entry.key == "tool.output-artifacts"),
-                        "the cold parent lost its ordinary forwarded artifacts"
+                        payload.fields.contains_key("outputRef")
+                            || payload.fields.contains_key("result"),
+                        "the cold parent lost its published output"
                     );
                     parent_seen = true;
                 }
                 Some("request_user_input") => {
                     questions += 1;
-                    for answer in [FIRST, SECOND] {
-                        if payload
-                            .bodies
-                            .iter()
-                            .any(|entry| entry.inline_text.as_deref() == Some(answer))
-                        {
-                            let artifacts = payload
-                                .bodies
-                                .iter()
-                                .find(|entry| entry.key == "tool.output-artifacts")
-                                .and_then(|entry| entry.reference.clone())
-                                .context("the ordinary sibling lost its public artifact")?;
-                            let body = reader.read_body(artifacts.clone(), 0, 1024).await?;
-                            reader.verify_body(artifacts).await?;
+                    let contents = payload
+                        .fields
+                        .get("content")
+                        .and_then(serde_json::Value::as_object)
+                        .context("named question content")?;
+                    let resources = pl_studio_runtime::resource_store::FileResourceStore::new(
+                        saved.root.join("resources"),
+                    );
+                    for (key, value) in contents {
+                        if !key.starts_with("tool.user-input.answer.") {
+                            continue;
+                        }
+                        let text = if let Some(text) = value.as_str() {
+                            text.to_owned()
+                        } else {
+                            let reference: pl_studio_runtime::resource_store::ResourceContentRef =
+                                serde_json::from_value(value.clone())?;
                             ensure!(
-                                std::str::from_utf8(&body.bytes)?.contains(answer),
-                                "ordinary artifact lost its answer"
+                                reader.timeline_resource(&reference.resource_id).await?
+                                    == Some(reference.clone())
                             );
-                            visible_answers.insert(answer);
+                            use any_agent::context::ResourceReader as _;
+                            String::from_utf8(
+                                resources
+                                    .read(
+                                        reference.to_resource_reference()?,
+                                        tokio_util::sync::CancellationToken::new(),
+                                    )
+                                    .await?
+                                    .to_vec(),
+                            )?
+                        };
+                        for answer in [FIRST, SECOND] {
+                            if text == answer {
+                                visible_answers.insert(answer);
+                            }
                         }
                     }
                 }
@@ -674,18 +664,20 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         tracing::debug!(target: "conversation_work",
             terminal_to_timeline_us = released.elapsed().as_micros() as u64);
         let TimelineItem::AssistantText {
-            body_ref,
+            content_ref,
             text: inline_or_head,
             ..
         } = terminal_item
         else {
             unreachable!();
         };
-        let full_text = if let Some(reference) = body_ref {
+        let full_text = if let Some(reference) = content_ref {
             let mut offset = 0u64;
             let mut collected = Vec::new();
             loop {
-                let win = feed.read_body_window(&reference, offset, 64 * 1024).await?;
+                let win = feed
+                    .read_resource_window(&reference.resource_id, offset, 64 * 1024)
+                    .await?;
                 ensure!(
                     win.offset == offset,
                     "body window skipped the requested offset"
@@ -754,14 +746,11 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         ensure!(final_text.turn_id.as_deref() == Some(turn.id.as_str()));
         let envelope = decode_event_envelope(final_text)?;
         ensure!(
-            envelope
-                .bodies
-                .iter()
-                .any(|entry| entry.key == "body" && entry.reference.is_some()),
+            envelope.fields["text"].get("resourceId").is_some(),
             "long final text lost its durable body reference"
         );
         ensure!(
-            read_event_body_bytes(&history, final_text, "body", None)
+            support::public_event_material(&env.runtime, &id, &envelope.fields["text"])
                 .await?
                 .as_deref()
                 == Some(expected.as_slice()),
@@ -1113,29 +1102,30 @@ async fn history_fault_fixture_records_the_process_and_program_on_the_original_t
                 let (key, expected) = if envelope.meta.text_channel
                     == Some(pl_studio_runtime::ThreadTextChannel::Final)
                 {
-                    ("body", GUI_HISTORY_FAULT_ANSWER)
+                    ("text", GUI_HISTORY_FAULT_ANSWER)
                 } else {
                     let task = &envelope.data["invocation"]["taskId"];
                     match envelope.meta.tool.as_ref().map(|tool| tool.name.as_str()) {
                         Some("run_code") if task == program_id => {
-                            ("tool.result", GUI_HISTORY_FAULT_TOOL_MARKER)
+                            ("outputRef", GUI_HISTORY_FAULT_TOOL_MARKER)
                         }
                         Some("exec") if task == pid => {
                             ensure!(
-                                envelope.data.pointer("/state/output/exitCode")
-                                    == Some(&serde_json::json!(0)),
+                                envelope.fields.get("exitCode") == Some(&serde_json::json!(0)),
                                 "Process History did not retain exit code zero"
                             );
-                            ("tool.result", GUI_HISTORY_FAULT_TOOL_MARKER)
+                            ("stdoutRef", GUI_HISTORY_FAULT_TOOL_MARKER)
                         }
                         _ => continue,
                     }
                 };
-                let bytes = read_event_body_bytes(&reader, event, key, None)
-                    .await?
-                    .with_context(|| {
-                        format!("missing result for {}: {envelope:?}", event.event_id)
-                    })?;
+                let bytes = support::public_event_material(
+                    &env.runtime,
+                    &id,
+                    envelope.fields.get(key).unwrap_or(&serde_json::Value::Null),
+                )
+                .await?
+                .with_context(|| format!("missing result for {}: {envelope:?}", event.event_id))?;
                 let kind = envelope
                     .meta
                     .tool

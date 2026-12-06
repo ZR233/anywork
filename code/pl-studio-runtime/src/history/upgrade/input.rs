@@ -1,5 +1,6 @@
 //! Frozen encoding of imported schema-24 admission metadata. Execution never reads it.
 use super::super::*;
+use super::legacy_bodies::{HistoryBody, HistoryBodyRole};
 use super::{HistoryEventKindV25 as HistoryEventKind, HistoryEventV25 as HistoryEvent};
 use any_agent::thread::input::{InputPurpose, InputState};
 use std::sync::Arc;

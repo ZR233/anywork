@@ -155,27 +155,16 @@ class TestConversationFeed implements ConversationFeedHandle {
   }) async => throw UnsupportedError('No work member detail in this fixture');
 
   @override
-  Future<TimelineContentPage> readEventContents({
-    required String catalog,
-    String? cursor,
-    List<String> keys = const [],
-  }) async => throw UnsupportedError('No work member catalog in this fixture');
-
-  @override
   Future<TimelineItem> readBoundaryDetail({required String eventId}) async =>
       throw StateError('No deferred boundary fixture');
 
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
-  }) async => BodyWindow(
-    offset: offset,
-    text: '',
-    totalBytes: reference.byteLength,
-    eof: true,
-  );
+  }) async => throw UnsupportedError('No resource window in this fixture');
   Future<SessionDetailWindow> Function({
     required SessionDetailKind kind,
     required int offset,

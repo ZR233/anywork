@@ -1,5 +1,5 @@
 import '../tool_item_adapter.dart';
-import '../../state/tool_data_artifact.dart';
+import '../../state/tool_data_value.dart';
 import 'tool_detail_values.dart';
 
 /// Per-item controller that tracks server/tool acceptance projections across

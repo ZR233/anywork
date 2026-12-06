@@ -267,9 +267,6 @@ impl PreparedEffect {
                 bytes
                     .saturating_add(RETAINED_ITEM_OVERHEAD)
                     .saturating_add(event.payload_json.len() as u64)
-                    .saturating_add(event.bodies.iter().fold(0_u64, |bodies, body| {
-                        bodies.saturating_add(body.bytes.len() as u64)
-                    }))
             })
             .saturating_add(
                 (self.history_turns.len() as u64)

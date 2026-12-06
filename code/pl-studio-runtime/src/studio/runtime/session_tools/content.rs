@@ -1,7 +1,7 @@
 //! Thread-tool reads over unified ConversationFeed and immutable History ports.
 
 use super::{StudioRuntime, acp, output};
-use crate::timeline::{BodyRef, ConversationFeed};
+use crate::timeline::ConversationFeed;
 use crate::{ChatScope, ContentRange, ReadDemand};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
@@ -228,8 +228,7 @@ pub(super) struct ReadInput {
     demand: Option<ReadDemand>,
     item_id: Option<String>,
     continuation: Option<String>,
-    #[schemars(with = "Option<serde_json::Value>")]
-    body_ref: Option<BodyRef>,
+    resource_id: Option<String>,
     #[schemars(with = "Option<serde_json::Value>")]
     range: Option<ContentRange>,
     #[serde(default)]
@@ -243,7 +242,8 @@ pub(super) fn read_schema() -> serde_json::Value {
     schema["properties"]["demand"] = serde_json::json!({"anyOf":[{"type":"object","required":["maxItems","maxBytes"],"additionalProperties":false,"properties":{
         "maxItems":{"type":"integer","minimum":1,"maximum":100},
         "maxBytes":{"type":"integer","minimum":1,"maximum":crate::CHAT_BATCH_MAX_BYTES}}},{"type":"null"}]});
-    schema["properties"]["bodyRef"] = serde_json::json!({"anyOf":[{"type":"object","description":"Copy a BodyRef unchanged."},{"type":"null"}]});
+    schema["properties"]["resourceId"]["description"] =
+        serde_json::json!("Copy resourceId from a visible history event.");
     schema["properties"]["scope"]["description"] = serde_json::json!(
         "History original scope for a new read. Existing readScope continues the same immutable cut."
     );
@@ -418,6 +418,15 @@ pub(super) async fn read(
     );
     if let Some(row) = acp::directory_row(runtime, &args.session_id)?.filter(acp::is_acp) {
         acp::check_read(runtime, &row)?;
+        if let Some(resource_id) = &args.resource_id {
+            let range = args
+                .range
+                .context("range is required for a resource read")?;
+            let window = runtime
+                .read_resource_window(&row.thread_id, resource_id, range.offset, range.max_bytes)
+                .await?;
+            return output(&serde_json::json!({"readScope": args.read_scope, "window": window}));
+        }
         let Some(resident) = acp::resident(runtime, &row)? else {
             return output(&serde_json::json!({
                 "readScope": null, "historyPage": null, "availability": COLD_HISTORY,
@@ -441,7 +450,7 @@ pub(super) async fn read(
         ensure!(
             args.scope.is_some()
                 || args.read_business_refs
-                || args.body_ref.is_some()
+                || args.resource_id.is_some()
                 || args.item_id.is_some(),
             "scope is required when opening a history read"
         );
@@ -457,27 +466,32 @@ pub(super) async fn read(
                 "currentRevision": meta.revision,
             }));
         }
-        if let Some(body_ref) = args.body_ref {
-            let range = args.range.context("range is required for a bodyRef read")?;
+        if let Some(resource_id) = args.resource_id {
+            let range = args
+                .range
+                .context("range is required for a resource read")?;
             let window = resource
                 .feed
-                .read_body_window(&body_ref, range.offset, range.max_bytes)
+                .read_resource_window(&resource_id, range.offset, range.max_bytes)
                 .await?;
             return output(&serde_json::json!({"readScope": id, "window": window}));
         }
         if let Some(item_id) = args.item_id {
-            let page = resource
+            ensure!(
+                args.continuation.is_none(),
+                "an event has no further content pages"
+            );
+            let event = resource
                 .history
-                .list_bodies(
-                    item_id.clone(),
-                    args.continuation,
+                .read_event(
+                    item_id,
                     crate::history::HistoryDemand {
-                        max_rows: page_demand.max_items,
-                        max_bytes: page_demand.max_bytes,
+                        max_rows: 1,
+                        max_bytes: 1024 * 1024,
                     },
                 )
                 .await?;
-            return output(&serde_json::json!({"readScope":id,"itemId":item_id,"manifest":page}));
+            return output(&serde_json::json!({"readScope": id, "event": event}));
         }
         let scope = args.scope.unwrap_or(ChatScope::conversation(None));
         let page = resource
@@ -714,7 +728,11 @@ pub(super) async fn search(
             .await?;
             let mut next = None;
             if let Some(detail) = rows.pop() {
-                if let Some(text) = search_read(cancel, search_text(&reader, &detail)).await?
+                if let Some(text) = search_read(
+                    cancel,
+                    search_text(&runtime.store.session_resources(&session)?, &detail),
+                )
+                .await?
                     && let Some(snippet) = matched_snippet(&text, &needle)
                 {
                     matches.push(Match {
@@ -824,27 +842,23 @@ impl AcpSearchBoundary {
 }
 
 async fn search_text(
-    reader: &crate::history::HistoryReader,
+    resources: &crate::resource_store::FileResourceStore,
     detail: &crate::history::HistoryEventRecord,
 ) -> Result<Option<String>> {
-    if !matches!(
-        detail.payload_schema.as_str(),
-        crate::history::EVENT_SCHEMA | "anywork.event/1"
-    ) {
+    if detail.payload_schema != crate::history::EVENT_SCHEMA {
         return Ok(None);
     }
-    let Ok(envelope) = crate::history::decode_event_envelope(detail) else {
-        return Ok(None);
-    };
+    let envelope = crate::history::decode_event_envelope(detail)?;
     if envelope.item_type != "text" {
         return Ok(None);
     }
-    let Some(bytes) =
-        crate::history::read_event_body_bytes(reader, detail, "body", Some(800_000)).await?
-    else {
+    let Some(value) = envelope.fields.get("text") else {
         return Ok(None);
     };
-    Ok(Some(String::from_utf8(bytes)?))
+    crate::studio::history_resources::read_material(resources, value, Some(800_000))
+        .await?
+        .map(|bytes| String::from_utf8(bytes).map_err(anyhow::Error::from))
+        .transpose()
 }
 
 fn matched_snippet(text: &str, needle: &str) -> Option<String> {

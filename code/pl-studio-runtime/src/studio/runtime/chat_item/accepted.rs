@@ -381,8 +381,8 @@ mod tests {
     async fn admission_keeps_public_text_and_attachments_separate_from_the_original_payload()
     -> Result<()> {
         use crate::history::{
-            EventData, HistoryDemand, HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore,
-            HistoryTimelineRole, decode_event_envelope, read_event_body_bytes,
+            HistoryDemand, HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore,
+            HistoryTimelineRole, decode_event_envelope,
         };
         use crate::timeline::{
             ConversationEvent, ConversationFeed, SessionMetaLayer, TimelineItem, TimelinePatch,
@@ -395,6 +395,8 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
+        let studio = crate::studio::registered_test_store("thread", temp.path()).await?;
+        let resources = studio.session_resources("thread")?;
         let thread = crate::Thread::placeholder("thread");
         let attachments: Vec<_> = (0..18).map(|i| serde_json::json!({
             "id":format!("asset-{i}"), "threadId":"thread", "modality":"image", "mediaType":"image/png",
@@ -431,35 +433,34 @@ mod tests {
                 123,
             );
             event.source = Some(atom.source.clone());
-            super::super::build_event_from_draft(
-                &mut event,
-                atom,
-                &draft,
-                store.database_id(),
-                Vec::new(),
-            )?;
+            super::super::build_event_from_draft(&mut event, atom, &draft)?;
+            let mut document = serde_json::from_str(&event.payload_json)?;
+            super::super::publish_event_resources(&resources, "", &mut document, None)?;
+            event.payload_json = serde_json::to_string(&document)?;
             store.accept_batch(&[event]).await?;
             let event = reader
                 .read_event((*id).into(), HistoryDemand::default())
                 .await?;
-            if !attachments.is_empty() {
-                let envelope = decode_event_envelope(&event)?;
-                assert!(matches!(envelope.data_content()?, EventData::Ref(_)));
-                assert!(
-                    envelope
-                        .bodies
-                        .iter()
-                        .any(|body| body.key == "accepted.payload" && body.reference.is_some())
-                );
-            }
+            let envelope = decode_event_envelope(&event)?;
             assert_eq!(
-                read_event_body_bytes(&reader, &event, "accepted.payload", None).await?,
-                Some(original.into_bytes()),
+                envelope.data["attachments"]
+                    .as_array()
+                    .map(Vec::len)
+                    .unwrap_or_default(),
+                attachments.len()
             );
+            let bytes = crate::studio::history_resources::read_material(
+                &resources,
+                &envelope.fields["content"]["accepted.payload"],
+                None,
+            )
+            .await?;
+            assert_eq!(bytes, Some(original.into_bytes()));
         }
 
         let (_owner, changes) = tokio::sync::watch::channel(None);
         let feed = ConversationFeed::open(
+            studio,
             "thread",
             store.reader(),
             changes,
@@ -482,27 +483,14 @@ mod tests {
                     )
                 })
                 .expect("production prompt is visible");
-            let resolved;
-            let displayed = if !expected_attachments.is_empty() {
-                assert!(matches!(
-                    item,
-                    TimelineItem::UserMessage { deferred: Some(_), body_ref: None, text, .. }
-                        if text == expected_text
-                ));
-                resolved = feed.read_boundary_detail((*id).into()).await?;
-                &resolved
-            } else {
-                item
-            };
             let TimelineItem::UserMessage {
                 text,
-                body_ref,
+                content_ref,
                 attachments: shown,
-                deferred: None,
                 ..
-            } = displayed
+            } = item
             else {
-                anyhow::bail!("resolved user message missing");
+                anyhow::bail!("user message missing");
             };
             let public_attachments = expected_attachments
                 .iter()
@@ -521,11 +509,12 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(shown, &public_attachments);
             if *id == "long-message" {
-                let reference = body_ref.as_ref().expect("long visible text is external");
-                assert_eq!(reference.body_key, "body");
-                assert_eq!(reference.byte_length, expected_text.len() as u64);
+                let reference = content_ref.as_ref().expect("long visible text is external");
+                assert_eq!(reference.bytes, expected_text.len() as u64);
                 assert!(text.is_empty());
-                let window = feed.read_body_window(reference, 0, 1000).await?;
+                let window = feed
+                    .read_resource_window(&reference.resource_id, 0, 1000)
+                    .await?;
                 assert!(
                     window
                         .text
@@ -534,7 +523,7 @@ mod tests {
                 );
             } else {
                 assert_eq!(text, expected_text);
-                assert!(body_ref.is_none());
+                assert!(content_ref.is_none());
             }
         }
         feed.close().await;

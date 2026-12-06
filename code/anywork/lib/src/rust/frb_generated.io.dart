@@ -932,9 +932,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeBillingPolicy dco_decode_box_autoadd_bridge_billing_policy(dynamic raw);
 
   @protected
-  BridgeBodyRef dco_decode_box_autoadd_bridge_body_ref(dynamic raw);
-
-  @protected
   BridgeBotDiagnostic dco_decode_box_autoadd_bridge_bot_diagnostic(dynamic raw);
 
   @protected
@@ -1050,10 +1047,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeCurrentPersistenceSnapshot
   dco_decode_box_autoadd_bridge_current_persistence_snapshot(dynamic raw);
-
-  @protected
-  BridgeDeferredBoundaryContent
-  dco_decode_box_autoadd_bridge_deferred_boundary_content(dynamic raw);
 
   @protected
   BridgeDegradedResource dco_decode_box_autoadd_bridge_degraded_resource(
@@ -1337,6 +1330,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeRefreshingResource dco_decode_box_autoadd_bridge_refreshing_resource(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeResourceContentRef dco_decode_box_autoadd_bridge_resource_content_ref(
     dynamic raw,
   );
 
@@ -2660,12 +2658,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeBillingPolicy dco_decode_bridge_billing_policy(dynamic raw);
 
   @protected
-  BridgeBodyRef dco_decode_bridge_body_ref(dynamic raw);
-
-  @protected
-  BridgeBodyWindow dco_decode_bridge_body_window(dynamic raw);
-
-  @protected
   BridgeBotConnectionState dco_decode_bridge_bot_connection_state(dynamic raw);
 
   @protected
@@ -2961,11 +2953,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_bridge_deep_seek_web_search_settings_dto(dynamic raw);
 
   @protected
-  BridgeDeferredBoundaryContent dco_decode_bridge_deferred_boundary_content(
-    dynamic raw,
-  );
-
-  @protected
   BridgeDegradedResource dco_decode_bridge_degraded_resource(dynamic raw);
 
   @protected
@@ -3033,9 +3020,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeErrorCode dco_decode_bridge_error_code(dynamic raw);
-
-  @protected
-  BridgeEventContent dco_decode_bridge_event_content(dynamic raw);
 
   @protected
   BridgeExitIntent dco_decode_bridge_exit_intent(dynamic raw);
@@ -3526,7 +3510,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeReportedCostKind dco_decode_bridge_reported_cost_kind(dynamic raw);
 
   @protected
+  BridgeResourceContentRef dco_decode_bridge_resource_content_ref(dynamic raw);
+
+  @protected
   BridgeResourceStamp dco_decode_bridge_resource_stamp(dynamic raw);
+
+  @protected
+  BridgeResourceWindow dco_decode_bridge_resource_window(dynamic raw);
 
   @protected
   BridgeRetryBotConnectionRequest
@@ -4042,11 +4032,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeThreadWaitTaskRule dco_decode_bridge_thread_wait_task_rule(dynamic raw);
-
-  @protected
-  BridgeTimelineContentPage dco_decode_bridge_timeline_content_page(
-    dynamic raw,
-  );
 
   @protected
   BridgeTimelineItem dco_decode_bridge_timeline_item(dynamic raw);
@@ -4591,9 +4576,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BridgeAttachmentRecord> dco_decode_list_bridge_attachment_record(
     dynamic raw,
   );
-
-  @protected
-  List<BridgeBodyRef> dco_decode_list_bridge_body_ref(dynamic raw);
 
   @protected
   List<BridgeBotConversation> dco_decode_list_bridge_bot_conversation(
@@ -5196,9 +5178,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeBodyRef? dco_decode_opt_box_autoadd_bridge_body_ref(dynamic raw);
-
-  @protected
   BridgeBotDiagnostic? dco_decode_opt_box_autoadd_bridge_bot_diagnostic(
     dynamic raw,
   );
@@ -5270,10 +5249,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeCurrentPersistenceSnapshot?
   dco_decode_opt_box_autoadd_bridge_current_persistence_snapshot(dynamic raw);
-
-  @protected
-  BridgeDeferredBoundaryContent?
-  dco_decode_opt_box_autoadd_bridge_deferred_boundary_content(dynamic raw);
 
   @protected
   BridgeDelegationMode? dco_decode_opt_box_autoadd_bridge_delegation_mode(
@@ -5398,6 +5373,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeReadyUpdate? dco_decode_opt_box_autoadd_bridge_ready_update(
     dynamic raw,
   );
+
+  @protected
+  BridgeResourceContentRef?
+  dco_decode_opt_box_autoadd_bridge_resource_content_ref(dynamic raw);
 
   @protected
   BridgeResourceStamp? dco_decode_opt_box_autoadd_bridge_resource_stamp(
@@ -6663,11 +6642,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeBodyRef sse_decode_box_autoadd_bridge_body_ref(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   BridgeBotDiagnostic sse_decode_box_autoadd_bridge_bot_diagnostic(
     SseDeserializer deserializer,
   );
@@ -6815,12 +6789,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeCurrentPersistenceSnapshot
   sse_decode_box_autoadd_bridge_current_persistence_snapshot(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeDeferredBoundaryContent
-  sse_decode_box_autoadd_bridge_deferred_boundary_content(
     SseDeserializer deserializer,
   );
 
@@ -7192,6 +7160,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeRefreshingResource sse_decode_box_autoadd_bridge_refreshing_resource(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeResourceContentRef sse_decode_box_autoadd_bridge_resource_content_ref(
     SseDeserializer deserializer,
   );
 
@@ -8913,12 +8886,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeBodyRef sse_decode_bridge_body_ref(SseDeserializer deserializer);
-
-  @protected
-  BridgeBodyWindow sse_decode_bridge_body_window(SseDeserializer deserializer);
-
-  @protected
   BridgeBotConnectionState sse_decode_bridge_bot_connection_state(
     SseDeserializer deserializer,
   );
@@ -9310,11 +9277,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeDeferredBoundaryContent sse_decode_bridge_deferred_boundary_content(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   BridgeDegradedResource sse_decode_bridge_degraded_resource(
     SseDeserializer deserializer,
   );
@@ -9404,11 +9366,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeErrorCode sse_decode_bridge_error_code(SseDeserializer deserializer);
-
-  @protected
-  BridgeEventContent sse_decode_bridge_event_content(
-    SseDeserializer deserializer,
-  );
 
   @protected
   BridgeExitIntent sse_decode_bridge_exit_intent(SseDeserializer deserializer);
@@ -10039,7 +9996,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeResourceContentRef sse_decode_bridge_resource_content_ref(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeResourceStamp sse_decode_bridge_resource_stamp(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeResourceWindow sse_decode_bridge_resource_window(
     SseDeserializer deserializer,
   );
 
@@ -10667,11 +10634,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeThreadWaitTaskRule sse_decode_bridge_thread_wait_task_rule(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeTimelineContentPage sse_decode_bridge_timeline_content_page(
     SseDeserializer deserializer,
   );
 
@@ -11346,11 +11308,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeAttachmentRecord> sse_decode_list_bridge_attachment_record(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  List<BridgeBodyRef> sse_decode_list_bridge_body_ref(
     SseDeserializer deserializer,
   );
 
@@ -12103,11 +12060,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeBodyRef? sse_decode_opt_box_autoadd_bridge_body_ref(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   BridgeBotDiagnostic? sse_decode_opt_box_autoadd_bridge_bot_diagnostic(
     SseDeserializer deserializer,
   );
@@ -12191,12 +12143,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeCurrentPersistenceSnapshot?
   sse_decode_opt_box_autoadd_bridge_current_persistence_snapshot(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeDeferredBoundaryContent?
-  sse_decode_opt_box_autoadd_bridge_deferred_boundary_content(
     SseDeserializer deserializer,
   );
 
@@ -12361,6 +12307,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeReadyUpdate? sse_decode_opt_box_autoadd_bridge_ready_update(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeResourceContentRef?
+  sse_decode_opt_box_autoadd_bridge_resource_content_ref(
     SseDeserializer deserializer,
   );
 
@@ -13849,12 +13801,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_box_autoadd_bridge_body_ref(
-    BridgeBodyRef self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_box_autoadd_bridge_bot_diagnostic(
     BridgeBotDiagnostic self,
     SseSerializer serializer,
@@ -14019,12 +13965,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_current_persistence_snapshot(
     BridgeCurrentPersistenceSnapshot self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_autoadd_bridge_deferred_boundary_content(
-    BridgeDeferredBoundaryContent self,
     SseSerializer serializer,
   );
 
@@ -14439,6 +14379,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_refreshing_resource(
     BridgeRefreshingResource self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_resource_content_ref(
+    BridgeResourceContentRef self,
     SseSerializer serializer,
   );
 
@@ -16465,15 +16411,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_bridge_body_ref(BridgeBodyRef self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_bridge_body_window(
-    BridgeBodyWindow self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_bridge_bot_connection_state(
     BridgeBotConnectionState self,
     SseSerializer serializer,
@@ -16954,12 +16891,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_bridge_deferred_boundary_content(
-    BridgeDeferredBoundaryContent self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_bridge_degraded_resource(
     BridgeDegradedResource self,
     SseSerializer serializer,
@@ -17067,12 +16998,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_error_code(
     BridgeErrorCode self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_event_content(
-    BridgeEventContent self,
     SseSerializer serializer,
   );
 
@@ -17848,8 +17773,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_resource_content_ref(
+    BridgeResourceContentRef self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_resource_stamp(
     BridgeResourceStamp self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_resource_window(
+    BridgeResourceWindow self,
     SseSerializer serializer,
   );
 
@@ -18603,12 +18540,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_thread_wait_task_rule(
     BridgeThreadWaitTaskRule self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_timeline_content_page(
-    BridgeTimelineContentPage self,
     SseSerializer serializer,
   );
 
@@ -19434,12 +19365,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_attachment_record(
     List<BridgeAttachmentRecord> self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_list_bridge_body_ref(
-    List<BridgeBodyRef> self,
     SseSerializer serializer,
   );
 
@@ -20293,12 +20218,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_opt_box_autoadd_bridge_body_ref(
-    BridgeBodyRef? self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_opt_box_autoadd_bridge_bot_diagnostic(
     BridgeBotDiagnostic? self,
     SseSerializer serializer,
@@ -20391,12 +20310,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_current_persistence_snapshot(
     BridgeCurrentPersistenceSnapshot? self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_opt_box_autoadd_bridge_deferred_boundary_content(
-    BridgeDeferredBoundaryContent? self,
     SseSerializer serializer,
   );
 
@@ -20572,6 +20485,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_ready_update(
     BridgeReadyUpdate? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_resource_content_ref(
+    BridgeResourceContentRef? self,
     SseSerializer serializer,
   );
 

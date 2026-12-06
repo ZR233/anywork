@@ -208,6 +208,7 @@ impl HostAttachmentAuthorization {
 pub(in crate::studio) struct ComposerDestination {
     pub(in crate::studio) session_id: String,
     pub(in crate::studio) resources: PathBuf,
+    pub(in crate::studio) resource_store: crate::resource_store::FileResourceStore,
     pub(in crate::studio) uploads: PathBuf,
     pub(in crate::studio) uploads_domain: AttachmentDomain,
     pub(in crate::studio) remote: bool,
@@ -294,7 +295,8 @@ impl StudioStore {
         };
         Ok(ComposerDestination {
             session_id: agent.session_id,
-            resources: self.registered_session_paths(thread_id)?.resources_dir(),
+            resources: self.session_resources_dir(thread_id)?,
+            resource_store: self.session_resources(thread_id)?,
             uploads: root.join(files.uploads()),
             uploads_domain: if remote {
                 AttachmentDomain::Host
@@ -388,7 +390,7 @@ impl ThreadLocations {
                     .context("snapshot has no MIME")?
                     .to_owned(),
             )?;
-            let store = crate::resource_store::FileResourceStore::new(destination.resources);
+            let store = destination.resource_store;
             store.verified_file(reference, cancellation).await?;
             let authority = authorities.iter().find(|entry| entry.path == path);
             return location_note(

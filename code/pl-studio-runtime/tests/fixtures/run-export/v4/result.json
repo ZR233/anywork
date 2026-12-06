@@ -25,7 +25,7 @@
   "costComplete": true,
   "trace": {
     "eventsPath": "events.jsonl",
-    "eventsSha256": "ec643f116bd61a3032e22211047508bbe69e8ffba015d0b07efc8083b566a8ac",
+    "eventsSha256": "41f03006c58b39e44917e2d45791502884de4e73d42243d27c565952a14cbef2",
     "eventCount": 2,
     "lastEventSeq": 2,
     "sealed": true,

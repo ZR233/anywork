@@ -36,10 +36,30 @@ impl StudioRuntime {
         self.check_thread_read_access(&thread)?;
         self.store.open_history_reader(thread_id).await
     }
+    /// Reads the immutable typed detail of a Turn in this Thread, never arbitrary hidden bytes.
+    pub async fn read_history_turn(
+        &self,
+        thread_id: &str,
+        head: crate::history::HistoryTurnHead,
+    ) -> Result<crate::Turn> {
+        let resources = self.store.session_resources(thread_id)?;
+        let reader = self
+            .open_history_reader(thread_id, crate::history::HISTORY_PROTOCOL_VERSION)
+            .await?;
+        let result = history_turn(&reader, &resources, head).await;
+        reader.close().await;
+        let turn = result?;
+        anyhow::ensure!(
+            turn.thread_id == thread_id,
+            "History Turn belongs to another Thread"
+        );
+        Ok(turn)
+    }
 }
 
 pub(crate) async fn history_turn(
     reader: &crate::history::HistoryReader,
+    resources: &crate::resource_store::FileResourceStore,
     head: crate::history::HistoryTurnHead,
 ) -> Result<crate::Turn> {
     let detail_event_id = head.detail_event_id.clone().ok_or_else(|| {
@@ -58,11 +78,27 @@ pub(crate) async fn history_turn(
         )
         .await
         .map_err(anyhow::Error::from)?;
-    let Some(bytes) = crate::history::read_event_body_bytes(reader, &detail, "turn_detail", None)
-        .await
-        .map_err(anyhow::Error::from)?
+    anyhow::ensure!(
+        detail.payload_schema == "anywork.turn/1"
+            && detail.row_scope == Some(crate::history::HistoryBusinessRowScope::Turn)
+            && detail.turn_id.as_deref() == Some(head.turn_id.as_str()),
+        "History detail belongs to another Turn"
+    );
+    let payload: serde_json::Value = serde_json::from_str(&detail.payload_json)?;
+    let Some(bytes) = crate::studio::history_resources::read_material(
+        resources,
+        &payload["content"]["turn_detail"],
+        None,
+    )
+    .await?
     else {
         anyhow::bail!("history Turn {} detail body is missing", head.turn_id);
     };
-    serde_json::from_slice(&bytes).context("decode immutable Turn detail")
+    let turn: crate::Turn =
+        serde_json::from_slice(&bytes).context("decode immutable Turn detail")?;
+    anyhow::ensure!(
+        turn.id == head.turn_id,
+        "History Turn detail identity differs"
+    );
+    Ok(turn)
 }

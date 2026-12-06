@@ -822,6 +822,7 @@ impl StudioRuntime {
                 }
             }
         }
+        self.store.forget_resources_at(&current.resources_dir());
         let mut completed = operation.clone();
         completed.members[index].host_deleted = true;
         completed.changed()?;

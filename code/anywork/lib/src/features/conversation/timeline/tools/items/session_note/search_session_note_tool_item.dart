@@ -6,6 +6,7 @@ import '../../support/structured_tool_adapter.dart';
 import '../../support/tool_detail_values.dart';
 import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
+import 'session_note_resource_bodies.dart';
 
 /// Adapter for `builtin.search_session_note@1`.
 class SearchSessionNoteToolItem extends StructuredTimelineToolAdapter {
@@ -21,7 +22,10 @@ class SearchSessionNoteToolItem extends StructuredTimelineToolAdapter {
       const TimelineToolMatcher.contract(contractId);
 
   @override
-  List<String> get targetFields => const ['query'];
+  String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) =>
+      item.payload['query'] is String
+      ? toolFirstLine(item.payload['query'] as String)
+      : super.rowTarget(l10n, item);
 
   @override
   String displayName(AppLocalizations l10n, TimelineToolPresentation item) =>
@@ -50,26 +54,12 @@ class SearchSessionNoteToolItem extends StructuredTimelineToolAdapter {
   );
 
   @override
-  List<ToolDetailValue> output(AppLocalizations l10n, Object? result) =>
-      toolProject(l10n, result, {
-        'responses': l10n.timelineToolDetailSearchResults,
-        'response': l10n.timelineToolDetailSearchResults,
-        'output': l10n.timelineToolDetailSearchResults,
-        'preview': l10n.timelineToolDetailSearchResults,
-        'results': l10n.timelineToolDetailSearchResults,
-        'sources': l10n.timelineToolDetailSource,
-        'matches': l10n.timelineToolDetailMatches,
-        'items': l10n.timelineToolDetailResult,
-        'title': l10n.timelineToolDetailTitle,
-        'url': l10n.timelineToolDetailLink,
-        'snippet': l10n.timelineToolDetailSummary,
-        'content': l10n.timelineToolDetailContent,
-        'text': l10n.timelineToolDetailContent,
-        'line': l10n.timelineToolDetailLine,
-        'column': l10n.timelineToolDetailColumn,
-        'before': l10n.timelineToolDetailBefore,
-        'after': l10n.timelineToolDetailAfter,
-        'path': l10n.timelineToolDetailFile,
-        'markdown': l10n.timelineToolDetailContent,
-      });
+  bool handlesResourcePath(String path) => path == '/contentRef';
+
+  @override
+  List<Widget> buildResourceBodies(TimelineToolItemContext context) =>
+      sessionNoteResourceBodies(
+        context,
+        context.l10n.timelineToolDetailMatches,
+      );
 }

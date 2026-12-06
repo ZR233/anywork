@@ -7,7 +7,6 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../state/chat_item_presentation.dart';
 import '../state/timeline_feed_projection.dart';
-import '../tools/tool_item_registry.dart';
 
 /// 实时与历史工作组共享的成员分类。
 enum WorkGroupMemberKind {
@@ -171,8 +170,8 @@ class WorkGroupMemberContext {
 
   final BuildContext buildContext;
   final WorkGroupMember member;
-  final EventContent? startData;
-  final EventContent? latestData;
+  final Map<String, Object?>? startData;
+  final Map<String, Object?>? latestData;
   final ChatItemPresentation? toolPresentation;
   final bool isLive;
   final DateTime Function()? now;
@@ -189,48 +188,37 @@ class WorkGroupMemberContext {
 
   static ChatItemPresentation resolveTool(
     WorkGroupToolCall member,
-    EventContent? latest,
-    EventContent? start,
+    Map<String, Object?>? latest,
+    Map<String, Object?>? start,
   ) {
     final item = timelineFeedMember(member);
-    final known =
-        item.presentationContract == null ||
-        timelineToolItemRegistry.lookupExact(item.presentationContract) != null;
-    if ((latest ?? item.eventContent) case InlineEventContent(:final value)
-        when known && (latest != null || start != null)) {
-      final earlier = switch (start) {
-        InlineEventContent(value: final Map<String, Object?> value) => value,
-        _ => const <String, Object?>{},
-      };
-      return item.withResolvedData(
-        value,
-        defaults: {
-          for (final key in ['invocation', 'execution', 'wait'])
-            key: ?earlier[key],
-          'wait': ?item.data['wait'],
-        },
-      );
-    }
-    return item;
+    final starting = _dataOf(start);
+    final current = _dataOf(latest) ?? item.data;
+    if (starting == null && identical(current, item.data)) return item;
+    return item.withData({
+      for (final key in ['invocation', 'execution', 'wait'])
+        key: ?starting?[key],
+      'wait': ?item.data['wait'],
+      ...current,
+    });
   }
 
-  Map<String, Object?>? get startingData => switch (startData) {
-    InlineEventContent(value: final Map<String, Object?> value) => value,
-    _ => null,
-  };
+  static Map<String, Object?>? _dataOf(Map<String, Object?>? payload) =>
+      switch (payload?['data']) {
+        final Map<String, Object?> value => value,
+        _ => null,
+      };
+
+  Map<String, Object?>? get startingData => _dataOf(startData);
 
   ({Map<String, Object?>? data, String? formattedJson}) readPayload(
     String livePayload,
   ) {
-    final latest = latestData;
-    if (latest != null) {
-      if (latest case InlineEventContent(:final value)) {
-        return (
-          data: value is Map<String, Object?> ? value : null,
-          formattedJson: const JsonEncoder.withIndent('  ').convert(value),
-        );
-      }
-      return (data: null, formattedJson: null);
+    if (latestData case final latest?) {
+      return (
+        data: _dataOf(latest),
+        formattedJson: const JsonEncoder.withIndent('  ').convert(latest),
+      );
     }
     try {
       final root = jsonDecode(livePayload);

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anywork_client/models.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/timeline_resource_reader.dart';
 import 'package:flutter_chat_core/flutter_chat_core.dart';
 
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
@@ -64,8 +65,7 @@ abstract final class TimelinePreviewFixtures {
 
   static Map<String, Object?> body(String key, String text) => {
     'key': key,
-    'byteLength': utf8.encode(text).length,
-    'inline': utf8.encode(text),
+    'value': text,
   };
 
   static ChatItemPresentation item(
@@ -73,8 +73,9 @@ abstract final class TimelinePreviewFixtures {
     String type,
     Map<String, Object?> data, {
     List<Map<String, Object?>> bodies = const [],
-    String contract = 'anywork.chat/1',
+    String contract = 'anywork.event/3',
     int sealedAt = 1735689600,
+    Map<String, Object?> fields = const {},
   }) => ChatItemPresentation.decodePayloadJson(
     id,
     _payload(
@@ -83,6 +84,7 @@ abstract final class TimelinePreviewFixtures {
       bodies: bodies,
       contract: contract,
       sealedAt: sealedAt,
+      fields: fields,
     ),
   );
 
@@ -90,15 +92,78 @@ abstract final class TimelinePreviewFixtures {
     String type,
     Map<String, Object?> data, {
     List<Map<String, Object?>> bodies = const [],
-    String contract = 'anywork.chat/1',
+    String contract = 'anywork.event/3',
     int sealedAt = 1735689600,
-  }) => jsonEncode({
-    'contract': contract,
-    'type': type,
-    'data': data,
-    'bodies': bodies,
-    'sealedAt': sealedAt,
-  });
+    Map<String, Object?> fields = const {},
+  }) {
+    final named = {
+      for (final body in bodies) body['key'] as String: body['value'],
+    };
+    return jsonEncode({
+      'contract': contract,
+      'type': type,
+      'meta': <String, Object?>{},
+      'data': data,
+      'arguments': ?named.remove('tool.arguments'),
+      'result': ?named.remove('tool.result'),
+      'text': ?named.remove('body'),
+      'content': named,
+      'sealedAt': sealedAt,
+      ...fields,
+    });
+  }
+
+  static final _resources = <String, List<int>>{};
+
+  static Map<String, Object?> resource(
+    String id,
+    String text, {
+    String mediaType = 'text/plain',
+  }) {
+    final bytes = utf8.encode(text);
+    _resources[id] = bytes;
+    return {'resourceId': id, 'bytes': bytes.length, 'mediaType': mediaType};
+  }
+
+  static TimelineResourceReader resourceReader(
+    Object identity,
+    bool Function() active,
+  ) => (
+    identity: identity,
+    generation: null,
+    isActive: active,
+    readResourceWindow: readPreviewResource,
+  );
+
+  static Future<ResourceWindow> readPreviewResource(
+    String id, {
+    required int offset,
+    required int maxBytes,
+  }) async {
+    final bytes = _resources[id];
+    if (bytes == null) throw StateError('Missing preview resource: $id');
+    bool continuation(int i) => i < bytes.length && bytes[i] & 0xc0 == 0x80;
+    var start = offset;
+    while (start > 0 && continuation(start)) {
+      start--;
+    }
+    var end = (start + maxBytes).clamp(start, bytes.length);
+    while (end > start && continuation(end)) {
+      end--;
+    }
+    if (end == start && start < bytes.length) {
+      end++;
+      while (continuation(end)) {
+        end++;
+      }
+    }
+    return ResourceWindow(
+      offset: start,
+      text: utf8.decode(bytes.sublist(start, end)),
+      totalBytes: bytes.length,
+      eof: end == bytes.length,
+    );
+  }
 
   static final user = item(
     'preview-user',
@@ -133,93 +198,81 @@ abstract final class TimelinePreviewFixtures {
     body('part.reasoningText.0', '先确认纯组件只消费不可变呈现值，再检查 Connector 是否仍持有读取资格。'),
   ];
 
-  static final tool = item('preview-tool', 'tool', {
-    'invocation': {
-      'toolCallId': 'preview-call',
-      'name': 'exec',
-      'presentationContract': 'builtin.exec@2',
-      'workingDirectory': 'code/anywork',
-    },
-    'state': {
-      'kind': 'succeeded',
-      'completedAt': 1735689601,
-      'output': {'exitCode': 0, 'attachments': []},
-    },
-  }, bodies: _commandBodies);
-  static final _commandBodies = [
-    body('tool.arguments', '{"command":"cargo flutter test test/ui"}'),
-    body('tool.result', '00:04 +12: All tests passed!'),
-    body(
-      'tool.output-artifacts',
-      jsonEncode([
-        {
-          'toolData': {
-            'stdout': '00:04 +12: All tests passed!',
-            'stderr': '',
-            'exitCode': 0,
-          },
-        },
-      ]),
-    ),
-  ];
-
-  /// 紧凑多文件补丁：新增、带移动的更新（@@ 定位、缩进、空行、EOF）、删除。
-  static final applyPatchText = r'''*** Begin Patch
-*** Domain: workspace
-*** Add File: lib/example/greeter.dart
-+class Greeter {
-+  final String name;
-+
-+  Greeter(this.name);
-+
-+  String greet() => '你好，' + name;
-+}
-*** Update File: lib/example/legacy.dart
-*** Move to: lib/example/renamed.dart
-@@ class Greeter {
--  String greet() => throw UnimplementedError();
-+  String greet() => '你好，' + name;
-@@
-+
-+  @override
-+  String toString() => 'Greeter(' + name + ')';
- }
-*** End of File
-*** Delete File: docs/legacy-notes.md
-*** End Patch''';
-
-  static const _applyPatchChangedFiles = [
-    'lib/example/greeter.dart',
-    'lib/example/renamed.dart',
-    'docs/legacy-notes.md',
-  ];
-
-  static final applyPatchTool = item(
-    'preview-apply-patch',
+  static final tool = item(
+    'preview-tool',
     'tool',
     {
       'invocation': {
-        'toolCallId': 'preview-apply-patch-call',
-        'name': 'apply_patch',
-        'presentationContract': 'builtin.apply_patch@1',
+        'toolCallId': 'preview-call',
+        'name': 'exec',
+        'presentationContract': 'builtin.exec@3',
       },
-      'state': {
-        'kind': 'succeeded',
-        'completedAt': 1735689602,
-        'output': {'changedFiles': _applyPatchChangedFiles},
-      },
+      'state': {'kind': 'succeeded', 'completedAt': 1735689601},
     },
-    bodies: [
-      body('tool.arguments', applyPatchText),
-      body(
-        'tool.result',
-        jsonEncode({'changedFiles': _applyPatchChangedFiles}),
-      ),
-    ],
+    bodies: _commandBodies,
+    fields: execFields,
   );
+  static final _commandBodies = [
+    body('tool.result', 'Verification complete · 2,800 records'),
+  ];
+  static final execFields = {
+    'command': 'demo-verify --verbose',
+    'cwd': '/workspace/sample-project',
+    'domain': 'local',
+    'exitCode': 0,
+    'signal': null,
+    'timedOut': false,
+    'durationMs': 1250,
+    'captureStatus': 'complete',
+    'archiveStatus': 'retained',
+    'stdoutRef': resource(
+      'preview-exec-stdout',
+      List.generate(
+        1400,
+        (i) => '[stdout ${i + 1}] 已核对资源范围：记录索引与 UTF-8 边界一致。\\n',
+      ).join(),
+    ),
+    'stderrRef': resource(
+      'preview-exec-stderr',
+      List.generate(
+        1400,
+        (i) => '[stderr ${i + 1}] 注入的诊断样例：原始错误流单独保留。\\n',
+      ).join(),
+    ),
+  };
 
-  // All member identities, lifecycle facts and group summaries below are
-  // explicitly projected synthetic inputs, not a grouping fixture engine.
+  static final applyPatchText = [
+    '*** Begin Patch',
+    '*** Update File: docs/verification-log.md',
+    '@@',
+    for (var i = 0; i < 1000; i++) ...[
+      '-${i + 1}: Verification record, previous description.',
+      '+${i + 1}: Verification record, description with resource windows.',
+    ],
+    '*** End Patch',
+  ].join('\n');
+
+  static final patchFields = {
+    'files': const [
+      {
+        'path': 'docs/verification-log.md',
+        'op': 'update',
+        'addedLines': 1000,
+        'removedLines': 1000,
+      },
+    ],
+    'patchRef': resource('preview-large-patch', applyPatchText),
+  };
+
+  static final applyPatchTool = item('preview-apply-patch', 'tool', {
+    'invocation': {
+      'toolCallId': 'preview-apply-patch-call',
+      'name': 'apply_patch',
+      'presentationContract': 'builtin.apply_patch@1',
+    },
+    'state': {'kind': 'succeeded', 'completedAt': 1735689602},
+  }, fields: patchFields);
+
   static const groupStartedAt = 1735689600;
   static const commandFinishedAt = 1735689601;
   static const workSummaryKey = 'part.summaryText.0';
@@ -229,6 +282,7 @@ abstract final class TimelinePreviewFixtures {
   );
   static final completedReasoning = WorkGroupReasoning(
     id: 'preview-reasoning',
+    payloadJson: '{}',
     seq: 1,
     text: '先确认纯组件只消费不可变呈现值，再检查 Connector 是否仍持有读取资格。',
     summary: utf8.decode(workSummaryBytes),
@@ -241,21 +295,22 @@ abstract final class TimelinePreviewFixtures {
     seq: 2,
     callId: 'preview-call',
     toolName: 'exec',
-    presentationContract: 'builtin.exec@2',
+    presentationContract: 'builtin.exec@3',
     status: 'succeeded',
-    summary: 'cargo flutter test test/ui',
+    summary: 'demo-verify --verbose',
     payloadJson: _payload(
       'tool',
       tool.data,
       bodies: _commandBodies,
       sealedAt: commandFinishedAt,
+      fields: execFields,
     ),
-    bodies: const [],
     startedAtMs: groupStartedAt * 1000,
     finishedAtMs: commandFinishedAt * 1000,
   );
   static const secondCompletedReasoning = WorkGroupReasoning(
     id: 'preview-second-reasoning',
+    payloadJson: '{}',
     seq: 4,
     text: '先确认纯组件只消费不可变呈现值，再检查 Connector 是否仍持有读取资格。',
     summary: '核对展示边界与资源所有权',
@@ -269,10 +324,11 @@ abstract final class TimelinePreviewFixtures {
     id: 'preview-active-reasoning',
     seq: 1,
     outcome: 'running',
+    payloadJson: '{}',
     summary: '思考尚未结束',
     text: 'R 的思考尚未结束，已接纳的片段保持可读；后继正文不会使它伪造终态。',
   );
-  static final activeReasoningWindow = BodyWindow(
+  static final activeReasoningWindow = ResourceWindow(
     offset: 0,
     text: activeReasoning.text,
     totalBytes: utf8.encode(activeReasoning.text).length,
@@ -297,7 +353,6 @@ abstract final class TimelinePreviewFixtures {
     presentationContract: 'builtin.view_image@1',
     status: 'succeeded',
     summary: '合成媒体读取',
-    bodies: const [],
     startedAtMs: 1735689600000,
     finishedAtMs: 1735689602000,
     payloadJson: _payload(
@@ -335,7 +390,6 @@ abstract final class TimelinePreviewFixtures {
     presentationContract: 'builtin.view_image@1',
     status: 'failed',
     summary: '合成媒体读取',
-    bodies: const [],
     startedAtMs: 1735689602000,
     finishedAtMs: 1735689604000,
     payloadJson: _payload(
@@ -364,7 +418,6 @@ abstract final class TimelinePreviewFixtures {
     presentationContract: 'builtin.view_image@1',
     status: 'succeeded',
     summary: '合成媒体读取',
-    bodies: const [],
     startedAtMs: 1735689604000,
     finishedAtMs: 1735689606000,
     payloadJson: _payload(
@@ -698,11 +751,9 @@ abstract final class TimelinePreviewFixtures {
     },
   });
 
-  static const contentWindow = BodyWindow(
-    offset: 0,
-    text: '这是合成且已接纳的有界正文窗口。Preview 不会发起查询或 Clipboard IO。',
-    totalBytes: 196608,
-    eof: false,
+  static final contentWindow = resource(
+    'preview-content-window',
+    '这是合成且已接纳的有界正文窗口。\\n' * 3100,
   );
 
   // Original synthetic landscape: flat sky, orange sun and two mountain ridges.
@@ -787,7 +838,7 @@ abstract final class TimelinePreviewFixtures {
   // All loading, disclosure and Clipboard behavior belongs to production widgets.
   static Message _copyActionMessage(int order, ThreadTextChannel channel) {
     final id = 'preview-copy-event-$order';
-    final byteLength = utf8.encode(_copyBodies[id]!).length;
+    final value = resource(id, _copyBodies[id]!);
     return _message(
       ChatItemPresentation(
         id: id,
@@ -798,40 +849,15 @@ abstract final class TimelinePreviewFixtures {
         data: const {},
         bodies: [
           ChatBodyPresentation(
-            key: 'body',
-            byteLength: byteLength,
-            feedReference: BodyRef(
-              databaseId: 'preview',
-              bodyId: id,
-              ownerEventId: id,
-              bodyKey: 'body',
-              role: 'body',
-              byteLength: byteLength,
+            'body',
+            resource: ResourceContentRef(
+              resourceId: id,
+              bytes: value['bytes']! as int,
+              mediaType: 'text/plain',
             ),
           ),
         ],
       ),
-    );
-  }
-
-  static Future<BodyWindow> readCopyBodyWindow(
-    BodyRef reference, {
-    required int offset,
-    required int maxBytes,
-  }) async {
-    final text = _copyBodies[reference.bodyId];
-    if (reference.databaseId != 'preview' ||
-        reference.bodyKey != 'body' ||
-        text == null) {
-      throw StateError('Unexpected preview copy body: ${reference.bodyId}');
-    }
-    final bytes = utf8.encode(text);
-    final end = (offset + maxBytes).clamp(0, bytes.length);
-    return BodyWindow(
-      offset: offset,
-      bytesBase64: base64Encode(bytes.sublist(offset, end)),
-      totalBytes: bytes.length,
-      eof: end == bytes.length,
     );
   }
 

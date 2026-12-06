@@ -193,6 +193,7 @@ void main() {
           reasoningPreview: 'Checking current directory',
           items: [
             const WorkGroupReasoning(
+              payloadJson: '{}',
               id: 'reasoning:current',
               seq: 1,
               text: 'Use the current worktree',
@@ -209,7 +210,6 @@ void main() {
               summary: 'pwd',
               arguments: '{"command":"pwd","cwd":"/workspace/current"}',
               payloadJson: '{}',
-              bodies: const [],
             ),
           ],
         ),
@@ -577,7 +577,7 @@ void main() {
       final image = chatPresentation(
         'work:2',
         type: 'tool',
-        contract: 'anywork.event/1',
+        contract: 'anywork.event/3',
         data: {
           'invocation': {
             'toolCallId': imageCallId,
@@ -606,7 +606,7 @@ void main() {
       final files = chatPresentation(
         'live-files',
         type: 'tool',
-        contract: 'anywork.event/1',
+        contract: 'anywork.event/3',
         data: {
           'invocation': {
             'toolCallId': fileCallId,
@@ -629,7 +629,6 @@ void main() {
               status: 'succeeded',
               summary: 'Read chart.png',
               payloadJson: image.raw!,
-              bodies: const [],
             ),
             WorkGroupToolCall(
               id: files.id,
@@ -639,17 +638,20 @@ void main() {
               presentationContract: fileContract,
               status: 'succeeded',
               summary: 'Show files',
-              payloadJson: files.raw!,
-              bodies: const [
-                BodyRef(
-                  databaseId: 'db',
-                  bodyId: 'file-artifacts',
-                  ownerEventId: 'live-files',
-                  bodyKey: 'tool.output-artifacts',
-                  role: 'attachment',
-                  byteLength: 17000,
-                ),
-              ],
+              payloadJson: jsonEncode({
+                ...jsonDecode(files.raw!) as Map<String, Object?>,
+                'files': [
+                  {
+                    'status': 'failed',
+                    'filename': 'chart.png',
+                    'message': {
+                      'resourceId': 'file-artifacts',
+                      'bytes': 17000,
+                      'mediaType': 'text/plain',
+                    },
+                  },
+                ],
+              }),
             ),
           ],
         ),
@@ -742,7 +744,7 @@ void main() {
         findsNothing,
       );
       expect(lease.controller.messages.single, same(input));
-      expect(feed.bodyRequests, isEmpty);
+      expect(feed.resourceRequests, isEmpty);
 
       final session = graph.client.conversations.session(_threadId);
       await pumpClientFuture(
@@ -809,7 +811,7 @@ void main() {
       final file = chatPresentation(
         'msg:4',
         type: 'tool',
-        contract: 'anywork.event/1',
+        contract: 'anywork.event/3',
         data: {
           'invocation': {
             'toolCallId': 'file-call',
@@ -849,7 +851,6 @@ void main() {
                 state: 'succeeded',
                 summary: 'Show files',
                 payloadJson: file.raw!,
-                bodies: const [],
               ),
               feedAssistant(
                 'msg:5',
@@ -872,7 +873,7 @@ void main() {
       );
       expect(find.byType(CompletionRunView), findsOneWidget);
       expect(find.text('notes.md'), findsOneWidget);
-      expect(feed.bodyRequests, isEmpty);
+      expect(feed.resourceRequests, isEmpty);
       expect(lease.controller.messages.map((row) => row.id), [
         'msg:1',
         'work:2',
@@ -917,6 +918,7 @@ void main() {
       await tester.pump();
       member.complete(const [
         WorkGroupReasoning(
+          payloadJson: '{}',
           id: 'stale',
           seq: 2,
           text: 'Retired body',
@@ -967,11 +969,12 @@ void main() {
         'single member detail requested',
       );
       expect(feed.detailRequests, [('reasoning-2', null)]);
-      expect(feed.bodyRequests, isEmpty);
+      expect(feed.resourceRequests, isEmpty);
       await tester.tap(sealed);
       pendingDetail.complete(
         const WorkMemberDetail(
           WorkGroupReasoning(
+            payloadJson: '{}',
             id: 'reasoning-2',
             seq: 2,
             text: 'Retired member detail',
@@ -988,6 +991,7 @@ void main() {
       feed.onReadWorkMember = (_, cursor) async => switch (cursor) {
         null => const WorkMemberDetail(
           WorkGroupReasoning(
+            payloadJson: '{}',
             id: 'reasoning-2',
             seq: 3,
             text: 'Stable finished body',
@@ -1003,8 +1007,7 @@ void main() {
               seq: 2,
               eventId: 'phase-2',
               contract: 'test.phase@1',
-              data: InlineEventContent('first-stage-value'),
-              contents: [],
+              payloadJson: '{"text":"first-stage-value"}',
             ),
           ],
           next: 'stages-next',
@@ -1016,8 +1019,7 @@ void main() {
               seq: 3,
               eventId: 'phase-3',
               contract: 'test.phase@2',
-              data: InlineEventContent('second-stage-value'),
-              contents: [],
+              payloadJson: '{"text":"second-stage-value"}',
             ),
           ],
         ),

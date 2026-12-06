@@ -42,8 +42,6 @@ flowchart LR
 | 模型统计汇总、推理强度和请求速度档位细分与调用历史 | Rust 统计所有者 | 独立 `StatisticsRepository` 归约器 | 所有者／统计材料来源；绑定页面可见需求与应用关闭（见 [§25.13](#2513-独立统计领域与呈现模块)） |
 | 按 Agent 的用量、实时速度、费用与调用历史 | Rust 唯一统计服务 | Client `AgentStatisticsRepository`（每个 `AgentKey` 一条按需共享的读 feed） | `AgentKey` 与快照 `ownerEpoch`/`revision`；最后一个观察者离开即关闭 feed，不取消采集（见 [§25.13](#2513-独立统计领域与呈现模块)） |
 | 轮次、活动、用量、交互与运行时元数据 | Rust 会话（`Thread`）所有者与 `SessionMetaLayer` | Client 单一 `ConversationSession` 归约器 | 会话 ID 与 `owner epoch`；选择切换结束观察，不终止轮次 |
-
-智能体详情的双维金额、证据与覆盖来源于 `AgentStatisticsRepository`，通过原 native 元数据补充对应维度的缓存节省。界面只消费现有观察，关闭详情释放自己的需求。会话观察的关闭不影响统计采集、Current 保存和可靠 History 写入。
 | 已提交 History 的时间线、封组 `WorkRange` 与 Flyer 增量补丁 | Rust `HistoryStore` + `TimelineDataLayer` | SDK 机械转发；Flutter `TimelineSessionOwner` 串行驱动 `InMemoryChatController` | `database_id`、稳定 `msg:<seq>`/`work:<first_seq>` 行身份、阅读代次 |
 | 实时状态栏状态机（思考工作组/流式正文/压缩/重连） | Rust `LiveStatusDataLayer` | Client 发布不可变 `LiveStatusSnapshot` | 会话 ID 与状态机修订号；仅驱动 `LiveStatusBar`，不触发主时间线重建 |
 | 当前选中项目、会话 | Client 本地选择意图 | 选择控制器（Selection controller） | 选择身份；旧异步命令结果不得覆盖较新的选择意图 |
@@ -52,6 +50,8 @@ flowchart LR
 | 原生 OpenAI 登录状态与待保存授权 | Rust 原生认证所有者 | 账号 Repository 的类型化观察；共享 Native 编辑器只持有认证选择与登录身份 | `loginId + editorId + accountId`；显式取消、编辑意图丢弃或应用关闭，保存按 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证) 认领 |
 | 已加载展示 item 与阅读/跟随意图 | Flutter 呈现 owner | item 引用、主列表分页边界、展开组完整轻量头、展示控制器与局部 UI | Thread + 展示 item 代次；真正释放才退役，回到最新不重建订阅 |
 | 光标、输入法组词（composing）、焦点、折叠态与滚动几何 | 组件 / 局部 UI 控制器 | 局部 UI 控制器 | `draftId` 或阅读代次；组件销毁（dispose）时释放 |
+
+智能体详情的双维金额、证据与覆盖来源于 `AgentStatisticsRepository`，通过原 native 元数据补充对应维度的缓存节省。界面只消费现有观察，关闭详情释放自己的需求。会话观察的关闭不影响统计采集、Current 保存和可靠 History 写入。
 
 History读者绑定稳定数据库身份与 opaque cut；Current 读者绑定 owner/runtimeEpoch/revision。执行所有者退出或更换可让旧 Current 引用 stale，但不会把旧 History cut 改成另一数据库；页面只关闭自己的 reader/watch，不取消 Current 保存或 History pending。冷读取与执行初始化分别按各自存储准入，失败明确返回。
 
@@ -583,7 +583,7 @@ SDK 转发强类型条目、工作组成员及历史游标。历史页使用固�
 
 会话代次绑定 `ConversationFeed` 的订阅和按需读取结果。切换会话时由新代次接管显示并关闭旧句柄，恢复最新历史时由 Reset 替换展示窗口。主时间线可见正文以事件语义区分真实内容与 `finalEmptyAfterContent`。未知或损坏的单条历史记录原地降级，其他行照常显示。实时阶段切换与历史封组的边界见 [26](./26-timeline-content.md)。
 
-实时区的活动合并、遮蔽及窗口分页只由视图模型投影。组件消费同一不可变呈现切片和类型化动作，不保留另一套平行归约或分页实现；展开、动画、滚动与已挂载内容的退役通知由各自有状态组件持有，资源读取仍属于原 Current/History 引用。
+实时区的活动合并、遮蔽及窗口分页只由视图模型投影。组件消费同一不可变呈现切片和类型化动作，不保留另一套平行归约或分页实现；展开、动画、滚动与已挂载内容的退役通知由各自有状态组件持有，资源读取仍属于原 Current/History 引用。同一会话租约内，实时工具行切入历史归档行时的轻量阅读接力状态（按 `callId` 索引的展开态、窗口起始字节与滚动偏移，有界 LRU、不缓存正文）归属当前会话租约并在租约退休时清空。
 
 模型失败与自动恢复由 Rust 所有者交付统一事实，Client、FRB 和 Flutter 不识别供应商品牌或原始业务码来决定恢复。失败类别说明原因，`retry` 只说明该原因是否允许考虑重试；是否实际继续由同一模型请求的恢复决定说明。运行中的恢复记录和最终失败都保留已知的重试次数、上限、有效等待与停止原因；保存失败、可能重复外部动作及预算耗尽不能被“可重试”标签覆盖。缺失的历史明细保持未知，不能显示为零次或零消耗。
 

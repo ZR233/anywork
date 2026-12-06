@@ -128,13 +128,7 @@ Message _message(String id, String text) => Message.custom(
       compatibility: ChatItemCompatibility.current,
       type: 'text',
       data: {'text': text},
-      bodies: [
-        ChatBodyPresentation(
-          key: 'body',
-          byteLength: text.length,
-          inlineText: text,
-        ),
-      ],
+      bodies: [ChatBodyPresentation('body', text: text)],
       authorId: 'assistant',
     ),
   },

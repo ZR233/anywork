@@ -7,6 +7,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::history::{HistoryEvent, HistoryEventKind, HistoryStore, HistoryTimelineRole};
+use crate::resource_store::FileResourceStore;
 
 /// Observes `rx` until `cancel` fires, emitting `ConnectionDisconnected` and
 /// `ConnectionReconnected` boundary events after an initial `Ready` state has been seen.
@@ -14,6 +15,7 @@ pub(super) async fn run_ssh_connection_observer(
     mut rx: watch::Receiver<SshConnectionState>,
     ssh_alias: String,
     history: HistoryStore,
+    resources: FileResourceStore,
     cancel: CancellationToken,
 ) {
     let mut had_ready = matches!(&*rx.borrow(), SshConnectionState::Ready { .. });
@@ -43,6 +45,7 @@ pub(super) async fn run_ssh_connection_observer(
                             });
                             append_ssh_event(
                                 &history,
+                                &resources,
                                 &observer_id,
                                 ordinal,
                                 HistoryEventKind::ConnectionReconnected,
@@ -64,6 +67,7 @@ pub(super) async fn run_ssh_connection_observer(
                             });
                             append_ssh_event(
                                 &history,
+                                &resources,
                                 &observer_id,
                                 ordinal,
                                 HistoryEventKind::ConnectionDisconnected,
@@ -86,6 +90,7 @@ pub(super) async fn run_ssh_connection_observer(
                             });
                             append_ssh_event(
                                 &history,
+                                &resources,
                                 &observer_id,
                                 ordinal,
                                 HistoryEventKind::ConnectionDisconnected,
@@ -106,17 +111,21 @@ pub(super) async fn spawn_ssh_connection_watcher(
     ssh_manager: Arc<SshManager>,
     ssh_alias: String,
     history: HistoryStore,
+    resources: FileResourceStore,
     cancel: CancellationToken,
 ) {
     if cancel.is_cancelled() {
         return;
     }
     let rx = ssh_manager.subscribe_state(&ssh_alias).await;
-    tokio::spawn(run_ssh_connection_observer(rx, ssh_alias, history, cancel));
+    tokio::spawn(run_ssh_connection_observer(
+        rx, ssh_alias, history, resources, cancel,
+    ));
 }
 
 async fn append_ssh_event(
     history: &HistoryStore,
+    resources: &FileResourceStore,
     observer_id: &str,
     ordinal: u64,
     kind: HistoryEventKind,
@@ -131,11 +140,8 @@ async fn append_ssh_event(
         recorded_at,
     );
     event.occurred_at = Some(recorded_at);
-    if let Err(error) = crate::studio::runtime::chat_item::build_connection_event(
-        &mut event,
-        data,
-        history.database_id(),
-    ) {
+    if let Err(error) = crate::studio::runtime::chat_item::build_connection_event(&mut event, data)
+    {
         tracing::warn!(
             target: "conversation_work",
             error = %error,
@@ -143,7 +149,25 @@ async fn append_ssh_event(
         );
         return;
     }
-    if let Err(error) = history.accept_batch(&[event]).await {
+    let resources = resources.clone();
+    let result = async {
+        let event = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let mut payload = serde_json::from_str(&event.payload_json)?;
+            crate::studio::runtime::chat_item::publish_event_resources(
+                &resources,
+                "",
+                &mut payload,
+                None,
+            )?;
+            event.payload_json = serde_json::to_string(&payload)?;
+            Ok(event)
+        })
+        .await??;
+        history.accept_batch(&[event]).await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = result {
         tracing::debug!(
             target: "conversation_work",
             error = %error,
@@ -155,7 +179,7 @@ async fn append_ssh_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::{HistoryDemand, HistoryEventsQuery, HistoryLimits, body};
+    use crate::history::{HistoryDemand, HistoryEventsQuery, HistoryLimits, decode_event_envelope};
 
     #[tokio::test]
     async fn ssh_connection_observer_emits_only_post_ready_disconnect_and_reconnect()
@@ -173,6 +197,7 @@ mod tests {
             rx,
             "dev-box".into(),
             store.clone(),
+            crate::resource_store::FileResourceStore::new(dir.path().join("resources")),
             cancel.clone(),
         ));
 
@@ -221,7 +246,7 @@ mod tests {
         assert!(reconnected.original.is_none());
         assert!(disconnected.original.is_none());
 
-        let conn_env = body::decode_event_envelope(disconnected)?;
+        let conn_env = decode_event_envelope(disconnected)?;
         assert_eq!(conn_env.item_type, "connection");
         assert_eq!(conn_env.data["scope"], "ssh");
         assert_eq!(conn_env.data["target"], "dev-box");

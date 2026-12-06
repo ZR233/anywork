@@ -23,11 +23,12 @@ use super::types::{
 use super::usage::UsageAccumulator;
 use super::{NewMemberRegistration, RetiredThreadCut, RunExporter};
 use crate::history::{
-    EventPayloadEnvelope, HistoryBody, HistoryBodyRole, HistoryEntityState, HistoryEvent,
-    HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryOriginalInfo,
-    HistorySingleVisibility, HistoryStore, HistoryTimelineRole, PendingBody, decode_event_envelope,
-    pack_bodies,
+    EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityState, HistoryEvent, HistoryEventKind,
+    HistoryEventMeta, HistoryLimits, HistoryOriginalInfo, HistorySingleVisibility, HistoryStore,
+    HistoryTimelineRole, decode_event_envelope,
 };
+
+use crate::resource_store::{FileResourceStore, spill_oversized_json_leaves};
 
 fn export_options(
     cwd: &std::path::Path,
@@ -64,9 +65,15 @@ fn read_contents_manifest(
         super::sha256_hex(&bytes) == manifest.sha256,
         "contents manifest hash mismatch"
     );
-    String::from_utf8(bytes)?
-        .lines()
-        .map(|line| serde_json::from_str(line).map_err(Into::into))
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let records = bytes
+        .strip_suffix(b"\n")
+        .context("contents manifest does not end with LF")?;
+    records
+        .split(|byte| *byte == b'\n')
+        .map(|line| serde_json::from_slice(line).map_err(Into::into))
         .collect()
 }
 
@@ -81,7 +88,6 @@ fn text_original(
     index: u64,
     channel: crate::ThreadTextChannel,
     text: &str,
-    database_id: &str,
 ) -> Result<HistoryEvent> {
     let event_id = format!("event-{index}");
     let entity_id = format!("msg-{index}");
@@ -128,39 +134,28 @@ fn text_original(
         tool_name: None,
     });
     event.occurred_at = Some(index as i64);
-    let manifest = pack_bodies(
-        &mut event,
-        vec![PendingBody::new(
-            "body",
-            HistoryBodyRole::Body,
-            Some("text/plain".into()),
-            text.as_bytes().to_vec(),
-        )],
-        database_id,
-    )?;
     let envelope = EventPayloadEnvelope {
         head: None,
-        data_ref: None,
-        content_catalog: None,
-        contract: "anywork.event/1".into(),
+        contract: EVENT_SCHEMA.into(),
         item_type: "text".into(),
         meta,
         data: serde_json::json!({
             "channel": channel,
             "inputId": input_id,
         }),
-        bodies: manifest,
+        fields: serde_json::Map::from_iter([("text".into(), text.into())]),
+        receipt_ref: None,
         source_order: None,
         turn_id: Some(turn_id),
         captured_at: None,
     };
-    crate::studio::runtime::chat_item::prepare_product_history(&mut event, database_id, envelope)?;
+    crate::studio::runtime::chat_item::prepare_product_history(&mut event, envelope)?;
     Ok(event)
 }
 
 #[test]
 fn event_v4_writer_reader_is_independent_of_object_field_order() -> Result<()> {
-    let history = text_original(1, crate::ThreadTextChannel::Final, "original", "fixture-db")?;
+    let history = text_original(1, crate::ThreadTextChannel::Final, "original")?;
     let record = history.to_record();
     let envelope = decode_event_envelope(&record)?;
     let event = EventV4 {
@@ -219,41 +214,42 @@ async fn history_export_streams_body_directories_larger_than_one_page() -> Resul
     )
     .await?;
     let reader = history.reader();
-    let mut event = text_original(
-        1,
-        crate::ThreadTextChannel::Final,
-        "manifest original",
-        reader.database_id(),
+    let resources = FileResourceStore::new(temp.path().join("resources"));
+    let mut event = text_original(1, crate::ThreadTextChannel::Final, "manifest original")?;
+    let mut document: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+    let reference = resources
+        .store_bytes_if_non_empty(b"x", "text/plain")?
+        .context("fixture resource")?;
+    document["content"] = serde_json::to_value(
+        (0..260)
+            .map(|i| (format!("part.outputText.{i}"), &reference))
+            .collect::<std::collections::BTreeMap<_, _>>(),
     )?;
-    for index in 0..260 {
-        event.bodies.push(HistoryBody::new(
-            format!("item:part.outputText.{index}"),
-            HistoryBodyRole::Body,
-            b"x".to_vec(),
-        ));
-    }
+    event.payload_json = serde_json::to_string(&document)?;
     let events = [event];
     history.accept_batch(&events).await?;
     history.flush().await?;
     let (cut, history_seq) = reader.capture_position().await?;
     let mut sink = FsContentBlobSink::new(temp.path().join("manifest-export"));
-    let page = export_history_originals_window(&reader, history_seq, 0, &mut sink).await?;
+    let page =
+        export_history_originals_window(&reader, &resources, history_seq, 0, &mut sink).await?;
     assert_eq!(page.records.len(), 1);
     assert!(!page.has_more);
     let manifest = read_contents_manifest(
         &temp.path().join("manifest-export"),
         &page.records[0].contents_manifest,
     )?;
-    assert_eq!(manifest.len(), 261);
+    assert_eq!(manifest.len(), 260);
     assert!(
         manifest
             .iter()
-            .any(|entry| entry.body_key == "body" && entry.native_ref.is_none())
+            .all(|entry| entry.resource_ref == reference && entry.byte_length == 1)
     );
+    assert!(!manifest.iter().any(|entry| entry.json_pointer == "/text"));
     assert!(
         manifest
             .iter()
-            .any(|entry| entry.body_key == "item:part.outputText.259" && entry.native_ref.is_some())
+            .any(|entry| entry.json_pointer == "/content/part.outputText.259")
     );
     assert!(!cut.token.is_empty());
     Ok(())
@@ -396,6 +392,7 @@ async fn export_reads_committed_retry_receipts_for_its_run() -> Result<()> {
             spawn_tool_call_id: None,
             initial_effect_seq: 0,
             history: history.clone(),
+            resources: FileResourceStore::new(dir.path().join("resources")),
         })
         .await;
     coordinator.record_thread_final_cut(RetiredThreadCut {
@@ -714,6 +711,7 @@ async fn producer_timeout_reclaims_writer_and_retained_history() -> Result<()> {
             spawn_tool_call_id: None,
             initial_effect_seq: 0,
             history,
+            resources: FileResourceStore::new(dir.path().join("resources")),
         })
         .await;
     assert_eq!(coordinator.shared_members.lock().unwrap().members.len(), 1);
@@ -838,6 +836,7 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
     )
     .await?;
     let history_reader = history.reader();
+    let resources = FileResourceStore::new(dir.path().join("closed-resources"));
     let exporter = RunExporter::start(export_options(
         &workspace,
         studio_home,
@@ -858,6 +857,7 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
             spawn_tool_call_id: Some("spawn".into()),
             initial_effect_seq: 0,
             history: history_reader.clone(),
+            resources: resources.clone(),
         })
         .await;
     let huge_text = "中".repeat(320 * 1024);
@@ -868,12 +868,11 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
         } else {
             format!("message-{idx}")
         };
-        events.push(text_original(
-            idx,
-            crate::ThreadTextChannel::ParentAgent,
-            &content,
-            history_reader.database_id(),
-        )?);
+        let mut event = text_original(idx, crate::ThreadTextChannel::ParentAgent, &content)?;
+        let mut document = serde_json::from_str(&event.payload_json)?;
+        spill_oversized_json_leaves(&mut document, &resources)?;
+        event.payload_json = serde_json::to_string(&document)?;
+        events.push(event);
     }
     history.accept_batch(&events).await?;
     history.flush().await?;
@@ -950,7 +949,14 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
     );
     let payload_bytes = std::fs::read(out_dir.join(&payload.path))?;
     let payload: serde_json::Value = serde_json::from_slice(&payload_bytes)?;
-    assert_eq!(payload["contract"], "anywork.event/1");
+    assert_eq!(payload["contract"], EVENT_SCHEMA);
+    let text: crate::resource_store::ResourceContentRef =
+        serde_json::from_value(payload["text"].clone())?;
+    assert!(
+        contents
+            .iter()
+            .any(|content| { content.json_pointer == "/text" && content.resource_ref == text })
+    );
     Ok(())
 }
 
@@ -993,7 +999,15 @@ fn golden_fixtures_roundtrip_and_sha256_integrity() -> Result<()> {
             let p_bytes = std::fs::read(fixture_root.join(&payload.path))?;
             assert_eq!(p_bytes.len() as u64, payload.byte_length);
             assert_eq!(hex::encode(Sha256::digest(&p_bytes)), payload.sha256);
-            for content in read_contents_manifest(&fixture_root, contents_manifest)? {
+            let document: serde_json::Value = serde_json::from_slice(&p_bytes)?;
+            assert_eq!(document["contract"], EVENT_SCHEMA);
+            let contents = read_contents_manifest(&fixture_root, contents_manifest)?;
+            assert!(!contents.is_empty());
+            for content in contents {
+                assert_eq!(
+                    document.pointer(&content.json_pointer),
+                    Some(&serde_json::to_value(&content.resource_ref)?)
+                );
                 let c_bytes = std::fs::read(fixture_root.join(&content.path))?;
                 assert_eq!(c_bytes.len() as u64, content.byte_length);
                 assert_eq!(hex::encode(Sha256::digest(&c_bytes)), content.sha256);

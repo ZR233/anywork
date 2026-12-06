@@ -100,6 +100,8 @@ pub struct StagedAttachmentRef {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadAttachment {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_ref: Option<crate::resource_store::ResourceContentRef>,
     pub modality: pl_model::completion::AttachmentModality,
     pub media_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

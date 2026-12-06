@@ -6,10 +6,7 @@ pub(super) mod source;
 pub(super) mod staging;
 #[cfg(test)]
 mod tests;
-use crate::{
-    StudioRuntime,
-    resource_store::{FileResourceStore, RESOURCE_ID_PREFIX},
-};
+use crate::{StudioRuntime, resource_store::RESOURCE_ID_PREFIX};
 use any_agent::context::ResourceReader;
 use anyhow::Result;
 
@@ -55,13 +52,10 @@ impl StudioRuntime {
         thread_id: String,
         attachment_id: String,
     ) -> Result<Vec<u8>> {
-        let (session, agent) = self.attachment_owner(&thread_id)?;
+        let (_, agent) = self.attachment_owner(&thread_id)?;
         if attachment_id.starts_with(RESOURCE_ID_PREFIX) {
             if matches!(agent.backend, crate::AgentBackend::Acp { .. }) {
-                let resources = FileResourceStore::new(
-                    self.store
-                        .session_resources_dir_for(&session.workspace_id, &thread_id)?,
-                );
+                let resources = self.store.session_resources(&thread_id)?;
                 if let Some(reference) = self
                     .store
                     .find_acp_file_display_resource(&thread_id, &attachment_id)
@@ -93,7 +87,7 @@ impl StudioRuntime {
                     deliveries.extend(effect.deliveries.iter().cloned());
                 }
             }
-            let resources = FileResourceStore::new(self.store.session_resources_dir(&thread_id)?);
+            let resources = self.store.session_resources(&thread_id)?;
             // Current and the reliable RAM queue provide still-live deliveries. Historical proof
             // is an exact resource-entity query, never a scan over unrelated tool originals.
             if let Some(bytes) = crate::studio::thread_projection::read_persisted_media(

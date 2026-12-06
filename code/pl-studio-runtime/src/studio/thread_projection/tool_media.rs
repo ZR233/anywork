@@ -32,6 +32,7 @@ impl ArchivedToolMedia {
     fn into_attachment(self) -> ThreadAttachment {
         ThreadAttachment {
             id: self.reference.id().to_owned(),
+            resource_ref: Some(crate::ResourceContentRef::from(&self.reference)),
             modality: self.modality,
             media_type: self.reference.media_type().to_owned(),
             filename: self.filename,
@@ -66,10 +67,15 @@ pub(crate) fn resource_references(
             ContextContent::Text { .. } | ContextContent::Opaque { .. } => {}
         }
     }
-    references.extend(
-        pl_tool::exec::saved_command_resources(delivery.output.details())
-            .map_err(ProjectionError::ToolMedia)?,
-    );
+    if matches!(
+        delivery.tool_id.as_str(),
+        pl_tool::exec::TOOL_EXEC | "exec_command"
+    ) {
+        references.extend(
+            pl_tool::exec::saved_command_resources(delivery.output.details())
+                .map_err(ProjectionError::ToolMedia)?,
+        );
+    }
     Ok(references)
 }
 
@@ -91,9 +97,10 @@ fn rejected(message: &str) -> ProjectionError {
 /// an already delivered attachment is not duplicated; one that names the same identity with a
 /// different reference or modality contradicts the delivered fact and is rejected.
 fn archived_media(delivery: &ToolDelivery) -> Result<Vec<ArchivedToolMedia>, ProjectionError> {
-    if let Some(receipt) =
-        pl_tool::file_display::saved_file_display_receipt(delivery.output.details())
-            .map_err(ProjectionError::ToolMedia)?
+    if delivery.tool_id == pl_tool::file_display::TOOL_SHOW_FILES
+        && let Some(receipt) =
+            pl_tool::file_display::saved_file_display_receipt(delivery.output.details())
+                .map_err(ProjectionError::ToolMedia)?
     {
         // Preserve every selected entry, even when several entries share one resource.
         return Ok(receipt

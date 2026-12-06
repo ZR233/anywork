@@ -1,10 +1,9 @@
 //! Immutable delivery originals. Query positions belong to History, never to Current admission.
 use crate::history::{
-    HistoryBodyRole, HistoryDemand, HistoryError, HistoryEvent, HistoryEventKind,
-    HistoryEventRecord, HistoryEventsQuery, HistoryReader, HistorySource, HistoryStore,
-    HistoryTimelineRole, PendingBody, body::BusinessFactEnvelope, pack_bodies,
-    read_event_body_bytes,
+    HistoryDemand, HistoryError, HistoryEvent, HistoryEventKind, HistoryEventsQuery, HistoryReader,
+    HistorySource, HistoryStore, HistoryTimelineRole,
 };
+use crate::resource_store::FileResourceStore;
 use any_agent::{
     context::OpaquePayload,
     thread::{
@@ -13,6 +12,9 @@ use any_agent::{
     },
 };
 use anyhow::{Context, Result, ensure};
+
+use super::{history_resources::read_material, storage::thread_writer::batch::events::store_json};
+use serde_json::{Value, json};
 
 pub(crate) fn source(thread_id: &str, kind: &str) -> HistorySource {
     HistorySource::Operation {
@@ -27,8 +29,9 @@ fn inbox_id(epoch: RuntimeEpoch, sequence: u64) -> String {
     format!("inbox:{epoch}:{sequence}")
 }
 
-pub(crate) fn inbox_event(
+pub(crate) async fn inbox_event(
     history: &HistoryStore,
+    resources: &FileResourceStore,
     epoch: RuntimeEpoch,
     record: &InboxRecord,
     recorded_at: i64,
@@ -42,27 +45,16 @@ pub(crate) fn inbox_event(
     event.run_id = Some(epoch.to_string());
     event.message_id = Some(record.message.id.clone());
     event.source = Some(source(history.thread_id(), INBOX_KIND));
-    let bodies = pack_bodies(
-        &mut event,
-        vec![PendingBody::new(
-            INBOX_BODY,
-            HistoryBodyRole::CanonicalPayload,
-            Some("application/json".into()),
-            serde_json::to_vec(record)?,
-        )],
-        history.database_id(),
-    )?;
+    let reference = store_json(resources, serde_json::to_vec(record)?).await?;
     event.payload_schema = "anywork.business/1".into();
-    event.payload_json = serde_json::to_string(&BusinessFactEnvelope {
-        fact_type: INBOX_KIND.into(),
-        data: None,
-        bodies,
-    })?;
+    event.payload_json =
+        serde_json::to_string(&json!({"type": INBOX_KIND, "content": {INBOX_BODY: reference}}))?;
     Ok(event)
 }
 
 pub(crate) async fn read_inbox(
     reader: &HistoryReader,
+    resources: &FileResourceStore,
     thread: &str,
     epoch: RuntimeEpoch,
     sequence: u64,
@@ -82,9 +74,10 @@ pub(crate) async fn read_inbox(
             && event.source == Some(source(thread, INBOX_KIND)),
         "Inbox original does not match its Thread and runtime epoch"
     );
-    let bytes = read_event_body_bytes(reader, &event, INBOX_BODY, None)
+    let payload: Value = serde_json::from_str(&event.payload_json)?;
+    let bytes = read_material(resources, &payload["content"][INBOX_BODY], None)
         .await?
-        .context("Inbox original has no body")?;
+        .context("Inbox original has no material")?;
     let record: InboxRecord = serde_json::from_slice(&bytes)?;
     ensure!(
         record.sequence == sequence
@@ -94,25 +87,21 @@ pub(crate) async fn read_inbox(
     Ok(Some(record))
 }
 
-fn manifest_byte_length(event: &HistoryEventRecord) -> Option<u64> {
-    let value: serde_json::Value = serde_json::from_str(&event.payload_json).ok()?;
-    let bodies = value.get("bodies")?.as_array()?;
-    let entry = bodies
-        .iter()
-        .find(|item| item.get("key").and_then(serde_json::Value::as_str) == Some("business_fact"))
-        .or_else(|| bodies.first())?;
-    entry.get("byteLength").and_then(serde_json::Value::as_u64)
+fn delivery_material(value: &Value) -> &Value {
+    value
+        .get("deliveryRef")
+        .unwrap_or(&value["content"]["business_fact"])
 }
 
 async fn decode<T: serde::de::DeserializeOwned>(
-    reader: &HistoryReader,
-    record: &HistoryEventRecord,
+    resources: &FileResourceStore,
+    material: &Value,
     format: &str,
     max_bytes: usize,
 ) -> Result<(T, usize)> {
-    let bytes = read_event_body_bytes(reader, record, "business_fact", Some(max_bytes))
+    let bytes = read_material(resources, material, Some(max_bytes))
         .await?
-        .context("delivery original has no body")?;
+        .context("delivery original has no material")?;
     let len = bytes.len();
     let payload: OpaquePayload = serde_json::from_slice(&bytes)?;
     ensure!(
@@ -137,6 +126,7 @@ pub(crate) struct Report {
 /// A bounded page of one Thread's actual parent-report producer facts.
 pub(crate) async fn reports(
     reader: &HistoryReader,
+    resources: &FileResourceStore,
     thread: &str,
     after: Option<u64>,
     ascending: bool,
@@ -163,7 +153,12 @@ pub(crate) async fn reports(
     let mut page = Vec::new();
     let mut bytes: usize = 0;
     for event in events {
-        if let Some(declared) = manifest_byte_length(&event) {
+        let payload: Value = serde_json::from_str(&event.payload_json)?;
+        let material = delivery_material(&payload);
+        if let Some(declared) = material["bytes"]
+            .as_u64()
+            .or_else(|| material.as_str().map(|text| text.len() as u64))
+        {
             let size =
                 usize::try_from(declared).context("report size exceeds addressable memory")?;
             if bytes.checked_add(size).is_none_or(|total| total > budget) {
@@ -177,7 +172,7 @@ pub(crate) async fn reports(
         let remaining = budget.saturating_sub(bytes);
         let max_read = if page.is_empty() { budget } else { remaining };
         let (message, size): (ThreadMessage, usize) =
-            match decode(reader, &event, "pl.studio.parent-report", max_read).await {
+            match decode(resources, material, "pl.studio.parent-report", max_read).await {
                 Ok(result) => result,
                 Err(_) if !page.is_empty() && bytes.saturating_add(1) > budget => break,
                 Err(error) => return Err(error),

@@ -72,6 +72,7 @@ pub struct NewMemberRegistration {
     pub spawn_tool_call_id: Option<String>,
     pub initial_effect_seq: u64,
     pub history: HistoryReader,
+    pub resources: crate::resource_store::FileResourceStore,
 }
 
 /// Immutable terminal state captured from a retiring `ProjectionWorker`.
@@ -344,6 +345,7 @@ impl RunExportCoordinator {
             initial_history_cut: initial_history_cut.clone(),
             initial_history_seq,
             history: reg.history,
+            resources: reg.resources,
         };
         let metadata_bytes = match &cmd {
             ExportCommand::AgentRegistered {

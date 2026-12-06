@@ -1,6 +1,12 @@
 //! Persistent resource bytes, independent of tool payload formats and session SQL schemas.
 
 mod command_archive;
+mod content;
+mod spill;
+
+pub use content::{RESOURCE_WINDOW_MAX_BYTES, ResourceContentRef, ResourceWindow};
+pub use spill::spill_oversized_json_leaves;
+pub(crate) use spill::{EVENT_BYTES, LEAF_BYTES};
 
 pub use command_archive::ExecutorCommandOutputArchive;
 use std::{
@@ -32,10 +38,20 @@ pub const MAX_COMMAND_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Content-addressed resource service rooted in a host-selected persistent directory.
 /// Clones share immutable objects; closing a Thread never deletes another Thread's bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct FileResourceStore {
     root: Arc<PathBuf>,
+    #[cfg(unix)]
+    verified: Arc<std::sync::RwLock<std::collections::HashMap<String, content::FileStamp>>>,
 }
+
+impl PartialEq for FileResourceStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root
+    }
+}
+
+impl Eq for FileResourceStore {}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResourceStoreError {
@@ -57,6 +73,10 @@ pub enum ResourceStoreError {
     Integrity(#[from] any_agent::context::ResourceError),
     #[error("resource worker failed")]
     Worker(#[from] tokio::task::JoinError),
+    #[error("resource JSON serialization failed")]
+    Json(#[from] serde_json::Error),
+    #[error("resource verification cache is poisoned")]
+    VerificationCache,
     #[error("resource read cancelled")]
     Cancelled,
 }
@@ -66,6 +86,8 @@ impl FileResourceStore {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root: Arc::new(root),
+            #[cfg(unix)]
+            verified: Arc::default(),
         }
     }
 
@@ -469,14 +491,8 @@ fn resource_path(
     reference: &ResourceReference,
 ) -> Result<PathBuf, ResourceStoreError> {
     reference.validate()?;
-    let hash = reference
-        .id()
-        .strip_prefix(ID_PREFIX)
-        .ok_or(ResourceStoreError::Identity)?;
-    if hash.len() != 64
-        || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-        || reference.content_digest() != format!("sha256:{hash}")
-    {
+    let hash = content::resource_hash(reference.id())?;
+    if reference.content_digest() != format!("sha256:{hash}") {
         return Err(ResourceStoreError::Identity);
     }
     let path = root.join(hash);
@@ -536,6 +552,18 @@ fn open_verified_file(
             any_agent::context::ResourceError::ContentMismatch,
         ));
     }
+    verify_open_file(&mut input, reference, cancellation).map_err(|error| match error {
+        ResourceStoreError::Read(source) => io_error(source),
+        other => other,
+    })?;
+    Ok(input)
+}
+
+fn verify_open_file(
+    input: &mut File,
+    reference: &ResourceReference,
+    cancellation: &CancellationToken,
+) -> Result<(), ResourceStoreError> {
     let mut digest = Sha256::new();
     let mut length = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
@@ -543,7 +571,7 @@ fn open_verified_file(
         if cancellation.is_cancelled() {
             return Err(ResourceStoreError::Cancelled);
         }
-        let count = input.read(&mut buffer).map_err(io_error)?;
+        let count = input.read(&mut buffer).map_err(ResourceStoreError::Read)?;
         if count == 0 {
             break;
         }
@@ -562,8 +590,10 @@ fn open_verified_file(
             any_agent::context::ResourceError::ContentMismatch,
         ));
     }
-    input.seek(SeekFrom::Start(0)).map_err(io_error)?;
-    Ok(input)
+    input
+        .seek(SeekFrom::Start(0))
+        .map_err(ResourceStoreError::Read)?;
+    Ok(())
 }
 
 #[cfg(test)]

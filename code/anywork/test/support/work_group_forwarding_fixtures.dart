@@ -14,8 +14,9 @@ WorkGroupToolCall forwardingTool({
   String? result = 'Original child result',
   Object? forwardedCallIds,
   int? exitCode,
-  List<BodyRef> bodies = const [],
+  ResourceContentRef? resultResource,
   Object? toolData,
+  Map<String, Object?> fields = const {},
 }) => WorkGroupToolCall(
   id: 'tool:$callId',
   callId: callId,
@@ -28,9 +29,17 @@ WorkGroupToolCall forwardingTool({
   resultPreview: result,
   startedAtMs: 1000,
   finishedAtMs: status == 'running' ? null : 3000,
-  bodies: bodies,
   payloadJson: jsonEncode({
-    'contract': 'anywork.chat/1',
+    'contract': 'anywork.event/3',
+    'meta': {
+      'tool': {'callId': callId, 'name': name},
+    },
+    'arguments': arguments,
+    'result': ?(resultResource == null
+        ? result
+        : resourceFields(resultResource)),
+    'toolData': ?toolData,
+    ...fields,
     'type': 'tool',
     'data': {
       'invocation': {
@@ -49,15 +58,6 @@ WorkGroupToolCall forwardingTool({
         },
       },
     },
-    'bodies': [
-      if (toolData != null)
-        inlineBody(
-          'tool.output-artifacts',
-          jsonEncode([
-            {'toolData': toolData},
-          ]),
-        ),
-    ],
   }),
 );
 
@@ -68,7 +68,7 @@ WorkGroupToolCall forwardingExec({
   String status = 'succeeded',
   String? result = 'Original forwarding result',
   int? exitCode,
-  List<BodyRef> bodies = const [],
+  ResourceContentRef? resultResource,
   Object? toolData,
 }) => forwardingTool(
   callId: callId,
@@ -80,6 +80,6 @@ WorkGroupToolCall forwardingExec({
   result: result,
   forwardedCallIds: forwardedCallIds,
   exitCode: exitCode,
-  bodies: bodies,
+  resultResource: resultResource,
   toolData: toolData,
 );

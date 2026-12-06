@@ -8,7 +8,7 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_display_unit.dart';
-import 'package:anywork/src/features/conversation/timeline/state/tool_data_artifact.dart';
+import 'package:anywork/src/features/conversation/timeline/state/tool_data_value.dart';
 import 'package:anywork/src/features/conversation/timeline/timeline_views.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_display_unit_view.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
@@ -274,6 +274,7 @@ Widget conversationLiveStatusWorkingExpandedFixPreview() =>
           phase: LiveStatusWorking(
             items: [
               const WorkGroupReasoning(
+                payloadJson: '{}',
                 id: 'fix-reasoning',
                 seq: 1,
                 text: '统一将等待 API、思考、工具调用、`run_code` 与运行中命令收敛入同一工作组。',
@@ -292,7 +293,6 @@ Widget conversationLiveStatusWorkingExpandedFixPreview() =>
                 summary: 'exec({command = "chromium --version"})',
                 arguments: 'return proc.wait(tools.exec{command = \'chromium --version\'})',
                 payloadJson: '{}',
-                bodies: const [],
                 startedAtMs: 103_000,
               ),
               WorkGroupToolCall(
@@ -305,7 +305,6 @@ Widget conversationLiveStatusWorkingExpandedFixPreview() =>
                 summary: 'chromium --version',
                 arguments: '{"command":"chromium --version"}',
                 payloadJson: '{}',
-                bodies: const [],
                 startedAtMs: 103_000,
               ),
             ],
@@ -346,7 +345,6 @@ Widget conversationLiveStatusSevenStatesPreview() => liveStatusPreviewHost(
                   status: 'running',
                   summary: 'chromium --version',
                   payloadJson: '{}',
-                  bodies: const [],
                   startedAtMs: 100_000,
                 ),
               ],
@@ -444,7 +442,6 @@ Widget conversationFourStatesComparisonPreview() => liveStatusPreviewHost(
                     status: 'running',
                     summary: 'cargo flutter test --no-pub test/ui',
                     payloadJson: '{}',
-                    bodies: const [],
                     startedAtMs: (100) * 1000,
                   ),
                 ],
@@ -509,6 +506,7 @@ Widget conversationLiveStatusToolsPreview() => liveStatusPreviewHost(
       phase: LiveStatusWorking(
         items: [
           const WorkGroupReasoning(
+            payloadJson: '{}',
             id: 'preview-reasoning',
             seq: 1,
             text: '梳理会话共享组件与状态机迁移边界',
@@ -525,7 +523,6 @@ Widget conversationLiveStatusToolsPreview() => liveStatusPreviewHost(
             status: 'completed',
             summary: 'cargo flutter analyze',
             payloadJson: '{}',
-            bodies: const [],
             startedAtMs: 104_000,
             finishedAtMs: 112_000,
           ),
@@ -537,7 +534,6 @@ Widget conversationLiveStatusToolsPreview() => liveStatusPreviewHost(
             status: 'running',
             summary: 'design/26-timeline-content.md',
             payloadJson: '{}',
-            bodies: const [],
             startedAtMs: 112_000,
           ),
         ],
@@ -580,7 +576,6 @@ Widget conversationLiveStatusFailedCallPreview() => liveStatusPreviewHost(
             status: 'failed',
             summary: 'cargo flutter analyze',
             payloadJson: '{}',
-            bodies: const [],
             startedAtMs: 154_000,
             finishedAtMs: 162_000,
           ),
@@ -602,6 +597,7 @@ Widget conversationLiveStatusThinkingPreview() => liveStatusPreviewHost(
       phase: LiveStatusWorking(
         items: [
           const WorkGroupReasoning(
+            payloadJson: '{}',
             id: 'preview-thinking-detail',
             seq: 1,
             text: '核对现有调用链和组件边界',
@@ -666,7 +662,6 @@ Widget conversationLiveStatusWaitPreview() => liveStatusPreviewHost(
             status: 'running',
             summary: '等待成员汇报结果',
             payloadJson: '{}',
-            bodies: const [],
             startedAtMs: 100_000,
           ),
         ],
@@ -884,7 +879,6 @@ Widget conversationLiveStatusDeferredToolsAndDurationsPreview() =>
                         status: 'running',
                         summary: 'cargo flutter test --no-pub test/ui',
                         payloadJson: '{}',
-                        bodies: const [],
                         startedAtMs: (100) * 1000,
                       ),
                       WorkGroupToolCall(
@@ -895,7 +889,6 @@ Widget conversationLiveStatusDeferredToolsAndDurationsPreview() =>
                         status: 'completed',
                         summary: 'design/19-studio-ui.md',
                         payloadJson: '{}',
-                        bodies: const [],
                         startedAtMs: (100) * 1000,
                         finishedAtMs: (105) * 1000,
                       ),
@@ -924,7 +917,6 @@ Widget conversationLiveStatusDeferredToolsAndDurationsPreview() =>
                         status: 'running',
                         summary: '写入 design/19-studio-ui.md',
                         payloadJson: '{}',
-                        bodies: const [],
                         startedAtMs: (100) * 1000,
                       ),
                     ],
@@ -996,6 +988,7 @@ Widget conversationReasoningVariantsPreview() => liveStatusPreviewHost(
       phase: LiveStatusWorking(
         items: [
           const WorkGroupReasoning(
+            payloadJson: '{}',
             id: 'reasoning-1',
             seq: 1,
             text: '梳理会话共享组件与锁定边界',
@@ -1005,6 +998,7 @@ Widget conversationReasoningVariantsPreview() => liveStatusPreviewHost(
             finishedAtMs: 108_000,
           ),
           const WorkGroupReasoning(
+            payloadJson: '{}',
             id: 'reasoning-2',
             seq: 2,
             text: '核对运行期选择器锁定规则',
@@ -1037,7 +1031,6 @@ Widget conversationLiveStatusLongToolPreview() => liveStatusPreviewHost(
             status: 'running',
             summary: 'cargo flutter analyze --fatal-infos',
             payloadJson: '{}',
-            bodies: const [],
             startedAtMs: (100) * 1000,
           ),
         ],
@@ -1199,6 +1192,7 @@ class _SealedToolWorkGroupPreviewState
 
 List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
   const WorkGroupReasoning(
+    payloadJson: '{}',
     id: 'matrix-reasoning-1',
     seq: 1,
     text: '- 收敛 `WorkGroupMemberRegistry` 匹配分派表\n- 确认 **实时与历史工作组** 共用 `WorkGroupMemberView`',
@@ -1208,6 +1202,7 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
     finishedAtMs: 104_000,
   ),
   const WorkGroupReasoning(
+    payloadJson: '{}',
     id: 'matrix-reasoning-2',
     seq: 2,
     text: '',
@@ -1225,7 +1220,6 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
     summary: 'exec',
     arguments: '{"command":"cargo flutter test --no-pub test/ui"}',
     payloadJson: '{}',
-    bodies: const [],
     startedAtMs: 106_000,
   ),
   WorkGroupToolCall(
@@ -1239,7 +1233,6 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
     arguments: '{"command":"cargo test -p pl-studio-runtime timeline::"}',
     resultPreview: 'test result: ok. 42 passed',
     payloadJson: '{}',
-    bodies: const [],
     startedAtMs: 106_000,
     finishedAtMs: 111_000,
   ),
@@ -1252,7 +1245,7 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
     status: 'failed',
     summary: 'exec',
     payloadJson: jsonEncode({
-      'contract': 'anywork.event/1',
+      'contract': 'anywork.event/3',
       'type': 'tool',
       'meta': {'presentationContract': 'builtin.exec@2'},
       'data': {
@@ -1268,31 +1261,10 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
           'output': {'exitCode': 101, 'attachments': []},
         },
       },
-      'bodies': [
-        TimelinePreviewFixtures.body(
-          'tool.arguments',
-          '{"command":"cargo flutter analyze"}',
-        ),
-        TimelinePreviewFixtures.body(
-          'tool.result',
-          'Analyzing code/anywork...\n'
-              '[stderr] error: The named parameter "member" is required (work_group_member_view.dart:18:5)',
-        ),
-        TimelinePreviewFixtures.body(
-          'tool.output-artifacts',
-          jsonEncode([
-            {
-              'toolData': {
-                'stdout': 'Analyzing code/anywork...',
-                'stderr': '[stderr] error: The named parameter "member" is required (work_group_member_view.dart:18:5)',
-                'exitCode': 101,
-              },
-            },
-          ]),
-        ),
-      ],
+      'command': 'cargo flutter analyze',
+      'exitCode': 101,
+      'result': 'Analysis failed: missing required parameter',
     }),
-    bodies: const [],
     startedAtMs: 111_000,
     finishedAtMs: 119_000,
   ),
@@ -1306,7 +1278,6 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
     summary: 'exec',
     arguments: '{"command":"cargo xtask preview-gui --headless"}',
     payloadJson: '{}',
-    bodies: const [],
     startedAtMs: 119_000,
   ),
   WorkGroupAgent(
@@ -1317,7 +1288,7 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
     status: 'running',
     summary: '审查工作组成员注册分派与单行排版',
     payloadJson: jsonEncode({
-      'contract': 'anywork.event/1',
+      'contract': 'anywork.event/3',
       'type': 'agent',
       'data': {
         'identity': {'role': 'reviewer', 'taskSummary': '审查工作组成员注册分派与单行排版'},
@@ -1342,7 +1313,6 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
       'nextCursor': 'cursor-2',
     }),
     payloadJson: '{}',
-    bodies: const [],
     startedAtMs: 121_000,
     finishedAtMs: 122_000,
   ),
@@ -1364,7 +1334,6 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
       'messageAccepted': true,
     }),
     payloadJson: '{}',
-    bodies: const [],
     startedAtMs: 122_000,
     finishedAtMs: 123_000,
   ),
@@ -1383,7 +1352,6 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
     }),
     resultPreview: jsonEncode({'messageAccepted': true}),
     payloadJson: '{}',
-    bodies: const [],
     startedAtMs: 123_000,
     finishedAtMs: 124_000,
   ),
@@ -1392,14 +1360,13 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
     seq: 11,
     summary: 'work_group/work_group_member_view.dart',
     payloadJson: jsonEncode({
-      'contract': 'anywork.event/1',
+      'contract': 'anywork.event/3',
       'type': 'fileChange',
       'data': {
         'path': 'work_group/work_group_member_view.dart',
         'action': 'modified',
       },
     }),
-    bodies: const [],
     occurredAtMs: 124_000,
   ),
   const WorkGroupSkill(
@@ -1428,6 +1395,7 @@ Widget conversationLiveStatusReasoningHeaderCollapsedPreview() =>
                   phase: LiveStatusWorking(
                     items: [
                       const WorkGroupReasoning(
+                        payloadJson: '{}',
                         id: 'collapsed-r1',
                         seq: 1,
                         text: '先梳理旧状态机字段',
@@ -1437,6 +1405,7 @@ Widget conversationLiveStatusReasoningHeaderCollapsedPreview() =>
                         finishedAtMs: 104_000,
                       ),
                       const WorkGroupReasoning(
+                        payloadJson: '{}',
                         id: 'collapsed-r2',
                         seq: 2,
                         text: 'Designing **ToolResult** views for work group rows',
@@ -1454,7 +1423,6 @@ Widget conversationLiveStatusReasoningHeaderCollapsedPreview() =>
                         summary: 'exec',
                         arguments: '{"command":"cargo test -p pl-studio-runtime timeline::"}',
                         payloadJson: '{}',
-                        bodies: const [],
                         startedAtMs: 106_000,
                       ),
                     ],
@@ -1474,6 +1442,7 @@ Widget conversationLiveStatusReasoningHeaderCollapsedPreview() =>
                   phase: LiveStatusWorking(
                     items: const [
                       WorkGroupReasoning(
+                        payloadJson: '{}',
                         id: 'collapsed-r3',
                         seq: 1,
                         text: '详细分析行内代码与加粗边界',
@@ -1603,7 +1572,7 @@ Widget conversationLiveVsHistoryWorkGroupPreview() {
     status: 'completed',
     summary: '审查工作组成员注册分派与单行排版',
     payloadJson: jsonEncode({
-      'contract': 'anywork.event/1',
+      'contract': 'anywork.event/3',
       'type': 'agent',
       'data': {
         'identity': {'role': 'reviewer', 'taskSummary': '审查工作组成员注册分派与单行排版'},

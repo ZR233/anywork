@@ -73,6 +73,7 @@ pub use error_mapping::{studio_error_from_anyhow, studio_error_from_anyhow_ref};
 pub use host_mcp_assets::HostMcpSource;
 pub use protocol::*;
 
+pub use resource_store::{ResourceContentRef, ResourceWindow};
 pub use studio::LocationPreviewSnapshot;
 pub(crate) use studio::StudioDatabaseError;
 pub use studio::{
@@ -106,9 +107,8 @@ pub use studio::{
 };
 pub use studio::{DraftStartRequest, DraftStartState};
 pub use timeline::{
-    BodyRef, BodyWindow, ConversationEvent, ConversationFeed, DeferredBoundaryContent,
-    EventContent, LiveStatusPhase, LiveStatusSnapshot, MemberHeadKind, SessionDetailKind,
-    SessionDetailWindow, SessionMetaSnapshot, TimelineContentPage, TimelineItem, TimelinePatch,
+    ConversationEvent, ConversationFeed, LiveStatusPhase, LiveStatusSnapshot, MemberHeadKind,
+    SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem, TimelinePatch,
     WorkGroupMember, WorkGroupMemberPage, WorkGroupStatus, WorkMemberDetail, WorkMemberHead,
     WorkMemberRef, WorkMemberStage,
 };

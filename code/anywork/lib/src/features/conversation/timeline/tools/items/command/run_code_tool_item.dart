@@ -1,9 +1,7 @@
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
-import '../../../state/tool_data_artifact.dart';
+import '../../../../../../shared/studio_code_block.dart';
 import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_activity_row.dart';
 import '../../support/run_code_detail_body.dart';
@@ -25,10 +23,8 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
       const TimelineToolMatcher.contract(contractId);
 
   @override
-  TimelineToolBodyPolicy get bodyPolicy => const TimelineToolBodyPolicy(
-    requiresJsonObjectArguments: false,
-    readsArgumentsWindow: true,
-  );
+  TimelineToolBodyPolicy get bodyPolicy =>
+      const TimelineToolBodyPolicy(requiresJsonObjectArguments: false);
 
   @override
   bool get showsElapsedDuration => true;
@@ -44,32 +40,6 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
         activeIndicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
         preserveWhenIssue: true,
       );
-
-  @override
-  TimelineToolRowSummary buildRowSummary(TimelineToolItemContext context) {
-    final base = super.buildRowSummary(context);
-    final isReceipt = switch (context.controller.toolData) {
-      ToolDataArtifactPresent(
-        value: {'id': String(), 'status': 'queued' || 'running'},
-      ) =>
-        true,
-      _ => false,
-    };
-    if (context.item.statusString != 'succeeded' || !isReceipt) {
-      return base;
-    }
-    final target = rowTarget(context.l10n, context.item);
-    return TimelineToolRowSummary(
-      icon: base.icon,
-      label: [context.l10n.promptAccepted, ?target].join(' · '),
-      active: base.active,
-      isIssue: base.isIssue,
-      isStopped: base.isStopped,
-      cardKey: base.cardKey,
-      disclosureKey: base.disclosureKey,
-      semanticsLabel: base.semanticsLabel,
-    );
-  }
 
   @override
   String rowLabel(
@@ -116,57 +86,52 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     ToolAcceptanceProjection? acceptance,
   }) {
     final item = context.item;
-    final data = context.controller.toolData;
-    final hasAuthoredData =
-        data is ToolDataArtifactPresent || data is ToolDataArtifactInvalid;
-    final hasCode = item.arguments.trim().isNotEmpty;
-    final decodedOutput = decodeRunCodeOutput(item.output);
-    final hasOut =
-        !hasAuthoredData &&
-        (decodedOutput.output.isNotEmpty ||
-            (decodedOutput.error?.isNotEmpty ?? false));
-    if (!hasCode && !hasOut) return null;
+    if (item.resource('codeRef') != null || item.arguments.trim().isEmpty) {
+      return null;
+    }
     return RunCodeDetailBody(
       arguments: item.arguments,
       rawSource: true,
-      output: item.output,
-      showOutput: !hasAuthoredData,
-      includeError:
-          decodedOutput.error != null &&
-          decodedOutput.error!.trim() != (item.error ?? '').trim(),
+      showOutput: false,
     );
   }
 
   @override
-  Widget? buildToolDataBody(
-    TimelineToolItemContext context, {
-    ToolAcceptanceProjection? acceptance,
-  }) {
-    final data = context.controller.toolData;
-    if (data case ToolDataArtifactPresent(:final value)) {
-      // Only the explicit producer value is a program result. A receipt keeps
-      // its id/status here; it must not be interpreted as program completion.
-      return RunCodeDetailBody(output: jsonEncode(value), showCode: false);
-    }
-    return super.buildToolDataBody(context, acceptance: acceptance);
+  bool handlesResourcePath(String path) =>
+      const {'/codeRef', '/outputRef', '/error', '/result'}.contains(path);
+
+  @override
+  List<Widget> buildResourceBodies(TimelineToolItemContext context) {
+    final item = context.item;
+    final l10n = context.l10n;
+    final language = item.payload['language'];
+    return [
+      if (item.resource('codeRef') case final source?)
+        context.resourceView(
+          'codeRef',
+          language is String ? language : 'Lua',
+          resource: source,
+          bodyBuilder: (text) => StudioCodeBlock(
+            text: text,
+            language: language is String ? language : 'lua',
+            showCopyButton: false,
+          ),
+        ),
+      if (item.livePreview?.isNotEmpty == true ||
+          item.resource('outputRef') != null)
+        context.resourceView(
+          'outputRef',
+          l10n.timelineToolOutput,
+          text: item.livePreview,
+          resource: item.resource('outputRef'),
+          disclosed: true,
+        ),
+      if (item.resource('error') case final error?)
+        context.resourceView(
+          'error',
+          l10n.timelineToolDetailError,
+          resource: error,
+        ),
+    ];
   }
-
-  @override
-  bool showsOutputWindow(TimelineToolItemContext context) =>
-      context.controller.toolData is! ToolDataArtifactPresent;
-
-  @override
-  Widget buildWindowBody(
-    TimelineToolItemContext context,
-    String windowText, {
-    required bool isInput,
-    ToolAcceptanceProjection? acceptance,
-  }) => RunCodeDetailBody(
-    arguments: isInput ? windowText : '',
-    rawSource: true,
-    output: isInput ? '' : windowText,
-    showCode: isInput,
-    showOutput: !isInput,
-    includeError: !isInput,
-  );
 }

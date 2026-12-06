@@ -136,7 +136,6 @@ async fn freeze_batch(
     let mut runs = BTreeSet::new();
     let mut anchors = BTreeSet::new();
     for (index, effect) in effects.iter().enumerate() {
-        validate_capture_repairs(history, effect, &effects[..=index]).await?;
         let run = effect.prepared.run_id.to_string();
         let recorded_at = millis(effect.prepared.committed_at)?;
         if runs.insert(run.clone()) {
@@ -144,6 +143,7 @@ async fn freeze_batch(
         }
         let effect_events = events::prepare_effect_events(
             history,
+            &inner.resources,
             &effect.prepared,
             &effect.write.effect,
             recorded_at,
@@ -155,9 +155,14 @@ async fn freeze_batch(
         if !effect_events.is_empty() {
             events.push(Arc::from(effect_events));
         }
-        if !effect.prepared.history_events.is_empty() {
-            events.push(effect.prepared.history_events.clone());
-        }
+        validate_capture_repairs(
+            history,
+            &inner.resources,
+            effect,
+            &effects[..=index],
+            &events,
+        )
+        .await?;
         if inner.retain_inbox_originals {
             let mut originals = Vec::new();
             for record in effect
@@ -167,12 +172,16 @@ async fn freeze_batch(
                 .iter()
                 .filter(|record| !record.is_program_tick() && !record.is_task_completion())
             {
-                originals.push(crate::studio::history_delivery::inbox_event(
-                    history,
-                    effect.prepared.run_id,
-                    record,
-                    recorded_at,
-                )?);
+                originals.push(
+                    crate::studio::history_delivery::inbox_event(
+                        history,
+                        &inner.resources,
+                        effect.prepared.run_id,
+                        record,
+                        recorded_at,
+                    )
+                    .await?,
+                );
             }
             if !originals.is_empty() {
                 events.push(Arc::from(originals));
@@ -191,8 +200,10 @@ async fn freeze_batch(
 /// Check the true frozen original, including originals earlier in this SQLite prefix.
 async fn validate_capture_repairs(
     history: &HistoryStore,
+    resources: &crate::resource_store::FileResourceStore,
     effect: &Effect,
     prefix: &[Effect],
+    frozen: &[Arc<[HistoryEvent]>],
 ) -> Result<()> {
     let repairs = &effect.write.effect.process_capture_repairs;
     if repairs.is_empty() {
@@ -226,21 +237,23 @@ async fn validate_capture_repairs(
                 "conflicting process capture repairs in one History transaction"
             );
             let original_id = crate::studio::thread_projection::order::tool_id(&repair.call_id);
-            let frozen_original = prefix
+            let frozen_original = frozen
                 .iter()
-                .flat_map(|item| item.prepared.history_events.iter())
+                .flat_map(|segment| segment.iter())
                 .find(|event| event.event_id == original_id);
             let original = match frozen_original {
                 Some(event) => {
-                    super::super::tool_task::read_frozen_original(event, &repair.call_id)?
+                    super::super::tool_task::read_frozen_original(event, resources, &repair.call_id)
+                        .await?
                 }
-                None => super::super::tool_task::read_by_call(&reader, &repair.call_id)
+                None => super::super::tool_task::read_by_call(&reader, resources, &repair.call_id)
                     .await?
                     .context("process capture repair lacks its committed original")?,
             };
             repair.validate_saved(&original)?;
             let previous = crate::studio::history_resources::read_capture_repair(
                 &reader,
+                resources,
                 &repair.call_id,
                 repair.stream,
             )

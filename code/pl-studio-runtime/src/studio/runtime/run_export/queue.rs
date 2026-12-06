@@ -29,6 +29,7 @@ pub enum ExportCommand {
         initial_history_cut: HistoryCut,
         initial_history_seq: u64,
         history: HistoryReader,
+        resources: crate::resource_store::FileResourceStore,
     },
     SkillsDiscovered {
         thread_id: String,

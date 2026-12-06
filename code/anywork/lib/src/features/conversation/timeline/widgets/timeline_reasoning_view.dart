@@ -5,7 +5,6 @@ import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_markdown.dart';
 import 'timeline_activity_clock.dart';
 import 'timeline_activity_row.dart';
-import 'timeline_content_range_view.dart';
 
 /// 将思考摘要中的换行与常见 Markdown 标记剥离为适合 Tooltip 与无障碍朗读的单行纯文本。
 String timelineMarkdownPlainText(String text) {
@@ -137,7 +136,7 @@ class TimelineReasoningView extends StatelessWidget {
           initiallyExpanded: initiallyExpanded,
           onExpansionChanged: onExpansionChanged,
           titleBuilder: title,
-          children: [TimelineBodyReadIntent(child: body!)],
+          children: [body!],
         );
       },
     );

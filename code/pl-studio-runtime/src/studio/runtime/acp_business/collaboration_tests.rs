@@ -1066,7 +1066,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
         turn_page.entries.iter().any(|entry| {
             entry.row_scope == Some(crate::history::HistoryBusinessRowScope::Turn)
                 && matches!(
-                    crate::history::body::decode_business_head_from_record(entry),
+                    crate::history::event::decode_business_head_from_record(entry),
                     Ok(crate::history::HistoryBusinessRowHead::Turn(
                         crate::history::HistoryTurnHead {
                             state: crate::history::HistoryTurnState::Failed,

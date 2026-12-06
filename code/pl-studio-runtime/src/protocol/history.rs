@@ -1,4 +1,4 @@
-//! Independent append-only atomic History query and hybrid body protocol (Schema 27 / v3).
+//! Independent append-only atomic History query and resource-leaf protocol (Schema 28 / v3).
 pub use crate::{
     CacheUsageSummary, ChatAtomKind as HistoryEntityKind, ChatDeliveryKind as HistoryDelivery,
     ChatScope, ChatSourceId as HistorySource, ChatToolIdentity as HistoryToolIdentity,
@@ -6,10 +6,8 @@ pub use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const HISTORY_SCHEMA_VERSION: u32 = 27;
+pub const HISTORY_SCHEMA_VERSION: u32 = 28;
 pub const HISTORY_PROTOCOL_VERSION: u32 = 3;
-pub const INLINE_BODY_MAX_BYTES: usize = 16 * 1024;
-pub const INLINE_EVENT_MAX_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -193,7 +191,7 @@ pub enum HistoryWaitHead {
         intent: HistoryWaitIntentHead,
         state: crate::ThreadWaitState,
         messages_ready: Option<bool>,
-        presentation: HistoryEventBodyRef,
+        presentation: crate::resource_store::ResourceContentRef,
     },
 }
 
@@ -226,20 +224,6 @@ pub struct HistoryEventMeta {
     pub content_present: Option<bool>,
     pub wait: Option<HistoryWaitHead>,
     pub tool: Option<HistoryToolIdentity>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HistoryBodyManifestEntry {
-    pub key: String,
-    pub role: String,
-    pub byte_length: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inline_text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reference: Option<HistoryEventBodyRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -448,92 +432,10 @@ pub enum HistoryEventsQuery {
     TextOriginals,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HistoryEventBodyRef {
-    pub database_id: String,
-    pub owner_event_id: String,
-    pub body_key: String,
-    pub body_id: String,
-    pub byte_start: u64,
-    pub byte_length: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HistoryBodyWindow {
-    pub offset: u64,
-    pub bytes: Vec<u8>,
-    pub total_length: u64,
-    pub media_type: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryEventsPage {
     pub cut: HistoryCut,
     pub entries: Vec<HistoryEventRecord>,
-    pub next: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum HistoryBodyRole {
-    CanonicalPayload,
-    CanonicalMetadata,
-    Body,
-    ReasoningSummary,
-    ToolArguments,
-    ToolOutput,
-    Attachment,
-    WaitPresentation,
-    Other { name: String },
-}
-
-impl HistoryBodyRole {
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::CanonicalPayload => "canonical_payload",
-            Self::CanonicalMetadata => "canonical_metadata",
-            Self::Body => "body",
-            Self::ReasoningSummary => "reasoning_summary",
-            Self::ToolArguments => "tool_arguments",
-            Self::ToolOutput => "tool_output",
-            Self::Attachment => "attachment",
-            Self::WaitPresentation => "wait_presentation",
-            Self::Other { name } => name,
-        }
-    }
-
-    pub fn from_string(name: String) -> Self {
-        match name.as_str() {
-            "canonical_payload" => Self::CanonicalPayload,
-            "canonical_metadata" => Self::CanonicalMetadata,
-            "body" => Self::Body,
-            "reasoning_summary" => Self::ReasoningSummary,
-            "tool_arguments" => Self::ToolArguments,
-            "tool_output" => Self::ToolOutput,
-            "attachment" => Self::Attachment,
-            "wait_presentation" => Self::WaitPresentation,
-            _ => Self::Other { name },
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HistoryBodyEntry {
-    pub ordinal: u64,
-    pub body_key: String,
-    pub role: HistoryBodyRole,
-    pub reference: HistoryEventBodyRef,
-    pub media_type: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HistoryBodyPage {
-    pub owner_event_id: String,
-    pub entries: Vec<HistoryBodyEntry>,
     pub next: Option<String>,
 }

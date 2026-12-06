@@ -23,7 +23,7 @@ class ShowFilesToolItem extends StructuredTimelineToolAdapter {
       const TimelineToolMatcher.contract(contractId);
 
   @override
-  bool get usesFileArtifactsMedia => true;
+  bool get usesFileReceiptMedia => true;
 
   @override
   bool presentsStandaloneMedia(ChatItemPresentation item) {
@@ -32,10 +32,7 @@ class ShowFilesToolItem extends StructuredTimelineToolAdapter {
     final status =
         item.publicStatus ??
         (state is Map<String, Object?> ? state['kind'] : null);
-    return presentsFiles(
-      status,
-      hasReceipt: item.body('tool.output-artifacts') != null,
-    );
+    return presentsFiles(status, hasReceipt: item.payload['files'] is List);
   }
 
   static bool presentsFiles(Object? state, {required bool hasReceipt}) =>

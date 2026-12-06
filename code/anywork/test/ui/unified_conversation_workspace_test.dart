@@ -517,15 +517,12 @@ void main() {
         const old = '# Previous approval\n\nEarlier approved body.';
         const revised = '# Requested revision\n\nFrozen revision body.';
         final oldBytes = utf8.encode(old).length;
-        final oldRef = BodyRef(
-          databaseId: 'history',
-          ownerEventId: 'event-old-plan',
-          bodyKey: 'plan.document',
-          bodyId: 'old-plan-document',
-          role: 'body',
-          byteLength: oldBytes,
+        final oldRef = ResourceContentRef(
+          resourceId: 'old-plan-document',
+          bytes: oldBytes,
+          mediaType: 'text/markdown',
         );
-        final oldRead = Completer<BodyWindow>();
+        final oldRead = Completer<ResourceWindow>();
         final transport = RecordingDemoTransport()
           ..onFeedOpened = (feed) {
             feed.mapReset = (reset) => TimelineReset(
@@ -562,7 +559,7 @@ void main() {
               hasMoreOlder: false,
               revision: reset.revision,
             );
-            feed.onReadBody = (_, _, _) => oldRead.future;
+            feed.onReadResource = (_, _, _, _) => oldRead.future;
           };
         final graph = testAppGraph(
           transport: transport,
@@ -654,7 +651,7 @@ void main() {
           lessThan(tester.getRect(sidebar).left),
         );
         expect(historyTab, findsNothing);
-        expect(feed.bodyRequests, isEmpty);
+        expect(feed.resourceRequests, isEmpty);
 
         await tester.enterText(feedbackInput, 'Current draft feedback');
         final approvalElement = tester.element(approve);
@@ -663,15 +660,16 @@ void main() {
           () => oldCard.hitTestable().evaluate().isNotEmpty,
           'history card remains visible beside the current Plan',
         );
-        expect(feed.bodyRequests, isEmpty);
+        expect(feed.resourceRequests, isEmpty);
         await tester.tap(oldCard);
         await pumpClientUntil(
           tester,
-          () => feed.bodyRequests.isNotEmpty,
+          () => feed.resourceRequests.isNotEmpty,
           'opening the old receipt requests its frozen body',
         );
-        expect(feed.bodyRequests.single, (
-          reference: oldRef,
+        expect(feed.resourceRequests.single, (
+          threadId: threadId,
+          resourceId: oldRef.resourceId,
           offset: 0,
           maxBytes: 64 * 1024,
         ));
@@ -686,11 +684,11 @@ void main() {
         expect(displayedPlan(), revised);
         expect(find.text('Keep the earlier notes'), findsOneWidget);
         oldRead.complete(
-          BodyWindow(offset: 0, text: old, totalBytes: oldBytes, eof: true),
+          ResourceWindow(offset: 0, text: old, totalBytes: oldBytes, eof: true),
         );
         await tester.pump();
         expect(displayedPlan(), revised);
-        expect(feed.bodyRequests, hasLength(1));
+        expect(feed.resourceRequests, hasLength(1));
 
         await tester.binding.setSurfaceSize(const Size(640, 900));
         await tester.pump();
@@ -721,9 +719,9 @@ void main() {
           () => body.evaluate().isNotEmpty && displayedPlan() == old,
           'reopening the earlier receipt reads its own body',
         );
-        expect(feed.bodyRequests.map((read) => read.reference), [
-          oldRef,
-          oldRef,
+        expect(feed.resourceRequests.map((read) => read.resourceId), [
+          oldRef.resourceId,
+          oldRef.resourceId,
         ]);
         expect(find.text('Keep the earlier notes'), findsNothing);
         await tester.tap(revisedCard);

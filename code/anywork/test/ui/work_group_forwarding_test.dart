@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
@@ -15,6 +15,7 @@ import 'package:anywork_client/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../support/chat_fixtures.dart';
 import '../support/work_group_forwarding_fixtures.dart';
 
 Widget _host(Widget child, {String language = 'en'}) => MaterialApp(
@@ -29,6 +30,27 @@ Widget _host(Widget child, {String language = 'en'}) => MaterialApp(
 );
 
 void main() {
+  test('failed historical show_files presents media only with a receipt', () {
+    for (final (preview, expected) in [
+      (<String, Object?>{'hasOutputArtifacts': true}, true),
+      (<String, Object?>{}, false),
+    ]) {
+      expect(
+        historicalToolPresentsFiles(
+          ToolMemberHead(
+            callId: 'show-files',
+            toolName: 'show_files',
+            status: 'failed',
+            presentationContract: 'builtin.show_files@1',
+            preview: preview,
+          ),
+        ),
+        expected,
+        reason: 'preview: $preview',
+      );
+    }
+  });
+
   testWidgets(
     'forwarded Rust shell streams appear once before raw disclosure',
     (tester) async {
@@ -40,31 +62,71 @@ void main() {
           );
       final output = fixture['output'] as Map<String, Object?>;
       final data =
-          ((output['outputArtifacts'] as List).single as Map)['toolData'];
+          ((output['outputArtifacts'] as List).single as Map)['toolData']
+              as Map;
+      final stdout = data['stdout'] as String;
+      final stderr = data['stderr'] as String;
+      Map<String, Object?> ref(String id, String text) => resourceFields(
+        ResourceContentRef(
+          resourceId: id,
+          bytes: utf8.encode(text).length,
+          mediaType: 'text/plain',
+        ),
+      );
       final parent = forwardingExec(
         forwardedCallIds: ['child'],
         result: output['result'] as String,
-        toolData: {'output': jsonEncode(data), 'error': null},
       );
       final shell = forwardingTool(
         callId: 'child',
         seq: 2,
-        name: 'exec_command',
-        contract: 'builtin.exec@2',
+        name: 'exec',
+        contract: 'builtin.exec@3',
         status: 'failed',
-        arguments: '{"command":"fixture"}',
-        result: output['result'] as String,
-        toolData: data,
+        arguments: '',
+        result: null,
+        fields: {
+          'command': 'fixture',
+          'exitCode': 7,
+          'stdoutRef': ref('out', stdout),
+          'stderrRef': ref('err', stderr),
+        },
       );
       await tester.pumpWidget(
-        _host(WorkGroupMembersView(members: [parent, shell])),
+        _host(
+          TimelineResourceScope(
+            reader: (
+              generation: null,
+              identity: shell,
+              isActive: () => true,
+              readResourceWindow:
+                  (id, {required offset, required maxBytes}) async {
+                    final text = id == 'out' ? stdout : stderr;
+                    expect(offset, 0);
+                    return ResourceWindow(
+                      offset: 0,
+                      text: text,
+                      totalBytes: utf8.encode(text).length,
+                      eof: true,
+                    );
+                  },
+            ),
+            child: WorkGroupMembersView(members: [parent, shell]),
+          ),
+        ),
       );
       await tester.pumpAndSettle();
       await tester.tap(find.text('fixture · Command failed'));
       await tester.pumpAndSettle();
+      for (final label in ['Standard output', 'Standard error']) {
+        final row = find.text(label);
+        await tester.ensureVisible(row);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+      }
       expect(find.text('return inspect_project()'), findsOneWidget);
-      expect(find.text('hello\n'), findsOneWidget);
-      expect(find.text('failure\n'), findsOneWidget);
+      expect(find.text(stdout), findsOneWidget);
+      expect(find.text(stderr), findsOneWidget);
       expect(find.text(output['result'] as String), findsNothing);
       final raw = find.byKey(ValueKey('timeline-exec-raw:${parent.id}'));
       await tester.ensureVisible(raw);
@@ -180,7 +242,6 @@ void main() {
         toolName: 'exec',
         status: 'succeeded',
         summary: 'exec',
-        bodies: const [],
         payloadJson: jsonEncode({
           'data': {
             'state': {
@@ -243,9 +304,8 @@ void main() {
         toolName: 'Inspect project',
         status: 'succeeded',
         summary: '',
-        bodies: const [],
         payloadJson: jsonEncode({
-          'contract': 'anywork.chat/1',
+          'contract': 'anywork.event/3',
           'type': 'tool',
           'data': {
             'invocation': {},
@@ -261,18 +321,15 @@ void main() {
     tester,
   ) async {
     const result = 'Original parent result loaded on demand';
-    final reference = BodyRef(
-      databaseId: 'history-db',
-      ownerEventId: 'parent',
-      bodyKey: 'tool.result',
-      bodyId: 'parent-result',
-      role: 'output',
-      byteLength: utf8.encode(result).length,
+    final reference = ResourceContentRef(
+      resourceId: 'parent-result',
+      bytes: utf8.encode(result).length,
+      mediaType: 'text/plain',
     );
     final parent = forwardingExec(
       forwardedCallIds: ['second', 'first'],
       result: null,
-      bodies: [reference],
+      resultResource: reference,
     );
     final first = forwardingTool(callId: 'first', seq: 2);
     final second = forwardingTool(
@@ -281,21 +338,25 @@ void main() {
       name: 'Second operation',
     );
     final members = <WorkGroupMember>[parent, first, second];
-    final reads = <BodyRef>[];
+    final reads = <String>[];
     await tester.pumpWidget(
       _host(
-        TimelineFeedContent(
-          identity: members,
-          isActive: () => true,
-          readBodyWindow: (ref, {required offset, required maxBytes}) async {
-            reads.add(ref);
-            return BodyWindow(
-              offset: 0,
-              text: result,
-              totalBytes: utf8.encode(result).length,
-              eof: true,
-            );
-          },
+        TimelineResourceScope(
+          reader: (
+            generation: null,
+            identity: members,
+            isActive: () => true,
+            readResourceWindow:
+                (ref, {required offset, required maxBytes}) async {
+                  reads.add(ref);
+                  return ResourceWindow(
+                    offset: 0,
+                    text: result,
+                    totalBytes: utf8.encode(result).length,
+                    eof: true,
+                  );
+                },
+          ),
           child: WorkGroupMembersView(members: members),
         ),
       ),
@@ -320,7 +381,7 @@ void main() {
     await tester.ensureVisible(raw);
     await tester.tap(find.descendant(of: raw, matching: find.text('Result')));
     await tester.pumpAndSettle();
-    expect(reads, [reference]);
+    expect(reads, [reference.resourceId]);
     expect(find.text(result), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -337,13 +398,17 @@ void main() {
       );
       await tester.pumpWidget(
         _host(
-          TimelineFeedContent(
-            identity: media,
-            isActive: () => true,
-            readBodyWindow: (_, {required offset, required maxBytes}) async =>
-                throw StateError(
-                  'The inline media fixture has no external body',
-                ),
+          TimelineResourceScope(
+            reader: (
+              generation: null,
+              identity: media,
+              isActive: () => true,
+              readResourceWindow:
+                  (_, {required offset, required maxBytes}) async =>
+                      throw StateError(
+                        'The inline media fixture has no external body',
+                      ),
+            ),
             child: WorkGroupMembersView(
               members: [parent, media],
               attachmentBuilder: (_) => const Text('Original media attachment'),
@@ -377,7 +442,11 @@ void main() {
     await tester.pumpWidget(display('running'));
     await tester.pump();
     expect(find.text('exec · Completed'), findsOneWidget);
-    final target = find.byKey(const ValueKey('tool:child'));
+    final target = find.byWidgetPredicate(
+      (widget) =>
+          widget is WorkGroupMemberView &&
+          widget.key == const ValueKey('tool:child'),
+    );
     final originalElement = tester.element(target);
     final targetRow = find
         .descendant(of: target, matching: find.byType(TimelineActivityRow))

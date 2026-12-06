@@ -3,8 +3,10 @@ part of 'studio_api.dart';
 final class FrbConversationFeedHandle
     extends _FrbPortProxy<_FrbRawConversationFeed>
     implements ConversationFeedHandle {
-  FrbConversationFeedHandle._(super.entry, super.raw)
+  FrbConversationFeedHandle._(super.entry, super.raw, this._ensureRuntimeReady)
     : threadId = raw.handle.threadId();
+
+  final Future<void> Function() _ensureRuntimeReady;
 
   @override
   final String threadId;
@@ -66,23 +68,6 @@ final class FrbConversationFeedHandle
   );
 
   @override
-  Future<TimelineContentPage> readEventContents({
-    required String catalog,
-    String? cursor,
-    List<String> keys = const [],
-  }) => _raw._guardedCall(
-    () => _raw.handle.readEventContents(
-      catalog: catalog,
-      cursor: cursor,
-      keys: keys,
-    ),
-    (page) => TimelineContentPage(
-      page.contents.map(_bodyRefFromFrb).toList(growable: false),
-      next: page.next,
-    ),
-  );
-
-  @override
   Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
       _raw._guardedCall(
         () => _raw.handle.readBoundaryDetail(eventId: eventId),
@@ -90,18 +75,32 @@ final class FrbConversationFeedHandle
       );
 
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
-  }) => _raw._guardedCall(
-    () => _raw.handle.readBodyWindow(
-      reference: _bodyRefToFrb(reference),
-      offset: BigInt.from(offset),
-      maxBytes: maxBytes,
-    ),
-    _bodyWindowFromFrb,
-  );
+  }) => FrbStudioTransport._bridgeCall(() async {
+    if (offset < 0 || maxBytes < 0) {
+      throw const StudioFailure(
+        code: StudioFailureCode.invalidArgument,
+        message: 'Invalid resource window range',
+        retryable: false,
+        correlationId: 'client-resource-window-range',
+      );
+    }
+    // No access to the feed's native handle: closing it does not revoke
+    // thread-scoped reads. The runtime still controls admission and visibility.
+    await _ensureRuntimeReady();
+    return _resourceWindowFromFrb(
+      await frb_timeline.readResourceWindow(
+        threadId: threadId,
+        resourceId: resourceId,
+        offset: BigInt.from(offset),
+        maxBytes: maxBytes,
+      ),
+    );
+  });
 
   @override
   Future<SessionDetailWindow> readSessionDetail({

@@ -1,12 +1,6 @@
-use std::sync::Arc;
-
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 pub use crate::protocol::history::*;
-
-pub const BODY_CHUNK_BYTES: usize = 64 * 1024;
-pub const HEAD_MAX_BYTES: usize = 16 * 1024;
 
 pub(crate) fn milliseconds_from_seconds(seconds: i64) -> Result<i64> {
     seconds.checked_mul(1000).ok_or_else(|| {
@@ -64,37 +58,8 @@ impl HistoryDemandValidation for HistoryDemand {
     }
 }
 
-/// Immutable bytes supplied by the producer. Reuse this object when retrying an event.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryBody {
-    pub body_id: String,
-    pub body_key: String,
-    pub role: HistoryBodyRole,
-    pub media_type: Option<String>,
-    pub bytes: Arc<[u8]>,
-}
-
-impl HistoryBody {
-    pub fn new(key: impl Into<String>, role: HistoryBodyRole, bytes: impl Into<Arc<[u8]>>) -> Self {
-        Self {
-            body_id: uuid::Uuid::new_v4().to_string(),
-            body_key: key.into(),
-            role,
-            media_type: None,
-            bytes: bytes.into(),
-        }
-    }
-
-    pub(super) fn digest(&self) -> Vec<u8> {
-        Sha256::digest(&self.bytes).to_vec()
-    }
-}
-
-/// Write-side atomic history event submitted to `HistoryStore`.
-///
-/// The owner assigns `seq`; callers leave it at zero. `payload_schema` and `payload_json` hold
-/// the open event/business document (with `<= 16 KiB` UTF-8 text inlined under `bodies[].inlineText`
-/// and larger/binary payloads attached in `bodies` for `history_bodies` chunk storage).
+/// Write-side atomic row submitted to `HistoryStore`. The owner assigns `seq`.
+/// Producers must publish any referenced resource bytes before submitting the row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryEvent {
     pub seq: u64,
@@ -117,7 +82,6 @@ pub struct HistoryEvent {
     pub is_anchor: bool,
     pub payload_schema: String,
     pub payload_json: String,
-    pub bodies: Vec<HistoryBody>,
 }
 
 impl HistoryEvent {
@@ -149,7 +113,6 @@ impl HistoryEvent {
             is_anchor: false,
             payload_schema: "anywork.business/1".into(),
             payload_json: "{}".into(),
-            bodies: Vec::new(),
         }
     }
 

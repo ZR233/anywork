@@ -247,6 +247,7 @@ void main() {
             feed.LiveStatusWorking(
               items: [
                 const feed.WorkGroupReasoning(
+                  payloadJson: '{}',
                   id: 'reasoning:1',
                   seq: 1,
                   text: '推理正文 **Markdown**',
@@ -265,7 +266,6 @@ void main() {
                   summary: 'exec',
                   arguments: '{"command":"cargo test"}',
                   payloadJson: '{}',
-                  bodies: const [],
                   startedAtMs: 102000,
                 ),
               ],
@@ -322,7 +322,6 @@ void main() {
                   summary: 'exec',
                   arguments: '{"command":"flutter analyze"}',
                   payloadJson: '{}',
-                  bodies: const [],
                   startedAtMs: 100000,
                 ),
               ],
@@ -361,6 +360,7 @@ void main() {
       }
 
       const r1 = feed.WorkGroupReasoning(
+        payloadJson: '{}',
         id: 'reasoning:1',
         seq: 1,
         text: 'First reasoning body',
@@ -379,7 +379,6 @@ void main() {
         summary: 'exec',
         arguments: '{"command":"cargo test"}',
         payloadJson: '{}',
-        bodies: const [],
         startedAtMs: 101000,
       );
 

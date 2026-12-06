@@ -27,6 +27,125 @@ const ORIGINAL_CALL: &str = "original-program";
 const TASK_ID: &str = "task:original-program";
 const QUERY: &str = "task";
 
+#[test]
+fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
+    use crate::resource_store::{FileResourceStore, LEAF_BYTES, ResourceContentRef};
+    use crate::studio::runtime::chat_item::publish_event_resources;
+
+    let root = tempfile::tempdir()?;
+    let resources = FileResourceStore::new(root.path().join("resources"));
+    let forged = resources
+        .store_bytes_if_non_empty(b"not authorized by this event", "application/json")?
+        .context("fixture resource")?;
+    for size in [LEAF_BYTES, LEAF_BYTES + 1] {
+        // JSON string quotes count toward the serialized leaf threshold.
+        let opaque = json!("x".repeat(size - 2));
+        let mut envelope = json!({"toolDataRef": forged, "toolData": opaque});
+        publish_event_resources(&resources, "fixture", &mut envelope, None)?;
+
+        if size == LEAF_BYTES {
+            assert_eq!(envelope["toolData"], opaque);
+            assert!(envelope.get("toolDataRef").is_none());
+        } else {
+            assert!(envelope.get("toolData").is_none());
+            let reference: ResourceContentRef =
+                serde_json::from_value(envelope["toolDataRef"].clone())?;
+            assert_ne!(reference.resource_id, forged.resource_id);
+            assert_eq!(reference.media_type, "application/json");
+            assert_eq!(reference.bytes, size as u64);
+            let path = root.path().join("resources").join(
+                reference
+                    .resource_id
+                    .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
+                    .context("resource prefix")?,
+            );
+            assert_eq!(std::fs::read(path)?, serde_json::to_vec(&opaque)?);
+        }
+    }
+    let mut envelope = json!({"toolDataRef": forged});
+    publish_event_resources(&resources, "fixture", &mut envelope, None)?;
+    assert!(envelope.get("toolDataRef").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn exec_and_patch_publish_distinct_streams_and_structured_files() -> Result<()> {
+    use crate::resource_store::{FileResourceStore, ResourceContentRef};
+    use crate::studio::runtime::chat_item::publish_event_resources;
+    use any_agent::thread::{ToolDelivery, ToolDeliveryTarget};
+
+    let root = tempfile::tempdir()?;
+    let resources = FileResourceStore::new(root.path().join("resources"));
+    let stdout = resources
+        .retain_bytes(Arc::from(b"out\n".as_slice()), "text/plain")
+        .await?;
+    let stderr = resources
+        .retain_bytes(Arc::from(b"err\n".as_slice()), "text/plain")
+        .await?;
+    let delivery = |name: &str, output| ToolDelivery {
+        target: ToolDeliveryTarget::CallResult,
+        call_id: format!("call:{name}"),
+        tool_id: name.to_owned(),
+        output,
+        delivered_context: Vec::new(),
+        outcome: ToolOutcome::Succeeded,
+        cancellation_cause: None,
+    };
+    let mut exec = json!({"arguments":"{\"command\":\"example\"}","result":"brief preview"});
+    publish_event_resources(
+        &resources,
+        "exec",
+        &mut exec,
+        Some(&delivery(
+            "exec",
+            ToolOutput::json(json!({"status":"timed_out"}))
+                .with_details(json!({"command":{"stdoutResource":stdout,"stderrResource":stderr}})),
+        )),
+    )?;
+    assert_eq!(exec["command"], "example");
+    assert_eq!(exec["timedOut"], true);
+    for (key, expected, text) in [
+        ("stdoutRef", stdout, "out\n"),
+        ("stderrRef", stderr, "err\n"),
+    ] {
+        let reference: ResourceContentRef = serde_json::from_value(exec[key].clone())?;
+        assert_eq!(reference.to_resource_reference()?, expected);
+        assert_eq!(
+            resources
+                .read_range(&reference.resource_id, Some("text/plain"), 0, 32)
+                .await?
+                .text
+                .as_deref(),
+            Some(text)
+        );
+    }
+
+    let patch = "*** Begin Patch\n*** Add File: a.txt\n+hello\n*** End Patch";
+    let files = json!([{"path":"a.txt","op":"add","addedLines":1,"removedLines":0}]);
+    let mut payload = json!({"arguments":patch});
+    publish_event_resources(
+        &resources,
+        "apply_patch",
+        &mut payload,
+        Some(&delivery(
+            "apply_patch",
+            ToolOutput::json(json!({"files":files})),
+        )),
+    )?;
+    assert!(payload.get("arguments").is_none());
+    assert_eq!(payload["files"], files);
+    let reference: ResourceContentRef = serde_json::from_value(payload["patchRef"].clone())?;
+    assert_eq!(
+        resources
+            .read_range(&reference.resource_id, Some("text/plain"), 0, 1024)
+            .await?
+            .text
+            .as_deref(),
+        Some(patch)
+    );
+    Ok(())
+}
+
 struct Script {
     cursor: usize,
 }
@@ -265,10 +384,11 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
         crate::history::HistoryLimits::default(),
     )
     .await?;
-    let program = crate::studio::storage::tool_task::read_by_call(&cold_reader, ORIGINAL_CALL)
-        .await?
-        .and_then(|saved| saved.delivery)
-        .context("missing Program result in reopened history")?;
+    let program =
+        crate::studio::storage::tool_task::read_by_call(&cold_reader, &resources, ORIGINAL_CALL)
+            .await?
+            .and_then(|saved| saved.delivery)
+            .context("missing Program result in reopened history")?;
     assert!(matches!(program.outcome, ToolOutcome::Succeeded));
     assert_eq!(
         program
@@ -285,10 +405,11 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
         .details()
         .and_then(|details| details["nestedCallIds"][0].as_str())
         .context("Program did not record its command call")?;
-    let saved_command = crate::studio::storage::tool_task::read_by_call(&cold_reader, command_call)
-        .await?
-        .and_then(|saved| saved.delivery)
-        .context("missing original command result in reopened history")?;
+    let saved_command =
+        crate::studio::storage::tool_task::read_by_call(&cold_reader, &resources, command_call)
+            .await?
+            .and_then(|saved| saved.delivery)
+            .context("missing original command result in reopened history")?;
     assert_eq!(saved_command.output, result);
     for (resource, bytes) in [
         (stdout, stdout_bytes.as_slice()),
@@ -560,11 +681,23 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
             .count(),
         1
     );
-    let receipt_key = crate::studio::storage::tool_task::BODY_KEY;
-    let original_bytes = reader
-        .read_committed_tool_receipt(process.call_id.clone(), process_id.clone(), receipt_key)
+    let receipt = reader
+        .committed_tool_receipt_ref(process.call_id.clone(), process_id.clone())
         .await?
-        .context("original Process body")?;
+        .context("original Process receipt")?;
+    assert!(
+        reader
+            .timeline_resource(&receipt.resource_id)
+            .await?
+            .is_none()
+    );
+    let original_bytes = crate::studio::history_resources::read_material(
+        &resources,
+        &serde_json::to_value(&receipt)?,
+        None,
+    )
+    .await?
+    .context("original Process bytes")?;
     reader.close().await;
 
     let mut repairs = Vec::new();
@@ -620,11 +753,20 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
     }
     assert_eq!(
         reader
-            .read_committed_tool_receipt(process.call_id.clone(), process_id, receipt_key)
+            .committed_tool_receipt_ref(process.call_id.clone(), process_id)
             .await?,
+        Some(receipt.clone())
+    );
+    assert_eq!(
+        crate::studio::history_resources::read_material(
+            &resources,
+            &serde_json::to_value(&receipt)?,
+            None
+        )
+        .await?,
         Some(original_bytes)
     );
-    let saved_program = crate::studio::storage::tool_task::read(&reader, &program.id)
+    let saved_program = crate::studio::storage::tool_task::read(&reader, &resources, &program.id)
         .await?
         .and_then(|saved| saved.delivery)
         .context("original Program terminal result")?;

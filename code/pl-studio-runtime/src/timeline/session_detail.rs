@@ -9,7 +9,7 @@ use utoipa::ToSchema;
 use crate::{InteractionRequest, TodoListSnapshot};
 
 use super::models::SessionMetaSnapshot;
-use super::timeline_layer::BODY_CHUNK_READ_BYTES;
+use crate::resource_store::RESOURCE_WINDOW_MAX_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -82,7 +82,7 @@ impl SessionDetailSnapshot {
         let mut writer = JsonWindowWriter {
             offset,
             total_bytes: 0,
-            limit: max_bytes.clamp(1, BODY_CHUNK_READ_BYTES) as usize,
+            limit: (max_bytes as usize).clamp(1, RESOURCE_WINDOW_MAX_BYTES),
             bytes: Vec::new(),
         };
         // Continue counting after the requested window is full, including requests beyond EOF.
@@ -155,11 +155,11 @@ mod tests {
         let names = vec!["中文🙂\n\"\\".repeat(20_000)];
         let expected = serde_json::to_vec(&names)?;
         let total = expected.len() as u64;
-        assert!(total > u64::from(BODY_CHUNK_READ_BYTES));
+        assert!(total > RESOURCE_WINDOW_MAX_BYTES as u64);
         for (offset, max_bytes) in [
             (0, 0),
             (1, 7),
-            (u64::from(BODY_CHUNK_READ_BYTES) - 1, u32::MAX),
+            (RESOURCE_WINDOW_MAX_BYTES as u64 - 1, u32::MAX),
             (total - 2, 10),
             (total, 10),
             (u64::MAX, 10),
@@ -171,8 +171,8 @@ mod tests {
             }
             .window(offset, max_bytes)?;
             let from = offset.min(total) as usize;
-            let end =
-                (from + max_bytes.clamp(1, BODY_CHUNK_READ_BYTES) as usize).min(expected.len());
+            let end = (from + (max_bytes as usize).clamp(1, RESOURCE_WINDOW_MAX_BYTES))
+                .min(expected.len());
             assert_eq!(window.bytes, expected[from..end], "offset {offset}");
             assert_eq!(window.total_bytes, total);
             assert_eq!(window.offset, offset);

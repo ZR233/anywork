@@ -5,15 +5,17 @@ import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
-import '../connectors/timeline_feed_body_connector.dart';
+import '../connectors/timeline_resource_reader.dart';
 import '../state/tool_presentation.dart';
+import '../state/timeline_feed_projection.dart';
+import '../state/timeline_resource_handoff.dart';
 import '../tools/tool_item_view.dart';
-import '../tools/tool_item_registry.dart';
 import '../widgets/content_layout_witness.dart';
 import '../widgets/timeline_activity_row.dart';
-import '../widgets/timeline_content_range_view.dart';
+import '../widgets/timeline_resource_range_view.dart';
 import '../widgets/timeline_expandable_item.dart';
-import '../widgets/timeline_event_content.dart';
+import 'work_member_stage_pager.dart';
+import '../state/chat_payload_reading.dart';
 import '../widgets/timeline_reasoning_view.dart';
 import 'items/tool_member_item.dart';
 import '../state/chat_item_presentation.dart';
@@ -44,8 +46,8 @@ class WorkGroupMemberView extends StatelessWidget {
   });
 
   final WorkGroupMember member;
-  final EventContent? startData;
-  final EventContent? latestData;
+  final Map<String, Object?>? startData;
+  final Map<String, Object?>? latestData;
   final List<WorkGroupToolCall> forwardedCalls;
   final WidgetBuilder? additionalContentBuilder;
   final bool isLive;
@@ -65,8 +67,8 @@ class WorkGroupMemberView extends StatelessWidget {
   Widget build(BuildContext context) {
     Widget render(
       BuildContext context,
-      EventContent? latest,
-      EventContent? start,
+      Map<String, Object?>? latest,
+      Map<String, Object?>? start,
     ) {
       final tool = switch (member) {
         WorkGroupToolCall member => WorkGroupMemberContext.resolveTool(
@@ -85,7 +87,7 @@ class WorkGroupMemberView extends StatelessWidget {
       final attachments =
           isLive &&
               match.presentsFiles &&
-              TimelineFeedContent.of(context) == null
+              TimelineResourceScope.of(context) == null
           ? null
           : attachmentBuilder;
       return adapter.build(
@@ -129,46 +131,8 @@ class WorkGroupMemberView extends StatelessWidget {
       );
     }
 
-    final needsData = switch (member) {
-      WorkGroupAgent() || WorkGroupSkill() || WorkGroupFileChange() => true,
-      WorkGroupToolCall(:final presentationContract) =>
-        presentationContract == null ||
-            timelineToolItemRegistry.lookupExact(presentationContract) != null,
-      _ => false,
-    };
-    if (isLive || !needsData) return render(context, latestData, startData);
-
-    final latest = _boundedReference(latestData);
-    final start = _boundedReference(startData);
-    if (latest == null && start == null) {
-      return render(context, latestData, startData);
-    }
-
-    return TimelineVisibleRead<({EventContent? latest, EventContent? start})>(
-      key: ValueKey((latest, start)),
-      read: (feed, current) async {
-        Future<EventContent?> resolve(
-          EventContent? data,
-          BodyRef? reference,
-        ) async => reference == null
-            ? data
-            : InlineEventContent(
-                await feed.readEventData(reference, isCurrent: current),
-              );
-        return (
-          latest: await resolve(latestData, latest),
-          start: await resolve(startData, start),
-        );
-      },
-      builder: (data) => render(context, data.latest, data.start),
-    );
+    return render(context, latestData, startData);
   }
-
-  static BodyRef? _boundedReference(EventContent? data) =>
-      data is ReferencedEventContent &&
-          data.reference.byteLength <= timelineEventDataBudget
-      ? data.reference
-      : null;
 }
 
 /// Owns only the detail currently disclosed by this historical row.
@@ -176,7 +140,6 @@ class HistoricalWorkMemberView extends StatefulWidget {
   const HistoricalWorkMemberView({
     required this.head,
     required this.read,
-    required this.readCatalog,
     required this.isDisplayActive,
     this.forwardedCalls = const [],
     this.initiallyExpanded = false,
@@ -194,7 +157,6 @@ class HistoricalWorkMemberView extends StatefulWidget {
     String?,
   )
   read;
-  final Future<TimelineContentPage> Function(String, String?) readCatalog;
   final bool Function() isDisplayActive;
   final List<WorkMemberHead> forwardedCalls;
   final bool initiallyExpanded;
@@ -211,13 +173,25 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
   Future<AsyncSnapshot<WorkMemberDetail>>? _detail;
   ScrollPosition? _scroll;
   int _request = 0;
-  late bool _expanded = widget.initiallyExpanded;
+  late bool _expanded;
+  bool _hasInitialExpansion = false;
   bool _visible = false;
   bool _scheduled = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!_hasInitialExpansion) {
+      _hasInitialExpansion = true;
+      final head = widget.head;
+      final handoff = TimelineResourceScope.handoffOf(context);
+      _expanded = switch (head.kind) {
+        ToolMemberHead(:final callId) =>
+          handoff?.toolExpanded(timelineHandoffId(head.id, callId)) ??
+              widget.initiallyExpanded,
+        _ => widget.initiallyExpanded,
+      };
+    }
     final scroll = Scrollable.maybeOf(context)?.position;
     if (scroll != _scroll) {
       _scroll?.removeListener(_scheduleVisibility);
@@ -341,100 +315,63 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
                   _request == request &&
                   widget.head.reference == reference &&
                   widget.isDisplayActive();
-              final stages = [
-                if (page.start != null) page.start!,
-                if (page.latest != null) page.latest!,
-              ];
-              final visibleBodies = switch (member) {
-                WorkGroupToolCall(:final bodies) ||
-                WorkGroupFileChange(:final bodies) => bodies,
-                _ => const <BodyRef>[],
+              final start = _stagePayload(page.start);
+              final latest = _stagePayload(page.latest);
+              final memberPayload = timelineFeedMember(member).payload;
+              final currentLeaves = {
+                ...chatResourceLeaves(memberPayload),
+                ...chatResourceLeaves(latest),
+              };
+              final extraLeaves = {
+                for (final leaf in chatResourceLeaves(start))
+                  if (!currentLeaves.contains(leaf)) leaf,
+                if (member is WorkGroupAgent || member is WorkGroupSkill)
+                  ...currentLeaves,
               };
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TimelineBodyReadIntent(
-                    child: WorkGroupMemberView(
-                      member: member,
-                      startData: page.start?.data,
-                      latestData: page.latest?.data,
-                      detailsOnly: true,
-                      bodyBuilder: widget.bodyBuilder,
-                      attachmentBuilder: widget.attachmentBuilder,
-                      isDisplayActive: widget.isDisplayActive,
-                      monotonicMicros: widget.monotonicMicros,
-                      onContentLayout: widget.onContentLayout,
-                      additionalContentBuilder: widget.forwardedCalls.isEmpty
-                          ? null
-                          : (_) => Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                for (final parent in widget.forwardedCalls)
-                                  HistoricalWorkMemberView(
-                                    key: ValueKey(parent.id),
-                                    head: parent,
-                                    read: widget.read,
-                                    readCatalog: widget.readCatalog,
-                                    isDisplayActive: widget.isDisplayActive,
-                                    initiallyExpanded: true,
-                                    bodyBuilder: widget.bodyBuilder,
-                                    attachmentBuilder: widget.attachmentBuilder,
-                                    monotonicMicros: widget.monotonicMicros,
-                                    onContentLayout: widget.onContentLayout,
-                                  ),
-                              ],
-                            ),
-                    ),
-                  ),
-                  for (final stage in stages) ...[
-                    if (stage.data case ReferencedEventContent(
-                      :final reference,
-                    ))
-                      timelineContentWindow(
-                        head.id,
-                        reference,
-                        l10n.timelineMemberData,
-                      ),
-                    if (stage == page.latest &&
-                        timelineToolItemRegistry.lookupExact(stage.contract) ==
-                            null &&
-                        member is WorkGroupToolCall &&
-                        member.presentationContract != null &&
-                        stage.data is InlineEventContent)
-                      TimelineExpandableItem(
-                        titleBuilder: (_, expanded) => TimelineActivityRow(
-                          icon: Icons.data_object,
-                          label: l10n.timelineMemberData,
-                          expandable: true,
-                          expanded: expanded,
-                        ),
-                        children: [
-                          SelectableText(
-                            const JsonEncoder.withIndent(
-                              '  ',
-                            ).convert((stage.data as InlineEventContent).value),
+                  WorkGroupMemberView(
+                    member: member,
+                    startData: start,
+                    latestData: latest,
+                    detailsOnly: true,
+                    bodyBuilder: widget.bodyBuilder,
+                    attachmentBuilder: widget.attachmentBuilder,
+                    isDisplayActive: isCurrent,
+                    monotonicMicros: widget.monotonicMicros,
+                    onContentLayout: widget.onContentLayout,
+                    additionalContentBuilder: widget.forwardedCalls.isEmpty
+                        ? null
+                        : (_) => Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final parent in widget.forwardedCalls)
+                                HistoricalWorkMemberView(
+                                  key: ValueKey(parent.id),
+                                  head: parent,
+                                  read: widget.read,
+                                  isDisplayActive: isCurrent,
+                                  initiallyExpanded: true,
+                                  bodyBuilder: widget.bodyBuilder,
+                                  attachmentBuilder: widget.attachmentBuilder,
+                                  monotonicMicros: widget.monotonicMicros,
+                                  onContentLayout: widget.onContentLayout,
+                                ),
+                            ],
                           ),
-                        ],
-                      ),
-                    if (stage.catalog case final catalog?)
-                      TimelineContentPager<TimelineContentPage>(
-                        key: ValueKey(catalog),
-                        label: l10n.timelineMemberContentDirectory,
-                        read: (cursor) => widget.readCatalog(catalog, cursor),
-                        next: (page) => page.next,
-                        entries: (page) => [
-                          for (final body in page.contents)
-                            if (!visibleBodies.contains(body))
-                              timelineContentWindow(
-                                head.id,
-                                body,
-                                body.logicalKey ?? body.bodyKey,
-                              ),
-                        ],
-                      ),
-                  ],
+                  ),
+                  for (final leaf in extraLeaves)
+                    TimelineResourceRangeView(
+                      key: ValueKey((leaf.path, leaf.resource.resourceId)),
+                      itemId: head.id,
+                      field: 'stage:${leaf.path}',
+                      label: leaf.path,
+                      resource: leaf.resource,
+                      isDisplayActive: isCurrent,
+                    ),
                   if (page.next case final stagesStart?)
-                    TimelineContentPager<WorkMemberDetail>(
+                    WorkMemberStagePager<WorkMemberDetail>(
                       key: ValueKey(stagesStart),
                       label: l10n.timelineMemberEarlierStages,
                       read: (cursor) =>
@@ -442,12 +379,7 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
                       next: (page) => page.next,
                       entries: (page) => [
                         for (final stage in page.stages)
-                          _buildStage(
-                            context,
-                            head.id,
-                            stage,
-                            widget.readCatalog,
-                          ),
+                          _buildStage(context, head.id, stage),
                       ],
                     ),
                 ],
@@ -481,7 +413,7 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
           ),
           workGroupMember: true,
           staticObservation: true,
-          initiallyExpanded: widget.initiallyExpanded,
+          initiallyExpanded: _expanded,
           onExpansionChanged: _expansionChanged,
           deferredBody: body,
         );
@@ -547,43 +479,33 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
       value == null ? null : DateTime.fromMillisecondsSinceEpoch(value);
 }
 
+Map<String, Object?>? _stagePayload(WorkMemberStage? stage) {
+  if (stage == null) return null;
+  try {
+    final value = jsonDecode(stage.payloadJson);
+    return value is Map<String, Object?> ? value : null;
+  } on FormatException {
+    return null;
+  }
+}
+
 Widget _buildStage(
   BuildContext context,
   String memberId,
   WorkMemberStage stage,
-  Future<TimelineContentPage> Function(String, String?) readCatalog,
 ) => Column(
   key: ValueKey(stage.eventId),
   crossAxisAlignment: CrossAxisAlignment.stretch,
   children: [
     Text('${stage.seq} · ${stage.contract}'),
-    switch (stage.data) {
-      InlineEventContent(:final value) => SelectableText(
-        const JsonEncoder.withIndent('  ').convert(value),
-      ),
-      ReferencedEventContent(:final reference) => timelineContentWindow(
-        memberId,
-        reference,
-        context.l10n.timelineMemberData,
-      ),
-      InvalidEventContent(:final reason) => Text(reason),
-    },
-    for (final body in stage.contents)
-      timelineContentWindow(memberId, body, body.logicalKey ?? body.bodyKey),
-    if (stage.catalog case final catalog?)
-      TimelineContentPager<TimelineContentPage>(
-        key: ValueKey(catalog),
-        label: context.l10n.timelineMemberContentDirectory,
-        read: (cursor) => readCatalog(catalog, cursor),
-        next: (page) => page.next,
-        entries: (page) => [
-          for (final body in page.contents)
-            timelineContentWindow(
-              memberId,
-              body,
-              body.logicalKey ?? body.bodyKey,
-            ),
-        ],
+    SelectableText(stage.payloadJson),
+    for (final leaf in chatResourceLeaves(_stagePayload(stage)))
+      TimelineResourceRangeView(
+        key: ValueKey(leaf.path),
+        itemId: '$memberId:${stage.eventId}',
+        field: leaf.path,
+        label: leaf.path,
+        resource: leaf.resource,
       ),
   ],
 );

@@ -9,12 +9,14 @@ use sea_orm::{ConnectionTrait, QueryResult};
 use sha2::{Digest, Sha256};
 
 use super::super::{
-    BODY_CHUNK_BYTES, HistoryBodyManifestEntry, HistoryBodyRole, HistoryBusinessRowHead,
-    HistoryEntityKind, HistoryEntityState, HistoryError, HistoryEventBodyRef, HistoryEventKind,
-    HistoryEventMeta, HistorySource, HistoryTimelineRole, INLINE_BODY_MAX_BYTES,
-    INLINE_EVENT_MAX_BYTES, Result,
-    body::{BusinessEnvelope, BusinessFactEnvelope, EventPayloadEnvelope},
+    HistoryBusinessRowHead, HistoryEntityKind, HistoryEntityState, HistoryError, HistoryEventKind,
+    HistorySource, HistoryTimelineRole, Result,
     db::{number, statement},
+};
+use super::legacy_bodies::{
+    BODY_CHUNK_BYTES, BusinessEnvelope, BusinessFactEnvelope, EventPayloadEnvelope,
+    HistoryBodyManifestEntry, HistoryBodyRole, HistoryEventBodyRef, HistoryEventMeta,
+    INLINE_BODY_MAX_BYTES, INLINE_EVENT_MAX_BYTES,
 };
 use super::v25_schema::{
     HistoryEntityHeadV25, HistoryEventKindV25, HistoryObservationV25, HistoryRowHeadV25,

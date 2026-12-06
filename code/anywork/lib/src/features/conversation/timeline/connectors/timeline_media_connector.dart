@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anywork_client/models.dart';
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
@@ -13,6 +12,8 @@ import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/widgets/attachment_display.dart';
 import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../state/chat_item_presentation.dart';
+import '../state/chat_payload_reading.dart';
+import '../widgets/timeline_resource_range_view.dart';
 import '../state/timeline_display_unit.dart';
 import '../state/timeline_file_presentation.dart';
 import '../state/timeline_image_resources.dart';
@@ -21,7 +22,7 @@ import '../widgets/content_layout_witness.dart';
 import '../widgets/timeline_attachments_view.dart';
 import '../widgets/timeline_image_view.dart';
 import 'file_reading_panel.dart';
-import 'timeline_feed_body_connector.dart';
+import 'timeline_resource_reader.dart';
 import 'timeline_location_connector.dart';
 
 /// Mounted media borrows a lease-owned attempt. The item reference ledger, not
@@ -251,26 +252,23 @@ class _TimelineAttachmentsConnectorState
   List<ThreadAttachmentView> _attachments = const [];
   Object? _error;
   TimelineFilesPresentation? _files;
-  bool _loading = false;
   ({TimelineImageResources resources, String itemId, String? callId})?
   _itemBinding;
   late Object _source;
   int _generation = 0;
-  TimelineFeedBodyReader? _reader;
+  TimelineResourceReader? _reader;
   TimelineExpansionIntent? _group;
   Object? _groupGeneration;
-  bool _deferredStarted = false;
 
   static Object _mediaSource(ChatItemPresentation item) {
     try {
       if (timelineToolItemRegistry
           .resolveForChatItem(item)
-          .usesFileArtifactsMedia) {
-        final body = item.body('tool.output-artifacts');
-        return body?.inlineText ??
-            body?.inline ??
-            body?.feedReference ??
-            const FormatException('缺少文件展示回执');
+          .usesFileReceiptMedia) {
+        return <String, Object?>{
+          'files': item.payload['files'],
+          'caption': item.payload['caption'],
+        };
       }
       return item.attachments;
     } on FormatException catch (error) {
@@ -298,7 +296,8 @@ class _TimelineAttachmentsConnectorState
   static bool _sameSource(Object previous, Object next) {
     if (previous == next) return true;
     return switch ((previous, next)) {
-      (Uint8List left, Uint8List right) => listEquals(left, right),
+      (Map<String, Object?> left, Map<String, Object?> right) =>
+        jsonEncode(left) == jsonEncode(right),
       (List<ThreadAttachmentView> left, List<ThreadAttachmentView> right) =>
         left.length == right.length &&
             left.indexed.every(
@@ -320,7 +319,7 @@ class _TimelineAttachmentsConnectorState
       callId: item.toolCallId,
     );
     final source = _mediaSource(item);
-    final reader = TimelineFeedContent.of(context)?.bodyReader;
+    final reader = TimelineResourceScope.of(context);
     final group = TimelineGroupBodyIntent.of(context);
     final groupGeneration = group?.bodyGeneration;
     final changed =
@@ -360,14 +359,12 @@ class _TimelineAttachmentsConnectorState
     _actions.clear();
     _files = null;
     _error = null;
-    _loading = _source is BodyRef;
-    _deferredStarted = false;
     try {
       switch (_source) {
-        case String text:
-          _acceptFiles(text);
-        case Uint8List bytes:
-          _acceptFiles(utf8.decode(bytes));
+        case Map<String, Object?> payload:
+          final files = TimelineFilesPresentation.fromPayload(payload);
+          _setAttachments([for (final file in files.files) ?file.attachment]);
+          _files = files;
         case List<ThreadAttachmentView> attachments:
           _setAttachments(attachments);
         case FormatException error:
@@ -378,73 +375,34 @@ class _TimelineAttachmentsConnectorState
     }
   }
 
-  void _scheduleDeferred(bool Function() current) {
-    final reference = _source;
-    final reader = _reader;
-    if (reference is! BodyRef || reader == null || _deferredStarted) {
-      return;
-    }
-    // Reconcile the item and inherited qualification in the same build before
-    // dispatching a read. A retiring binding can no longer start or publish.
-    scheduleMicrotask(() {
-      if (_deferredStarted || !current()) return;
-      _deferredStarted = true;
-      unawaited(_loadFiles(reference, reader, current));
-    });
-  }
-
-  void _acceptFiles(String artifacts) {
-    final files = TimelineFilesPresentation.fromArtifacts(artifacts);
-    _setAttachments([for (final file in files.files) ?file.attachment]);
-    _files = files;
-  }
-
   void _setAttachments(List<ThreadAttachmentView> attachments) {
     widget.resources.retainItem(_imageOwner, attachments);
     _attachments = attachments;
   }
 
-  Future<void> _loadFiles(
-    BodyRef reference,
-    TimelineFeedBodyReader reader,
-    bool Function() current,
-  ) async {
-    try {
-      final bytes = BytesBuilder(copy: false);
-      while (bytes.length < reference.byteLength) {
-        final offset = bytes.length;
-        final remaining = reference.byteLength - offset;
-        final limit = remaining < 65536 ? remaining : 65536;
-        final window = await reader.readBodyWindow(
-          reference,
-          offset: offset,
-          maxBytes: limit,
-        );
-        if (!current()) return;
-        final encoded = window.bytesBase64;
-        final segment = encoded == null
-            ? utf8.encode(window.text ?? '')
-            : base64Decode(encoded);
-        if (window.offset != offset ||
-            segment.isEmpty ||
-            segment.length > limit ||
-            window.totalBytes != reference.byteLength) {
-          throw const FormatException('文件展示回执读取不连续');
-        }
-        bytes.add(segment);
-      }
-      if (!current()) return;
-      setState(() {
-        _acceptFiles(utf8.decode(bytes.takeBytes()));
-        _loading = false;
-      });
-    } catch (error) {
-      if (!current()) return;
-      setState(() {
-        _loading = false;
-        _error = error;
-      });
+  Future<Uint8List> _readMedia(
+    String id, {
+    required bool Function() current,
+  }) async {
+    final ref =
+        _files?.files
+            .where((file) => file.attachment?.id == id)
+            .firstOrNull
+            ?.resource ??
+        widget.item.attachmentResources[id];
+    final reader = _reader;
+    if (ref != null && reader != null) {
+      final bytes = await readTimelineResourceBytes(
+        reader,
+        ref,
+        isCurrent: current,
+      );
+      if (bytes == null) throw StateError('File display retired');
+      return bytes;
     }
+    final read = widget.readAttachment;
+    if (read == null) throw StateError('Attachment reader unavailable');
+    return read(id);
   }
 
   @override
@@ -471,10 +429,6 @@ class _TimelineAttachmentsConnectorState
                 identical(group.bodyGeneration, groupGeneration));
     bool current() => mounted && generation == _generation && active();
 
-    if (_loading) {
-      _scheduleDeferred(current);
-      return const Center(child: CircularProgressIndicator());
-    }
     if (_error != null) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -494,7 +448,7 @@ class _TimelineAttachmentsConnectorState
     if (widget.item.type == 'text' && widget.item.authorId == 'user') {
       return _userAttachments(context, current, active);
     }
-    return TimelineAttachmentsView(
+    final gallery = TimelineAttachmentsView(
       key: ValueKey(_generation),
       attachments: _attachments,
       files: _files?.files,
@@ -530,7 +484,9 @@ class _TimelineAttachmentsConnectorState
           : (file) {
               final read = widget.readAttachment;
               final attachment = file.attachment;
-              if (read == null || attachment == null || !current()) {
+              if (attachment == null ||
+                  !current() ||
+                  (read == null && (file.resource == null || reader == null))) {
                 return;
               }
               // The panel borrows the original attachment authority, not the
@@ -543,7 +499,9 @@ class _TimelineAttachmentsConnectorState
                     attachment.id,
                   ),
                   filename: file.filename,
-                  readBytes: () => read(attachment.id),
+                  readBytes: () => read!(attachment.id),
+                  resource: file.resource,
+                  resourceReader: reader,
                   isActive: active,
                 ),
               );
@@ -554,14 +512,15 @@ class _TimelineAttachmentsConnectorState
           ? null
           : (file) => _operate(file, TimelineFileAction.save, current),
       onReveal: (file) => _operate(file, TimelineFileAction.reveal, current),
-      attachmentImageBuilder: (_files == null || widget.readAttachment == null)
+      attachmentImageBuilder:
+          (_files == null || (widget.readAttachment == null && reader == null))
           ? null
           : (file) => buildTimelineAttachmentImage(
               file: file,
               itemId: widget.item.id,
               isTool: widget.item.type == 'tool',
               resources: widget.resources,
-              readAttachment: widget.readAttachment!,
+              readAttachment: (id) => _readMedia(id, current: current),
               isActive: current,
               savedPath: () => _actions.savedPaths[file.attachment!.id],
               onOpenExternal: () =>
@@ -572,17 +531,38 @@ class _TimelineAttachmentsConnectorState
             ),
       imageBuilder: (attachment) {
         final read = widget.readAttachment;
-        if (read == null) return const Text('图片读取尚未就绪');
+        if (read == null && reader == null) return const Text('图片读取尚未就绪');
         return TimelineImageConnector(
           key: ValueKey((widget.resources, attachment.id)),
           itemId: widget.item.id,
           attachment: attachment,
           isTool: widget.item.type == 'tool',
           resources: widget.resources,
-          readBytes: () => read(attachment.id),
+          readBytes: () => _readMedia(attachment.id, current: current),
           isActive: current,
         );
       },
+    );
+    final payload = _source;
+    if (payload is! Map<String, Object?>) return gallery;
+    final details = chatFileDisplayResources(payload)
+        .where((leaf) => !leaf.path.endsWith('/resource'));
+    if (details.isEmpty) return gallery;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        gallery,
+        for (final leaf in details)
+          TimelineResourceRangeView(
+            key: ValueKey((widget.item.id, leaf.path)),
+            itemId: widget.item.id,
+            field: leaf.path,
+            label: leaf.path == '/caption'
+                ? context.l10n.timelineToolDetailDescription
+                : leaf.path,
+            resource: leaf.resource,
+          ),
+      ],
     );
   }
 

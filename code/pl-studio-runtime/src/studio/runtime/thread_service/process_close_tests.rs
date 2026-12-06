@@ -207,6 +207,7 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
         .clone();
     let history = runtime.store.history(id).await?;
     let reader = history.reader();
+    let resources = runtime.store.session_resources(id)?;
     let channel = session
         .projection_storage_binding(id)?
         .context("original History writer")?
@@ -286,7 +287,9 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             }
         };
         ensure!(
-            tool_task::read(&reader, &task.id).await?.is_none(),
+            tool_task::read(&reader, &resources, &task.id)
+                .await?
+                .is_none(),
             "terminal receipt escaped the SQL gate"
         );
         ensure!(
@@ -334,7 +337,7 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             .context("finish the same preserve-close after History ACK")?;
         assert_eq!(processes.lifecycle(), ProcessManagerLifecycle::Closed);
         assert!(session.observed_thread(id).is_none());
-        let saved = tool_task::read(&reader, &task.id)
+        let saved = tool_task::read(&reader, &resources, &task.id)
             .await?
             .context("durable original PID")?;
         assert_eq!(saved.task.id, task.id);
@@ -386,7 +389,7 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
         let program = submit_read_program(&runtime, id, &cold, "cold-turn")
             .await
             .context("read the original PID after explicit cold input")?;
-        let cold_receipt = tool_task::read(&reader, &program.id)
+        let cold_receipt = tool_task::read(&reader, &resources, &program.id)
             .await?
             .and_then(|fact| fact.delivery)
             .with_context(|| format!("durable cold Lua result for {}", program.id))?;
@@ -453,6 +456,7 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
         .clone();
     let history = runtime.store.history(id).await?;
     let reader = history.reader();
+    let resources = runtime.store.session_resources(id)?;
     let paths = runtime.store.session_paths(&workspace.id, id)?;
     let db = Database::connect(
         sqlite_file_options(
@@ -506,7 +510,7 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             }
         };
         channel.await_admitted_durable(id, sequence).await?;
-        let original = tool_task::read(&reader, &task.id)
+        let original = tool_task::read(&reader, &resources, &task.id)
             .await?
             .context("original terminal")?;
         let original_delivery = original.delivery.context("original failed delivery")?;
@@ -553,9 +557,14 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
         };
         assert_eq!(tokio::fs::read(&stdout_path).await?, b"stdout");
         assert!(
-            tool_task::read_capture_repair(&reader, &task.call_id, ProcessCaptureStream::Stdout)
-                .await?
-                .is_none()
+            tool_task::read_capture_repair(
+                &reader,
+                &resources,
+                &task.call_id,
+                ProcessCaptureStream::Stdout
+            )
+            .await?
+            .is_none()
         );
         ensure!(
             processes.process_metadata(&task.id).await.is_some(),
@@ -567,20 +576,29 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             .retry_thread_history(id, generation)
             .await
             .context("retry the frozen SQLite supplement")?;
-        let saved =
-            tool_task::read_capture_repair(&reader, &task.call_id, ProcessCaptureStream::Stdout)
-                .await?
-                .context("committed stdout supplement")?;
+        let saved = tool_task::read_capture_repair(
+            &reader,
+            &resources,
+            &task.call_id,
+            ProcessCaptureStream::Stdout,
+        )
+        .await?
+        .context("committed stdout supplement")?;
         assert_eq!(saved.pid, task.id);
         assert_eq!(saved.domain, "workspace");
         assert_eq!(saved.stream.fd(), 1);
         assert_eq!(saved.confirmed_bytes, 6);
         assert!(
-            tool_task::read_capture_repair(&reader, &task.call_id, ProcessCaptureStream::Stderr)
-                .await?
-                .is_none()
+            tool_task::read_capture_repair(
+                &reader,
+                &resources,
+                &task.call_id,
+                ProcessCaptureStream::Stderr
+            )
+            .await?
+            .is_none()
         );
-        let reread = tool_task::read(&reader, &task.id)
+        let reread = tool_task::read(&reader, &resources, &task.id)
             .await?
             .and_then(|original| original.delivery)
             .context("original terminal after repair")?;
@@ -650,7 +668,7 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             let program = submit_read_program(&runtime, id, &target, &call)
                 .await
                 .with_context(|| format!("read the repaired PID in the {phase} owner"))?;
-            let receipt = tool_task::read(&reader, &program.id)
+            let receipt = tool_task::read(&reader, &resources, &program.id)
                 .await?
                 .and_then(|fact| fact.delivery)
                 .with_context(|| format!("durable {phase} read result for {}", program.id))?;

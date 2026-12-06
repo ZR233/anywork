@@ -7,7 +7,6 @@ use std::sync::Mutex;
 use crate::{
     AttachmentRecord, AttachmentStorage, HostAttachmentAuthorization,
     composer::{ComposerChannel, submit},
-    resource_store::FileResourceStore,
     studio::{
         runtime::composer::{
             source::{PreparedSource, input_fingerprint, sources},
@@ -714,7 +713,7 @@ async fn prepare_inline(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
         ContentBlock::Resource(EmbeddedResource::new(embedded))
     };
     let record = if image {
-        let store = FileResourceStore::new(io.destination.resources.clone());
+        let store = io.destination.resource_store.clone();
         Some(
             source
                 .record_image_preview(&io.target.thread_id, &store)
@@ -796,7 +795,7 @@ async fn prepare_location(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
         .to_str()
         .context("attachment path is not valid Unicode")?
         .to_owned();
-    let store = FileResourceStore::new(io.destination.resources.clone());
+    let store = io.destination.resource_store.clone();
     let storage = source.position_storage(&location, &store).await?;
     let preview_attachment_id = matches!(
         storage,

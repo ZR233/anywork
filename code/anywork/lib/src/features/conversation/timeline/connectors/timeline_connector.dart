@@ -25,7 +25,7 @@ import 'timeline_media_connector.dart';
 import 'timeline_file_download.dart';
 import 'timeline_read_demand_viewport.dart';
 import 'completion_run_connector.dart';
-import 'timeline_feed_body_connector.dart';
+import 'timeline_resource_reader.dart';
 
 /// The canonical feature entry. It only borrows the selected display: navigation
 /// owns visible demand; providers and widget disposal do not close sessions.
@@ -244,13 +244,14 @@ class _TimelineConnectorBodyState
         identical(owner.lease(threadId), lease) && !lease.isRetired;
 
     final plan = widget.planConfirmation;
-    final timeline = TimelineFeedContent(
-      identity: lease,
-      generation: view.generation,
-      isActive: rows.isActive,
-      readBodyWindow: lease.readBodyWindow,
-      readBoundaryDetail: lease.readBoundaryDetail,
-      readEventContents: lease.readEventContents,
+    final timeline = TimelineResourceScope(
+      handoff: lease.resourceHandoff,
+      reader: (
+        identity: lease,
+        generation: view.generation,
+        isActive: rows.isActive,
+        readResourceWindow: lease.readResourceWindow,
+      ),
       child: TimelineView(
         key: ObjectKey(lease),
         threadId: threadId,

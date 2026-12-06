@@ -12,7 +12,7 @@ import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/domain/models/timeline_commands.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/timeline_resource_reader.dart';
 import 'package:anywork/src/domain/timeline_file_download.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_file_download.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_media_connector.dart';
@@ -35,11 +35,12 @@ import 'package:anywork/src/features/conversation/timeline/widgets/conversation_
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_attachments_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_children_view.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_content_range_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_range_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_display_unit_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_image_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_outcome_card.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
+import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_wait_blocks.dart';
 import 'package:anywork/src/shared/latest_scroll.dart';
 import 'package:anywork/src/shared/studio_markdown.dart';
@@ -787,23 +788,25 @@ class _MediaGroupPreviewState extends State<_MediaGroupPreview> {
   );
 }
 
-@Preview(name: '内容窗口 / 已接纳呈现值', group: 'Timeline · 资源纯视图', size: Size(720, 300))
-Widget timelineContentWindowPreview() => _timelinePreviewHost(
-  TimelineContentRangeView(
-    itemId: 'preview-deferred',
-    contentKey: 'payload',
-    label: '按需查看原文 · 196608 字节',
-    initiallyExpanded: true,
-    loading: false,
-    active: true,
-    canRead: true,
-    window: TimelinePreviewFixtures.contentWindow,
-    onExpansionChanged: (_) {},
-    onNext: () {},
-    onCopy: () {},
-    witness: (_, child) => child,
-  ),
-);
+@Preview(
+  name: '内容窗口 / UTF-8 分页',
+  group: 'Timeline · 资源纯视图',
+  size: Size(720, 460),
+)
+Widget timelineContentWindowPreview() {
+  final resource = chatResourceRef(TimelinePreviewFixtures.contentWindow)!;
+  return _timelinePreviewHost(
+    SingleChildScrollView(
+      child: TimelineResourceRangeView(
+        itemId: 'preview-deferred',
+        field: 'text',
+        label: '查看正文',
+        resource: resource,
+        reader: TimelinePreviewFixtures.resourceReader(resource, () => true),
+      ),
+    ),
+  );
+}
 
 @Preview(name: '媒体 / 缩略图与原图弹层', group: 'Timeline · 资源纯视图', size: Size(420, 320))
 Widget timelineImagePreview() => _timelinePreviewHost(
@@ -919,12 +922,86 @@ Widget timelineToolDetailsPreview() => _timelinePreviewHost(
   group: 'Timeline · 历史组件',
   size: Size(360, 720),
 )
-Widget timelineApplyPatchPreview() => _timelinePreviewHost(
-  TimelineActivityTileTheme(
-    child: TimelineToolItemView(
-      item: (TimelinePreviewFixtures.applyPatchTool.toolCard as DecodedToolCard)
-          .value,
-      initiallyExpanded: true,
+Widget timelineApplyPatchPreview() =>
+    _resourceToolPreview(TimelinePreviewFixtures.applyPatchTool);
+
+@Preview(
+  name: 'Schema 28 / exec 双流（各 >64 KiB）',
+  group: 'Timeline · 资源分页',
+  size: Size(920, 720),
+)
+Widget timelineLargeExecResourcesPreview() =>
+    _resourceToolPreview(TimelinePreviewFixtures.tool);
+
+@Preview(
+  name: 'Schema 28 / 实时预览 → 归档内容',
+  group: 'Timeline · 资源分页',
+  size: Size(920, 700),
+)
+Widget timelineExecResourceHandoffPreview() =>
+    _timelinePreviewHost(const _ExecResourceHandoffFixture());
+
+class _ExecResourceHandoffFixture extends StatefulWidget {
+  const _ExecResourceHandoffFixture();
+  @override
+  State<_ExecResourceHandoffFixture> createState() =>
+      _ExecResourceHandoffState();
+}
+
+class _ExecResourceHandoffState extends State<_ExecResourceHandoffFixture> {
+  late final resultRef = TimelinePreviewFixtures.resource(
+    'preview-exec-handoff-result',
+    List.generate(520, (index) => '归档结果 ${index + 1}：验证已完成。\\n').join(),
+  );
+  bool settled = false;
+
+  @override
+  Widget build(BuildContext context) => TimelineResourceScope(
+    reader: TimelinePreviewFixtures.resourceReader(this, () => mounted),
+    child: SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton(
+              onPressed: settled ? null : () => setState(() => settled = true),
+              child: const Text('完成并归档'),
+            ),
+          ),
+          TimelineToolItemView(
+            key: const ValueKey('preview-exec-handoff'),
+            initiallyExpanded: true,
+            item: TimelineToolPresentation(
+              id: 'preview-exec-handoff',
+              toolCallId: 'preview-exec-handoff-call',
+              name: 'exec',
+              presentationContract: 'builtin.exec@3',
+              statusString: settled ? 'succeeded' : 'running',
+              arguments: '',
+              output: '',
+              livePreview: settled ? null : '正在核对记录…\\n' * 42,
+              payload: settled
+                  ? {...TimelinePreviewFixtures.execFields, 'result': resultRef}
+                  : const {'command': 'demo-verify --verbose'},
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+Widget _resourceToolPreview(ChatItemPresentation item) => _timelinePreviewHost(
+  TimelineResourceScope(
+    reader: TimelinePreviewFixtures.resourceReader(item, () => true),
+    child: SingleChildScrollView(
+      child: TimelineActivityTileTheme(
+        child: TimelineToolItemView(
+          item: (item.toolCard as DecodedToolCard).value,
+          initiallyExpanded: true,
+        ),
+      ),
     ),
   ),
 );
@@ -1177,40 +1254,38 @@ class _FileHandoffPreviewState extends State<_FileHandoffPreview> {
   Future<void> _showFiles() async {
     setState(() => _delivered = true);
     final image = TimelinePreviewFixtures.imageAttachment;
-    final receipt = jsonEncode([
-      {
-        'fileDisplay': {
-          'caption': '核对结果',
-          'files': [
-            for (final (id, name, type, length, modality) in [
-              ('notes', '验收记录.md', 'text/markdown', 2048, 'file'),
-              ('summary', '出库核对清单.csv', 'text/csv', 4096, 'file'),
-              (image.id, '清单预览.png', 'image/png', image.byteSize, 'image'),
-            ])
-              {
-                'status': 'ready',
-                'filename': name,
-                'modality': modality,
-                'resource': {
-                  'id': id,
-                  'contentDigest': 'sha256:${'0' * 64}',
-                  'byteLen': length,
-                  'mediaType': type,
-                },
-                'origin': {'kind': 'archive'},
-              },
-          ],
-        },
-      },
-    ]);
     final row = TimelinePreviewFixtures.item(
       'msg:3',
       'tool',
       {
-        'invocation': {'toolCallId': 'show-files', 'name': 'show_files'},
+        'invocation': {
+          'toolCallId': 'show-files',
+          'name': 'show_files',
+          'presentationContract': 'builtin.show_files@1',
+        },
         'state': {'kind': 'succeeded'},
       },
-      bodies: [TimelinePreviewFixtures.body('tool.output-artifacts', receipt)],
+      fields: {
+        'caption': '核对结果',
+        'files': [
+          for (final (id, name, type, length, modality) in [
+            ('notes', '验收记录.md', 'text/markdown', 2048, 'file'),
+            ('summary', '出库核对清单.csv', 'text/csv', 4096, 'file'),
+            (image.id, '清单预览.png', 'image/png', image.byteSize!, 'image'),
+          ])
+            {
+              'status': 'ready',
+              'filename': name,
+              'modality': modality,
+              'resource': {
+                'resourceId': id,
+                'bytes': length,
+                'mediaType': type,
+              },
+              'origin': {'kind': 'archive'},
+            },
+        ],
+      },
     );
     await _controls.controller.insertAllMessages([
       timelineFeedMessage(
@@ -1223,7 +1298,6 @@ class _FileHandoffPreviewState extends State<_FileHandoffPreview> {
           state: 'succeeded',
           summary: '展示文件',
           payloadJson: row.raw!,
-          bodies: const [],
         ),
       ),
       timelineFeedMessage(
@@ -1449,10 +1523,8 @@ class _TimelineCombinedPreviewState extends State<_TimelineCombinedPreview> {
   }
 
   @override
-  Widget build(BuildContext context) => TimelineFeedContent(
-    identity: controls,
-    isActive: () => mounted,
-    readBodyWindow: TimelinePreviewFixtures.readCopyBodyWindow,
+  Widget build(BuildContext context) => TimelineResourceScope(
+    reader: TimelinePreviewFixtures.resourceReader(controls, () => mounted),
     child: TimelineView(
       threadId: 'preview-thread',
       view: const TimelineSessionViewState(

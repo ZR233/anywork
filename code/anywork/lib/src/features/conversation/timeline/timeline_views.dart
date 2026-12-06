@@ -10,11 +10,7 @@ export 'live_status/live_status_state.dart';
 export 'live_status/live_status_surface_view.dart';
 export 'state/chat_item_presentation.dart';
 export 'state/chat_payload_reading.dart'
-    show
-        DecodedToolCard,
-        ToolCardReading,
-        ToolCardUnavailableKind,
-        UnavailableToolCard;
+    show DecodedToolCard, ToolCardReading, UnavailableToolCard;
 export 'state/timeline_ui_controllers.dart';
 export 'state/timeline_view_state.dart';
 export 'state/tool_presentation.dart';
@@ -30,7 +26,7 @@ export 'widgets/timeline_work_group_shell.dart';
 export 'widgets/timeline_attachments_view.dart';
 export 'widgets/timeline_children_view.dart';
 export 'widgets/timeline_compacting_zip_icon.dart';
-export 'widgets/timeline_content_range_view.dart';
+export 'widgets/timeline_resource_range_view.dart';
 export 'widgets/timeline_image_view.dart';
 export '../../../shared/studio_markdown.dart';
 export 'tools/support/tool_detail_panel.dart';

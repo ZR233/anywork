@@ -3,9 +3,8 @@ import 'dart:convert';
 import 'package:anywork_client/models.dart';
 
 import 'chat_item_presentation.dart';
-import '../tools/support/tool_status_labels.dart';
 import '../tools/tool_item_registry.dart';
-import 'tool_data_artifact.dart';
+import 'tool_data_value.dart';
 import 'tool_presentation.dart';
 
 Map<String, Object?> chatObject(Object? value, String field) {
@@ -68,7 +67,7 @@ List<ThreadAttachmentView> chatAttachments(Object? value) {
           null || {'kind': 'snapshot'} => const SnapshotAttachmentStorage(),
           _ => throw const FormatException('Unknown attachment storage'),
         },
-        filename: chatOptionalString(item['filename'], 'attachment.filename'),
+        filename: chatText(item['filename']),
         width: item['width'] == null
             ? null
             : chatInteger(item['width'], 'attachment.width'),
@@ -80,6 +79,132 @@ List<ThreadAttachmentView> chatAttachments(Object? value) {
   );
 }
 
+ResourceContentRef? chatResourceRef(Object? value) => switch (value) {
+  final Map<String, Object?> map when map.length == 3 => switch (map) {
+    {
+      'resourceId': final String id,
+      'bytes': final int bytes,
+      'mediaType': final String mediaType,
+    }
+        when id.isNotEmpty && bytes >= 0 =>
+      ResourceContentRef(resourceId: id, bytes: bytes, mediaType: mediaType),
+    _ => null,
+  },
+  _ => null,
+};
+
+typedef ChatResourceLeaf = ({String path, ResourceContentRef resource});
+
+ChatResourceLeaf? _resourceLeaf(String path, Object? value) {
+  final resource = chatResourceRef(value);
+  return resource == null || resource.bytes == 0
+      ? null
+      : (path: path, resource: resource);
+}
+
+/// Mirrors the history reader's product-owned paths. Shape alone does not make
+/// a reference; in particular neither receiptRef nor any toolData is visited.
+Iterable<ChatResourceLeaf> chatResourceLeaves(Object? value) sync* {
+  if (value is! Map<String, Object?>) return;
+  for (final key in const [
+    'text',
+    'arguments',
+    'result',
+    'resource',
+    'command',
+    'error',
+    'stdoutRef',
+    'stderrRef',
+    'patchRef',
+    'codeRef',
+    'outputRef',
+    'contentRef',
+    'toolDataRef',
+    'caption',
+    'modelRecoveryFailureRef',
+  ]) {
+    if (_resourceLeaf('/$key', value[key]) case final leaf?) yield leaf;
+  }
+  if (value['content'] case final Map<String, Object?> content) {
+    for (final entry in content.entries) {
+      final key = entry.key.replaceAll('~', '~0').replaceAll('/', '~1');
+      if (_resourceLeaf('/content/$key', entry.value) case final leaf?) {
+        yield leaf;
+      }
+    }
+  }
+  if (value['meta'] case {
+    'wait': {'kind': 'deferred', 'presentation': final presentation},
+  }) {
+    if (_resourceLeaf('/meta/wait/presentation', presentation)
+        case final leaf?) {
+      yield leaf;
+    }
+  }
+  if (value case {
+    'meta': {'entityKind': 'fileChange'},
+    'data': final Map data,
+  }) {
+    for (final key in const ['path', 'summary']) {
+      if (_resourceLeaf('/data/$key', data[key]) case final leaf?) yield leaf;
+    }
+  }
+  if (value['outputArtifacts'] case final List parts) {
+    for (final (index, part) in parts.indexed) {
+      final path = '/outputArtifacts/$index';
+      if (_resourceLeaf(path, part) case final leaf?) yield leaf;
+      if (part case {'payload': {'content': final content}}) {
+        if (_resourceLeaf('$path/payload/content', content) case final leaf?) {
+          yield leaf;
+        }
+      }
+      if (part case {'fileDisplay': final Map receipt}) {
+        yield* chatFileDisplayResources(receipt, '$path/fileDisplay');
+      }
+    }
+  }
+  yield* _chatFileResources(value['files'], '/files');
+}
+
+Iterable<ChatResourceLeaf> chatFileDisplayResources(
+  Map receipt, [
+  String path = '',
+]) sync* {
+  if (_resourceLeaf('$path/caption', receipt['caption']) case final leaf?) {
+    yield leaf;
+  }
+  yield* _chatFileResources(receipt['files'], '$path/files');
+}
+
+Iterable<ChatResourceLeaf> _chatFileResources(
+  Object? value,
+  String path,
+) sync* {
+  if (value is! List) return;
+  for (final (index, file) in value.indexed) {
+    if (file is! Map) continue;
+    for (final key in const [
+      'resource',
+      'path',
+      'from',
+      'filename',
+      'message',
+      'url',
+    ]) {
+      if (_resourceLeaf('$path/$index/$key', file[key]) case final leaf?) {
+        yield leaf;
+      }
+    }
+    if (file['origin'] case {'path': final origin}) {
+      if (_resourceLeaf('$path/$index/origin/path', origin) case final leaf?) {
+        yield leaf;
+      }
+    }
+  }
+}
+
+String? chatText(Object? value) => value is String ? value : null;
+
 sealed class ToolCardReading {
   const ToolCardReading();
 }
@@ -90,189 +215,119 @@ final class DecodedToolCard extends ToolCardReading {
 }
 
 final class UnavailableToolCard extends ToolCardReading {
-  const UnavailableToolCard(
-    this.reason, {
-    this.kind = ToolCardUnavailableKind.malformed,
-    this.detail,
-  });
+  const UnavailableToolCard(this.reason);
   final String reason;
-  final ToolCardUnavailableKind kind;
-  final String? detail;
 }
-
-enum ToolCardUnavailableKind { malformed, deferred }
 
 ToolCardReading readToolCard(
   ChatItemPresentation item, {
-  String? arguments,
   ToolExecutionMetadata? execution,
 }) {
-  if (item.eventContent is ReferencedEventContent) {
-    return const UnavailableToolCard(
-      '业务内容尚未读取',
-      kind: ToolCardUnavailableKind.deferred,
-    );
-  }
   final adapter = timelineToolItemRegistry.resolveForChatItem(item);
-  if (item.eventContent case InlineEventContent(:final value)
-      when item.publicToolName != null &&
-          (value is! Map<String, Object?> ||
-              (item.presentationContract != null &&
-                  timelineToolItemRegistry.lookupExact(
-                        item.presentationContract,
-                      ) ==
-                      null &&
-                  !value.containsKey('invocation')))) {
-    return DecodedToolCard(
-      TimelineToolPresentation(
-        id: item.id,
-        toolCallId: item.toolCallId ?? item.id,
-        name: item.publicToolName!,
-        presentationContract: adapter.id,
-        statusString: item.publicStatus ?? 'unknown',
-        arguments: arguments ?? item.inlineText('tool.arguments') ?? '',
-        output: item.inlineText('tool.result') ?? '',
-        execution: execution,
-      ),
-    );
+  final payload = item.payload;
+  final invocation = item.data['invocation'];
+  final inv = invocation is Map<String, Object?>
+      ? invocation
+      : const <String, Object?>{};
+  final state = item.data['state'];
+  final status =
+      (adapter.id == 'builtin.run_code@3'
+          ? chatText(payload['status'])
+          : null) ??
+      item.publicStatus ??
+      (state is Map ? chatText(state['kind']) : null);
+  final name = chatText(inv['name']) ?? item.publicToolName;
+  if (status == null || name == null) {
+    return const UnavailableToolCard('缺少工具名称或状态');
   }
   try {
-    final invocation = chatObject(item.data['invocation'], 'invocation');
-    final state = chatObject(item.data['state'], 'state');
-    final status = chatString(state['kind'], 'state.kind');
-    if (!isTimelineToolActive(status) &&
-        !const {
-          'backgroundStarted',
-          'backgrounded',
-          'interrupted',
-          'succeeded',
-          'failed',
-          'denied',
-          'cancelled',
-        }.contains(status)) {
-      throw FormatException('未知工具状态: $status');
-    }
-    execution ??= switch (item.data['execution']) {
-      final Map<String, Object?> value
-          when value['domain'] is String &&
-              (value['domain'] as String).trim().isNotEmpty =>
-        ToolExecutionMetadata(
-          domain: value['domain'] as String,
-          requestedDomain: chatOptionalString(
-            value['requestedDomain'],
-            'execution.requestedDomain',
-          ),
-          targetLabel: chatOptionalString(
-            value['targetLabel'],
-            'execution.targetLabel',
-          ),
-          transport: chatOptionalString(
-            value['transport'],
-            'execution.transport',
-          ),
-          cwd: chatOptionalString(value['cwd'], 'execution.cwd'),
-        ),
-      _ => null,
-    };
-    final argumentsBody = item.body('tool.arguments');
-    final argumentsReference =
-        arguments == null && argumentsBody?.hasInline == false
-        ? argumentsBody?.feedReference
-        : null;
-    if (argumentsReference != null && execution == null) {
-      return const UnavailableToolCard(
-        '参数按需读取，尚未取得完整业务内容',
-        kind: ToolCardUnavailableKind.deferred,
-      );
-    }
-    arguments ??= item.inlineText('tool.arguments') ?? '';
+    final arguments = item.fieldText('tool.arguments') ?? '';
     if (arguments.isNotEmpty &&
         adapter.bodyPolicy.requiresJsonObjectArguments) {
       chatObject(jsonDecode(arguments), '工具参数');
     }
-    final output = state['output'] == null
-        ? null
-        : chatObject(state['output'], 'state.output');
-    final failure = state['failure'] == null
-        ? null
-        : chatObject(state['failure'], 'state.failure');
+    final facts = state is Map ? state : const {};
+    final output = facts['output'];
+    final result = output is Map ? output : const {};
+    final failure = facts['failure'];
     final ended = switch (status) {
-      'succeeded' => state['completedAt'],
-      'failed' => state['failedAt'],
-      'denied' => state['deniedAt'],
-      'cancelled' => state['cancelledAt'],
-      'interrupted' => state['interruptedAt'],
+      'succeeded' => facts['completedAt'],
+      'failed' => facts['failedAt'],
+      'denied' => facts['deniedAt'],
+      'cancelled' => facts['cancelledAt'],
+      'interrupted' => facts['interruptedAt'],
       _ => null,
     };
-    final artifacts = item.inlineText('tool.output-artifacts');
-    final artifactBody = item.body('tool.output-artifacts');
-    final toolData = ToolDataArtifact.parseArtifacts(
-      artifacts == null ? const [] : [artifacts],
-      deferred: artifactBody?.hasReference ?? false,
-    );
-    final dataExitCode = switch (toolData) {
-      ToolDataArtifactPresent(value: final Map value) =>
-        value['exitCode'] is int ? value['exitCode'] as int : null,
-      _ => null,
-    };
-    final stateExitCode = output?['exitCode'] is int
-        ? output!['exitCode'] as int
-        : null;
+    final savedExecution = item.data['execution'];
+    final exec = savedExecution is Map ? savedExecution : const {};
+    final domain = chatText(payload['domain']) ?? chatText(exec['domain']);
+    if (domain != null && domain.isNotEmpty) {
+      execution = ToolExecutionMetadata(
+        domain: domain,
+        requestedDomain:
+            chatText(exec['requestedDomain']) ?? execution?.requestedDomain,
+        targetLabel: chatText(exec['targetLabel']) ?? execution?.targetLabel,
+        transport: chatText(exec['transport']) ?? execution?.transport,
+        cwd:
+            chatText(payload['cwd']) ?? chatText(exec['cwd']) ?? execution?.cwd,
+      );
+    }
+    ThreadWaitPresentationView? wait;
+    if (item.data['wait'] case final Map<String, Object?> waitData) {
+      // A spilled leaf can make typed decoding impossible. Its source remains
+      // available in the resource list instead of invalidating the tool card.
+      final targets = switch (waitData['intent']) {
+        {'data': {'targets': final List targets}} => targets,
+        _ => const [],
+      };
+      if (!targets.any(
+        (target) => target is Map && chatResourceRef(target['summary']) != null,
+      )) {
+        wait = readThreadWaitPresentation(waitData);
+      }
+    }
     return DecodedToolCard(
       TimelineToolPresentation(
         id: item.id,
-        toolCallId:
-            item.toolCallId ??
-            chatString(invocation['toolCallId'], 'invocation.toolCallId'),
-        name: chatString(invocation['name'], 'invocation.name'),
-        presentationContract: adapter.id,
+        toolCallId: item.toolCallId ?? chatText(inv['toolCallId']) ?? item.id,
+        name: name,
+        presentationContract: item.presentationContract ?? adapter.id,
         statusString: status,
         arguments: arguments,
-        output: item.inlineText('tool.result') ?? '',
-        // No start timestamp is present in the canonical invocation. Keep unknown.
+        output: item.fieldText('tool.result') ?? '',
         completedAt: chatTimestamp(ended),
-        error: failure == null
-            ? chatOptionalString(state['reason'], 'state.reason')
-            : chatOptionalString(failure['message'], 'state.failure.message'),
-        taskId: chatOptionalString(invocation['taskId'], 'invocation.taskId'),
+        error:
+            chatText(payload['error']) ??
+            (failure is Map
+                ? chatText(failure['message'])
+                : chatText(facts['reason'])),
+        taskId: chatText(inv['taskId']),
         execution: execution,
-        argumentsReference: argumentsReference,
-        workingDirectory: chatOptionalString(
-          invocation['workingDirectory'],
-          'invocation.workingDirectory',
-        ),
-        exitCode: stateExitCode ?? dataExitCode,
-        timedOut: failure?['kind'] == 'timedOut',
-        attachments: chatAttachments(output?['attachments']),
-        outputArtifacts: artifacts == null ? const [] : [artifacts],
-        toolData: toolData,
-        outputArtifactIdentity: artifactBody?.feedReference,
-        forwardedCallIds: switch (output?['forwardedCallIds']) {
-          final List ids
-              when ids.isNotEmpty &&
-                  ids.every((id) => id is String && id.isNotEmpty) =>
-            List<String>.unmodifiable(ids.cast<String>()),
+        workingDirectory:
+            chatText(payload['cwd']) ?? chatText(inv['workingDirectory']),
+        exitCode: switch (payload['exitCode'] ?? result['exitCode']) {
+          final int code => code,
+          _ => null,
+        },
+        timedOut:
+            payload['timedOut'] == true ||
+            (failure is Map && failure['kind'] == 'timedOut'),
+        attachments: chatAttachments(result['attachments']),
+        payload: payload,
+        toolData: payload.containsKey('toolData')
+            ? ToolDataArtifactPresent(payload['toolData'])
+            : const ToolDataArtifactAbsent(),
+        forwardedCallIds: switch (result['forwardedCallIds']) {
+          final List ids => List<String>.unmodifiable(ids.whereType<String>()),
           _ => const [],
         },
-        // Saved wait facts are decoded independently of the current registry.
-        // Retiring an executable tool must not change the original history.
-        wait: item.data['wait'] != null
-            ? readThreadWaitPresentation(item.data['wait'])
-            : null,
+        wait: wait,
       ),
     );
   } on FormatException catch (error) {
-    return UnavailableToolCard(
-      '当前工具内容无法解析：${error.message}',
-      kind: ToolCardUnavailableKind.malformed,
-      detail: error.message,
-    );
+    return UnavailableToolCard(error.message);
   } on TypeError catch (error) {
-    return UnavailableToolCard(
-      '当前工具内容无法解析：$error',
-      kind: ToolCardUnavailableKind.malformed,
-      detail: '$error',
-    );
+    return UnavailableToolCard(error.toString());
   }
 }
 

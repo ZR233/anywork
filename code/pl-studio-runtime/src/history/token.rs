@@ -56,23 +56,10 @@ pub(super) enum Token {
         reference: String,
         after: u64,
     },
-    EventContents {
-        event_id: String,
-        event_seq: u64,
-        through: u64,
-    },
-    ContentPage {
-        catalog: String,
-        after: u64,
-    },
     Page {
         cut: HistoryCut,
         query: Query,
         before: u64,
-    },
-    Bodies {
-        event_id: String,
-        after: u64,
     },
 }
 

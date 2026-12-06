@@ -104,7 +104,7 @@ impl StudioThreadFactory {
         thread_id: &str,
         context: &'static str,
     ) -> Result<FileResourceStore, ThreadAssemblyError> {
-        Ok(FileResourceStore::new(
+        Ok(self.services.store.resources_at(
             self.services
                 .store
                 .session_resources_dir_for(workspace_id, thread_id)
@@ -180,6 +180,10 @@ impl StudioThreadFactory {
                 self.services.ssh_manager.clone(),
                 ssh_alias,
                 history,
+                self.services
+                    .store
+                    .session_resources(&thread_id)
+                    .map_err(|error| resource_error(context, error))?,
                 binding.lifetime.cancellation.clone(),
             )
             .await;
