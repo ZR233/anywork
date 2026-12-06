@@ -68,12 +68,16 @@ class CostDetails extends StatelessWidget {
     super.key,
     required this.costs,
     this.compact = false,
+    this.standardDetails,
+    this.actualDetails,
     this.standardCacheSavings = const [],
     this.actualCacheSavings = const [],
   });
 
   final CostSummary costs;
   final bool compact;
+  final Widget? standardDetails;
+  final Widget? actualDetails;
   final List<Money> standardCacheSavings;
   final List<Money> actualCacheSavings;
 
@@ -87,12 +91,14 @@ class CostDetails extends StatelessWidget {
         totals: costs.standard,
         standard: true,
         compact: compact,
+        details: standardDetails,
         cacheSavings: standardCacheSavings,
       ),
       _CostDimension(
         totals: costs.actual,
         standard: false,
         compact: compact,
+        details: actualDetails,
         cacheSavings: actualCacheSavings,
       ),
     ],
@@ -120,11 +126,13 @@ class _CostDimension extends StatelessWidget {
     required this.standard,
     required this.compact,
     required this.cacheSavings,
+    this.details,
   });
   final CostTotals totals;
   final bool standard;
   final bool compact;
   final List<Money> cacheSavings;
+  final Widget? details;
 
   @override
   Widget build(BuildContext context) {
@@ -200,6 +208,7 @@ class _CostDimension extends StatelessWidget {
             '${l10n.costCacheSavings}: ${costMoneyLabel(context, money.currency, money.amount)}',
             style: theme.bodySmall,
           ),
+        ?details,
       ],
     );
   }
