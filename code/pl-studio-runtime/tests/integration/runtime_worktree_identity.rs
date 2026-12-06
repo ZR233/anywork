@@ -1288,11 +1288,58 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
         let receipt = support::receipt(&env.root_provider, "eval-spawn")?;
         let child_id = support::child_id(&receipt)?.to_owned();
 
+        spawned.release();
+        reached(&child_round1_done).await?;
+        support::completed(&env, &root.thread.id, "eval-parent-1").await?;
+
+        // Child publication triggers asynchronous replacement of the parent's tool bundle.
+        // Keep the first child report gated until real discovery sees both follow-up tools.
+        tokio::time::timeout(support::integration_test_deadline()?, async {
+            loop {
+                let step = env.root_provider.live_status().expected_steps;
+                let prompt = format!("eval-discover-controls-{step}");
+                let call = format!("eval-discovery-{step}");
+                env.root_provider.extend_script(vec![
+                    prompt_step(
+                        &prompt,
+                        step,
+                        support::tool_reply(
+                            "discover_tools",
+                            &call,
+                            serde_json::json!({
+                                "op": "details",
+                                "ids": ["send_message", "evaluate_agent"],
+                            }),
+                        ),
+                    ),
+                    Step::tool_output(
+                        Protocol::ResponsesHttp,
+                        &call,
+                        "\"unavailableIds\"",
+                        step + 1,
+                        support::text_reply("catalog observed", &format!("eval-observed-{step}")),
+                    ),
+                ]);
+                support::submit(&env, &root.thread.id, &prompt).await?;
+                let result = support::receipt(&env.root_provider, &call)?;
+                let tools = result["tools"].as_array().context("discovered controls")?;
+                if ["send_message", "evaluate_agent"]
+                    .into_iter()
+                    .all(|id| tools.iter().any(|tool| tool["id"] == id))
+                {
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await
+        .context("parent did not discover the new child's controls")??;
+
+        let step = env.root_provider.live_status().expected_steps;
         env.root_provider.extend_script(vec![
             Step::agent_report(
                 Protocol::ResponsesHttp,
                 "released",
-                2,
+                step,
                 support::program_reply(
                     "send_message",
                     "eval-send-2",
@@ -1306,15 +1353,19 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 Protocol::ResponsesHttp,
                 "eval-send-2",
                 "sequence",
-                3,
+                step + 1,
                 held_reply(&send2_done, "eval-parent-send2-done"),
             ),
         ]);
-
-        spawned.release();
-        reached(&child_round1_done).await?;
         child_round1_done.release();
         reached(&send2_done).await?;
+        let send = support::receipt(&env.root_provider, "eval-send-2")?;
+        ensure!(send["target"] == child_id);
+        ensure!(
+            send["sequence"]
+                .as_u64()
+                .is_some_and(|sequence| sequence > 0)
+        );
 
         let child_turns = completed_turns(&env.runtime, &child_id, 2).await?;
         let turn1 = &child_turns[0];
@@ -1335,7 +1386,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
             Step::agent_report(
                 Protocol::ResponsesHttp,
                 "short-followup-complete",
-                4,
+                step + 2,
                 support::program_reply(
                     "evaluate_agent",
                     "eval-call-4",
@@ -1357,7 +1408,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 Protocol::ResponsesHttp,
                 "eval-call-4",
                 "created",
-                5,
+                step + 3,
                 held_reply(&evaluated_done, "eval-parent-done"),
             ),
         ]);
