@@ -22610,43 +22610,16 @@ impl SseDecode for crate::api::studio::types::response::BridgeStudioStateSnapsho
             <crate::api::studio::types::response::BridgeThreadDirectoryPage>::sse_decode(
                 deserializer,
             );
-        let mut var_agentDirectory =
-            <crate::api::studio::types::response::BridgeAgentDirectoryState>::sse_decode(
-                deserializer,
-            );
         let mut var_settingsConfig =
             <crate::api::studio::types::response::BridgeSettingsConfigStateSnapshot>::sse_decode(
-                deserializer,
-            );
-        let mut var_modelCatalog =
-            <crate::api::studio::types::response::BridgeModelCatalogStateSnapshot>::sse_decode(
                 deserializer,
             );
         let mut var_recovery =
             <crate::api::studio::types::response::BridgeRecoveryStateSnapshot>::sse_decode(
                 deserializer,
             );
-        let mut var_hostMcpCatalog =
-            <crate::api::studio::types::mcp::BridgeMcpCatalogSnapshot>::sse_decode(deserializer);
-        let mut var_lsp =
-            <crate::api::studio::types::response::BridgeLspStateSnapshot>::sse_decode(deserializer);
-        let mut var_skillsByProject = <Vec<
-            crate::api::studio::types::response::BridgeSkillsStateSnapshot,
-        >>::sse_decode(deserializer);
-        let mut var_threadModeCatalog =
-            <crate::api::studio::types::response::BridgeThreadModeCatalogSnapshot>::sse_decode(
-                deserializer,
-            );
-        let mut var_updater =
-            <crate::api::studio::types::updater::BridgeUpdaterStateSnapshot>::sse_decode(
-                deserializer,
-            );
         let mut var_persistence =
             <crate::api::studio::types::response::BridgePersistenceStateSnapshot>::sse_decode(
-                deserializer,
-            );
-        let mut var_agentProfiles =
-            <crate::api::studio::types::response::BridgeAgentProfilesStateSnapshot>::sse_decode(
                 deserializer,
             );
         return crate::api::studio::types::response::BridgeStudioStateSnapshot {
@@ -22654,17 +22627,9 @@ impl SseDecode for crate::api::studio::types::response::BridgeStudioStateSnapsho
             runtime: var_runtime,
             project_directory: var_projectDirectory,
             thread_directory: var_threadDirectory,
-            agent_directory: var_agentDirectory,
             settings_config: var_settingsConfig,
-            model_catalog: var_modelCatalog,
             recovery: var_recovery,
-            host_mcp_catalog: var_hostMcpCatalog,
-            lsp: var_lsp,
-            skills_by_project: var_skillsByProject,
-            thread_mode_catalog: var_threadModeCatalog,
-            updater: var_updater,
             persistence: var_persistence,
-            agent_profiles: var_agentProfiles,
         };
     }
 }
@@ -27725,22 +27690,6 @@ impl SseDecode for Vec<crate::api::studio::types::shutdown::BridgeShutdownIssue>
         for idx_ in 0..len_ {
             ans_.push(
                 <crate::api::studio::types::shutdown::BridgeShutdownIssue>::sse_decode(
-                    deserializer,
-                ),
-            );
-        }
-        return ans_;
-    }
-}
-
-impl SseDecode for Vec<crate::api::studio::types::response::BridgeSkillsStateSnapshot> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut len_ = <i32>::sse_decode(deserializer);
-        let mut ans_ = Vec::with_capacity(len_ as usize);
-        for idx_ in 0..len_ {
-            ans_.push(
-                <crate::api::studio::types::response::BridgeSkillsStateSnapshot>::sse_decode(
                     deserializer,
                 ),
             );
@@ -47630,17 +47579,9 @@ impl flutter_rust_bridge::IntoDart
             self.runtime.into_into_dart().into_dart(),
             self.project_directory.into_into_dart().into_dart(),
             self.thread_directory.into_into_dart().into_dart(),
-            self.agent_directory.into_into_dart().into_dart(),
             self.settings_config.into_into_dart().into_dart(),
-            self.model_catalog.into_into_dart().into_dart(),
             self.recovery.into_into_dart().into_dart(),
-            self.host_mcp_catalog.into_into_dart().into_dart(),
-            self.lsp.into_into_dart().into_dart(),
-            self.skills_by_project.into_into_dart().into_dart(),
-            self.thread_mode_catalog.into_into_dart().into_dart(),
-            self.updater.into_into_dart().into_dart(),
             self.persistence.into_into_dart().into_dart(),
-            self.agent_profiles.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -63575,47 +63516,16 @@ impl SseEncode for crate::api::studio::types::response::BridgeStudioStateSnapsho
             self.thread_directory,
             serializer,
         );
-        <crate::api::studio::types::response::BridgeAgentDirectoryState>::sse_encode(
-            self.agent_directory,
-            serializer,
-        );
         <crate::api::studio::types::response::BridgeSettingsConfigStateSnapshot>::sse_encode(
             self.settings_config,
-            serializer,
-        );
-        <crate::api::studio::types::response::BridgeModelCatalogStateSnapshot>::sse_encode(
-            self.model_catalog,
             serializer,
         );
         <crate::api::studio::types::response::BridgeRecoveryStateSnapshot>::sse_encode(
             self.recovery,
             serializer,
         );
-        <crate::api::studio::types::mcp::BridgeMcpCatalogSnapshot>::sse_encode(
-            self.host_mcp_catalog,
-            serializer,
-        );
-        <crate::api::studio::types::response::BridgeLspStateSnapshot>::sse_encode(
-            self.lsp, serializer,
-        );
-        <Vec<crate::api::studio::types::response::BridgeSkillsStateSnapshot>>::sse_encode(
-            self.skills_by_project,
-            serializer,
-        );
-        <crate::api::studio::types::response::BridgeThreadModeCatalogSnapshot>::sse_encode(
-            self.thread_mode_catalog,
-            serializer,
-        );
-        <crate::api::studio::types::updater::BridgeUpdaterStateSnapshot>::sse_encode(
-            self.updater,
-            serializer,
-        );
         <crate::api::studio::types::response::BridgePersistenceStateSnapshot>::sse_encode(
             self.persistence,
-            serializer,
-        );
-        <crate::api::studio::types::response::BridgeAgentProfilesStateSnapshot>::sse_encode(
-            self.agent_profiles,
             serializer,
         );
     }
@@ -67506,18 +67416,6 @@ impl SseEncode for Vec<crate::api::studio::types::shutdown::BridgeShutdownIssue>
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::studio::types::shutdown::BridgeShutdownIssue>::sse_encode(
-                item, serializer,
-            );
-        }
-    }
-}
-
-impl SseEncode for Vec<crate::api::studio::types::response::BridgeSkillsStateSnapshot> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(self.len() as _, serializer);
-        for item in self {
-            <crate::api::studio::types::response::BridgeSkillsStateSnapshot>::sse_encode(
                 item, serializer,
             );
         }

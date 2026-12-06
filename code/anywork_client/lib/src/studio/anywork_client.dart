@@ -492,9 +492,6 @@ class AnyworkClient {
   final Completer<void> _acpReadClosed = Completer<void>();
   String? _runtimeOwnerEpoch;
   BridgeTopicLeaseBundle? _applicationTopics;
-  BridgeTopicLeaseBundle? _selectionTopics;
-  ClientScope? _selectionTopicResources;
-  String? _selectionTopicKey;
   Future<void>? _bootstrapping;
   Future<void>? _bootstrapJoin;
   Future<CloseReport>? _closing;
@@ -907,13 +904,7 @@ class AnyworkClient {
     applyBootstrap(snapshot);
     _applicationTopics = _scope.acquireLease(
       'application-topics',
-      () => channels.acquireTopics([
-        ...bridgeShellTopics,
-        const AgentProfilesTopic(),
-        const McpCatalogTopic(),
-        const LspTopic(),
-        const BotsTopic(),
-      ]),
+      () => channels.acquireTopics(bridgeShellTopics),
     );
   }
 
@@ -941,7 +932,8 @@ class AnyworkClient {
     }
     settingsWrites.requireOwner(owner);
     project.applyProjectDirectory(snapshot.projectDirectory);
-    project.applyAgentDirectory(snapshot.agentDirectory);
+    if (snapshot.agentDirectory case final state?)
+      project.applyAgentDirectory(state);
     acceptSettingsSnapshot(
       snapshot.settingsState,
       scope: SettingsMergeScope.configOnly,
@@ -950,10 +942,10 @@ class AnyworkClient {
     final profiles = snapshot.agentProfilesState;
     if (profiles != null) settings.applyAgentProfiles(profiles);
     recovery.apply(snapshot.recoveryState);
-    mcp.apply(snapshot.mcpCatalog);
-    lsp.apply(snapshot.lspState);
-    modeCatalog.apply(snapshot.threadModeCatalog);
-    updater.apply(snapshot.updaterState);
+    if (snapshot.mcpCatalog case final state?) mcp.apply(state);
+    if (snapshot.lspState case final state?) lsp.apply(state);
+    if (snapshot.threadModeCatalog case final state?) modeCatalog.apply(state);
+    if (snapshot.updaterState case final state?) updater.apply(state);
     persistence.applyState(snapshot.persistenceState);
     final queue = snapshot.persistenceQueueState;
     if (queue != null) persistence.applyQueue(queue);
@@ -977,47 +969,6 @@ class AnyworkClient {
 
   void _selectionChanged(SelectionStoreState next) {
     if (_closed) return;
-    final workspaceId = next.selectedProjectId;
-    final topicKey = '$workspaceId';
-    if (_selectionTopicKey != topicKey) {
-      final previous = _selectionTopics;
-      _selectionTopics = null;
-      _selectionTopicKey = null;
-      final previousResources = _selectionTopicResources;
-      _selectionTopicResources = null;
-      previousResources?.requestClose();
-      if (previous != null) {
-        _releaseLease('selection-topics', previous);
-      }
-      final resourceId = _allocateReportResourceId();
-      ClientScope? resources;
-      try {
-        resources = _scope.child('selection-topics');
-        _selectionTopicResources = resources;
-        final lease = resources.acquireLease(
-          'selection-topics',
-          () => channels.acquireTopics([
-            if (workspaceId != null) SkillsTopic(workspaceId: workspaceId),
-          ]),
-        );
-        if (!identical(_selectionTopicResources, resources)) return;
-        _selectionTopics = lease;
-        _selectionTopicKey = topicKey;
-        resourceFailure.publish(null);
-      } catch (error) {
-        resources?.requestClose();
-        if (identical(_selectionTopicResources, resources)) {
-          _selectionTopicResources = null;
-        }
-        resourceFailure.publish(
-          _unresolvedResource(
-            'selection-topics',
-            error,
-            resourceId: resourceId,
-          ),
-        );
-      }
-    }
     final draftId = next.selectedThreadId;
     if (draftId != null) drafts.composer(draftId);
     // Selection is not presentation demand. AppGraph/navigation explicitly
@@ -1121,7 +1072,6 @@ class AnyworkClient {
       retireSessionCosts(root);
     }
     _applicationTopics = null;
-    _selectionTopics = null;
     _releaseMirrorsIfResolved();
     return CloseReport(unresolved: unresolvedResources);
   }

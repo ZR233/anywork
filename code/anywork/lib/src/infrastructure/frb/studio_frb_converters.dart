@@ -662,43 +662,13 @@ ThreadMcpStateSnapshot _threadMcpStateFromFrb(
 StudioBootstrap studioBootstrapFromFrbSnapshot(
   frb.BridgeStudioStateSnapshot value,
 ) {
-  final projectDirectory = _projectDirectoryFromFrb(value.projectDirectory);
-  final threadPage = _threadDirectoryPageFromFrb(value.threadDirectory);
-  final configSnapshot = _settingsConfigStateFromFrb(value.settingsConfig);
-  final catalogSnapshot = _modelCatalogStateFromFrb(value.modelCatalog);
-  var settingsProjection = const SettingsProjectionState();
-  if (configSnapshot.state.value != null) {
-    settingsProjection = mergeSettingsProjection(
-      settingsProjection,
-      configSnapshot,
-      scope: SettingsMergeScope.configOnly,
-    );
-    settingsProjection = mergeSettingsProjection(
-      settingsProjection,
-      catalogSnapshot,
-      scope: SettingsMergeScope.catalogOnly,
-    );
-  }
   return StudioBootstrap(
     ownerEpoch: value.ownerEpoch,
-    projectDirectory: projectDirectory,
-    threadDirectory: threadPage,
-    agentDirectory: _agentDirectoryFromFrb(value.agentDirectory),
-    settingsState: settingsProjection.canonical ?? configSnapshot,
+    projectDirectory: _projectDirectoryFromFrb(value.projectDirectory),
+    threadDirectory: _threadDirectoryPageFromFrb(value.threadDirectory),
+    settingsState: _settingsConfigStateFromFrb(value.settingsConfig),
     recoveryState: _recoveryStateFromFrb(value.recovery),
-    mcpCatalog: _mcpCatalogFromFrb(value.hostMcpCatalog),
-    lspState: _lspStateFromFrb(value.lsp),
-    skillsByProject: {
-      for (final snapshot in value.skillsByProject)
-        snapshot.workspaceId: _skillsStateFromFrb(snapshot),
-    },
-    threadModeCatalog: _threadModeCatalogFromFrb(value.threadModeCatalog),
-    updaterState: updaterStateFromFrb(value.updater),
     persistenceState: _persistenceStateFromFrb(value.persistence),
-    persistenceQueueState: null,
-    agentProfilesState: _agentProfilesStateFromFrb(value.agentProfiles),
-    selectedProjectId: null,
-    selectedThreadId: null,
   );
 }
 

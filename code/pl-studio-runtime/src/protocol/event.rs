@@ -273,7 +273,18 @@ pub struct StudioSessionCostReadFailure {
     pub error: crate::StudioError,
 }
 
-/// Complete Studio query snapshot shared by FRB and HTTP adapters.
+/// Startup facts used by the embedded desktop transport.
+pub struct StudioBootstrapSnapshot {
+    pub owner_epoch: String,
+    pub runtime: crate::StudioRuntimeSnapshot,
+    pub project_directory: StudioProjectDirectoryState,
+    pub thread_directory: StudioThreadDirectoryPage,
+    pub settings_config: StudioSettingsConfigStateSnapshot,
+    pub recovery: StudioRecoveryStateSnapshot,
+    pub persistence: PersistenceStateSnapshot,
+}
+
+/// Complete Studio query snapshot used by the public HTTP endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioStateSnapshot {

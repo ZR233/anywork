@@ -4054,13 +4054,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
 
     #[cfg(feature = "benchmarks")]
     let before_bootstrap = calls.observation().snapshot();
-    assert!(
-        runtime
-            .read_bootstrap_state()
-            .await?
-            .session_costs
-            .is_empty()
-    );
+    runtime.read_bootstrap_state().await?;
     #[cfg(feature = "benchmarks")]
     assert_eq!(
         calls

@@ -1,5 +1,4 @@
 use super::cost::BridgeCostSummary;
-use super::mcp::BridgeMcpCatalogSnapshot;
 use super::runtime::{
     BridgeAgentDirectoryEntryDto, BridgeDegradedResource, BridgeFailedResource,
     BridgeLoadingResource, BridgeLspHealthDto, BridgeReadyResource, BridgeRefreshingResource,
@@ -8,7 +7,6 @@ use super::runtime::{
 };
 use super::settings::{BridgeModelCatalogAccountDto, BridgeStudioSettingsDto};
 use super::thread_stream::BridgeThread;
-use super::updater::BridgeUpdaterStateSnapshot;
 use serde::{Deserialize, Serialize};
 // ── Response types ──
 
@@ -20,17 +18,9 @@ pub struct BridgeStudioStateSnapshot {
     pub project_directory: BridgeProjectDirectoryState,
     /// Thread directory page snapshot carried by the Studio response model.
     pub thread_directory: BridgeThreadDirectoryPage,
-    pub agent_directory: BridgeAgentDirectoryState,
     pub settings_config: BridgeSettingsConfigStateSnapshot,
-    pub model_catalog: BridgeModelCatalogStateSnapshot,
     pub recovery: BridgeRecoveryStateSnapshot,
-    pub host_mcp_catalog: BridgeMcpCatalogSnapshot,
-    pub lsp: BridgeLspStateSnapshot,
-    pub skills_by_project: Vec<BridgeSkillsStateSnapshot>,
-    pub thread_mode_catalog: BridgeThreadModeCatalogSnapshot,
-    pub updater: BridgeUpdaterStateSnapshot,
     pub persistence: BridgePersistenceStateSnapshot,
-    pub agent_profiles: BridgeAgentProfilesStateSnapshot,
 }
 
 /// 一个根会话的作用域费用事实；`cost == null` 是显式清除，不是零费用。

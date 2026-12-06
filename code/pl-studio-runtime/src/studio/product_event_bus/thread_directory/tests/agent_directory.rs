@@ -644,7 +644,7 @@ fn agent_collection_revision_and_dispatch_share_one_publication_lock() -> Result
     let (_temp, events) = runtime.block_on(fixture(vec![row("root", "p1", 1)], vec![]))?;
     let observation = events.begin_native_observation("root").unwrap();
     let before = runtime.block_on(events.read_agent_directory());
-    let mut internal = events.subscribe_internal();
+    let mut receiver = events.subscribe_topic(&crate::StudioProductTopic::AgentDirectory);
     let topics = events.topics.lock().unwrap();
     let published = std::thread::scope(|scope| -> Result<_> {
         let events = &events;
@@ -665,15 +665,14 @@ fn agent_collection_revision_and_dispatch_share_one_publication_lock() -> Result
                 None,
             )
         });
-        let publication = runtime.block_on(internal.recv_publication())?;
-        assert!(
-            events.thread_index.try_lock().is_err(),
-            "baseline cannot read a new revision with an older collection while dispatch is paused"
-        );
+        let reached = crate::studio::product_event_bus::snapshots_tests::reaches_dispatch(|| {
+            events.revision(&events.revisions.agent).0 > before.state.revision()
+        });
+        let held = reached && events.thread_index.try_lock().is_err();
         drop(topics);
         writer.join().unwrap()?;
-        let StudioProductEventKind::AgentDirectoryChanged(state) = publication.materialize().kind
-        else {
+        assert!(held, "baseline must wait for the collection commit");
+        let StudioProductEventKind::AgentDirectoryChanged(state) = receiver.try_recv()?.kind else {
             panic!("execution-only agent event");
         };
         assert_eq!(state.state.revision(), before.state.revision() + 1);

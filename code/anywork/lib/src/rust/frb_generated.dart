@@ -21869,26 +21869,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 15)
-      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return BridgeStudioStateSnapshot(
       ownerEpoch: dco_decode_String(arr[0]),
       runtime: dco_decode_runtime_snapshot(arr[1]),
       projectDirectory: dco_decode_bridge_project_directory_state(arr[2]),
       threadDirectory: dco_decode_bridge_thread_directory_page(arr[3]),
-      agentDirectory: dco_decode_bridge_agent_directory_state(arr[4]),
-      settingsConfig: dco_decode_bridge_settings_config_state_snapshot(arr[5]),
-      modelCatalog: dco_decode_bridge_model_catalog_state_snapshot(arr[6]),
-      recovery: dco_decode_bridge_recovery_state_snapshot(arr[7]),
-      hostMcpCatalog: dco_decode_bridge_mcp_catalog_snapshot(arr[8]),
-      lsp: dco_decode_bridge_lsp_state_snapshot(arr[9]),
-      skillsByProject: dco_decode_list_bridge_skills_state_snapshot(arr[10]),
-      threadModeCatalog: dco_decode_bridge_thread_mode_catalog_snapshot(
-        arr[11],
-      ),
-      updater: dco_decode_bridge_updater_state_snapshot(arr[12]),
-      persistence: dco_decode_bridge_persistence_state_snapshot(arr[13]),
-      agentProfiles: dco_decode_bridge_agent_profiles_state_snapshot(arr[14]),
+      settingsConfig: dco_decode_bridge_settings_config_state_snapshot(arr[4]),
+      recovery: dco_decode_bridge_recovery_state_snapshot(arr[5]),
+      persistence: dco_decode_bridge_persistence_state_snapshot(arr[6]),
     );
   }
 
@@ -25236,16 +25226,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>)
         .map(dco_decode_bridge_shutdown_issue)
-        .toList();
-  }
-
-  @protected
-  List<BridgeSkillsStateSnapshot> dco_decode_list_bridge_skills_state_snapshot(
-    dynamic raw,
-  ) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return (raw as List<dynamic>)
-        .map(dco_decode_bridge_skills_state_snapshot)
         .toList();
   }
 
@@ -42318,31 +42298,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_threadDirectory = sse_decode_bridge_thread_directory_page(
       deserializer,
     );
-    var var_agentDirectory = sse_decode_bridge_agent_directory_state(
-      deserializer,
-    );
     var var_settingsConfig = sse_decode_bridge_settings_config_state_snapshot(
       deserializer,
     );
-    var var_modelCatalog = sse_decode_bridge_model_catalog_state_snapshot(
-      deserializer,
-    );
     var var_recovery = sse_decode_bridge_recovery_state_snapshot(deserializer);
-    var var_hostMcpCatalog = sse_decode_bridge_mcp_catalog_snapshot(
-      deserializer,
-    );
-    var var_lsp = sse_decode_bridge_lsp_state_snapshot(deserializer);
-    var var_skillsByProject = sse_decode_list_bridge_skills_state_snapshot(
-      deserializer,
-    );
-    var var_threadModeCatalog = sse_decode_bridge_thread_mode_catalog_snapshot(
-      deserializer,
-    );
-    var var_updater = sse_decode_bridge_updater_state_snapshot(deserializer);
     var var_persistence = sse_decode_bridge_persistence_state_snapshot(
-      deserializer,
-    );
-    var var_agentProfiles = sse_decode_bridge_agent_profiles_state_snapshot(
       deserializer,
     );
     return BridgeStudioStateSnapshot(
@@ -42350,17 +42310,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       runtime: var_runtime,
       projectDirectory: var_projectDirectory,
       threadDirectory: var_threadDirectory,
-      agentDirectory: var_agentDirectory,
       settingsConfig: var_settingsConfig,
-      modelCatalog: var_modelCatalog,
       recovery: var_recovery,
-      hostMcpCatalog: var_hostMcpCatalog,
-      lsp: var_lsp,
-      skillsByProject: var_skillsByProject,
-      threadModeCatalog: var_threadModeCatalog,
-      updater: var_updater,
       persistence: var_persistence,
-      agentProfiles: var_agentProfiles,
     );
   }
 
@@ -46956,20 +46908,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <BridgeShutdownIssue>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_bridge_shutdown_issue(deserializer));
-    }
-    return ans_;
-  }
-
-  @protected
-  List<BridgeSkillsStateSnapshot> sse_decode_list_bridge_skills_state_snapshot(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    var len_ = sse_decode_i_32(deserializer);
-    var ans_ = <BridgeSkillsStateSnapshot>[];
-    for (var idx_ = 0; idx_ < len_; ++idx_) {
-      ans_.add(sse_decode_bridge_skills_state_snapshot(deserializer));
     }
     return ans_;
   }
@@ -62989,32 +62927,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       serializer,
     );
     sse_encode_bridge_thread_directory_page(self.threadDirectory, serializer);
-    sse_encode_bridge_agent_directory_state(self.agentDirectory, serializer);
     sse_encode_bridge_settings_config_state_snapshot(
       self.settingsConfig,
       serializer,
     );
-    sse_encode_bridge_model_catalog_state_snapshot(
-      self.modelCatalog,
-      serializer,
-    );
     sse_encode_bridge_recovery_state_snapshot(self.recovery, serializer);
-    sse_encode_bridge_mcp_catalog_snapshot(self.hostMcpCatalog, serializer);
-    sse_encode_bridge_lsp_state_snapshot(self.lsp, serializer);
-    sse_encode_list_bridge_skills_state_snapshot(
-      self.skillsByProject,
-      serializer,
-    );
-    sse_encode_bridge_thread_mode_catalog_snapshot(
-      self.threadModeCatalog,
-      serializer,
-    );
-    sse_encode_bridge_updater_state_snapshot(self.updater, serializer);
     sse_encode_bridge_persistence_state_snapshot(self.persistence, serializer);
-    sse_encode_bridge_agent_profiles_state_snapshot(
-      self.agentProfiles,
-      serializer,
-    );
   }
 
   @protected
@@ -66701,18 +66619,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_bridge_shutdown_issue(item, serializer);
-    }
-  }
-
-  @protected
-  void sse_encode_list_bridge_skills_state_snapshot(
-    List<BridgeSkillsStateSnapshot> self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.length, serializer);
-    for (final item in self) {
-      sse_encode_bridge_skills_state_snapshot(item, serializer);
     }
   }
 

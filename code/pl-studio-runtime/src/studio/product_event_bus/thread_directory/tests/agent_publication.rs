@@ -58,7 +58,6 @@ async fn signal_and_deferred_delivery_publish_no_full_collection_at_scale() -> R
         .map(|n| row(&format!("row-{n:05}"), "p1", n))
         .collect::<Vec<_>>();
     *events.thread_index.lock().unwrap() = super::index::memory_index(&rows);
-    let mut internal = events.subscribe_internal();
     let mut signal = events.subscribe_topic_signal(&crate::StudioProductTopic::AgentDirectory);
     let before = events.read_agent_directory().await;
     let token = events.begin_native_observation("row-00000").unwrap();
@@ -71,28 +70,6 @@ async fn signal_and_deferred_delivery_publish_no_full_collection_at_scale() -> R
     })?;
     assert_eq!(*work.compared.lock().unwrap(), [1, 1, 1]);
     assert_eq!(events.current_sequence(), sequence + 2);
-    let recovery = events.emit(crate::StudioProductEventKind::RecoveryStateChanged(
-        crate::StudioRecoveryStateSnapshot {
-            state: crate::ObservedResource::ready(1, 0, vec![]),
-        },
-    ));
-    capture(&work, || {
-        use crate::studio::product_event_bus::topics::ProductPublication;
-        for _ in 0..2 {
-            assert!(matches!(
-                internal.try_recv_publication()?,
-                ProductPublication::AgentDirectory { .. }
-            ));
-        }
-        assert!(
-            matches!(internal.try_recv_publication()?, ProductPublication::Value(event) if event.kind == recovery.kind)
-        );
-        assert!(matches!(
-            internal.try_recv_publication(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ));
-        Ok(())
-    })?;
     assert!(
         work.materialized.lock().unwrap().is_empty(),
         "wake-only consumers must not materialize the directory"
@@ -114,29 +91,13 @@ async fn signal_and_deferred_delivery_publish_no_full_collection_at_scale() -> R
     Ok(())
 }
 
-enum ValueSubscription {
-    Typed(crate::ProductTopicReceiver),
-    Internal(crate::studio::product_event_bus::ProductEventReceiver),
-}
-
-impl ValueSubscription {
-    fn receive(&mut self) -> Result<StudioProductEventEnvelope> {
-        Ok(match self {
-            Self::Typed(receiver) => receiver.try_recv()?,
-            Self::Internal(receiver) => receiver.try_recv()?,
-        })
-    }
-}
-
-async fn preserves_value_cuts(internal: bool) -> Result<()> {
+#[tokio::test]
+async fn typed_value_subscribers_keep_complete_ordered_snapshots_and_registration_baselines()
+-> Result<()> {
     let (_temp, events) = fixture(vec![row("a", "p1", 1), row("b", "p1", 2)], vec![]).await?;
     let before = events.read_agent_directory().await;
     let token = events.begin_native_observation("a").unwrap();
-    let mut values = if internal {
-        ValueSubscription::Internal(events.subscribe_internal())
-    } else {
-        ValueSubscription::Typed(events.subscribe_topic(&crate::StudioProductTopic::AgentDirectory))
-    };
+    let mut values = events.subscribe_topic(&crate::StudioProductTopic::AgentDirectory);
     let work = PublicationWork::default();
     capture(&work, || {
         patch_summary(&events, &token, 1, "first", 1)?;
@@ -150,7 +111,7 @@ async fn preserves_value_cuts(internal: bool) -> Result<()> {
     );
     let mut delivered = None;
     capture(&work, || {
-        delivered = Some((values.receive()?, values.receive()?));
+        delivered = Some((values.try_recv()?, values.try_recv()?));
         Ok(())
     })?;
     let (first, second) = delivered.unwrap();
@@ -159,7 +120,7 @@ async fn preserves_value_cuts(internal: bool) -> Result<()> {
         [2, 2],
         "full frames materialize on delivery"
     );
-    assert!(values.receive().is_err());
+    assert!(values.try_recv().is_err());
     assert_eq!(second.sequence, first.sequence + 1);
     let states = [&first, &second].map(|event| {
         let StudioProductEventKind::AgentDirectoryChanged(state) = &event.kind else {
@@ -220,18 +181,6 @@ async fn preserves_value_cuts(internal: bool) -> Result<()> {
     );
     events.writer.shutdown().await?;
     Ok(())
-}
-
-#[tokio::test]
-async fn typed_value_subscribers_keep_complete_ordered_snapshots_and_registration_baselines()
--> Result<()> {
-    preserves_value_cuts(false).await
-}
-
-#[tokio::test]
-async fn full_internal_subscribers_keep_complete_ordered_snapshots_and_registration_baselines()
--> Result<()> {
-    preserves_value_cuts(true).await
 }
 
 #[tokio::test]

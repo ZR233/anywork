@@ -1530,7 +1530,9 @@ mod refresh_tests {
             temp.path(),
         )?;
         let product_events = &fixture.factory.services.product_events;
-        let mut events = product_events.subscribe_internal();
+        let mut events = product_events.subscribe_topic(&crate::StudioProductTopic::ThreadMcp {
+            thread_id: owner.thread_id.clone(),
+        });
         let generation = owner.read_snapshot().generation;
         let refresh = owner.update_snapshot(product_events, true);
         tokio::pin!(refresh);
@@ -1546,7 +1548,7 @@ mod refresh_tests {
         assert_eq!(owner.read_snapshot().generation, generation);
         assert!(matches!(
             events.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            Err(crate::ProductTopicTryRecvError::Empty)
         ));
 
         tokio::time::timeout(
@@ -2857,7 +2859,11 @@ pub(crate) mod tests {
         // Hold the real MCP command boundary, not a parallel close model. Releasing it lets
         // the early MCP task advance only after session close has entered its shared run.
         let command_gate = owner.command_lock.lock().await;
-        let mut events = factory.services.product_events.subscribe_internal();
+        let mut events = factory.services.product_events.subscribe_topic(
+            &crate::StudioProductTopic::ThreadMcp {
+                thread_id: owner.thread_id.clone(),
+            },
+        );
         assert!(runtime.fence_exit_admission().await.is_empty());
         assert!(lifetime.cancellation.is_cancelled());
         let first = owner

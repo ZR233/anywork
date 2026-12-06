@@ -4756,11 +4756,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BridgeShutdownIssue> dco_decode_list_bridge_shutdown_issue(dynamic raw);
 
   @protected
-  List<BridgeSkillsStateSnapshot> dco_decode_list_bridge_skills_state_snapshot(
-    dynamic raw,
-  );
-
-  @protected
   List<BridgeStatisticsEffortSummary>
   dco_decode_list_bridge_statistics_effort_summary(dynamic raw);
 
@@ -11520,11 +11515,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeShutdownIssue> sse_decode_list_bridge_shutdown_issue(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  List<BridgeSkillsStateSnapshot> sse_decode_list_bridge_skills_state_snapshot(
     SseDeserializer deserializer,
   );
 
@@ -19617,12 +19607,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_shutdown_issue(
     List<BridgeShutdownIssue> self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_list_bridge_skills_state_snapshot(
-    List<BridgeSkillsStateSnapshot> self,
     SseSerializer serializer,
   );
 

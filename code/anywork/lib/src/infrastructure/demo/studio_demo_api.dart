@@ -1544,8 +1544,7 @@ class DemoStudioTransport extends StudioTransport
 
   @override
   Future<StudioBootstrap> readBootstrap() async {
-    // Bootstrap only assembles independently versioned owner snapshots. Normal
-    // commands and topic baselines query their own domain directly.
+    // Use the same startup boundary as the native transport.
     final projects = _demoProjectDirectory();
     final threads = _demoThreadDirectory();
     final selectedProjectId =
@@ -1566,20 +1565,9 @@ class DemoStudioTransport extends StudioTransport
       ownerEpoch: _ownerEpoch,
       projectDirectory: projects,
       threadDirectory: threads,
-      agentDirectory: _demoAgentDirectory(),
       settingsState: _demoSettingsState(),
       recoveryState: _demoRecoveryState(),
-      mcpCatalog: _demoMcpCatalog(const HostMcpScope()),
-      lspState: _demoLspState(),
-      skillsByProject: {
-        for (final project in projects.values)
-          project.id: _demoSkillsState(project.id, _skillsRevision),
-      },
-      threadModeCatalog: _demoThreadModeCatalog(),
-      updaterState: _demoUpdaterState(),
       persistenceState: _demoPersistenceState(),
-      persistenceQueueState: null,
-      agentProfilesState: readAgentProfilesStateSync(),
       selectedProjectId: selectedProjectId,
       selectedThreadId: selectedThreadId,
     );
