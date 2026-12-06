@@ -684,3 +684,140 @@ async fn unused_account_does_not_supersede_a_prepared_native_catalog() -> anyhow
     requests?;
     Ok(())
 }
+
+#[tokio::test]
+async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candidate()
+-> anyhow::Result<()> {
+    use pl_model::{
+        config::{AccountCapabilitySelection, AccountConfig, AccountId},
+        model::{ModelDefinition, ModelModality},
+        protocol::{ImageGenerationCapabilities, ProtocolServiceCapabilities},
+    };
+    use std::sync::atomic::Ordering;
+
+    let root = tempfile::tempdir()?;
+    let (runtime, mut provider) = discovery_host(&root.path().join("home")).await?;
+    let result = async {
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let project = runtime.open_project(&workspace).await?;
+        let record = runtime.create_thread(&project.id, "Image catalog").await?;
+        let thread = runtime.ensure_thread_owner(&record.id).await?;
+        wait_for_catalog_after(&thread, 1).await?;
+
+        let config = &runtime.config_runtime;
+        let refresh = &runtime.tool_refresh;
+        let image = AccountId::new("image-fixture")?;
+        let unrelated = AccountId::new("unreferenced-fixture")?;
+        let mut model = ModelDefinition::compatible("gpt-image-fixture");
+        model.extra.capabilities.output = vec![ModelModality::Image];
+        let mut images = AccountConfig::from_explicit_models(
+            pl_model::protocol::providers::openai::endpoint(Some(provider.base_url())),
+            vec![model],
+        );
+        images.bearer_token = Some("test-fixture".into());
+        images.capabilities = AccountCapabilitySelection::Explicit(ProtocolServiceCapabilities {
+            image_generation: Some(ImageGenerationCapabilities::openai_images()),
+            ..Default::default()
+        });
+        let mut shared = config.subscribe_native_tools()?;
+        Probe::queue(&mut provider, &["ask_user"])
+            .run(&thread)
+            .await?;
+
+        let before = thread.snapshot().runtime_bundle.revision;
+        let (ready, release) = refresh.prepared_pause.arm(&record.id);
+        config.update(config.read()?.revision, |desired| {
+            let mut next = desired.clone();
+            next.models.accounts.insert(image.clone(), images.clone());
+            Ok(next)
+        })?;
+        tokio::time::timeout(REFRESH_TIMEOUT, ready).await??;
+        assert!(shared.has_changed()?);
+        shared.borrow_and_update();
+        let selected = config
+            .read()?
+            .config
+            .models
+            .image_generation_backend()?
+            .backend
+            .context("selected image backend")?;
+        assert_eq!(selected.account_id, image);
+        let prepared = refresh.prepared.load(Ordering::Relaxed);
+
+        config.update(config.read()?.revision, |desired| {
+            let mut next = desired.clone();
+            let account = next
+                .models
+                .accounts
+                .values()
+                .find(|account| account.bearer_token.as_deref() != Some("test-fixture"))
+                .unwrap()
+                .clone();
+            next.models.accounts.insert(unrelated.clone(), account);
+            Ok(next)
+        })?;
+        assert!(!shared.has_changed()?);
+        assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared);
+
+        config.update(config.read()?.revision, |desired| {
+            let mut next = desired.clone();
+            next.models.accounts.get_mut(&image).unwrap().base_url =
+                format!("{}/replacement", provider.base_url());
+            Ok(next)
+        })?;
+        assert!(shared.has_changed()?);
+        shared.borrow_and_update();
+        let replacement = config
+            .read()?
+            .config
+            .models
+            .image_generation_backend()?
+            .backend
+            .context("replacement image backend")?;
+        assert_ne!(selected.endpoint, replacement.endpoint);
+        release.send(()).unwrap();
+        wait_for_catalog_after(&thread, before).await?;
+        assert_eq!(thread.snapshot().runtime_bundle.revision, before + 1);
+        assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared + 1);
+        Probe::queue(&mut provider, &["ask_user"])
+            .run(&thread)
+            .await?;
+
+        let before = thread.snapshot().runtime_bundle.revision;
+        config.update(config.read()?.revision, |desired| {
+            let mut next = desired.clone();
+            next.models
+                .accounts
+                .get_mut(&image)
+                .unwrap()
+                .set_model_enabled("gpt-image-fixture", false)?;
+            Ok(next)
+        })?;
+        assert!(shared.has_changed()?);
+        wait_for_catalog_after(&thread, before).await?;
+        Probe::queue(&mut provider, &["ask_user"])
+            .run(&thread)
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    let requests = provider.finish().await;
+    result?;
+    shutdown?;
+    let requests = requests?;
+    assert_eq!(requests.len(), 6);
+    for (request, expected) in requests.iter().step_by(2).zip([false, true, false]) {
+        let tools = request.body["tools"]
+            .as_array()
+            .context("model tool declarations")?;
+        assert_eq!(
+            tools
+                .iter()
+                .any(|tool| tool["name"] == pl_tool::image_generation::TOOL_IMAGE_GENERATION),
+            expected
+        );
+    }
+    Ok(())
+}

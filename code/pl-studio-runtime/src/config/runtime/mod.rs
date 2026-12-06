@@ -73,7 +73,18 @@ impl RuntimeState {
         if current.models != next.models || tools_changed {
             self.native_revision = self.native_revision.saturating_add(1);
         }
-        if tools_changed {
+        // Images is a shared tool, but its only account dependency is the selected backend.
+        // Use the same resolver as Thread assembly and ignore declarations with no usable backend.
+        let image_changed = current.models.accounts != next.models.accounts
+            && match (
+                current.models.image_generation_backend(),
+                next.models.image_generation_backend(),
+            ) {
+                (Ok(before), Ok(after)) => before.backend != after.backend,
+                (Err(_), Err(_)) => false,
+                _ => true,
+            };
+        if tools_changed || image_changed {
             self.native_tools.send_modify(|revision| *revision += 1);
         }
         let before = &current.models;
