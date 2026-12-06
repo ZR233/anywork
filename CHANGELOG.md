@@ -22,6 +22,31 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.78.0](https://github.com/ZR233/anywork/compare/v6.77.0...v6.78.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** 统一历史事件为 Schema 28 与资源引用存储 ([#783](https://github.com/ZR233/anywork/issues/783))
+
+### Features
+
+* **studio:** 费用直出金额、统计三分页与账号零跳动刷新 ([#780](https://github.com/ZR233/anywork/issues/780)) ([14eeaa2](https://github.com/ZR233/anywork/commit/14eeaa25e295d368468d3b4c577710d42d530580))
+
+
+### Bug Fixes
+
+* **agent-runtime:** unify native and acp prompts and tune delegation ([#784](https://github.com/ZR233/anywork/issues/784)) ([e8d15ab](https://github.com/ZR233/anywork/commit/e8d15ab53cb8576c036540c312e29a585d774428))
+* **statistics:** 补全 AGY ACP 调用词元统计 ([#777](https://github.com/ZR233/anywork/issues/777)) ([b525e03](https://github.com/ZR233/anywork/commit/b525e03f7014401940e8149c2b25564fe28b6328))
+
+
+### Refactoring
+
+* **observation:** 从原所有者读取持久化与低频资源状态 ([#781](https://github.com/ZR233/anywork/issues/781)) ([689d0b8](https://github.com/ZR233/anywork/commit/689d0b8e8bd0aeab9a5f7aeaeb378644a1ffbd96))
+* **observation:** 按线程的实际依赖更新展示状态 ([#779](https://github.com/ZR233/anywork/issues/779)) ([f186f1b](https://github.com/ZR233/anywork/commit/f186f1ba163bd3c8318aa9e7ed8297932774e9d8))
+* **studio:** 从实际资源观察工具目录依赖 ([#776](https://github.com/ZR233/anywork/issues/776)) ([cab1905](https://github.com/ZR233/anywork/commit/cab1905699d9d66468fb27fc9f4d5969f4199901))
+* **studio:** 统一历史事件为 Schema 28 与资源引用存储 ([#783](https://github.com/ZR233/anywork/issues/783)) ([caba7f9](https://github.com/ZR233/anywork/commit/caba7f94debbe366437c0a223335457d39159a83))
+
 ## [6.77.0](https://github.com/ZR233/anywork/compare/v6.76.0...v6.77.0) (2026-12-05)
 
 
