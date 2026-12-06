@@ -429,8 +429,9 @@ class FrbStudioTransport
               _ => null,
             },
             agent: switch (group.key) {
-              frb.BridgeCostGroupKey_Agent(:final agent) =>
-                agentKeyFromFrb(agent),
+              frb.BridgeCostGroupKey_Agent(:final agent) => agentKeyFromFrb(
+                agent,
+              ),
               _ => null,
             },
             costs: costSummaryFromFrb(group.costs),

@@ -76,10 +76,9 @@ Widget sessionCostReadoutPreview() => _host(
     children: [
       CostSummaryReadout(totals: _session.standard),
       CostSummaryReadout(
-        totals: _priced(
-          const [CurrencyTotal(currency: 'USD', knownAmount: '4.18')],
-          completeness: CostCompleteness.complete,
-        ),
+        totals: _priced(const [
+          CurrencyTotal(currency: 'USD', knownAmount: '4.18'),
+        ], completeness: CostCompleteness.complete),
       ),
       CostSummaryReadout(
         totals: _priced(const [], completeness: CostCompleteness.unknown),
@@ -192,7 +191,10 @@ class _SessionCostScenarioState extends State<_SessionCostScenario> {
             tag: '审查 · gpt-5.5',
             indented: true,
             costs: CostSummary(
-              standard: _priced(const [], completeness: CostCompleteness.unknown),
+              standard: _priced(
+                const [],
+                completeness: CostCompleteness.unknown,
+              ),
               actual: _priced(const [], completeness: CostCompleteness.unknown),
             ),
           ),
