@@ -30,7 +30,6 @@ pub struct BridgeStudioStateSnapshot {
     pub thread_mode_catalog: BridgeThreadModeCatalogSnapshot,
     pub updater: BridgeUpdaterStateSnapshot,
     pub persistence: BridgePersistenceStateSnapshot,
-    pub persistence_queue: BridgePersistenceQueueStateSnapshot,
     pub agent_profiles: BridgeAgentProfilesStateSnapshot,
 }
 
@@ -81,6 +80,8 @@ pub struct BridgePurposeCostSnapshot {
 pub struct BridgePersistenceStateSnapshot {
     pub revision: u64,
     pub state: BridgePersistenceState,
+    pub pressure_paused: bool,
+    pub history_fault: bool,
 }
 
 /// 持久化队列的 typed 快照：发布 revision + 时间基线 + 协调器真实观测。

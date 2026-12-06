@@ -278,7 +278,7 @@ struct CallsWriter {
     processed_ticket: watch::Sender<u64>,
     materials: watch::Sender<CallsMaterialProgress>,
     writer_health: watch::Sender<()>,
-    queue_revision: watch::Sender<u64>,
+    queue_revision: watch::Sender<(u64, i64)>,
     session_cost_signals: Mutex<TopicMap<watch::Sender<()>, String>>,
     /// Encoded bytes of the batch currently being written; a read-only pressure observation.
     in_flight_bytes: AtomicU64,
@@ -342,18 +342,20 @@ impl Drop for SessionCostSignal {
 /// Read cut of the single call writer's diagnostic queue.
 pub(super) struct CallsQueueProgress {
     pub(super) revision: u64,
+    pub(super) updated_at: i64,
     pub(super) pending_operations: u64,
     pub(super) pending_bytes: u64,
     pub(super) in_flight_bytes: u64,
-    pub(super) oldest_pending_age_millis: Option<u64>,
+    pub(super) oldest_pending_at: Option<i64>,
     pub(super) last_error: Option<String>,
     pub(super) statistics_gap: bool,
 }
 
 impl CallsWriter {
     fn queue_changed(&self) {
-        self.queue_revision.send_modify(|revision| {
+        self.queue_revision.send_modify(|(revision, updated_at)| {
             *revision = revision.saturating_add(1);
+            *updated_at = crate::studio::unix_seconds().saturating_mul(1000);
         });
     }
 
@@ -446,6 +448,7 @@ impl CallsWriter {
         queue.push_back(QueuedCallMutation {
             ticket,
             accepted_at: tokio::time::Instant::now(),
+            accepted_at_millis: crate::studio::unix_seconds().saturating_mul(1000),
             bytes,
             mutation,
         });
@@ -468,23 +471,22 @@ impl CallsStore {
             .queue
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let revision = *self.writer.queue_revision.borrow();
+        let (revision, updated_at) = *self.writer.queue_revision.borrow();
         let progress = self.writer.materials.borrow();
         let in_flight = self.writer.in_flight_bytes.load(Ordering::Acquire);
         CallsQueueProgress {
             revision,
+            updated_at,
             pending_operations: queue.len() as u64,
             pending_bytes: queue.bytes as u64,
             in_flight_bytes: in_flight,
-            oldest_pending_age_millis: queue.front().map(|entry| {
-                u64::try_from(entry.accepted_at.elapsed().as_millis()).unwrap_or(u64::MAX)
-            }),
+            oldest_pending_at: queue.front().map(|entry| entry.accepted_at_millis),
             last_error: progress.last_error.clone(),
             statistics_gap: progress.statistics_gap,
         }
     }
 
-    pub(in crate::studio) fn subscribe_queue(&self) -> watch::Receiver<u64> {
+    pub(in crate::studio) fn subscribe_queue(&self) -> watch::Receiver<(u64, i64)> {
         self.writer.queue_revision.subscribe()
     }
 
@@ -573,7 +575,7 @@ impl CallsStore {
             processed_ticket,
             materials: watch::channel(CallsMaterialProgress::default()).0,
             writer_health: watch::channel(()).0,
-            queue_revision: watch::channel(0).0,
+            queue_revision: watch::channel((0, 0)).0,
             session_cost_signals: Mutex::default(),
             in_flight_bytes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),

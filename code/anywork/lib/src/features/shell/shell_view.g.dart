@@ -753,4 +753,4 @@ final class PersistencePanelViewProvider
 }
 
 String _$persistencePanelViewHash() =>
-    r'e5cb7c3a90da9b48fc6facdc9178453a1271c5a4';
+    r'fcc820ff8ecf66ca0d8fe441029d1b442b129cd0';

@@ -20023,9 +20023,13 @@ impl SseDecode for crate::api::studio::types::response::BridgePersistenceStateSn
         let mut var_revision = <u64>::sse_decode(deserializer);
         let mut var_state =
             <crate::api::studio::types::response::BridgePersistenceState>::sse_decode(deserializer);
+        let mut var_pressurePaused = <bool>::sse_decode(deserializer);
+        let mut var_historyFault = <bool>::sse_decode(deserializer);
         return crate::api::studio::types::response::BridgePersistenceStateSnapshot {
             revision: var_revision,
             state: var_state,
+            pressure_paused: var_pressurePaused,
+            history_fault: var_historyFault,
         };
     }
 }
@@ -22711,10 +22715,6 @@ impl SseDecode for crate::api::studio::types::response::BridgeStudioStateSnapsho
             <crate::api::studio::types::response::BridgePersistenceStateSnapshot>::sse_decode(
                 deserializer,
             );
-        let mut var_persistenceQueue =
-            <crate::api::studio::types::response::BridgePersistenceQueueStateSnapshot>::sse_decode(
-                deserializer,
-            );
         let mut var_agentProfiles =
             <crate::api::studio::types::response::BridgeAgentProfilesStateSnapshot>::sse_decode(
                 deserializer,
@@ -22734,7 +22734,6 @@ impl SseDecode for crate::api::studio::types::response::BridgeStudioStateSnapsho
             thread_mode_catalog: var_threadModeCatalog,
             updater: var_updater,
             persistence: var_persistence,
-            persistence_queue: var_persistenceQueue,
             agent_profiles: var_agentProfiles,
         };
     }
@@ -44885,6 +44884,8 @@ impl flutter_rust_bridge::IntoDart
         [
             self.revision.into_into_dart().into_dart(),
             self.state.into_into_dart().into_dart(),
+            self.pressure_paused.into_into_dart().into_dart(),
+            self.history_fault.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -47833,7 +47834,6 @@ impl flutter_rust_bridge::IntoDart
             self.thread_mode_catalog.into_into_dart().into_dart(),
             self.updater.into_into_dart().into_dart(),
             self.persistence.into_into_dart().into_dart(),
-            self.persistence_queue.into_into_dart().into_dart(),
             self.agent_profiles.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -61873,6 +61873,8 @@ impl SseEncode for crate::api::studio::types::response::BridgePersistenceStateSn
         <crate::api::studio::types::response::BridgePersistenceState>::sse_encode(
             self.state, serializer,
         );
+        <bool>::sse_encode(self.pressure_paused, serializer);
+        <bool>::sse_encode(self.history_fault, serializer);
     }
 }
 
@@ -63885,10 +63887,6 @@ impl SseEncode for crate::api::studio::types::response::BridgeStudioStateSnapsho
         );
         <crate::api::studio::types::response::BridgePersistenceStateSnapshot>::sse_encode(
             self.persistence,
-            serializer,
-        );
-        <crate::api::studio::types::response::BridgePersistenceQueueStateSnapshot>::sse_encode(
-            self.persistence_queue,
             serializer,
         );
         <crate::api::studio::types::response::BridgeAgentProfilesStateSnapshot>::sse_encode(

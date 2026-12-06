@@ -57,7 +57,7 @@ struct PersistenceSignal {
 
 enum PersistenceSignalSource {
     Health(watch::Receiver<crate::PersistenceStateSnapshot>),
-    Queue(watch::Receiver<u64>),
+    Queue(watch::Receiver<(u64, i64)>),
 }
 
 impl PullSignal for PersistenceSignal {
@@ -125,14 +125,17 @@ enum OwnerQuery {
 }
 
 impl OwnerQuery {
-    async fn read(&self) -> Result<StudioProductBaselineState> {
+    async fn read(&self, previous: Option<u64>) -> Result<Option<StudioProductBaselineState>> {
         use StudioProductBaselineState as State;
-        Ok(match self {
+        Ok(Some(match self {
             Self::Persistence(writer, coordinator) => {
                 State::Persistence(Box::new(read_persistence_state(writer, coordinator)))
             }
             Self::PersistenceQueue(calls, coordinator) => {
-                State::PersistenceQueue(Box::new(coordinator.queue_state(calls)))
+                let Some(state) = coordinator.queue_state_if_changed(calls, previous) else {
+                    return Ok(None);
+                };
+                State::PersistenceQueue(Box::new(state))
             }
             Self::McpCatalog(config, scope) => {
                 State::McpCatalog(Box::new(config.mcp_catalog_snapshot(scope)?))
@@ -153,14 +156,15 @@ impl OwnerQuery {
             Self::ChildInteractions(owner, host_thread_id) => State::ChildInteractions(Box::new(
                 owner.read_child_interactions_state(host_thread_id),
             )),
-        })
+        }))
     }
 }
 
 #[derive(Default)]
 struct LastOwnerCut {
     revision: Option<u64>,
-    health: Option<crate::PersistenceState>,
+    health: Option<(crate::PersistenceState, bool, bool)>,
+    queue_shape: Option<[u8; 32]>,
 }
 
 struct OwnerObservation {
@@ -177,19 +181,33 @@ impl OwnerObservation {
             () = self.runtime_closed.cancelled() => Ok(None),
             frame = self.pull.next_async(
                 StudioError::new(StudioErrorCode::Busy, "An owner query is already in flight", true),
-                |_| self.query.read(),
+                |last| self.query.read(last.revision),
                 |last, state| {
+                    let Some(state) = state else {
+                        return PullStep::WaitAgain;
+                    };
                     let revision = state.revision();
                     if last.revision == Some(revision) {
                         return PullStep::WaitAgain;
                     }
-                    if let StudioProductBaselineState::Persistence(health) = &state {
-                        if last.health.as_ref() == Some(&health.state) {
-                            return PullStep::WaitAgain;
-                        }
-                        last.health = Some(health.state.clone());
-                    }
                     last.revision = Some(revision);
+                    match &state {
+                        StudioProductBaselineState::Persistence(health) => {
+                            let material = (health.state.clone(), health.pressure_paused, health.history_fault);
+                            if last.health.as_ref() == Some(&material) {
+                                return PullStep::WaitAgain;
+                            }
+                            last.health = Some(material);
+                        }
+                        StudioProductBaselineState::PersistenceQueue(queue) => {
+                            let material = queue_shape(queue);
+                            if last.queue_shape == Some(material) {
+                                return PullStep::WaitAgain;
+                            }
+                            last.queue_shape = Some(material);
+                        }
+                        _ => {}
+                    }
                     PullStep::Deliver(StudioProductBaseline {
                         topic: topic.clone(),
                         revision,
@@ -206,6 +224,78 @@ impl OwnerObservation {
     }
 }
 
+/// Keep only a digest per reader. Compare the queued time behind each displayed age,
+/// so changes to the sampled clock alone do not create another frame.
+fn queue_shape(snapshot: &crate::StudioPersistenceQueueStateSnapshot) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let queue = &snapshot.queue;
+    let oldest_at = |age: Option<u64>| {
+        age.map(|value| {
+            snapshot
+                .updated_at
+                .saturating_mul(1000)
+                .saturating_sub(i64::try_from(value).unwrap_or(i64::MAX))
+        })
+    };
+    struct DigestWriter(Sha256);
+    impl std::io::Write for DigestWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut digest = DigestWriter(Sha256::new());
+    serde_json::to_writer(
+        &mut digest,
+        &(
+            queue.statistics_gap,
+            queue.pending_operations,
+            queue.pending_bytes,
+            queue.in_flight_bytes,
+            queue.pressure_paused,
+            oldest_at(queue.oldest_pending_age_millis),
+            &queue.last_error,
+        ),
+    )
+    .expect("queue material only has infallible JSON fields");
+    for thread in &queue.threads {
+        serde_json::to_writer(
+            &mut digest,
+            &(
+                &thread.thread_id,
+                thread.fault_generation,
+                thread.fault,
+                thread.history_admitted_sequence,
+                thread.history_durable_sequence,
+                thread.pending_operations,
+                thread.pending_bytes,
+                thread.in_flight_bytes,
+                &thread.last_error,
+                thread.pressure_paused,
+                oldest_at(thread.oldest_pending_age_millis),
+                thread.current.as_ref().map(|view| {
+                    (
+                        &view.runtime_epoch,
+                        view.dirty,
+                        view.in_flight,
+                        &view.saved_runtime_epoch,
+                        view.saved_revision,
+                        view.last_successful_save_at,
+                        view.last_successful_capture_at,
+                        &view.last_error,
+                    )
+                }),
+            ),
+        )
+        .expect("Thread queue material only has infallible JSON fields");
+    }
+    digest.0.finalize().into()
+}
+
 pub(super) fn read_persistence_state(
     writer: &ThreadWriteBehindWriter,
     coordinator: &ThreadPersistenceCoordinator,
@@ -215,6 +305,8 @@ pub(super) fn read_persistence_state(
     let mut snapshot = writer.state_snapshot();
     let thread = coordinator.progress();
     snapshot.revision = snapshot.revision.saturating_add(thread.health_revision);
+    snapshot.pressure_paused = thread.pressure_paused;
+    snapshot.history_fault = thread.history_fault;
     let pending = snapshot
         .state
         .pending_commits()
@@ -799,6 +891,14 @@ mod tests {
         };
         assert_eq!(counts(), (0, 0));
         assert_eq!(coordinator.queue_queries_for_test(), 0);
+        assert!(
+            runtime
+                .read_bootstrap_state()
+                .await?
+                .persistence_queue
+                .is_none()
+        );
+        assert_eq!(coordinator.queue_queries_for_test(), 0);
 
         let owner = coordinator.claim("diagnostic-thread", 1)?;
         let report = || ThreadPersistenceReport {
@@ -810,11 +910,14 @@ mod tests {
                 pending_bytes: 48,
                 in_flight_bytes: 16,
                 pressure_paused: true,
+                fault: Some(crate::HistoryFault::WriteFailed),
                 ..Default::default()
             },
         };
         coordinator.report("diagnostic-thread", 1, report());
         let health = runtime.read_persistence_state();
+        assert!(health.pressure_paused);
+        assert!(health.history_fault);
         let PersistenceState::Blocked(blocked) = &health.state else {
             anyhow::bail!("expected real History failure");
         };
@@ -881,6 +984,168 @@ mod tests {
         drop(owner);
         runtime.shutdown_runtime().await?;
         Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queue_queries_use_the_committed_history_and_current_cuts_before_notification()
+    -> Result<()> {
+        use super::super::bot_archive_test_host::BotArchiveTestHost;
+        use crate::agent_host::current_writer::CurrentSource;
+        use crate::studio::storage::coordinator::{
+            PendingSequenceRange, ThreadPersistenceMetrics, ThreadPersistenceReport,
+        };
+        use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
+
+        let temp = tempfile::tempdir()?;
+        let host = BotArchiveTestHost::new(temp.path()).await?;
+        let runtime = &host.runtime;
+        let coordinator = runtime.store.thread_persistence();
+        let history = coordinator.claim("history", 1)?;
+        let writer = coordinator
+            .current_writer("current", temp.path().join("current"))
+            .await?;
+        let mut queue = runtime
+            .subscribe_product_topic(StudioProductTopic::PersistenceQueue)
+            .await?;
+        assert!(matches!(
+            queue.recv().await?,
+            Some(StudioProductFrame::Baseline(_))
+        ));
+        let before = runtime.read_persistence_queue_state();
+        let (entered, release) = coordinator.pause_next_refresh();
+        let report = tokio::task::spawn_blocking({
+            let coordinator = coordinator.clone();
+            move || {
+                coordinator.report(
+                    "history",
+                    1,
+                    ThreadPersistenceReport {
+                        pending: Some(PendingSequenceRange { first: 1, last: 1 }),
+                        error: None,
+                        metrics: ThreadPersistenceMetrics {
+                            pending_bytes: 23,
+                            ..Default::default()
+                        },
+                    },
+                )
+            }
+        });
+        entered.await?;
+        let written = runtime.read_persistence_queue_state();
+        assert!(written.revision > before.revision);
+        assert_eq!(written.queue.pending_operations, 1);
+        assert_eq!(written.queue.pending_bytes, 23);
+        assert_eq!(runtime.read_persistence_queue_state(), written);
+        assert!(futures::poll!(Box::pin(queue.recv())).is_pending());
+        release.send(())?;
+        report.await?;
+        let Some(StudioProductFrame::Event(update)) = queue.recv().await? else {
+            anyhow::bail!("History update missing");
+        };
+        assert_eq!(
+            update.kind,
+            StudioProductEventKind::PersistenceQueueStateChanged(written.clone())
+        );
+
+        let (entered, release) = coordinator.pause_next_refresh();
+        let epoch = RuntimeEpoch::new();
+        let activation = tokio::spawn({
+            let writer = writer.clone();
+            async move {
+                writer
+                    .activate(
+                        None,
+                        epoch,
+                        CurrentSource::new(
+                            |epoch, _| {
+                                Box::pin(
+                                    async move { Ok(ThreadCurrent::new("current".into(), epoch)) },
+                                )
+                            },
+                            |epoch| {
+                                Box::pin(
+                                    async move { Ok(ThreadCurrent::new("current".into(), epoch)) },
+                                )
+                            },
+                        ),
+                    )
+                    .await
+            }
+        });
+        entered.await?;
+        let activated = runtime.read_persistence_queue_state();
+        assert!(activated.revision > written.revision);
+        let current = activated
+            .queue
+            .threads
+            .iter()
+            .find(|thread| thread.thread_id == "current")
+            .and_then(|thread| thread.current.as_ref())
+            .context("Current writer row")?;
+        assert_eq!(
+            current.runtime_epoch.as_deref(),
+            Some(epoch.to_string().as_str())
+        );
+        assert!(current.dirty);
+        assert_eq!(runtime.read_persistence_queue_state(), activated);
+        assert!(futures::poll!(Box::pin(queue.recv())).is_pending());
+        release.send(())?;
+        activation.await??;
+        let Some(StudioProductFrame::Event(update)) = queue.recv().await? else {
+            anyhow::bail!("Current update missing");
+        };
+        assert_eq!(
+            update.kind,
+            StudioProductEventKind::PersistenceQueueStateChanged(activated.clone())
+        );
+
+        drop(queue);
+        writer
+            .close(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+            .await?;
+        coordinator.release_current_writer("current", &writer);
+        let removed = runtime.read_persistence_queue_state();
+        assert!(removed.revision > activated.revision);
+        assert!(
+            !removed
+                .queue
+                .threads
+                .iter()
+                .any(|thread| thread.thread_id == "current")
+        );
+        coordinator.report(
+            "history",
+            1,
+            ThreadPersistenceReport {
+                pending: None,
+                error: None,
+                metrics: ThreadPersistenceMetrics::default(),
+            },
+        );
+        drop(history);
+        coordinator.wait_for_drain().await?;
+        runtime.shutdown_runtime().await?;
+        Ok(())
+    }
+
+    #[test]
+    fn queue_shape_tracks_the_oldest_admission_instead_of_elapsed_time() {
+        let mut state = crate::StudioPersistenceQueueStateSnapshot {
+            revision: 5,
+            updated_at: 20,
+            queue: crate::PersistenceQueueSnapshot {
+                pending_operations: 1,
+                oldest_pending_age_millis: Some(3000),
+                ..Default::default()
+            },
+        };
+        let original = queue_shape(&state);
+        state.revision += 1;
+        state.updated_at += 1;
+        state.queue.oldest_pending_age_millis = Some(4000);
+        assert_eq!(queue_shape(&state), original);
+        state.queue.oldest_pending_age_millis = Some(1000);
+        assert_ne!(queue_shape(&state), original);
     }
 
     #[tokio::test]

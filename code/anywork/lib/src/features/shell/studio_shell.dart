@@ -20,6 +20,7 @@ import '../../app/routing/app_route.dart';
 import '../../presentation/providers/client_provider.dart';
 import '../../presentation/providers/observe_client.dart';
 import '../../presentation/providers/use_client_resource.dart';
+import '../../presentation/providers/persistence_store.dart';
 import '../../presentation/providers/project_store.dart';
 import '../../presentation/providers/recovery_store.dart';
 import '../../presentation/providers/selection_store.dart';

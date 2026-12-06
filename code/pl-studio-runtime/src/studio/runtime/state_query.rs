@@ -10,6 +10,7 @@ impl StudioRuntime {
     /// Explicit full-state request used by the public HTTP compatibility endpoint.
     pub async fn read_state(&self) -> Result<StudioStateSnapshot> {
         let mut snapshot = self.read_bootstrap_state().await?;
+        snapshot.persistence_queue = Some(self.read_persistence_queue_state());
         let directory = self
             .agent_facility
             .product_events
@@ -27,7 +28,7 @@ impl StudioRuntime {
         Ok(snapshot)
     }
 
-    /// Desktop bootstrap has no costs demand. Those reads belong to the active topic leases.
+    /// Desktop bootstrap leaves costs and detailed persistence reads to active topic leases.
     pub async fn read_bootstrap_state(&self) -> Result<StudioStateSnapshot> {
         let runtime = self.runtime_snapshot().await?;
         let project_directory = self
@@ -83,7 +84,7 @@ impl StudioRuntime {
             session_cost_errors: Vec::new(),
             updater: self.read_update_state().await,
             persistence: self.read_persistence_state(),
-            persistence_queue: self.read_persistence_queue_state(),
+            persistence_queue: None,
             agent_profiles: self.read_agent_profiles_state()?,
             bots: self.bots.snapshot().await,
         })

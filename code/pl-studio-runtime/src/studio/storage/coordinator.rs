@@ -87,6 +87,8 @@ pub(crate) struct ThreadPersistenceProgress {
     pub(crate) oldest_pending_revision: Option<u64>,
     pub(crate) error: Option<String>,
     pub(crate) first_failed_at: Option<i64>,
+    pub(crate) pressure_paused: bool,
+    pub(crate) history_fault: bool,
 }
 
 /// Watermarks reported by one per-Thread writer incarnation.
@@ -156,19 +158,26 @@ struct RegisteredCurrentWriter {
     writer: Arc<crate::agent_host::current_writer::CurrentWriter>,
 }
 
+#[cfg(test)]
+type RefreshPause = (
+    tokio::sync::oneshot::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+
 #[derive(Debug)]
 struct Inner {
-    threads: Mutex<BTreeMap<String, ThreadStatus>>,
+    threads: Mutex<ThreadRegistry>,
     /// Serializes registration and one-shot migration. A registered slot owns the writer's
     /// physical directory after admission, so normal writes never retain this lock.
     current_admission: Arc<tokio::sync::Mutex<()>>,
     stores: SharedStores,
-    observations: Observations,
     queued_bytes: Arc<AtomicU64>,
     capacity: watch::Sender<u64>,
     state: watch::Sender<ThreadPersistenceProgress>,
     #[cfg(test)]
     queue_queries: AtomicU64,
+    #[cfg(test)]
+    pause_refresh: Mutex<Option<RefreshPause>>,
     retry: Notify,
 }
 
@@ -187,14 +196,32 @@ struct SharedStores {
     conversations: Mutex<BTreeMap<String, Weak<ConversationStore>>>,
 }
 
-/// Derived readouts have their own locks and do not own the writer or its queue.
+/// The History registry and checkpoint diagnostics commit their queue revision under one lock.
 #[derive(Debug, Default)]
-struct Observations {
-    /// Explicit `state.prev.toml` fallback diagnostics, owned by this coordinator.
-    ///
-    /// A successful current save on the same instance clears the Thread's entry. Another
-    /// coordinator must not observe or clear it.
-    checkpoint_recovery: Mutex<BTreeMap<String, String>>,
+struct ThreadRegistry {
+    entries: BTreeMap<String, ThreadStatus>,
+    checkpoint_recovery: BTreeMap<String, String>,
+    revision: u64,
+    updated_at: i64,
+}
+
+impl ThreadRegistry {
+    fn queue_changed(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+        self.updated_at = crate::studio::unix_seconds().saturating_mul(1000);
+    }
+
+    fn current_views(&self) -> BTreeMap<&str, crate::agent_host::current_writer::CurrentSaveState> {
+        self.entries
+            .iter()
+            .filter_map(|(id, status)| {
+                status
+                    .current
+                    .as_ref()
+                    .map(|current| (id.as_str(), current.writer.snapshot()))
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -224,15 +251,16 @@ impl Default for ThreadPersistenceCoordinator {
         let (state, _) = watch::channel(ThreadPersistenceProgress::default());
         let (capacity, _) = watch::channel(0);
         Self(Arc::new(Inner {
-            threads: Mutex::new(BTreeMap::new()),
+            threads: Mutex::new(ThreadRegistry::default()),
             current_admission: Arc::new(tokio::sync::Mutex::new(())),
             stores: SharedStores::default(),
-            observations: Observations::default(),
             queued_bytes: Arc::new(AtomicU64::new(0)),
             capacity,
             state,
             #[cfg(test)]
             queue_queries: AtomicU64::default(),
+            #[cfg(test)]
+            pause_refresh: Mutex::default(),
             retry: Notify::new(),
         }))
     }
@@ -250,6 +278,7 @@ impl ThreadPersistenceCoordinator {
                 .threads
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entries
                 .get(thread_id)
                 .map(|status| status.channel.clone())
         };
@@ -278,7 +307,7 @@ impl ThreadPersistenceCoordinator {
                 .threads
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            registered_current(&threads, thread_id, &directory, &directory_key)?.is_some()
+            registered_current(&threads.entries, thread_id, &directory, &directory_key)?.is_some()
         };
         let file =
             crate::agent_host::current_file::CurrentFile::new(directory, thread_id.to_owned());
@@ -316,11 +345,12 @@ impl ThreadPersistenceCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(registered) =
-            registered_current(&threads, thread_id, &directory, &directory_key)?
+            registered_current(&threads.entries, thread_id, &directory, &directory_key)?
         {
             return Ok(registered.writer.clone());
         }
         let status = threads
+            .entries
             .entry(thread_id.to_owned())
             .or_insert_with(|| ThreadStatus {
                 incarnations: BTreeMap::new(),
@@ -349,6 +379,7 @@ impl ThreadPersistenceCoordinator {
             directory_key,
             writer: writer.clone(),
         });
+        threads.queue_changed();
         drop(threads);
         self.refresh();
         Ok(writer)
@@ -368,7 +399,7 @@ impl ThreadPersistenceCoordinator {
                 .threads
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(status) = threads.get_mut(thread_id) else {
+            let Some(status) = threads.entries.get_mut(thread_id) else {
                 return;
             };
             if !status
@@ -379,7 +410,13 @@ impl ThreadPersistenceCoordinator {
                 return;
             }
             status.current = None;
-            status.channel.clone()
+            let channel = status.channel.clone();
+            // Retain the contribution of the joined writer so the public revision cannot regress.
+            threads.revision = threads
+                .revision
+                .saturating_add(writer.snapshot().queue_revision);
+            threads.queue_changed();
+            channel
         };
         self.release_delivery_channel(thread_id, &channel);
         self.refresh();
@@ -394,9 +431,12 @@ impl ThreadPersistenceCoordinator {
                 .threads
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match threads.get_mut(thread_id) {
-                Some(status) if status.channel.deletion_joined() => {
+            match threads.entries.get_mut(thread_id) {
+                Some(status)
+                    if status.channel.deletion_joined() && !status.incarnations.is_empty() =>
+                {
                     status.incarnations.clear();
+                    threads.queue_changed();
                     true
                 }
                 _ => false,
@@ -416,6 +456,7 @@ impl ThreadPersistenceCoordinator {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             anyhow::ensure!(
                 threads
+                    .entries
                     .get(thread_id)
                     .is_none_or(|status| status.current.is_none()
                         && status
@@ -427,7 +468,13 @@ impl ThreadPersistenceCoordinator {
                         && !status.channel.has_delivery_bytes()),
                 "deleted Thread still has a live writer or reliable delivery responsibility"
             );
-            threads.remove(thread_id);
+            if threads
+                .entries
+                .remove(thread_id)
+                .is_some_and(|status| !status.incarnations.is_empty())
+            {
+                threads.queue_changed();
+            }
         }
         self.0
             .stores
@@ -466,6 +513,7 @@ impl ThreadPersistenceCoordinator {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let status = threads
+                .entries
                 .entry(thread_id.to_owned())
                 .or_insert_with(|| ThreadStatus {
                     incarnations: BTreeMap::new(),
@@ -499,6 +547,7 @@ impl ThreadPersistenceCoordinator {
                             .threads
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .entries
                             .get(&thread_id)
                             .map(|status| status.channel.clone())
                     });
@@ -554,6 +603,7 @@ impl ThreadPersistenceCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let status = threads
+            .entries
             .entry(thread_id.to_owned())
             .or_insert_with(|| ThreadStatus {
                 incarnations: BTreeMap::new(),
@@ -583,6 +633,7 @@ impl ThreadPersistenceCoordinator {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let status = threads
+                .entries
                 .entry(thread_id.to_owned())
                 .or_insert_with(|| ThreadStatus {
                     incarnations: BTreeMap::new(),
@@ -610,6 +661,7 @@ impl ThreadPersistenceCoordinator {
             .threads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
             .get(thread_id)
             .map(|status| status.channel.clone());
         let Some(current) = current else {
@@ -626,13 +678,13 @@ impl ThreadPersistenceCoordinator {
             .threads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if threads.get(thread_id).is_some_and(|status| {
+        if threads.entries.get(thread_id).is_some_and(|status| {
             status.incarnations.is_empty()
                 && status.current.is_none()
                 && Arc::ptr_eq(&status.channel, &current)
                 && !status.channel.has_delivery_bytes()
         }) {
-            threads.remove(thread_id);
+            threads.entries.remove(thread_id);
         }
     }
 
@@ -641,6 +693,7 @@ impl ThreadPersistenceCoordinator {
             .threads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
             .get(thread_id)
             .map(|status| status.channel.clone())
     }
@@ -652,6 +705,7 @@ impl ThreadPersistenceCoordinator {
             .threads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
             .get(thread_id)
             .map(|status| status.channel.clone())
             .ok_or_else(|| anyhow::anyhow!("Thread has no pending history recovery"))?;
@@ -675,6 +729,7 @@ impl ThreadPersistenceCoordinator {
                     .threads
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .entries
                     .get(thread_id)
                     .is_some_and(|thread| {
                         thread.incarnations.values().any(|incarnation| {
@@ -725,38 +780,84 @@ impl ThreadPersistenceCoordinator {
         self.0.queue_queries.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub(crate) fn pause_next_refresh(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (notify, entered) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let mut slot = self.0.pause_refresh.lock().unwrap();
+        assert!(slot.replace((notify, wait)).is_none());
+        (entered, release)
+    }
+
     pub(crate) fn progress(&self) -> ThreadPersistenceProgress {
         self.0.state.borrow().clone()
     }
 
     pub(crate) fn snapshot(&self) -> ThreadPersistenceSnapshot {
-        let recovery = self
-            .0
-            .observations
-            .checkpoint_recovery
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let threads = self
+        let registry = self
             .0
             .threads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        aggregate(&threads, &recovery)
+        let current = registry.current_views();
+        aggregate(
+            &registry,
+            &current,
+            crate::studio::unix_seconds().saturating_mul(1000),
+        )
     }
 
-    /// Read the actual diagnostic queues without writing either owner's state.
+    /// The registry lock serializes complete diagnostic reads. Each registered Current and the
+    /// call writer supply an atomic value/stamp cut from their own lock. The sum is monotonic
+    /// across serialized reads, including when a joined Current registration is retired.
     pub(crate) fn queue_state(
         &self,
         calls: &CallsStore,
     ) -> crate::StudioPersistenceQueueStateSnapshot {
+        self.queue_state_if_changed(calls, None)
+            .expect("no prior queue revision")
+    }
+
+    pub(crate) fn queue_state_if_changed(
+        &self,
+        calls: &CallsStore,
+        previous: Option<u64>,
+    ) -> Option<crate::StudioPersistenceQueueStateSnapshot> {
+        let registry = self
+            .0
+            .threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = registry.current_views();
+        let calls = calls.queue_progress();
+        let (revision, updated_at) = current.values().fold(
+            (
+                registry.revision.saturating_add(calls.revision),
+                registry.updated_at.max(calls.updated_at),
+            ),
+            |(revision, updated_at), view| {
+                (
+                    revision.saturating_add(view.queue_revision),
+                    updated_at.max(view.queue_updated_at),
+                )
+            },
+        );
+        if previous == Some(revision) {
+            return None;
+        }
         #[cfg(test)]
         self.0.queue_queries.fetch_add(1, Ordering::Relaxed);
-        let state = self.0.state.borrow();
-        let snapshot = self.snapshot();
-        let calls = calls.queue_progress();
-        crate::StudioPersistenceQueueStateSnapshot {
-            revision: state.revision.saturating_add(calls.revision),
-            updated_at: crate::studio::unix_seconds(),
+        let updated_at = updated_at / 1000;
+        let observed_at = updated_at.saturating_mul(1000);
+        let snapshot = aggregate(&registry, &current, observed_at);
+        Some(crate::StudioPersistenceQueueStateSnapshot {
+            revision,
+            updated_at,
             queue: crate::PersistenceQueueSnapshot {
                 statistics_gap: calls.statistics_gap,
                 pending_operations: snapshot
@@ -771,12 +872,12 @@ impl ThreadPersistenceCoordinator {
                     .saturating_add(calls.in_flight_bytes),
                 oldest_pending_age_millis: snapshot
                     .oldest_pending_age_millis
-                    .max(calls.oldest_pending_age_millis),
+                    .max(pending_age(calls.oldest_pending_at, observed_at)),
                 pressure_paused: snapshot.pressure_paused,
                 last_error: snapshot.error.or(calls.last_error),
                 threads: snapshot.threads,
             },
-        }
+        })
     }
 
     pub(crate) fn report(&self, thread_id: &str, owner: usize, report: ThreadPersistenceReport) {
@@ -789,7 +890,7 @@ impl ThreadPersistenceCoordinator {
             // Only the reported incarnation's own row may change: a superseded writer that is still
             // draining its task must not overwrite (or re-add pending work behind) the watermarks of
             // the writer that replaced it, and it must never create a row it does not own.
-            let Some(status) = threads.get_mut(thread_id) else {
+            let Some(status) = threads.entries.get_mut(thread_id) else {
                 return;
             };
             let Some(incarnation) = status.incarnations.get_mut(&owner) else {
@@ -825,6 +926,7 @@ impl ThreadPersistenceCoordinator {
             for id in covered {
                 status.incarnations.remove(&id);
             }
+            threads.queue_changed();
         }
         self.refresh();
     }
@@ -843,6 +945,7 @@ impl ThreadPersistenceCoordinator {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let status = threads
+                .entries
                 .entry(thread_id.to_owned())
                 .or_insert_with(|| ThreadStatus {
                     incarnations: BTreeMap::new(),
@@ -876,7 +979,9 @@ impl ThreadPersistenceCoordinator {
                     "Thread persistence writer incarnations overlap"
                 );
             }
-            status.channel.clone()
+            let channel = status.channel.clone();
+            threads.queue_changed();
+            channel
         };
         let registration = HistoryWriterRegistration {
             coordinator: self.clone(),
@@ -906,6 +1011,7 @@ impl ThreadPersistenceCoordinator {
             .threads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
             .get(thread_id)
             .map(|status| status.channel.clone());
         let channel = channel?;
@@ -917,9 +1023,10 @@ impl ThreadPersistenceCoordinator {
             .threads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut changed = false;
         let mut empty = false;
         let mut unavailable = false;
-        if let Some(status) = threads.get_mut(thread_id) {
+        if let Some(status) = threads.entries.get_mut(thread_id) {
             if !status.incarnations.contains_key(&owner) {
                 return None;
             }
@@ -941,6 +1048,7 @@ impl ThreadPersistenceCoordinator {
                 // A queue it never drained is a still-owned obligation, not a stale counter: the
                 // pending entries are kept so the drain keeps seeing them and fails explicitly.
                 record_released_commits(incarnation, thread_id);
+                changed = true;
             }
             // A live successor may only have reserved its identity. Keep these obligations until
             // its real queue report proves adoption; cancellation before that report must not make
@@ -955,6 +1063,7 @@ impl ThreadPersistenceCoordinator {
             }
             if drop_row {
                 status.incarnations.remove(&owner);
+                changed = true;
             }
             // An initializer can exit owing nothing itself while leaving its stopped predecessor's
             // queue unowned. Publish that channel's failure from all remaining obligations, not
@@ -967,7 +1076,10 @@ impl ThreadPersistenceCoordinator {
             empty = status.incarnations.is_empty() && status.current.is_none();
         }
         if empty && clean && !channel.has_delivery_bytes() {
-            threads.remove(thread_id);
+            threads.entries.remove(thread_id);
+        }
+        if changed {
+            threads.queue_changed();
         }
         Some(ReleasedHistory {
             channel,
@@ -988,6 +1100,7 @@ impl ThreadPersistenceCoordinator {
                     .threads
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .entries
                     .get(thread_id)
                     .is_some_and(|status| {
                         Arc::ptr_eq(&status.channel, &channel)
@@ -1083,6 +1196,16 @@ impl ThreadPersistenceCoordinator {
 
     /// Update the reliable drain cut and invalidate diagnostic readers after an owner change.
     fn refresh(&self) {
+        #[cfg(test)]
+        {
+            let paused = self.0.pause_refresh.lock().unwrap().take();
+            if let Some((entered, release)) = paused {
+                entered.send(()).expect("refresh pause observer");
+                release
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("release refresh");
+            }
+        }
         self.0.state.send_modify(|state| {
             let threads = self
                 .0
@@ -1092,8 +1215,18 @@ impl ThreadPersistenceCoordinator {
             let mut pending_commits = 0_u64;
             let mut oldest: Option<u64> = None;
             let mut error = None;
-            for status in threads.values() {
+            let mut pressure_paused = false;
+            let mut history_fault = false;
+            for status in threads.entries.values() {
+                history_fault |= status
+                    .incarnations
+                    .values()
+                    .rev()
+                    .find(|incarnation| incarnation.is_live())
+                    .or_else(|| status.incarnations.values().next_back())
+                    .is_some_and(|incarnation| incarnation.metrics.fault.is_some());
                 for incarnation in status.incarnations.values() {
+                    pressure_paused |= incarnation.metrics.pressure_paused;
                     if let Some(range) = incarnation.pending {
                         pending_commits = pending_commits.saturating_add(range.count());
                         oldest = Some(oldest.map_or(range.first, |oldest| oldest.min(range.first)));
@@ -1117,6 +1250,8 @@ impl ThreadPersistenceCoordinator {
             if state.pending_commits != pending_commits
                 || state.oldest_pending_revision != oldest
                 || state.error != error
+                || state.pressure_paused != pressure_paused
+                || state.history_fault != history_fault
             {
                 state.health_revision = state.health_revision.saturating_add(1);
             }
@@ -1124,42 +1259,44 @@ impl ThreadPersistenceCoordinator {
             state.oldest_pending_revision = oldest;
             state.first_failed_at = error.as_ref().map(|_| state.first_failed_at.unwrap_or(now));
             state.error = error;
+            state.pressure_paused = pressure_paused;
+            state.history_fault = history_fault;
         });
     }
 
     /// Records one explicit checkpoint fallback for this coordinator's Threads.
     pub(crate) fn record_checkpoint_recovery(&self, thread_id: &str, diagnostic: String) {
-        let changed = {
-            let mut recovery = self
+        {
+            let mut registry = self
                 .0
-                .observations
-                .checkpoint_recovery
+                .threads
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if recovery.get(thread_id) == Some(&diagnostic) {
-                false
-            } else {
-                recovery.insert(thread_id.to_owned(), diagnostic);
-                true
+            if registry.checkpoint_recovery.get(thread_id) == Some(&diagnostic) {
+                return;
             }
-        };
-        if changed {
-            self.refresh();
+            registry
+                .checkpoint_recovery
+                .insert(thread_id.to_owned(), diagnostic);
+            registry.queue_changed();
         }
+        self.refresh();
     }
 
     /// Clears the fallback diagnostic after the same coordinator saves current successfully.
     pub(crate) fn clear_checkpoint_recovery(&self, thread_id: &str) {
-        let removed = self
-            .0
-            .observations
-            .checkpoint_recovery
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(thread_id);
-        if removed.is_some() {
-            self.refresh();
+        {
+            let mut registry = self
+                .0
+                .threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if registry.checkpoint_recovery.remove(thread_id).is_none() {
+                return;
+            }
+            registry.queue_changed();
         }
+        self.refresh();
     }
 }
 
@@ -1276,15 +1413,24 @@ fn record_released_commits(incarnation: &mut IncarnationStatus, thread_id: &str)
     ));
 }
 
+fn pending_age(oldest_at: Option<i64>, observed_at: i64) -> Option<u64> {
+    oldest_at.map(|at| u64::try_from(observed_at.saturating_sub(at)).unwrap_or(0))
+}
+
 fn aggregate(
-    threads: &BTreeMap<String, ThreadStatus>,
-    recovery: &BTreeMap<String, String>,
+    registry: &ThreadRegistry,
+    current: &BTreeMap<&str, crate::agent_host::current_writer::CurrentSaveState>,
+    observed_at: i64,
 ) -> ThreadPersistenceSnapshot {
     // `state.prev.toml` fallback is recorded on this coordinator and cleared by its own save.
     // It is that Thread's diagnostic, never a process-wide writer failure.
     let mut snapshot = ThreadPersistenceSnapshot::default();
-    let now = crate::studio::unix_seconds();
-    for (id, status) in threads {
+    let recovery = &registry.checkpoint_recovery;
+    for (id, status) in &registry.entries {
+        if status.incarnations.is_empty() && status.current.is_none() && !recovery.contains_key(id)
+        {
+            continue;
+        }
         let mut row = crate::ThreadPersistenceSnapshot {
             thread_id: id.clone(),
             ..Default::default()
@@ -1324,11 +1470,10 @@ fn aggregate(
                 newest_live = Some(metrics);
             }
         }
-        row.oldest_pending_age_millis = oldest_pending_at.map(|at| {
-            u64::try_from(now.saturating_sub(at))
-                .unwrap_or(0)
-                .saturating_mul(1000)
-        });
+        row.oldest_pending_age_millis = pending_age(
+            oldest_pending_at.map(|at| at.saturating_mul(1000)),
+            observed_at,
+        );
         snapshot.pending_commits = snapshot
             .pending_commits
             .saturating_add(row.pending_operations);
@@ -1349,8 +1494,8 @@ fn aggregate(
             row.history_admitted_sequence = Some(metrics.history_admitted_sequence);
             row.history_durable_sequence = Some(metrics.history_durable_sequence);
         }
-        if let Some(current) = &status.current {
-            let current = current.writer.snapshot().persistence_snapshot();
+        if let Some(current) = current.get(id.as_str()) {
+            let current = current.persistence_snapshot(observed_at);
             row.pending_operations = row
                 .pending_operations
                 .saturating_add(u64::from(current.dirty || current.in_flight));
@@ -1365,7 +1510,7 @@ fn aggregate(
     // 只有 checkpoint 回退诊断、尚未报告过水位的 Thread 也必须可见；它没有 writer，
     // 因此水位保持 `None`（未知），而不是补零伪装成已观测事实。
     for (id, diagnostic) in recovery.iter() {
-        if threads.contains_key(id) {
+        if registry.entries.contains_key(id) {
             continue;
         }
         snapshot.threads.push(crate::ThreadPersistenceSnapshot {

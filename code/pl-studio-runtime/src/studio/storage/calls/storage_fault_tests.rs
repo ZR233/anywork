@@ -744,6 +744,7 @@ pub(super) fn batch(mutations: Vec<CallMutation>) -> VecDeque<QueuedCallMutation
         .map(|(index, mutation)| QueuedCallMutation {
             ticket: index as u64 + 1,
             accepted_at: tokio::time::Instant::now(),
+            accepted_at_millis: 0,
             bytes: mutation.estimated_bytes(),
             mutation,
         })

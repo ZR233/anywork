@@ -76,6 +76,10 @@ impl PersistenceState {
 pub struct PersistenceStateSnapshot {
     pub revision: u64,
     pub state: PersistenceState,
+    #[serde(default)]
+    pub pressure_paused: bool,
+    #[serde(default)]
+    pub history_fault: bool,
 }
 
 impl Default for PersistenceStateSnapshot {
@@ -83,6 +87,8 @@ impl Default for PersistenceStateSnapshot {
         Self {
             revision: 0,
             state: PersistenceState::Ready(ReadyPersistence { pending_commits: 0 }),
+            pressure_paused: false,
+            history_fault: false,
         }
     }
 }

@@ -87,6 +87,7 @@ fn publish_state(shared: &WriterShared, state: PersistenceState) {
     shared.state.send_replace(PersistenceStateSnapshot {
         revision: current.revision.saturating_add(1),
         state,
+        ..current
     });
 }
 
