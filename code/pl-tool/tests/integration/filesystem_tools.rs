@@ -83,7 +83,8 @@ async fn production_bindings_keep_patch_outputs_and_partial_failures() {
         json!({
             "cwd":".", "added":[], "updated":["nested/a"], "deleted":[], "moved":[],
             "changedFiles":["nested/a"], "stdout":"apply_patch completed", "stderr":"",
-            "summary":"Success. Updated the following files:\nM nested/a\n"
+            "summary":"Success. Updated the following files:\nM nested/a\n",
+            "files":[{"path":"nested/a", "op":"update", "addedLines":1, "removedLines":1}]
         })
     );
     let error = patch(&backend, workspace).execute(OpaquePayload::text(
