@@ -193,6 +193,7 @@ class _CostDimension extends StatelessWidget {
           ),
       ],
     );
+    final badge = compact ? null : _evidenceBadge(context, totals);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -207,8 +208,7 @@ class _CostDimension extends StatelessWidget {
             overflowAlignment: OverflowBarAlignment.start,
             children: [label, amounts],
           ),
-        if (!compact && _evidenceBadge(context, totals) case final badge?)
-          Text(badge, style: theme.bodySmall),
+        if (badge != null) Text(badge, style: theme.bodySmall),
         if (!compact) CostCoverageView(coverage: totals.coverage),
         ?details,
       ],
