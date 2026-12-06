@@ -464,19 +464,16 @@ return {first, second}"#});
                         let text = if let Some(text) = value.as_str() {
                             text.to_owned()
                         } else {
-                            let reference: pl_studio_runtime::resource_store::ResourceContentRef =
+                            let reference: pl_studio_runtime::resource_store::ResourceReference =
                                 serde_json::from_value(value.clone())?;
                             ensure!(
-                                reader.timeline_resource(&reference.resource_id).await?
+                                reader.timeline_resource(reference.id()).await?
                                     == Some(reference.clone())
                             );
                             use any_agent::context::ResourceReader as _;
                             String::from_utf8(
                                 resources
-                                    .read(
-                                        reference.to_resource_reference()?,
-                                        tokio_util::sync::CancellationToken::new(),
-                                    )
+                                    .read(reference, tokio_util::sync::CancellationToken::new())
                                     .await?
                                     .to_vec(),
                             )?
@@ -676,7 +673,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
             let mut collected = Vec::new();
             loop {
                 let win = feed
-                    .read_resource_window(&reference.resource_id, offset, 64 * 1024)
+                    .read_resource_window(reference.id(), offset, 64 * 1024)
                     .await?;
                 ensure!(
                     win.offset == offset,

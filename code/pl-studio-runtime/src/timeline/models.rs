@@ -1,6 +1,6 @@
 //! Unified domain DTOs for Native timeline patches, live status state machine, and session metadata.
 
-use crate::resource_store::ResourceContentRef;
+use crate::resource_store::ResourceReference;
 use serde::{Deserialize, Serialize};
 
 use any_agent::thread::UsageSummary;
@@ -130,7 +130,7 @@ pub enum TimelineItem {
         channel: String,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        content_ref: Option<ResourceContentRef>,
+        content_ref: Option<ResourceReference>,
         attachments: Vec<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
@@ -145,13 +145,13 @@ pub enum TimelineItem {
         channel: String,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        content_ref: Option<ResourceContentRef>,
+        content_ref: Option<ResourceReference>,
         is_final_turn_delivery: bool,
         outcome: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model_recovery: Option<Box<crate::ModelRecoveryNotice>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        model_recovery_failure_ref: Option<ResourceContentRef>,
+        model_recovery_failure_ref: Option<ResourceReference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
@@ -194,11 +194,11 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         document: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        document_ref: Option<ResourceContentRef>,
+        document_ref: Option<ResourceReference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         feedback: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        feedback_ref: Option<ResourceContentRef>,
+        feedback_ref: Option<ResourceReference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
@@ -218,7 +218,7 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        reason_ref: Option<ResourceContentRef>,
+        reason_ref: Option<ResourceReference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,7 +237,7 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_failure: Option<Box<crate::TurnFailure>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        message_ref: Option<ResourceContentRef>,
+        message_ref: Option<ResourceReference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
@@ -315,7 +315,7 @@ pub enum WorkGroupMember {
         summary: String,
         payload_json: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        content_ref: Option<ResourceContentRef>,
+        content_ref: Option<ResourceReference>,
         outcome: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started_at_ms: Option<i64>,

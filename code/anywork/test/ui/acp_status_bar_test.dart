@@ -759,10 +759,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('未活动'), findsOneWidget);
-    expect(
-      find.byKey(StudioDriverKeys.mcpServerRow('postgres')),
-      findsNothing,
-    );
+    expect(find.byKey(StudioDriverKeys.mcpServerRow('postgres')), findsNothing);
     expect(find.byKey(StudioDriverKeys.mcpResetAll), findsNothing);
     expect(
       find.byKey(StudioDriverKeys.mcpResetServer('postgres')),

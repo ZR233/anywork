@@ -6,7 +6,7 @@ pub use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const HISTORY_SCHEMA_VERSION: u32 = 28;
+pub const HISTORY_SCHEMA_VERSION: u32 = 29;
 pub const HISTORY_PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,7 +191,7 @@ pub enum HistoryWaitHead {
         intent: HistoryWaitIntentHead,
         state: crate::ThreadWaitState,
         messages_ready: Option<bool>,
-        presentation: crate::resource_store::ResourceContentRef,
+        presentation: crate::resource_store::ResourceReference,
     },
 }
 

@@ -116,22 +116,10 @@ async fn maximum_history_body_window_reads_the_full_64k_original() -> Result<()>
         .await?;
     use base64::Engine as _;
     let payload_json: serde_json::Value = serde_json::from_str(&original.payload_json)?;
-    let reference: crate::resource_store::ResourceContentRef =
+    let reference: crate::resource_store::ResourceReference =
         serde_json::from_value(payload_json["canonicalPayload"].clone())?;
-    assert!(
-        reader
-            .timeline_resource(&reference.resource_id)
-            .await?
-            .is_none()
-    );
-    let window = resources
-        .read_range(
-            &reference.resource_id,
-            Some(&reference.media_type),
-            0,
-            64 * 1024,
-        )
-        .await?;
+    assert!(reader.timeline_resource(reference.id()).await?.is_none());
+    let window = resources.read_range(&reference, 0, 64 * 1024).await?;
     assert!(window.eof);
     let body = base64::engine::general_purpose::STANDARD
         .decode(window.bytes_base64.context("canonical bytes")?)?;

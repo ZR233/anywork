@@ -10,7 +10,7 @@ use std::{
 use std::sync::Arc;
 
 use any_agent::{
-    context::{ContextContent, ResourceReader, ResourceReference},
+    context::{ContextContent, ResourceReference},
     thread::current::{CURRENT_SCHEMA_VERSION, RuntimeEpoch, ThreadCurrent},
 };
 use anyhow::{Context, Result, ensure};
@@ -29,7 +29,7 @@ type CurrentWrite = Arc<dyn Fn(PathBuf, Vec<u8>) -> BoxFuture<'static, Result<()
 type BlockingCurrentWrite = Arc<dyn Fn(&std::path::Path, &[u8]) -> io::Result<()> + Send + Sync>;
 
 // Owned by one writer incarnation and one session directory, never shared between owners.
-pub(super) type VerifiedResources = HashSet<(String, String, u64, String)>;
+pub(super) type VerifiedResources = HashSet<(String, u64)>;
 
 /// Explicit history-upgrade read boundary. Verify the decoded Current and preserve its exact bytes.
 pub(crate) async fn read_for_upgrade(
@@ -58,27 +58,35 @@ pub(crate) enum CurrentRead {
     Maintenance,
 }
 
-fn decode_current(bytes: &[u8], thread_id: &str, mode: CurrentRead) -> Result<ThreadCurrent> {
+fn decode_current(
+    bytes: &[u8],
+    thread_id: &str,
+    mode: CurrentRead,
+    resources: &std::path::Path,
+) -> Result<ThreadCurrent> {
     let current_error = match ThreadCurrent::from_json(bytes, thread_id) {
         Ok(current) => return Ok(current),
-        Err(error) if matches!(mode, CurrentRead::Strict) => return Err(error.into()),
+        Err(error) if !matches!(mode, CurrentRead::Maintenance) => return Err(error.into()),
         Err(error) => error,
     };
     // Existing Current normally decodes in one pass. Inspect a legacy header only after the
     // current decoder rejects it, since legacy producer fields may fail before schema validation.
     let version = current_version(bytes)?;
-    if version != 2 && !(version == 1 && matches!(mode, CurrentRead::Maintenance)) {
+    if !matches!(version, 1..=3) {
         return Err(current_error.into());
     }
     let mut old: serde_json::Value = serde_json::from_slice(bytes)?;
+    crate::resource_migration::rewrite_tree(&mut old, resources)?;
     if version == 1 {
         tool_result_upgrade::upgrade_state(&mut old)?;
     }
-    if let Some(tools) = old.pointer_mut("/state/discoveredTools") {
-        saved_tools::upgrade_catalog(tools)?;
-    }
-    if let Some(tools) = old.pointer_mut("/modelCall/tools") {
-        saved_tools::upgrade_catalog(tools)?;
+    if version <= 2 {
+        if let Some(tools) = old.pointer_mut("/state/discoveredTools") {
+            saved_tools::upgrade_catalog(tools)?;
+        }
+        if let Some(tools) = old.pointer_mut("/modelCall/tools") {
+            saved_tools::upgrade_catalog(tools)?;
+        }
     }
     old["schemaVersion"] = CURRENT_SCHEMA_VERSION.into();
     let mut current = ThreadCurrent::from_json(&serde_json::to_vec(&old)?, thread_id)?;
@@ -193,7 +201,7 @@ impl CurrentFile {
         let schema = current_version(&bytes).context("read Current schema for maintenance")?;
         match schema {
             CURRENT_SCHEMA_VERSION => Ok(None),
-            1 | 2 => Ok(Some(bytes)),
+            1..=3 => Ok(Some(bytes)),
             other => anyhow::bail!("unsupported current schema {other}"),
         }
     }
@@ -213,6 +221,7 @@ impl CurrentFile {
         let backup = backup_root.join(match current_version(original)? {
             1 => "current-tool-result-v1",
             2 => "current-tool-declaration-v2",
+            3 => "current-resource-uuid-v3",
             other => anyhow::bail!("unsupported current migration source {other}"),
         });
         std::fs::create_dir_all(&backup)?;
@@ -246,8 +255,13 @@ impl CurrentFile {
         let path = self.directory.join(CURRENT_FILE_NAME);
         let file = self.clone();
         let (current, bytes) = tokio::task::spawn_blocking(move || {
-            let current = decode_current(&bytes, &file.thread_id, mode)
-                .with_context(|| format!("invalid Thread current {}", path.display()))?;
+            let current = decode_current(
+                &bytes,
+                &file.thread_id,
+                mode,
+                &file.directory.join("resources"),
+            )
+            .with_context(|| format!("invalid Thread current {}", path.display()))?;
             Ok::<_, anyhow::Error>((current, bytes))
         })
         .await
@@ -266,6 +280,9 @@ impl CurrentFile {
         let Some(bytes) = self.read_bytes().await? else {
             return Ok(None);
         };
+        if matches!(mode, CurrentRead::ReadOnly) && matches!(current_version(&bytes)?, 1..=3) {
+            return Ok(None);
+        }
         let (current, bytes) = self.decode_and_verify(bytes, mode).await?;
         tracing::debug!(target: "current_work",
             thread_id = self.thread_id,
@@ -383,12 +400,7 @@ async fn verify_recovery_resources(
     // A capture can name the same material through more than one saved slot. Deduplicate exact
     // claims while keeping conflicting identity or metadata available to the verifier.
     let mut retain = |reference: ResourceReference| {
-        let key = (
-            reference.id().to_owned(),
-            reference.content_digest().to_owned(),
-            reference.byte_len(),
-            reference.media_type().to_owned(),
-        );
+        let key = (reference.id().to_owned(), reference.byte_len());
         referenced.entry(key).or_insert(reference);
     };
     for content in current.recovery_contents() {
@@ -417,7 +429,7 @@ async fn verify_recovery_resources(
     for (key, reference) in referenced {
         if !verified.contains(&key) {
             resources
-                .open_stream(reference.clone(), cancellation.clone())
+                .open_file(reference.clone(), cancellation.clone())
                 .await
                 .with_context(|| {
                     format!("current requires retained resource {}", reference.id())

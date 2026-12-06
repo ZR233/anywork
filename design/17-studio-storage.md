@@ -881,12 +881,24 @@ Schema 保持 27。维护修订 4 将受支持的 `anywork.event/1` 转换为 `a
 
 验收比较逻辑事实、事件 ID/seq/状态、未知字段、引用归属与正文长度及 SHA-256。变化后的信封编码单独核对，旧库备份保留当时的原字节。
 
-## 17.26 Schema 27 到 28 单一事实源与资源引用迁移
+## 17.26 资源单一事实源与 UUID 引用迁移
 
-Schema 28 彻底消除 SQLite 与会话 `resources/` 之间的双轨正文存储，使 `history_events` 成为唯一的事件表、会话 `FileResourceStore`（`sessions/<thread-key>/resources/<sha256>`）成为唯一的物理大内容与附件事实源：
+`history_events` 是唯一事件表，会话 `FileResourceStore`（`sessions/<thread-key>/resources/<uuid>`）是外置正文、工具输出与附件的唯一物理存储。跨层唯一资源值为 `pl_model_types::context::ResourceReference`，序列化形状为 `{ resourceId, bytes, mediaType }`。资源身份与上下文元数据分离：同一 `resourceId` 与 `bytes` 表示同一材料，允许不同展示媒体类型；长度矛盾必须拒绝，不用全字段相等代替材料一致性。
 
-1. **唯一维护准入与备份保护**：迁移通过 `upgrade_history(path, thread_id, session_dir)` 在现有会话维护准入与 `WriterLease` 内执行；首次改写前创建、核验并同步完整 SQLite 备份。正常冷读与 writer 启动执行 `require_current` 守卫，遇到 `< 28` 的旧库一律 fail-closed 要求显式维护，不静默回退到旧表。
-2. **旧正文提取到会话 `FileResourceStore`**：流式读取旧 `history_bodies` 与 `history_body_chunks`，核对原字节长度与摘要后按内容寻址写入会话 `resources/<sha256>`（`sync_all` + 原子 `rename`），零字节不创建空文件；相同内容天然去重。
-3. **事件载荷升级至 `anywork.event/3`**：在单一 `IMMEDIATE` 事务内遍历 `history_events`，将旧 `anywork.event/1` / `anywork.event/2` 中的 `BodyRef`、`EventContent::Ref`、`content_catalog`、`data_ref` 等引用统一改写为 `ResourceContentRef`（`{ resourceId: "pl.studio.resource:<sha256>", bytes, mediaType }`），并对超限字符串叶子应用 32 KiB 叶子外置与 64 KiB 事件聚合护栏，保持原有 `seq`、`event_id`、`timeline_role`、身份与未知字段无损。
-4. **移除旧正文表与恢复只追加触发器**：执行 `DROP TABLE history_body_chunks` 与 `DROP TABLE history_bodies`，重建并校验 `history_events` 的只追加触发器，更新 `history_store_meta` 至 Schema 28。任何校验失败或异常终止完整回滚 SQLite 事务，保留备份供幂等重试。
-5. **生命周期与可见性边界**：会话归档保留 `resources/`，永久删除一并清理 `resources/`；外部窗口读取 `read_resource_window` 结合 `history_events` 的 `timeline_role` 可见性校验，拒绝仅被 `hidden` 事件（含 `native.tool-task.v2.receiptRef`）引用的资源以及跨线程或非法 `resourceId`。
+### 17.26.1 当前资源存储与读取
+
+每次保留生成独立的标准小写 hyphenated UUIDv7，不按字节内容去重。使用官方 `uuid::ContextV7` 的线程局部上下文生成 ID，不引入数据库发号器或进程级共享互斥锁；只保证同一生成线程内单调，不承诺跨线程严格顺序。迁移生成的 UUIDv5 与新 UUIDv7 共用相同路径与解析规则，不另设运行态兼容分支。
+
+流式写入临时文件并累计长度，超过所属入口限额立即失败；同步文件后原子、不可覆盖地提交，Unix 同步父目录。UUID 冲突直接报告 I/O 错误，不覆盖、不按内容比对或重试去重。空文件可显式保留，空命令输出仍以无引用表达。
+
+读取仅接受 `pl.studio.resource:<uuid>`，校验标准 UUID 文件名、防符号链接穿越、常规文件与声明长度。整块读取确认实际长度，流式读取直接使用已打开文件，分页只定位并读取当前窗口；资源读写不计算 SHA-256、不全文预读，也不维护摘要验证缓存。因此长度校验不承诺检测同长度字节篡改。整块读取与分页读取共用线程资源授权解析，授权来自实时交付、可见历史受控字段、显式保留事实、附件目录或 ACP 文件回执，不从文件存在或任意 JSON 引用推导。
+
+附件快照直接保存 `resource_id` 与 `byte_size`，位置预览另保存 `media_type`；不记录物理路径或内容摘要。`Current` 恢复只检查引用对应文件存在且长度一致。导出包可以独立计算清单摘要，但不得要求该摘要等于资源 ID。
+
+### 17.26.2 显式升级与备份
+
+1. **维护准入与备份保护**：History 升级在现有会话维护准入与 `WriterLease` 内执行；首次改写前创建、核验并同步完整 SQLite 备份，事件变换使用单一 `IMMEDIATE` 事务并恢复只追加触发器。正常冷读与 writer 启动只消费当前格式，旧库要求显式维护。
+2. **Session 内确定性映射**：迁移以固定 UUID 命名空间将旧 `<64-hex>` 映射为 UUIDv5。同一 Session 内的多个 Thread、History、Current、附件目录与 ACP 回执独立得到相同结果，无需共享映射表。源文件须为非符号链接的常规文件，目标以不可覆盖方式原子物化；已存在目标用于幂等续跑。保留旧资源文件名及迁移备份，不能因单个 Thread 已升级而破坏其他尚未升级的元数据。
+3. **History 升级链**：旧正文表中的内容先在迁移边界核对原长度与摘要，再写入当前资源存储；移除旧正文表。Schema 28 到 29 改写事件内旧资源 ID 和四字段引用，以及保留资源的 `entity_id`、`event_id`；被引用的 retained-resource / capture-repair JSON 也改写为当前格式后存成新资源。既有更早升级链直接对接当前格式，保持序号、事件关系、分类与未知字段无损。
+4. **其余持久化所有者**：Current 在自身显式解码升级边界迁移上下文、交付、修复及工具详情引用；附件目录从 v3 升至 v4，将快照和位置预览改为资源 ID；ACP 文件展示回执在 `studio_object` 的显式升级边界转换。v2 布局迁入直接写当前资源和附件格式。各边界同步物化确定性资源目标，并在提交前保留所需备份。
+5. **失败与重入**：失败回滚受影响的元数据事务，保留原件、备份与已物化的不可变资源供重入。正常运行删除旧四字段引用、`ResourceContentRef` 转换壳、旧 SHA 文件名读取和双轨授权分支；旧字段只存在于明确的迁移解码器。此迁移不移除 `OpaquePayload`、指令、Plan、会话笔记等其他领域的摘要机制。

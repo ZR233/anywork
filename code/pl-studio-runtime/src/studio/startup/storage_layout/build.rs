@@ -451,7 +451,7 @@ async fn merge_resources(
     previous_flat: Option<&Path>,
     target: &crate::studio::paths::SessionPaths,
 ) -> Result<()> {
-    let store = crate::resource_store::FileResourceStore::new(target.resources_dir());
+    let resources = target.resources_dir();
     let tools = source.join("thread-resources");
     if tools.try_exists()? {
         let mut entries = tokio::fs::read_dir(&tools).await?;
@@ -464,40 +464,35 @@ async fn merge_resources(
                 crate::studio::paths::is_sha256_hex(&name) && entry.file_type().await?.is_file(),
                 "invalid v2 reliable resource"
             );
-            let reference = store
-                .retain_file(&entry.path(), "application/octet-stream")
-                .await?;
-            ensure!(
-                reference.content_digest() == format!("sha256:{name}"),
-                "v2 tool resource digest mismatch"
-            );
+            verify_v2_resource(&entry.path(), &name)?;
+            // Keep the migration source spelling so legacy History/Current can still
+            // resolve the same fact during their own explicit upgrades.
+            crate::resource_migration::publish(
+                &entry.path(),
+                &resources,
+                &name,
+                entry.metadata().await?.len(),
+            )?;
         }
     }
     let catalog_path = source.join("attachments.toml");
     if let Some(content) = optional_text(&catalog_path).await? {
-        let mut catalog = attachment::decode_attachment_catalog(&catalog_path, &content)?;
+        let legacy = attachment::catalog_schema::decode_v2(&catalog_path, &content)?;
         ensure!(
-            catalog.thread_id == target.thread_id(),
+            legacy.thread_id == target.thread_id(),
             "attachment catalog belongs to another Thread"
         );
         let original_source = original_path(paths, source)?;
         let mut ids = BTreeSet::new();
-        for record in &mut catalog.records {
-            let crate::AttachmentStorage::Snapshot {
-                storage_path,
-                byte_size,
-                content_sha256,
-            } = &mut record.storage
-            else {
-                anyhow::bail!("legacy attachment is not a snapshot");
-            };
+        let mut records = Vec::with_capacity(legacy.records.len());
+        for record in legacy.records {
             ensure!(
                 record.thread_id == target.thread_id()
                     && ids.insert(record.id.clone())
-                    && crate::studio::paths::is_sha256_hex(content_sha256),
+                    && crate::studio::paths::is_sha256_hex(&record.content_sha256),
                 "invalid attachment identity"
             );
-            let stored = Path::new(storage_path);
+            let stored = Path::new(&record.blob_relative_path);
             let relative = if stored.is_absolute() {
                 stored
                     .strip_prefix(&original_source)
@@ -515,20 +510,54 @@ async fn merge_resources(
             );
             let from = source.join(&canonical);
             ensure_tree_safe(paths.home(), &from).await?;
-            let reference = store.retain_file(&from, &record.media_type).await?;
-            ensure!(
-                reference.content_digest() == format!("sha256:{content_sha256}")
-                    && reference.byte_len() == *byte_size,
-                "v2 attachment integrity mismatch"
-            );
-            *storage_path = format!("resources/{content_sha256}");
+            verify_v2_resource(&from, &record.content_sha256)?;
+            crate::resource_migration::publish(
+                &from,
+                &resources,
+                &record.content_sha256,
+                record.byte_size,
+            )?;
+            let id = crate::resource_migration::materialize(
+                &resources,
+                &record.content_sha256,
+                record.byte_size,
+            )?;
+            records.push(record.into_record(id));
         }
-        catalog.schema_version = attachment::ATTACHMENT_CATALOG_SCHEMA_VERSION;
-        attachment::write_migrated_attachment_catalog(&target.attachments_catalog(), &catalog)
-            .await?;
+        attachment::write_migrated_attachment_catalog(
+            &target.attachments_catalog(),
+            &attachment::AttachmentCatalog {
+                schema_version: attachment::ATTACHMENT_CATALOG_SCHEMA_VERSION,
+                thread_id: legacy.thread_id,
+                records,
+                host_authorizations: Vec::new(),
+            },
+        )
+        .await?;
     }
     Ok(())
 }
+/// v2 layout import still verifies its content-addressed source before publication.
+fn verify_v2_resource(path: &Path, expected: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut source = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        let count = source.read(&mut buf)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buf[..count]);
+    }
+    ensure!(
+        hex::encode(hasher.finalize()) == expected,
+        "v2 resource digest mismatch"
+    );
+    Ok(())
+}
+
 // Frozen original session-project-layout journal. It is consumed, never rewritten in the backup.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

@@ -21,30 +21,25 @@ pub enum ContextContent {
     Opaque { payload: OpaquePayload },
 }
 
-/// Immutable material identity. Physical paths and provider file IDs belong to adapters.
+/// Immutable retained-resource handle. Paths and provider file IDs belong to adapters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceReference {
+    #[serde(rename = "resourceId")]
     id: String,
-    content_digest: String,
+    #[serde(rename = "bytes")]
     byte_len: u64,
     media_type: String,
 }
 
 impl ResourceReference {
-    /// Binds a stable resource identity to the exact material retained by its owner.
+    /// Binds an owner-issued identity to a byte count and presentation media type.
     ///
     /// # Errors
-    /// Rejects empty identifiers, empty media types, or a malformed SHA-256 digest.
-    pub fn new(
-        id: String,
-        content_digest: String,
-        byte_len: u64,
-        media_type: String,
-    ) -> Result<Self, ResourceError> {
+    /// Rejects empty identifiers or media types.
+    pub fn new(id: String, byte_len: u64, media_type: String) -> Result<Self, ResourceError> {
         let resource = Self {
             id,
-            content_digest,
             byte_len,
             media_type,
         };
@@ -52,20 +47,13 @@ impl ResourceReference {
         Ok(resource)
     }
 
-    /// Validates restored metadata without accessing external material.
+    /// Validates portable metadata without assuming a storage format.
     ///
     /// # Errors
-    /// Returns a missing identity or invalid digest error.
+    /// Rejects empty identifiers or media types.
     pub fn validate(&self) -> Result<(), ResourceError> {
         if self.id.is_empty() || self.media_type.is_empty() {
             return Err(ResourceError::MissingIdentity);
-        }
-        if !self
-            .content_digest
-            .strip_prefix("sha256:")
-            .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        {
-            return Err(ResourceError::InvalidDigest);
         }
         Ok(())
     }
@@ -75,44 +63,28 @@ impl ResourceReference {
         &self.id
     }
 
-    /// Returns the expected content digest.
-    pub fn content_digest(&self) -> &str {
-        &self.content_digest
-    }
-
     /// Returns the complete material length, independently of its model projection.
     pub fn byte_len(&self) -> u64 {
         self.byte_len
     }
 
-    /// Returns the declared media type.
+    /// Returns the declared media type for this presentation.
     pub fn media_type(&self) -> &str {
         &self.media_type
     }
 
-    /// Verifies material before a model adapter consumes it.
-    ///
-    /// # Errors
-    /// Rejects truncated or replaced content, or malformed reference metadata.
-    pub fn verify(&self, content: &[u8]) -> Result<(), ResourceError> {
-        self.validate()?;
-        let digest = super::content_hash(content);
-        if content.len() as u64 != self.byte_len || digest != self.content_digest {
-            return Err(ResourceError::ContentMismatch);
-        }
-        Ok(())
+    /// Compares material identity independently of presentation metadata.
+    pub fn same_material(&self, other: &Self) -> bool {
+        self.id == other.id && self.byte_len == other.byte_len
     }
 }
 
-/// Resources cannot be restored by guessing paths or accepting different bytes.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ResourceError {
     #[error("resource identity and media type must not be empty")]
     MissingIdentity,
-    #[error("resource requires a SHA-256 content digest")]
-    InvalidDigest,
-    #[error("resource bytes differ from their recorded length or digest")]
-    ContentMismatch,
+    #[error("resource length differs from its recorded byte count")]
+    LengthMismatch,
 }
 
 /// Model-message attribution and content. Tools supply content, not the source role.

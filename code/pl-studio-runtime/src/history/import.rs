@@ -308,6 +308,10 @@ pub struct V24ColumnReader {
     length: u64,
 }
 impl V24HistorySource {
+    pub(super) fn resources(&self) -> std::path::PathBuf {
+        self.inner.session_dir.join("resources")
+    }
+
     /// Pins one read-only source snapshot. This never performs a published-format upgrade.
     pub async fn open(path: impl AsRef<Path>, thread_id: &str, session_dir: &Path) -> Result<Self> {
         let connection = schema::connect(path.as_ref(), true, false).await?;
@@ -807,10 +811,10 @@ mod tests {
             .await?;
         assert_eq!(event_rec.payload_schema, "anywork.business/1");
         let envelope: serde_json::Value = serde_json::from_str(&event_rec.payload_json)?;
-        let upgraded_ref: crate::resource_store::ResourceContentRef =
+        let upgraded_ref: crate::resource_store::ResourceReference =
             serde_json::from_value(envelope["text"].clone())?;
-        assert_eq!(upgraded_ref.bytes, legacy_ref.byte_length);
-        assert_eq!(upgraded_ref.bytes, payload.len() as u64);
+        assert_eq!(upgraded_ref.byte_len(), legacy_ref.byte_length);
+        assert_eq!(upgraded_ref.byte_len(), payload.len() as u64);
         let resources =
             crate::resource_store::FileResourceStore::new(temp.path().join("resources"));
         let actual =

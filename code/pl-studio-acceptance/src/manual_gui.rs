@@ -6158,9 +6158,9 @@ async fn history_material_bytes(
     if let Some(text) = value.as_str() {
         return Ok(text.as_bytes().to_vec());
     }
-    let reference: pl_studio_runtime::ResourceContentRef = serde_json::from_value(value.clone())?;
+    let reference: pl_studio_runtime::ResourceReference = serde_json::from_value(value.clone())?;
     Ok(resources
-        .read(reference.to_resource_reference()?, Default::default())
+        .read(reference, Default::default())
         .await?
         .to_vec())
 }

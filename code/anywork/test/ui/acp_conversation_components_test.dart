@@ -1246,6 +1246,7 @@ void main() {
     'ACP anywork_show_files promotes completed call and renders file list + image gallery',
     (tester) async {
       final transport = _AttachmentTransport();
+      const imageResourceId = '01930bd0-6100-7000-8000-000000000001';
       transport.acpFileDisplays['disp-acp-1'] = jsonEncode({
         'caption': '生成产物',
         'files': [
@@ -1255,10 +1256,9 @@ void main() {
             'modality': 'image',
             'origin': {'kind': 'archive'},
             'resource': {
-              'id': 'res-acp-img',
+              'resourceId': imageResourceId,
               'mediaType': 'image/png',
-              'byteLen': TimelinePreviewFixtures.imageBytes.length,
-              'contentDigest': 'sha256:acpimg',
+              'bytes': TimelinePreviewFixtures.imageBytes.length,
             },
           },
           {
@@ -1267,10 +1267,9 @@ void main() {
             'modality': 'file',
             'origin': {'kind': 'archive'},
             'resource': {
-              'id': 'res-acp-md',
+              'resourceId': '01930bd0-6100-7000-8000-000000000002',
               'mediaType': 'text/markdown',
-              'byteLen': 42,
-              'contentDigest': 'sha256:acpmd',
+              'bytes': 42,
             },
           },
           {
@@ -1279,10 +1278,9 @@ void main() {
             'modality': 'file',
             'origin': {'kind': 'local', 'path': '/tmp/summary.pdf'},
             'resource': {
-              'id': 'res-acp-pdf',
+              'resourceId': '01930bd0-6100-7000-8000-000000000003',
               'mediaType': 'application/pdf',
-              'byteLen': 1024,
-              'contentDigest': 'sha256:acppdf',
+              'bytes': 1024,
             },
           },
         ],
@@ -1326,7 +1324,7 @@ void main() {
       expect(find.text('report.md'), findsOneWidget);
       expect(find.text('summary.pdf'), findsOneWidget);
       expect(find.text('快照'), findsNothing);
-      expect(transport.previewReads, [('thread', 'res-acp-img')]);
+      expect(transport.previewReads, [('thread', imageResourceId)]);
     },
   );
 }

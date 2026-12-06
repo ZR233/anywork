@@ -8,7 +8,7 @@ use crate::history::{
 };
 
 use super::models::{MemberHeadKind, WorkGroupMember, WorkMemberHead};
-use crate::resource_store::ResourceContentRef;
+use crate::resource_store::ResourceReference;
 use serde_json::Value;
 
 pub(crate) fn named_content<'a>(
@@ -29,10 +29,7 @@ pub(super) fn content_text(envelope: &EventPayloadEnvelope, key: &str) -> Option
         .map(str::to_owned)
 }
 
-pub(super) fn content_ref(
-    envelope: &EventPayloadEnvelope,
-    key: &str,
-) -> Option<ResourceContentRef> {
+pub(super) fn content_ref(envelope: &EventPayloadEnvelope, key: &str) -> Option<ResourceReference> {
     serde_json::from_value(named_content(envelope, key)?.clone()).ok()
 }
 

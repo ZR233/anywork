@@ -32,7 +32,6 @@ fn file(bytes: &[u8], image: bool) -> FileDelivery {
     FileDelivery {
         resource: ResourceReference::new(
             "pl.studio.resource:test".into(),
-            format!("sha256:{}", hex::encode(Sha256::digest(bytes))),
             bytes.len() as u64,
             if image { "image/png" } else { "text/markdown" }.into(),
         )
@@ -333,7 +332,6 @@ async fn multipart_originals_keys_and_reopen_do_not_resend_but_new_call_does() {
     let video = FileDelivery {
         resource: ResourceReference::new(
             "pl.studio.resource:video".into(),
-            format!("sha256:{}", hex::encode(Sha256::digest(video_bytes))),
             video_bytes.len() as u64,
             "video/mp4".into(),
         )

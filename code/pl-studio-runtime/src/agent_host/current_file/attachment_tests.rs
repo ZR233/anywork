@@ -29,6 +29,66 @@ const THREAD: &str = "attachment-current";
 const MATERIAL: &[u8] = b"complete retained attachment";
 
 #[tokio::test]
+async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
+    use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
+    use any_agent::context::{ResourceReader, content_hash};
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let resources = root.join("resources");
+    std::fs::create_dir(&resources)?;
+    let digest = content_hash(MATERIAL);
+    let key = digest.strip_prefix("sha256:").unwrap();
+    let legacy_file = resources.join(key);
+    std::fs::write(&legacy_file, MATERIAL)?;
+    let legacy_id = format!("{RESOURCE_ID_PREFIX}{key}");
+    let reference = ResourceReference::new(
+        legacy_id.clone(),
+        MATERIAL.len() as u64,
+        "text/plain".into(),
+    )?;
+    let mut document = serde_json::to_value(current_in(
+        Slot::Context,
+        ContextContent::Resource { reference },
+        RuntimeEpoch::new(),
+    ))?;
+    document["schemaVersion"] = 3.into();
+    document["state"]["context"]["records"][0]["content"][0]["reference"] = serde_json::json!({"id": legacy_id, "contentDigest": digest, "byteLen": MATERIAL.len(), "mediaType": "text/plain"});
+    let original = serde_json::to_vec_pretty(&document)?;
+    std::fs::write(root.join(CURRENT_FILE_NAME), &original)?;
+
+    ThreadPersistenceCoordinator::default()
+        .upgrade_current_for_recovery(THREAD, root.to_owned())
+        .await?;
+    let current = file(root)
+        .load()
+        .await?
+        .expect("strict reader can open upgraded Current");
+    assert_eq!(current.schema_version, 4);
+    let contents = current.recovery_contents();
+    let [ContextContent::Resource { reference }] = contents.as_slice() else {
+        anyhow::bail!("expected the restored Current resource");
+    };
+    let key = crate::resource_store::resource_key(reference.id())?;
+    assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
+    assert_eq!(
+        FileResourceStore::new(resources)
+            .read(reference.clone(), Default::default())
+            .await?
+            .as_ref(),
+        MATERIAL,
+    );
+    assert_eq!(std::fs::read(legacy_file)?, MATERIAL);
+    assert_eq!(
+        std::fs::read(
+            root.join("migration-backups/current-resource-uuid-v3/current.original.json")
+        )?,
+        original,
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn location_identity_does_not_require_a_resource_file_on_recovery() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let location = pl_model::runtime::location_attachment_content(
@@ -358,7 +418,6 @@ async fn verified_resources_are_reused_only_for_the_same_reference_and_owner() -
 
     let invalid = ResourceReference::new(
         reference.id().into(),
-        reference.content_digest().into(),
         reference.byte_len() + 1,
         reference.media_type().into(),
     )?;
@@ -426,7 +485,8 @@ async fn opaque_attachments_require_retained_bytes_in_all_recovery_contents() ->
 }
 
 #[tokio::test]
-async fn opaque_attachment_load_rejects_bad_length_digest_and_changed_bytes() -> Result<()> {
+async fn opaque_attachment_load_rejects_wrong_length_missing_identity_and_truncation() -> Result<()>
+{
     let directory = tempfile::tempdir()?;
     let resources = FileResourceStore::new(directory.path().join("resources"));
     let reference = resources
@@ -435,17 +495,15 @@ async fn opaque_attachment_load_rejects_bad_length_digest_and_changed_bytes() ->
     let file = file(directory.path());
     let bad_length = ResourceReference::new(
         reference.id().into(),
-        reference.content_digest().into(),
         reference.byte_len() + 1,
         reference.media_type().into(),
     )?;
-    let bad_digest = ResourceReference::new(
-        reference.id().into(),
-        format!("sha256:{}", "0".repeat(64)),
+    let missing = ResourceReference::new(
+        "pl.studio.resource:0196a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6b".into(),
         reference.byte_len(),
         reference.media_type().into(),
     )?;
-    for wrong in [bad_length, bad_digest] {
+    for wrong in [bad_length, missing] {
         file.save(current_in(
             Slot::Context,
             attachment_content(wrong, AttachmentModality::File)?,
@@ -465,10 +523,10 @@ async fn opaque_attachment_load_rejects_bad_length_digest_and_changed_bytes() ->
     .await?;
     let path = directory.path().join(CURRENT_FILE_NAME);
     let original = std::fs::read(&path)?;
-    // Same byte length, different digest: metadata-only validation cannot detect replacement.
+    // An externally truncated resource must not restore the saved Current.
     std::fs::write(
         asset_path(directory.path(), &reference),
-        vec![b'x'; MATERIAL.len()],
+        vec![b'x'; MATERIAL.len() - 1],
     )?;
     assert!(file.load().await.is_err());
     assert_eq!(std::fs::read(path)?, original);

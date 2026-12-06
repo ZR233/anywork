@@ -82,8 +82,12 @@ pub(crate) fn decode_delivery(encoded: &[u8]) -> Result<ToolDelivery> {
 
 /// Schema 24 is also a staging format for importing a v2 TOML-only session. Its staging writer
 /// already emits current results, while rows from a prior installation encode the original shape.
-pub(crate) fn decode_schema24_delivery(encoded: &str) -> Result<ToolDelivery> {
+pub(crate) fn decode_schema24_delivery(
+    encoded: &str,
+    root: &std::path::Path,
+) -> Result<ToolDelivery> {
     let mut value: Value = serde_json::from_str(encoded)?;
+    crate::resource_migration::rewrite_tree(&mut value, root)?;
     if let Some(output) = value.get("output").and_then(Value::as_object)
         && output.contains_key("result")
     {

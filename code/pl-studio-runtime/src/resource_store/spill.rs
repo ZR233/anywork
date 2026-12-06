@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::{FileResourceStore, ResourceContentRef, ResourceStoreError};
+use super::{FileResourceStore, ResourceReference, ResourceStoreError};
 
 pub(crate) const LEAF_BYTES: usize = 32 * 1024;
 pub(crate) const EVENT_BYTES: usize = 64 * 1024;
@@ -13,7 +13,7 @@ const MIN_SPILL_BYTES: usize = 512;
 pub fn spill_oversized_json_leaves(
     value: &mut Value,
     store: &FileResourceStore,
-) -> Result<Vec<ResourceContentRef>, ResourceStoreError> {
+) -> Result<Vec<ResourceReference>, ResourceStoreError> {
     let mut size = serde_json::to_vec(value)?.len();
     let mut leaves = Vec::new();
     collect_leaves(value, &mut leaves, true);

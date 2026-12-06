@@ -12,14 +12,14 @@ Native 会话严格区分**实时纯内存区**与**持久化及冷启动区**�
 | --- | --- | --- |
 | 执行、上下文与瞬态观察 | 驻留 `Thread` 与最新状态快照 | 运行期在内存推进，模型传输遥测单独发布 |
 | 完整执行检查点与冷页面暂停信息 | 每会话 `current.json` | 异步原子替换，准备新一代执行时读取 |
-| 不可变对话历史与资源引用 | 每会话 Schema 28 `history.sqlite` + 会话 `resources/` | 资源 Write-Ahead 落盘后再由后台写入器原子提交 SQLite，提交后开放查询 |
+| 不可变对话历史与资源引用 | 每会话 `history.sqlite` + 会话 `resources/` | 资源 Write-Ahead 落盘后再由后台写入器原子提交 SQLite，提交后开放查询 |
 | 实际模型调用、费用与性能样本 | 全局 Schema 14 `calls.sqlite`（Native 与 ACP 共用的终态账本） | 经绑定 Agent 身份的统计写端非阻塞受理，后台唯一 writer 记账 |
 
 主循环、输入受理、工具执行与进度使用驻留状态。当前态保存、历史事务和调用账本各自确认提交。时间线观察者从 SQLite 按已提交序号读取和封组。依赖可靠执行意图的操作继续通过 Current 保存边界取得派发授权。
 
 #### 可恢复对象与身份
 
-`current.json` 是完整的 `ThreadCurrent`（schema 3），包含会话身份、保存者运行代次（`runtime_epoch`，UUIDv4）、保存时间、完整逻辑状态以及至多一个暂停态模型调用。正文、context、opaque 载荷、待交付结果、已接纳工具观察和模型已合并流按当前格式内联，冻结工具声明直接保存经校验的 `ToolDefinition`、工具身份和调用策略。持久附件沿用原资源身份、长度、摘要与媒体类型并逐项校验。连接、凭据、锁、取消令牌与活执行句柄从不持久化。当前格式的普通读取一次解析 Core 快照。兼容读取在当前解码失败后识别旧格式。旧会话按 [17.11](./17-studio-storage.md#1711-上下文来源与版本升级) 准备当前表示。
+`current.json` 是完整的 `ThreadCurrent`，包含会话身份、保存者运行代次（`runtime_epoch`，UUIDv4）、保存时间、完整逻辑状态以及至多一个暂停态模型调用。正文、context、opaque 载荷、待交付结果、已接纳工具观察和模型已合并流按当前格式内联，冻结工具声明直接保存经校验的 `ToolDefinition`、工具身份和调用策略。持久附件沿用资源身份、声明长度与上下文媒体类型；恢复只检查资源存在、为常规文件且长度一致，不计算资源摘要。连接、凭据、锁、取消令牌与活执行句柄从不持久化。当前格式的普通读取一次解析 Core 快照，旧格式只在显式维护边界识别并升级，不在当前解码失败后回退。旧会话按 [17.11](./17-studio-storage.md#1711-上下文来源与版本升级) 准备当前表示，资源引用迁移见 [17.26](./17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移)。
 
 透明重试以稳定的 `attempt_id + generation` 标识每次实际调用。模型所有者把终态回执投递给独立调用写入器，重放判断仍使用冻结请求、原错误、已观察副作用和恢复预算。对话恢复继续使用 Current，统计缺口由调用库报告。旧调用用量仅保留已有汇总，费用与明细缺少时保持未知，避免按当前价格重算。
 
@@ -41,12 +41,12 @@ Native 会话严格区分**实时纯内存区**与**持久化及冷启动区**�
 
 <a id="独立追加历史"></a>
 
-## 15.2 独立追加历史（Schema 28）
+## 15.2 独立追加历史
 
-每个 Native Thread 只有一个 Schema 28 `HistoryStore`。`history_store_meta` 保存数据库、Thread 与 schema 身份；`history_events` 是唯一业务表（Schema 28 已移除 `history_bodies` 与 `history_body_chunks`），由数据库触发器禁止更新和删除。`history_events` 由用于稀疏索引的标量列与开放动态字段（`payload_schema` + `payload_json`）构成，数据库不对 `kind` 设枚举 `CHECK`；**`timeline_role`（`0=hidden` / `1=work` / `2=boundary`）是主时间线直接展示与分组隔断的唯一权威标识**。所有外置正文、工具大输出与二进制附件共享唯一的会话级内容寻址物理存储 `FileResourceStore`（`sessions/<thread-key>/resources/<sha256>`）。
+每个 Native Thread 只有一个当前格式的 `HistoryStore`。`history_store_meta` 保存数据库、Thread 与 schema 身份；`history_events` 是唯一业务表，由数据库触发器禁止更新和删除。`history_events` 由用于稀疏索引的标量列与开放动态字段（`payload_schema` + `payload_json`）构成，数据库不对 `kind` 设枚举 `CHECK`；**`timeline_role`（`0=hidden` / `1=work` / `2=boundary`）是主时间线直接展示与分组隔断的唯一权威标识**。所有外置正文、工具大输出与二进制附件共享唯一的会话级物理存储 `FileResourceStore`（`sessions/<thread-key>/resources/<uuid>`）。资源身份独立于内容和媒体类型，每次保留生成新的 UUIDv7，不按内容去重；具体存储与迁移契约见 [资源单一事实源与 UUID 引用迁移](17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移)。
 
-- **唯一 History 写入所有者与 Write-Ahead 落盘顺序**：驻留投影在可靠队列交接对话事实。后台写入器冻结一个就绪前缀，严格遵守 **资源文件落盘（`sync_all` + 原子 `rename`）→ 构造事件 → 校验 → `BEGIN IMMEDIATE` SQLite 事务提交** 顺序。零字节输出以 `None` 表示，不创建空文件。稳定身份与行锚沿用 SQLite 索引；可靠写入失败时保留原批次用于重试，提交水位只在成功后推进。SSH 连接观察可直接向同一个 `HistoryStore` 提交连接边界事件，不经过对话交接队列，也不取得该队列的重试保证。
-- **统一资源引用（`ResourceContentRef`）与 32 KiB / 64 KiB 叶子外置阀门**：通用事件结构不再对整个外层 JSON 做多阶段缩水或双态分流。业务工具的流式大输出（如 `exec` 的 `stdoutRef`/`stderrRef`、`apply_patch` 的 `patchRef`、`native.tool-task.v2` 的 `receiptRef`）直接以 `ResourceContentRef`（`{ resourceId, bytes, mediaType }`）写入事件载荷；通用事件写入边界对任意 JSON 字符串叶子执行 **32 KiB 单叶外置阀门** 与 **64 KiB 单事件聚合护栏**（总长超 64 KiB 时贪心外置剩余 >512 B 字符串叶子），保留外层 JSON 骨架完好。所有引用通过 `read_resource_window` 按 1..=65536 B 窗口按需读取。
+- **唯一 History 写入所有者与 Write-Ahead 落盘顺序**：驻留投影在可靠队列交接对话事实。投影先完成资源引用冲突检查，再变更自身状态。后台写入器冻结一个就绪前缀，严格遵守 **资源文件落盘（`sync_all` + 原子不可覆盖提交）→ 构造事件 → 校验 → `BEGIN IMMEDIATE` SQLite 事务提交** 顺序。零字节命令流以 `None` 表示；显式保留的空文件仍是独立资源。稳定身份与行锚沿用 SQLite 索引；可靠写入失败时保留原批次用于重试，提交水位只在成功后推进。SSH 连接观察可直接向同一个 `HistoryStore` 提交连接边界事件，不经过对话交接队列，也不取得该队列的重试保证。
+- **统一资源引用（`ResourceReference`）与 32 KiB / 64 KiB 叶子外置阀门**：通用事件结构不再对整个外层 JSON 做多阶段缩水或双态分流。业务工具的流式大输出（如 `exec` 的 `stdoutRef`/`stderrRef`、`apply_patch` 的 `patchRef`、`native.tool-task.v2` 的 `receiptRef`）直接以唯一的 `ResourceReference`（`{ resourceId, bytes, mediaType }`）写入事件载荷；通用事件写入边界对任意 JSON 字符串叶子执行 **32 KiB 单叶外置阀门** 与 **64 KiB 单事件聚合护栏**（总长超 64 KiB 时贪心外置剩余 >512 B 字符串叶子），保留外层 JSON 骨架完好。获授权的引用通过 `read_resource_window` 按 1..=65536 B 窗口按需读取。
 - **固定历史切面**：分页、展开、资源可见性核验和导出查询使用 SQLite 短读事务。只读连接可看到后续 WAL 提交，旧分页仍以原水位为上界。
 
 ### 15.2.1 事实、身份与序号
@@ -70,13 +70,13 @@ History 的唯一追加写入者在 `history_events` 中原子保存不可变事
 | Index | `history_events` 固定列 | `seq/event_id` 指定查询切面和事实身份；`kind/timeline_role` 选择分组与边界；`call_id/entity_id` 定位工作成员；时间列给出事件时序；`turn_id/source_id` 支持轮次及来源查询 |
 | Index | 现有原始事件及业务行列 | `query_class/parent_id/original_kind` 选择原始事实；`row_scope/row_key/is_anchor` 定位业务锚与当前行；既有运行、尝试、消息及工具标识保持原查询合同 |
 | Head | `payload_json` 的通用信封 | 公共类型、身份、状态、时间、精确呈现契约与作者可选预览。预览为开放 JSON，通用查询透传 |
-| Data | `payload_json` 与会话 `resources/` | 与作者输出等价的 JSON；大字段与二进制内容统一表达为 `ResourceContentRef`（`{ resourceId: "pl.studio.resource:<sha256>", bytes, mediaType }`），物理字节唯一存于会话 `FileResourceStore` 并通过 `read_resource_window` 按范围读取 |
+| Data | `payload_json` 与会话 `resources/` | 与作者输出等价的 JSON；大字段与二进制内容统一表达为 `ResourceReference`（`{ resourceId: "pl.studio.resource:<uuid>", bytes, mediaType }`），物理字节唯一存于会话 `FileResourceStore` 并通过 `read_resource_window` 按范围读取 |
 
 通用事件格式 `anywork.event/3` 通过列 `payload_schema` 标识。信封含 `contract`、`type`、公共 `meta`、可选 `head` 与 `data`（不再维护平行的正文目录或 `BodyRef`/`inlineText` 双态封装）。呈现契约的版本由作者管理，与事件格式和表版本各自独立。空值、缺少预览、明确清除预览分别表示原业务值、继承可用的已有头和清除头。多个事件各自保留 Data，框架只归并已定义的公共状态。
 
 写入先确定真实索引与元数据，再在事务前将需外置的资源字节按 Write-Ahead 顺序落盘到会话 `FileResourceStore`（`sync_all` + 原子 `rename`），随后执行 32 KiB 叶子外置与 64 KiB 聚合护栏并校验索引/身份一致性，最后在同一 `BEGIN IMMEDIATE` 事务内写入 `history_events`。展示文字可给出短摘要，真实标识与外层 JSON 骨架绝不按显示长度截断。原始生产者、统计锚和内部恢复回执沿用各自契约（`native.tool-task.v2` 始终以隐藏事件落盘 `receiptRef: ResourceContentRef`）。
 
-快照读通过索引限定原会话与序号范围。公开窗口读取接口 `read_resource_window(thread_id, resource_id, offset, max_bytes)` 以 `resourceId` 作为唯一不透明授权标识，由上层结合 `HistoryReader` 可见性查询与会话 `FileResourceStore` 协同鉴权：严格拒绝非法 `resourceId`/路径穿越、跨线程资源以及**仅被 `timeline_role = 0 (hidden)` 事件（如 `native.tool-task.v2.receiptRef`）引用**的资源。`FileResourceStore::read_range` 在首次读取时校验文件 SHA-256 并缓存在共享内存集合中，按 UTF-8 边界对齐（最多回退 3 字节）返回窗口；调用方游标按**实际返回的字节长度**推进。冷读遇到 `< 28` 的旧格式库明确 fail-closed 报告维护需求，升级使用 [持久化维护](17-studio-storage.md#1726-schema-27-到-28-单一事实源与资源引用迁移)；工作组层次与呈现见 [时间线](26-timeline-content.md#264-资源引用分页工作组折叠与单条回退)。
+快照读通过索引限定原会话与序号范围。公开窗口读取接口 `read_resource_window(thread_id, resource_id, offset, max_bytes)` 与整块附件读取共用线程级资源授权解析，汇合实时未刷盘交付、可见历史中的受控引用、显式保留资源事实、附件目录与 ACP 文件回执；物理文件存在本身不授予访问权，任意隐藏载荷或非受控 JSON 中的引用也不传递授权。拒绝未授权、跨线程、非法 UUID 与路径穿越。`FileResourceStore` 只检查路径、常规文件和声明长度，不计算资源摘要、不预读全文；分页直接定位当前窗口，文本按 UTF-8 边界对齐（最多回退 3 字节），调用方游标按**实际返回的字节长度**推进。旧格式库须通过显式 [持久化维护](17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移) 升级，正常读取不回退旧表或旧资源格式；工作组层次与呈现见 [时间线](26-timeline-content.md#264-资源引用分页工作组折叠与单条回退)。
 
 生产者在可靠交接前完成产品事件准备。通用 writer 校验已知格式、公共身份与引用合法性，再按 Write-Ahead 顺序落盘资源并原子追加 `history_events`。未升级的旧格式事件由显式维护入口转换，正常 writer 与冷读统一拒绝。内部回执与外置叶子资源均不属于公开用户附件列表。
 

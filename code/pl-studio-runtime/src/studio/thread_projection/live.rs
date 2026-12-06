@@ -195,6 +195,7 @@ impl LiveProjection {
         let run = self
             .run
             .ok_or_else(|| ProjectionError::History("runtime epoch is not bound".into()))?;
+        let retained_resources = retained_resources(effect)?;
         self.previews.stage_history_model_previews(
             &mut self.placement,
             state,
@@ -249,7 +250,7 @@ impl LiveProjection {
             history_turns: history_turns.into(),
             history_turn_details: Arc::new(history_turn_details),
             history_sources: history_sources(&history_sources_raw).into(),
-            retained_resources: retained_resources(effect)?.into(),
+            retained_resources: retained_resources.into(),
             terminal_turn_id,
             parent_report: None,
             parent_finish: None,

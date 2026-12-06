@@ -49,7 +49,7 @@ mod snapshot;
 pub(in crate::studio) use snapshot::{saved_mode, status, storage_state};
 pub(crate) mod order;
 mod tool_media;
-pub(crate) use tool_media::{delivery_attachments, read_persisted_media};
+pub(crate) use tool_media::{delivery_attachments, persisted_reference};
 mod inputs;
 mod observation_parts;
 mod responses;

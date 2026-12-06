@@ -34,7 +34,7 @@ Future<TimelineFilesPresentation?> acpFileDisplay(
       .read(anyworkClientProvider)
       .readAcpFileDisplay(threadId, displayId);
   if (raw == null || raw.isEmpty) return null;
-  return TimelineFilesPresentation.fromAcpReceipt(
+  return TimelineFilesPresentation.fromPayload(
     jsonDecode(raw) as Map<String, Object?>,
   );
 }

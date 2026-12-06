@@ -138,7 +138,6 @@ impl OutputRetryObligation for ArchiveRepair {
                 call_id: self.call_id.clone(),
                 reference: ResourceReference::new(
                     "pl.test.resource:cold-repair".into(),
-                    format!("sha256:{}", "12".repeat(32)),
                     1,
                     "text/plain".into(),
                 )

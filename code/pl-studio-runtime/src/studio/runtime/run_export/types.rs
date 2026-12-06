@@ -463,7 +463,7 @@ pub struct ExportedBlobV4 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportedContentV4 {
     pub json_pointer: String,
-    pub resource_ref: crate::resource_store::ResourceContentRef,
+    pub resource_ref: crate::resource_store::ResourceReference,
     pub role: Option<ChatContentRole>,
     pub path: String,
     pub byte_length: u64,

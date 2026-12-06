@@ -1,4 +1,4 @@
-//! Injected resource reads with content verification, independent of filesystems and providers.
+//! Injected resource reads with length checks, independent of filesystems and providers.
 use super::{ResourceError, ResourceReference};
 use futures::future::BoxFuture;
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
@@ -7,7 +7,7 @@ pub use tokio_util::sync::CancellationToken;
 
 /// Reads retained binary material. The implementation owns storage and physical location policy.
 pub trait ResourceReader: Send + Sync + fmt::Debug + 'static {
-    /// Reads a complete resource under cancellation; the framework verifies returned bytes.
+    /// Reads a complete resource under cancellation; the framework checks their declared length.
     fn read(
         &self,
         reference: ResourceReference,
@@ -23,7 +23,9 @@ pub trait ResourceReader: Send + Sync + fmt::Debug + 'static {
     ) -> impl Future<Output = Result<VerifiedSource, ResourceReadError>> + Send {
         async move {
             let bytes = self.read(reference.clone(), cancellation).await?;
-            reference.verify(&bytes)?;
+            if bytes.len() as u64 != reference.byte_len() {
+                return Err(ResourceError::LengthMismatch.into());
+            }
             Ok(VerifiedSource::from_verified_reader(
                 reference,
                 std::io::Cursor::new(bytes),
@@ -46,12 +48,7 @@ impl VerifiedSource {
         media_type: String,
         bytes: Arc<[u8]>,
     ) -> Result<Self, ResourceError> {
-        let reference = ResourceReference::new(
-            id,
-            super::content_hash(&bytes),
-            bytes.len() as u64,
-            media_type,
-        )?;
+        let reference = ResourceReference::new(id, bytes.len() as u64, media_type)?;
         Ok(Self::from_verified_reader(
             reference,
             std::io::Cursor::new(bytes),
@@ -73,8 +70,8 @@ impl VerifiedSource {
     pub fn byte_len(&self) -> u64 {
         self.reference.byte_len()
     }
-    pub fn digest(&self) -> &str {
-        self.reference.content_digest()
+    pub fn reference(&self) -> &ResourceReference {
+        &self.reference
     }
     pub fn into_reader(self) -> Pin<Box<dyn AsyncRead + Send + 'static>> {
         self.reader
@@ -135,6 +132,19 @@ impl<T: ResourceReader> ErasedReader for T {
 /// Shareable resource service lease. A prepared model request captures this exact implementation.
 #[derive(Debug, Clone)]
 pub struct ResourceAccess(Arc<dyn ErasedReader>);
+impl PartialEq for ResourceAccess {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_service(other)
+    }
+}
+impl Eq for ResourceAccess {}
+
+impl std::hash::Hash for ResourceAccess {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::ptr::hash(Arc::as_ptr(&self.0).cast::<()>(), state);
+    }
+}
+
 impl ResourceAccess {
     /// Erases an explicitly configured storage reader.
     pub fn new(reader: impl ResourceReader) -> Self {
@@ -148,7 +158,7 @@ impl ResourceAccess {
     /// Reads and verifies binary material before the model adapter can encode it.
     ///
     /// # Errors
-    /// Rejects cancelled reads, unavailable material, and a changed length or digest.
+    /// Rejects cancelled reads, unavailable material, and a changed length.
     pub async fn read(
         &self,
         reference: &ResourceReference,
@@ -162,7 +172,9 @@ impl ResourceAccess {
         if cancellation.is_cancelled() {
             return Err(ResourceReadError::Cancelled);
         }
-        reference.verify(&content)?;
+        if content.len() as u64 != reference.byte_len() {
+            return Err(ResourceError::LengthMismatch.into());
+        }
         Ok(content)
     }
 
@@ -178,8 +190,13 @@ impl ResourceAccess {
             _ = cancellation.cancelled() => return Err(ResourceReadError::Cancelled),
             source = self.0.open_stream(reference.clone(), cancellation.clone()) => source?,
         };
-        if &source.reference != reference {
-            return Err(ResourceError::ContentMismatch.into());
+        if source.reference.id() != reference.id() {
+            return Err(ResourceReadError::Unavailable {
+                source: "resource reader opened a different identity".into(),
+            });
+        }
+        if source.byte_len() != reference.byte_len() {
+            return Err(ResourceError::LengthMismatch.into());
         }
         Ok(source)
     }

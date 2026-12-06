@@ -52,7 +52,7 @@ pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<S
                 let text = match envelope.fields.get("text") {
                     Some(serde_json::Value::String(text)) => text.clone(),
                     Some(reference) => {
-                        let reference: pl_studio_runtime::resource_store::ResourceContentRef =
+                        let reference: pl_studio_runtime::resource_store::ResourceReference =
                             serde_json::from_value(reference.clone())?;
                         let mut text = String::new();
                         let mut offset = 0;
@@ -60,13 +60,14 @@ pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<S
                             let window = runtime
                                 .read_resource_window(
                                     &turn.thread_id,
-                                    &reference.resource_id,
+                                    reference.id(),
                                     offset,
                                     64 * 1024,
                                 )
                                 .await?;
                             ensure!(
-                                window.offset == offset && window.total_bytes == reference.bytes,
+                                window.offset == offset
+                                    && window.total_bytes == reference.byte_len(),
                                 "canonical Final resource window differs from its reference"
                             );
                             let part = window

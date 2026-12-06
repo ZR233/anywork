@@ -52,60 +52,41 @@ impl StudioRuntime {
         thread_id: String,
         attachment_id: String,
     ) -> Result<Vec<u8>> {
-        let (_, agent) = self.attachment_owner(&thread_id)?;
-        if attachment_id.starts_with(RESOURCE_ID_PREFIX) {
-            if matches!(agent.backend, crate::AgentBackend::Acp { .. }) {
-                let resources = self.store.session_resources(&thread_id)?;
-                if let Some(reference) = self
-                    .store
-                    .find_acp_file_display_resource(&thread_id, &attachment_id)
-                    .await?
-                {
-                    let bytes = resources
-                        .read(reference, tokio_util::sync::CancellationToken::new())
-                        .await?;
-                    return Ok(bytes.to_vec());
-                }
-                let history = self.store.open_history_reader(&thread_id).await?;
-                return crate::studio::history_resources::read(
-                    &history,
-                    &resources,
-                    &attachment_id,
-                )
-                .await;
-            }
-            let facts = self.read_thread_state(&thread_id).await?;
-            let mut deliveries = facts.deliveries.to_vec();
-            // A completed delivery leaves the resident snapshot. Read pending effects first:
-            // once the writer releases an effect from this window, its full delivery is already
-            // committed in history. The following history read therefore closes that race.
-            if let Some(handle) = self
-                .session_of(&thread_id)
-                .and_then(|session| session.observed_thread(&thread_id))
-            {
-                for effect in handle.effects().await? {
-                    deliveries.extend(effect.deliveries.iter().cloned());
-                }
-            }
-            let resources = self.store.session_resources(&thread_id)?;
-            // Current and the reliable RAM queue provide still-live deliveries. Historical proof
-            // is an exact resource-entity query, never a scan over unrelated tool originals.
-            if let Some(bytes) = crate::studio::thread_projection::read_persisted_media(
-                &resources,
-                &deliveries,
-                &attachment_id,
-            )
-            .await?
-            {
-                return Ok(bytes);
-            }
-            let history = self.store.open_history_reader(&thread_id).await?;
-            return crate::studio::history_resources::read(&history, &resources, &attachment_id)
-                .await;
+        let thread = self.read_protocol_thread(&thread_id).await?;
+        self.check_thread_read_access(&thread)?;
+        if !attachment_id.starts_with(RESOURCE_ID_PREFIX) {
+            return self
+                .store
+                .read_attachment_bytes(&thread_id, &attachment_id)
+                .await
+                .map(|(bytes, _)| bytes);
         }
-        self.store
-            .read_attachment_bytes(&thread_id, &attachment_id)
-            .await
-            .map(|(bytes, _)| bytes)
+        let reader = match self.store.open_committed_history_reader(&thread_id).await {
+            Ok(reader) => Some(reader),
+            Err(error)
+                if error
+                    .downcast_ref::<crate::StudioError>()
+                    .is_some_and(|error| error.code == crate::StudioErrorCode::NotFound) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let result = crate::timeline::TimelineDataLayer::resolve_resource(
+            &self.store,
+            &self.sessions.downgrade(),
+            reader.as_ref(),
+            &thread_id,
+            &attachment_id,
+        )
+        .await;
+        if let Some(reader) = reader {
+            reader.close().await;
+        }
+        let (resources, reference) = result?;
+        Ok(resources
+            .read(reference, Default::default())
+            .await?
+            .to_vec())
     }
 }

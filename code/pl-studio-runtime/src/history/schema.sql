@@ -1,6 +1,6 @@
 CREATE TABLE history_store_meta (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-    schema_version INTEGER NOT NULL CHECK(schema_version = 28),
+    schema_version INTEGER NOT NULL CHECK(schema_version = 29),
     database_id TEXT NOT NULL UNIQUE,
     thread_id TEXT NOT NULL
 );

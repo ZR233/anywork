@@ -610,11 +610,9 @@ void main() {
   ) async {
     await tester.pumpWidget(timelineContentWindowPreview());
     await tester.pumpAndSettle();
-    final disclosure = find.byKey(
-      StudioDriverKeys.timelineContentOpen('preview-deferred', 'payload'),
-    );
+    final disclosure = find.text('查看正文');
     expect(disclosure, findsOneWidget);
-    final tile = find.descendant(
+    final tile = find.ancestor(
       of: disclosure,
       matching: find.byType(ExpansionTile),
     );
@@ -626,20 +624,24 @@ void main() {
       return ExpansibleController.of(tester.element(title));
     }
 
-    expect(controller().isExpanded, isTrue);
+    expect(controller().isExpanded, isFalse);
     final copy = find.byKey(
-      StudioDriverKeys.timelineContentCopyWindow('preview-deferred', 'payload'),
+      StudioDriverKeys.timelineContentCopyWindow('preview-deferred', 'text'),
     );
+    expect(copy, findsNothing);
+    await tester.tap(disclosure);
+    await tester.pumpAndSettle();
+    expect(controller().isExpanded, isTrue);
     expect(copy, findsOneWidget);
     expect(
       find.descendant(of: copy, matching: find.byIcon(Icons.copy_rounded)),
       findsOneWidget,
     );
-    await tester.tap(find.text('按需查看原文 · 196608 字节'));
+    await tester.tap(disclosure);
     await tester.pumpAndSettle();
     expect(controller().isExpanded, isFalse);
     expect(copy, findsNothing);
-    await tester.tap(find.text('按需查看原文 · 196608 字节'));
+    await tester.tap(disclosure);
     await tester.pumpAndSettle();
     expect(controller().isExpanded, isTrue);
     expect(copy, findsOneWidget);
@@ -668,7 +670,14 @@ void main() {
     expect(copy(4), findsOneWidget);
     expect(find.byIcon(Icons.copy_rounded), findsNWidgets(2));
     expect(find.text('复制'), findsNothing);
-    expect(find.bySemanticsLabel('复制'), findsNWidgets(2));
+    final copyTooltips = find.byTooltip('复制');
+    expect(copyTooltips, findsNWidgets(2));
+    for (var i = 0; i < 2; i++) {
+      expect(
+        tester.getSemantics(copyTooltips.at(i)).getSemanticsData().tooltip,
+        '复制',
+      );
+    }
   });
 
   testWidgets(
@@ -770,7 +779,18 @@ void main() {
       conversationLiveStatusMemberDetailsExpandedPreview(),
     );
     await tester.pump();
-    expect(find.textContaining('[stderr] error:'), findsOneWidget);
+    final stderr = find.text('标准错误');
+    expect(stderr, findsOneWidget);
+    expect(find.textContaining('[stderr] error:'), findsNothing);
+    await tester.tap(stderr);
+    // This live preview has a continuously animated activity indicator.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump();
+    expect(
+      find.textContaining('[stderr] error:', findRichText: true),
+      findsOneWidget,
+    );
     expect(
       find.textContaining('WorkGroupMemberRegistry 匹配分派表', findRichText: true),
       findsOneWidget,

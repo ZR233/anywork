@@ -1,10 +1,10 @@
-//! Schema 28 event envelopes and typed business row heads.
+//! Schema 29 event envelopes and typed business row heads.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{HistoryBusinessRowHead, HistoryError, HistoryEventMeta, HistoryEventRecord, Result};
-use crate::resource_store::ResourceContentRef;
+use crate::resource_store::ResourceReference;
 
 pub const EVENT_SCHEMA: &str = "anywork.event/3";
 
@@ -26,7 +26,7 @@ pub struct EventPayloadEnvelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub receipt_ref: Option<ResourceContentRef>,
+    pub receipt_ref: Option<ResourceReference>,
     /// Named payload fields (e.g. `text`, `arguments`, `result`, `stdoutRef`).
     #[serde(flatten)]
     pub fields: Map<String, Value>,
@@ -75,7 +75,7 @@ pub(super) fn decode_product_payload(payload_json: &str) -> Result<EventPayloadE
             .any(|key| envelope.fields.contains_key(*key))
     {
         return Err(HistoryError::Integrity(
-            "invalid Schema 28 product event contract".into(),
+            "invalid product event contract".into(),
         ));
     }
     Ok(envelope)

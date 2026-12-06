@@ -4,6 +4,7 @@ use crate::history::{HistoryEvent, HistorySourceHead, HistoryTurnHead, HistoryTu
 use crate::studio::runtime::chat_item::{BodyKey, TOOL_RESULT_FIELD};
 use crate::{ExecutionItem, ExecutionShape, ThreadToolState};
 use any_agent::{
+    context::ResourceReference,
     model::ContentBlock,
     thread::{ThreadEffectBatch, ThreadSnapshot, current::RuntimeEpoch},
 };
@@ -127,13 +128,13 @@ pub(super) fn history_sources(sources: &[crate::ChatSourceState]) -> Vec<History
 pub(crate) fn retained_resources(
     effect: &ThreadEffectBatch,
 ) -> Result<Vec<RetainedResourceFact>, ProjectionError> {
-    let mut facts = BTreeMap::new();
+    let mut facts: BTreeMap<_, ResourceReference> = BTreeMap::new();
     let mut retain = |call_id: &str,
                       reference: any_agent::context::ResourceReference|
      -> Result<(), ProjectionError> {
         let key = (call_id.to_owned(), reference.id().to_owned());
         if let Some(old) = facts.get(&key) {
-            if old != &reference {
+            if !old.same_material(&reference) {
                 return Err(ProjectionError::History(
                     "contradictory delivered resource references".into(),
                 ));

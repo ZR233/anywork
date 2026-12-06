@@ -72,11 +72,11 @@ fn model_recovery_notice(value: protocol::ModelRecoveryNotice) -> BridgeModelRec
     }
 }
 
-fn resource_content_ref(value: protocol::ResourceContentRef) -> BridgeResourceContentRef {
+fn resource_content_ref(value: protocol::ResourceReference) -> BridgeResourceContentRef {
     BridgeResourceContentRef {
-        resource_id: value.resource_id,
-        bytes: value.bytes,
-        media_type: value.media_type,
+        resource_id: value.id().into(),
+        bytes: value.byte_len(),
+        media_type: value.media_type().into(),
     }
 }
 

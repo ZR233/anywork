@@ -294,7 +294,7 @@ void main() {
       final artifacts = jsonDecode(
         File('test/fixtures/file_display_rust.json').readAsStringSync(),
       );
-      final receipt = TimelineFilesPresentation.fromAcpReceipt(
+      final receipt = TimelineFilesPresentation.fromPayload(
         (artifacts as List).single['fileDisplay'] as Map<String, Object?>,
       );
       expect(receipt.caption, '交付文件');

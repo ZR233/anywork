@@ -112,12 +112,17 @@ Finder _marker(int number) => find.byKey(
 );
 Finder _groupVerticalScrolls() => find.descendant(
   of: find.byType(CompletionRunView),
-  matching: find.byWidgetPredicate(
-    (widget) =>
-        widget is Scrollable &&
-        (widget.axisDirection == AxisDirection.down ||
-            widget.axisDirection == AxisDirection.up),
-  ),
+  matching: find.byElementPredicate((element) {
+    final widget = element.widget;
+    if (widget is! Scrollable ||
+        axisDirectionToAxis(widget.axisDirection) != Axis.vertical) {
+      return false;
+    }
+    // SelectableText's built-in viewport can exist without scrolling.
+    final state = (element as StatefulElement).state as ScrollableState;
+    final position = state.position;
+    return position.maxScrollExtent > position.minScrollExtent;
+  }),
 );
 
 void main() {

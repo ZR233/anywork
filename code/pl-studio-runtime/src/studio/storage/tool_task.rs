@@ -3,7 +3,7 @@ use any_agent::thread::cold::{DurableToolTask, ProcessCaptureRepair, ProcessCapt
 use any_agent::thread::{ToolDelivery, task::TaskRecord};
 
 use crate::history::{HistoryError, HistoryReader, Result};
-use crate::resource_store::{FileResourceStore, ResourceContentRef};
+use crate::resource_store::{FileResourceStore, ResourceReference};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -52,7 +52,7 @@ pub(crate) fn store_receipt(
     resources: &FileResourceStore,
     task: &TaskRecord,
     delivery: &ToolDelivery,
-) -> anyhow::Result<ResourceContentRef> {
+) -> anyhow::Result<ResourceReference> {
     let bytes = encode_receipt(task, delivery)?;
     resources
         .store_bytes_if_non_empty(&bytes, "application/json")?
@@ -85,13 +85,11 @@ pub(crate) async fn read_by_call(
 
 async fn read_receipt(
     resources: &FileResourceStore,
-    reference: &ResourceContentRef,
+    reference: &ResourceReference,
     call_id: &str,
 ) -> Result<DurableToolTask> {
     use any_agent::context::ResourceReader as _;
-    let reference = reference
-        .to_resource_reference()
-        .map_err(anyhow::Error::from)?;
+    let reference = reference.clone();
     let bytes = resources
         .read(reference, tokio_util::sync::CancellationToken::new())
         .await

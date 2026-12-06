@@ -518,7 +518,7 @@ void main() {
         const revised = '# Requested revision\n\nFrozen revision body.';
         final oldBytes = utf8.encode(old).length;
         final oldRef = ResourceContentRef(
-          resourceId: 'old-plan-document',
+          resourceId: '01930bd0-6100-7000-8000-000000000006',
           bytes: oldBytes,
           mediaType: 'text/markdown',
         );
@@ -667,16 +667,16 @@ void main() {
           () => feed.resourceRequests.isNotEmpty,
           'opening the old receipt requests its frozen body',
         );
-        expect(feed.resourceRequests.single, (
-          threadId: threadId,
-          resourceId: oldRef.resourceId,
-          offset: 0,
-          maxBytes: 64 * 1024,
-        ));
+        final request = feed.resourceRequests.single;
+        expect(request.threadId, threadId);
+        expect(request.resourceId, oldRef.resourceId);
+        expect(request.offset, 0);
+        expect(request.maxBytes, inInclusiveRange(1, 65536));
         expect(historyTab.hitTestable(), findsOneWidget);
         expect(currentTab, findsOneWidget);
         expect(divider, findsOneWidget);
-        expect(body, findsNothing);
+        expect(displayedPlan(), isEmpty);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
         expect(find.descendant(of: sidebar, matching: approve), findsNothing);
 
         await tester.tap(revisedCard);

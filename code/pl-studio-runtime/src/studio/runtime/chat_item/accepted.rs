@@ -466,6 +466,7 @@ mod tests {
             changes,
             SessionMetaLayer::empty("thread").snapshot(),
             32,
+            Default::default(),
         )
         .await?;
         let Some(ConversationEvent::Timeline(TimelinePatch::Reset { items, .. })) =
@@ -510,11 +511,9 @@ mod tests {
             assert_eq!(shown, &public_attachments);
             if *id == "long-message" {
                 let reference = content_ref.as_ref().expect("long visible text is external");
-                assert_eq!(reference.bytes, expected_text.len() as u64);
+                assert_eq!(reference.byte_len(), expected_text.len() as u64);
                 assert!(text.is_empty());
-                let window = feed
-                    .read_resource_window(&reference.resource_id, 0, 1000)
-                    .await?;
+                let window = feed.read_resource_window(reference.id(), 0, 1000).await?;
                 assert!(
                     window
                         .text
