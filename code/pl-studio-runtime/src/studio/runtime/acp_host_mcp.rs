@@ -33,12 +33,15 @@ use super::acp_business::{
     AcpInteractionRun, AcpPlanConfirmation, AcpResources, InteractionStatus,
 };
 use crate::{
+    agent::catalog::MAIN_ROLE_INSTRUCTIONS,
     config::ConfigRuntime,
+    instruction::{render_default_base, trim_agent_skill_guidance},
     thread_assembler::{SessionRuntime, StudioAgentHost},
 };
 use interactions::{Disposition, InteractionCalls};
 
 const SERVER_NAME: &str = "anywork";
+const ACP_INSTRUCTIONS: &str = include_str!("../../prompts/acp.md");
 const MCP_NAME_SEPARATORS: [&str; 6] = ["__", "_", ":", "/", ".", "-"];
 pub(crate) async fn prepare_open(
     owner: &SessionRuntime,
@@ -52,10 +55,23 @@ pub(crate) async fn prepare_open(
     let snapshot = config.read()?;
     let profiles = config.agent_profiles_snapshot()?;
     let host = owner.acp_agent_host(identity, resources, &profiles, selection)?;
+    let delegation_available = host.spawn_enabled()? && !host.spawn_profiles().is_empty();
     let instructions = if let Some(tools) = resources.workspace_tools.get() {
-        workspace_instructions(&snapshot.config.instructions, identity, cwd, tools).await?
+        workspace_instructions(
+            &snapshot.config.instructions,
+            identity,
+            cwd,
+            tools,
+            delegation_available,
+        )
+        .await?
     } else {
-        instructions(&snapshot.config.instructions, identity, cwd)?
+        instructions(
+            &snapshot.config.instructions,
+            identity,
+            cwd,
+            delegation_available,
+        )?
     };
     let caller = identity.agent_id.clone();
     let is_root = identity.parent_agent_id.is_none();
@@ -93,8 +109,9 @@ fn instructions(
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
+    delegation_available: bool,
 ) -> Result<String> {
-    let mut text = instruction_base(config, identity, cwd);
+    let mut text = instruction_base(config, identity, cwd, None, delegation_available);
     let path = std::path::Path::new(cwd);
     let documents = pl_tool::workspace::load_workspace_instruction_documents(
         path,
@@ -110,34 +127,30 @@ fn instruction_base(
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
+    skill_catalog: Option<&pl_tool::skill::SkillCatalog>,
+    delegation_available: bool,
 ) -> String {
     let mut text = format!(
-        "You are an agent managed by anywork. ACP host protocol cwd: {cwd}\nAgent: {}\nRole: {}\n\
-         Both root and child agents must proactively send concise progress updates as ordinary \
-         user-visible ACP messages while working. For a nontrivial task, send an update before \
-         the first tool call and at important findings, phase changes, blockers, and before and \
-         after long operations. Do not leave ongoing work without an informative update for \
-         more than one minute. Each update should use 1-3 natural sentences to explain what is \
-         complete, the important result or blocker, and what comes next; avoid repetitive status \
-         messages or a tool-by-tool transcript. Hidden thoughts do not replace visible progress. \
-         Never reveal hidden reasoning, drafts, or chain of thought. Use normal visible messages, \
-         not Native phase tags or invented commentary/final markers. End with a self-contained \
-         report of actual outcomes, verification, limitations, and unfinished work. \
-         Host tool receipts describe acceptance, not success.\n",
+        "ACP host protocol cwd: {cwd}\nAgent: {}\nRole: {}\n\n{}",
         identity.agent_id,
         if identity.parent_agent_id.is_some() {
             "child"
         } else {
             "root"
         },
+        render_default_base(ACP_INSTRUCTIONS, delegation_available),
     );
     if identity.parent_agent_id.is_none() {
-        text.push('\n');
-        text.push_str(include_str!("../../agent/prompts/main_role.md"));
+        text.push_str("\n\n");
+        text.push_str(&trim_agent_skill_guidance(
+            MAIN_ROLE_INSTRUCTIONS,
+            skill_catalog,
+            delegation_available,
+        ));
     }
     for block in [&config.base_override, &config.developer, &config.user] {
         if !block.trim().is_empty() {
-            text.push('\n');
+            text.push_str("\n\n");
             text.push_str(block);
         }
     }
@@ -159,9 +172,14 @@ async fn workspace_instructions(
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
     tools: &super::acp_workspace_tools::WorkspaceTools,
+    delegation_available: bool,
 ) -> Result<String> {
-    let mut text = instruction_base(config, identity, cwd);
     let binding = &tools.binding;
+    let skill_catalog = binding
+        .skills
+        .as_ref()
+        .map(|(catalog, _)| catalog.snapshot());
+    let mut text = instruction_base(config, identity, cwd, skill_catalog, delegation_available);
     let environment = &binding.environment;
     let files = binding
         .workspace
@@ -169,22 +187,19 @@ async fn workspace_instructions(
         .session_files()
         .context("missing session files")?;
     text.push_str(&format!(
-        "\nACP and its login state run on the Studio host. Host protocol cwd: {cwd}\n\
+        "\nACP and its login state run on the Studio host.\n\
          Business execution domain: workspace (the only registered domain; host is unavailable).\n\
          Business execution target: {}; OS: {}; arch: {}; shell dialect: {}; shell executable: {}\n\
          Business workspace root: {}\n\
          Execution-side session files, relative to that business root:\n\
          scratch: {}\nartifacts: {}\ncommands: {}\nuploads: {}\nPython environment: {}\n\
-         Discover workspace tools through anywork_discover_tools and invoke them in anywork_run_code. \
-         These host tools retain the real execution identity, permissions, captures and cleanup owner. \
+         Workspace host tools retain the real execution identity, permissions, captures and cleanup owner. \
          Do not infer business paths from host cwd or use local tools for an SSH workspace. \
          When presenting or delivering workspace files, reports, exports, or images to the user, proactively call tools.show_files within a single Lua Program so interactive file/image cards appear directly in the timeline without waiting to be asked (do not merely list paths in prose). \
          Use your own image capabilities to inspect local images when available. \
          For an SSH workspace, a remote image path is not a local path. If transfer_file is enabled and authorized, first transfer the image to an authorized Studio host session directory, then inspect the transferred file using your own capabilities. \
          Use tools.exec and the Lua proc functions for directory listing, file reading, and search when enabled. \
-         Absent commands grant no execution capability. Accepted executions remain owned by this instance. \
-         Use anywork_wait to observe events and anywork_task to read the original Program result. \
-         Tool permissions are not an OS sandbox and cannot disable the external agent's own host tools.\n",
+         Absent commands grant no execution capability. Accepted executions remain owned by this instance.\n",
         if binding.remote.is_some() { "SSH" } else { "local" },
         environment.os.as_str(), binding.execution.executor().target_info().arch,
         environment.shell.as_str(), environment.shell_path_display(),
@@ -198,11 +213,10 @@ async fn workspace_instructions(
     )
     .await?;
     append_documents(&mut text, documents);
-    if binding.skills.is_some() {
+    if skill_catalog.is_some() {
         text.push_str(
             "\nDiscover skills_list and skill_view for host skills, including support files. \
-            Use skill_manage in Lua only when present. Unprefixed skill tool names in the index or \
-            documents refer to these host tools, not the external agent's own skill catalog.\n",
+            Use skill_manage in Lua only when present.\n",
         );
         text.push_str(pl_tool::skill::SKILLS_USAGE_INSTRUCTION);
     }
@@ -497,8 +511,7 @@ impl HostMcp {
              A completed Program does not start a new prompt.\n",
         );
         instructions.push_str(
-            "\nDiscover host-managed agent delegation, member queries, report waiting, \
-             interruption and closing with `anywork_discover_tools`. Call the discovered \
+            "\nDiscover available host-managed agent operations with `anywork_discover_tools`. Call the discovered \
              tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
              confirms acceptance; use `tools.wait_agent` and its report cursor to observe \
              the child's actual completion. In Lua, check optional result fields before use; \
@@ -512,10 +525,10 @@ impl HostMcp {
         }
         if self.tools.contains_key("anywork_request_user_input") {
             instructions.push_str(
-                "\nPlan autonomously within the current user's authorization; complexity alone never requires approval. Ask only when a material decision cannot be made within that authorization. Use `anywork_request_user_input` for a necessary local question; do not ask the same decision again. \
-                 Only when approval of the overall proposal is necessary (or explicitly requested), submit a Plan with `anywork_plan_transition`: set `targetState` to \
+                "\nFor a necessary local question, call `anywork_request_user_input`. \
+                 To request overall Plan approval, call `anywork_plan_transition`: set `targetState` to \
                  `awaitingConfirmation` and send Markdown `content` and the current \
-                 `expectedRevision`, explaining why confirmation is necessary. For an internal draft use targetState=drafting without requesting approval. For a design-only request deliver the proposal, not implementation. Submit each interaction once, on its own. A pending \
+                 `expectedRevision`. For an internal draft use targetState=drafting without requesting approval. Submit each interaction once, on its own. A pending \
                  receipt means Studio is showing the card. End this turn and wait for Studio \
                  to notify this session when the user responds. On notification, read \
                  `anywork_interaction_status` with the interaction ID. If submission timed out \
@@ -2492,8 +2505,13 @@ LSP_FIXTURE_HOVER = '{label}'
                         &workspace.host.identity,
                         workspace.root.to_str().context("business root")?,
                         tools,
+                        false,
                     )
                     .await?;
+                    assert!(instructions.contains("## 工作过程与沟通"));
+                    assert!(instructions.contains("## ACP 协议差异"));
+                    assert!(!instructions.contains("## Native 工具与通道"));
+                    assert!(!instructions.contains("{{OUTPUT_CHANNEL_RULE}}"));
                     assert!(!instructions.contains("view_image"));
                     assert!(instructions.contains("tools.show_files"));
                     assert!(instructions.contains("If transfer_file is enabled and authorized"));
@@ -3187,6 +3205,39 @@ return proc.wait(pid)"#;
         shutdown?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result<()> {
+    let root = crate::AgentThreadIdentity {
+        session_id: crate::SessionId::new("session-a")?,
+        agent_id: crate::AgentId::new("agent-root")?,
+        parent_agent_id: None,
+        thread_id: crate::ThreadId::new("thread-root")?,
+    };
+    let child = crate::AgentThreadIdentity {
+        session_id: root.session_id.clone(),
+        agent_id: crate::AgentId::new("agent-child")?,
+        parent_agent_id: Some(root.agent_id.clone()),
+        thread_id: crate::ThreadId::new("thread-child")?,
+    };
+    let config = crate::config::InstructionsConfig {
+        base_override: "base override fixture".into(),
+        developer: "developer fixture".into(),
+        user: "user fixture".into(),
+        ..Default::default()
+    };
+    let root_text = instruction_base(&config, &root, ".", None, false);
+    let child_text = instruction_base(&config, &child, ".", None, false);
+    let root_role = "你是主智能体，担任架构师和项目负责人";
+    assert!(root_text.contains(root_role));
+    assert!(!child_text.contains(root_role));
+    for text in [root_text, child_text] {
+        assert!(text.contains("## 工作过程与沟通"));
+        assert!(text.ends_with("\n\nbase override fixture\n\ndeveloper fixture\n\nuser fixture"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

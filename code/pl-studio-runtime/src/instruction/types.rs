@@ -259,7 +259,8 @@ impl InstructionSnapshot {
             || self
                 .base
                 .content
-                .contains(super::assembler::DELEGATION_START_MARKER.trim_start_matches('\n'));
+                .lines()
+                .any(|line| line == super::assembler::DELEGATION_HEADING);
         let base = super::assembler::model_base_block(instructions, wire_api, delegation_available);
         if self.base == base {
             return false;

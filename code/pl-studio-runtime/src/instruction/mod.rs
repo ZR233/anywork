@@ -12,6 +12,7 @@ mod snapshot;
 mod types;
 
 pub use assembler::InstructionAssembler;
+pub(crate) use assembler::{render_default_base, trim_agent_skill_guidance};
 pub(crate) use migration::{
     discard_frozen_remote_project_documents, migrate_saved_representation, saved_mode_instruction,
 };

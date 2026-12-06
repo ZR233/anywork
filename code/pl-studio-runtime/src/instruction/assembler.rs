@@ -2,6 +2,7 @@ use crate::Result;
 use pl_model::{model::ModelDefinition, protocol::WireApi};
 
 use crate::config::InstructionsConfig;
+use pl_tool::skill::SkillCatalog;
 use pl_tool::workspace::WorkspaceInstructions;
 use pl_tool::workspace::load_workspace_instruction_documents;
 
@@ -11,11 +12,13 @@ use super::{
 };
 
 const DEFAULT_BASE_INSTRUCTIONS: &str = include_str!("../prompts/system.md");
+const NATIVE_INSTRUCTIONS: &str = include_str!("../prompts/native.md");
+const DELEGATION_INSTRUCTIONS: &str = include_str!("../prompts/delegation.md");
 const OUTPUT_CHANNEL_PLACEHOLDER: &str = "{{OUTPUT_CHANNEL_RULE}}";
 const NATIVE_PHASES_CHANNEL_RULE: &str = "输出通道：在发起 `run_code`、`task` 等工具调用的同一轮回复中，直接以正常可见文本输出过程说明（支持原生 `phase` 的模型分别使用 `commentary` 与 `final_answer` 通道），不要输出字面 `<commentary>` 或 `<final>` 标签，也不要把过程说明作为无工具调用的独立结束回复发出；隐藏推理留在内部。";
 const TAGGED_TEXT_CHANNEL_RULE: &str = "输出通道：在发起工具调用的同轮或过程阶段使用 `<commentary>...</commentary>` 包裹过程说明，仅在全部完成准备收尾时使用 `<final>...</final>` 包裹最终答复；隐藏推理留在内部。";
-pub(super) const DELEGATION_START_MARKER: &str = "\n子代理协作（跨角色合同）：";
-const DELEGATION_END_MARKER: &str = "\n## 增量验证建议";
+// Recognizes already frozen built-in bases when rebinding the model, not a trim boundary.
+pub(super) const DELEGATION_HEADING: &str = "子代理协作（跨角色合同）：";
 pub struct InstructionAssembler;
 
 impl InstructionAssembler {
@@ -39,19 +42,11 @@ impl InstructionAssembler {
             user: Vec::new(),
         };
 
-        let has_project_comm = request
-            .skill_catalog
-            .and_then(|catalog| catalog.find("project-communication"))
-            .is_some();
-        let has_subagent_workflow = request
-            .skill_catalog
-            .and_then(|catalog| catalog.find("subagent-workflow"))
-            .is_some();
+        let skills_enabled = request.skills.is_some_and(|skills| skills.enabled);
         let agent_instructions = match agent.identity().origin {
             crate::agent::definition::AgentDefinitionOrigin::Builtin => trim_agent_skill_guidance(
                 agent.instructions(),
-                has_project_comm,
-                has_subagent_workflow,
+                request.skill_catalog.filter(|_| skills_enabled),
                 request.delegation_available,
             ),
             _ => agent.instructions().to_owned(),
@@ -88,7 +83,7 @@ impl InstructionAssembler {
                 &config.developer,
             );
         }
-        if request.skills.is_some_and(|skills| skills.enabled) {
+        if skills_enabled {
             snapshot.push_developer(
                 InstructionSource::new(InstructionSourceKind::Skills, "skills"),
                 pl_tool::skill::SKILLS_USAGE_INSTRUCTION,
@@ -159,22 +154,29 @@ fn render_builtin_base(wire_api: WireApi, delegation_available: bool) -> String 
         WireApi::Responses => NATIVE_PHASES_CHANNEL_RULE,
         WireApi::ChatCompletions | WireApi::GeminiGenerateContent => TAGGED_TEXT_CHANNEL_RULE,
     };
-    let rendered = DEFAULT_BASE_INSTRUCTIONS
-        .trim()
-        .replace(OUTPUT_CHANNEL_PLACEHOLDER, channel_rule);
-    if delegation_available {
-        rendered
-    } else {
-        trim_base_delegation_contract(&rendered)
-    }
+    let native = NATIVE_INSTRUCTIONS.replace(OUTPUT_CHANNEL_PLACEHOLDER, channel_rule);
+    render_default_base(&native, delegation_available)
 }
 
-fn trim_agent_skill_guidance(
+pub(crate) fn render_default_base(backend: &str, delegation_available: bool) -> String {
+    let mut blocks = vec![DEFAULT_BASE_INSTRUCTIONS.trim()];
+    if delegation_available {
+        blocks.push(DELEGATION_INSTRUCTIONS.trim());
+    }
+    blocks.push(backend.trim());
+    blocks.join("\n\n")
+}
+
+pub(crate) fn trim_agent_skill_guidance(
     instructions: &str,
-    has_project_comm: bool,
-    has_subagent_workflow: bool,
+    skill_catalog: Option<&SkillCatalog>,
     delegation_available: bool,
 ) -> String {
+    let model_can_invoke = |name| {
+        skill_catalog
+            .and_then(|catalog| catalog.find(name))
+            .is_some_and(|skill| skill.invocation.model_invocable)
+    };
     instructions
         .split("\n\n")
         .filter(|para| {
@@ -182,10 +184,12 @@ fn trim_agent_skill_guidance(
             if trimmed.is_empty() {
                 return false;
             }
-            if !has_project_comm && trimmed.contains("`project-communication`") {
+            if !model_can_invoke("project-communication")
+                && trimmed.contains("`project-communication`")
+            {
                 return false;
             }
-            if (!delegation_available || !has_subagent_workflow)
+            if (!delegation_available || !model_can_invoke("subagent-workflow"))
                 && trimmed.contains("`subagent-workflow`")
             {
                 return false;
@@ -194,17 +198,6 @@ fn trim_agent_skill_guidance(
         })
         .collect::<Vec<_>>()
         .join("\n\n")
-}
-
-fn trim_base_delegation_contract(base: &str) -> String {
-    let Some(start) = base.find(DELEGATION_START_MARKER) else {
-        return base.to_string();
-    };
-    let Some(rel_end) = base[start..].find(DELEGATION_END_MARKER) else {
-        return base.to_string();
-    };
-    let end = start + rel_end;
-    format!("{}{}", &base[..start], &base[end..])
 }
 
 fn add_project_documents(
@@ -248,6 +241,69 @@ mod tests {
     };
 
     #[test]
+    fn model_invocation_policy_controls_root_skill_requirements() {
+        let model = ModelDefinition::compatible("gpt-6-luna");
+        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let enabled = SkillsConfig::default();
+        let assemble = |skill_catalog| {
+            InstructionAssembler::assemble(InstructionAssemblyRequest {
+                instructions: None,
+                skills: Some(&enabled),
+                skill_catalog,
+                agent: &agent,
+                mode: None,
+                model: &model,
+                workspace_root: dir.path(),
+                current_dir: dir.path(),
+                workspace_documents: None,
+                delegation_preference: None,
+                non_interactive: false,
+                delegation_available: true,
+            })
+            .unwrap()
+            .trusted_text()
+        };
+        let names = ["project-communication", "subagent-workflow"];
+        let catalog = |model_invocable| SkillCatalog {
+            project_dir: dir.path().join(".agents/skills"),
+            skills: names
+                .into_iter()
+                .map(|name| SkillMetadata {
+                    name: name.into(),
+                    description: "A skill with explicit invocation policy".into(),
+                    category: None,
+                    platforms: Vec::new(),
+                    source: SkillSourceKind::Project,
+                    path: dir.path().join(name).join("SKILL.md"),
+                    provider_id: SkillProviderId::new("fixture").unwrap(),
+                    invocation: SkillInvocationPolicy {
+                        model_invocable,
+                        user_invocable: true,
+                    },
+                    resource_base: SkillResourceBase::Directory {
+                        path: dir.path().join(name),
+                    },
+                })
+                .collect(),
+            warnings: Vec::new(),
+            complete: true,
+        };
+        let user_only_catalog = catalog(false);
+        let model_catalog = catalog(true);
+        let user_only = assemble(Some(&user_only_catalog));
+        let model_invocable = assemble(Some(&model_catalog));
+        assert_eq!(user_only, assemble(None));
+        for name in names {
+            assert!(!user_only.contains(&format!("`{name}`")));
+            assert!(model_invocable.contains(&format!("`{name}`")));
+        }
+        assert!(user_only.contains("所有具体工程调查、编码、重构"));
+        assert!(user_only.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
+        assert!(user_only.contains("给子智能体目标、已定契约、范围、停止条件"));
+    }
+
+    #[test]
     fn assembler_trims_unavailable_skills_delegation_and_marks_non_interactive_cli() {
         let model = ModelDefinition::compatible("gpt-6-luna");
         let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio).unwrap();
@@ -268,12 +324,14 @@ mod tests {
         })
         .unwrap();
         assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
-        assert!(snapshot.base.content.contains("## 增量验证建议"));
+        assert!(snapshot.base.content.contains("## 分阶段验证与证据"));
         assert!(snapshot.base.content.contains("## 工作过程与沟通"));
         assert!(!snapshot.base.content.contains(OUTPUT_CHANNEL_PLACEHOLDER));
         let text = snapshot.trusted_text();
         assert!(!text.contains("`project-communication`"));
         assert!(!text.contains("`subagent-workflow`"));
+        assert!(text.contains("所有具体工程调查、编码、重构"));
+        assert!(text.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
         assert!(text.contains("non-interactive CLI (`anywk exec`)"));
         assert!(
             !snapshot
@@ -331,6 +389,13 @@ mod tests {
         let first = assemble(&empty);
         let second = assemble(&with_unrelated_skill);
         assert_eq!(first.trusted_text(), second.trusted_text());
+        assert!(
+            first
+                .base
+                .content
+                .lines()
+                .any(|line| line == DELEGATION_HEADING)
+        );
         let skill_block = first
             .developer
             .iter()
@@ -413,5 +478,16 @@ mod tests {
                 .content
                 .contains("不要输出字面 `<commentary>` 或 `<final>` 标签")
         );
+        // A frozen base from before the prompt assets were split.
+        snapshot.base.content =
+            "旧基础\n子代理协作（跨角色合同）：\n- 旧合同\n\n## 增量验证建议".into();
+        assert!(snapshot.rebind_model_base("", WireApi::ChatCompletions));
+        assert!(
+            snapshot
+                .base
+                .content
+                .contains(DELEGATION_INSTRUCTIONS.trim())
+        );
+        assert!(snapshot.base.content.contains(TAGGED_TEXT_CHANNEL_RULE));
     }
 }

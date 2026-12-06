@@ -35,13 +35,13 @@ use crate::mode::{
 };
 use crate::workflow_tool::WorkflowStateKind;
 
-pub const PROMPT: &str = "遵循当前工作流快照中的阶段、完成条件和允许的转换。通过 workflow_transition 推进阶段，最新宿主状态在压缩或恢复后继续有效。需要规划时先进入 planning；默认自主推进，只有必须由用户决定的事项才发起阻塞交互。";
+pub const PROMPT: &str = "遵循当前工作流快照中的阶段、完成条件和允许的转换。通过 workflow_transition 推进阶段，最新宿主状态在压缩或恢复后继续有效。需要规划时先进入 planning；默认自主组织推进，只有必须由用户决定的事项才发起阻塞交互。阶段决定流程深度，不改变角色职责；主智能体组织工程执行与独立验收，不亲自补做。";
 
 const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "triage",
         title: "需求评估",
-        instructions: "核实当前用户目标、约束、已有授权与现场。小任务直接处理；复杂、跨模块或需探索的任务进入 planning。复杂度只决定规划深度，不决定是否询问用户。仅要求分析或方案时不得推定实施授权。",
+        instructions: "核实当前用户目标、约束、已有授权与现场。小任务进入 simple 轻量委派；复杂、跨模块或需探索的任务进入 planning。复杂度只决定规划深度，不决定是否询问用户，也不取消角色分工。仅要求分析或方案时不得推定实施授权。",
         completion_criteria: &[
             "已核实任务目标、范围、授权与关键约束。",
             "已根据任务复杂度和交付类型选择 simple 或 planning。",
@@ -51,7 +51,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "simple",
         title: "直接处理",
-        instructions: "在用户授权范围内直接检查、处理和必要验证。发现复杂度或设计问题需要重新规划时保留现场并进入 planning；未决重要授权仅暂停受影响工作。用户只要求分析时交付分析，不实施。",
+        instructions: "在用户授权范围内轻量组织交付：工程任务交给合适执行者，开发只做快速检查和必要关键逻辑验证，整体完成后交独立验收者运行相关测试，条件允许时验证实际操作。主智能体根据报告与证据判断完成，不因任务小而亲自执行或省略独立验收。发现复杂度或设计问题时保留现场并进入 planning；未决授权只暂停受影响工作。只要求分析时交付分析，不实施。",
         completion_criteria: &["已完成用户要求的交付与适用验证，或因需重新规划转入 planning。"],
         kind: WorkflowStateKind::Atomic,
     },
@@ -78,7 +78,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "working",
         title: "执行实现",
-        instructions: "在当前用户授权与适用方案内自主实施或协调子智能体。日常实现调整、编译测试修复和授权范围内的设计改进无需重新确认。需要重新规划时保留现场、暂停受影响改动并退回 planning；只有改变重要目标、已确认取舍或超出授权时才询问。需要同步设计时进入 editing_documents。",
+        instructions: "在当前用户授权与适用方案内委派执行者实施。默认开发仅做受影响范围的快速静态／编译检查和必要关键逻辑黑箱验证，不让各成员重复完整验收。日常调整、修复和授权内设计改进无需重新确认。需要重新规划时保留现场、暂停受影响改动并退回 planning；只有改变重要目标、已确认取舍或超出授权时才询问。需要同步设计时进入 editing_documents。",
         completion_criteria: &[
             "实施和局部验证已完成，改动归属及实际版本清晰；或已保留现场并进入适用返工阶段。",
         ],
@@ -87,7 +87,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "integrating",
         title: "集成验证",
-        instructions: "核对修改、构建/生成产物、跨层依赖与联调证据。实现缺陷退回 working，文档偏差退回 editing_documents，整体方案需调整退回 planning。授权范围内自主解决，不因阶段回退或技术调整重复确认。",
+        instructions: "由明确执行者完成必要整合、生成和接口适配，交付稳定版本、差异与已有检查证据，准备整体独立验收；不默认提前重复整套测试。实现缺陷退回 working，文档偏差退回 editing_documents，整体方案需调整退回 planning。授权范围内自主解决，不因阶段回退或技术调整重复确认。",
         completion_criteria: &[
             "整合和适用联调证据有效，具备整体验收条件；或已明确返工目标并保留证据。",
         ],
@@ -96,7 +96,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "reviewing",
         title: "复核验收",
-        instructions: "依据当前用户目标、约束、明确决策与适用方案核对实际版本、差异和验证结果。存在适用于当前任务的 Plan 时读取最新正文；不存在不强制创建。委派审查时交代同一验收依据。发现缺陷进入适用返工阶段，仅实质未授权改变才请求用户决定。",
+        instructions: "将整体稳定交付交给独立验收者，依据当前目标、约束和适用方案检查实际差异、运行改动相关测试，条件允许且有价值时实际操作相关功能并取证。存在适用 Plan 时读取最新正文；不存在不强制创建。主智能体接收版本、结果、限制和关键证据作判断，不自行执行验收。发现缺陷交执行者返修，复验失效或受影响部分，仅实质未授权改变才请求用户决定。",
         completion_criteria: &[
             "已根据当前用户目标与适用方案完成或指导逐项审查。",
             "关键验证结果、实际完成情况与资源回收真实明确。",

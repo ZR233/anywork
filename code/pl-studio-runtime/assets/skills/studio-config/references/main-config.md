@@ -420,7 +420,13 @@ project instructions, see [other configuration](other-config.md).
 `[instructions]` accepts `base_override`, `developer`, `user` (strings, default
 empty), `project_doc_max_bytes` (default `65536`) and
 `project_doc_fallback_filenames` (string array, default `[]`). `base_override`
-replaces the model base instructions. `developer` names a trusted configuration
+replaces the Native model base instructions. ACP has no Native model template:
+it keeps the shared host guidance and ACP-specific protocol instructions, then
+appends nonempty `base_override`, `developer` and `user` configuration blocks.
+Built-in Native and ACP guidance shares role, communication, delegation and
+verification semantics; backend-specific blocks only describe their tool,
+channel and runtime differences. This does not replace the external ACP service's
+own system prompt or disable its own tools. `developer` names a trusted configuration
 source, not a guarantee of the role sent to every provider. Project documents
 remain user context. Do not edit protocol/account capabilities to force a prompt
 role.

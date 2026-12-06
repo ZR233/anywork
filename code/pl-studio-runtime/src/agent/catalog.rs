@@ -14,6 +14,8 @@ use super::definition::{
 static CATALOG: OnceLock<std::result::Result<Vec<BuiltinAgentDefinition>, AgentCatalogError>> =
     OnceLock::new();
 
+pub(crate) const MAIN_ROLE_INSTRUCTIONS: &str = include_str!("prompts/main_role.md");
+
 const MAIN_INSTRUCTIONS: &str = concat!(
     include_str!("prompts/main_role.md"),
     "\n",
