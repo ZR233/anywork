@@ -229,6 +229,7 @@ fn query_rejection(rejection: QueryRejection) -> ApiError {
 pub(crate) struct ProductTopicQuery {
     pub(crate) topic: String,
     pub(crate) workspace_id: Option<String>,
+    pub(crate) session_id: Option<String>,
     pub(crate) root_thread_id: Option<String>,
     pub(crate) host_thread_id: Option<String>,
     pub(crate) scope: Option<String>,
@@ -249,6 +250,9 @@ pub(crate) fn parse_product_topic(
         "projectDirectory" => StudioProductTopic::ProjectDirectory,
         "threadDirectory" => StudioProductTopic::ThreadDirectory,
         "agentDirectory" => StudioProductTopic::AgentDirectory,
+        "sessionAgents" => StudioProductTopic::SessionAgents {
+            session_id: query.session_id.clone().unwrap_or_default(),
+        },
         "settingsConfig" => StudioProductTopic::SettingsConfig,
         "modelCatalog" => StudioProductTopic::ModelCatalog,
         "recovery" => StudioProductTopic::Recovery,
@@ -299,43 +303,31 @@ pub(crate) fn parse_product_topic(
         }
     };
     let has_mcp_scope = query.scope.is_some() || query.ssh_alias.is_some();
-    match (
-        &topic,
+    let expected_scopes = match &topic {
+        StudioProductTopic::Skills { .. } => [true, false, false, false, false, false],
+        StudioProductTopic::SessionCosts { .. } => [false, true, false, false, false, false],
+        StudioProductTopic::ChildInteractions { .. } => [false, false, true, false, false, false],
+        StudioProductTopic::McpCatalog { .. } => [false, false, false, true, false, false],
+        StudioProductTopic::ThreadMcp { .. } | StudioProductTopic::ThreadLsp { .. } => {
+            [false, false, false, false, true, false]
+        }
+        StudioProductTopic::SessionAgents { .. } => [false, false, false, false, false, true],
+        _ => [false; 6],
+    };
+    let query_scopes = [
         query.workspace_id.is_some(),
         query.root_thread_id.is_some(),
         query.host_thread_id.is_some(),
         has_mcp_scope,
         query.thread_id.is_some(),
-    ) {
-        (StudioProductTopic::Skills { .. }, true, false, false, false, false) => {}
-        (StudioProductTopic::SessionCosts { .. }, false, true, false, false, false) => {}
-        (StudioProductTopic::ChildInteractions { .. }, false, false, true, false, false) => {}
-        (StudioProductTopic::McpCatalog { .. }, false, false, false, true, false) => {}
-        (StudioProductTopic::ThreadMcp { .. }, false, false, false, false, true) => {}
-        (StudioProductTopic::ThreadLsp { .. }, false, false, false, false, true) => {}
-        (
-            StudioProductTopic::Skills { .. }
-            | StudioProductTopic::SessionCosts { .. }
-            | StudioProductTopic::ChildInteractions { .. }
-            | StudioProductTopic::McpCatalog { .. }
-            | StudioProductTopic::ThreadMcp { .. }
-            | StudioProductTopic::ThreadLsp { .. },
-            _,
-            _,
-            _,
-            _,
-            _,
-        ) => {
-            return Err(invalid(
-                "scoped product topic requires only its matching scope parameters",
-            ));
-        }
-        (_, false, false, false, false, false) => {}
-        _ => {
-            return Err(invalid(
-                "global product topics do not accept scope parameters",
-            ));
-        }
+        query.session_id.is_some(),
+    ];
+    if query_scopes != expected_scopes {
+        return Err(invalid(if expected_scopes.iter().any(|present| *present) {
+            "scoped product topic requires only its matching scope parameters"
+        } else {
+            "global product topics do not accept scope parameters"
+        }));
     }
     if topic.validate().is_err() {
         return Err(invalid("product topic scope must be a non-empty identity"));

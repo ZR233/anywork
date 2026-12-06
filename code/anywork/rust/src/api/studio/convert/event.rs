@@ -208,6 +208,15 @@ fn bridge_child_interactions_state(
     })
 }
 
+fn bridge_session_agents(
+    state: pl_studio_runtime::StudioSessionAgentsState,
+) -> BridgeSessionAgentsState {
+    BridgeSessionAgentsState {
+        session_id: state.session_id,
+        directory: bridge_agent_directory(state.directory.state),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,14 +331,5 @@ mod tests {
         };
         assert!(invalid.validate_scope().is_err());
         Ok(())
-    }
-}
-
-fn bridge_session_agents(
-    state: pl_studio_runtime::StudioSessionAgentsState,
-) -> BridgeSessionAgentsState {
-    BridgeSessionAgentsState {
-        session_id: state.session_id,
-        directory: bridge_agent_directory(state.directory.state),
     }
 }
