@@ -1665,6 +1665,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statisticsSamples => '样本数';
 
   @override
+  String get statisticsInputTokens => '输入词元数';
+
+  @override
+  String get statisticsCacheReadTokens => '缓存读取词元数';
+
+  @override
+  String get statisticsCacheWriteTokens => '缓存写入词元数';
+
+  @override
+  String get statisticsTotalTokens => '总词元数';
+
+  @override
   String get statisticsOutputTokens => '输出词元数';
 
   @override

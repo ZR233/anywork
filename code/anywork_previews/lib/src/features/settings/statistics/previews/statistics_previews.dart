@@ -52,6 +52,19 @@ Widget statisticsPaginationZhWidePreview() => statisticsPaginationPreview();
 )
 Widget statisticsPaginationZhCompactPreview() => statisticsPaginationPreview();
 
+@Preview(
+  name: '调用记录 · AGY 词元明细',
+  group: 'Settings · Statistics',
+  size: Size(1320, 900),
+)
+Widget statisticsUsageDetailsPreview() => accountPreviewHost(
+  (_) => _StatisticsScenario(
+    initialSection: StatisticsSection.history,
+    snapshot: statisticsUsageSnapshot(),
+  ),
+  scenarioIdentity: 'statistics-usage-details',
+);
+
 Widget statisticsServiceTiersPreview({Locale locale = const Locale('zh')}) =>
     accountPreviewHost(
       (_) => const _StatisticsScenario(),
@@ -133,15 +146,21 @@ List<StatisticsSample> _filteredPreviewHistory(
 
 /// Only fixture interaction state lives here; all layout is the production View.
 class _StatisticsScenario extends StatefulWidget {
-  const _StatisticsScenario();
+  const _StatisticsScenario({
+    this.initialSection = StatisticsSection.summaries,
+    this.snapshot,
+  });
+
+  final StatisticsSection initialSection;
+  final StatisticsSnapshot? snapshot;
 
   @override
   State<_StatisticsScenario> createState() => _StatisticsScenarioState();
 }
 
 class _StatisticsScenarioState extends State<_StatisticsScenario> {
-  final _snapshot = statisticsServiceTierSnapshot();
-  StatisticsSection _section = StatisticsSection.summaries;
+  late final _snapshot = widget.snapshot ?? statisticsServiceTierSnapshot();
+  late StatisticsSection _section = widget.initialSection;
   int _summaryPageIndex = 0;
   int _historyPageIndex = 0;
   String? _model;

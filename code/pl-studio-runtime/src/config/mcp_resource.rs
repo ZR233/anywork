@@ -99,6 +99,7 @@ struct ScopeResourceState {
     revision: u64,
     scan: ScopedMcpScan,
     authorization: any_agent::tool::opaque::ToolAuthorization,
+    authority_updates: watch::Sender<u64>,
     updates: Arc<watch::Sender<u64>>,
 }
 
@@ -109,6 +110,7 @@ impl ScopeResourceState {
             revision: 1,
             scan,
             authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
+            authority_updates: watch::Sender::new(1),
             updates: Arc::new(updates),
         }
     }
@@ -189,6 +191,15 @@ impl McpCatalogResource {
         self.with_scope(paths, models, scope, |state| {
             (state.snapshot(scope), state.updates.subscribe())
         })
+    }
+
+    /// Observe commits that replace or revoke the effective authority for a loaded scope.
+    pub(crate) fn subscribe_authority(&self, scope: &McpScope) -> Option<watch::Receiver<u64>> {
+        self.scopes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(scope)
+            .map(|state| state.authority_updates.subscribe())
     }
 
     fn with_scope<T>(
@@ -337,9 +348,9 @@ impl McpCatalogResource {
                 }
                 Entry::Occupied(entry) => {
                     let state = entry.into_mut();
-                    if state.scan.effective_servers != scan.effective_servers
-                        || !state.authorization.is_active()
-                    {
+                    let authority_changed = state.scan.effective_servers != scan.effective_servers
+                        || !state.authorization.is_active();
+                    if authority_changed {
                         affected_scopes.push(scope.clone());
                         state.authorization.revoke();
                         state.authorization = any_agent::tool::opaque::ToolAuthorization::unique();
@@ -349,6 +360,11 @@ impl McpCatalogResource {
                         state.revision = state.revision.saturating_add(1);
                         state.scan = scan;
                         notifications.push((state.updates.clone(), state.revision));
+                    }
+                    if authority_changed {
+                        state
+                            .authority_updates
+                            .send_modify(|revision| *revision += 1);
                     }
                 }
             }
@@ -370,6 +386,9 @@ impl McpCatalogResource {
                         })
                     {
                         state.authorization.revoke();
+                        state
+                            .authority_updates
+                            .send_modify(|revision| *revision += 1);
                         affected_scopes.push(scope.clone());
                     }
                     if required == Some(&scope) {
@@ -1912,6 +1931,11 @@ mod tests {
         let old_host = authority(&McpScope::Host);
         let old_inherited = authority(&inherited);
         let independent = authority(&overridden);
+        let mut host_updates = resource.subscribe_authority(&McpScope::Host).unwrap();
+        let mut inherited_updates = resource.subscribe_authority(&inherited).unwrap();
+        let independent_updates = resource.subscribe_authority(&overridden).unwrap();
+        let host_revision = *host_updates.borrow_and_update();
+        let inherited_revision = *inherited_updates.borrow_and_update();
         let path = resolve_document_path(&paths, receipt.document.as_ref().unwrap()).unwrap();
 
         fs::write(
@@ -1924,6 +1948,9 @@ mod tests {
         resource.adopt_scan(&paths, &config.models, &McpScope::Host)?;
         assert_eq!(authority(&McpScope::Host), old_host);
         assert!(old_host.is_active() && old_inherited.is_active() && independent.is_active());
+        assert!(!host_updates.has_changed().unwrap());
+        assert!(!inherited_updates.has_changed().unwrap());
+        assert!(!independent_updates.has_changed().unwrap());
 
         // Only adopt Host here: inherited authority must expire before its own later scan.
         fs::write(&path, document("https://replacement.example/mcp"))?;
@@ -1931,6 +1958,14 @@ mod tests {
         assert!(!old_host.is_active() && !old_inherited.is_active());
         assert!(independent.is_active());
         assert_eq!(authority(&overridden), independent);
+        assert!(host_updates.has_changed().unwrap());
+        assert!(inherited_updates.has_changed().unwrap());
+        assert!(!independent_updates.has_changed().unwrap());
+        assert_eq!(*host_updates.borrow_and_update(), host_revision + 1);
+        assert_eq!(
+            *inherited_updates.borrow_and_update(),
+            inherited_revision + 1
+        );
 
         resource.adopt_scan(&paths, &config.models, &inherited)?;
         let snapshot = resource.resolve_thread_mcp_snapshot(
@@ -1943,6 +1978,12 @@ mod tests {
         )?;
         assert!(snapshot.authorization.is_active());
         assert_ne!(snapshot.authorization, old_inherited);
+        assert_eq!(
+            *inherited_updates.borrow_and_update(),
+            inherited_revision + 2
+        );
+        assert!(!host_updates.has_changed().unwrap());
+        assert!(!independent_updates.has_changed().unwrap());
         assert_eq!(
             snapshot.servers["shared"].server.config.url.as_deref(),
             Some("https://replacement.example/mcp")

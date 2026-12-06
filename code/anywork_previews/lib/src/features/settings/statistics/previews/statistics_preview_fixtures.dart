@@ -80,6 +80,84 @@ StatisticsSnapshot statisticsServiceTierSnapshot() {
   );
 }
 
+/// Synthetic ledger projections for the AGY usage preview and its widget test.
+StatisticsSnapshot statisticsUsageSnapshot() {
+  StatisticsSample sample({
+    required String callId,
+    required int minute,
+    required int calls,
+    required int output,
+    UsageCounters? usage,
+  }) => StatisticsSample(
+    threadId: 'thread-agy-synthetic',
+    callId: callId,
+    purpose: null,
+    source: StatisticsSource.agYLog,
+    evidence: StatisticsEvidence.measured,
+    unit: ObservationUnit.acpPrompt,
+    callCount: calls,
+    usage: usage,
+    firstOutputSource: FirstOutputSource.unobserved,
+    usageStatus: UsageReportStatus.partial,
+    ttftAvailability: MetricAvailability.noVisibleOutput,
+    throughputAvailability: MetricAvailability.available,
+    completedAt: DateTime(2026, 3, 1, 10, minute),
+    accountId: 'synthetic-agy-archive',
+    accountDisplayName: 'AGY archive · synthetic',
+    modelId: null,
+    sentModel: null,
+    reportedModel: 'gemini-4-neon',
+    modelMatchState: StatisticsModelMatchState.legacyUnknown,
+    effort: null,
+    requestedServiceTier: 'notApplicable',
+    completionTokens: output,
+    ttftMillis: null,
+    decodeMillis: null,
+    totalResponseMillis: 3000,
+    tokensPerSecond: output / 3,
+  );
+
+  return StatisticsSnapshot(
+    ownerEpoch: 'preview-agy-owner',
+    feedId: 'preview-agy-feed',
+    publicationRevision: 1,
+    summariesRevision: 1,
+    historyRevision: 1,
+    summaries: const [],
+    history: [
+      sample(
+        callId: 'agy-full',
+        minute: 42,
+        calls: 3,
+        output: 120,
+        usage: const UsageCounters(
+          inputTokens: 260,
+          outputTokens: 120,
+          cacheReadTokens: 180,
+          cacheWriteTokens: 10,
+          reasoningTokens: 30,
+          totalTokens: 380,
+        ),
+      ),
+      sample(
+        callId: 'agy-partial',
+        minute: 41,
+        calls: 2,
+        output: 60,
+        usage: const UsageCounters(
+          outputTokens: 60,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        ),
+      ),
+      sample(callId: 'agy-legacy', minute: 40, calls: 1, output: 90),
+    ],
+    statisticsPending: false,
+    statisticsGap: false,
+    readFailed: false,
+  );
+}
+
 /// Fixture pair for the paged history interaction previews: the first fixed
 /// read result and the second fixed result adopted after the preview-only
 /// refresh delay.

@@ -73,16 +73,6 @@ impl ProductEventReceiver {
         Ok(publication.materialize())
     }
 
-    /// Catalog refresh uses directory changes as wakes and reads the other event kinds by value.
-    pub(in crate::studio) async fn recv_catalog_change(
-        &mut self,
-    ) -> Result<Option<StudioProductEventKind>, ProductTopicRecvError> {
-        Ok(match self.recv_publication().await? {
-            ProductPublication::Value(event) => Some(Arc::unwrap_or_clone(event).kind),
-            ProductPublication::AgentDirectory { .. } => None,
-        })
-    }
-
     pub(super) async fn recv_publication(
         &mut self,
     ) -> Result<ProductPublication, ProductTopicRecvError> {

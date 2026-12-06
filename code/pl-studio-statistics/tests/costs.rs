@@ -6,7 +6,7 @@ use pl_studio_statistics::{
     CostValue, Currency, Decimal, Evidence, LiveObservation, MeasurementWindow, Money,
     ObservationUnit, Outcome, ReportedCostKind, RunCorrelation, SessionId, Source,
     StatisticsAdmissionError, StatisticsInput, StatisticsPhase, TerminalObservation, ThreadId,
-    UsageCosts, UsageReportStatus, ZeroCostReason,
+    UsageCosts, UsageCounters, UsageReportStatus, ZeroCostReason,
 };
 
 use AcpCostCoverageScope::{LocalInterval, Unspecified};
@@ -345,7 +345,10 @@ fn measurement_replaces_estimate_without_overwriting_original_or_other_dimension
         account_id: "account".into(),
         conversation_id: "log".into(),
         prompt_index: 1,
-        output_tokens: 42,
+        usage: UsageCounters {
+            output_tokens: Some(42),
+            ..UsageCounters::default()
+        },
         response_millis: 5,
         calls: 1,
         reported_model: None,

@@ -72,6 +72,7 @@ pub(crate) struct StudioThreadFactory {
     #[cfg(test)]
     pub(crate) model_preparation_pause: Arc<super::io_pause::IoPause>,
     lsp_binding_updates: Arc<tokio::sync::Notify>,
+    native_admissions: Arc<NativeToolAdmissions>,
     scopes: Arc<
         std::sync::Mutex<
             std::collections::BTreeMap<String, std::sync::Weak<crate::session::NativeResources>>,
@@ -85,6 +86,13 @@ pub(crate) struct StudioThreadFactory {
         >,
     >,
 }
+
+#[derive(Default)]
+struct NativeToolAdmissions {
+    pending: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    changed: tokio::sync::Notify,
+}
+
 impl StudioThreadFactory {
     pub(in crate::studio) fn local_executor(&self) -> pl_remote_helper::Executor {
         self.services.local_executor.clone()
@@ -237,9 +245,32 @@ impl StudioThreadFactory {
             #[cfg(test)]
             model_preparation_pause: Default::default(),
             lsp_binding_updates: Arc::new(tokio::sync::Notify::new()),
+            native_admissions: Default::default(),
             scopes: Default::default(),
             initial_routes: Default::default(),
         }
+    }
+
+    pub(crate) fn publish_native_tool_admission(&self, thread_id: &str) {
+        self.native_admissions
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(thread_id.to_owned());
+        self.native_admissions.changed.notify_one();
+    }
+
+    pub(in crate::studio) async fn next_native_tool_admissions(
+        &self,
+    ) -> std::collections::BTreeSet<String> {
+        self.native_admissions.changed.notified().await;
+        std::mem::take(
+            &mut *self
+                .native_admissions
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     pub(crate) fn lsp_binding_updates(&self) -> Arc<tokio::sync::Notify> {

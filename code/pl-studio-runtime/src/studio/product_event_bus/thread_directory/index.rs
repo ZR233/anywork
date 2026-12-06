@@ -55,6 +55,7 @@ pub(in crate::studio::product_event_bus) struct ThreadDirectoryIndex {
     pub(super) deleted_sessions: HashSet<String>,
     pub(super) metadata_signals: TopicMap<watch::Sender<()>, String>,
     pub(super) session_cost_signals: TopicMap<watch::Sender<()>, String>,
+    pub(super) child_membership_signals: TopicMap<watch::Sender<()>, String>,
     /// Only Native runtime facts. Membership and common metadata remain in `sessions`.
     pub(super) native_activity: HashMap<String, NativeAgentProjection>,
     pub(super) acp_activity: HashMap<String, AcpActivityProjection>,
@@ -111,6 +112,7 @@ impl ThreadDirectoryIndex {
             deleted_sessions: HashSet::new(),
             metadata_signals: TopicMap::default(),
             session_cost_signals: TopicMap::default(),
+            child_membership_signals: TopicMap::default(),
             native_activity: HashMap::new(),
             acp_activity: HashMap::new(),
             observation_generation: 0,
@@ -223,6 +225,13 @@ impl ThreadDirectoryIndex {
             return None;
         }
         let previous = self.get_agent(&agent.agent_id).cloned();
+        let membership_changed = agent.parent_agent_id.is_some()
+            && previous.as_ref().is_none_or(|previous| {
+                previous.parent_agent_id != agent.parent_agent_id
+                    || previous.session_id != agent.session_id
+                    || matches!(previous.backend, crate::AgentBackend::Native { .. })
+                        != matches!(agent.backend, crate::AgentBackend::Native { .. })
+            });
         let mut changed = self
             .directory_facts(&agent.thread_id)
             .map(|(session, member)| row_projection(session, member))
@@ -272,11 +281,15 @@ impl ThreadDirectoryIndex {
         self.agent_to_session
             .insert(agent.agent_id.clone(), agent.session_id.clone());
         let thread_id = agent.thread_id.clone();
+        let session_id = agent.session_id.clone();
         self.sessions
             .get_mut(&agent.session_id)?
             .insert_agent(agent);
         if changed {
             self.metadata_signals.wake(&thread_id);
+        }
+        if membership_changed {
+            self.child_membership_signals.wake(&session_id);
         }
         Some(())
     }
@@ -290,6 +303,9 @@ impl ThreadDirectoryIndex {
             self.thread_to_session.remove(&agent.thread_id);
             self.acp_activity.remove(&agent.thread_id);
             self.metadata_signals.wake(&agent.thread_id);
+            if agent.parent_agent_id.is_some() {
+                self.child_membership_signals.wake(&session_id);
+            }
         }
         self.agent_order.remove(agent_id);
         self.explicitly_closed.remove(agent_id);

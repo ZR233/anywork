@@ -19,9 +19,15 @@ impl StudioRuntime {
                 thread.retry_tool_cleanup().await?;
             }
         }
-        // A diagnostic scan cannot repair a failed catalog. Advance the refresh
-        // generation even when configuration fingerprints have not changed.
-        self.tool_catalog_updates.notify_one();
+        if let Some(issues) = self.recovery.state().value() {
+            for issue in issues {
+                if issue.category == crate::StudioRecoveryIssueCategory::ToolCatalog
+                    && let Some(id) = &issue.thread_id
+                {
+                    self.thread_factory.retry_tool_refresh(id);
+                }
+            }
+        }
         Ok(self.read_recovery_state())
     }
 

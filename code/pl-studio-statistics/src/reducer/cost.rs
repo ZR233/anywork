@@ -574,7 +574,7 @@ fn same_measurement(left: &AcpMeasurement, right: &AcpMeasurement) -> bool {
         && left.account_id == right.account_id
         && left.conversation_id == right.conversation_id
         && left.prompt_index == right.prompt_index
-        && left.output_tokens == right.output_tokens
+        && left.usage == right.usage
         && left.response_millis == right.response_millis
         && left.calls == right.calls
         && left.reported_model == right.reported_model

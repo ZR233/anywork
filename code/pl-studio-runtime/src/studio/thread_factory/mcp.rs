@@ -748,6 +748,13 @@ fn server_state_from_availability(
 }
 
 impl StudioThreadFactory {
+    pub(in crate::studio) fn subscribe_thread_mcp_catalog(
+        &self,
+        thread_id: &str,
+    ) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.mcp_owner(thread_id)?.runtime.subscribe_tool_catalog())
+    }
+
     pub(super) async fn prepare_thread_mcp(
         &self,
         request: ThreadMcpPreparation<'_>,
@@ -1168,13 +1175,11 @@ impl StudioThreadFactory {
                 let discovery = owner.runtime.refresh_tools().await;
                 self.ensure_mcp_authorization(owner, &resolved.authorization)?;
                 let discovery = discovery?;
-                // Even an unchanged discovery must actually schedule the promised catalog
-                // observation. This is the product observation revision, not a new MCP
-                // runtime generation, and targets only this owner.
+                // Explicit discovery also refreshes the panel after an unchanged result.
+                // Live tool registration observes the MCP worker's committed catalog.
                 owner.update_snapshot(&self.services.product_events, true).await;
                 self.ensure_mcp_authorization(owner, &resolved.authorization)?;
-                // The runtime and state events wake the existing hot-catalog installer.
-                // No claim is made about installation in the calling Turn's frozen catalog.
+                // A changed catalog is eligible for installation at the next bundle boundary.
                 Ok(ThreadMcpRefreshReceipt {
                     scope: owner.scope.clone(),
                     catalog_revision: resolved.catalog_revision,

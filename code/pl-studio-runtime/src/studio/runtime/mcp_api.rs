@@ -71,12 +71,9 @@ impl StudioRuntime {
         &self,
         request: ReconnectThreadMcpRequest,
     ) -> Result<ThreadMcpStateSnapshot> {
-        let snapshot = self
-            .thread_factory
+        self.thread_factory
             .reconnect_thread_mcp(&request.thread_id, request.server_id.as_deref())
-            .await?;
-        self.tool_catalog_updates.notify_one();
-        Ok(snapshot)
+            .await
     }
 
     pub(crate) async fn reconcile_mcp_scopes(&self, affected_scopes: &[McpScope]) {
@@ -86,7 +83,6 @@ impl StudioRuntime {
         self.thread_factory
             .reconcile_open_threads_for_scopes(affected_scopes)
             .await;
-        self.tool_catalog_updates.notify_one();
     }
 }
 

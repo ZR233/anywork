@@ -13,6 +13,7 @@ use pl_tool::skill::{
     FrozenSkillCatalog, SkillCatalog, SkillDiscoverySources, SkillProviderRequest,
 };
 
+use super::types::WorkspaceSkills;
 use super::{SkillCatalogRuntime, SkillsStateData, SkillsStateSnapshot};
 
 /// 一次显式发现的 provider 来源。
@@ -259,7 +260,8 @@ impl SkillCatalogRuntime {
         let _command = self.command_lock.lock().await;
         let mut states = self.states.write().await;
         let mut changed = Vec::new();
-        for state in states.values_mut() {
+        for workspace in states.values_mut() {
+            let state = &mut workspace.snapshot;
             if state.state.kind() == ObservedResourceKind::Ready {
                 let Some(value) = state.state.value().cloned() else {
                     continue;
@@ -284,10 +286,36 @@ impl SkillCatalogRuntime {
     }
 
     async fn publish(&self, workspace_id: &str, snapshot: SkillsStateSnapshot) {
-        self.states
-            .write()
-            .await
-            .insert(workspace_id.to_string(), snapshot.clone());
+        {
+            let mut states = self.states.write().await;
+            let entry = states.entry(workspace_id.to_owned());
+            match entry {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(WorkspaceSkills {
+                        snapshot: snapshot.clone(),
+                        tool_updates: None,
+                    });
+                }
+                std::collections::btree_map::Entry::Occupied(entry) => {
+                    let workspace = entry.into_mut();
+                    let changed = match (workspace.snapshot.state.value(), snapshot.state.value()) {
+                        (Some(old), Some(new)) => {
+                            old.catalog_revision != new.catalog_revision
+                                || old.config_fingerprint != new.config_fingerprint
+                        }
+                        (old, new) => old.is_some() != new.is_some(),
+                    };
+                    workspace.snapshot = snapshot.clone();
+                    if let Some(updates) = &workspace.tool_updates {
+                        if updates.receiver_count() == 0 {
+                            workspace.tool_updates = None;
+                        } else if changed {
+                            updates.send_modify(|revision| *revision += 1);
+                        }
+                    }
+                }
+            }
+        }
         if let Some(events) = &self.events {
             events.emit_skills_state(snapshot);
         }

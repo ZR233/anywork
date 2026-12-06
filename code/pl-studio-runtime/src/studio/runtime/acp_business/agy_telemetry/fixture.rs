@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pl_acp::session::PromptTextFingerprint;
+use pl_studio_statistics::UsageCounters;
 use sea_orm::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sea_orm::sqlx::{Connection, query};
 use sha2::{Digest, Sha256};
@@ -105,7 +106,19 @@ impl Fixture {
     }
 
     pub async fn model(&mut self, idx: i64, start: u8, finish: u8, output: u8) {
-        let metadata = [
+        self.model_with_counters(idx, start, finish, output, &[])
+            .await;
+    }
+
+    pub async fn model_with_counters(
+        &mut self,
+        idx: i64,
+        start: u8,
+        finish: u8,
+        output: u8,
+        counters: &[u8],
+    ) {
+        let mut metadata = vec![
             0x0a,
             2,
             0x08,
@@ -119,7 +132,7 @@ impl Fixture {
             0x08,
             finish + 1, // completedAt
             0x4a,
-            6,
+            6 + u8::try_from(counters.len()).unwrap(),
             0x18,
             output,
             0x48,
@@ -127,6 +140,7 @@ impl Fixture {
             0x50,
             output - 10, // ModelUsageStats
         ];
+        metadata.extend_from_slice(counters);
         self.step(idx, 15, 3, &metadata).await;
     }
 
@@ -141,24 +155,33 @@ impl Fixture {
         output: u8,
         reported_model: Option<&[u8]>,
     ) {
+        self.generation_with_counters(idx, steps, output, reported_model, &[])
+            .await;
+    }
+
+    pub async fn generation_with_counters(
+        &mut self,
+        idx: i64,
+        steps: &[u8],
+        output: u8,
+        reported_model: Option<&[u8]>,
+        counters: &[u8],
+    ) {
         let mut chat = vec![
             0x22,
-            6,
+            6 + u8::try_from(counters.len()).unwrap(),
             0x18,
             output,
             0x48,
             10,
             0x50,
             output - 10, // ModelUsageStats
-            0x5a,
-            2,
-            0x08,
-            1, // TTFT (one second)
-            0x62,
-            2,
-            0x08,
-            1, // streaming duration (one second)
         ];
+        chat.extend_from_slice(counters);
+        chat.extend([
+            0x5a, 2, 0x08, 1, // TTFT (one second)
+            0x62, 2, 0x08, 1, // streaming duration (one second)
+        ]);
         if let Some(model) = reported_model {
             chat.extend([0x9a, 0x01, u8::try_from(model.len()).unwrap()]); // field 19
             chat.extend_from_slice(model);
@@ -191,7 +214,11 @@ pub fn at(seconds: u64) -> SystemTime {
 /// The expected verified usage of a fixture turn.
 pub fn usage(output_tokens: u64, response_millis: u64, calls: u64, prompt_index: u64) -> TurnUsage {
     TurnUsage {
-        output_tokens,
+        counters: UsageCounters {
+            output_tokens: Some(output_tokens),
+            reasoning_tokens: Some(10 * calls),
+            ..UsageCounters::default()
+        },
         response_millis,
         calls,
         reported_model: None,

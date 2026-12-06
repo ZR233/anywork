@@ -62,10 +62,7 @@ impl SshManager {
             self.close_owned_connection(alias, connection).await?;
             return Err(SshError::Cancelled);
         }
-        self.connections
-            .lock()
-            .await
-            .insert(alias.into(), connection.clone());
+        self.install_connection(alias, connection.clone()).await;
         self.ensure_state(alias)
             .await
             .send_replace(SshConnectionState::Ready {
@@ -76,10 +73,6 @@ impl SshManager {
                     .into(),
                 architecture: connection.executor.target_info().arch.clone(),
             });
-        self.ready_revisions.send_modify(|revisions| {
-            let revision = revisions.entry(alias.into()).or_default();
-            *revision = revision.saturating_add(1);
-        });
         drop(desired);
         let manager = self.clone();
         let alias = alias.to_owned();
@@ -100,6 +93,9 @@ impl SshManager {
                 let desired=manager.desired_connections.read().await;
                 let connections=manager.connections.lock().await;
                 let current=connections.get(&alias).is_some_and(|current|Arc::ptr_eq(current,&connection));
+                if current {
+                    manager.retire_executor(&alias, &connection, &connections);
+                }
                 if current && desired.get(&alias).is_some_and(|current|Arc::ptr_eq(current,&intent)) && !intent.cancelled.is_cancelled() {
                     manager.ensure_state(&alias).await.send_replace(SshConnectionState::Failed {code:"sshDisconnected".into(),message:failure});
                 }
@@ -233,6 +229,7 @@ impl SshManager {
         Ok(SshConnection {
             profile: Arc::new(profile),
             executor,
+            retiring: CancellationToken::new(),
             process: Mutex::new(process),
             close: Mutex::new(None),
         })

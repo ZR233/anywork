@@ -314,11 +314,8 @@ pub(crate) async fn lsp(
         return Ok(());
     }
     let mut kinds = vec![pl_tool::lsp::LspToolKind::Status];
-    let capabilities = registry
-        .capabilities_for_workspace(paths.workspace_root())
-        .await;
     if matches!(readiness, LspReadiness::IncludePending)
-        || capabilities.servers.iter().any(|server| server.ready)
+        || registry.has_ready_servers(paths.workspace_root()).await
     {
         kinds.extend([
             pl_tool::lsp::LspToolKind::Capabilities,

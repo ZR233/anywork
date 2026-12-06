@@ -52,13 +52,13 @@ fn capture(work: &PublicationWork, operation: impl FnOnce() -> Result<()>) -> Re
 }
 
 #[tokio::test]
-async fn signal_and_catalog_observers_publish_no_full_collection_at_scale() -> Result<()> {
+async fn signal_and_deferred_delivery_publish_no_full_collection_at_scale() -> Result<()> {
     let (_temp, events) = fixture(vec![], vec![]).await?;
     let rows = (0..10_000)
         .map(|n| row(&format!("row-{n:05}"), "p1", n))
         .collect::<Vec<_>>();
     *events.thread_index.lock().unwrap() = super::index::memory_index(&rows);
-    let mut catalog = events.subscribe_internal();
+    let mut internal = events.subscribe_internal();
     let mut signal = events.subscribe_topic_signal(&crate::StudioProductTopic::AgentDirectory);
     let before = events.read_agent_directory().await;
     let token = events.begin_native_observation("row-00000").unwrap();
@@ -73,13 +73,20 @@ async fn signal_and_catalog_observers_publish_no_full_collection_at_scale() -> R
     assert_eq!(events.current_sequence(), sequence + 2);
     let recovery = events.emit_recovery_state(crate::ObservedResource::ready(1, 0, vec![]));
     capture(&work, || {
-        assert_eq!(catalog.recv_catalog_change().now_or_never().unwrap()?, None);
-        assert_eq!(catalog.recv_catalog_change().now_or_never().unwrap()?, None);
-        assert_eq!(
-            catalog.recv_catalog_change().now_or_never().unwrap()?,
-            Some(recovery.kind)
+        use crate::studio::product_event_bus::topics::ProductPublication;
+        for _ in 0..2 {
+            assert!(matches!(
+                internal.try_recv_publication()?,
+                ProductPublication::AgentDirectory { .. }
+            ));
+        }
+        assert!(
+            matches!(internal.try_recv_publication()?, ProductPublication::Value(event) if event.kind == recovery.kind)
         );
-        assert!(catalog.recv_catalog_change().now_or_never().is_none());
+        assert!(matches!(
+            internal.try_recv_publication(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
         Ok(())
     })?;
     assert!(

@@ -14,7 +14,7 @@ use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
 use pl_protocol::{PureError, Result};
 use rmcp::model::Tool;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use super::{LeaseSnapshot, McpGeneration, McpResetScope, RuntimeCommand, ShutdownCompletion};
 use crate::mcp::config::EffectiveMcpServerConfig;
@@ -43,11 +43,19 @@ pub(super) async fn run(
     receiver: mpsc::UnboundedReceiver<RuntimeCommand>,
     commands: mpsc::UnboundedSender<RuntimeCommand>,
     updates: broadcast::Sender<()>,
+    catalog_updates: watch::Sender<u64>,
     shutdown_completion: ShutdownCompletion,
 ) {
-    RuntimeWorker::new(connector, receiver, commands, updates, shutdown_completion)
-        .run()
-        .await;
+    RuntimeWorker::new(
+        connector,
+        receiver,
+        commands,
+        updates,
+        catalog_updates,
+        shutdown_completion,
+    )
+    .run()
+    .await;
 }
 
 struct RuntimeWorker {
@@ -55,6 +63,7 @@ struct RuntimeWorker {
     receiver: mpsc::UnboundedReceiver<RuntimeCommand>,
     commands: mpsc::UnboundedSender<RuntimeCommand>,
     updates: broadcast::Sender<()>,
+    catalog_updates: watch::Sender<u64>,
     generations: BTreeMap<McpGeneration, RuntimeGeneration>,
     current: McpGeneration,
     next_generation: u64,
@@ -101,6 +110,7 @@ impl RuntimeWorker {
         receiver: mpsc::UnboundedReceiver<RuntimeCommand>,
         commands: mpsc::UnboundedSender<RuntimeCommand>,
         updates: broadcast::Sender<()>,
+        catalog_updates: watch::Sender<u64>,
         shutdown_completion: ShutdownCompletion,
     ) -> Self {
         let current = McpGeneration(0);
@@ -109,6 +119,7 @@ impl RuntimeWorker {
             receiver,
             commands,
             updates,
+            catalog_updates,
             generations: [(current, RuntimeGeneration::empty(current))]
                 .into_iter()
                 .collect(),
@@ -443,15 +454,21 @@ impl RuntimeWorker {
             // A reset replaces the target's session state, not just its current catalog.
             // Stop admission through every old frozen lease, without revoking siblings
             // or interrupting requests already captured by `requests`.
-            for generation in self.generations.values_mut() {
+            let mut active_changed = false;
+            for (id, generation) in &mut self.generations {
                 for (server_id, server) in &mut generation.servers {
                     if matches!(scope, McpResetScope::All)
                         || matches!(scope, McpResetScope::Server { server_id: target } if target == server_id)
                     {
+                        active_changed |= *id == self.current
+                            && server.availability == McpAvailabilityKind::Available;
                         server.availability = McpAvailabilityKind::Unavailable;
                         server.message = Some("MCP session reset is in progress".into());
                     }
                 }
+            }
+            if active_changed {
+                self.emit_catalog_update();
             }
             self.emit_update();
         }
@@ -663,6 +680,7 @@ impl RuntimeWorker {
         }
         self.current = next.id;
         self.generations.insert(next.id, next);
+        self.emit_catalog_update();
         self.cleanup_retired();
         self.emit_update();
         Ok(())
@@ -1009,6 +1027,10 @@ impl RuntimeWorker {
     fn emit_update(&self) {
         let _ = self.updates.send(());
     }
+
+    fn emit_catalog_update(&self) {
+        self.catalog_updates.send_modify(|revision| *revision += 1);
+    }
 }
 
 fn shutting_down_error() -> PureError {
@@ -1074,10 +1096,12 @@ mod tests {
         server.session = Some(session.clone());
         let (commands, receiver) = mpsc::unbounded_channel();
         let (updates, _) = broadcast::channel(8);
+        let (catalog_updates, catalog) = watch::channel(0);
         let completion = ShutdownCompletion::default();
         let handle = McpRuntimeHandle {
             commands: commands.clone(),
             updates: updates.clone(),
+            catalog,
             shutdown_completion: completion.clone(),
         };
         let mut worker = RuntimeWorker::new(
@@ -1085,6 +1109,7 @@ mod tests {
             receiver,
             commands,
             updates,
+            catalog_updates,
             completion,
         );
         worker

@@ -89,6 +89,12 @@ pub(super) fn measurement_fact(
             reason: "measurement has no admitted terminal retained by this execution",
         })?;
     let upgraded = measurement.upgrade(&terminal)?;
+    let output_tokens = upgraded
+        .usage
+        .output_tokens
+        .ok_or(StatisticsAdmissionError::Invalid {
+            reason: "upgraded terminal is missing measured output tokens",
+        })?;
     let observation_json =
         serde_json::to_string(&upgraded).map_err(|_| StatisticsAdmissionError::Invalid {
             reason: "upgraded terminal could not be serialized",
@@ -105,7 +111,7 @@ pub(super) fn measurement_fact(
         account_id: measurement.account_id.clone(),
         conversation_id: measurement.conversation_id.clone(),
         prompt_index,
-        output_tokens: measurement.output_tokens,
+        output_tokens,
         response_millis: measurement.response_millis,
         call_count: Some(measurement.calls),
         observation_json,

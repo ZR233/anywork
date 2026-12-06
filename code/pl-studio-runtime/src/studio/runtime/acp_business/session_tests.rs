@@ -2113,6 +2113,70 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
                 }
             }
         }
+        // Observe automatic bundle replacement without submitting more input or opening a UI.
+        let record = runtime
+            .create_thread(&remote.id, "SSH catalog reconnect")
+            .await?;
+        let owner = runtime.ensure_thread_owner(&record.id).await?;
+        let mut updates = owner.subscribe();
+        let binding = || {
+            runtime
+                .thread_factory
+                .binding_snapshot(&record.id)
+                .context("native tool binding")
+        };
+        let alias = remote.ssh_alias.as_deref().context("SSH workspace alias")?;
+        let mut executor = binding()?
+            .remote
+            .context("initial remote binding")?
+            .execution
+            .executor()
+            .id();
+        for _ in 0..2 {
+            runtime.ssh_manager.disconnect_server(alias).await?;
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                while updates.next().await.is_some() {
+                    if binding()?.workspace_unavailable {
+                        return Ok(());
+                    }
+                }
+                anyhow::bail!("Native owner closed before the unavailable binding was installed")
+            })
+            .await
+            .with_context(|| {
+                format!(
+                    "waiting for offline tool bundle: {:?}",
+                    runtime.read_recovery_state()
+                )
+            })??;
+
+            runtime.ssh_manager.connect_server(alias).await?;
+            let mut current = runtime.ssh_manager.subscribe_executor(alias).await;
+            let next = (*current.borrow_and_update()).context("reconnected executor")?;
+            assert_ne!(next, executor);
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                while updates.next().await.is_some() {
+                    let installed = binding()?;
+                    if !installed.workspace_unavailable
+                        && installed
+                            .remote
+                            .is_some_and(|remote| remote.execution.executor().id() == next)
+                    {
+                        return Ok(());
+                    }
+                }
+                anyhow::bail!("Native owner closed before the replacement binding was installed")
+            })
+            .await
+            .with_context(|| {
+                format!(
+                    "waiting for bundle on executor {next}: {:?}",
+                    runtime.read_recovery_state()
+                )
+            })??;
+            executor = next;
+        }
+
         let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
         assert_eq!(
             calls.lines().filter(|line| *line == "session/new").count(),

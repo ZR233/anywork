@@ -467,11 +467,11 @@ impl AcpStatistics {
             account_id: self.account_id.clone(),
             conversation_id: usage.conversation_uuid.to_string(),
             prompt_index: usage.prompt_index,
-            output_tokens: usage.output_tokens,
+            usage: usage.counters,
             response_millis: usage.response_millis,
             calls: usage.calls,
             reported_model: usage.reported_model,
-            // AGY does not attest to input/cache usage or any settlement amount.
+            // AGY's token counters do not attest to a settlement amount.
             costs: None,
         };
         if let Err(error) = self

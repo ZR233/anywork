@@ -22312,6 +22312,9 @@ impl SseDecode for crate::api::studio::statistics::types::BridgeStatisticsSample
             crate::api::studio::statistics::types::agent::BridgeStatisticsUnit,
         >>::sse_decode(deserializer);
         let mut var_callCount = <Option<u64>>::sse_decode(deserializer);
+        let mut var_usage = <Option<
+            crate::api::studio::statistics::types::agent::BridgeUsageCounters,
+        >>::sse_decode(deserializer);
         let mut var_firstOutputSource =
             <crate::api::studio::types::thread_stream::BridgeFirstOutputSource>::sse_decode(
                 deserializer,
@@ -22354,6 +22357,7 @@ impl SseDecode for crate::api::studio::statistics::types::BridgeStatisticsSample
             evidence: var_evidence,
             unit: var_unit,
             call_count: var_callCount,
+            usage: var_usage,
             first_output_source: var_firstOutputSource,
             usage_status: var_usageStatus,
             ttft_availability: var_ttftAvailability,
@@ -30441,6 +30445,21 @@ impl SseDecode for Option<crate::api::studio::types::thread_stream::BridgeUsageC
         if (<bool>::sse_decode(deserializer)) {
             return Some(
                 <crate::api::studio::types::thread_stream::BridgeUsageCallSnapshot>::sse_decode(
+                    deserializer,
+                ),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::studio::statistics::types::agent::BridgeUsageCounters> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <crate::api::studio::statistics::types::agent::BridgeUsageCounters>::sse_decode(
                     deserializer,
                 ),
             );
@@ -47440,6 +47459,7 @@ impl flutter_rust_bridge::IntoDart
             self.evidence.into_into_dart().into_dart(),
             self.unit.into_into_dart().into_dart(),
             self.call_count.into_into_dart().into_dart(),
+            self.usage.into_into_dart().into_dart(),
             self.first_output_source.into_into_dart().into_dart(),
             self.usage_status.into_into_dart().into_dart(),
             self.ttft_availability.into_into_dart().into_dart(),
@@ -63571,6 +63591,9 @@ impl SseEncode for crate::api::studio::statistics::types::BridgeStatisticsSample
             self.unit, serializer,
         );
         <Option<u64>>::sse_encode(self.call_count, serializer);
+        <Option<crate::api::studio::statistics::types::agent::BridgeUsageCounters>>::sse_encode(
+            self.usage, serializer,
+        );
         <crate::api::studio::types::thread_stream::BridgeFirstOutputSource>::sse_encode(
             self.first_output_source,
             serializer,
@@ -69968,6 +69991,18 @@ impl SseEncode for Option<crate::api::studio::types::thread_stream::BridgeUsageC
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::studio::types::thread_stream::BridgeUsageCallSnapshot>::sse_encode(
+                value, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::studio::statistics::types::agent::BridgeUsageCounters> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::studio::statistics::types::agent::BridgeUsageCounters>::sse_encode(
                 value, serializer,
             );
         }

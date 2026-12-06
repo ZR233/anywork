@@ -265,10 +265,16 @@ impl StudioThreadFactory {
             .map_err(|error| {
                 super::errors::workspace_error("bind Thread execution workspace", error)
             })?;
-        let lsp_host = self
-            .lsp_host_binding(&execution)
-            .map_err(|error| resource_error("bind LSP executor", error))?;
-        let workspace = workspace.with_lsp_runtime(Some(lsp_host.registry.clone()));
+        let lsp_host = if workspace_unavailable.is_none() {
+            Some(
+                self.lsp_host_binding(&execution)
+                    .map_err(|error| resource_error("bind LSP executor", error))?,
+            )
+        } else {
+            None
+        };
+        let workspace =
+            workspace.with_lsp_runtime(lsp_host.as_ref().map(|host| host.registry.clone()));
         let project_fact = if workspace_unavailable.is_none() {
             super::session_files::prepare_bound_session_files(&workspace, &execution).await?;
             match &remote {
@@ -497,7 +503,9 @@ impl StudioThreadFactory {
             reviewer,
         };
         let mut lsp_lease = None;
-        if config.runtime.tool_capabilities.lsp && workspace_unavailable.is_none() {
+        if config.runtime.tool_capabilities.lsp
+            && let Some(lsp_host) = lsp_host
+        {
             let lsp_started = std::time::Instant::now();
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_lsp", "starting");
             let previous = match &preparation {

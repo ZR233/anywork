@@ -24,6 +24,42 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('call usage details preserve unknown and explicit zero', (
+    tester,
+  ) async {
+    await _pumpStatistics(
+      tester,
+      _FixtureStatisticsRepository(statisticsUsageSnapshot()),
+      logicalSize: const Size(1320, 1400),
+    );
+    await _selectStatisticsSection(tester, StatisticsSection.history);
+    await tester.pumpAndSettle();
+
+    final row = find.byType(StatisticsWideHistoryRow).first;
+    expect(find.descendant(of: row, matching: find.text('0')), findsNothing);
+    expect(find.text('260'), findsOneWidget);
+    expect(find.text('180'), findsOneWidget);
+    expect(find.text('10'), findsOneWidget);
+    expect(find.text('30'), findsOneWidget);
+    expect(find.text('380'), findsOneWidget);
+    expect(find.text('Unknown'), findsNWidgets(3));
+    final zeroCounterRow = find.byType(StatisticsWideHistoryRow).at(1);
+    expect(
+      find.descendant(of: zeroCounterRow, matching: find.text('0')),
+      findsNWidgets(2),
+    );
+    expect(
+      find.descendant(of: row, matching: find.text('120')),
+      findsOneWidget,
+    ); // Existing output column is retained; usage.output is not duplicated.
+    final noUsageRow = find.byType(StatisticsWideHistoryRow).at(2);
+    expect(
+      find.descendant(of: noUsageRow, matching: find.text('Input tokens')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   for (final locale in [const Locale('en'), const Locale('zh')]) {
     for (final compact in [false, true]) {
       testWidgets(
@@ -1541,6 +1577,14 @@ StatisticsSnapshot _snapshot() {
         reportedModel: 'shared-model',
         modelMatchState: StatisticsModelMatchState.matched,
         effort: 'high',
+        usage: const UsageCounters(
+          inputTokens: 0,
+          outputTokens: 42,
+          cacheReadTokens: 11,
+          cacheWriteTokens: null,
+          reasoningTokens: 7,
+          totalTokens: null,
+        ),
         completionTokens: 100,
         ttftMillis: 300,
         decodeMillis: 1000,

@@ -404,6 +404,7 @@ fn history_sample(row: &PerformanceSampleRow) -> StudioModelPerformanceSample {
         evidence: row.evidence,
         unit: row.unit,
         call_count: row.call_count,
+        usage: row.usage,
         first_output_source: row.first_output_source,
         usage_status: crate::studio::thread_projection::usage_status(row.usage_status),
         ttft_availability: ttft_availability(row),

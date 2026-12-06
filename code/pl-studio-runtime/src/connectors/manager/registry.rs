@@ -8,7 +8,7 @@ use crate::{BotCredentialOperation, BotPendingCredentialOperation};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 pub(super) struct BotRecord {
     pub(crate) published: Option<Arc<ManagedBot>>,
@@ -90,9 +90,20 @@ impl AppReservations {
 pub(super) struct BotRegistry {
     records: BTreeMap<String, BotRecord>,
     retired_legacy: BTreeMap<String, Arc<BotStateStore>>,
+    tool_updates: BTreeMap<String, watch::Sender<u64>>,
 }
 
 impl BotRegistry {
+    pub(super) fn notify_tool_scope(&mut self, workspace_id: &str) {
+        if let Some(updates) = self.tool_updates.get(workspace_id) {
+            if updates.receiver_count() == 0 {
+                self.tool_updates.remove(workspace_id);
+            } else {
+                updates.send_modify(|revision| *revision += 1);
+            }
+        }
+    }
+
     pub(super) fn get(&self, bot_id: &str) -> Option<&BotRecord> {
         self.records.get(bot_id)
     }
@@ -159,6 +170,18 @@ impl BotRegistry {
 }
 
 impl ConnectorManager {
+    pub(crate) async fn subscribe_tool_scope(&self, workspace_id: &str) -> watch::Receiver<u64> {
+        let mut registry = self.inner.bots.lock().await;
+        registry
+            .tool_updates
+            .retain(|_, updates| updates.receiver_count() != 0);
+        registry
+            .tool_updates
+            .entry(workspace_id.to_owned())
+            .or_insert_with(|| watch::Sender::new(0))
+            .subscribe()
+    }
+
     fn new_record(runtime: ConnectorManager, bot_id: String) -> BotRecord {
         BotRecord {
             published: None,
@@ -325,14 +348,25 @@ impl ConnectorManager {
 
     pub(super) async fn unpublish_deleted_bot(&self, bot_id: &str) {
         let legacy = self.retired_legacy_store(bot_id);
-        let mut registry = self.inner.bots.lock().await;
-        if let Some(legacy) = legacy {
-            registry.retired_legacy.insert(bot_id.to_owned(), legacy);
-        }
-        if let Some(record) = registry.get_mut(bot_id) {
-            record.published = None;
-            record.pending = None;
-            record.apps = AppReservations::default();
+        let managed = {
+            let mut registry = self.inner.bots.lock().await;
+            if let Some(legacy) = legacy {
+                registry.retired_legacy.insert(bot_id.to_owned(), legacy);
+            }
+            registry.get_mut(bot_id).and_then(|record| {
+                record.pending = None;
+                record.apps = AppReservations::default();
+                record.published.take()
+            })
+        };
+        if let Some(managed) = managed {
+            let scope = {
+                let config = managed.config.lock().await;
+                config.tools_enabled.then(|| config.workspace_id.clone())
+            };
+            if let Some(scope) = scope {
+                self.inner.bots.lock().await.notify_tool_scope(&scope);
+            }
         }
     }
 
