@@ -52,10 +52,15 @@ def run_mcp_program(server):
             if request_id is None:
                 return None
             if response.headers.get_content_type() == 'text/event-stream':
-                result = next(
-                    message for line in response if line.startswith(b'data:')
-                    if (message := json.loads(line[5:])).get('id') == request_id
-                )
+                for line in response:
+                    if not line.startswith(b'data:') or not line[5:].strip():
+                        continue
+                    message = json.loads(line[5:])
+                    if message.get('id') == request_id:
+                        result = message
+                        break
+                else:
+                    raise AssertionError(f'Missing MCP response for {method}')
             else:
                 result = json.load(response)
             assert result['id'] == request_id and 'error' not in result, method
@@ -75,8 +80,9 @@ def run_mcp_program(server):
         result = request('tools/call', {'name': 'anywork_task', 'arguments': {
             'op': 'read', 'id': task_id,
         }}, request_id)
-        page = result.get('structuredContent', {})
-        if not result.get('isError') and 'ACP original Program result' in page.get('content', ''):
+        page = result.get('structuredContent') or {}
+        content = page.get('content')
+        if page.get('terminal') is True and isinstance(content, str) and 'ACP original Program result' in content:
             return task_id
         if time.monotonic() >= deadline:
             break
@@ -284,7 +290,13 @@ for line in sys.stdin:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')
         prompt_mode = (root / 'mode').read_text()
         if prompt_mode == 'mcp-http-program':
-            (root / 'program-task-id').write_text(run_mcp_program(mcp_http_sessions[sid]))
+            try:
+                task_id = run_mcp_program(mcp_http_sessions[sid])
+                (root / 'program-task-id').write_text(task_id)
+            except (AssertionError, KeyError, OSError, TypeError, ValueError) as error:
+                emit({'jsonrpc':'2.0','id':rid,'error':{
+                    'code':-32603,'message':f'Host MCP fixture: {type(error).__name__}: {error}'}})
+                continue
         if prompt_mode == 'composer-submit':
             with (root / 'composer-prompts').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')

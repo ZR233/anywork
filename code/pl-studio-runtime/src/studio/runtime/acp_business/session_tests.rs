@@ -970,7 +970,9 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
             loop {
                 match observer.recv().await.context("ACP observation closed")? {
                     AcpSessionEvent::Completed { completed } if completed.run == run => {
-                        assert!(completed.result.is_ok(), "{:?}", completed.result);
+                        completed.result.map_err(|error| {
+                            anyhow::anyhow!("first ACP prompt failed: {error:?}")
+                        })?;
                         return Ok::<_, anyhow::Error>(());
                     }
                     AcpSessionEvent::Failed { error } => anyhow::bail!("ACP failed: {error:?}"),
@@ -996,9 +998,10 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
             .external_tool_delivery(&task_id, tokio_util::sync::CancellationToken::new())
             .await?
             .context("live Program delivery")?;
-        assert!(
+        anyhow::ensure!(
             serde_json::to_string(delivery.output.result())?
-                .contains("ACP original Program result")
+                .contains("ACP original Program result"),
+            "live Program delivery has a different result"
         );
         assert!(
             runtime
@@ -1031,7 +1034,8 @@ async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()
         assert_eq!(reopened.target.thread_id, target.thread_id);
         assert_ne!(reopened.target.instance, target.instance);
         let reader = restarted
-            .open_history_reader(&target.thread_id, crate::history::HISTORY_PROTOCOL_VERSION)
+            .store
+            .open_committed_history_reader(&target.thread_id)
             .await?;
         let resources = restarted.store.session_resources(&target.thread_id)?;
         // The production reader resolves the committed event's receiptRef and reads its
