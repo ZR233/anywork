@@ -8750,7 +8750,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get costStatistics => '费用统计';
 
   @override
-  String get costGroupAgent => 'Agent';
+  String get costGroupAgent => '智能体';
 
   @override
   String get costGroupAccount => '账号';
@@ -8762,7 +8762,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get costGroupPurpose => '用途';
 
   @override
-  String get costGroupDay => 'UTC 日期';
+  String get costGroupDay => '按日';
 
   @override
   String get costUnattributed => '无归属累计报告';
@@ -8886,4 +8886,70 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get costEvidenceLegacy => '历史估算';
+
+  @override
+  String get costEstimatedConfirmed => '估算+确认';
+
+  @override
+  String get costInlineCoverage => '行内覆盖率';
+
+  @override
+  String get costTelemetryTitle => '计价覆盖';
+
+  @override
+  String get costTelemetryStandardBasis => '标准口径';
+
+  @override
+  String get costTelemetryActualBasis => '实际口径';
+
+  @override
+  String get costMainAgentBadge => '主';
+
+  @override
+  String get costLedgerDiagnostics => '账本诊断';
+
+  @override
+  String get costLastMonth => '最近 30 天';
+
+  @override
+  String costUnpricedInline(int count) {
+    return '当前口径未计价 · $count 项';
+  }
+
+  @override
+  String costUnpricedBucket(int count, int calls) {
+    return '未计价 · $count 项 · $calls 次调用';
+  }
+
+  @override
+  String costUnpricedItemCalls(int count) {
+    return '$count 次';
+  }
+
+  @override
+  String get sessionCostDialogTitle => '会话费用';
+
+  @override
+  String get statisticsTabCosts => '费用';
+
+  @override
+  String get statisticsTabPerformance => '性能';
+
+  @override
+  String get statisticsTabHistory => '调用记录';
+
+  @override
+  String get statisticsPerfModelsCounted => '已统计模型';
+
+  @override
+  String get statisticsPerfTotalSamples => '累计样本';
+
+  @override
+  String get statisticsPerfTotalOutputTokens => '总输出词元';
+
+  @override
+  String get statisticsPerfAverageThroughput => '平均吞吐';
+
+  @override
+  String get statisticsViewRecords => '记录';
 }

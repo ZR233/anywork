@@ -148,12 +148,13 @@ class _StatisticsScenarioState extends State<_StatisticsScenario> {
         (
           id: group == UsageCostGroupBy.utcDay ? null : 'Native A',
           utcDay: group == UsageCostGroupBy.utcDay ? 20750 : null,
+          agent: null,
           costs: CostSummary(
             standard: previewMixedCosts.standard,
             actual: previewZero,
           ),
         ),
-        (id: null, utcDay: null, costs: previewAcpCosts('0.86')),
+        (id: null, utcDay: null, agent: null, costs: previewAcpCosts('0.86')),
       ],
     ),
     loading: false,

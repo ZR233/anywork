@@ -1,5 +1,6 @@
 import 'package:anywork_client/statistics.dart'
     show
+        AgentKey,
         BillingPolicy,
         StatisticsHealth,
         CostTotals,
@@ -476,6 +477,12 @@ class DemoStudioTransport extends StudioTransport
             },
             utcDay: query.groupBy == UsageCostGroupBy.utcDay
                 ? recordedAt ~/ 86400
+                : null,
+            agent: query.groupBy == UsageCostGroupBy.agent
+                ? AgentKey(
+                    sessionId: current.sessionId,
+                    agentId: current.sessionId,
+                  )
                 : null,
           ),
       ],

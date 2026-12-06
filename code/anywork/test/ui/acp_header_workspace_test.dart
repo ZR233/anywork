@@ -291,7 +291,7 @@ void main() {
         revision: BigInt.one,
         costs: costs,
         health: const StatisticsHealth(),
-        groups: [(id: name, utcDay: null, costs: costs)],
+        groups: [(id: name, utcDay: null, agent: null, costs: costs)],
       );
 
       await tester.pumpWidget(
