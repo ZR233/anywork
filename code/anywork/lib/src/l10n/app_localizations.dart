@@ -3233,6 +3233,30 @@ abstract class AppLocalizations {
   /// **'Samples'**
   String get statisticsSamples;
 
+  /// No description provided for @statisticsInputTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Input tokens'**
+  String get statisticsInputTokens;
+
+  /// No description provided for @statisticsCacheReadTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache read tokens'**
+  String get statisticsCacheReadTokens;
+
+  /// No description provided for @statisticsCacheWriteTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache write tokens'**
+  String get statisticsCacheWriteTokens;
+
+  /// No description provided for @statisticsTotalTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Total tokens'**
+  String get statisticsTotalTokens;
+
   /// No description provided for @statisticsOutputTokens.
   ///
   /// In en, this message translates to:

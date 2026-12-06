@@ -12807,6 +12807,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeUsageCounters dco_decode_box_autoadd_bridge_usage_counters(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_bridge_usage_counters(raw);
+  }
+
+  @protected
   BridgeUsageObservation dco_decode_box_autoadd_bridge_usage_observation(
     dynamic raw,
   ) {
@@ -21743,8 +21751,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeStatisticsSample dco_decode_bridge_statistics_sample(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 26)
-      throw Exception('unexpected arr length: expect 26 but see ${arr.length}');
+    if (arr.length != 27)
+      throw Exception('unexpected arr length: expect 27 but see ${arr.length}');
     return BridgeStatisticsSample(
       threadId: dco_decode_String(arr[0]),
       callId: dco_decode_String(arr[1]),
@@ -21754,24 +21762,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       evidence: dco_decode_bridge_statistics_evidence(arr[5]),
       unit: dco_decode_opt_box_autoadd_bridge_statistics_unit(arr[6]),
       callCount: dco_decode_opt_box_autoadd_u_64(arr[7]),
-      firstOutputSource: dco_decode_bridge_first_output_source(arr[8]),
-      usageStatus: dco_decode_bridge_usage_report_status(arr[9]),
-      ttftAvailability: dco_decode_bridge_metric_availability(arr[10]),
-      throughputAvailability: dco_decode_bridge_metric_availability(arr[11]),
-      completedAt: dco_decode_i_64(arr[12]),
-      accountId: dco_decode_String(arr[13]),
-      accountDisplayName: dco_decode_String(arr[14]),
-      modelId: dco_decode_opt_String(arr[15]),
-      sentModel: dco_decode_opt_String(arr[16]),
-      reportedModel: dco_decode_opt_String(arr[17]),
-      modelMatchState: dco_decode_bridge_statistics_model_match_state(arr[18]),
-      effort: dco_decode_opt_String(arr[19]),
-      requestedServiceTier: dco_decode_opt_String(arr[20]),
-      completionTokens: dco_decode_opt_box_autoadd_u_64(arr[21]),
-      ttftMillis: dco_decode_opt_box_autoadd_u_64(arr[22]),
-      decodeMillis: dco_decode_opt_box_autoadd_u_64(arr[23]),
-      totalResponseMillis: dco_decode_opt_box_autoadd_u_64(arr[24]),
-      tokensPerSecond: dco_decode_opt_box_autoadd_f_64(arr[25]),
+      usage: dco_decode_opt_box_autoadd_bridge_usage_counters(arr[8]),
+      firstOutputSource: dco_decode_bridge_first_output_source(arr[9]),
+      usageStatus: dco_decode_bridge_usage_report_status(arr[10]),
+      ttftAvailability: dco_decode_bridge_metric_availability(arr[11]),
+      throughputAvailability: dco_decode_bridge_metric_availability(arr[12]),
+      completedAt: dco_decode_i_64(arr[13]),
+      accountId: dco_decode_String(arr[14]),
+      accountDisplayName: dco_decode_String(arr[15]),
+      modelId: dco_decode_opt_String(arr[16]),
+      sentModel: dco_decode_opt_String(arr[17]),
+      reportedModel: dco_decode_opt_String(arr[18]),
+      modelMatchState: dco_decode_bridge_statistics_model_match_state(arr[19]),
+      effort: dco_decode_opt_String(arr[20]),
+      requestedServiceTier: dco_decode_opt_String(arr[21]),
+      completionTokens: dco_decode_opt_box_autoadd_u_64(arr[22]),
+      ttftMillis: dco_decode_opt_box_autoadd_u_64(arr[23]),
+      decodeMillis: dco_decode_opt_box_autoadd_u_64(arr[24]),
+      totalResponseMillis: dco_decode_opt_box_autoadd_u_64(arr[25]),
+      tokensPerSecond: dco_decode_opt_box_autoadd_f_64(arr[26]),
     );
   }
 
@@ -27003,6 +27012,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeUsageCounters? dco_decode_opt_box_autoadd_bridge_usage_counters(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_bridge_usage_counters(raw);
+  }
+
+  @protected
   BridgeUsageObservation? dco_decode_opt_box_autoadd_bridge_usage_observation(
     dynamic raw,
   ) {
@@ -30733,6 +30752,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_bridge_usage_call_snapshot(deserializer));
+  }
+
+  @protected
+  BridgeUsageCounters sse_decode_box_autoadd_bridge_usage_counters(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bridge_usage_counters(deserializer));
   }
 
   @protected
@@ -42172,6 +42199,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     var var_callCount = sse_decode_opt_box_autoadd_u_64(deserializer);
+    var var_usage = sse_decode_opt_box_autoadd_bridge_usage_counters(
+      deserializer,
+    );
     var var_firstOutputSource = sse_decode_bridge_first_output_source(
       deserializer,
     );
@@ -42207,6 +42237,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       evidence: var_evidence,
       unit: var_unit,
       callCount: var_callCount,
+      usage: var_usage,
       firstOutputSource: var_firstOutputSource,
       usageStatus: var_usageStatus,
       ttftAvailability: var_ttftAvailability,
@@ -49763,6 +49794,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeUsageCounters? sse_decode_opt_box_autoadd_bridge_usage_counters(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bridge_usage_counters(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   BridgeUsageObservation? sse_decode_opt_box_autoadd_bridge_usage_observation(
     SseDeserializer deserializer,
   ) {
@@ -53925,6 +53969,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_bridge_usage_call_snapshot(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_bridge_usage_counters(
+    BridgeUsageCounters self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_usage_counters(self, serializer);
   }
 
   @protected
@@ -63030,6 +63083,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bridge_statistics_evidence(self.evidence, serializer);
     sse_encode_opt_box_autoadd_bridge_statistics_unit(self.unit, serializer);
     sse_encode_opt_box_autoadd_u_64(self.callCount, serializer);
+    sse_encode_opt_box_autoadd_bridge_usage_counters(self.usage, serializer);
     sse_encode_bridge_first_output_source(self.firstOutputSource, serializer);
     sse_encode_bridge_usage_report_status(self.usageStatus, serializer);
     sse_encode_bridge_metric_availability(self.ttftAvailability, serializer);
@@ -69346,6 +69400,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_bridge_usage_call_snapshot(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_usage_counters(
+    BridgeUsageCounters? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bridge_usage_counters(self, serializer);
     }
   }
 

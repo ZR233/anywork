@@ -68,7 +68,10 @@ fn measurement(record_id: &str, account_id: &str) -> AcpMeasurement {
         account_id: account_id.into(),
         conversation_id: "conversation-uuid".into(),
         prompt_index: 3,
-        output_tokens: 120,
+        usage: UsageCounters {
+            output_tokens: Some(120),
+            ..UsageCounters::default()
+        },
         response_millis: 1_000,
         calls: 3,
         reported_model: Some("gemini-4-neon".into()),

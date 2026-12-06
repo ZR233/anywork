@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::TryStreamExt;
 use pl_acp::session::PromptTextFingerprint;
+use pl_studio_statistics::UsageCounters;
 use prost::Message;
 use sea_orm::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sea_orm::sqlx::{Connection, Row, query};
@@ -38,7 +39,7 @@ const DONE: i64 = 3;
 /// identity, and the prompt index is the located user-input step) or no turn is returned.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct TurnUsage {
-    pub(super) output_tokens: u64,
+    pub(super) counters: UsageCounters,
     pub(super) response_millis: u64,
     pub(super) calls: u64,
     pub(super) reported_model: Option<String>,
@@ -172,9 +173,9 @@ fn hyphenated_uuid(value: &str) -> Option<Uuid> {
 }
 
 struct ModelStep {
-    output_tokens: u64,
+    usage: ModelUsage,
     elapsed: Duration,
-    paired: bool,
+    paired_usage: Option<UsageCounters>,
 }
 
 struct CurrentTurn {
@@ -290,9 +291,9 @@ async fn current_steps(
         current_models.insert(
             idx,
             ModelStep {
-                output_tokens: metadata.usage?.total_output()?,
+                usage: metadata.usage?,
                 elapsed,
-                paired: false,
+                paired_usage: None,
             },
         );
     }
@@ -397,9 +398,11 @@ async fn pair_generations(
 
         let step = turn.models.get_mut(&idx)?;
         let chat = generation.chat?;
-        if step.paired
+        let chat_usage = chat.usage.as_ref()?;
+        let output_tokens = step.usage.total_output()?;
+        if step.paired_usage.is_some()
             || !chat.matches_conversation(conversation)
-            || chat.usage.as_ref()?.total_output()? != step.output_tokens
+            || chat_usage.total_output()? != output_tokens
             || chat.time_to_first_token.as_ref()?.duration()? > step.elapsed
         {
             return None;
@@ -410,26 +413,38 @@ async fn pair_generations(
             return None;
         }
         reported_models.insert(chat.concrete_reported_model());
-        step.paired = true;
+        step.paired_usage = Some(step.usage.paired_counters(chat_usage, output_tokens));
     }
 
-    let (mut output_tokens, mut elapsed, mut calls) = (0_u64, Duration::ZERO, 0_u64);
+    let mut elapsed = Duration::ZERO;
     for step in turn.models.values() {
-        if !step.paired {
-            return None;
-        }
-        output_tokens = output_tokens.checked_add(step.output_tokens)?;
+        step.paired_usage.as_ref()?;
         elapsed = elapsed.checked_add(step.elapsed)?;
-        calls += 1;
     }
+    // A prompt total for a counter is known only when every matched generation
+    // contributed that counter. Never report a partial sum as a complete record.
+    let sum = |counter: fn(&UsageCounters) -> Option<u64>| {
+        turn.models.values().try_fold(0_u64, |total, step| {
+            total.checked_add(counter(step.paired_usage.as_ref()?)?)
+        })
+    };
+    let input_tokens = sum(|usage| usage.input_tokens);
+    let output_tokens = sum(|usage| usage.output_tokens)?;
     let response_millis = u64::try_from(elapsed.as_millis()).ok()?;
     if response_millis == 0 {
         return None;
     }
     Some(TurnUsage {
-        output_tokens,
+        counters: UsageCounters {
+            input_tokens,
+            output_tokens: Some(output_tokens),
+            cache_read_tokens: sum(|usage| usage.cache_read_tokens),
+            cache_write_tokens: sum(|usage| usage.cache_write_tokens),
+            reasoning_tokens: sum(|usage| usage.reasoning_tokens),
+            total_tokens: input_tokens.and_then(|input| input.checked_add(output_tokens)),
+        },
         response_millis,
-        calls,
+        calls: u64::try_from(turn.models.len()).ok()?,
         reported_model: if reported_models.len() == 1 {
             reported_models.pop_first().flatten()
         } else {
@@ -585,8 +600,14 @@ struct ChatExtra {
 
 #[derive(Message)]
 struct ModelUsage {
+    #[prost(uint64, optional, tag = "2")]
+    uncached_input_tokens: Option<u64>,
     #[prost(int64, tag = "3")]
     output_tokens: i64,
+    #[prost(uint64, optional, tag = "4")]
+    cache_write_tokens: Option<u64>,
+    #[prost(uint64, optional, tag = "5")]
+    cache_read_tokens: Option<u64>,
     #[prost(int64, optional, tag = "9")]
     thinking_output_tokens: Option<i64>,
     #[prost(int64, optional, tag = "10")]
@@ -594,6 +615,48 @@ struct ModelUsage {
 }
 
 impl ModelUsage {
+    fn paired_counters(&self, generation: &Self, output_tokens: u64) -> UsageCounters {
+        let input_fields = [
+            (self.uncached_input_tokens, generation.uncached_input_tokens),
+            (self.cache_read_tokens, generation.cache_read_tokens),
+            (self.cache_write_tokens, generation.cache_write_tokens),
+        ];
+        // AGY's input scalars omit zero values, but a usage message containing
+        // only output provides no evidence of an input breakdown at all.
+        let default = input_fields
+            .iter()
+            .any(|(step, generation)| step.is_some() || generation.is_some())
+            .then_some(0);
+        let [uncached, cache_read_tokens, cache_write_tokens] =
+            input_fields.map(|(step, generation)| agreeing_counter(step, generation, default));
+        let input_tokens = uncached
+            .zip(cache_read_tokens)
+            .zip(cache_write_tokens)
+            .and_then(|((uncached, read), write)| uncached.checked_add(read)?.checked_add(write));
+        UsageCounters {
+            input_tokens,
+            output_tokens: Some(output_tokens),
+            cache_read_tokens,
+            cache_write_tokens,
+            reasoning_tokens: agreeing_counter(
+                self.reasoning_tokens(),
+                generation.reasoning_tokens(),
+                None,
+            ),
+            total_tokens: None,
+        }
+    }
+
+    fn reasoning_tokens(&self) -> Option<u64> {
+        // Called only after the output breakdown is validated. If AGY reports
+        // response-only output with no thinking field, it proves zero thinking.
+        u64::try_from(
+            self.thinking_output_tokens
+                .or(self.response_output_tokens.map(|_| 0))?,
+        )
+        .ok()
+    }
+
     fn total_output(&self) -> Option<u64> {
         let output_tokens = u64::try_from(self.output_tokens).ok()?;
         if output_tokens == 0 {
@@ -608,6 +671,17 @@ impl ModelUsage {
             return None;
         }
         Some(output_tokens)
+    }
+}
+
+fn agreeing_counter(
+    step: Option<u64>,
+    generation: Option<u64>,
+    omitted: Option<u64>,
+) -> Option<u64> {
+    match (step, generation) {
+        (Some(step), Some(generation)) if step != generation => None,
+        _ => step.or(generation).or(omitted),
     }
 }
 

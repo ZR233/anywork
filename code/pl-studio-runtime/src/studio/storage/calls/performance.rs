@@ -283,7 +283,14 @@ pub(super) async fn read_history(
     limit: u32,
 ) -> Result<Vec<PerformanceSampleRow>> {
     let rows = db.query_all_raw(statement(
-        "SELECT * FROM performance_samples ORDER BY completed_at DESC,thread_id DESC,call_id DESC LIMIT ?",
+        "SELECT sample.*, json_extract(ledger.effective_observation_json, '$.usage') AS agy_usage
+         FROM performance_samples AS sample
+         LEFT JOIN api_call_ledger AS ledger
+           ON sample.source = 'agyLog' AND sample.evidence = 'measured'
+          AND ledger.kind = 'acp' AND ledger.inference_id = sample.call_id
+          AND ledger.thread_id = sample.thread_id
+         ORDER BY sample.completed_at DESC, sample.thread_id DESC, sample.call_id DESC
+         LIMIT ?",
         vec![i64::from(limit.min(PERFORMANCE_SAMPLE_LIMIT as u32)).into()]
     )).await?;
     rows.iter()
@@ -291,6 +298,23 @@ pub(super) async fn read_history(
             let purpose: Option<String> = row.try_get("", "purpose")?;
             let requested_service_tier =
                 row.try_get::<Option<String>>("", "requested_service_tier")?;
+            let usage = row
+                .try_get::<Option<String>>("", "agy_usage")?
+                .as_deref()
+                .map(serde_json::from_str::<pl_studio_statistics::UsageCounters>)
+                .transpose()?
+                .filter(|usage| {
+                    // An older measurement with only output adds nothing to the row.
+                    [
+                        usage.input_tokens,
+                        usage.cache_read_tokens,
+                        usage.cache_write_tokens,
+                        usage.reasoning_tokens,
+                        usage.total_tokens,
+                    ]
+                    .into_iter()
+                    .any(|counter| counter.is_some())
+                });
             let optional = |name| -> Result<Option<u64>> {
                 row.try_get::<Option<i64>>("", name)?
                     .map(u64::try_from)
@@ -339,6 +363,7 @@ pub(super) async fn read_history(
                     label => Some(serde_json::from_value(label.into())?),
                 },
                 call_count: optional("call_count")?,
+                usage,
             })
         })
         .collect()

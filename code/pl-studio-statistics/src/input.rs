@@ -317,8 +317,8 @@ pub struct MeasurementWindow {
 
 /// Verified measurement that completes an ACP terminal with the same record id.
 ///
-/// Only the fields the source log proves are carried. First-token latency, cache counters and
-/// input tokens are never guessed. A model is reported only when all verified steps agree.
+/// Only the counters the source log proves are carried; missing counters stay unknown.
+/// A model is reported only when all verified steps agree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpMeasurement {
@@ -334,8 +334,9 @@ pub struct AcpMeasurement {
     /// measured fact uniquely across rescans and recoveries.
     pub conversation_id: String,
     pub prompt_index: u64,
-    /// Output tokens including reasoning tokens, counted once.
-    pub output_tokens: u64,
+    /// Totals of the verified model steps. Output is required and includes reasoning.
+    /// Input includes cache reads and writes; both are also recorded separately when known.
+    pub usage: UsageCounters,
     /// Sum of the verified model generation times, not the prompt wall time.
     pub response_millis: u64,
     /// Number of verified model steps.
@@ -351,7 +352,8 @@ pub struct AcpMeasurement {
 impl AcpMeasurement {
     /// # Errors
     ///
-    /// Returns [`StatisticsAdmissionError::Invalid`] for blank identities or a zero duration.
+    /// Returns [`StatisticsAdmissionError::Invalid`] for blank identities, missing or zero
+    /// output, a zero duration, or an invalid cost.
     pub fn validate(&self) -> Result<(), StatisticsAdmissionError> {
         if self.record_id.trim().is_empty()
             || self.run_id.trim().is_empty()
@@ -367,6 +369,11 @@ impl AcpMeasurement {
                 reason: "measurement response time must be positive",
             });
         }
+        if !matches!(self.usage.output_tokens, Some(output) if output > 0) {
+            return Err(StatisticsAdmissionError::Invalid {
+                reason: "measurement output tokens must be positive",
+            });
+        }
         if let Some(costs) = &self.costs {
             validate_costs(costs)?;
         }
@@ -376,10 +383,9 @@ impl AcpMeasurement {
     /// Projects `terminal` with this measurement, replacing the estimate as one group.
     /// Use the reducer when comparing this candidate against already settled evidence.
     ///
-    /// Output tokens, response time, call count, evidence and source change together because
+    /// Usage, response time, call count, evidence and source change together because
     /// the estimate and the measurement use different time bases. The source-reported model,
-    /// when known, is recorded separately from the configured model. A usage
-    /// report that was merely missing becomes partial once its output is verified.
+    /// when known, is recorded separately from the configured model.
     ///
     /// # Errors
     ///
@@ -424,13 +430,24 @@ impl AcpMeasurement {
         if let Some(model) = &self.reported_model {
             upgraded.reported_model = Some(model.clone());
         }
-        upgraded.usage.output_tokens = Some(self.output_tokens);
+        upgraded.usage = self.usage;
         upgraded.timing.ttft_millis = None;
         upgraded.timing.decode_millis = None;
         upgraded.timing.response_millis = Some(self.response_millis);
-        if upgraded.usage_status == UsageReportStatus::Missing {
-            upgraded.usage_status = UsageReportStatus::Partial;
-        }
+        upgraded.usage_status = if [
+            self.usage.input_tokens,
+            self.usage.cache_read_tokens,
+            self.usage.cache_write_tokens,
+            self.usage.reasoning_tokens,
+            self.usage.total_tokens,
+        ]
+        .into_iter()
+        .all(|counter| counter.is_some())
+        {
+            UsageReportStatus::Reported
+        } else {
+            UsageReportStatus::Partial
+        };
         if let Some(costs) = &self.costs {
             upgraded.costs.standard = upgraded_cost(&terminal.costs.standard, &costs.standard);
             upgraded.costs.actual = upgraded_cost(&terminal.costs.actual, &costs.actual);

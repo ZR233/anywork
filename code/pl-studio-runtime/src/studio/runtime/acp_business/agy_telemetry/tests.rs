@@ -3,6 +3,47 @@ use sea_orm::sqlx::query;
 use super::fixture::{FINISH, Fixture, START, TEXT, at, fingerprint, usage};
 use super::{PromptMatch, TurnUsage, read_turn};
 
+#[tokio::test]
+async fn a_missing_step_or_disputed_counter_does_not_create_a_full_prompt_total() {
+    for (step_counters, gen_counters, cache_read, cache_write) in [
+        // The second generation has no input-side counters at all.
+        (&[][..], &[][..], None, None),
+        // The copies disagree on cache reads; known cache writes still sum.
+        (
+            &[0x10, 70, 0x28, 20][..],
+            &[0x10, 70, 0x28, 21][..],
+            None,
+            Some(0),
+        ),
+    ] {
+        let mut fixture = Fixture::new().await;
+        fixture.prompt(2, 100).await;
+        // Only the generation copy carries the first call's input breakdown.
+        fixture.model(3, 101, 103, 40).await;
+        fixture
+            .generation_with_counters(0, &[3], 40, None, &[0x10, 30, 0x28, 50])
+            .await;
+        fixture
+            .model_with_counters(4, 105, 107, 60, step_counters)
+            .await;
+        fixture
+            .generation_with_counters(1, &[4], 60, None, gen_counters)
+            .await;
+        let observed = fixture
+            .read()
+            .await
+            .expect("both output pairs still verify");
+        assert_eq!(observed.calls, 2);
+        assert_eq!(observed.response_millis, 4_000);
+        assert_eq!(observed.counters.output_tokens, Some(100));
+        assert_eq!(observed.counters.reasoning_tokens, Some(20));
+        assert_eq!(observed.counters.cache_read_tokens, cache_read);
+        assert_eq!(observed.counters.cache_write_tokens, cache_write);
+        assert_eq!(observed.counters.input_tokens, None);
+        assert_eq!(observed.counters.total_tokens, None);
+    }
+}
+
 impl Fixture {
     async fn read(&self) -> Option<TurnUsage> {
         self.read_prompt(PromptMatch::LastUserText(fingerprint(TEXT)))

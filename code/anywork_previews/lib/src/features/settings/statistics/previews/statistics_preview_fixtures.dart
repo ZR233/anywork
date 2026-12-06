@@ -67,6 +67,18 @@ StatisticsSnapshot statisticsServiceTierSnapshot() {
           modelMatchState: StatisticsModelMatchState.matched,
           effort: 'high',
           requestedServiceTier: tiers[index],
+          usage: index == 0
+              ? const UsageCounters(
+                  inputTokens: 1280,
+                  outputTokens: 640,
+                  cacheReadTokens: 256,
+                  cacheWriteTokens: 64,
+                  reasoningTokens: 96,
+                  totalTokens: 2192,
+                )
+              : index == 1
+              ? const UsageCounters(inputTokens: 0, cacheReadTokens: 0)
+              : null,
           completionTokens: 1200,
           ttftMillis: ttftMillis[index],
           decodeMillis: decodeMillis[index],
@@ -74,6 +86,78 @@ StatisticsSnapshot statisticsServiceTierSnapshot() {
           tokensPerSecond: speeds[index],
         ),
     ],
+    statisticsPending: false,
+    statisticsGap: false,
+    readFailed: false,
+  );
+}
+
+/// Isolated, synthetic verified AGY rows for the usage details preview.
+StatisticsSnapshot statisticsUsageSnapshot() {
+  final template = statisticsServiceTierSnapshot().history.first.toJson();
+  StatisticsSample sample(String callId, Map<String, Object?> usage) =>
+      StatisticsSample.fromJson({
+        ...template,
+        'threadId': 'thread-agy-synthetic',
+        'callId': callId,
+        'source': 'agYLog',
+        'evidence': 'measured',
+        'unit': 'acpPrompt',
+        'callCount': 3,
+        'modelId': null,
+        'sentModel': null,
+        'reportedModel': 'synthetic-reported-model',
+        'accountId': 'synthetic-agy-archive',
+        'accountDisplayName': 'AGY archive · synthetic',
+        'firstOutputSource': 'legacyUnknown',
+        'ttftAvailability': 'legacyUnknown',
+        'throughputAvailability': 'legacyUnknown',
+        'ttftMillis': null,
+        'decodeMillis': null,
+        'totalResponseMillis': 3000,
+        'completionTokens': 120,
+        'tokensPerSecond': null,
+        'usage': usage,
+      });
+  final full = sample('agy-full', const {
+    'inputTokens': 260,
+    'outputTokens': 120,
+    'cacheReadTokens': 180,
+    'cacheWriteTokens': 10,
+    'reasoningTokens': 30,
+    'totalTokens': 380,
+  });
+  final partial = sample('agy-partial', const {
+    'inputTokens': 0,
+    'outputTokens': 0,
+    'cacheReadTokens': null,
+    'cacheWriteTokens': 0,
+    'reasoningTokens': null,
+    'totalTokens': null,
+  });
+  final noUsage = StatisticsSample.fromJson({
+    ...template,
+    'threadId': 'thread-agy-synthetic',
+    'callId': 'agy-no-usage',
+    'source': 'agYLog',
+    'evidence': 'measured',
+    'unit': 'acpPrompt',
+    'callCount': 1,
+    'modelId': null,
+    'sentModel': null,
+    'reportedModel': 'synthetic-reported-model',
+    'accountId': 'synthetic-agy-archive',
+    'accountDisplayName': 'AGY archive · synthetic',
+    'usage': null,
+  });
+  return StatisticsSnapshot(
+    ownerEpoch: 'preview-agy-owner',
+    feedId: 'preview-agy-feed',
+    publicationRevision: 1,
+    summariesRevision: 1,
+    historyRevision: 1,
+    summaries: const [],
+    history: [full, partial, noUsage],
     statisticsPending: false,
     statisticsGap: false,
     readFailed: false,

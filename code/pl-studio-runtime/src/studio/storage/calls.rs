@@ -194,6 +194,7 @@ pub(crate) struct PerformanceSampleRow {
     pub(crate) unit: Option<ObservationUnit>,
     /// 一个 ACP prompt 内已验证的内部模型调用数。
     pub(crate) call_count: Option<u64>,
+    pub(crate) usage: Option<pl_studio_statistics::UsageCounters>,
 }
 
 /// 按账号、模型、推理强度及请求档位聚合；AGY 展示模型使用实测报告的模型名。

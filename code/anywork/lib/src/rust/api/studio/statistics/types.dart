@@ -277,6 +277,7 @@ class BridgeStatisticsSample {
   final BridgeStatisticsEvidence evidence;
   final BridgeStatisticsUnit? unit;
   final BigInt? callCount;
+  final BridgeUsageCounters? usage;
   final BridgeFirstOutputSource firstOutputSource;
   final BridgeUsageReportStatus usageStatus;
   final BridgeMetricAvailability ttftAvailability;
@@ -305,6 +306,7 @@ class BridgeStatisticsSample {
     required this.evidence,
     this.unit,
     this.callCount,
+    this.usage,
     required this.firstOutputSource,
     required this.usageStatus,
     required this.ttftAvailability,
@@ -335,6 +337,7 @@ class BridgeStatisticsSample {
       evidence.hashCode ^
       unit.hashCode ^
       callCount.hashCode ^
+      usage.hashCode ^
       firstOutputSource.hashCode ^
       usageStatus.hashCode ^
       ttftAvailability.hashCode ^
@@ -367,6 +370,7 @@ class BridgeStatisticsSample {
           evidence == other.evidence &&
           unit == other.unit &&
           callCount == other.callCount &&
+          usage == other.usage &&
           firstOutputSource == other.firstOutputSource &&
           usageStatus == other.usageStatus &&
           ttftAvailability == other.ttftAvailability &&
