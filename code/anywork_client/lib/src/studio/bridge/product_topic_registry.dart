@@ -14,7 +14,6 @@ import '../../../studio_ports.dart';
 /// 在 bootstrap 完成后一次性持有；其余 topics 只随可见页面/面板按需租用。
 const List<ProductTopic> bridgeShellTopics = [
   ProjectDirectoryTopic(),
-  AgentDirectoryTopic(),
   SettingsConfigTopic(),
   RecoveryTopic(),
   PersistenceTopic(),

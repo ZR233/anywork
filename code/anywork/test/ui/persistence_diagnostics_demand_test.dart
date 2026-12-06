@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
+import 'package:anywork/src/features/settings/settings_mcp_tab.dart';
+import 'package:anywork/src/features/settings/settings_scope.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart';
@@ -16,6 +18,63 @@ import '../support/test_app_lifecycle.dart';
 import '../support/test_statistics_feed.dart';
 
 void main() {
+  testWidgets('MCP settings only acquires its catalog while visible', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final graph = testAppGraph(
+      transport: _PersistenceTransport(),
+      clientId: 'settings-topic-demand-test',
+      statisticsFeed: const TestStatisticsFeedPort(),
+    );
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      final report = await pumpClientFuture(
+        tester,
+        graph.close(budget: testCloseBudget()),
+        'close settings test graph',
+      );
+      expect(report.complete, isTrue);
+    });
+    await pumpClientFuture(
+      tester,
+      graph.client.bootstrap(),
+      'settings bootstrap',
+    );
+    final container = ProviderContainer(
+      overrides: [appGraphProvider.overrideWithValue(graph)],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: pureStudioTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: [
+            AppLocalizations.delegate,
+            ...GlobalMaterialLocalizations.delegates,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(body: McpTab(tabIndex: 1)),
+        ),
+      ),
+    );
+    int demand() =>
+        graph.client.channels.activeTopicRefCountViews()['mcpCatalog:host'] ??
+        0;
+    await tester.pumpAndSettle();
+    expect(demand(), 0);
+    container.read(settingsVisibleTabProvider.notifier).select(1);
+    await tester.pumpAndSettle();
+    expect(demand(), 1);
+    container.read(settingsVisibleTabProvider.notifier).select(0);
+    await tester.pumpAndSettle();
+    expect(demand(), 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('StudioShell only observes the detailed queue while expanded', (
     tester,
   ) async {

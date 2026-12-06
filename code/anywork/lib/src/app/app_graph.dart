@@ -142,6 +142,7 @@ class AppGraph {
   Observation? _conversationObservation;
   Observation? _workspaceObservation;
   DirectoryObservation<ThreadMetadataFrame>? _backendDemand;
+  BridgeTopicLease? _conversationMembers;
   Observation? _backendObservation;
   String? _backendThreadId;
   bool _conversationPageVisible = false;
@@ -198,6 +199,14 @@ class AppGraph {
   void _syncVisibleConversation() {
     if (_closed) return;
     final target = _conversationTarget;
+    if (target != null) {
+      _conversationMembers ??= uiResources.acquireLease(
+        'visible-conversation-members',
+        () => client.channels.acquireTopic(const AgentDirectoryTopic()),
+      );
+    } else {
+      _releaseConversationMembers();
+    }
     final conversations = client.conversations;
     if (_backendThreadId != target) {
       // Backend discovery is part of visible-selection latency. Capture the
@@ -243,6 +252,17 @@ class AppGraph {
     if (target == _conversationTarget) conversations.setVisibleThread(target);
   }
 
+  void _releaseConversationMembers() {
+    final lease = _conversationMembers;
+    _conversationMembers = null;
+    if (lease == null) return;
+    unawaited(
+      lease.release().catchError((Object error, StackTrace stack) {
+        recordDartError(error, stack, stage: 'conversation-members-release');
+      }),
+    );
+  }
+
   void _releaseBackendDemand() {
     _backendObservation?.cancel();
     _backendObservation = null;
@@ -279,6 +299,7 @@ class AppGraph {
     _workspaceObservation?.cancel();
     _workspaceObservation = null;
     _releaseBackendDemand();
+    _releaseConversationMembers();
     final timelineClose = timeline.close(budget: budget);
     final clientClose = client.close(budget: budget);
     final statisticsClose = statisticsRepository.close(budget: budget);

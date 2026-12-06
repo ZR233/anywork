@@ -1263,6 +1263,7 @@ void main() {
       final refs = client.channels.activeTopicRefCountViews();
       for (final topic in const [
         BotsTopic(),
+        AgentDirectoryTopic(),
         LspTopic(),
         McpCatalogTopic(),
         AgentProfilesTopic(),
