@@ -168,6 +168,7 @@ impl ThreadObservations {
         id: &str,
         bus: &mut watch::Receiver<Option<crate::timeline::MetaEventBus>>,
     ) -> Result<Option<crate::timeline::MetaEventBus>> {
+        let mut display_requested = None;
         loop {
             anyhow::ensure!(
                 !self.0.delivery_closed.is_cancelled(),
@@ -231,6 +232,11 @@ impl ThreadObservations {
             }
             if current.finished {
                 return Ok(None);
+            }
+            let epoch = observation.thread.runtime_epoch();
+            if display_requested != Some(epoch) {
+                observation.state.display_retry.notify_one();
+                display_requested = Some(epoch);
             }
             tokio::select! {
                 biased;
@@ -478,6 +484,7 @@ impl ThreadObservations {
             terminal_transfer: Default::default(),
             progress,
             retry: Notify::new(),
+            display_retry: Notify::new(),
             channel,
             reconciliation_through: Arc::new(std::sync::atomic::AtomicU64::new(recovered_through)),
             observed_before_execution,

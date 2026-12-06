@@ -326,6 +326,77 @@ async fn paused_thread_read_does_not_hold_back_another_agents_ledger_or_live_rat
 }
 
 #[tokio::test]
+async fn ledger_commits_while_statistics_read_connections_are_occupied() -> Result<()> {
+    use crate::studio::storage::calls::{CallIdentity, native_call_fixture};
+    use any_agent::thread::ApiCallEventSink;
+
+    let a = member("read-session-a", "agent-a", "read-thread-a", "root-a");
+    let b = member("read-session-b", "agent-b", "read-thread-b", "root-b");
+    let fixture = fixture(&[a.clone(), b.clone()]).await?;
+    let resume = CancellationToken::new();
+    let release = resume.clone().drop_guard();
+    let mut entered = Vec::new();
+    let mut observers = Vec::new();
+    for member in [&a, &b] {
+        let read_started = CancellationToken::new();
+        fixture.service.set_thread_read_control(
+            member.thread_id.as_str(),
+            NativeReadControl::Pause {
+                entered: read_started.clone(),
+                resume: resume.clone(),
+            },
+        );
+        entered.push(read_started);
+        observers.push(
+            fixture
+                .service
+                .observe_thread(member.thread_id.as_str())?
+                .context("Thread statistics observer")?,
+        );
+    }
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        for started in &entered {
+            started.cancelled().await;
+        }
+        let calls = fixture.store.calls();
+        let before = calls.admitted_ticket();
+        let sink = calls.native_call_sink_for_agent(
+            a.root_thread_id.as_str(),
+            a.thread_id.as_str(),
+            None,
+            Some(CallIdentity::new(a.storage_key(), "writer-during-read")?),
+        );
+        sink.publish(native_call_fixture("durable-while-reads-held", 18, 0.5)?);
+        settle_native(&fixture.store, before, 1).await?;
+        let committed = calls.agent_progress(&a.storage_key()).committed_revision;
+        assert!(committed > 0);
+        assert!(!resume.is_cancelled());
+        resume.cancel();
+        loop {
+            let frame = observers[0].next().await.context("A observer closed")?;
+            if frame.statistics.committed_revision == committed {
+                assert_eq!(
+                    frame
+                        .usage
+                        .context("A committed usage")?
+                        .totals
+                        .inference_count,
+                    1
+                );
+                break;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    drop(release);
+    drop(observers);
+    let shutdown = fixture.close().await;
+    result.context("ledger or statistics did not settle across held read transactions")??;
+    shutdown
+}
+
+#[tokio::test]
 async fn thread_usage_demand_ends_with_its_last_handle_and_rejects_retired_read() -> Result<()> {
     use crate::studio::storage::calls::{CallIdentity, native_call_fixture};
     use any_agent::thread::ApiCallEventSink;

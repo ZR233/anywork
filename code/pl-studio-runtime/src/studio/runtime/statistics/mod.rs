@@ -39,12 +39,12 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::studio::storage::calls::{
-    CALLS_DB_CONNECTIONS, CallAgentKey, CallsStore, ThreadAgentMapping,
+    AGENT_READ_CONNECTIONS, CallAgentKey, CallsStore, ThreadAgentMapping,
 };
 use crate::studio::{ProductEventBus, StudioStore};
 
 #[cfg(test)]
-pub(super) use agent_projection::NativeReadControl;
+pub(super) use crate::studio::storage::calls::NativeReadControl;
 pub(crate) use global_projection::GlobalStatisticsProjection;
 pub(super) use session_costs::SessionCostsObservation;
 pub(crate) use sink::StatisticsSink;
@@ -592,9 +592,7 @@ impl StatisticsService {
         thread: &str,
         control: NativeReadControl,
     ) {
-        self.inner
-            .projection
-            .set_native_read_control(thread, control);
+        self.inner.calls.set_thread_read_control(thread, control);
     }
 
     pub(crate) fn new(
@@ -1098,7 +1096,7 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
             .publish_live()
             .map(|wait| std::time::Instant::now() + wait);
         for agent in inner.projection.take_dirty() {
-            if reads.len() == CALLS_DB_CONNECTIONS {
+            if reads.len() == AGENT_READ_CONNECTIONS {
                 break;
             }
             if refreshing.insert(agent.clone()) {
@@ -1111,7 +1109,7 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
                 });
             }
         }
-        let retry = (reads.len() < CALLS_DB_CONNECTIONS)
+        let retry = (reads.len() < AGENT_READ_CONNECTIONS)
             .then(|| inner.projection.next_read_retry(&refreshing))
             .flatten();
         timer = live_deadline

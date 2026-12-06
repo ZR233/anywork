@@ -267,18 +267,7 @@ pub(super) struct AgentProjection {
     /// 测试观测：实际发生的按 Agent 读事务次数。
     reads: AtomicU64,
     #[cfg(test)]
-    native_read_controls: Mutex<HashMap<String, NativeReadControl>>,
-    #[cfg(test)]
     native_reads: AtomicU64,
-}
-
-#[cfg(test)]
-pub(in crate::studio::runtime) enum NativeReadControl {
-    Fail,
-    Pause {
-        entered: tokio_util::sync::CancellationToken,
-        resume: tokio_util::sync::CancellationToken,
-    },
 }
 
 impl AgentProjection {
@@ -288,8 +277,6 @@ impl AgentProjection {
             owner_epoch,
             slots: Mutex::new(HashMap::new()),
             reads: AtomicU64::new(0),
-            #[cfg(test)]
-            native_read_controls: Default::default(),
             #[cfg(test)]
             native_reads: AtomicU64::new(0),
         }
@@ -319,19 +306,8 @@ impl AgentProjection {
         self.reads.fetch_add(1, AtomicOrdering::AcqRel);
         let native_thread = native.as_ref().map(|read| read.thread_id.as_str());
         #[cfg(test)]
-        if let Some(thread) = native_thread {
+        if native_thread.is_some() {
             self.native_reads.fetch_add(1, AtomicOrdering::AcqRel);
-            let control = self.native_read_controls.lock().unwrap().remove(thread);
-            match control {
-                Some(NativeReadControl::Fail) => {
-                    anyhow::bail!("injected Native statistics read failure")
-                }
-                Some(NativeReadControl::Pause { entered, resume }) => {
-                    entered.cancel();
-                    resume.cancelled().await;
-                }
-                None => {}
-            }
         }
         match native_thread {
             Some(thread) => {
@@ -341,14 +317,6 @@ impl AgentProjection {
             }
             None => self.calls.read_agent_material(&key).await,
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_native_read_control(&self, thread: &str, control: NativeReadControl) {
-        self.native_read_controls
-            .lock()
-            .unwrap()
-            .insert(thread.to_owned(), control);
     }
 
     #[cfg(test)]

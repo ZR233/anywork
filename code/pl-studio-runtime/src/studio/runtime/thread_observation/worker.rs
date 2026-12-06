@@ -77,6 +77,7 @@ pub(super) struct WorkerState {
     >,
     pub(super) progress: watch::Sender<Progress>,
     pub(super) retry: Notify,
+    pub(super) display_retry: Notify,
     /// The Thread's reliable admission channel, shared with its history writer.
     ///
     /// An explicit synchronization asks the writer that took the projection's handoff how far
@@ -391,6 +392,7 @@ pub(super) async fn run(
                     current = worker.thread.snapshot_shared();
                     break;
                 }
+                () = worker.state.display_retry.notified() => {}
                 // The writer can need this owner to take over a deferred admission even when
                 // Core has not published a new frame.
                 _ = handoff.changed() => {
@@ -645,16 +647,7 @@ impl ProjectionWorker {
         if live.is_none() {
             let product = product_association(services, id).await?;
             *live = Some(
-                LiveOwner::open(
-                    services,
-                    thread,
-                    snapshot,
-                    product,
-                    Arc::clone(slot),
-                    state.clone(),
-                    display,
-                )
-                .await?,
+                LiveOwner::open(services, thread, product, Arc::clone(slot), state.clone()).await?,
             );
         }
         let live = live

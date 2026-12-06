@@ -80,7 +80,7 @@ use event::CallLogRecord;
 use log::{CallLog, LOG_CLEANUP_INTERVAL};
 
 pub(crate) const CALLS_SCHEMA_VERSION: i64 = 14;
-pub(crate) const CALLS_DB_CONNECTIONS: usize = 2;
+pub(crate) const AGENT_READ_CONNECTIONS: usize = 2;
 /// `calls` 目录下日志段所在子目录名。
 const CALL_LOG_DIR_NAME: &str = "logs";
 /// 一天对应的秒数；日志轮转/保留期以 UTC 自然日为准。
@@ -293,7 +293,19 @@ struct CallsWriter {
 #[derive(Clone)]
 pub(crate) struct CallsStore {
     writer: Arc<CallsWriter>,
+    agent_reads: DatabaseConnection,
+    #[cfg(test)]
+    native_read_controls: Arc<Mutex<BTreeMap<String, NativeReadControl>>>,
     task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+#[cfg(test)]
+pub(crate) enum NativeReadControl {
+    Fail,
+    Pause {
+        entered: tokio_util::sync::CancellationToken,
+        resume: tokio_util::sync::CancellationToken,
+    },
 }
 
 pub(crate) struct SessionCostSignal {
@@ -479,8 +491,8 @@ impl CallsStore {
         )
         .await?;
         options
-            .max_connections(CALLS_DB_CONNECTIONS as u32)
-            .min_connections(CALLS_DB_CONNECTIONS as u32)
+            .max_connections(2)
+            .min_connections(2)
             .connect_timeout(Duration::from_secs(8))
             .acquire_timeout(Duration::from_secs(8))
             .sqlx_logging(false);
@@ -499,6 +511,19 @@ impl CallsStore {
         if let Err(error) = maintenance(&db, &mut log).await {
             tracing::warn!(%error, "调用日志启动清理失败，稍后重试");
         }
+        // Agent projections must not consume connections needed to commit the ledger.
+        let mut read_options = crate::studio::paths::sqlite_file_options(
+            path,
+            crate::studio::paths::SqliteFileMode::ReadOnly,
+            |options| options.busy_timeout(Duration::from_secs(5)),
+        )
+        .await?;
+        read_options
+            .max_connections(AGENT_READ_CONNECTIONS as u32)
+            .connect_timeout(Duration::from_secs(8))
+            .acquire_timeout(Duration::from_secs(8))
+            .sqlx_logging(false);
+        let agent_reads = Database::connect(read_options).await?;
         let (processed_ticket, _) = watch::channel(0u64);
         let writer = Arc::new(CallsWriter {
             db,
@@ -524,6 +549,9 @@ impl CallsStore {
         });
         Ok(Self {
             writer,
+            agent_reads,
+            #[cfg(test)]
+            native_read_controls: Default::default(),
             task: Arc::new(tokio::sync::Mutex::new(None)),
         })
     }
@@ -562,6 +590,7 @@ impl CallsStore {
             return completion;
         }
         log.close();
+        let agent_reads = self.agent_reads.close_by_ref().await;
         let checkpoint = self
             .writer
             .db
@@ -569,6 +598,7 @@ impl CallsStore {
             .await;
         let database = self.writer.db.close_by_ref().await;
         completion?;
+        agent_reads?;
         checkpoint?;
         database?;
         Ok(())
@@ -1068,8 +1098,23 @@ impl CallsStore {
         agent: &CallAgentKey,
         thread_id: Option<&str>,
     ) -> Result<AgentMaterial> {
-        let tx = self.writer.db.begin().await?;
+        let tx = self.agent_reads.begin().await?;
         let exists = agent_read::exists(&tx, agent).await?;
+        #[cfg(test)]
+        if let Some(thread) = thread_id {
+            let control = self.native_read_controls.lock().unwrap().remove(thread);
+            match control {
+                Some(NativeReadControl::Fail) => {
+                    tx.rollback().await?;
+                    bail!("injected Native statistics read failure");
+                }
+                Some(NativeReadControl::Pause { entered, resume }) => {
+                    entered.cancel();
+                    resume.cancelled().await;
+                }
+                None => {}
+            }
+        }
         let (totals, cost, committed_revision, cost_source_gap) =
             cost_material::read_agent_aggregate(&tx, agent).await?;
         let completed = if exists {
@@ -1093,6 +1138,14 @@ impl CallsStore {
             cost,
             completed,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_thread_read_control(&self, thread: &str, control: NativeReadControl) {
+        self.native_read_controls
+            .lock()
+            .unwrap()
+            .insert(thread.to_owned(), control);
     }
 
     /// Keyset 历史页；同一读事务内归并账本与遗留估算。

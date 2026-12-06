@@ -149,6 +149,111 @@ async fn terminal_history_and_current_close_while_display_and_statistics_are_fai
 }
 
 #[tokio::test]
+async fn reliable_owner_runs_before_the_first_metadata_frame_can_be_published() -> Result<()> {
+    use crate::config::{ConfigPaths, ConfigStore};
+    use crate::studio::runtime::discovery_fixture;
+    use any_agent::context::ContextContent;
+    use any_agent::thread::{ModelStepLimit, TurnInput, TurnOutcome};
+    use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let endpoint = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesHttp,
+        "first-frame-retry",
+        0,
+        Reply::Sse(responses_text(
+            "saved first response",
+            "first-frame",
+            "standalone-model",
+        )),
+    )])
+    .await?;
+    let config = discovery_fixture::configuration(&endpoint)?;
+    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        let id = "initial-metadata-fault";
+        let slot = runtime.thread_observations.observation_slot(id);
+        slot.fail_initial_display.store(true, Ordering::Relaxed);
+        let project = runtime.open_project(&workspace).await?;
+        runtime
+            .create_thread_with_id(id, &project.id, "Pending first frame")
+            .await?;
+        let owner = runtime.ensure_thread_owner(id).await?;
+        let turn = owner
+            .run_turn(TurnInput {
+                turn_id: "first-frame-retry".into(),
+                attempt_prefix: "first-frame-retry".into(),
+                content: vec![ContextContent::Text {
+                    text: "first-frame-retry".into(),
+                }],
+                max_model_steps: ModelStepLimit::Unlimited,
+                cancellation: CancellationToken::new(),
+            })
+            .await?;
+        assert_eq!(turn.outcome, TurnOutcome::Completed);
+        runtime.synchronize_thread_observation(id).await?;
+        let observer = runtime
+            .thread_observations
+            .observations(Some(id))
+            .pop()
+            .context("reliable observer")?
+            .1;
+        let progress = observer.state.progress.borrow().clone();
+        assert!(progress.initialized && progress.error.is_none() && progress.handoff > 0);
+        assert!(
+            observer
+                .state
+                .channel
+                .subscribe()
+                .borrow()
+                .committed_sequence
+                >= progress.handoff
+        );
+        assert!(slot.meta_bus().is_none());
+        let epoch = owner.runtime_epoch();
+        runtime
+            .store
+            .conversation_store(id)
+            .await?
+            .flush_current(epoch)
+            .await?;
+        let path = runtime.store.registered_session_paths(id)?.current_file();
+        let saved = std::fs::read_to_string(path)?;
+        let current = any_agent::thread::current::ThreadCurrent::from_json(saved.as_bytes(), id)?;
+        assert_eq!(current.saved_runtime_epoch, epoch);
+        assert!(current.state.execution.is_none());
+        assert!(saved.contains("saved first response"));
+
+        slot.fail_initial_display.store(false, Ordering::Relaxed);
+        let feed = runtime.open_conversation_feed(id, 8).await?;
+        let first = feed.session_meta_snapshot();
+        assert_eq!(first.owner_epoch, epoch.to_string());
+        assert_eq!(
+            first
+                .last_turn
+                .context("recovered first frame's terminal turn")?
+                .id,
+            "first-frame-retry"
+        );
+        assert!(first.runtime.is_some());
+        feed.close().await;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    let requests = endpoint.finish().await;
+    result.context("reliable projection or first metadata recovery did not finish")??;
+    shutdown?;
+    requests?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()> {
     use crate::config::{ConfigPaths, ConfigStore, UserAgentProfile};
     use crate::studio::runtime::discovery_fixture;

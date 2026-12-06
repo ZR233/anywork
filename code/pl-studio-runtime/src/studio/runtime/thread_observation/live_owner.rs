@@ -70,6 +70,7 @@ pub(super) struct LiveOwner {
     incomplete_usage: bool,
     model_route_published: Option<crate::ThreadModelRouteSnapshot>,
     storage_published: Option<crate::ThreadStorageState>,
+    display_readiness: DisplayReadiness,
     displayed_owner_revision: Option<u64>,
     terminal_display_dirty: bool,
     #[cfg(test)]
@@ -79,6 +80,13 @@ pub(super) struct LiveOwner {
     thread: crate::Thread,
     pub(super) bus: MetaEventBus,
     slot: Arc<ObservationSlot>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DisplayReadiness {
+    Pending,
+    Ready,
+    Revoked,
 }
 
 /// Which path a retained handoff batch came from; a retry never re-decides it.
@@ -116,11 +124,9 @@ impl LiveOwner {
     pub(super) async fn open(
         projector: &ObservationServices,
         handle: &AgentHost,
-        snapshot: &ThreadSnapshot,
         thread: crate::Thread,
         slot: Arc<ObservationSlot>,
         state: Arc<WorkerState>,
-        display: &DisplayInputs<'_>,
     ) -> Result<Self> {
         let channel = state.channel.clone();
         let id = thread.id.clone();
@@ -172,30 +178,7 @@ impl LiveOwner {
                 }))
                 .await?;
             let retained = ProjectionLease::claim(conversation.clone())?;
-            let storage_published = Some(storage_state(snapshot, display.history));
-            let usage = usage_for_display(display.committed_usage.map(Arc::as_ref), snapshot);
-            let mut runtime = crate::studio::thread_projection::project_runtime(
-                &id,
-                snapshot,
-                thread.updated_at,
-                &usage,
-            )?;
-            let mut model_route = crate::studio::model_route::projected(snapshot)?;
-            let mut model_updates = subscribe_model(&projector.config, model_route.as_ref())?;
-            let qualification_revision = model_updates
-                .as_mut()
-                .map_or(0, |updates| *updates.borrow_and_update());
-            let config = projector.config.read()?;
-            crate::studio::model_route::annotate_availability(
-                model_route.as_mut(),
-                &thread,
-                &config.config,
-            )?;
-            runtime.usage.has_incomplete_usage |=
-                display.incomplete_usage || display.committed_usage.is_none();
-            let runtime_published = Some(runtime);
-            let model_route_published = model_route;
-            let mut owner = Self {
+            let owner = Self {
                 history_reader,
                 native_directory: state.native_directory.clone(),
                 terminal_transfer: state.terminal_transfer.clone(),
@@ -203,16 +186,17 @@ impl LiveOwner {
                 terminal_floor: state.progress.borrow().applied,
                 first_send: state.observed_before_execution,
                 config: projector.config.clone(),
-                model_updates,
-                qualification_revision,
+                model_updates: None,
+                qualification_revision: 0,
                 retained,
                 binding,
                 activity_published: None,
-                runtime_published,
-                committed_usage: display.committed_usage.cloned(),
-                incomplete_usage: display.incomplete_usage || display.committed_usage.is_none(),
-                model_route_published,
-                storage_published,
+                runtime_published: None,
+                committed_usage: None,
+                incomplete_usage: true,
+                model_route_published: None,
+                storage_published: None,
+                display_readiness: DisplayReadiness::Pending,
                 displayed_owner_revision: None,
                 terminal_display_dirty: false,
                 #[cfg(test)]
@@ -224,10 +208,6 @@ impl LiveOwner {
                 slot,
             };
             owner.publish_retained()?;
-            owner.publish_session_meta(snapshot)?;
-            // Subscribers only see a source whose history and first metadata are ready. The attached
-            // sink already retains events produced while this owner was being initialized.
-            owner.slot.install_bus(owner.bus.clone());
             Ok(owner)
         }
         .await;
@@ -459,7 +439,7 @@ impl LiveOwner {
     }
 
     fn prepare_terminal_runtime(
-        &self,
+        &mut self,
         services: &ObservationServices,
         snapshot: &ThreadSnapshot,
         sequence: u64,
@@ -488,13 +468,14 @@ impl LiveOwner {
                 .native_observation_covers(self.native_directory.as_ref(), snapshot)
         {
             // A revoked token or resource is not an accepted cut.
+            self.display_readiness = DisplayReadiness::Revoked;
             self.slot.retire_bus(&self.bus);
         }
         Ok(())
     }
 
     fn prepare_handoff(
-        &self,
+        &mut self,
         services: &ObservationServices,
         snapshot: &ThreadSnapshot,
     ) -> Result<()> {
@@ -506,12 +487,9 @@ impl LiveOwner {
             // Qualify the current live cut before any handoff, never the historical transfer's state.
             // This preserves newer Turns, version/token guards and explicit close; Behind still
             // produces no realtime frames. A failed patch leaves the original batch pending.
-            self.prepare_terminal_runtime(
-                services,
-                snapshot,
-                pending.write.effect.sequence,
-                pending.write.effect.committed_at,
-            )?;
+            let sequence = pending.write.effect.sequence;
+            let committed_at = pending.write.effect.committed_at;
+            self.prepare_terminal_runtime(services, snapshot, sequence, committed_at)?;
         }
         Ok(())
     }
@@ -611,13 +589,16 @@ impl LiveOwner {
         snapshot: &ThreadSnapshot,
         display: &DisplayInputs<'_>,
     ) {
+        if self.display_readiness == DisplayReadiness::Revoked {
+            return;
+        }
         #[cfg(test)]
         self.test_worker
             .display_passes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let result = self.stream(snapshot, display);
-            if result.is_err() {
+            if result.is_err() && self.display_readiness == DisplayReadiness::Ready {
                 self.publish_storage(snapshot, display.history);
             }
             result
@@ -630,6 +611,15 @@ impl LiveOwner {
     }
 
     fn stream(&mut self, snapshot: &ThreadSnapshot, display: &DisplayInputs<'_>) -> Result<()> {
+        #[cfg(test)]
+        if self.display_readiness == DisplayReadiness::Pending
+            && self
+                .slot
+                .fail_initial_display
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            anyhow::bail!("injected initial metadata projection failure");
+        }
         let owner_changed = self.displayed_owner_revision != Some(snapshot.observation_revision);
         let usage_changed = display.committed_usage.is_some()
             && display.committed_usage != self.committed_usage.as_ref();
@@ -834,6 +824,11 @@ impl LiveOwner {
             execution_present: snapshot.execution.is_some(),
         };
         self.bus.update_session_meta(meta);
+        if self.display_readiness == DisplayReadiness::Pending {
+            self.display_readiness = DisplayReadiness::Ready;
+            // Expose the source only after its first real metadata frame is published.
+            self.slot.install_bus(self.bus.clone());
+        }
         Ok(())
     }
 }
