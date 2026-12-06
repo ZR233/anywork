@@ -77,14 +77,6 @@ use any_agent::{
 };
 use pl_model::config::ResolvedModelRoute;
 
-/// Product-selected collaboration exposure, independent from core tool scheduling.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum AgentControlExposure {
-    #[default]
-    Disabled,
-    Enabled,
-}
-
 /// Already resolved product inputs. Tool instances are transferred once, never cloned.
 pub struct StudioThreadSpec {
     /// Product factories supply the canonical workspace use. Standalone, non-Studio assemblers

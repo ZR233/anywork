@@ -13,6 +13,10 @@ impl SshManager {
         alias: &str,
         connection: Arc<SshConnection>,
     ) -> Result<(), SshError> {
+        {
+            let connections = self.connections.lock().await;
+            self.retire_executor(alias, &connection, &connections);
+        }
         let mut result = {
             let mut slot = connection.close.lock().await;
             if let Some(result) = slot.as_ref() {

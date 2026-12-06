@@ -62,18 +62,7 @@ impl SshManager {
             self.close_owned_connection(alias, connection).await?;
             return Err(SshError::Cancelled);
         }
-        {
-            let mut connections = self.connections.lock().await;
-            connections.insert(alias.into(), connection.clone());
-            if let Some(updates) = self
-                .ready_connections
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(alias)
-            {
-                updates.send_replace(Some(connection.executor.id()));
-            }
-        }
+        self.install_connection(alias, connection.clone()).await;
         self.ensure_state(alias)
             .await
             .send_replace(SshConnectionState::Ready {
@@ -104,6 +93,9 @@ impl SshManager {
                 let desired=manager.desired_connections.read().await;
                 let connections=manager.connections.lock().await;
                 let current=connections.get(&alias).is_some_and(|current|Arc::ptr_eq(current,&connection));
+                if current {
+                    manager.retire_executor(&alias, &connection, &connections);
+                }
                 if current && desired.get(&alias).is_some_and(|current|Arc::ptr_eq(current,&intent)) && !intent.cancelled.is_cancelled() {
                     manager.ensure_state(&alias).await.send_replace(SshConnectionState::Failed {code:"sshDisconnected".into(),message:failure});
                 }
@@ -237,6 +229,7 @@ impl SshManager {
         Ok(SshConnection {
             profile: Arc::new(profile),
             executor,
+            retiring: CancellationToken::new(),
             process: Mutex::new(process),
             close: Mutex::new(None),
         })

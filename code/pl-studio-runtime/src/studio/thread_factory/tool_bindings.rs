@@ -11,6 +11,17 @@ use crate::{
 use any_agent::thread::ThreadSnapshot;
 use pl_tool::workspace::ToolWorkspace;
 
+pub(crate) struct SshExecutorCut {
+    current: tokio::sync::watch::Receiver<Option<pl_remote_helper::ExecutorId>>,
+    expected: Option<pl_remote_helper::ExecutorId>,
+}
+
+impl SshExecutorCut {
+    pub(crate) fn is_current(&self) -> bool {
+        *self.current.borrow() == self.expected
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ToolBinding {
     pub assignment: Option<crate::AgentWorkspaceAssignmentSnapshot>,
@@ -348,14 +359,7 @@ impl StudioThreadFactory {
         route: &pl_model::config::ResolvedModelRoute,
         bot_tools_enabled: Option<bool>,
         cancellation: tokio_util::sync::CancellationToken,
-    ) -> Result<
-        (
-            StudioThreadTools,
-            crate::thread_assembler::AgentControlExposure,
-            ToolBinding,
-        ),
-        ThreadAssemblyError,
-    > {
+    ) -> Result<(StudioThreadTools, Option<SshExecutorCut>, ToolBinding), ThreadAssemblyError> {
         let binding = self.binding_snapshot(id).ok_or_else(|| {
             ThreadAssemblyError::Identity(
                 "Thread tool binding is unavailable; reactivate this Thread".into(),
@@ -442,6 +446,7 @@ impl StudioThreadFactory {
                 .map_err(|error| resource_error("resolve refreshed session resources", error))?,
         );
         let mut workspace_unavailable = None;
+        let mut ssh_executor = None;
         let remote = match &project.ssh_alias {
             Some(server) => {
                 // 身份比较在同一 POSIX 表示上进行：`canonical_path` 由远端 helper 返回
@@ -454,14 +459,24 @@ impl StudioThreadFactory {
                 let previous = binding.remote.as_ref().ok_or_else(|| {
                     ThreadAssemblyError::Identity("missing frozen SSH workspace".into())
                 })?;
-                let state = self.services.ssh_manager.subscribe_state(server).await;
-                let offline = previous.execution.executor().is_closed()
-                    && !matches!(
-                        &*state.borrow(),
-                        pl_tool::remote::SshConnectionState::Ready { .. }
-                    );
+                let current = self.services.ssh_manager.subscribe_executor(server).await;
+                let expected = *current.borrow();
+                ssh_executor = Some(SshExecutorCut { current, expected });
                 let invalidated = binding.lifetime.target_invalidated();
-                let host = if offline || invalidated {
+                let host = if let Some(executor) = expected.filter(|_| !invalidated) {
+                    let opening = self
+                        .services
+                        .ssh_manager
+                        .active_workspace_binding_for_executor(server, requested.clone(), executor);
+                    tokio::select! {
+                        biased;
+                        _ = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
+                        result = opening => match result {
+                            Err(pl_tool::remote::SshError::Disconnected) => return Err(any_agent::thread::ThreadError::StaleRuntimeBundle.into()),
+                            result => result.map_err(|error| resource_error("reopen Thread remote workspace", error))?,
+                        },
+                    }
+                } else {
                     let reason = if invalidated {
                         "SSH target or credentials changed; reactivate this Thread"
                     } else {
@@ -469,16 +484,6 @@ impl StudioThreadFactory {
                     };
                     workspace_unavailable = Some(reason.to_owned());
                     previous.clone()
-                } else {
-                    let opening = self
-                        .services
-                        .ssh_manager
-                        .open_workspace_binding(server, requested.clone());
-                    tokio::select! {
-                        biased;
-                        _ = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
-                        result = opening => result.map_err(|error| resource_error("reopen Thread remote workspace", error))?,
-                    }
                 };
                 if host.files().canonical_path() != requested.as_str() {
                     self.revoke_tool_binding(id, &binding);
@@ -563,9 +568,7 @@ impl StudioThreadFactory {
                 Self::configure_review_finish(&mut prepared.tools, id, &profile, assignment)?;
             }
         }
-        let exposure = if child {
-            crate::thread_assembler::AgentControlExposure::Disabled
-        } else {
+        if !child {
             crate::mode::saved_registered_mode(snapshot)
                 .map_err(|error| resource_error("read Mode snapshot for tool refresh", error))?
                 .ok_or_else(|| {
@@ -577,8 +580,7 @@ impl StudioThreadFactory {
                     .with_tools(crate::workflow_tool::workflow_registrations(
                         crate::mode::workflow_binding_from_snapshot,
                     )?);
-            crate::thread_assembler::AgentControlExposure::Enabled
-        };
+        }
         let candidate = prepared.prepare_binding(ToolBinding {
             incarnation: std::sync::Arc::new(()),
             authorization: if binding.authorization.is_active() {
@@ -591,7 +593,7 @@ impl StudioThreadFactory {
             policy_key: super::thread_tools::approval_policy_key(config, route),
             ..binding
         });
-        Ok((prepared.tools, exposure, candidate))
+        Ok((prepared.tools, ssh_executor, candidate))
     }
 }
 

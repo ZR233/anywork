@@ -48,8 +48,12 @@ pub struct ConfigRuntime {
     mode_documents: Arc<RwLock<BTreeMap<ThreadModeId, ThreadModeDocument>>>,
 }
 
+type NativeModelKey = pl_model::config::AccountModelKey;
+
 struct RuntimeState {
     native_revision: u64,
+    native_tools: watch::Sender<u64>,
+    native_models: BTreeMap<NativeModelKey, watch::Sender<u64>>,
     desired: StudioConfig,
     snapshot: ConfigRuntimeSnapshot,
     catalog: ModelCatalogRuntimeSnapshot,
@@ -62,15 +66,57 @@ struct RuntimeState {
 impl RuntimeState {
     fn observe_native_config(&mut self, next: &StudioConfig) {
         let current = &self.snapshot.config;
-        // These are the settings read when building a live provider and its tool registrations.
-        if current.models != next.models
-            || current.runtime != next.runtime
+        let tools_changed = current.runtime != next.runtime
             || current.skills != next.skills
             || current.web_search != next.web_search
-            || current.deepseek_web_search != next.deepseek_web_search
-        {
+            || current.deepseek_web_search != next.deepseek_web_search;
+        if current.models != next.models || tools_changed {
             self.native_revision = self.native_revision.saturating_add(1);
         }
+        if tools_changed {
+            self.native_tools.send_modify(|revision| *revision += 1);
+        }
+        let before = &current.models;
+        let after = &next.models;
+        self.native_models.retain(|key, updates| {
+            if updates.receiver_count() == 0 {
+                return false;
+            }
+            if let Ok(account) = AccountId::new(key.account_id.clone())
+                && before.accounts.get(&account) != after.accounts.get(&account)
+                && native_model_changed(before, after, account, &key.model_id)
+            {
+                updates.send_modify(|revision| *revision += 1);
+            }
+            true
+        });
+    }
+}
+
+fn native_model_changed(
+    before: &pl_model::config::AgentModelConfig,
+    after: &pl_model::config::AgentModelConfig,
+    account_id: AccountId,
+    model_id: &str,
+) -> bool {
+    let selector = pl_model::config::ModelRouteConfig {
+        account_id,
+        model_id: model_id.to_owned(),
+        effort: None,
+    };
+    let role = crate::config::root_agent_route_id();
+    match (
+        before.resolve_route(role.clone(), &selector),
+        after.resolve_route(role, &selector),
+    ) {
+        (Ok(before), Ok(after)) => {
+            before.endpoint != after.endpoint
+                || before.model != after.model
+                || before.context != after.context
+                || before.billing_context != after.billing_context
+        }
+        (Err(_), Err(_)) => false,
+        _ => true,
     }
 }
 
@@ -245,6 +291,8 @@ impl ConfigRuntime {
             settings_observer: Arc::new(Mutex::new(Vec::new())),
             state: Arc::new(RwLock::new(RuntimeState {
                 native_revision: 1,
+                native_tools: watch::Sender::new(1),
+                native_models: BTreeMap::new(),
                 account_projection_revisions: initial_account_projection_revisions(
                     &desired,
                     &acp_snapshot,
@@ -330,6 +378,26 @@ impl ConfigRuntime {
     ) -> ConfigRuntimeResult<(ConfigRuntimeSnapshot, ModelCatalogRuntimeSnapshot)> {
         let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
         Ok((state.snapshot.clone(), state.catalog.clone()))
+    }
+
+    pub(crate) fn subscribe_native_tools(&self) -> ConfigRuntimeResult<watch::Receiver<u64>> {
+        let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
+        Ok(state.native_tools.subscribe())
+    }
+
+    pub(crate) fn subscribe_native_model(
+        &self,
+        key: NativeModelKey,
+    ) -> ConfigRuntimeResult<watch::Receiver<u64>> {
+        let mut state = self.state.write().map_err(|_| config_runtime_poisoned())?;
+        state
+            .native_models
+            .retain(|_, updates| updates.receiver_count() != 0);
+        Ok(state
+            .native_models
+            .entry(key)
+            .or_insert_with(|| watch::Sender::new(1))
+            .subscribe())
     }
 
     pub(crate) fn native_configuration(&self) -> ConfigRuntimeResult<(StudioConfig, u64)> {

@@ -43,8 +43,15 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
     .await?;
     let config = &runtime.config_runtime;
     let refresh = &runtime.tool_refresh;
-    let checked =
-        || tokio::time::timeout(REFRESH_TIMEOUT, refresh.configuration_checked.notified());
+    let tools = config.subscribe_native_tools()?;
+    let unrelated_model = config.subscribe_native_model(ModelKey {
+        account_id: id.to_string(),
+        model_id: "not-in-catalog".into(),
+    })?;
+    let mut effective_model = config.subscribe_native_model(ModelKey {
+        account_id: id.to_string(),
+        model_id: "catalog-gate-model".into(),
+    })?;
     let scanned = || tokio::time::timeout(REFRESH_TIMEOUT, refresh.scanned.notified());
     let generation = config.model_catalog_generation(&id)?;
     scanned().await?;
@@ -53,7 +60,8 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
         next.ui.follow_active_turn = !next.ui.follow_active_turn;
         Ok(next)
     })?;
-    checked().await?;
+    assert!(!tools.has_changed()?);
+    assert!(!unrelated_model.has_changed()?);
     let scans = refresh.scans.load(Ordering::Relaxed);
     let prepared = refresh.prepared.load(Ordering::Relaxed);
 
@@ -63,21 +71,25 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
             next.ui.follow_active_turn = !next.ui.follow_active_turn;
             Ok(next)
         })?;
-        checked().await?;
+        assert!(!tools.has_changed()?);
+        assert!(!unrelated_model.has_changed()?);
     }
     let probe = config
         .begin_model_catalog_probe(id.clone(), generation, "timeout".into())?
         .context("timeout probe")?;
-    checked().await?;
+    assert!(!tools.has_changed()?);
+    assert!(!unrelated_model.has_changed()?);
     config.finish_model_catalog_probe(probe, Err(ModelCatalogQueryError::Timeout))?;
-    checked().await?;
+    assert!(!tools.has_changed()?);
+    assert!(!unrelated_model.has_changed()?);
     assert_eq!(refresh.scans.load(Ordering::Relaxed), scans);
     assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared);
 
     let probe = config
         .begin_model_catalog_probe(id.clone(), generation, "success".into())?
         .context("effective catalog probe")?;
-    checked().await?;
+    assert!(!tools.has_changed()?);
+    assert!(!unrelated_model.has_changed()?);
     let identity = probe.query.identity().to_owned();
     config.finish_model_catalog_probe(
         probe,
@@ -87,8 +99,9 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
             models: vec![ModelDefinition::compatible("catalog-gate-model")],
         }),
     )?;
-    checked().await?;
-    scanned().await?;
+    assert!(!tools.has_changed()?);
+    assert!(!unrelated_model.has_changed()?);
+    tokio::time::timeout(REFRESH_TIMEOUT, effective_model.changed()).await??;
     assert_eq!(refresh.scans.load(Ordering::Relaxed), scans);
     assert!(
         config.read()?.config.models.accounts[&id]
@@ -100,7 +113,8 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
     let unchanged = config
         .begin_model_catalog_probe(id.clone(), generation, "unchanged".into())?
         .context("unchanged catalog probe")?;
-    checked().await?;
+    assert!(!tools.has_changed()?);
+    assert!(!unrelated_model.has_changed()?);
     let identity = unchanged.query.identity().to_owned();
     config.finish_model_catalog_probe(
         unchanged,
@@ -109,7 +123,8 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
             etag: None,
         }),
     )?;
-    checked().await?;
+    assert!(!tools.has_changed()?);
+    assert!(!unrelated_model.has_changed()?);
     assert_eq!(refresh.scans.load(Ordering::Relaxed), scans);
     runtime.shutdown_runtime().await?;
     Ok(())
@@ -239,12 +254,12 @@ async fn catalog_refresh_retries_previous_inputs_after_another_bundle_installs()
             if let Some(revision) = save {
                 save_fixture_bot(&runtime, &project.id, revision, tools_enabled).await?;
             }
-            let (_native_updates, native) =
-                watch::channel(runtime.config_runtime.native_runtime_revision().ok());
+            let native = runtime.config_runtime.subscribe_native_tools()?;
             let (_retry_updates, retry) = watch::channel(0);
             let (_bot_updates, bot_config) = tokio::sync::watch::channel(0);
             let mut latest = SourceSubscriptions {
                 native,
+                models: [None, None],
                 retry,
                 profiles: None,
                 executor: None,
@@ -255,7 +270,7 @@ async fn catalog_refresh_retries_previous_inputs_after_another_bundle_installs()
                 lsp: None,
                 bot_config: Some(bot_config),
             };
-            let sources = latest.read_and_mark(Some((0, tools_enabled)));
+            let sources = latest.read_and_mark(Some((0, tools_enabled)), &[None, None]);
             let before = thread.snapshot().runtime_bundle.revision;
             // The grant can be installed and visible before the original worker stores its
             // settlement. Reproduce that cut by keeping the last remembered attempt as-is.
@@ -383,12 +398,12 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
             if revoke {
                 save_fixture_bot(&runtime, &project.id, 1, false).await?;
             }
-            let (_native_updates, native) =
-                watch::channel(runtime.config_runtime.native_runtime_revision().ok());
+            let native = runtime.config_runtime.subscribe_native_tools()?;
             let (_retry_updates, retry) = watch::channel(0);
             let (_bot_updates, bot_config) = tokio::sync::watch::channel(0);
             let mut latest = SourceSubscriptions {
                 native,
+                models: [None, None],
                 retry,
                 profiles: None,
                 executor: None,
@@ -399,7 +414,7 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
                 lsp: None,
                 bot_config: Some(bot_config),
             };
-            let sources = latest.read_and_mark(Some((0, authorized)));
+            let sources = latest.read_and_mark(Some((0, authorized)), &[None, None]);
             let before = thread.snapshot().runtime_bundle.revision;
             tokio::time::timeout(
                 REFRESH_TIMEOUT,
@@ -556,4 +571,116 @@ async fn wait_for_catalog_after(thread: &AgentHost, initial: u64) -> anyhow::Res
         anyhow::bail!("thread closed during catalog refresh");
     })
     .await?
+}
+
+#[tokio::test]
+async fn unused_account_does_not_supersede_a_prepared_native_catalog() -> anyhow::Result<()> {
+    use pl_model::config::AccountId;
+    use std::sync::atomic::Ordering;
+
+    let root = tempfile::tempdir()?;
+    let mut provider = FixtureServer::start(Vec::new()).await?;
+    let mut settings = discovery_fixture::configuration(&provider)?;
+    settings.skills.enabled = false;
+    let (selected, model) = settings.models.accounts.first_key_value().unwrap();
+    let selected = selected.clone();
+    let other = AccountId::new("unreferenced-fixture")?;
+    settings
+        .models
+        .accounts
+        .insert(other.clone(), model.clone());
+    let home = root.path().join("home");
+    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&settings)?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+
+    let result = async {
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let project = runtime.open_project(&workspace).await?;
+        let record = runtime
+            .create_thread(&project.id, "Native model scope")
+            .await?;
+        let thread = runtime.ensure_thread_owner(&record.id).await?;
+        wait_for_catalog_after(&thread, 1).await?;
+
+        let config = &runtime.config_runtime;
+        let refresh = &runtime.tool_refresh;
+        let model = ModelKey {
+            account_id: selected.to_string(),
+            model_id: "standalone-model".into(),
+        };
+        let mut selected_signal = config.subscribe_native_model(model)?;
+        let before = thread.snapshot().runtime_bundle.revision;
+        let (ready, release) = refresh.prepared_pause.arm(&record.id);
+        runtime.thread_factory.retry_tool_refresh(&record.id);
+        tokio::time::timeout(REFRESH_TIMEOUT, ready).await??;
+        let prepared = refresh.prepared.load(Ordering::Relaxed);
+        let edit = |account: &AccountId| {
+            config.update(config.read()?.revision, |desired| {
+                let mut next = desired.clone();
+                let current = next.models.accounts.get_mut(account).unwrap();
+                current
+                    .http_headers
+                    .get_or_insert_with(Default::default)
+                    .insert("x-anywork-model-scope-test".into(), account.to_string());
+                Ok(next)
+            })
+        };
+        edit(&other)?;
+        assert!(!selected_signal.has_changed()?);
+        assert_eq!(thread.snapshot().runtime_bundle.revision, before);
+        assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared);
+        release.send(()).unwrap();
+        wait_for_catalog_after(&thread, before).await?;
+        let installed = thread.snapshot().runtime_bundle.revision;
+        assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared);
+
+        edit(&selected)?;
+        tokio::time::timeout(REFRESH_TIMEOUT, selected_signal.changed()).await??;
+        wait_for_catalog_after(&thread, installed).await?;
+        assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared + 1);
+
+        for account in [&other, &selected] {
+            let snapshot = thread.snapshot();
+            let route =
+                crate::studio::model_route::saved(&snapshot)?.context("saved native route")?;
+            runtime
+                .save_thread_model_route(
+                    &record.id,
+                    crate::SetThreadModelRouteRequest {
+                        operation_id: format!("select-{account}"),
+                        expected_model_route_revision: route.revision,
+                        account_id: account.to_string(),
+                        model_id: "standalone-model".into(),
+                        effort: None,
+                        service_tier: None,
+                    },
+                )
+                .await?;
+            wait_for_catalog_after(&thread, snapshot.runtime_bundle.revision).await?;
+            if account == &other {
+                Probe::queue(&mut provider, &["ask_user"])
+                    .run(&thread)
+                    .await?;
+            }
+        }
+        let replay = crate::context_preparation::replay_model_key(&thread.snapshot())
+            .context("replay source selected from an actual provider response")?;
+        assert_eq!(replay.account_id, other.as_str());
+        let before = thread.snapshot().runtime_bundle.revision;
+        config.update(config.read()?.revision, |desired| {
+            let mut next = desired.clone();
+            next.models.accounts.get_mut(&other).unwrap().http_headers = None;
+            Ok(next)
+        })?;
+        wait_for_catalog_after(&thread, before).await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    let requests = provider.finish().await;
+    result?;
+    shutdown?;
+    requests?;
+    Ok(())
 }

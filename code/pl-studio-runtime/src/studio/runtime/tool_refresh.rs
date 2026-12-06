@@ -3,7 +3,9 @@ use super::{
     StudioRuntime,
     background_task::{self, BackgroundTask},
 };
-use crate::studio::model_binding::{NativeBundleOwner, NativeModelConfiguration};
+use crate::studio::model_binding::{
+    ModelKey, NativeBundleOwner, NativeModelConfiguration, model_dependency_keys,
+};
 use any_agent::thread::{AgentHost, ThreadError, ThreadLifecycle, task::TaskStatus};
 use std::collections::BTreeMap;
 
@@ -12,7 +14,8 @@ use tokio::sync::watch;
 
 #[derive(Clone)]
 struct SourceSubscriptions {
-    native: watch::Receiver<Option<u64>>,
+    native: watch::Receiver<u64>,
+    models: [Option<watch::Receiver<u64>>; 2],
     profiles: Option<watch::Receiver<u64>>,
     executor: Option<watch::Receiver<Option<ExecutorId>>>,
     retry: watch::Receiver<u64>,
@@ -26,7 +29,8 @@ struct SourceSubscriptions {
 
 #[derive(Clone)]
 struct SourceRevision {
-    native: Option<u64>,
+    native: u64,
+    models: [Option<(ModelKey, u64)>; 2],
     profiles: Option<u64>,
     executor: Option<ExecutorId>,
     retry: u64,
@@ -41,6 +45,7 @@ struct SourceRevision {
 impl SourceRevision {
     fn same_inputs(&self, previous: &Self) -> bool {
         self.native == previous.native
+            && self.models == previous.models
             && self.profiles == previous.profiles
             && self.executor == previous.executor
             && self.retry == previous.retry
@@ -55,7 +60,11 @@ impl SourceRevision {
 }
 
 impl SourceSubscriptions {
-    fn read_and_mark(&mut self, bot_tools: Option<(u64, bool)>) -> SourceRevision {
+    fn read_and_mark(
+        &mut self,
+        bot_tools: Option<(u64, bool)>,
+        model_keys: &[Option<ModelKey>; 2],
+    ) -> SourceRevision {
         fn mark<T: Copy>(receiver: &mut Option<watch::Receiver<T>>) -> Option<T> {
             receiver
                 .as_mut()
@@ -64,6 +73,9 @@ impl SourceSubscriptions {
         mark(&mut self.members);
         SourceRevision {
             native: *self.native.borrow_and_update(),
+            models: std::array::from_fn(|index| {
+                model_keys[index].clone().zip(mark(&mut self.models[index]))
+            }),
             profiles: mark(&mut self.profiles),
             executor: mark(&mut self.executor).flatten(),
             retry: *self.retry.borrow_and_update(),
@@ -81,6 +93,13 @@ impl SourceSubscriptions {
             receiver.as_ref().map(|updates| *updates.borrow())
         }
         *self.native.borrow() == revision.native
+            && self
+                .models
+                .iter()
+                .zip(&revision.models)
+                .all(|(updates, expected)| {
+                    read(updates) == expected.as_ref().map(|(_, revision)| *revision)
+                })
             && read(&self.profiles) == revision.profiles
             && read(&self.executor).flatten() == revision.executor
             && *self.retry.borrow() == revision.retry
@@ -102,7 +121,10 @@ impl SourceSubscriptions {
                 None => std::future::pending().await,
             }
         }
+        let [model, handoff] = &mut self.models;
         tokio::select! {
+            active = changed_if_subscribed(model) => active,
+            active = changed_if_subscribed(handoff) => active,
             changed = self.native.changed() => changed.is_ok(),
             changed = self.retry.changed() => changed.is_ok(),
             active = changed_if_subscribed(&mut self.profiles) => active,
@@ -131,7 +153,7 @@ pub(super) struct ToolRefresh {
     #[cfg(test)]
     prepared: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
-    configuration_checked: std::sync::Arc<tokio::sync::Notify>,
+    prepared_pause: std::sync::Arc<crate::studio::io_pause::IoPause>,
     #[cfg(test)]
     scanned: std::sync::Arc<tokio::sync::Notify>,
 }
@@ -145,10 +167,9 @@ impl StudioRuntime {
             return;
         }
         let stopping = self.tool_refresh.stopping.clone();
-        let mut settings = self.config_runtime.subscribe_settings();
-        let mut catalogs = self.config_runtime.subscribe_model_catalogs();
-        let (native_revision, native) =
-            watch::channel(self.config_runtime.native_runtime_revision().ok());
+        let Ok(native) = self.config_runtime.subscribe_native_tools() else {
+            return;
+        };
         let runtime = self.clone();
         *slot = Some(BackgroundTask::new(tokio::spawn(async move {
             let mut workers: BTreeMap<String, AgentHost> = BTreeMap::new();
@@ -192,32 +213,9 @@ impl StudioRuntime {
                             None => {},
                         }
                     },
-                    changed = async {
-                        tokio::select! {
-                            changed = settings.changed() => changed,
-                            changed = catalogs.changed() => changed,
-                        }
-                    } => {
-                        if changed.is_err() {
-                            break;
-                        }
-                        let revision = runtime.config_runtime.native_runtime_revision().ok();
-                        #[cfg(test)]
-                        runtime.tool_refresh.configuration_checked.notify_one();
-                        if native_revision.send_if_modified(|previous| {
-                            if *previous == revision {
-                                return false;
-                            }
-                            *previous = revision;
-                            true
-                        }) {
-                            #[cfg(test)]
-                            runtime.tool_refresh.scanned.notify_one();
-                        }
-                    },
+
                 }
             }
-            drop(native_revision);
             while let Some(result) = tasks.join_next().await {
                 if let Err(error) = result {
                     tracing::error!(%error, "tool refresh worker failed during shutdown");
@@ -232,7 +230,7 @@ impl StudioRuntime {
         thread: &AgentHost,
         session: &crate::session::SessionRuntime,
         stopping: &tokio_util::sync::CancellationToken,
-        native: watch::Receiver<Option<u64>>,
+        native: watch::Receiver<u64>,
     ) {
         let Some(binding) = self.thread_factory.binding_snapshot(id) else {
             return;
@@ -266,6 +264,7 @@ impl StudioRuntime {
         };
         let mut subscriptions = SourceSubscriptions {
             native,
+            models: [None, None],
             profiles: (!child).then(|| self.config_runtime.subscribe_agent_profiles()),
             executor,
             retry: lifetime.refresh_updates.subscribe(),
@@ -282,6 +281,8 @@ impl StudioRuntime {
         let mut lsp_bundle_revision = None;
         let mut bot_tools = None;
         let mut child_tools = None;
+        let mut model_keys = [None, None];
+        let mut model_context = None;
 
         while !stopping.is_cancelled() && !lifetime.cancellation.is_cancelled() {
             if subscriptions.mcp_authority.is_none() {
@@ -307,7 +308,26 @@ impl StudioRuntime {
                     bot_tools = Some((revision, self.bots.has_authorized_bot(&project.id).await));
                 }
             }
-            let mut sources = subscriptions.read_and_mark(bot_tools);
+            let context = ThreadToolRevision::model_context(&snapshot);
+            if model_context != Some(context) {
+                let keys = match model_dependency_keys(&snapshot) {
+                    Ok(keys) => keys,
+                    Err(error) => {
+                        self.publish_tool_refresh_result(id, thread, Some(&error));
+                        [None, None]
+                    }
+                };
+                for (index, key) in keys.iter().enumerate() {
+                    if key != &model_keys[index] {
+                        subscriptions.models[index] = key
+                            .clone()
+                            .and_then(|key| self.config_runtime.subscribe_native_model(key).ok());
+                    }
+                }
+                model_keys = keys;
+                model_context = Some(context);
+            }
+            let mut sources = subscriptions.read_and_mark(bot_tools, &model_keys);
             if let Some(updates) = membership_reads.as_mut()
                 && (child_tools.is_none() || updates.has_changed().unwrap_or_default())
             {
@@ -408,9 +428,7 @@ impl StudioRuntime {
         if snapshot.lifecycle != ThreadLifecycle::Open {
             return;
         }
-        if self.config_runtime.native_runtime_revision().ok() != sources.native
-            || !latest.is_current(sources)
-        {
+        if !latest.is_current(sources) {
             return;
         }
         let base_revision = snapshot.runtime_bundle.revision;
@@ -474,6 +492,10 @@ impl StudioRuntime {
                 },
             }
         };
+        #[cfg(test)]
+        if result.is_ok() {
+            self.tool_refresh.prepared_pause.reach(id).await;
+        }
         // The installed leases remain available while Core defers the swap.
         let transfer = match result {
             Ok(candidate) => {
@@ -609,6 +631,18 @@ struct ThreadToolRevision {
 }
 
 impl ThreadToolRevision {
+    fn model_context(
+        snapshot: &any_agent::thread::ThreadSnapshot,
+    ) -> (u64, Option<u64>, Option<u64>, Option<u64>) {
+        let revision = |key| snapshot.extensions.get(key).map(|entry| entry.revision);
+        (
+            snapshot.context.revision,
+            revision(crate::studio::model_route::MODEL_ROUTE_EXTENSION),
+            revision(crate::studio::model_route::AGENT_PROFILE_EXTENSION),
+            revision(crate::context_preparation::LATEST_RECEIPT),
+        )
+    }
+
     fn read(snapshot: &any_agent::thread::ThreadSnapshot) -> Self {
         use crate::studio::model_route::{AGENT_PROFILE_EXTENSION, MODEL_ROUTE_EXTENSION};
         let extension = |id| snapshot.extensions.get(id).map(|entry| entry.revision);
