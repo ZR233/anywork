@@ -12,6 +12,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use tokio::sync::{Notify, watch};
 
+use crate::agent_host::current_writer::CurrentHealth;
 use crate::history::{HistoryStore, HistoryStoreShare};
 use crate::studio::conversation_store::ConversationStore;
 use crate::studio::storage::calls::CallsStore;
@@ -81,7 +82,6 @@ pub(crate) struct ThreadPersistenceSnapshot {
 /// Reliable drain facts. Diagnostic rows are built only by a queue query.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ThreadPersistenceProgress {
-    pub(crate) revision: u64,
     pub(crate) health_revision: u64,
     pub(crate) pending_commits: u64,
     pub(crate) oldest_pending_revision: Option<u64>,
@@ -173,7 +173,7 @@ struct Inner {
     stores: SharedStores,
     queued_bytes: Arc<AtomicU64>,
     capacity: watch::Sender<u64>,
-    state: watch::Sender<ThreadPersistenceProgress>,
+    state: watch::Sender<()>,
     #[cfg(test)]
     queue_queries: AtomicU64,
     #[cfg(test)]
@@ -201,6 +201,9 @@ struct SharedStores {
 struct ThreadRegistry {
     entries: BTreeMap<String, ThreadStatus>,
     checkpoint_recovery: BTreeMap<String, String>,
+    history_health: ThreadPersistenceProgress,
+    history_error_thread: Option<String>,
+    retired_current_failures: u64,
     revision: u64,
     updated_at: i64,
 }
@@ -209,6 +212,79 @@ impl ThreadRegistry {
     fn queue_changed(&mut self) {
         self.revision = self.revision.saturating_add(1);
         self.updated_at = crate::studio::unix_seconds().saturating_mul(1000);
+        self.update_history_health();
+    }
+
+    fn update_history_health(&mut self) {
+        let mut next = ThreadPersistenceProgress::default();
+        let mut error_thread = None;
+        for (id, status) in &self.entries {
+            next.history_fault |= status
+                .incarnations
+                .values()
+                .rev()
+                .find(|incarnation| incarnation.is_live())
+                .or_else(|| status.incarnations.values().next_back())
+                .is_some_and(|incarnation| incarnation.metrics.fault.is_some());
+            for incarnation in status.incarnations.values() {
+                next.pressure_paused |= incarnation.metrics.pressure_paused;
+                if let Some(range) = incarnation.pending {
+                    next.pending_commits = next.pending_commits.saturating_add(range.count());
+                    next.oldest_pending_revision = Some(
+                        next.oldest_pending_revision
+                            .map_or(range.first, |oldest| oldest.min(range.first)),
+                    );
+                }
+                if next.error.is_none() {
+                    next.error = incarnation.failure();
+                    if next.error.is_some() {
+                        error_thread = Some(id.clone());
+                    }
+                }
+            }
+        }
+        let previous = &self.history_health;
+        let changed = next.pending_commits != previous.pending_commits
+            || next.oldest_pending_revision != previous.oldest_pending_revision
+            || next.error != previous.error
+            || next.pressure_paused != previous.pressure_paused
+            || next.history_fault != previous.history_fault
+            || error_thread != self.history_error_thread;
+        next.health_revision = previous.health_revision.saturating_add(u64::from(changed));
+        next.first_failed_at = next
+            .error
+            .as_ref()
+            .map(|_| previous.first_failed_at.unwrap_or(self.updated_at / 1000));
+        self.history_error_thread = error_thread;
+        self.history_health = next;
+    }
+
+    fn health<'a>(
+        &self,
+        current: impl IntoIterator<Item = (&'a str, CurrentHealth)>,
+    ) -> ThreadPersistenceProgress {
+        let mut health = self.history_health.clone();
+        health.health_revision = health
+            .health_revision
+            .saturating_add(self.retired_current_failures);
+        let mut error_thread = self.history_error_thread.as_deref();
+        for (id, (revision, failed_at, error)) in current {
+            health.health_revision = health.health_revision.saturating_add(revision);
+            if let Some(at) = failed_at {
+                health.first_failed_at = Some(
+                    health
+                        .first_failed_at
+                        .map_or(at, |previous| previous.min(at)),
+                );
+            }
+            if let Some(error) = error
+                && error_thread.is_none_or(|previous| id < previous)
+            {
+                error_thread = Some(id);
+                health.error = Some(error.to_string());
+            }
+        }
+        health
     }
 
     fn current_views(&self) -> BTreeMap<&str, crate::agent_host::current_writer::CurrentSaveState> {
@@ -248,7 +324,7 @@ impl Drop for HistoryWriterRegistration {
 
 impl Default for ThreadPersistenceCoordinator {
     fn default() -> Self {
-        let (state, _) = watch::channel(ThreadPersistenceProgress::default());
+        let (state, _) = watch::channel(());
         let (capacity, _) = watch::channel(0);
         Self(Arc::new(Inner {
             threads: Mutex::new(ThreadRegistry::default()),
@@ -412,9 +488,12 @@ impl ThreadPersistenceCoordinator {
             status.current = None;
             let channel = status.channel.clone();
             // Retain the contribution of the joined writer so the public revision cannot regress.
-            threads.revision = threads
-                .revision
-                .saturating_add(writer.snapshot().queue_revision);
+            let joined = writer.snapshot();
+            threads.revision = threads.revision.saturating_add(joined.queue_revision);
+            threads.retired_current_failures = threads
+                .retired_current_failures
+                .saturating_add(joined.failure_revision)
+                .saturating_add(u64::from(joined.error.is_some()));
             threads.queue_changed();
             channel
         };
@@ -715,7 +794,7 @@ impl ThreadPersistenceCoordinator {
         loop {
             // Register the report observation before checking its rows; no watch
             // borrow or registry lock is held while waiting for either source.
-            drop(reports.borrow_and_update());
+            reports.borrow_and_update();
             let status = updates.borrow_and_update().clone();
             if status.fault_generation != generation {
                 bail!(
@@ -766,7 +845,7 @@ impl ThreadPersistenceCoordinator {
             }
         }
     }
-    pub(crate) fn subscribe(&self) -> watch::Receiver<ThreadPersistenceProgress> {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
         self.0.state.subscribe()
     }
 
@@ -795,7 +874,17 @@ impl ThreadPersistenceCoordinator {
     }
 
     pub(crate) fn progress(&self) -> ThreadPersistenceProgress {
-        self.0.state.borrow().clone()
+        let registry = self
+            .0
+            .threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        registry.health(registry.entries.iter().filter_map(|(id, status)| {
+            status
+                .current
+                .as_ref()
+                .map(|current| (id.as_str(), current.writer.health()))
+        }))
     }
 
     pub(crate) fn snapshot(&self) -> ThreadPersistenceSnapshot {
@@ -828,6 +917,33 @@ impl ThreadPersistenceCoordinator {
         calls: &CallsStore,
         previous: Option<u64>,
     ) -> Option<crate::StudioPersistenceQueueStateSnapshot> {
+        self.queue_cut(calls, previous, false)
+            .map(|(_, queue)| queue)
+    }
+
+    /// Read overlapping health and queue facts from the same History and Current cuts.
+    pub(crate) fn diagnostic_cut(
+        &self,
+        calls: &CallsStore,
+    ) -> (
+        ThreadPersistenceProgress,
+        crate::StudioPersistenceQueueStateSnapshot,
+    ) {
+        let (health, queue) = self
+            .queue_cut(calls, None, true)
+            .expect("no prior queue revision");
+        (health.expect("full cut includes health"), queue)
+    }
+
+    fn queue_cut(
+        &self,
+        calls: &CallsStore,
+        previous: Option<u64>,
+        include_health: bool,
+    ) -> Option<(
+        Option<ThreadPersistenceProgress>,
+        crate::StudioPersistenceQueueStateSnapshot,
+    )> {
         let registry = self
             .0
             .threads
@@ -855,7 +971,9 @@ impl ThreadPersistenceCoordinator {
         let updated_at = updated_at / 1000;
         let observed_at = updated_at.saturating_mul(1000);
         let snapshot = aggregate(&registry, &current, observed_at);
-        Some(crate::StudioPersistenceQueueStateSnapshot {
+        let health = include_health
+            .then(|| registry.health(current.iter().map(|(&id, view)| (id, view.health()))));
+        let queue = crate::StudioPersistenceQueueStateSnapshot {
             revision,
             updated_at,
             queue: crate::PersistenceQueueSnapshot {
@@ -877,7 +995,8 @@ impl ThreadPersistenceCoordinator {
                 last_error: snapshot.error.or(calls.last_error),
                 threads: snapshot.threads,
             },
-        })
+        };
+        Some((health, queue))
     }
 
     pub(crate) fn report(&self, thread_id: &str, owner: usize, report: ThreadPersistenceReport) {
@@ -1173,10 +1292,9 @@ impl ThreadPersistenceCoordinator {
     pub(crate) async fn wait_for_drain(&self) -> Result<()> {
         let mut progress = self.subscribe();
         loop {
-            // Clone out of the watch borrow before re-reading the same channel, so the two read
-            // borrows of the shared watch state never overlap.
-            let snapshot = progress.borrow_and_update().clone();
-            if let Some(error) = snapshot.error.clone() {
+            progress.borrow_and_update();
+            let snapshot = self.progress();
+            if let Some(error) = snapshot.error {
                 bail!("Thread persistence is blocked: {error}");
             }
             if snapshot.pending_commits == 0 {
@@ -1194,7 +1312,7 @@ impl ThreadPersistenceCoordinator {
         }
     }
 
-    /// Update the reliable drain cut and invalidate diagnostic readers after an owner change.
+    /// Wake readers after an owner has committed its facts and revision.
     fn refresh(&self) {
         #[cfg(test)]
         {
@@ -1206,62 +1324,7 @@ impl ThreadPersistenceCoordinator {
                     .expect("release refresh");
             }
         }
-        self.0.state.send_modify(|state| {
-            let threads = self
-                .0
-                .threads
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut pending_commits = 0_u64;
-            let mut oldest: Option<u64> = None;
-            let mut error = None;
-            let mut pressure_paused = false;
-            let mut history_fault = false;
-            for status in threads.entries.values() {
-                history_fault |= status
-                    .incarnations
-                    .values()
-                    .rev()
-                    .find(|incarnation| incarnation.is_live())
-                    .or_else(|| status.incarnations.values().next_back())
-                    .is_some_and(|incarnation| incarnation.metrics.fault.is_some());
-                for incarnation in status.incarnations.values() {
-                    pressure_paused |= incarnation.metrics.pressure_paused;
-                    if let Some(range) = incarnation.pending {
-                        pending_commits = pending_commits.saturating_add(range.count());
-                        oldest = Some(oldest.map_or(range.first, |oldest| oldest.min(range.first)));
-                    }
-                    if error.is_none() {
-                        error = incarnation.failure();
-                    }
-                }
-                if error.is_none() {
-                    error = status.current.as_ref().and_then(|current| {
-                        current
-                            .writer
-                            .snapshot()
-                            .error
-                            .map(|failure| failure.to_string())
-                    });
-                }
-            }
-            let now = crate::studio::unix_seconds();
-            state.revision = state.revision.saturating_add(1);
-            if state.pending_commits != pending_commits
-                || state.oldest_pending_revision != oldest
-                || state.error != error
-                || state.pressure_paused != pressure_paused
-                || state.history_fault != history_fault
-            {
-                state.health_revision = state.health_revision.saturating_add(1);
-            }
-            state.pending_commits = pending_commits;
-            state.oldest_pending_revision = oldest;
-            state.first_failed_at = error.as_ref().map(|_| state.first_failed_at.unwrap_or(now));
-            state.error = error;
-            state.pressure_paused = pressure_paused;
-            state.history_fault = history_fault;
-        });
+        self.0.state.send_replace(());
     }
 
     /// Records one explicit checkpoint fallback for this coordinator's Threads.

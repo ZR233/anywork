@@ -51,7 +51,7 @@ enum TopicSource {
 }
 
 struct PersistenceSignal {
-    thread: watch::Receiver<ThreadPersistenceProgress>,
+    thread: watch::Receiver<()>,
     source: PersistenceSignalSource,
 }
 
@@ -300,10 +300,16 @@ pub(super) fn read_persistence_state(
     writer: &ThreadWriteBehindWriter,
     coordinator: &ThreadPersistenceCoordinator,
 ) -> crate::PersistenceStateSnapshot {
-    use crate::studio::{BlockedPersistence, FlushingPersistence, PersistenceState};
+    writer.with_state_snapshot(|snapshot| {
+        persistence_health(snapshot.clone(), coordinator.progress())
+    })
+}
 
-    let (mut snapshot, thread) =
-        writer.with_state_snapshot(|snapshot| (snapshot.clone(), coordinator.progress()));
+pub(super) fn persistence_health(
+    mut snapshot: crate::PersistenceStateSnapshot,
+    thread: ThreadPersistenceProgress,
+) -> crate::PersistenceStateSnapshot {
+    use crate::studio::{BlockedPersistence, FlushingPersistence, PersistenceState};
     snapshot.revision = snapshot.revision.saturating_add(thread.health_revision);
     snapshot.pressure_paused = thread.pressure_paused;
     snapshot.history_fault = thread.history_fault;
@@ -1011,6 +1017,14 @@ mod tests {
             queue.recv().await?,
             Some(StudioProductFrame::Baseline(_))
         ));
+        let mut health = runtime
+            .subscribe_product_topic(StudioProductTopic::Persistence)
+            .await?;
+        assert!(matches!(
+            health.recv().await?,
+            Some(StudioProductFrame::Baseline(_))
+        ));
+        let ready = runtime.read_persistence_state();
         let before = runtime.read_persistence_queue_state();
         let (entered, release) = coordinator.pause_next_refresh();
         let report = tokio::task::spawn_blocking({
@@ -1021,9 +1035,11 @@ mod tests {
                     1,
                     ThreadPersistenceReport {
                         pending: Some(PendingSequenceRange { first: 1, last: 1 }),
-                        error: None,
+                        error: Some("fixture History write failed".into()),
                         metrics: ThreadPersistenceMetrics {
                             pending_bytes: 23,
+                            fault: Some(crate::HistoryFault::WriteFailed),
+                            pressure_paused: true,
                             ..Default::default()
                         },
                     },
@@ -1036,6 +1052,18 @@ mod tests {
         assert_eq!(written.queue.pending_operations, 1);
         assert_eq!(written.queue.pending_bytes, 23);
         assert_eq!(runtime.read_persistence_queue_state(), written);
+        let queue_queries = coordinator.queue_queries_for_test();
+        let blocked = runtime.read_persistence_state();
+        assert_eq!(coordinator.queue_queries_for_test(), queue_queries);
+        assert!(blocked.revision > ready.revision);
+        assert!(blocked.pressure_paused);
+        assert!(blocked.history_fault);
+        assert_eq!(blocked.state.pending_commits(), 1);
+        assert_error_matches_queue(&blocked, &written);
+        let full = runtime.read_state().await?;
+        assert_eq!(full.persistence, blocked);
+        assert_eq!(full.persistence_queue.as_ref(), Some(&written));
+        assert!(futures::poll!(Box::pin(health.recv())).is_pending());
         assert!(futures::poll!(Box::pin(queue.recv())).is_pending());
         release.send(())?;
         report.await?;
@@ -1047,20 +1075,36 @@ mod tests {
             StudioProductEventKind::PersistenceQueueStateChanged(written.clone())
         );
 
+        let Some(StudioProductFrame::Event(update)) = health.recv().await? else {
+            anyhow::bail!("History health update missing");
+        };
+        assert_eq!(
+            update.kind,
+            StudioProductEventKind::PersistenceStateChanged(blocked)
+        );
+
+        let capture_entered = Arc::new(tokio::sync::Notify::new());
+        let release_capture = Arc::new(tokio::sync::Notify::new());
         let (entered, release) = coordinator.pause_next_refresh();
         let epoch = RuntimeEpoch::new();
         let activation = tokio::spawn({
             let writer = writer.clone();
+            let capture_entered = capture_entered.clone();
+            let release_capture = release_capture.clone();
             async move {
                 writer
                     .activate(
                         None,
                         epoch,
                         CurrentSource::new(
-                            |epoch, _| {
-                                Box::pin(
-                                    async move { Ok(ThreadCurrent::new("current".into(), epoch)) },
-                                )
+                            move |_, _| {
+                                let capture_entered = capture_entered.clone();
+                                let release_capture = release_capture.clone();
+                                Box::pin(async move {
+                                    capture_entered.notify_one();
+                                    release_capture.notified().await;
+                                    Err(anyhow::anyhow!("fixture Current save failed"))
+                                })
                             },
                             |epoch| {
                                 Box::pin(
@@ -1099,6 +1143,74 @@ mod tests {
             StudioProductEventKind::PersistenceQueueStateChanged(activated.clone())
         );
 
+        coordinator.report(
+            "history",
+            1,
+            ThreadPersistenceReport {
+                pending: None,
+                error: None,
+                metrics: ThreadPersistenceMetrics::default(),
+            },
+        );
+        let settled = runtime.read_persistence_state();
+        let Some(StudioProductFrame::Event(update)) = health.recv().await? else {
+            anyhow::bail!("History recovery update missing");
+        };
+        assert_eq!(
+            update.kind,
+            StudioProductEventKind::PersistenceStateChanged(settled.clone())
+        );
+        let save = tokio::spawn({
+            let writer = writer.clone();
+            async move { writer.flush(epoch).await }
+        });
+        capture_entered.notified().await;
+        // Consume the already published in-flight signal before delaying the failure signal.
+        assert!(futures::poll!(Box::pin(health.recv())).is_pending());
+        let in_flight = runtime.read_persistence_queue_state();
+        let Some(StudioProductFrame::Event(update)) = queue.recv().await? else {
+            anyhow::bail!("Current in-flight update missing");
+        };
+        assert_eq!(
+            update.kind,
+            StudioProductEventKind::PersistenceQueueStateChanged(in_flight)
+        );
+        let (entered, release) = coordinator.pause_next_refresh();
+        release_capture.notify_one();
+        entered.await?;
+        let failed = runtime.read_persistence_state();
+        let failed_queue = runtime.read_persistence_queue_state();
+        assert!(failed.revision > settled.revision);
+        assert!(!failed.history_fault);
+        assert!(!failed.pressure_paused);
+        assert_eq!(failed.state.pending_commits(), 0);
+        assert_eq!(
+            failed_queue.queue.last_error.as_deref(),
+            Some("fixture Current save failed")
+        );
+        assert_error_matches_queue(&failed, &failed_queue);
+        let full = runtime.read_state().await?;
+        assert_eq!(full.persistence, failed);
+        assert_eq!(full.persistence_queue.as_ref(), Some(&failed_queue));
+        assert!(coordinator.wait_for_drain().await.is_err());
+        assert!(futures::poll!(Box::pin(health.recv())).is_pending());
+        release.send(())?;
+        assert!(save.await?.is_err());
+        let Some(StudioProductFrame::Event(update)) = health.recv().await? else {
+            anyhow::bail!("Current health update missing");
+        };
+        assert_eq!(
+            update.kind,
+            StudioProductEventKind::PersistenceStateChanged(failed)
+        );
+        let Some(StudioProductFrame::Event(update)) = queue.recv().await? else {
+            anyhow::bail!("Current queue update missing");
+        };
+        assert_eq!(
+            update.kind,
+            StudioProductEventKind::PersistenceQueueStateChanged(failed_queue)
+        );
+        drop(health);
         drop(queue);
         writer
             .close(epoch, crate::thread_assembler::ClosePurpose::Preserve)
@@ -1112,15 +1224,6 @@ mod tests {
                 .threads
                 .iter()
                 .any(|thread| thread.thread_id == "current")
-        );
-        coordinator.report(
-            "history",
-            1,
-            ThreadPersistenceReport {
-                pending: None,
-                error: None,
-                metrics: ThreadPersistenceMetrics::default(),
-            },
         );
         drop(history);
         coordinator.wait_for_drain().await?;
@@ -1146,6 +1249,20 @@ mod tests {
         assert_eq!(queue_shape(&state), original);
         state.queue.oldest_pending_age_millis = Some(1000);
         assert_ne!(queue_shape(&state), original);
+    }
+
+    fn assert_error_matches_queue(
+        health: &crate::PersistenceStateSnapshot,
+        queue: &crate::StudioPersistenceQueueStateSnapshot,
+    ) {
+        let crate::studio::PersistenceState::Blocked(blocked) = &health.state else {
+            panic!("expected blocked persistence health");
+        };
+        assert_eq!(
+            Some(&blocked.error.message),
+            queue.queue.last_error.as_ref()
+        );
+        assert_eq!(health.pressure_paused, queue.queue.pressure_paused);
     }
 
     #[tokio::test]

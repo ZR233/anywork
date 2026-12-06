@@ -147,6 +147,8 @@ pub(crate) struct CurrentSaveState {
     /// Changes only when the observable persistence material changes.
     pub(crate) queue_revision: u64,
     pub(crate) queue_updated_at: i64,
+    pub(crate) failure_revision: u64,
+    pub(crate) first_failed_at: Option<i64>,
     pub(crate) runtime_epoch: Option<RuntimeEpoch>,
     pub(crate) lifecycle: CurrentLifecycle,
     pub(crate) dirty: bool,
@@ -162,7 +164,17 @@ pub(crate) struct CurrentSaveState {
     pub(crate) last_successful_capture_at: Option<i64>,
 }
 
+pub(crate) type CurrentHealth = (u64, Option<i64>, Option<CurrentFailure>);
+
 impl CurrentSaveState {
+    pub(crate) fn health(&self) -> CurrentHealth {
+        (
+            self.failure_revision,
+            self.first_failed_at,
+            self.error.clone(),
+        )
+    }
+
     fn has_same_queue_material(&self, other: &Self) -> bool {
         self.runtime_epoch == other.runtime_epoch
             && self.dirty == other.dirty
@@ -170,13 +182,16 @@ impl CurrentSaveState {
             && self.receipt == other.receipt
             && self.last_successful_save_at == other.last_successful_save_at
             && self.last_successful_capture_at == other.last_successful_capture_at
-            && match (&self.error, &other.error) {
-                (None, None) => true,
-                (Some(left), Some(right)) => {
-                    Arc::ptr_eq(&left.0, &right.0) || left.to_string() == right.to_string()
-                }
-                _ => false,
+    }
+
+    fn has_same_failure(&self, other: &Self) -> bool {
+        match (&self.error, &other.error) {
+            (None, None) => true,
+            (Some(left), Some(right)) => {
+                Arc::ptr_eq(&left.0, &right.0) || left.to_string() == right.to_string()
             }
+            _ => false,
+        }
     }
 
     pub(crate) fn persistence_snapshot(
@@ -235,10 +250,22 @@ impl Shared {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (result, notify) = update(&mut state);
-        let queue_changed = !state.view.has_same_queue_material(&self.changed.borrow());
+        let previous = self.changed.borrow();
+        let failure_changed = !state.view.has_same_failure(&previous);
+        let queue_changed = failure_changed || !state.view.has_same_queue_material(&previous);
+        drop(previous);
         if queue_changed {
             state.view.queue_revision = state.view.queue_revision.saturating_add(1);
             state.view.queue_updated_at = utc_millis();
+        }
+        if failure_changed {
+            state.view.failure_revision = state.view.failure_revision.saturating_add(1);
+            state.view.first_failed_at = state.view.error.as_ref().map(|_| {
+                state
+                    .view
+                    .first_failed_at
+                    .unwrap_or(state.view.queue_updated_at / 1000)
+            });
         }
         // Publish under the same narrow lock so concurrent dirty/close updates cannot reorder views.
         self.changed.send_replace(state.view.clone());
@@ -334,6 +361,8 @@ impl CurrentWriter {
         let view = CurrentSaveState {
             queue_revision: 0,
             queue_updated_at: 0,
+            failure_revision: 0,
+            first_failed_at: None,
             runtime_epoch: None,
             lifecycle: CurrentLifecycle::Unbound,
             dirty: false,
@@ -385,6 +414,10 @@ impl CurrentWriter {
     pub(crate) fn is_joined(&self) -> bool {
         self.shared.read(|s| s.joined)
     }
+    pub(crate) fn health(&self) -> CurrentHealth {
+        self.shared.changed.borrow().health()
+    }
+
     pub(crate) fn snapshot(&self) -> CurrentSaveState {
         self.shared.read(|s| s.view.clone())
     }
