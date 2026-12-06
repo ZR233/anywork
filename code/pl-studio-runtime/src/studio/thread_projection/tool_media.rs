@@ -10,7 +10,7 @@
 //! 图片，因此没有图片输入能力的 prepared 模型同样能在时间线上展示该图片
 //! （见 design/06 §6.13）。
 use super::ProjectionError;
-use crate::resource_store::FileResourceStore;
+use crate::resource_store::{FileResourceStore, same_archived_bytes};
 use crate::{AttachmentModality, ThreadAttachment};
 use any_agent::{
     context::{ContextContent, ResourceReader, ResourceReference},
@@ -201,8 +201,8 @@ pub(crate) fn delivery_attachments(
 ///
 /// Only a reference recorded inside the Thread's own committed delivery context authorizes a
 /// read: a resource id prefix, a digest, or Thread accessibility alone never does. Every
-/// delivery is scanned so an id reused with a different reference or modality is rejected
-/// instead of resolving to whichever fact appeared first.
+/// delivery is scanned so an id reused with a different digest or length is rejected.
+/// Media type and modality belong to the original presentation, not to the byte read.
 ///
 /// # Errors
 /// Rejects a corrupt persisted media projection or a contradictory archived fact for one id.
@@ -210,30 +210,22 @@ fn persisted_reference(
     deliveries: &[ToolDelivery],
     attachment_id: &str,
 ) -> Result<Option<ResourceReference>, ProjectionError> {
-    let mut resolved: Option<(ResourceReference, AttachmentModality)> = None;
-    let mut modality_conflict = false;
+    let mut resolved: Option<ResourceReference> = None;
     for delivery in deliveries {
         for media in archived_media(delivery)? {
             if media.reference.id() != attachment_id {
                 continue;
             }
-            match &resolved {
-                None => resolved = Some((media.reference, media.modality)),
-                Some((reference, modality)) => {
-                    if reference != &media.reference {
-                        return Err(rejected("archived resource facts conflict"));
-                    }
-                    modality_conflict |= modality != &media.modality;
+            if let Some(reference) = &resolved {
+                if !same_archived_bytes(reference, &media.reference) {
+                    return Err(rejected("archived resource facts conflict"));
                 }
+            } else {
+                resolved = Some(media.reference);
             }
         }
     }
-    if modality_conflict {
-        return Err(rejected(
-            "conflicting archived tool media share one attachment id",
-        ));
-    }
-    Ok(resolved.map(|(reference, _)| reference))
+    Ok(resolved)
 }
 
 /// Reads archived bytes only after proving this Thread itself persisted the reference.
@@ -263,7 +255,67 @@ pub(crate) async fn read_persisted_media(
 mod tests {
     use super::*;
     use any_agent::{thread::ToolOutcome, tool::ToolOutput};
+    use pl_tool::file_display::{
+        FileDisplayOrigin, FileDisplayReceipt, FileDisplayResult, TOOL_SHOW_FILES,
+    };
     use std::{io::Cursor, sync::Arc};
+
+    #[tokio::test]
+    async fn archived_resource_resident_read_compares_bytes_across_deliveries() -> anyhow::Result<()>
+    {
+        const BYTES: &[u8] = b"# retained\n";
+        let directory = tempfile::tempdir()?;
+        let store = FileResourceStore::new(directory.path().to_path_buf());
+        let text = store.retain_bytes(Arc::from(BYTES), "text/plain").await?;
+        let alias = store
+            .retain_bytes(Arc::from(BYTES), "text/markdown")
+            .await?;
+        let delivery = |call: &str, resource, modality| ToolDelivery {
+            target: Default::default(),
+            call_id: call.to_owned(),
+            tool_id: TOOL_SHOW_FILES.into(),
+            output: ToolOutput::json(serde_json::Value::Null).with_details(serde_json::json!({
+                "fileDisplay": FileDisplayReceipt {
+                    caption: None,
+                    files: vec![FileDisplayResult::Ready {
+                        resource,
+                        filename: call.to_owned(),
+                        modality,
+                        origin: FileDisplayOrigin::Archive,
+                    }],
+                },
+            })),
+            delivered_context: vec![],
+            outcome: ToolOutcome::Succeeded,
+            cancellation_cause: None,
+        };
+        let first = delivery("first", text.clone(), AttachmentModality::File);
+        // This is the production hot byte reader, with two resident deliveries and no History.
+        let second = delivery("second", alias, AttachmentModality::Video);
+        assert_eq!(
+            read_persisted_media(&store, &[first.clone(), second], text.id()).await?,
+            Some(BYTES.to_vec()),
+        );
+        for (digest, len) in [
+            (text.content_digest().to_owned(), text.byte_len() + 1),
+            (
+                any_agent::context::content_hash(b"different"),
+                text.byte_len(),
+            ),
+        ] {
+            let conflicting =
+                ResourceReference::new(text.id().into(), digest, len, "text/plain".into())?;
+            let second = delivery("second", conflicting, AttachmentModality::File);
+            let error = read_persisted_media(&store, &[first.clone(), second], text.id())
+                .await
+                .expect_err("conflicting material must not resolve to the first delivery");
+            assert!(
+                format!("{error:#}").contains("archived resource facts conflict"),
+                "{error:#}"
+            );
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn undelivered_media_is_retained_without_becoming_a_visible_attachment()

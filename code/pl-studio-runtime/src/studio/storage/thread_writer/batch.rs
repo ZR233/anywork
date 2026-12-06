@@ -225,7 +225,11 @@ async fn validate_capture_repairs(
                             && supplement.reference == repair.reference
                     })
                     && effect.prepared.retained_resources.iter().any(|fact| {
-                        fact.call_id == repair.call_id && fact.reference == repair.reference
+                        fact.call_id == repair.call_id
+                            && crate::resource_store::same_archived_bytes(
+                                &fact.reference,
+                                &repair.reference,
+                            )
                     }),
                 "process capture supplement has no matching retained resource fact"
             );

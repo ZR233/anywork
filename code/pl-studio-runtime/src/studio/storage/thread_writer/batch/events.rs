@@ -12,7 +12,7 @@ use crate::history::{
     BusinessFactEnvelope, HistoryBusinessRowScope, HistoryEvent, HistoryEventKind, HistoryStore,
     HistoryTimelineRole, HistoryTurnHead,
 };
-use crate::resource_store::{FileResourceStore, ResourceContentRef};
+use crate::resource_store::{FileResourceStore, ResourceContentRef, same_archived_bytes};
 use serde_json::{Value, json};
 
 pub(crate) async fn store_json(
@@ -338,7 +338,8 @@ pub(super) async fn prepare_effect_events(
             .process_capture_repairs
             .iter()
             .filter(|capture| {
-                capture.call_id == fact.call_id && capture.reference == fact.reference
+                capture.call_id == fact.call_id
+                    && same_archived_bytes(&capture.reference, &fact.reference)
             })
             .collect::<Vec<_>>();
         events.push(

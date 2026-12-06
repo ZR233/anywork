@@ -1,6 +1,7 @@
 //! Immutable material and resource proofs captured for reliable History admission.
 use super::{ProjectionError, memory_budget::*};
 use crate::history::{HistoryEvent, HistorySourceHead, HistoryTurnHead, HistoryTurnState};
+use crate::resource_store::same_archived_bytes;
 use crate::studio::runtime::chat_item::{BodyKey, TOOL_RESULT_FIELD};
 use crate::{ExecutionItem, ExecutionShape, ThreadToolState};
 use any_agent::{
@@ -133,7 +134,7 @@ pub(crate) fn retained_resources(
      -> Result<(), ProjectionError> {
         let key = (call_id.to_owned(), reference.id().to_owned());
         if let Some(old) = facts.get(&key) {
-            if old != &reference {
+            if !same_archived_bytes(old, &reference) {
                 return Err(ProjectionError::History(
                     "contradictory delivered resource references".into(),
                 ));

@@ -25,6 +25,14 @@ const ID_PREFIX: &str = "pl.studio.resource:";
 /// Identity prefix owned by this store; the only producer of durable tool media references.
 pub const RESOURCE_ID_PREFIX: &str = ID_PREFIX;
 
+/// Compares byte ownership proofs, not the media descriptions carried by their producers.
+/// A match does not authorize a read or replace the store's on-disk verification.
+pub(crate) fn same_archived_bytes(left: &ResourceReference, right: &ResourceReference) -> bool {
+    left.id() == right.id()
+        && left.content_digest() == right.content_digest()
+        && left.byte_len() == right.byte_len()
+}
+
 /// Largest single **command capture** this store will archive.
 ///
 /// This ceiling is deliberately scoped to the command-output archive, not to every retained resource:

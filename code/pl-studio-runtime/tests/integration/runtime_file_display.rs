@@ -209,6 +209,133 @@ fn show_files_reply(call: &str, arguments: serde_json::Value) -> pl_provider_fix
 }
 
 #[tokio::test]
+async fn same_bytes_with_different_media_types_survive_child_close() -> Result<()> {
+    const BYTES: &[u8] = b"# Same archived bytes\n";
+    let report = pl_provider_fixture::ReplyStage::new();
+    let mut env = support::Environment::new(
+        vec![
+            support::prompt_step(
+                "delegate-display",
+                0,
+                support::spawn_reply("display-spawn", "child-display"),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "display-spawn",
+                "agentId",
+                1,
+                support::text_reply("spawned", "display-spawned"),
+            ),
+            Step::agent_report(
+                Protocol::ResponsesHttp,
+                "child-display-done",
+                2,
+                support::held_reply(&report, "child-display-report"),
+            ),
+        ],
+        vec![
+            support::prompt_step(
+                "child-display",
+                0,
+                show_files_reply(
+                    "child-files",
+                    json!({"caption":"same bytes", "files":[
+                        {"kind":"workspace","path":"report.txt"},
+                        {"kind":"workspace","path":"report.md"}
+                    ]}),
+                ),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "child-files",
+                "same bytes",
+                1,
+                support::text_reply("child-display-done", "child-display-done"),
+            ),
+        ],
+    )
+    .await?;
+    let result = async {
+        std::fs::write(env.repo.join("report.txt"), BYTES)?;
+        std::fs::write(env.repo.join("report.md"), BYTES)?;
+        support::git(&env.repo, &["add", "--", "report.txt", "report.md"])?;
+        support::git(&env.repo, &["commit", "-m", "prepare display fixture"])?;
+        let root = env
+            .start(ThreadWorkspaceMode::Worktree, "delegate-display")
+            .await?
+            .thread
+            .id;
+        support::completed(&env, &root, "delegate-display").await?;
+        let receipt = support::receipt(&env.root_provider, "display-spawn")?;
+        let child = support::child_id(&receipt)?.to_owned();
+
+        env.root_provider.extend_script(vec![
+            support::prompt_step(
+                "close-display",
+                3,
+                support::program_reply(
+                    "close_agent",
+                    "display-close",
+                    json!({"target":child,"skipEvaluation":true}),
+                ),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "display-close",
+                &child,
+                4,
+                support::text_reply("closed", "display-closed"),
+            ),
+        ]);
+        support::reached(&report).await?;
+        report.release();
+        support::submit(&env, &root, "close-display").await?;
+        ensure!(
+            env.runtime.read_thread(&child).await?.status
+                == pl_studio_runtime::ThreadStatus::Closed,
+            "the explicit close did not reach its durable Closed state"
+        );
+        ensure!(
+            !support::child_path(&receipt)?.exists(),
+            "child worktree remains"
+        );
+
+        env.restart().await?;
+        let turn = support::terminal(&env.runtime, &child, None).await?;
+        ensure!(matches!(
+            turn.state,
+            pl_studio_runtime::TurnState::Completed(_)
+        ));
+        let artifact = public_artifact(&env.runtime, &child, &turn.id).await?;
+        let files = artifact["files"]
+            .as_array()
+            .context("saved display entries")?;
+        ensure!(files.len() == 2);
+        let first_id = files[0]["resource"]["resourceId"]
+            .as_str()
+            .context("resource id")?;
+        ensure!(files[1]["resource"]["resourceId"] == first_id);
+        for (file, (filename, mime)) in files
+            .iter()
+            .zip([("report.txt", "text/plain"), ("report.md", "text/markdown")])
+        {
+            ensure!(file["status"] == "ready" && file["filename"] == filename);
+            ensure!(file["modality"] == "file" && file["resource"]["mediaType"] == mime);
+            ensure!(
+                env.runtime
+                    .read_thread_attachment(child.clone(), first_id.to_owned())
+                    .await?
+                    == BYTES
+            );
+        }
+        Ok(())
+    }
+    .await;
+    report.release();
+    env.finish(result).await
+}
+
+#[tokio::test]
 async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()> {
     const BYTES: &[u8] = b"private original file contents\n";
     const UNSELECTED: &[u8] = b"unselected original file contents\n";

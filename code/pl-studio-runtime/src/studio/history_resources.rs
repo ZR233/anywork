@@ -3,7 +3,7 @@ use crate::history::{
     BusinessFactEnvelope, HistoryDemand, HistoryEvent, HistoryEventKind, HistoryEventRecord,
     HistoryEventsQuery, HistoryReader, HistoryTimelineRole,
 };
-use crate::resource_store::{FileResourceStore, ResourceContentRef};
+use crate::resource_store::{FileResourceStore, ResourceContentRef, same_archived_bytes};
 use crate::studio::storage::thread_writer::batch::events::store_json;
 use any_agent::{
     context::{OpaquePayload, ResourceReader, ResourceReference},
@@ -107,6 +107,7 @@ async fn read_reference(
         "unsupported resource producer fact"
     );
     let reference: ResourceReference = serde_json::from_str(payload.content())?;
+    reference.validate()?;
     ensure!(
         event.entity_id.as_deref() == Some(reference.id()),
         "resource fact identity differs"
@@ -157,7 +158,7 @@ pub(crate) async fn read_capture_repair(
                 ensure!(
                     event.call_id.as_deref() == Some(call_id)
                         && repair.call_id == call_id
-                        && repair.reference == reference,
+                        && same_archived_bytes(&repair.reference, &reference),
                     "capture proof differs from its retained resource fact"
                 );
                 if repair.stream != stream {
@@ -203,7 +204,10 @@ pub(crate) async fn read(
             let value = read_reference(resources, &event).await?;
             ensure!(value.id() == id, "resource fact identity differs");
             if let Some(old) = &reference {
-                ensure!(old == &value, "resource ownership facts conflict");
+                ensure!(
+                    same_archived_bytes(old, &value),
+                    "resource ownership facts conflict"
+                );
             } else {
                 reference = Some(value);
             }
@@ -218,4 +222,75 @@ pub(crate) async fn read(
         .read(reference, tokio_util::sync::CancellationToken::new())
         .await?
         .to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::{HistoryLimits, HistoryStore};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn archived_resource_cold_read_accepts_old_media_aliases_and_rejects_conflicts()
+    -> Result<()> {
+        const BYTES: &[u8] = b"# archived\n";
+        let directory = tempfile::tempdir()?;
+        let resources = FileResourceStore::new(directory.path().join("resources"));
+        let text = resources
+            .retain_bytes(Arc::from(BYTES), "text/plain")
+            .await?;
+        let markdown = resources
+            .retain_bytes(Arc::from(BYTES), "text/markdown")
+            .await?;
+        for (name, second, succeeds) in [
+            ("media-alias", markdown, true),
+            (
+                "length",
+                ResourceReference::new(
+                    text.id().into(),
+                    text.content_digest().into(),
+                    text.byte_len() + 1,
+                    "text/plain".into(),
+                )?,
+                false,
+            ),
+            (
+                "digest",
+                ResourceReference::new(
+                    text.id().into(),
+                    any_agent::context::content_hash(b"different"),
+                    text.byte_len(),
+                    "text/plain".into(),
+                )?,
+                false,
+            ),
+        ] {
+            let path = directory.path().join(format!("{name}.sqlite"));
+            let limits = HistoryLimits::default();
+            let history = HistoryStore::open(&path, name, limits).await?;
+            // Separate calls/effects were accepted by the old writer and keep their original facts.
+            history
+                .accept_batch(&[
+                    observed_event((&text, &[]), "run", "first", None, 1, 1, &resources).await?,
+                    observed_event((&second, &[]), "run", "second", None, 2, 2, &resources).await?,
+                ])
+                .await?;
+            history.close().await?;
+            let reader = HistoryStore::open_reader(&path, name, HistoryLimits::default()).await?;
+            let readback = read(&reader, &resources, text.id()).await;
+            reader.close().await;
+            if succeeds {
+                assert_eq!(readback?, BYTES);
+            } else {
+                let error = readback.expect_err(name);
+                assert!(
+                    error
+                        .to_string()
+                        .contains("resource ownership facts conflict"),
+                    "{name}: {error:#}"
+                );
+            }
+        }
+        Ok(())
+    }
 }
