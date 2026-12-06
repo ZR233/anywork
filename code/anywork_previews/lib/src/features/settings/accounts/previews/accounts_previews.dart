@@ -129,7 +129,6 @@ Widget accountsListNoSearchPreview() => accountListPreview(
 Widget accountsListRefreshingPreview() => accountListPreview(
   AccountPreviewFixtures.list.copyWith(
     refreshing: true,
-    canRefresh: false,
     rows: [
       for (final row in AccountPreviewFixtures.list.rows)
         row.copyWith(

@@ -69,12 +69,6 @@ Widget billingNativeSubscriptionPreview() => _preview(
 )
 Widget billingAcpReportedPreview() => _preview(
   CostDetails(costs: previewAcpCosts('0.86')),
-  (
-    id: 'Unpriced model',
-    utcDay: null,
-    agent: null,
-    costs: const CostSummary(standard: previewUnknown, actual: previewUnknown),
-  ),
   'acp-report',
   const Locale('en'),
 );
