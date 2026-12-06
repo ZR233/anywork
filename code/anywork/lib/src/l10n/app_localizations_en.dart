@@ -1877,6 +1877,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String get statusMcpSection => 'MCP';
 
   @override
+  String statusMcpToolCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count tools',
+      one: '1 tool',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get statusMcpInactive => 'Not active';
+
+  @override
   String get statusLspSection => 'LSP';
 
   @override

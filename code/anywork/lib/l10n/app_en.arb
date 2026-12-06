@@ -873,6 +873,15 @@
   },
   "statusSkillsSection": "Skills",
   "statusMcpSection": "MCP",
+  "statusMcpToolCount": "{count, plural, =1{1 tool} other{{count} tools}}",
+  "@statusMcpToolCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "statusMcpInactive": "Not active",
   "statusLspSection": "LSP",
   "agentDetailStatusQueued": "Queued",
   "agentDetailStatusRunning": "Running",

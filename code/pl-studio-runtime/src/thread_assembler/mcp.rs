@@ -1,9 +1,57 @@
 //! MCP tools and resource façades share the Thread's persistent media host.
 use super::{StudioThreadTools, ThreadAssemblyError, media::MediaHost};
-use any_agent::tool::opaque::ToolExposure;
+use any_agent::tool::opaque::{Registration, ToolExposure};
 use pl_tool::binding::{ToolCallPolicy, prepare_registration};
 use pl_tool::mcp::{McpTurnLease, thread::ThreadMcpTool};
 use std::sync::Arc;
+
+/// Program tools of one frozen MCP generation, shared by every Thread backend.
+///
+/// The surrounding catalog stays with its author: Native keeps plan/skill/transfer authors and
+/// the ACP member keeps its workspace authors. Only the lease binding, the exposure decision and
+/// the conditional resource façades are identical for both.
+///
+/// # Errors
+/// Rejects lease descriptors whose declaration cannot produce a registration.
+pub(crate) fn thread_mcp_registrations(
+    lease: &McpTurnLease,
+    media: &Arc<MediaHost>,
+) -> Result<Vec<Registration>, ThreadAssemblyError> {
+    let mut registrations = Vec::new();
+    for descriptor in lease.tools() {
+        let definition = descriptor.definition()?;
+        let parallel = descriptor.effect == Some(pl_tool::approval::ToolEffect::Read);
+        let prepared = prepare_registration(
+            &descriptor.exposed_name,
+            &definition,
+            ToolCallPolicy::DirectOnly,
+        )?;
+        let tool = ThreadMcpTool::new(lease.clone(), &descriptor.exposed_name, media.clone())
+            .map_err(|error| any_agent::thread::ThreadError::Tool(Arc::new(error)))?;
+        registrations.push(
+            tool.registration(prepared)
+                .with_exposure(ToolExposure::Program { parallel }),
+        );
+    }
+    if lease.has_resources() {
+        for kind in pl_tool::mcp::resources::McpResourceToolKind::all() {
+            let definition = kind.definition();
+            let prepared =
+                prepare_registration(kind.name(), &definition, ToolCallPolicy::DirectOnly)?;
+            let tool = pl_tool::mcp::resources::ThreadMcpResourceTool::new(
+                lease.clone(),
+                *kind,
+                media.clone(),
+                definition,
+            );
+            registrations.push(
+                tool.registration(prepared)
+                    .with_exposure(ToolExposure::Program { parallel: true }),
+            );
+        }
+    }
+    Ok(registrations)
+}
 
 impl StudioThreadTools {
     /// Creates Thread-local Program tools over the supplied generation's shared service lease.
@@ -16,38 +64,8 @@ impl StudioThreadTools {
             return Ok(self);
         }
         let media = Arc::new(MediaHost(self.store.clone()));
-        for descriptor in lease.tools() {
-            let definition = descriptor.definition()?;
-            let parallel = descriptor.effect == Some(pl_tool::approval::ToolEffect::Read);
-            let prepared = prepare_registration(
-                &descriptor.exposed_name,
-                &definition,
-                ToolCallPolicy::DirectOnly,
-            )?;
-            let tool = ThreadMcpTool::new(lease.clone(), &descriptor.exposed_name, media.clone())
-                .map_err(|error| any_agent::thread::ThreadError::Tool(Arc::new(error)))?;
-            self.registrations.push(
-                tool.registration(prepared)
-                    .with_exposure(ToolExposure::Program { parallel }),
-            );
-        }
-        if lease.has_resources() {
-            for kind in pl_tool::mcp::resources::McpResourceToolKind::all() {
-                let definition = kind.definition();
-                let prepared =
-                    prepare_registration(kind.name(), &definition, ToolCallPolicy::DirectOnly)?;
-                let tool = pl_tool::mcp::resources::ThreadMcpResourceTool::new(
-                    lease.clone(),
-                    *kind,
-                    media.clone(),
-                    definition,
-                );
-                self.registrations.push(
-                    tool.registration(prepared)
-                        .with_exposure(ToolExposure::Program { parallel: true }),
-                );
-            }
-        }
+        self.registrations
+            .extend(thread_mcp_registrations(&lease, &media)?);
         Ok(self)
     }
 }

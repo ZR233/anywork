@@ -762,6 +762,24 @@ impl MemberWorkspace<'_> {
                 .retain_workspace_tools(tools, usage.clone())
                 .await
                 .map_err(|error| projection::preparation(&error.to_string()))?;
+            // The member's own MCP generation is registered on the original resources before the
+            // `required` handshake, so a failed or cancelled open still closes it. Ineligible
+            // members (capability off, write-protected role) never start an upstream process.
+            let workspace_tools = resources
+                .workspace_tools()
+                .ok_or_else(|| projection::preparation("ACP workspace tools are missing"))?;
+            factory
+                .prepare_acp_thread_mcp(
+                    resources,
+                    &workspace_tools,
+                    crate::studio::thread_factory::acp_mcp::AcpMcpRequest {
+                        thread_id: self.thread_id,
+                        project: self.project,
+                        cancellation,
+                    },
+                )
+                .await
+                .map_err(|error| projection::preparation(&error.to_string()))?;
         }
         if cancellation.is_cancelled() {
             return Err(projection::preparation("ACP preparation cancelled"));

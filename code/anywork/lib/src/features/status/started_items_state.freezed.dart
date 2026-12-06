@@ -15,7 +15,7 @@ T _$identity<T>(T value) => value;
 /// @nodoc
 mixin _$StartedService {
 
- String get id; String get name; StartedServiceStatus get status; int? get percentage; String? get diagnostic; bool get canReconnect;
+ String get id; String get name; StartedServiceStatus get status; int? get toolCount; String? get source; String? get location; int? get percentage; String? get diagnostic; bool get canReconnect;
 /// Create a copy of StartedService
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -27,20 +27,20 @@ $StartedServiceCopyWith<StartedService> get copyWith => _$StartedServiceCopyWith
 @override
 bool operator ==(Object other) {
   final _this = this as StartedService;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is StartedService&&(identical(other.id, _this.id) || other.id == _this.id)&&(identical(other.name, _this.name) || other.name == _this.name)&&(identical(other.status, _this.status) || other.status == _this.status)&&(identical(other.percentage, _this.percentage) || other.percentage == _this.percentage)&&(identical(other.diagnostic, _this.diagnostic) || other.diagnostic == _this.diagnostic)&&(identical(other.canReconnect, _this.canReconnect) || other.canReconnect == _this.canReconnect));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is StartedService&&(identical(other.id, _this.id) || other.id == _this.id)&&(identical(other.name, _this.name) || other.name == _this.name)&&(identical(other.status, _this.status) || other.status == _this.status)&&(identical(other.toolCount, _this.toolCount) || other.toolCount == _this.toolCount)&&(identical(other.source, _this.source) || other.source == _this.source)&&(identical(other.location, _this.location) || other.location == _this.location)&&(identical(other.percentage, _this.percentage) || other.percentage == _this.percentage)&&(identical(other.diagnostic, _this.diagnostic) || other.diagnostic == _this.diagnostic)&&(identical(other.canReconnect, _this.canReconnect) || other.canReconnect == _this.canReconnect));
 }
 
 
 @override
 int get hashCode {
   final _this = this as StartedService;
-  return Object.hash(runtimeType,_this.id,_this.name,_this.status,_this.percentage,_this.diagnostic,_this.canReconnect);
+  return Object.hash(runtimeType,_this.id,_this.name,_this.status,_this.toolCount,_this.source,_this.location,_this.percentage,_this.diagnostic,_this.canReconnect);
 }
 
 @override
 String toString() {
   final _this = this as StartedService;
-  return 'StartedService(id: ${_this.id}, name: ${_this.name}, status: ${_this.status}, percentage: ${_this.percentage}, diagnostic: ${_this.diagnostic}, canReconnect: ${_this.canReconnect})';
+  return 'StartedService(id: ${_this.id}, name: ${_this.name}, status: ${_this.status}, toolCount: ${_this.toolCount}, source: ${_this.source}, location: ${_this.location}, percentage: ${_this.percentage}, diagnostic: ${_this.diagnostic}, canReconnect: ${_this.canReconnect})';
 }
 
 
@@ -51,7 +51,7 @@ abstract mixin class $StartedServiceCopyWith<$Res>  {
   factory $StartedServiceCopyWith(StartedService value, $Res Function(StartedService) _then) = _$StartedServiceCopyWithImpl;
 @useResult
 $Res call({
- String id, String name, StartedServiceStatus status, int? percentage, String? diagnostic, bool canReconnect
+ String id, String name, StartedServiceStatus status, int? toolCount, String? source, String? location, int? percentage, String? diagnostic, bool canReconnect
 });
 
 
@@ -68,12 +68,15 @@ class _$StartedServiceCopyWithImpl<$Res>
 
 /// Create a copy of StartedService
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? name = null,Object? status = null,Object? percentage = freezed,Object? diagnostic = freezed,Object? canReconnect = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? name = null,Object? status = null,Object? toolCount = freezed,Object? source = freezed,Object? location = freezed,Object? percentage = freezed,Object? diagnostic = freezed,Object? canReconnect = null,}) {
   return _then(StartedService(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,name: null == name ? _self.name : name // ignore: cast_nullable_to_non_nullable
 as String,status: null == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
-as StartedServiceStatus,percentage: freezed == percentage ? _self.percentage : percentage // ignore: cast_nullable_to_non_nullable
+as StartedServiceStatus,toolCount: freezed == toolCount ? _self.toolCount : toolCount // ignore: cast_nullable_to_non_nullable
+as int?,source: freezed == source ? _self.source : source // ignore: cast_nullable_to_non_nullable
+as String?,location: freezed == location ? _self.location : location // ignore: cast_nullable_to_non_nullable
+as String?,percentage: freezed == percentage ? _self.percentage : percentage // ignore: cast_nullable_to_non_nullable
 as int?,diagnostic: freezed == diagnostic ? _self.diagnostic : diagnostic // ignore: cast_nullable_to_non_nullable
 as String?,canReconnect: null == canReconnect ? _self.canReconnect : canReconnect // ignore: cast_nullable_to_non_nullable
 as bool,
@@ -161,10 +164,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  String name,  StartedServiceStatus status,  int? percentage,  String? diagnostic,  bool canReconnect)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  String name,  StartedServiceStatus status,  int? toolCount,  String? source,  String? location,  int? percentage,  String? diagnostic,  bool canReconnect)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _StartedService() when $default != null:
-return $default(_that.id,_that.name,_that.status,_that.percentage,_that.diagnostic,_that.canReconnect);case _:
+return $default(_that.id,_that.name,_that.status,_that.toolCount,_that.source,_that.location,_that.percentage,_that.diagnostic,_that.canReconnect);case _:
   return orElse();
 
 }
@@ -182,10 +185,10 @@ return $default(_that.id,_that.name,_that.status,_that.percentage,_that.diagnost
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  String name,  StartedServiceStatus status,  int? percentage,  String? diagnostic,  bool canReconnect)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  String name,  StartedServiceStatus status,  int? toolCount,  String? source,  String? location,  int? percentage,  String? diagnostic,  bool canReconnect)  $default,) {final _that = this;
 switch (_that) {
 case _StartedService():
-return $default(_that.id,_that.name,_that.status,_that.percentage,_that.diagnostic,_that.canReconnect);case _:
+return $default(_that.id,_that.name,_that.status,_that.toolCount,_that.source,_that.location,_that.percentage,_that.diagnostic,_that.canReconnect);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -202,10 +205,10 @@ return $default(_that.id,_that.name,_that.status,_that.percentage,_that.diagnost
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  String name,  StartedServiceStatus status,  int? percentage,  String? diagnostic,  bool canReconnect)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  String name,  StartedServiceStatus status,  int? toolCount,  String? source,  String? location,  int? percentage,  String? diagnostic,  bool canReconnect)?  $default,) {final _that = this;
 switch (_that) {
 case _StartedService() when $default != null:
-return $default(_that.id,_that.name,_that.status,_that.percentage,_that.diagnostic,_that.canReconnect);case _:
+return $default(_that.id,_that.name,_that.status,_that.toolCount,_that.source,_that.location,_that.percentage,_that.diagnostic,_that.canReconnect);case _:
   return null;
 
 }
@@ -217,12 +220,15 @@ return $default(_that.id,_that.name,_that.status,_that.percentage,_that.diagnost
 
 
 class _StartedService implements StartedService {
-  const _StartedService({required this.id, required this.name, required this.status, this.percentage, this.diagnostic, this.canReconnect = true});
+  const _StartedService({required this.id, required this.name, required this.status, this.toolCount, this.source, this.location, this.percentage, this.diagnostic, this.canReconnect = true});
 
 
 @override final  String id;
 @override final  String name;
 @override final  StartedServiceStatus status;
+@override final  int? toolCount;
+@override final  String? source;
+@override final  String? location;
 @override final  int? percentage;
 @override final  String? diagnostic;
 @override@JsonKey() final  bool canReconnect;
@@ -237,18 +243,18 @@ _$StartedServiceCopyWith<_StartedService> get copyWith => __$StartedServiceCopyW
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _StartedService&&(identical(other.id, id) || other.id == id)&&(identical(other.name, name) || other.name == name)&&(identical(other.status, status) || other.status == status)&&(identical(other.percentage, percentage) || other.percentage == percentage)&&(identical(other.diagnostic, diagnostic) || other.diagnostic == diagnostic)&&(identical(other.canReconnect, canReconnect) || other.canReconnect == canReconnect));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _StartedService&&(identical(other.id, id) || other.id == id)&&(identical(other.name, name) || other.name == name)&&(identical(other.status, status) || other.status == status)&&(identical(other.toolCount, toolCount) || other.toolCount == toolCount)&&(identical(other.source, source) || other.source == source)&&(identical(other.location, location) || other.location == location)&&(identical(other.percentage, percentage) || other.percentage == percentage)&&(identical(other.diagnostic, diagnostic) || other.diagnostic == diagnostic)&&(identical(other.canReconnect, canReconnect) || other.canReconnect == canReconnect));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,id,name,status,percentage,diagnostic,canReconnect);
+    return Object.hash(runtimeType,id,name,status,toolCount,source,location,percentage,diagnostic,canReconnect);
 }
 
 @override
 String toString() {
-    return 'StartedService(id: $id, name: $name, status: $status, percentage: $percentage, diagnostic: $diagnostic, canReconnect: $canReconnect)';
+    return 'StartedService(id: $id, name: $name, status: $status, toolCount: $toolCount, source: $source, location: $location, percentage: $percentage, diagnostic: $diagnostic, canReconnect: $canReconnect)';
 }
 
 
@@ -259,7 +265,7 @@ abstract mixin class _$StartedServiceCopyWith<$Res> implements $StartedServiceCo
   factory _$StartedServiceCopyWith(_StartedService value, $Res Function(_StartedService) _then) = __$StartedServiceCopyWithImpl;
 @override @useResult
 $Res call({
- String id, String name, StartedServiceStatus status, int? percentage, String? diagnostic, bool canReconnect
+ String id, String name, StartedServiceStatus status, int? toolCount, String? source, String? location, int? percentage, String? diagnostic, bool canReconnect
 });
 
 
@@ -276,12 +282,15 @@ class __$StartedServiceCopyWithImpl<$Res>
 
 /// Create a copy of StartedService
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? name = null,Object? status = null,Object? percentage = freezed,Object? diagnostic = freezed,Object? canReconnect = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? name = null,Object? status = null,Object? toolCount = freezed,Object? source = freezed,Object? location = freezed,Object? percentage = freezed,Object? diagnostic = freezed,Object? canReconnect = null,}) {
   return _then(_StartedService(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,name: null == name ? _self.name : name // ignore: cast_nullable_to_non_nullable
 as String,status: null == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
-as StartedServiceStatus,percentage: freezed == percentage ? _self.percentage : percentage // ignore: cast_nullable_to_non_nullable
+as StartedServiceStatus,toolCount: freezed == toolCount ? _self.toolCount : toolCount // ignore: cast_nullable_to_non_nullable
+as int?,source: freezed == source ? _self.source : source // ignore: cast_nullable_to_non_nullable
+as String?,location: freezed == location ? _self.location : location // ignore: cast_nullable_to_non_nullable
+as String?,percentage: freezed == percentage ? _self.percentage : percentage // ignore: cast_nullable_to_non_nullable
 as int?,diagnostic: freezed == diagnostic ? _self.diagnostic : diagnostic // ignore: cast_nullable_to_non_nullable
 as String?,canReconnect: null == canReconnect ? _self.canReconnect : canReconnect // ignore: cast_nullable_to_non_nullable
 as bool,

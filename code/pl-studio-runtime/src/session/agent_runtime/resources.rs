@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex};
 use crate::studio::runtime::{
     rejected_tools::NativeToolCandidates, thread_observation::Observation,
 };
-use crate::studio::thread_factory::{mcp::ThreadMcpOwner, tool_bindings::ToolBinding};
+use crate::studio::thread_factory::{mcp_index::ThreadMcpSlot, tool_bindings::ToolBinding};
 
 #[derive(Default)]
 pub(crate) struct NativeResources {
     binding: Mutex<ToolBindingSource>,
-    pub(crate) mcp: Mutex<Option<Arc<ThreadMcpOwner>>>,
+    pub(crate) mcp: ThreadMcpSlot,
     pub(crate) observations: Mutex<Vec<Arc<Observation>>>,
     pub(crate) candidates: NativeToolCandidates,
 }
@@ -95,25 +95,14 @@ impl NativeResources {
 
     pub(crate) fn cancel_tool_producers(&self) {
         let lifetime = self.with_binding(|binding| binding.map(|binding| binding.lifetime.clone()));
-        let mcp = self
-            .mcp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
         if let Some(lifetime) = lifetime {
             lifetime.cancel();
         }
-        if let Some(mcp) = mcp {
-            mcp.cancel_producers();
-        }
+        self.mcp.cancel_producers();
     }
     pub(crate) fn has_obligations(&self) -> bool {
         self.with_binding(|binding| binding.is_some())
-            || self
-                .mcp
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some()
+            || self.mcp.has_obligations()
             || !self
                 .observations
                 .lock()

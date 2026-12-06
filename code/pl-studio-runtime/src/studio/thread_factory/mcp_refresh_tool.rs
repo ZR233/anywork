@@ -74,7 +74,7 @@ impl TypedTool for RefreshMcpTool {
     }
 }
 
-pub(super) fn registration(
+pub(in crate::studio) fn registration(
     factory: StudioThreadFactory,
     owner: &Arc<ThreadMcpOwner>,
 ) -> Result<Registration, ThreadAssemblyError> {

@@ -217,7 +217,7 @@ final class ThreadMcpProvider
   }
 }
 
-String _$threadMcpHash() => r'2601df1af413fb691122e65ac5669e37cc1bedb5';
+String _$threadMcpHash() => r'224276a26150e738889d1706dfff48e7053a4132';
 
 final class ThreadMcpFamily extends $Family
     with

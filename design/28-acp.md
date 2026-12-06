@@ -377,3 +377,18 @@ ACP 由外部智能体使用自身支持的能力查看本地图片，宿主 Lua
 listener、handler、IPC 连接驱动、共享任务资源和请求任务的 join 直接归原 ACP 实例资源，stdio 程序随原受监督进程树收束。关闭先封闭工具准入，再取消并等待所属业务任务、进程、捕获及归档，最后释放工作区使用租约；Drop 或发出取消不能代证完成。MCP 取消、IPC reset/EOF 只结束等待与尚未受理的调用；原 owner 已接管的操作继续由其收束，取消 `wait_agent` 只结束观察。断连可能发生在受理后，不宣称“未执行”，也不重放。关闭顺序遵循 [14](./14-runtime-host.md#142-输入受理与驱动)，部分失败保留原句柄供原流程重试，旧凭据不能控制重开实例。不建立共享 listener 租约表、持久 cursor 映射、ACP 结果数据库、Native 父伪装或旁路关闭；不提供公网或 experimental MCP-over-ACP。
 
 工具绑定在任何可失败准备与异步传输启动之前挂入原Host MCP资源所有者，部分目录或启动失败仍保留已附着实例。传输停止只结束协议handler，等待原业务任务join后才逐实例执行工具close；已关闭实例不重复关闭，失败保留同一实例及关闭责任，全部完成后才释放该绑定目录。声明与调用映射始终是同一份所有者材料。
+
+
+## 28.13 业务线程 MCP 复用与观察水位
+
+ACP 成员与 Native 同类成员通过同一套 Thread MCP 能力接入已启用的 MCP 服务，不新增顶层直通 MCP 工具，也不向外部智能体转发上游配置、命令、环境变量或凭据。外部智能体仍只使用四个 Program 入口：`anywork_discover_tools` 发现调用形式，`anywork_run_code` 内以 `mcp.call(name, json_text)` 调用，`anywork_task` 与 `anywork_wait` 观察与取回原件。结构化输出由 `mcp.call` 直接返回 JSON 文本；无 `structuredContent` 的纯文本或媒体结果保持既有 Lua `nil` 契约，由父 Program 原文 `details.nestedCallIds` 加上 `task:` 前缀，经 `anywork_task` 的 `get`/`read` 取回完整文本与受限图片。
+
+**所有权。** 每个物理业务 Thread 实例（Native 或 ACP）独占一个 `ThreadMcpOwner`：连接表、stdio 子进程、代次租约、状态与关闭责任都不共享。多个 ACP 线程复用同一账号进程时仍各自持有独立连接。按逻辑 `threadId` 维护的索引与物理资源槽分离：索引供配置调和、重连与关闭定位当前实例，槽位归该实例自有资源并以身份比较移除，迟到的旧实例不会清除后继实例。
+
+**观察水位。** 同一逻辑 `threadId` 的 MCP 观察修订（`ThreadMcpStateSnapshot.generation`）跨物理实例单调递增：索引为每个逻辑 Thread 保留已发布水位，新建实例先绑定再发布首帧，迟到的旧实例既不发布回退帧也不能删除新实例；冷态读取返回该逻辑 Thread 的当前水位而不是常量 `0`。该水位只排序产品观察，不改变 `McpTurnLease` 的 MCP 运行时代次含义。
+
+**活跃态。** `ThreadMcpStateSnapshot.active` 是 owner 存在性的权威事实：该逻辑 `threadId` 上有已登记 owner 时为 `true`（即使配置了 0 台 server）；冷态、尚未启动、已关闭，或因能力关闭、只读、`Confined` 而未创建 owner 时为 `false`，并照旧携带单调观察水位。消费方据此区分“已启动且没有服务”与“没有活动 owner”，不得由会话阶段或空服务列表推断，也不得在没有 owner 时提供重连入口。
+
+**打开与关闭。** 资格在 `required` 准入前判定：未启用 MCP 能力、角色只读或工作区根为 `Confined` 的成员不启动上游进程、不注册工具、也不等待握手，冷态读取与认证探测同样不启动。`Confined` 只界定成员的宿主侧 workspace 工具；配置的 MCP server 以宿主执行上下文的 stdio 子进程启动，目前没有覆盖这些子进程的进程或网络沙箱，因此不以工具层的目录边界代替安全裁决，Native worktree Thread 的既有资格不因该 ACP 门禁改变。合格成员先登记可清理的 owner 槽位再等待 `required` 握手；`required` 失败阻断打开并清理，只有 owner 真正关闭后才释放槽位，关闭失败时槽位继续持有 owner 与最后清理责任；`optional` 继续后台准备且不阻塞打开。取消立即封闭新准入、订阅与热重装；关闭先发取消再按依赖序等待，`runtime.shutdown` 早于 `finish_preparation`，被等待的回调只持有弱句柄或独立取消令牌，不反取资源锁。每个实例唯一的目录安装器在 Program 关闭前按同一关闭预算 abort 并 join；未退出的安装器保留原 JoinHandle 与关闭责任，close 不把 local/workspace 标记完成。MCP join 纳入成员的 `workspace_complete`/`local_complete`，超时同样保留原 owner 与清理责任，不提前释放账号或 SSH 资源。
+
+**目录安装。** 每个物理实例只有一个安装执行者：先订阅 MCP 代次信号再读取首份租约，无锁构造完整目录（工作区作者、技能、协作、发现、`run_code` 与最新 MCP 装配），在原子替换前复核物理实例身份与关闭状态。中间唤醒合并为最新目标。构建或注册失败时保留最新目标、上次成功目录与可诊断错误，并在主循环内按 200ms、500ms、1s、2s、4s 有界退避重试同一目标：每次重试前复核物理代次与关闭状态，等待期间收到新目标立即安装并重置次数，收到取消立即退出；成功后清除保留错误，耗尽次数时仍保留最新错误与上次成功目录，直到新目标到来。`WorkspaceTools` 按 `(tool, domain)` 稳定复用执行策略句柄，热重装不撤销在途 Program 已冻结的授权。配置撤权仍由 `McpTurnLease` 的授权令牌即时生效。

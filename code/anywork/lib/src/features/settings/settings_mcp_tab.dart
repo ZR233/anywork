@@ -7,6 +7,7 @@ import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../presentation/providers/client_provider.dart';
+import '../../shared/mcp_display_labels.dart';
 import '../../shared/studio_driver_keys.dart';
 import '../../shared/studio_messages.dart';
 import 'settings_common.dart';
@@ -422,12 +423,12 @@ class _McpCatalogRow extends StatelessWidget {
             ),
             SettingsInfoPill(
               icon: Icons.layers_outlined,
-              label: _mcpSourceLabel(entry.effectiveSource),
+              label: mcpSourceLabel(entry.effectiveSource),
             ),
             if (entry.executionLocation case final location?)
               SettingsInfoPill(
                 icon: Icons.dns_outlined,
-                label: _mcpLocationLabel(location),
+                label: mcpLocationLabel(location),
               ),
           ],
         ),
@@ -470,25 +471,6 @@ String _mcpConfigStatusLabel(
   McpConfigStatusKind.missingPrereq =>
     context.l10n.settingsMcpStateMissingCredential,
   McpConfigStatusKind.invalidDocument => context.l10n.settingsStateUnavailable,
-};
-
-String _mcpSourceLabel(McpEffectiveSource source) => switch (source) {
-  McpEffectiveSource.hostServer => 'host',
-  McpEffectiveSource.hostBuiltin => 'builtin',
-  McpEffectiveSource.inheritedHostServer => 'inherited',
-  McpEffectiveSource.inheritedHostBuiltin => 'inherited builtin',
-  McpEffectiveSource.sshOverrideServer => 'ssh override',
-  McpEffectiveSource.sshOverrideBuiltin => 'ssh builtin',
-  McpEffectiveSource.sshDisabledTombstone => 'ssh disabled',
-  McpEffectiveSource.invalidFile => 'invalid',
-};
-
-String _mcpLocationLabel(McpExecutionLocation location) => switch (location) {
-  HostLocalMcpExecutionLocation() => 'host-local',
-  HostRemoteStreamableHttpMcpExecutionLocation() => 'host-http',
-  SshRemoteMcpExecutionLocation(:final sshAlias) => 'ssh:$sshAlias',
-  SshRemoteStreamableHttpMcpExecutionLocation(:final sshAlias) =>
-    'ssh-http:$sshAlias',
 };
 
 class _McpCreateTomlDialog extends StatefulWidget {

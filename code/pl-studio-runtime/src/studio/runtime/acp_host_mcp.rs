@@ -303,6 +303,79 @@ fn matches_host_mcp_tool_call(
 }
 
 /// Held directly by AcpResources. Debug deliberately omits its bearer and URL.
+/// The complete Program catalog of one ACP member.
+///
+/// The first install and every later MCP generation use this one author list: the member's own
+/// workspace authors (including its MCP tools), delegation and discovery. Nothing here reaches
+/// another Thread's catalog or another member's MCP owner.
+pub(super) async fn program_catalog(
+    host: std::sync::Arc<crate::thread_assembler::StudioAgentHost>,
+    has_children: bool,
+    workspace: Option<&std::sync::Arc<super::acp_workspace_tools::WorkspaceTools>>,
+) -> Result<Vec<any_agent::tool::opaque::Registration>> {
+    let mut registrations = match workspace {
+        Some(workspace) => workspace.registrations().await?,
+        None => vec![pl_tool::lua::LuaTool::new().registration()?],
+    };
+    let mut agents = crate::thread_assembler::host_agent_tools::NativeAgentTools(Vec::new());
+    crate::thread_assembler::host_agent_tools::register(host, has_children, true, &mut agents)?;
+    registrations.extend(agents.0.into_iter().map(|registration| {
+        registration
+            .with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false })
+    }));
+    registrations.push(crate::agent_host::tools::discovery()?);
+    Ok(registrations)
+}
+
+/// Joins one catalog installer before its Program closes.
+///
+/// The installer is aborted first, so no catalog replacement can race the Program shutdown and an
+/// interrupted build installs nothing. Its `JoinHandle` is then awaited on the shared cleanup
+/// deadline: an installer that has not exited keeps the same handle here and this call fails, so
+/// the caller must not continue to the Program close and must not mark the member's local state
+/// complete or release its workspace, SSH and account usage. The next close attempt waits for the
+/// same handle again.
+///
+/// The handle is borrowed in place, never taken, until the installer really reached its terminal
+/// state. A `JoinHandle` is `Unpin`, so the reborrow polls that same task without moving ownership
+/// out of its owner: cancelling this future (or the whole close) while it waits leaves the handle
+/// where the next close attempt and `Drop` still find it.
+async fn join_installer(
+    installer: &mut Option<JoinHandle<()>>,
+    deadline: tokio::time::Instant,
+) -> Result<()> {
+    let joined = {
+        let Some(installer) = installer.as_mut() else {
+            return Ok(());
+        };
+        installer.abort();
+        tokio::time::timeout_at(deadline, &mut *installer).await
+    };
+    match joined {
+        // Exited on its own after the close cancellation, or was aborted here.
+        Ok(Ok(())) => {
+            *installer = None;
+            Ok(())
+        }
+        // A cancelled task is terminal: nothing of it can still replace the catalog.
+        Ok(Err(join)) if join.is_cancelled() => {
+            *installer = None;
+            Ok(())
+        }
+        // The task is gone and can no longer replace the catalog; a panic stays a visible close
+        // failure rather than an unreported lost installer.
+        Ok(Err(join)) => {
+            *installer = None;
+            Err(anyhow::Error::from(join).context("ACP Program catalog installer failed"))
+        }
+        // Not exited yet: the same handle keeps the responsibility for the next close, so this
+        // reports a pending close instead of a joined installer.
+        Err(_) => Err(anyhow::anyhow!(
+            "ACP Program catalog installer shutdown remains pending"
+        )),
+    }
+}
+
 pub(crate) struct HostMcp {
     shutdown: CancellationToken,
     join: Option<JoinHandle<std::io::Result<()>>>,
@@ -318,6 +391,8 @@ pub(crate) struct HostMcp {
     protocol_closed: bool,
     program_owner: Option<any_agent::thread::AgentHost>,
     program_history: Option<Arc<crate::studio::storage::thread_writer::HistoryChannel>>,
+    /// The single catalog installer of this physical instance, joined before the Program closes.
+    catalog_installer: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl HostMcp {
@@ -342,6 +417,7 @@ impl HostMcp {
             protocol_closed: false,
             program_owner: None,
             program_history: None,
+            catalog_installer: None,
         }
     }
 
@@ -392,25 +468,34 @@ impl HostMcp {
         if let Some(resources) = &resources {
             program_owner.set_resources(resources.clone()).await?;
         }
-        let mut registrations = if let Some(workspace) = workspace.as_ref() {
-            workspace.registrations().await?
-        } else {
-            vec![pl_tool::lua::LuaTool::new().registration()?]
-        };
-        let mut agents = crate::thread_assembler::host_agent_tools::NativeAgentTools(Vec::new());
-        crate::thread_assembler::host_agent_tools::register(
-            self.host.clone(),
-            has_children,
-            true,
-            &mut agents,
-        )?;
-        registrations.extend(agents.0.into_iter().map(|registration| {
-            registration
-                .with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false })
-        }));
-        registrations.push(crate::agent_host::tools::discovery()?);
+        // Subscribe before the first catalog build reads the member's MCP lease: a generation
+        // published during that build must still wake the installer.
+        let mcp_catalog = workspace
+            .as_deref()
+            .and_then(super::acp_workspace_tools::WorkspaceTools::mcp_catalog)
+            .map(|(catalog, _)| catalog);
+        let registrations =
+            program_catalog(self.host.clone(), has_children, workspace.as_ref()).await?;
         program_owner.register_tools(registrations).await?;
         program::attach(tools, program_owner.clone(), resources)?;
+        if let (Some(workspace), Some(catalog)) = (workspace.as_ref(), mcp_catalog) {
+            let changes = catalog.changes.clone();
+            // One installer per physical instance: a replaced handle must not keep running.
+            if let Some(previous) = self.catalog_installer.take() {
+                previous.abort();
+            }
+            self.catalog_installer = Some(
+                super::acp_mcp_catalog::AcpCatalogInstaller::new(
+                    workspace.clone(),
+                    catalog,
+                    self.host.clone(),
+                    has_children,
+                    program_owner.clone(),
+                    self.domain_closed.clone(),
+                )
+                .spawn(changes),
+            );
+        }
         let allow_interaction = is_root
             && workspace
                 .as_deref()
@@ -535,6 +620,19 @@ impl HostMcp {
                  to inspect your own Plan.\n",
             );
         }
+        if self.tools.contains_key("anywork_refresh_mcp") {
+            instructions.push_str(
+                "\nThis Thread's registered MCP tools are discovered with \
+                 `anywork_discover_tools` and called inside a Program with \
+                 `mcp.call(name, json_text)`. Only structured output reaches Lua: a tool that \
+                 answers with plain text or media returns nil. Read that original result from \
+                 the parent Program with `anywork_task` op=read, take the call ID from \
+                 `details.nestedCallIds`, and read the child with `anywork_task` op=get or op=read \
+                 and an id prefixed with `task:`. Use `anywork_refresh_mcp` after a configuration \
+                 change and `anywork_reconnect_mcp` after a transport failure; neither replays a \
+                 business call.\n",
+            );
+        }
         if self.tools.contains_key("anywork_request_user_input") {
             instructions.push_str(
                 "\nFor a necessary local question, call `anywork_request_user_input`. \
@@ -555,6 +653,14 @@ impl HostMcp {
         {
             instructions.push_str(preference);
         }
+    }
+
+    /// Joins this instance's single catalog installer before its Program is closed.
+    pub(super) async fn join_catalog_installer(
+        &mut self,
+        deadline: tokio::time::Instant,
+    ) -> Result<()> {
+        join_installer(&mut self.catalog_installer, deadline).await
     }
 
     pub(super) async fn close_program(
@@ -656,6 +762,11 @@ impl HostMcp {
 impl Drop for HostMcp {
     fn drop(&mut self) {
         self.shutdown.cancel();
+        // A close path that never reached `join_catalog_installer` must not leave the installer
+        // holding this Program and workspace after its owner is gone.
+        if let Some(installer) = self.catalog_installer.take() {
+            installer.abort();
+        }
     }
 }
 
@@ -3496,5 +3607,165 @@ mod future_sizes {
             )| host.get_delegation_models(context, request),
         );
         assert!(request <= 16 * 1024, "tool request inlines {request} bytes");
+    }
+}
+
+#[cfg(test)]
+mod catalog_installer_join {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Context;
+    use std::time::Duration;
+
+    use tokio::task::JoinHandle;
+
+    use super::join_installer;
+
+    fn deadline_in(duration: Duration) -> tokio::time::Instant {
+        tokio::time::Instant::now() + duration
+    }
+
+    /// An installer parked in an uninterruptible section: `abort()` cannot take effect until the
+    /// task reaches an await point, which mirrors a build that has not noticed the close yet.
+    fn installed_spinner(started: &Arc<AtomicBool>, release: &Arc<AtomicBool>) -> JoinHandle<()> {
+        let started = started.clone();
+        let release = release.clone();
+        tokio::spawn(async move {
+            started.store(true, Ordering::Release);
+            while !release.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+        })
+    }
+
+    /// An installer parked at an await point: it never finishes on its own and holds no worker
+    /// thread while parked, so only the close's `abort()` can end it.
+    fn parked_installer(started: &Arc<AtomicBool>) -> JoinHandle<()> {
+        let started = started.clone();
+        tokio::spawn(async move {
+            started.store(true, Ordering::Release);
+            std::future::pending::<()>().await;
+        })
+    }
+
+    async fn wait_until(condition: impl Fn() -> bool) {
+        while !condition() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_finished_installer_is_joined_and_released() {
+        let mut installer = Some(tokio::spawn(async {}));
+        join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect("a finished installer joins");
+        assert!(
+            installer.is_none(),
+            "the terminal installer must not keep a handle"
+        );
+
+        // A later close has nothing left to join; polling a completed handle would panic.
+        join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect("a joined installer is never polled again");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_installer_is_terminal() {
+        let started = Arc::new(AtomicBool::new(false));
+        let mut installer = Some(parked_installer(&started));
+        wait_until(|| started.load(Ordering::Acquire)).await;
+
+        join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect("an aborted installer is terminal");
+        assert!(installer.is_none());
+    }
+
+    /// A close that cannot join the installer reports pending and keeps the very same handle; the
+    /// retried close joins that task instead of starting over or leaking it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_installer_that_has_not_exited_keeps_its_handle_for_the_retry() {
+        let (started, release) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut installer = Some(installed_spinner(&started, &release));
+        wait_until(|| started.load(Ordering::Acquire)).await;
+        let installer_id = installer.as_ref().map(JoinHandle::id);
+
+        let pending = join_installer(&mut installer, deadline_in(Duration::from_millis(50)))
+            .await
+            .expect_err("an installer that has not exited keeps the close pending");
+        assert!(pending.to_string().contains("remains pending"), "{pending}");
+        assert_eq!(
+            installer.as_ref().map(JoinHandle::id),
+            installer_id,
+            "the close keeps the original installer handle"
+        );
+
+        release.store(true, Ordering::Release);
+        wait_until(|| installer.as_ref().is_some_and(JoinHandle::is_finished)).await;
+        join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect("the retried close joins the original installer");
+        assert!(installer.is_none());
+    }
+
+    /// Cancelling the outer close while it waits for the installer leaves the handle where the
+    /// next close attempt finds it, and that retry still joins the same single task.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_close_cancelled_mid_join_keeps_the_same_installer_for_the_retry() {
+        let (started, release) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut installer = Some(installed_spinner(&started, &release));
+        wait_until(|| started.load(Ordering::Acquire)).await;
+        let installer_id = installer.as_ref().map(JoinHandle::id);
+
+        {
+            let waker = futures::task::noop_waker();
+            let mut context = Context::from_waker(&waker);
+            let mut close = Box::pin(join_installer(
+                &mut installer,
+                deadline_in(Duration::from_secs(30)),
+            ));
+            assert!(
+                std::future::Future::poll(close.as_mut(), &mut context).is_pending(),
+                "the join cannot finish while the installer is still running"
+            );
+            // The whole close future is dropped here, exactly as a cancelled close would be.
+        }
+        assert_eq!(
+            installer.as_ref().map(JoinHandle::id),
+            installer_id,
+            "a cancelled close must leave the installer handle in place"
+        );
+
+        release.store(true, Ordering::Release);
+        wait_until(|| installer.as_ref().is_some_and(JoinHandle::is_finished)).await;
+        join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect("the retried close joins the same installer");
+        assert!(installer.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_panicking_installer_is_a_visible_close_failure() {
+        let mut installer = Some(tokio::spawn(async {
+            panic!("catalog installer regression failure")
+        }));
+        wait_until(|| installer.as_ref().is_some_and(JoinHandle::is_finished)).await;
+
+        let error = join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect_err("a panicked installer must fail the close");
+        assert!(
+            format!("{error:?}").contains("ACP Program catalog installer failed"),
+            "the panic stays a visible close failure: {error:?}"
+        );
+        assert!(installer.is_none());
     }
 }

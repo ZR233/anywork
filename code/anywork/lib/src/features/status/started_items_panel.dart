@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:anywork_client/studio_client.dart'
-    show DomainSyncPhase, DomainSyncStatus;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -10,6 +8,7 @@ import '../../app/theme/studio_tokens.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../shared/studio_driver_keys.dart';
 import '../../shared/widgets/studio_menu_button.dart';
+import 'started_mcp_section.dart';
 import 'started_items_state.dart';
 import 'status_view.dart';
 
@@ -136,10 +135,10 @@ class _StartedItemsConnectorState extends ConsumerState<StartedItemsConnector> {
         onReconnectMcp: (id) => unawaited(commands.reconnectMcp(id)),
         onReconnectLsp: (id) => unawaited(commands.reconnectLsp(id)),
       ),
-      loading: () => _EmptyRow(label: context.l10n.settingsStateChecking),
+      loading: () => StartedEmptyRow(label: context.l10n.settingsStateChecking),
       error: (error, stack) => Tooltip(
         message: error.toString(),
-        child: _ServiceRow(
+        child: StartedServiceRow(
           icon: Icons.error_outline,
           name: context.l10n.statusCapabilitiesTitle,
           status: StartedServiceStatus.failed,
@@ -180,59 +179,30 @@ class StartedItemsPanel extends StatelessWidget {
         loading: state.skillsLoading,
         onLoadMore: onLoadMoreSkills,
       ),
-      _GroupHeading(
-        title: context.l10n.statusMcpSection,
-        count: state.mcpSync.isReady ? state.mcpStateTotal : null,
+      StartedMcpSection(
+        services: state.mcp,
+        total: state.mcpSync.isReady ? state.mcpStateTotal : null,
         sync: state.mcpSync,
-        action: _ReconnectButton(
-          key: StudioDriverKeys.mcpResetAll,
-          pending: state.pending.contains('mcp'),
-          error: state.errors['mcp'],
-          onPressed:
-              state.pending.any((key) => key == 'mcp' || key.startsWith('mcp:'))
-              ? null
-              : () => onReconnectMcp(null),
-        ),
+        emptyLabel: state.mcpSync.isReady
+            ? context.l10n.settingsMcpEmptyTitle
+            : null,
+        pending: state.pending,
+        errors: state.errors,
+        hasMore: state.mcpStateHasMore,
+        loadingMore: state.mcpStateLoading,
+        onLoadMore: onLoadMoreMcpState,
+        onReconnect: onReconnectMcp,
+        onReconnectAll: () => onReconnectMcp(null),
       ),
-      if (state.mcp.isEmpty && state.mcpSync.isReady)
-        _EmptyRow(label: context.l10n.settingsMcpEmptyTitle),
-      for (final server in state.mcp)
-        _ServiceRow(
-          key: StudioDriverKeys.mcpServerRow(server.id),
-          icon: Icons.hub_outlined,
-          name: server.name,
-          status: server.status,
-          diagnostic: state.errors['mcp:${server.id}'] ?? server.diagnostic,
-          action: _ReconnectButton(
-            key: StudioDriverKeys.mcpResetServer(server.id),
-            pending: state.pending.contains('mcp:${server.id}'),
-            error: state.errors['mcp:${server.id}'],
-            onPressed:
-                state.pending.contains('mcp') ||
-                    state.pending.contains('mcp:${server.id}')
-                ? null
-                : () => onReconnectMcp(server.id),
-          ),
-        ),
-      if (state.mcpStateHasMore)
-        TextButton(
-          onPressed: state.mcpStateLoading ? null : onLoadMoreMcpState,
-          child: Text(
-            state.mcpStateLoading
-                ? context.l10n.settingsStateChecking
-                : '${state.mcp.length}/${state.mcpStateTotal}',
-          ),
-        ),
-      const Divider(height: 20),
-      _GroupHeading(
+      StartedGroupHeading(
         title: context.l10n.statusLspSection,
         count: state.lspSync.isReady ? state.lspStateTotal : null,
         sync: state.lspSync,
       ),
       if (state.lsp.isEmpty && state.lspSync.isReady)
-        _EmptyRow(label: context.l10n.settingsLspEmptyTitle),
+        StartedEmptyRow(label: context.l10n.settingsLspEmptyTitle),
       for (final server in state.lsp)
-        _ServiceRow(
+        StartedServiceRow(
           key: StudioDriverKeys.statusLspServer(server.id),
           icon: Icons.terminal_outlined,
           name: server.name,
@@ -240,7 +210,7 @@ class StartedItemsPanel extends StatelessWidget {
           percentage: server.percentage,
           diagnostic: state.errors['lsp:${server.id}'] ?? server.diagnostic,
           action: server.canReconnect
-              ? _ReconnectButton(
+              ? StartedReconnectButton(
                   key: StudioDriverKeys.lspResetServer(server.id),
                   pending: state.pending.contains('lsp:${server.id}'),
                   error: state.errors['lsp:${server.id}'],
@@ -291,7 +261,7 @@ class StartedSkillsSection extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _GroupHeading(
+        StartedGroupHeading(
           title: context.l10n.statusSkillsSection,
           count: total,
           action: hasMore
@@ -306,7 +276,7 @@ class StartedSkillsSection extends StatelessWidget {
               : null,
         ),
         for (final skill in skills)
-          _ServiceRow(
+          StartedServiceRow(
             key: StudioDriverKeys.statusActiveSkill(skill),
             icon: Icons.extension_outlined,
             name: skill,
@@ -316,231 +286,3 @@ class StartedSkillsSection extends StatelessWidget {
     );
   }
 }
-
-class _GroupHeading extends StatelessWidget {
-  const _GroupHeading({
-    required this.title,
-    required this.count,
-    this.action,
-    this.sync,
-  });
-  final String title;
-  final int? count;
-  final Widget? action;
-  final DomainSyncStatus? sync;
-
-  @override
-  Widget build(BuildContext context) {
-    final sync = this.sync;
-    return SizedBox(
-      height: 32,
-      child: Row(
-        children: [
-          Expanded(
-            child: Row(
-              children: [
-                Flexible(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.text.labelMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                if (count != null) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    '$count',
-                    style: context.text.labelSmall?.copyWith(
-                      color: context.colors.onSurfaceVariant,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          if (sync != null && !sync.isReady)
-            Tooltip(
-              message: sync.errorMessage ?? _syncLabel(context, sync.phase),
-              child: Icon(
-                sync.phase == DomainSyncPhase.failed
-                    ? Icons.error_outline
-                    : Icons.sync,
-                size: 14,
-                color: sync.phase == DomainSyncPhase.failed
-                    ? context.colors.error
-                    : context.colors.onSurfaceVariant,
-                semanticLabel: _syncLabel(context, sync.phase),
-              ),
-            ),
-          ?action,
-        ],
-      ),
-    );
-  }
-}
-
-String _syncLabel(BuildContext context, DomainSyncPhase phase) =>
-    switch (phase) {
-      DomainSyncPhase.failed => context.l10n.settingsLspPhaseFailed,
-      DomainSyncPhase.ready => context.l10n.settingsLspPhaseReady,
-      _ => context.l10n.settingsStateChecking,
-    };
-
-class _EmptyRow extends StatelessWidget {
-  const _EmptyRow({required this.label});
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => SizedBox(
-    height: 32,
-    child: Align(
-      alignment: Alignment.centerLeft,
-      child: Text(
-        label,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: context.text.bodySmall?.copyWith(
-          color: context.colors.onSurfaceVariant,
-        ),
-      ),
-    ),
-  );
-}
-
-class _ReconnectButton extends StatelessWidget {
-  const _ReconnectButton({
-    required this.pending,
-    required this.onPressed,
-    this.error,
-    super.key,
-  });
-  final bool pending;
-  final String? error;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) => IconButton(
-    tooltip: error == null
-        ? context.l10n.settingsMcpReconnect
-        : '${context.l10n.settingsLspPhaseFailed}: $error',
-    visualDensity: VisualDensity.compact,
-    constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-    padding: EdgeInsets.zero,
-    style: IconButton.styleFrom(
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    ),
-    onPressed: onPressed,
-    icon: pending
-        ? const SizedBox.square(
-            dimension: 14,
-            child: CircularProgressIndicator(strokeWidth: 1.5),
-          )
-        : Icon(
-            error == null ? Icons.refresh : Icons.error_outline,
-            size: 16,
-            color: error == null ? null : context.colors.error,
-          ),
-  );
-}
-
-class _ServiceRow extends StatelessWidget {
-  const _ServiceRow({
-    required this.icon,
-    required this.name,
-    this.status,
-    this.percentage,
-    this.diagnostic,
-    this.action,
-    super.key,
-  });
-  final IconData icon;
-  final String name;
-  final StartedServiceStatus? status;
-  final int? percentage;
-  final String? diagnostic;
-  final Widget? action;
-
-  @override
-  Widget build(BuildContext context) {
-    final status = this.status;
-    final tone = switch (status) {
-      StartedServiceStatus.ready => StudioTone.success,
-      StartedServiceStatus.failed ||
-      StartedServiceStatus.unsupported => StudioTone.error,
-      StartedServiceStatus.checking ||
-      StartedServiceStatus.loading ||
-      StartedServiceStatus.probing ||
-      StartedServiceStatus.starting ||
-      StartedServiceStatus.initializing ||
-      StartedServiceStatus.connecting ||
-      StartedServiceStatus.stopping ||
-      StartedServiceStatus.indexing ||
-      StartedServiceStatus.busy => StudioTone.warning,
-      _ => StudioTone.neutral,
-    };
-    final label = status == null ? '' : _statusLabel(context, status);
-    final progress = percentage;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 36),
-      child: Row(
-        children: [
-          Icon(icon, size: 16, color: context.colors.onSurfaceVariant),
-          const SizedBox(width: 8),
-          Expanded(
-            flex: 3,
-            child: Tooltip(
-              message: name,
-              child: Text(
-                name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: context.text.bodySmall,
-              ),
-            ),
-          ),
-          if (status != null) ...[
-            const SizedBox(width: 8),
-            Expanded(
-              flex: 2,
-              child: Tooltip(
-                message: diagnostic?.isNotEmpty == true ? diagnostic! : label,
-                child: Text(
-                  '$label${progress == null ? '' : ' ${context.l10n.statusLspActivityPercentage(progress)}'}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.right,
-                  style: context.text.labelSmall?.copyWith(
-                    color: tone.indicator(context),
-                  ),
-                ),
-              ),
-            ),
-          ],
-          SizedBox(width: 32, child: action),
-        ],
-      ),
-    );
-  }
-}
-
-String _statusLabel(BuildContext context, StartedServiceStatus status) =>
-    switch (status) {
-      StartedServiceStatus.checking => context.l10n.settingsStateChecking,
-      StartedServiceStatus.loading => context.l10n.settingsLspPhaseLoading,
-      StartedServiceStatus.probing => context.l10n.settingsLspPhaseProbing,
-      StartedServiceStatus.starting => context.l10n.settingsLspPhaseStarting,
-      StartedServiceStatus.initializing =>
-        context.l10n.settingsLspPhaseInitializing,
-      StartedServiceStatus.connecting => context.l10n.statusServiceConnecting,
-      StartedServiceStatus.stopping => context.l10n.statusServiceStopping,
-      StartedServiceStatus.indexing => context.l10n.statusLspIndexing,
-      StartedServiceStatus.busy => context.l10n.statusLspBusy,
-      StartedServiceStatus.ready => context.l10n.settingsLspPhaseReady,
-      StartedServiceStatus.failed => context.l10n.settingsLspPhaseFailed,
-      StartedServiceStatus.disabled => context.l10n.settingsStateDisabled,
-      StartedServiceStatus.unsupported => context.l10n.statusServiceUnsupported,
-    };

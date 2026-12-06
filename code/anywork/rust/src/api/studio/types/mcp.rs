@@ -371,6 +371,7 @@ pub struct BridgeThreadMcpStateSnapshot {
     pub thread_id: String,
     pub scope: BridgeMcpScope,
     pub generation: u64,
+    pub active: bool,
     pub servers: Vec<BridgeThreadMcpServerState>,
 }
 
@@ -380,6 +381,7 @@ impl From<pl_studio_runtime::ThreadMcpStateSnapshot> for BridgeThreadMcpStateSna
             thread_id: value.thread_id,
             scope: value.scope.into(),
             generation: value.generation,
+            active: value.active,
             servers: value.servers.into_iter().map(Into::into).collect(),
         }
     }

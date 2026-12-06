@@ -91,6 +91,7 @@ class AnyworkClient {
     _scope.observe(
       conversationOwner.visibleThreadId.watch(_onVisibleThreadMirror),
     );
+    _scope.observe(_visibleMcpThread.watch(_onThreadMcpVisibleMirror));
     drafts = DraftsRepositoryImpl(
       DraftsDependencies(
         mutations: mutations,
@@ -581,6 +582,15 @@ class AnyworkClient {
         () => _mirror(() => ChildInteractionStore(hostThreadId)),
       );
 
+  // ---- 可见业务线程的 MCP 主题需求 ----
+  //
+  // Native 会话由会话可见镜像提交，ACP 等非 Native 页面由页面路由显式提交；
+  // 两者共用同一个租约，ACP 不借此伪装成 Native 会话。子任务待决交互的页面
+  // 份额仍只随 Native 可见镜像建立。
+  final LatestValue<String?> _visibleMcpThread = LatestValue<String?>(null);
+  String? _nativeVisibleThread;
+  String? _explicitMcpThread;
+
   // ---- 根可见子任务待决交互的页面主题需求 ----
   //
   // 当前页面观察与在途 child 决议各自持有必要需求：这里只管理页面份额。可见
@@ -596,8 +606,32 @@ class AnyworkClient {
   ClientScope? _threadMcpPageResources;
 
   void _onVisibleThreadMirror(String? threadId) {
-    _onThreadMcpVisibleMirror(threadId);
+    _nativeVisibleThread = threadId;
+    _syncVisibleMcpThread();
     _onChildInteractionVisibleMirror(threadId);
+  }
+
+  /// 当前可见业务线程统一决定的 MCP 订阅目标。
+  String? get visibleMcpThreadId => _visibleMcpThread.value;
+
+  /// 只读观察；发布权留在本 Client 的唯一需求入口。
+  ValueObservation<String?> get visibleMcpThread => _visibleMcpThread;
+
+  /// 页面路由提交非 Native 可见业务线程（目前为 ACP）的 MCP 需求。
+  ///
+  /// 调用方必须让该值跟随真实可见业务线程：路由或后端未决时传 null，确认目录
+  /// 后才提交；离开会话页、转到设置或切换线程同样传 null 或新线程。
+  void setVisibleMcpThread(String? threadId) {
+    if (_closed || _explicitMcpThread == threadId) return;
+    _explicitMcpThread = threadId;
+    _syncVisibleMcpThread();
+  }
+
+  void _syncVisibleMcpThread() {
+    final next = _explicitMcpThread ?? _nativeVisibleThread;
+    if (next == _visibleMcpThread.value) return;
+    // 旧目标的释放与新目标的取得都在唯一入口内完成，避免两处各起一份 transport。
+    _visibleMcpThread.publish(next);
   }
 
   void _onThreadMcpVisibleMirror(String? threadId) {
@@ -627,7 +661,7 @@ class AnyworkClient {
       if (!identical(_threadMcpPageResources, resources)) return;
       _threadMcpPageLease = lease;
       final failure = resourceFailure.value;
-      if (failure?.owner == 'thread-mcp-page') {
+      if (failure?.owner == _threadMcpPageOwner(threadId)) {
         resourceFailure.publish(null);
       }
     } catch (error) {
@@ -636,12 +670,17 @@ class AnyworkClient {
         _threadMcpPageResources = null;
       }
       resourceFailure.publish(
-        _unresolvedResource('thread-mcp-page', error, resourceId: resourceId),
+        _unresolvedResource(
+          _threadMcpPageOwner(threadId),
+          error,
+          resourceId: resourceId,
+        ),
       );
     }
   }
 
   void _releaseThreadMcpPageDemand() {
+    final threadId = _threadMcpPageThread;
     _threadMcpPageThread = null;
     final lease = _threadMcpPageLease;
     _threadMcpPageLease = null;
@@ -649,8 +688,13 @@ class AnyworkClient {
     _threadMcpPageResources = null;
     resources?.requestClose();
     if (lease == null) return;
-    _releaseLease('thread-mcp-page', lease);
+    _releaseLease(_threadMcpPageOwner(threadId), lease);
   }
+
+  /// 每线程的失败归属标识：同一时刻只有一个页面需求，迟到的旧线程失败不会
+  /// 覆盖当前线程的恢复状态。
+  String _threadMcpPageOwner(String? threadId) =>
+      threadId == null ? 'thread-mcp-page' : 'thread-mcp-page:$threadId';
 
   void _retryThreadMcpPageDemand(String threadId) {
     if (_closed ||
@@ -779,7 +823,7 @@ class AnyworkClient {
       _retryChildInteractionPageDemand(topic.hostThreadId);
     }
     if (topic is ThreadMcpTopic &&
-        conversations.visibleThreadId.value == topic.threadId &&
+        _threadMcpPageThread == topic.threadId &&
         _threadMcpPageLease == null) {
       _retryThreadMcpPageDemand(topic.threadId);
       // A newly admitted page starts its connection once; only an existing lease reconnects.

@@ -582,7 +582,9 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
     Future<ThreadMcpStateSnapshot> Function() command,
   ) => _lane.run(() async {
     final snapshot = await command();
-    if (!_client.isClosed) {
+    // 回包必须属于被询问的逻辑线程；同一线程重开后由 Client 的单调时钟按
+    // generation 丢弃迟到的旧实例快照，这里不再另设版本判断。
+    if (!_client.isClosed && snapshot.threadId == threadId) {
       _client.threadMcp(threadId).apply(snapshot);
     }
     return snapshot;

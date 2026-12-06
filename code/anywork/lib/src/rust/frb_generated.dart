@@ -22376,13 +22376,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return BridgeThreadMcpStateSnapshot(
       threadId: dco_decode_String(arr[0]),
       scope: dco_decode_bridge_mcp_scope(arr[1]),
       generation: dco_decode_u_64(arr[2]),
-      servers: dco_decode_list_bridge_thread_mcp_server_state(arr[3]),
+      active: dco_decode_bool(arr[3]),
+      servers: dco_decode_list_bridge_thread_mcp_server_state(arr[4]),
     );
   }
 
@@ -43002,6 +43003,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_threadId = sse_decode_String(deserializer);
     var var_scope = sse_decode_bridge_mcp_scope(deserializer);
     var var_generation = sse_decode_u_64(deserializer);
+    var var_active = sse_decode_bool(deserializer);
     var var_servers = sse_decode_list_bridge_thread_mcp_server_state(
       deserializer,
     );
@@ -43009,6 +43011,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       threadId: var_threadId,
       scope: var_scope,
       generation: var_generation,
+      active: var_active,
       servers: var_servers,
     );
   }
@@ -63481,6 +63484,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.threadId, serializer);
     sse_encode_bridge_mcp_scope(self.scope, serializer);
     sse_encode_u_64(self.generation, serializer);
+    sse_encode_bool(self.active, serializer);
     sse_encode_list_bridge_thread_mcp_server_state(self.servers, serializer);
   }
 
