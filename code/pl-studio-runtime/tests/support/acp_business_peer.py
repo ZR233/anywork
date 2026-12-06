@@ -1,5 +1,6 @@
 
 import json, os, pathlib, subprocess, sys, time
+import urllib.request
 root = pathlib.Path(os.environ['ACP_FIXTURE_ROOT'])
 pid = os.getpid()
 pid_file = root / f'pid-{pid}.tmp'
@@ -15,6 +16,7 @@ stdio_endpoints = set()
 stdio_capabilities = set()
 stdio_sessions = 0
 permission_prompts = {}
+mcp_http_sessions = {}
 def format_config(current):
     return [{'id':'format','name':'Output format','type':'select',
         'currentValue':current,'options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]
@@ -32,6 +34,54 @@ def interaction_echo(sid):
     for notification in json.loads((root / 'interaction-echo.json').read_text()):
         emit({'jsonrpc':'2.0','method':'session/update','params':{
             'sessionId':sid, **notification}})
+
+def run_mcp_program(server):
+    headers = {entry['name']: entry['value'] for entry in server['headers']}
+    headers.update({'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'})
+
+    def request(method, params=None, request_id=None):
+        body = {'jsonrpc': '2.0', 'method': method}
+        if params is not None:
+            body['params'] = params
+        if request_id is not None:
+            body['id'] = request_id
+        req = urllib.request.Request(server['url'], json.dumps(body).encode(), headers)
+        with urllib.request.urlopen(req, timeout=5) as response:
+            if session_id := response.headers.get('mcp-session-id'):
+                headers['mcp-session-id'] = session_id
+            if request_id is None:
+                return None
+            if response.headers.get_content_type() == 'text/event-stream':
+                result = next(
+                    message for line in response if line.startswith(b'data:')
+                    if (message := json.loads(line[5:])).get('id') == request_id
+                )
+            else:
+                result = json.load(response)
+            assert result['id'] == request_id and 'error' not in result, method
+            return result['result']
+
+    request('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {},
+                           'clientInfo': {'name': 'acp-program-fixture', 'version': '1'}}, 1)
+    request('notifications/initialized')
+    receipt = request('tools/call', {'name': 'anywork_run_code', 'arguments': {
+        'input': "return 'ACP original Program result'",
+        'clientRequestId': 'first-acp-program',
+    }}, 2)
+    assert not receipt.get('isError'), 'Host MCP rejected the Program'
+    task_id = receipt['structuredContent']['id']
+    deadline = time.monotonic() + 5
+    for request_id in range(3, 1000):
+        result = request('tools/call', {'name': 'anywork_task', 'arguments': {
+            'op': 'read', 'id': task_id,
+        }}, request_id)
+        page = result.get('structuredContent', {})
+        if not result.get('isError') and 'ACP original Program result' in page.get('content', ''):
+            return task_id
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.02)
+    raise AssertionError('Host MCP Program result was not readable during the prompt')
 for line in sys.stdin:
     msg=json.loads(line)
     if 'method' not in msg and msg.get('id') in permission_prompts:
@@ -113,7 +163,7 @@ for line in sys.stdin:
                 result['configOptions'] = format_config(default.read_text() if default.exists() else 'plain')
             emit({'jsonrpc':'2.0','id':rid,'result':result})
             continue
-        if mode == 'mcp-http':
+        if mode in ['mcp-http', 'mcp-http-program']:
             servers=msg['params'].get('mcpServers', [])
             http_servers=[server for server in servers if server.get('type') == 'http']
             valid=(len(http_servers) == 1
@@ -150,6 +200,8 @@ for line in sys.stdin:
         if method == 'session/new':
             next_session += 1
         sid=msg['params'].get('sessionId', 'remote-one' if next_session == 1 else 'remote-' + str(next_session))
+        if mode == 'mcp-http-program':
+            mcp_http_sessions[sid] = http_servers[0]
         with (root / 'sessions').open('a') as log:
             log.write(json.dumps({'id':sid, 'cwd':msg['params']['cwd'], 'mcp':bool(msg['params'].get('mcpServers', []))}) + '\n')
         if mode == 'session-tools-recovery-rejected' and method != 'session/new':
@@ -231,6 +283,8 @@ for line in sys.stdin:
             with (root / 'business-prompts.jsonl').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')
         prompt_mode = (root / 'mode').read_text()
+        if prompt_mode == 'mcp-http-program':
+            (root / 'program-task-id').write_text(run_mcp_program(mcp_http_sessions[sid]))
         if prompt_mode == 'composer-submit':
             with (root / 'composer-prompts').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')

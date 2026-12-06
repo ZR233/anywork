@@ -946,6 +946,123 @@ async fn restart_fixture(fixture: &Fixture) -> Result<crate::StudioRuntime> {
 }
 
 #[tokio::test]
+async fn first_acp_prompt_program_result_survives_runtime_restart() -> Result<()> {
+    let fixture = Fixture::new("mcp-http-program").await?;
+    let runtime = &fixture.runtime;
+    let before_restart = async {
+        let mut opened = fixture.open().await?;
+        Fixture::ready(&mut opened).await?;
+        opened.completion.wait().await?;
+        let target = opened.target.clone();
+        let run = runtime
+            .prompt_acp_session(
+                target.clone(),
+                vec![crate::acp_schema::ContentBlock::Text(
+                    crate::acp_schema::TextContent::new("Run the first Host MCP Program"),
+                )],
+            )
+            .await?;
+        let observer = opened
+            .observation
+            .as_mut()
+            .context("original ACP observation")?;
+        timeout(Duration::from_secs(15), async {
+            loop {
+                match observer.recv().await.context("ACP observation closed")? {
+                    AcpSessionEvent::Completed { completed } if completed.run == run => {
+                        assert!(completed.result.is_ok(), "{:?}", completed.result);
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    AcpSessionEvent::Failed { error } => anyhow::bail!("ACP failed: {error:?}"),
+                    _ => {}
+                }
+            }
+        })
+        .await??;
+        let task_id =
+            tokio::fs::read_to_string(fixture.home.path().join("program-task-id")).await?;
+        let owner = runtime
+            .sessions
+            .get(&crate::SessionId::new(target.session_id.clone())?)
+            .context("published ACP session")?;
+        let resources = owner
+            .resident_acp(&target.thread_id)?
+            .context("ACP resources")?;
+        let program = resources
+            .program_owner
+            .get()
+            .context("Host MCP Program owner")?;
+        let delivery = program
+            .external_tool_delivery(&task_id, tokio_util::sync::CancellationToken::new())
+            .await?
+            .context("live Program delivery")?;
+        assert!(
+            serde_json::to_string(delivery.output.result())?
+                .contains("ACP original Program result")
+        );
+        assert!(
+            runtime
+                .close_acp_session(target.clone())
+                .await?
+                .local_complete
+        );
+        Ok::<_, anyhow::Error>((target, delivery))
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    let (target, live_delivery) = before_restart?;
+    assert!(shutdown?.state.is_stopped());
+
+    let restarted = restart_fixture(&fixture).await?;
+    let after_restart = async {
+        let mut reopened = restarted
+            .open_acp_session(OpenAcpSessionRequest {
+                account_id: "business-peer".into(),
+                expected_connection_revision: fixture.revision,
+                workspace_id: fixture.workspace.id.clone(),
+                thread_id: Some(target.thread_id.clone()),
+                intent: AcpOpenIntent::Load {
+                    session_id: "remote-one".into(),
+                },
+            })
+            .await?;
+        Fixture::ready(&mut reopened).await?;
+        reopened.completion.wait().await?;
+        assert_eq!(reopened.target.thread_id, target.thread_id);
+        assert_ne!(reopened.target.instance, target.instance);
+        let reader = restarted
+            .open_history_reader(&target.thread_id, crate::history::HISTORY_PROTOCOL_VERSION)
+            .await?;
+        let resources = restarted.store.session_resources(&target.thread_id)?;
+        // The production reader resolves the committed event's receiptRef and reads its
+        // original bytes from this member's resource store.
+        let saved = crate::studio::storage::tool_task::read_by_call(
+            &reader,
+            &resources,
+            &live_delivery.call_id,
+        )
+        .await;
+        reader.close().await;
+        let saved = saved?
+            .and_then(|task| task.delivery)
+            .context("committed Program result")?;
+        assert_eq!(saved.output, live_delivery.output);
+        assert!(
+            restarted
+                .close_acp_session(reopened.target)
+                .await?
+                .local_complete
+        );
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = restarted.shutdown_runtime().await;
+    after_restart?;
+    assert!(shutdown?.state.is_stopped());
+    Ok(())
+}
+
+#[tokio::test]
 async fn known_open_failures_retry_the_promoted_manifest_after_restart() -> Result<()> {
     for (mode, rejected_rpc) in [
         ("initialize-rejected", false),
