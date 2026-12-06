@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <title>糊来帮 · 费用、统计三分页与账号零跳动刷新设计稿</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="cost-statistics.css" />
+  <script defer src="cost-statistics.js"></script>
+</head>
+<body class="cs-page">
+  <div class="cs-shell">
+    <!-- Prototype Workbench Chrome (not part of production UI) -->
+    <header class="cs-workbench-header" id="workbench-chrome">
+      <div class="cs-wb-title-row">
+        <a class="cs-breadcrumb" href="../index.html">← 糊来帮 · 交互设计</a>
+        <div class="cs-wb-heading">
+          <span class="cs-wb-logo" aria-hidden="true">¥$</span>
+          <h1>费用展示、统计三分页与账号零跳动刷新</h1>
+        </div>
+      </div>
+
+      <div class="cs-wb-controls">
+        <nav id="view-tabs" class="cs-segmented" role="tablist" aria-label="设计视图切换">
+          <button type="button" data-view="all" class="cs-seg-btn">全部视图</button>
+          <button type="button" data-view="header" class="cs-seg-btn">1. 会话顶栏</button>
+          <button type="button" data-view="dialog" class="cs-seg-btn">2. 会话详情</button>
+          <button type="button" data-view="stats" class="cs-seg-btn">3. 统计三分页</button>
+          <button type="button" data-view="accounts" class="cs-seg-btn">4. 账号零跳动刷新</button>
+        </nav>
+
+        <div class="cs-segmented" role="group" aria-label="画布宽度">
+          <button type="button" data-width="desktop" class="cs-width-btn">桌面</button>
+          <button type="button" data-width="narrow" class="cs-width-btn">窄屏</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ================================================================ -->
+    <!-- 01: SESSION HEADER STATUS BAR                                     -->
+    <!-- ================================================================ -->
+    <section id="sec-header" class="cs-section">
+      <div class="cs-sec-bar">
+        <div class="cs-sec-title">
+          <span class="cs-sec-num">01</span>
+          <h2>会话顶栏状态栏 · 纯文字按钮直出金额 + 分档定宽防闪烁</h2>
+        </div>
+
+        <div class="cs-sec-actions">
+          <button id="btn-sim-tick" type="button" class="cs-ctrl-btn">▶ 模拟实时增长</button>
+          <select id="sel-header-scenario" class="cs-ctrl-select" aria-label="顶栏金额工况">
+            <option value="dual-real">双币种 ($9.42 + ¥2.00)</option>
+            <option value="dual-small">双币种 ($1.31 + ¥0.52)</option>
+            <option value="single-complete">单币种 ($4.18)</option>
+            <option value="triple">三币种 ($9.42 + ¥2.00 + €0.80)</option>
+            <option value="zero">零费用 ($0.00)</option>
+            <option value="unknown">无计价 (—)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="frame-header" class="cs-frame">
+        <div class="cs-session-header">
+          <div class="cs-session-title-wrap">
+            <div class="cs-session-title">重构智能体费用展示与统计页面</div>
+            <div class="cs-session-sub">pure-lang-pure · worktree · 自动委派</div>
+          </div>
+
+          <div class="cs-header-actions">
+            <button type="button" class="cs-text-btn">
+              <span class="cs-dot-accent"></span>
+              <span class="tabular">4 个智能体</span>
+              <svg class="cs-icon-sm" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+            </button>
+
+            <div class="cs-tooltip-host">
+              <button id="header-cost-btn" type="button" class="cs-text-btn cs-cost-slot tabular" aria-label="查看会话费用详情">
+                <span id="header-cost-content" class="cs-cost-slot-inner"></span>
+              </button>
+
+              <div class="cs-tooltip" role="tooltip">
+                <div class="cs-tip-row">
+                  <span class="cs-tip-muted">标准费用</span>
+                  <span id="tip-std" class="cs-tip-strong tabular"></span>
+                </div>
+                <div class="cs-tip-row">
+                  <span class="cs-tip-muted">实际费用</span>
+                  <span id="tip-act" class="tabular"></span>
+                </div>
+                <div id="tip-cov" class="cs-tip-foot tabular"></div>
+              </div>
+            </div>
+
+            <button type="button" class="cs-text-btn">
+              <svg class="cs-icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7.5A2.25 2.25 0 015.25 5.25h4.318c.597 0 1.17.237 1.591.659l1.182 1.182c.422.422.994.659 1.591.659H18.75A2.25 2.25 0 0121 10v6.75A2.25 2.25 0 0118.75 19H5.25A2.25 2.25 0 013 16.75V7.5z"/></svg>
+              <span>打开工作区</span>
+              <svg class="cs-icon-sm" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="cs-diag-strip">
+          <div class="cs-diag-metrics tabular">
+            <span>定宽槽约束：<strong>132–184px</strong></span>
+            <span>实测宽度：<strong id="header-chip-width">—</strong></span>
+            <span>邻居偏移：<strong class="cs-ok">0px</strong></span>
+          </div>
+          <span>悬停速览 · 点击金额跳至下方详情弹层</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- 02: SESSION COST DETAIL DIALOG                                    -->
+    <!-- ================================================================ -->
+    <section id="sec-dialog" class="cs-section">
+      <div class="cs-sec-bar">
+        <div class="cs-sec-title">
+          <span class="cs-sec-num">02</span>
+          <h2>会话费用详情弹层 · 双维对照 + 子智能体条形图 + 极客抽屉</h2>
+        </div>
+        <span class="cs-sec-hint">点击 KPI 卡片切换口径 · 点击任意行展开极客细节</span>
+      </div>
+
+      <div class="cs-dialog-stage">
+        <div id="frame-dialog" class="cs-dialog">
+          <div class="cs-dialog-head">
+            <div class="cs-dialog-title-wrap">
+              <h3>会话费用</h3>
+              <span class="cs-pill tabular">4 智能体</span>
+            </div>
+            <button type="button" class="cs-icon-btn" aria-label="关闭">
+              <svg class="cs-icon-md" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/></svg>
+            </button>
+          </div>
+
+          <div class="cs-dialog-body">
+            <div class="cs-kpi-grid" id="dialog-kpi-grid"></div>
+
+            <div class="cs-stack-sm">
+              <div class="cs-row-between">
+                <div class="cs-tabs-inner" id="dialog-group-tabs" role="tablist">
+                  <button type="button" data-group="agent" class="dlg-tab">智能体</button>
+                  <button type="button" data-group="purpose" class="dlg-tab">用途</button>
+                  <button type="button" data-group="account" class="dlg-tab">账号</button>
+                  <button type="button" data-group="model" class="dlg-tab">模型</button>
+                </div>
+
+                <label class="cs-check-label">
+                  <input id="chk-dialog-geek" type="checkbox" />
+                  <span>行内覆盖率</span>
+                </label>
+              </div>
+
+              <div id="dialog-bars" class="cs-card cs-stack-sm"></div>
+            </div>
+
+            <div class="cs-drawer">
+              <button id="btn-dialog-telemetry" type="button" class="cs-drawer-btn">
+                <span class="cs-drawer-left">
+                  <span class="cs-dot-muted"></span>
+                  <span class="cs-drawer-title">计价覆盖</span>
+                  <span class="cs-drawer-summary tabular" id="dialog-telemetry-summary">API 607/611 · ACP 0/6 · 估算</span>
+                </span>
+                <svg id="icon-dialog-telemetry" class="cs-icon-sm cs-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+              </button>
+              <div id="panel-dialog-telemetry" class="cs-drawer-panel hidden"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- 03: STATISTICS PAGE · 3 SEMANTIC TABS                             -->
+    <!-- ================================================================ -->
+    <section id="sec-stats" class="cs-section">
+      <div class="cs-sec-bar">
+        <div class="cs-sec-title">
+          <span class="cs-sec-num">03</span>
+          <h2>统计页 · 按语义拆分为「费用 / 性能 / 调用记录」三页签</h2>
+        </div>
+        <span class="cs-sec-hint">费用按周期聚合 · 性能直看吞吐与耗时 · 从性能行可一键带筛选跳调用记录</span>
+      </div>
+
+      <div id="frame-stats" class="cs-frame cs-page-pad">
+        <div class="cs-row-between">
+          <div class="cs-title-tabs">
+            <h3 class="cs-page-title">统计</h3>
+            <div class="cs-tabs-inner" role="tablist">
+              <button type="button" data-stats-tab="costs" class="stats-main-tab">费用</button>
+              <button type="button" data-stats-tab="performance" class="stats-main-tab">性能</button>
+              <button type="button" data-stats-tab="history" class="stats-main-tab">调用记录</button>
+            </div>
+          </div>
+
+          <button type="button" class="cs-tonal-btn">
+            <svg class="cs-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+            <span>刷新</span>
+          </button>
+        </div>
+
+        <!-- PANE A: 费用 -->
+        <div id="stats-pane-costs" class="cs-stack-md">
+          <div class="cs-card cs-card-pad cs-stack-md">
+            <div class="cs-row-between">
+              <div class="cs-tabs-inner" id="stats-period-tabs">
+                <button type="button" data-period="7d" class="st-period">最近 7 天</button>
+                <button type="button" data-period="30d" class="st-period">最近 30 天</button>
+                <button type="button" data-period="all" class="st-period">全部</button>
+              </div>
+
+              <div class="cs-inline-tools">
+                <label class="cs-check-label">
+                  <input id="chk-stats-geek" type="checkbox" />
+                  <span>计价覆盖</span>
+                </label>
+                <button id="btn-stats-telemetry" type="button" class="cs-link-btn">
+                  <span class="cs-dot-muted"></span>
+                  <span>账本诊断</span>
+                  <svg id="icon-stats-telemetry" class="cs-icon-sm cs-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="cs-kpi-grid" id="stats-kpi-grid"></div>
+            <div id="panel-stats-telemetry" class="cs-diag-box hidden"></div>
+
+            <div class="cs-group-chips" id="stats-group-tabs">
+              <button type="button" data-group="model" class="st-group">模型</button>
+              <button type="button" data-group="account" class="st-group">账号</button>
+              <button type="button" data-group="purpose" class="st-group">用途</button>
+              <button type="button" data-group="agent" class="st-group">智能体</button>
+              <button type="button" data-group="day" class="st-group">按日</button>
+            </div>
+
+            <div id="stats-chart-area" class="cs-stack-md"></div>
+            <div id="stats-unpriced-area"></div>
+          </div>
+        </div>
+
+        <!-- PANE B: 性能 -->
+        <div id="stats-pane-performance" class="hidden cs-stack-md">
+          <div class="cs-perf-kpi-grid" id="perf-kpi-strip"></div>
+          <div id="perf-table-wrap" class="cs-card cs-table-card"></div>
+        </div>
+
+        <!-- PANE C: 调用记录 -->
+        <div id="stats-pane-history" class="hidden cs-stack-sm">
+          <div id="hist-toolbar" class="cs-row-between"></div>
+          <div id="hist-table-wrap" class="cs-card cs-table-card"></div>
+        </div>
+
+        <div id="stats-footer" class="cs-footer tabular"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- 04: ACCOUNTS USAGE REFRESH · ZERO LAYOUT SHIFT                    -->
+    <!-- ================================================================ -->
+    <section id="sec-accounts" class="cs-section">
+      <div class="cs-sec-bar">
+        <div class="cs-sec-title">
+          <span class="cs-sec-num">04</span>
+          <h2>账号用量刷新 · 零跳动加载态（新旧方案实时位移对比）</h2>
+        </div>
+
+        <div class="cs-sec-actions">
+          <button id="btn-acc-refresh" type="button" class="cs-primary-btn">▶ 模拟刷新用量</button>
+          <div class="cs-segmented" role="group" aria-label="刷新模式切换">
+            <button type="button" data-acc-mode="new" class="acc-mode-btn">新方案 · 0px 零跳动</button>
+            <button type="button" data-acc-mode="old" class="acc-mode-btn">旧方案 · 跳动对照</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="frame-accounts" class="cs-frame cs-page-pad">
+        <div class="cs-row-between">
+          <h3 class="cs-page-title">账号</h3>
+          <div class="cs-inline-tools">
+            <button id="btn-acc-inner-refresh" type="button" class="cs-tonal-btn cs-fixed-refresh">
+              <svg id="icon-acc-spin" class="cs-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+              <span>刷新用量</span>
+            </button>
+            <button type="button" class="cs-primary-btn">+ 添加账户</button>
+          </div>
+        </div>
+
+        <div class="cs-row-between">
+          <div class="cs-search-mock">
+            <svg class="cs-icon-sm" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M9 3.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11zM2 9a7 7 0 1112.452 4.391l3.328 3.329a.75.75 0 11-1.06 1.06l-3.329-3.328A7 7 0 012 9z" clip-rule="evenodd"/></svg>
+            <span>搜索账号</span>
+          </div>
+          <div class="cs-inline-tools tabular">
+            <span class="cs-chip cs-chip-active">全部 · 5</span>
+            <span class="cs-chip">ACP 智能体 · 1</span>
+            <span class="cs-chip">API 账户 · 4</span>
+          </div>
+        </div>
+
+        <div id="acc-old-page-bar" class="hidden">
+          <div class="indeterminate-track cs-flow-bar"><div class="indeterminate-bar"></div></div>
+        </div>
+
+        <div id="acc-cards-list" class="cs-stack-sm"></div>
+
+        <div class="cs-diag-strip">
+          <div class="cs-diag-metrics tabular">
+            <span>模式：<strong id="acc-diag-mode">新方案（内顶边 2px 叠层 + 降透明度）</strong></span>
+            <span>刷新中：<strong id="acc-diag-active">0 / 4</strong></span>
+          </div>
+          <span class="tabular">末张卡片累计垂直跳动：<strong id="acc-diag-shift" class="cs-ok">0px</strong></span>
+        </div>
+      </div>
+    </section>
+
+    <footer class="cs-wb-footer">
+      <span>原型目录：<code>design/prototypes/cost-statistics/</code></span>
+      <span>实施方案：<a href="../../concepts/cost-statistics-layout.md">concepts/cost-statistics-layout.md</a> · 界面规范：<a href="../../19-studio-ui.md">design/19-studio-ui.md</a></span>
+    </footer>
+  </div>
+</body>
+</html>
