@@ -1,6 +1,6 @@
 # 26 - Native 时间线、实时状态机与 Flyer Chat 增量接入
 
-本文是 Native 时间线与实时状态栏架构的唯一权威源。线程主循环见 [03](./03-pipeline.md)，单一会话阅读流见 [07](./07-streaming.md)，存储与执行边界见 [15](./15-session-storage.md)，Schema 28 物理结构见 [17](./17-studio-storage.md)，客户端资源归 [25](./25-frontend-state.md)，视觉规范见 [19](./19-studio-ui.md)。ACP 内容仍由其外部协议定义，不转换成这里的 Native 元事件。
+本文是 Native 时间线与实时状态栏架构的唯一权威源。线程主循环见 [03](./03-pipeline.md)，单一会话阅读流见 [07](./07-streaming.md)，存储与执行边界见 [15](./15-session-storage.md)，当前物理结构与迁移见 [17](./17-studio-storage.md)，客户端资源归 [25](./25-frontend-state.md)，视觉规范见 [19](./19-studio-ui.md)。ACP 内容仍由其外部协议定义，不转换成这里的 Native 元事件。
 
 ## 26.1 架构全景与职责边界
 
@@ -26,9 +26,9 @@ flowchart TD
     Feed --> UI["FRB／HTTP 与 Flutter"]
 ```
 
-## 26.2 `timeline_role` 作为唯一分组隔断定义（Schema 28 延续）
+## 26.2 `timeline_role` 作为唯一分组隔断定义
 
-主时间线以历史事件的 `timeline_role` 分类决定展示与封组。实时追加按已提交 SQLite 事件的分类和序号推进。冷启动和按需历史查询使用同一分类在历史记录上重建分组，不解码旧时间线表或从迁移备份拼装内容；旧记录的转换由[独占存储维护](./17-studio-storage.md#172-启动与按需激活)负责。Schema 28 沿用现有字段：
+主时间线以历史事件的 `timeline_role` 分类决定展示与封组。实时追加按已提交 SQLite 事件的分类和序号推进。冷启动和按需历史查询使用同一分类在历史记录上重建分组，不解码旧时间线表或从迁移备份拼装内容；旧记录的转换由[独占存储维护](./17-studio-storage.md#172-启动与按需激活)负责。当前格式沿用以下分类：
 
 - **`timeline_role = 2`（`Boundary`，直接展示与天然隔断）**：用户输入（`input_accepted`）、助手可见完成正文（`text_completed`）、上下文压缩完成（`compaction_completed`）、计划公开决议（`plan_resolved`）、模型或 SSH 连接状态迁移（`connection_disconnected` / `connection_reconnected`）、轮次异常/中断回执（`turn_receipt_recorded`）以及具备独立展示资格的终态工具（问答回执、媒体展示等）。
 - **`timeline_role = 1`（`Work`，折叠工作项）**：工具生命周期（`tool_called` / `tool_waiting_approval` / `tool_backgrounded` / `tool_cancel_requested` / `tool_completed`）、推理终态（`reasoning_completed`）、子智能体终态（`agent_completed`）与等待/技能/文件过程事件。不直接推送给主时间线。
