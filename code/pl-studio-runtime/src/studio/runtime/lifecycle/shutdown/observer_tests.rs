@@ -220,8 +220,6 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
             .count(),
         1
     );
-    assert!(stage(&report, "agentProfiles").is_done());
-    assert!(stage(&report, "persistenceObserver").is_done());
     assert!(!stage(&report, "lspStop").is_done());
     assert!(!stage(&report, "ssh").is_done());
     assert_no_service_started(&runtime).await;

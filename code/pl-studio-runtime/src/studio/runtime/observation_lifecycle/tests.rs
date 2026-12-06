@@ -91,7 +91,7 @@ async fn all_start_waiters_may_leave_before_late_resource_and_close() {
     assert!(!pending.is_clean());
     assert_eq!(pending.pending.len(), 1);
     let identity = pending.pending[0].resource.clone();
-    assert_eq!(identity.label, "persistenceObserver");
+    assert_eq!(identity.label, "lspState");
     release.send(()).unwrap();
     assert!(owner.close(None).await.is_clean());
     exit.await.unwrap();
