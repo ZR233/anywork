@@ -29,6 +29,23 @@
 | `studio/product_event_bus/snapshots.rs`、桌面全量启动聚合和混合广播 | #787 后桌面一次只取壳层启动所需数据。目录和成员按实际需求开启观察，兼容 HTTP 的完整快照通过显式查询组装。 |
 | ACP 工作流和计划操作准备 | 本阶段没有移动生产职责或增加所有者。变更集中在同一个 ACP 业务模块。 |
 
+## 新增及迁移路径的边界
+
+路径相对于 `code/pl-studio-runtime/src/`。同版计量从原始基线到本阶段确认新增 27 个 Rust 路径及删除 11 个 Rust 路径。还新增三份正式组合提示资产。Git 的重命名识别没有把这些删除标为简单文件重命名，内容拆分与跨 crate 转移按实际消费分别核对。
+
+| 新增路径 | 现役消费与处置 |
+| --- | --- |
+| `account_usage/minimax.rs` | 保留，由正式账户额度入口分发。属于独立 MiniMax 功能。 |
+| `config/current_document/{mod,main,profile}.rs`、`config/document_wire.rs` | 保留，由配置根模块装配当前文档、字段与 Profile 事务。 |
+| `config/document_migration/billing.rs` | 保留，由配置迁移边界转换旧计费字段。计量按现有路径规则将此模块计入生产，文档按实际职责标注。 |
+| `history/event.rs`、`resource_store/{content,spill}.rs`、`studio/runtime/chat_item/resource_payload.rs` | 保留。可靠历史事件、附件和工具结果读取使用现役资源引用；内容保留及临时溢写服务不同调用。 |
+| `history/upgrade/{legacy_bodies,v27_to_v28}.rs`、`studio/runtime/session_draft/migration.rs`、`studio/storage/history_migration.rs` | 保留。历史打开、草稿初始化和储存接纳各自调用迁移入口。共享编排与已声明正常目标仍按工具规则计入生产。 |
+| `studio/storage/history_migration/{toml_checkpoint,toml_import}.rs` | 保留在独占旧格式迁移分类。正常读写依靠现行存储；导入从保留的旧原件读入。 |
+| `studio/runtime/acp_business/resources/permission_decisions.rs`、`studio/runtime/acp_mcp_catalog.rs`、`studio/thread_factory/{acp_mcp,mcp_index}.rs` | 保留。实际 ACP 业务资源持有原权限决议；工具注册与目录索引跟随已授权 MCP 及其真实代次。 |
+| `studio/runtime/session_tools/acp.rs`、`studio/runtime/session_tools/content/acp_history.rs`、`studio/runtime/session_tools/tests.rs` | 保留。Bot 和现役会话工具入口使用同一后端派发；ACP 历史读实际对端内容与宿主可用状态。测试模块由单元测试构建装载。 |
+| `studio/runtime/statistics/session_costs.rs`、`studio/storage/calls/{cost_material,dual_costs,usage}.rs` | 保留。统计领域的读和事务写使用提交事实、紧凑作用域汇总以及独立的标准／实际费用语义。 |
+| `prompts/{native,acp,delegation}.md` | 保留。代码通过正式 prompt 组合入口嵌入，文档体积独立于 Rust 生产分类。 |
+
 ## 运行时数据交互审计
 
 | 领域 | 权威读写、失效信号与生命周期 | 对外消费者和回归证据 |
@@ -46,16 +63,16 @@
 
 同一版 [`cargo xtask runtime-source-baseline`](../../xtask/runtime-source-baseline.md) 读取固定 Git blob。以下是物理行。正常 Cargo 目标的测试、独占旧迁移及生成物分别计量。工具按声明的目标与功能开关做静态并集，实际可达性还需要接口引用、编译和运行证据。
 
-| 口径 | 最初 `976654bd9` | 滚动 `9f25623ea` | 阶段 17 起点 `2160b42ff` | 交付实现 `93da63f9c` | 相对最初 |
+| 口径 | 最初 `976654bd9` | 滚动 `9f25623ea` | 阶段 17 起点 `2160b42ff` | 第 17 阶段交付树 | 相对最初 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Runtime src 生产 | 228,112 | 232,299 | 235,096 | 235,040 | +6,928 |
 | Runtime src 内嵌测试 | 48,290 | 51,849 | 53,815 | 53,868 | +5,578 |
 | Runtime src 外置单元测试 | 55,836 | 60,937 | 63,961 | 63,961 | +8,125 |
 | Runtime src 独占旧迁移 | 7,837 | 8,193 | 8,194 | 8,194 | +357 |
-| 工作区生产 Rust | 464,643 | 480,050 | 484,209 | 484,153 | +19,510 |
-| 工作区内嵌测试 | 77,244 | 83,230 | 85,679 | 85,732 | +8,488 |
+| 工作区生产 Rust | 464,643 | 480,050 | 484,209 | 484,154 | +19,511 |
+| 工作区内嵌测试 | 77,244 | 83,230 | 85,679 | 85,758 | +8,514 |
 | 工作区外置单元测试 | 64,824 | 73,749 | 76,773 | 76,773 | +11,949 |
-| 工作区独立测试目标 | 92,187 | 92,594 | 93,168 | 93,168 | +981 |
+| 工作区独立测试目标 | 92,187 | 92,594 | 93,168 | 93,219 | +1,032 |
 | 工作区 Rust benchmark | 363 | 364 | 364 | 364 | +1 |
 | 工作区旧格式迁移 | 7,837 | 8,193 | 8,194 | 8,194 | +357 |
 | 工作区生成 Rust | 67,103 | 70,955 | 70,805 | 70,805 | +3,702 |
@@ -107,8 +124,94 @@
 | [#789 fix(studio): 对齐 Native 工具卡片与实际回执](https://github.com/ZR233/anywork/pull/789) | `6f566d036` | +0 | +0 |
 | [#785 feat(studio): 为 ACP 会话复用宿主 MCP 与程序工具能力](https://github.com/ZR233/anywork/pull/785) | `56e53b536` | +1,209 | +1,211 |
 | 16 · [#787](https://github.com/ZR233/anywork/pull/787) | `2160b42ff` | +102 | +140 |
-| 17 · 工作流与计划 | `93da63f9c` | -56 | -56 |
+| 17 · 工作流与计划（生产实现） | `93da63f9c` | -56 | -56 |
+| 17 · 复审夹具修订 | `219f0ad0f` | +0 | +1 |
+
+| 归因小计 | Runtime 生产行 | 工作区生产行 |
+| --- | ---: | ---: |
+| 17 个重构阶段 | −701 | +2,743 |
+| 期间独立功能、修复、工程与发布 | +7,629 | +16,768 |
+| 从原始基线到交付实现的净变化 | +6,928 | +19,511 |
 
 净增长主要来自新增的可靠性和产品能力。历史 Schema 28 带来统一资源引用和受验证的升级。精确双维计费、可撤回增量及 ACP 补证需要独立存储证据。对端的工具、权限和取消接入亦有独立身份和回执。相应地，生命周期、会话装配、历史和目录的重复实现已经实际退役。源码体积仍超过最初基线，30% 的减量未达到，剩余可证明的本阶段重复集中于上表的命令准备和计划查询。
 
-独立议题 #362、#363、#698、#242 沿各自范围推进。历史分级 #754／#756 的实现与统计已经按实列为独立提交。生成、测试和迁移的增长单独保留。
+复审修订增加 51 行独立测试、26 行内嵌测试。工作区生产分类增加的 1 行来自内嵌测试模块相邻的空白行，侧栏夹具步号修正在原行完成。Runtime 的生产行数不变。独立议题 #362、#363、#698、#242 沿各自范围推进。历史分级 #754／#756 的实现与统计已经按实列为独立提交。生成、测试和迁移的增长单独保留。
+
+## 回归矩阵
+
+本次本机日志目录为 `target/manual-gui/issue-736/`。Rust 定向结果绑定 `b14c7420a`，它与 `93da63f9c` 的 Rust 文件一致。归属到旧提交的证据注明原版本和边界。原生 Profile 与独立 SQL 诊断的样本不能互相代替。
+
+| 验收项 | 本版结果、沿用证据及边界 |
+| --- | --- |
+| ACP、Native、首发、重复／拒绝／未知、重开 | 本版通过 `first_apc_prompt_program_result_survives_runtime_restart`、`first_open_with_lost_reply_is_never_replayed_even_after_restart`、`recover_retires_the_lost_instance_without_replaying_unknown_prompt`（`final-contracts.log`）。真实 Host MCP、Program 完成以及新运行时中的可靠结果原件，全链路使用环回 ACP 对端。Native 及 ACP 实际关闭重开后的 Mode／Plan 状态分别见 `native-history-reopen.log`、`acp-workflow-reopen.log`。 |
+| Workflow、Plan、普通问答、取消及重放 | 本版 13 项 ACP 所有者测试通过，含 `workflow_restart_receipt_survives_reopen_without_republishing`、`blocked_state_path_does_not_advance_memory_or_notification`、`caller_cancel_still_commits_persisted_workflow`（`workflow-plan-final.log`）。已发布版本 `04920c797` 的 `ordinary_question_answer_resumes_the_original_program_and_turn`、`cold_recovery_interrupts_a_suspended_plan_without_replaying_its_program` 覆盖 Native 交互与冷恢复。[#787 工作区作业](https://github.com/ZR233/anywork/actions/runs/47690572506) |
+| 附件、正式草稿目录、工作树、LSP、远程文件和断连 | 本版 `first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects` 使用隔离 OpenSSH 和实际 helper，验证直接首发的目标工作区并重开（`draft-ssh/result.log`）。`ssh_remote_validation` 的 LSP 专项和完整套件通过（`ssh.log`），含 50 次工作区绑定、共享连接、Git 工作树、LSP 查询、旧代退役、SSH 重连和 1 GiB 校验传输。OpenSSH 服务在本机环回，服务账号与项目均为隔离夹具。 |
+| 子智能体、Code Mode 异步回执及可靠终态 | 本版真实 Host Program 首发与冷重开通过。本版 `child_terminal_report_reaches_parent_while_display_fails` 在展示投影失败时仍交付子智能体终态（`additional-contracts.log`）。父子首发、结果原件及 Linux 原生关闭沿 [#787 的桌面与原生作业](https://github.com/ZR233/anywork/actions/runs/47690572506)。 |
+| Bots、飞书和权限 | 本版 `session_tools::tests` 九项及 `independent_bot_tools_use_studio_authorization_and_reject_cross_project_access` 通过（`final-contracts.log`）。覆盖原会话续发、停止时的提交资格、审批响应、冷读取和附件只发送一次。#757 的统一工具分派及停止并发送保留原有产品路径。飞书正式服务的发送、去重、附件传输未在本次重新操作。 |
+| 配置、账户、凭据与安装 | 本版 `failed_rollback_keeps_pending_and_blocks_other_home_and_old_session_until_recovery`、`protocol_switch_changes_generation_without_reimporting_the_claimed_snapshot` 和 `failed_reconnect_preserves_current_lease_during_same_configuration_preparation` 通过（`additional-contracts.log`）。已发布 `04920c797` 的 Linux 工作区与真实 PackageKit 验证覆盖认证、安装与失败恢复，包括 `required_missing_credential_keeps_explicit_retry`、`pending_preparation_is_joined_on_configuration_reconnect_and_shutdown`。#755 的 Profile 文档与 Host MCP 继承授权，以及 #758 的认证、安装和 Bot 凭据结算留在各自原测试。本版不使用正式用户密钥及系统钥匙串。 |
+| 历史可靠交接、分级、旧数据与大正文 | 本版 `current_and_history_2000_item_scale` 实际写入后冷重开，内容、顺序和连接身份一致（`history-scales.log`）。两项 `hundred_thousand_*` 在 `04920c797` 和本版各实际执行。100,000 条事件的分页读取 21 行／578 SQLite VM 步，时间线首屏 1 条 SQL／1,552 VM 步，全表扫描均为 0，正文原件不随摘要加载（`history-index-*-executed.log`）。Schema 27→28 和独立分级原件沿 #783／#756 的现行路径。本版 `schema_21_startup_migrates_legacy_identifiers_and_continues_to_current_schema` 覆盖正式升级入口（`additional-contracts.log`）。 |
+| 按源查询、注册竞争、取消后重读、关闭和作用域隔离 | 本版 `synchronous_read_retries_errors_and_keeps_a_commit_made_during_the_read`、`cancelled_read_keeps_the_consumed_signal_and_close_joins_an_admitted_read`、`content_only_changes_do_not_deliver_structure_or_wake_unrelated_metadata` 通过（`final-contracts.log`）。覆盖读中变化、错误保留未读责任、取消后等待在途读以及无关目录元数据无唤醒。本版另跑 `display_only_configuration_notifications_do_not_scan_threads`、`workspace_search_pages_global_pins_and_current_projects_without_projecting_rows` 及 `public_acp_tree_archive_restore_delete_preserves_native_and_remote_data`（`additional-contracts.log`）。跨语言的重连、代次、慢消费、授权、可靠 SSE 终态沿 `04920c797` 的门禁与公开合同（`runtime_conversation_feed`、HTTP 事件、生成检查与 Flutter/Client 作业）。 |
+| 费用、Agent/Session 身份、无关更新与事务写入 | 本版 `agent_ledger_commit_only_runs_the_target_thread_projection_at_scale` 四档全部通过，见下表。`writes_without_observers_never_read_the_database` 观察实际 Agent 读事务，100 次有效目标更新各消耗一次已有订阅读取，无关 Agent 的累计内容和修订不变（`observation-read-count.log`）。`committed_batch_writes_once_and_notifies_every_affected_session` 以 SQLite 触发器证明同批每个相关会话写一次，另一会话通知为 0。会话、智能体、Thread 三种身份不同。 |
+| Native／ACP 费用、可逆聚合及查询规模 | 本版三项显式忽略的规模探针已手动运行通过，覆盖 10／100／1,000／10,000／100,000 条 Native 或 ACP 账本事实，单会话 1／10／100 个 Agent。完整账本折叠为独立验算。另有 `incremental_agent_costs_match_cold_replay_across_batches_and_rollback` 复验写入失败、回滚和冷重建（`additional-contracts.log`）。普通追加、首次冷写、汇总窄读、覆盖扩展和阻断复选各使用对应读数，见下表。AGY 精确词元、不可计价／覆盖、币种和缓存按 #775／#777 的已合入测试，真实外部 AGY 模型此次未连接。 |
+| 导出、Harbor、Current 和崩溃恢复 | 已发布 `04920c797` 的 CLI 套件覆盖冷重开后读取根内联、子会话资源引用及逐字节原件，Rust 事件历史覆盖可靠写入与崩溃后的恢复（`history_fault_fixture_records_the_process_and_program_on_the_original_turn`）；本版 `member_mcp_exit_fence_stops_while_terminal_flush_is_blocked_and_joins_once` 与 `service_panic_replays_original_join_error` 核对阻塞和任务失败（`additional-contracts.log`）。沿用 #753 的标准／实际费用及 Harbor 口径；未重新执行真实计费的 Harbor 任务。 |
+| Flutter、FRB、Dart SDK、跨平台与可选目标 | 本版 SDK-only 741 项与六个 Flutter 组件文件的 51 项通过，静态分析无问题（`verify-client.log`、`flutter-contracts.log`、`flutter-analyze.log`）；`cargo check --locked -p pl-studio-runtime --all-targets --features benchmarks,live-tests` 通过（`optional-targets.log`）。FRB 生成一致性、三个 Linux 桌面分片及 Linux 原生退出沿用 [#787 的 `04920c797`](https://github.com/ZR233/anywork/actions/runs/47690572506)。Windows 与 macOS 原生桌面本次未运行。 |
+| 启动查询和首次显示 | #787 的四档、空启动／根／子共 120 个同机样本。5000 会话空启动 FRB 启动响应 864,762→58,249 字节，主题租约 13→7。独立计数的 24 个场景两端均为 71 条 SQL、313 返回行、0 变更行。主线 `56e53b536`，候选主样本 `80ea89a0c`，1000 根会话的重复测量候选 `95be54031`；导航及恢复时延有升有降。原始脚本及样本 `issue-771-profile/formal-startup`、`formal-startup-sql`、`restore-phases-1000`。[完整证据](https://github.com/ZR233/anywork/pull/787) |
+
+### 统计和无关作用域
+
+本版将一条账本记录提交给实际读取目标并等待可见更新。四档观察器数包含目标。每档耗时为一次提交到交付的观测，不能当作分位数。
+
+| 历史会话数 | 驻留观察器 | 无关展示／可靠投影增量 | 目标可靠交接增量 | 提交到可见更新 |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 1 | 0 | 0 | 22.73 ms |
+| 100 | 10 | 0 | 0 | 7.07 ms |
+| 1,000 | 12 | 0 | 0 | 5.89 ms |
+| 5,000 | 12 | 0 | 0 | 5.24 ms |
+
+实际 Agent 窄读的 100 次更新测试在另一 Agent 保持订阅的情况下，每次只多一次目标事务，总计没有为无关 Agent 读取。无需求时提交本身为 0 次读。会话费用专项核对了原事务逐作用域的写次数和无关 watch 未触发；这组 SQL 计数仅覆盖实际受测读入口。启用 `benchmarks,live-tests` 执行 `changes_wait_for_the_next_period_and_idle_periods_do_not_publish` 通过。等待健康空闲周期时，统计汇总和性能汇总的实际 SQL 计数、展示物化与通知均为 0（`idle-sql-scopes.log`）。
+
+100,000 条 Native 历史以同一测试夹具分别运行 `04920c797` 的主线同源构建与本版，三轮交替，每轮每档 20 个样本。下表是各轮同一分位数再取中位数，单位为毫秒（`statistics-ab/`）。不同 Agent 数改变每个 Agent 的历史分布。
+
+| Agent 数 | 普通追加 p50 / p95 主线 → 本版 | 主键窄读 p50 / p95 主线 → 本版 |
+| ---: | --- | --- |
+| 1 | 1.085 / 1.988 → 1.084 / 2.386 | 0.339 / 0.802 → 0.287 / 0.493 |
+| 10 | 1.074 / 2.186 → 1.154 / 1.957 | 0.295 / 0.376 → 0.326 / 0.497 |
+| 100 | 1.109 / 2.351 → 1.137 / 1.746 | 0.302 / 0.426 → 0.287 / 0.504 |
+
+100,000 条 ACP 事实单轮的普通追加 p50 / p95 为 1.187 / 1.960 毫秒，同额报告为 0.414 / 0.816 毫秒，推进覆盖报告为 1.171 / 1.493 毫秒，三类主键查询为 0.485 / 0.839 毫秒。普通追加、同额报告及重开首写均从历史提示词选择 0 行。首次覆盖选 10 行，其后四档分别读取 80、890、8,990、89,990 条新增覆盖。延迟报告在额外 100,000 条不相交记录下，窄窗口 0／1 返回行耗用至多 22／36 SQLite VM 步。`native-statistics-scales.log`、`acp-statistics-scales.log`、`acp-statistics-vm-work.log` 保留原始输出。
+
+### Linux 原生桌面稳态与资源回收
+
+Linux x86_64、Xvfb、1280 × 720 实际窗口、Flutter Profile 和已构建的 Rust 桥接。使用第 16 阶段保存的四档冻结隔离数据，按第 09／10 阶段同一侧栏造数规则维持 3／12／102／202 个项目。样本启动前复制同一份对应规模原件。应用展开后清除输入焦点，每个稳态场景采集 60 秒 × 3 轮。CPU 以一逻辑核心为 100%，内存取各轮进程 RSS 中位数。滚动另行采集总帧耗时，空闲无帧时不计算分位数。四档样本来自相同生产源，10 会话为 `93da63f9c`，其余使用 `b14c7420a`。记录包括 `profile-expanded-*/`、`profile-b14c-build.sha256` 和 `desktop-evidence.json`。
+
+| 会话数 | 三轮平均 CPU | 三轮 RSS 中位数（MiB） | 稳态帧数 | 滚动帧数与 p50 / p95 | 启动交付项目／会话行与 FRB 字节 |
+| ---: | --- | --- | --- | --- | --- |
+| 10 | 0 / 0 / 0.017% | 380.3 / 377.5 / 377.8 | 0 / 0 / 0 | 75 帧，2.56 / 3.08 ms | 3 / 10，5,561 |
+| 100 | 0 / 0.017 / 0% | 384.4 / 384.9 / 385.2 | 0 / 0 / 0 | 75 帧，4.02 / 6.29 ms | 12 / 50，21,101 |
+| 1,000 | 0 / 0 / 0.033% | 401.5 / 401.8 / 391.6 | 0 / 0 / 0 | 75 帧，5.38 / 11.30 ms | 102 / 50，37,782 |
+| 5,000 | 0.017 / 0 / 0% | 441.7 / 442.0 / 442.5 | 0 / 0 / 0 | 75 帧，6.83 / 21.64 ms | 202 / 50，58,249 |
+
+四档稳态的每轮 CPU p95 均为 0%，轮首和轮末应用主题均为 7。100、1,000 会话使用同一版本的复测值。原 1,000 会话首次采样与编译重叠，出现明显 RSS 回落，滚动 p95 为 201.34 ms，复测为 11.30 ms，两个结果均保留。#765 的 `00d7d584b` 历史采样已观察到旧费用观察循环，四档平均 CPU 分别为 279.00%、432.67%、517.10%、493.99%，每轮有 1,520–3,113 帧；旧版当时的原始数据快照未作为本次受控前后测量，不能据此计算精确倍数。[#765 原诊断](https://github.com/ZR233/anywork/pull/765)
+
+1,000 会话稀疏搜索实际仅加载一个命中会话；三轮平均 CPU 为 0／0.017／0.017%，RSS 中位数为 395.3／395.7／396.0 MiB，三轮无帧，主题数保持 7（`profile-search-sparse-1000-final/`）。1,000 和 5,000 会话的普通项目列表依次加载 40／60／80／100 行，再通过稳定游标进入 20 行窗口。采样期间会话行与项目目录按不同预算读取。
+
+1,000 会话同一原生进程完成 2 次预热和 100 次交替打开／离开。每次进入真实时间线和所属 Session 的成员观察，离开等待原窗口、命令观察和实时资源回到预热基准。两份已访问会话元数据仍由 Client 复用。测试逐轮核对 Dart 代理、实际传输和 Rust 观察所有者。含预热共计 204 次时间线所有者取得和 204 次退役，成员观察与会话费用主题各取得和释放 102 次。最终退出码为 0，退出时无遗留后代（`profile-lifecycle-1000-final/summary.json` 与生命周期原始记录）。
+
+1,000 会话的归档页实测三个项目窗口分别为 12／12／7 个项目，返回上一页仍为 12 个。初次就绪 121.51 毫秒。归档稳态三轮 CPU 均为 0.017%，RSS 为 391.0／391.8／392.5 MiB，三轮无新帧，主题均为 7。滚动 75 帧耗时 p50／p95 为 3.06／7.98 毫秒（`profile-archived-1000-normalised/`）。初次验收探针因把 UI 的空搜索字符串当成必须为 null 而未开始采样；复测只修探针对空值的比较，项目页、游标、归档身份、行窗口和实际持有资源继续逐项核对。
+
+活跃 Profile 使用原生 Client 的草稿提交入口，创建真实会话并连接隔离环回 SSE 夹具。界面仍使用生产会话和时间线；探针用 Client 命令提交输入，覆盖的是执行和呈现稳态。旧侧栏夹具把用于标签的 1–5 当作请求槽号，服务匹配从 0 开始。旧版在实际接收正确首条提示时返回 400。修订保持标签、内容、节拍和顺序，使用正确槽号。新增真实 HTTP 用例 `sidebar_profile_accepts_all_five_streams_in_order` 在旧主线得到 400，在本版五条均通过（`profile-fixture-before.log`、`profile-fixture-test.log`）。
+
+| 1,000 历史会话下的稳态负载 | 三轮 CPU 平均（p95） | 三轮 RSS 中位数（MiB） | 三轮帧数 | 三轮总帧耗时 p50 / p95 |
+| --- | --- | --- | --- | --- |
+| 1 条流，选中当前活跃会话 | 15.93%（18%）／14.82%（17%）／17.50%（21%） | 444.6／478.7／305.8 | 3,599／3,600／3,454 | 3.15 / 4.92、3.02 / 5.74、3.23 / 9.70 ms |
+| 5 条流，选中最后发起的活跃会话 | 18.70%（21%）／20.38%（21%）／21.33%（23%） | 493.7／562.5／601.4 | 3,602／3,605／3,603 | 3.24 / 5.10、3.00 / 6.15、2.73 / 7.80 ms |
+
+两种负载的轮首、轮末都核对选中会话和活跃流身份，应用主题为 11。夹具分别实际接纳 1／5 条请求、拒绝 0 条。两次原生退出为 0，无须回收后代。RSS 是活跃流窗口内的观测，五流仍在累积正文，单流第三轮出现回落，长时内存趋势不能从三轮外推。观察数据见 `profile-expanded-1000-active{1,5}-verified/` 和 `active-{1,5}-1000-verified-status.json`。原生显示测量由 `b14c7420a` 的相同生产源构建，配套提供方夹具使用 `219f0ad0f` 的步号修复。
+
+### CI 中工作树子智能体回归
+
+[第一轮 Linux Rust 作业](https://github.com/ZR233/anywork/actions/runs/47694692027/job/146225136154) 中，父智能体的第二次发送 `eval-send-2` 在 Program 终态为失败，子对端没有收到第二条指令。公开可靠 History 诊断确认 Lua 在调用前发现冻结工具绑定缺少 `send_message`，见 `worktree-diag/diag-{38,39}.log`。生产契约允许成员先发布，其后的工具目录由原刷新器安装，测试原本假定收到子智能体完成报告时目录已经安装。
+
+候选让测试夹具在子智能体第一次真实报告释放之前，通过原生 `discover_tools` 确认 `send_message` 和 `evaluate_agent` 实际可用。测试继续断言第二次真实发送的目标和非零接纳序号、子会话两个不同的已完成轮次、较短第二轮的递增修订，以及最终评价写入第二轮。未改生产代码、目录行为或测试超时。
+
+使用 [同一 CI Linux 镜像](https://github.com/ZR233/anywork/actions/runs/47694692027) 的固定摘要 `66d218257d5e636bf46dc0b6fa92515a86a52712aa987437ddcbf561df2193eb`，四核容器中分别运行旧主线 `2160b42ff` 和候选 Rust 源。旧主线定向 20/20 通过，同组 9/10，通过分组复现同一发送失败。另有宿主前序同源构建的并发定向 18/20 通过，两次失败均为同一 Program。候选同镜像定向 20/20，同组 10/10，候选使用默认测试参数。旧主线取证时将诊断看门狗设为 20 秒，提前保存失败信息。记录见 `worktree-repro/{baseline-group,candidate-group,container-baseline-runs,container-candidate-runs}.log`。
