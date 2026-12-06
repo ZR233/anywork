@@ -210,7 +210,11 @@ fn native_receipt(
     })
 }
 
-fn native_event(attempt: &str, output: u64, amount: f64) -> Result<any_agent::model::ApiCallEvent> {
+pub(crate) fn native_event(
+    attempt: &str,
+    output: u64,
+    amount: f64,
+) -> Result<any_agent::model::ApiCallEvent> {
     receipt_event(native_receipt(attempt, output, amount)?)
 }
 

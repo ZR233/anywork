@@ -135,10 +135,16 @@ void main() {
   });
 
   testWidgets(
-    'details keep both dimensions and one deduplicated evidence tag',
+    'details keep both dimensions, one deduplicated evidence tag and distinct cache savings',
     (tester) async {
       await tester.pumpWidget(
-        _host(const CostDetails(costs: _mixed), width: 320),
+        _host(
+          const CostDetails(
+            costs: _mixed,
+            standardCacheSavings: [Money(currency: 'USD', amount: '0.08')],
+          ),
+          width: 320,
+        ),
       );
       expect(find.text('Standard Cost'), findsOneWidget);
       expect(find.text('Actual Cost'), findsOneWidget);
@@ -147,6 +153,7 @@ void main() {
       expect(find.text('Estimated + confirmed'), findsOneWidget);
       expect(find.text('Partial coverage'), findsNothing);
       expect(find.text('API attempts: 2/3 priced'), findsOneWidget);
+      expect(find.text(r'Cache savings (reference): $0.08'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

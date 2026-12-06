@@ -4629,7 +4629,6 @@
   "costAllTime": "All time",
   "costLastWeek": "Last 7 days",
   "costAccountTotals": "Session costs by account",
-  "costThreadUsage": "Thread usage pricing",
   "costLatestCall": "Latest completed call",
   "costInput": "Input",
   "costOutput": "Output",

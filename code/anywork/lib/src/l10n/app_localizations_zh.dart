@@ -8780,9 +8780,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get costAccountTotals => '会话费用（按账号）';
 
   @override
-  String get costThreadUsage => '线程用量估价';
-
-  @override
   String get costLatestCall => '最近一次已结束的调用';
 
   @override

@@ -203,10 +203,11 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                     runSpacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      DropdownButton<UsageCostGroupBy>(
+                      Wrap(
                         key: const ValueKey('statistics-cost-group'),
-                        value: widget.groupBy,
-                        items: [
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
                           for (final group in [
                             UsageCostGroupBy.model,
                             UsageCostGroupBy.account,
@@ -214,9 +215,11 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                             UsageCostGroupBy.agent,
                             UsageCostGroupBy.utcDay,
                           ])
-                            DropdownMenuItem(
-                              value: group,
-                              child: Text(switch (group) {
+                            ChoiceChip(
+                              key: ValueKey(
+                                'statistics-cost-group-${group.name}',
+                              ),
+                              label: Text(switch (group) {
                                 UsageCostGroupBy.agent => l10n.costGroupAgent,
                                 UsageCostGroupBy.account =>
                                   l10n.costGroupAccount,
@@ -225,11 +228,10 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
                                   l10n.costGroupPurpose,
                                 UsageCostGroupBy.utcDay => l10n.costGroupDay,
                               }),
+                              selected: widget.groupBy == group,
+                              onSelected: (_) => widget.onGroupByChanged(group),
                             ),
                         ],
-                        onChanged: (value) {
-                          if (value != null) widget.onGroupByChanged(value);
-                        },
                       ),
                       Row(
                         mainAxisSize: MainAxisSize.min,

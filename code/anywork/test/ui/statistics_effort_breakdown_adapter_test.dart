@@ -166,9 +166,9 @@ void main() {
       expect(find.text('Old snapshot'), findsNothing);
       expect(find.text('30 days snapshot'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('statistics-cost-group')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(l10n.costGroupPurpose).last);
+      await tester.tap(
+        find.byKey(const ValueKey('statistics-cost-group-purpose')),
+      );
       await tester.pump();
       expect(requests, hasLength(3));
       expect(find.text('30 days snapshot'), findsOneWidget);

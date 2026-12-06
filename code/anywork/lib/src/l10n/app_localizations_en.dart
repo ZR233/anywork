@@ -9277,9 +9277,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get costAccountTotals => 'Session costs by account';
 
   @override
-  String get costThreadUsage => 'Thread usage pricing';
-
-  @override
   String get costLatestCall => 'Latest completed call';
 
   @override
