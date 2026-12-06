@@ -12,13 +12,18 @@ use crate::{
 
 use super::StudioRuntime;
 use super::acp_accounts::AcpAccountRuntime;
-use super::pull_observation::{PullObservation, PullStep};
+use super::pull_observation::{PullObservation, PullSignal, PullStep};
 use super::settings_api::{
     model_catalog_snapshot, model_catalog_state, read_settings_config_state,
 };
 use super::statistics::SessionCostsObservation;
 use crate::config::ConfigRuntime;
-use crate::studio::product_event_bus::ProductEventBus;
+use crate::studio::product_event_bus::{ProductEventBus, ProductTopicSignal};
+use crate::studio::storage::calls::CallsStore;
+use crate::studio::storage::coordinator::{
+    ThreadPersistenceCoordinator, ThreadPersistenceProgress,
+};
+use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 
 const BASELINE_THREAD_PAGE_LIMIT: usize = 50;
 
@@ -38,10 +43,217 @@ pub struct StudioProductTopicSubscription {
 enum TopicSource {
     Events(ProductTopicReceiver),
     Configuration(Box<ConfigurationObservation>),
+    Owner(Box<OwnerObservation>),
     SessionCosts {
         read: Box<SessionCostsObservation>,
         delivery: Box<ProductEventBus>,
     },
+}
+
+struct PersistenceSignal {
+    thread: watch::Receiver<ThreadPersistenceProgress>,
+    source: PersistenceSignalSource,
+}
+
+enum PersistenceSignalSource {
+    Health(watch::Receiver<crate::PersistenceStateSnapshot>),
+    Queue(watch::Receiver<u64>),
+}
+
+impl PullSignal for PersistenceSignal {
+    async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        tokio::select! {
+            result = self.thread.changed() => result,
+            result = async {
+                match &mut self.source {
+                    PersistenceSignalSource::Health(signal) => signal.changed().await,
+                    PersistenceSignalSource::Queue(signal) => signal.changed().await,
+                }
+            } => result,
+        }
+    }
+
+    fn mark_current(&mut self) {
+        self.thread.borrow_and_update();
+        match &mut self.source {
+            PersistenceSignalSource::Health(signal) => {
+                signal.borrow_and_update();
+            }
+            PersistenceSignalSource::Queue(signal) => {
+                signal.borrow_and_update();
+            }
+        }
+    }
+}
+
+enum OwnerSignal {
+    Topic(ProductTopicSignal),
+    Revision(watch::Receiver<u64>),
+    Persistence(PersistenceSignal),
+}
+
+impl PullSignal for OwnerSignal {
+    async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        match self {
+            Self::Topic(signal) => signal.changed().await,
+            Self::Revision(signal) => signal.changed().await,
+            Self::Persistence(signal) => signal.changed().await,
+        }
+    }
+
+    fn mark_current(&mut self) {
+        match self {
+            Self::Topic(signal) => signal.mark_current(),
+            Self::Revision(signal) => {
+                signal.borrow_and_update();
+            }
+            Self::Persistence(signal) => signal.mark_current(),
+        }
+    }
+}
+
+enum OwnerQuery {
+    Persistence(ThreadWriteBehindWriter, ThreadPersistenceCoordinator),
+    PersistenceQueue(CallsStore, ThreadPersistenceCoordinator),
+    McpCatalog(ConfigRuntime, crate::McpScope),
+    Lsp(super::lsp::LspStateRuntime),
+    Skills(super::skill_catalog::SkillCatalogRuntime, String),
+    Recovery(crate::studio::StudioRecoveryRegistry),
+    Mode(ConfigRuntime),
+    Updater(super::updater::StudioUpdateRuntime),
+    ChildInteractions(ProductEventBus, String),
+}
+
+impl OwnerQuery {
+    async fn read(&self) -> Result<StudioProductBaselineState> {
+        use StudioProductBaselineState as State;
+        Ok(match self {
+            Self::Persistence(writer, coordinator) => {
+                State::Persistence(Box::new(read_persistence_state(writer, coordinator)))
+            }
+            Self::PersistenceQueue(calls, coordinator) => {
+                State::PersistenceQueue(Box::new(coordinator.queue_state(calls)))
+            }
+            Self::McpCatalog(config, scope) => {
+                State::McpCatalog(Box::new(config.mcp_catalog_snapshot(scope)?))
+            }
+            Self::Lsp(owner) => State::Lsp(Box::new(owner.read().await)),
+            Self::Skills(owner, workspace_id) => {
+                State::Skills(Box::new(owner.read(workspace_id).await.into()))
+            }
+            Self::Recovery(owner) => {
+                State::Recovery(Box::new(crate::StudioRecoveryStateSnapshot {
+                    state: owner.state(),
+                }))
+            }
+            Self::Mode(config) => {
+                State::ThreadModeCatalog(Box::new(config.read_thread_mode_catalog()))
+            }
+            Self::Updater(owner) => State::Updater(Box::new(owner.read().await)),
+            Self::ChildInteractions(owner, host_thread_id) => State::ChildInteractions(Box::new(
+                owner.read_child_interactions_state(host_thread_id),
+            )),
+        })
+    }
+}
+
+#[derive(Default)]
+struct LastOwnerCut {
+    revision: Option<u64>,
+    health: Option<crate::PersistenceState>,
+}
+
+struct OwnerObservation {
+    query: OwnerQuery,
+    delivery: ProductEventBus,
+    runtime_closed: CancellationToken,
+    pull: PullObservation<OwnerSignal, LastOwnerCut>,
+}
+
+impl OwnerObservation {
+    async fn next(&self, topic: &StudioProductTopic) -> Result<Option<StudioProductBaseline>> {
+        tokio::select! {
+            biased;
+            () = self.runtime_closed.cancelled() => Ok(None),
+            frame = self.pull.next_async(
+                StudioError::new(StudioErrorCode::Busy, "An owner query is already in flight", true),
+                |_| self.query.read(),
+                |last, state| {
+                    let revision = state.revision();
+                    if last.revision == Some(revision) {
+                        return PullStep::WaitAgain;
+                    }
+                    if let StudioProductBaselineState::Persistence(health) = &state {
+                        if last.health.as_ref() == Some(&health.state) {
+                            return PullStep::WaitAgain;
+                        }
+                        last.health = Some(health.state.clone());
+                    }
+                    last.revision = Some(revision);
+                    PullStep::Deliver(StudioProductBaseline {
+                        topic: topic.clone(),
+                        revision,
+                        state,
+                    })
+                },
+            ) => {
+                if self.runtime_closed.is_cancelled() {
+                    return Ok(None);
+                }
+                frame
+            },
+        }
+    }
+}
+
+pub(super) fn read_persistence_state(
+    writer: &ThreadWriteBehindWriter,
+    coordinator: &ThreadPersistenceCoordinator,
+) -> crate::PersistenceStateSnapshot {
+    use crate::studio::{BlockedPersistence, FlushingPersistence, PersistenceState};
+
+    let mut snapshot = writer.state_snapshot();
+    let thread = coordinator.progress();
+    snapshot.revision = snapshot.revision.saturating_add(thread.health_revision);
+    let pending = snapshot
+        .state
+        .pending_commits()
+        .saturating_add(thread.pending_commits);
+    if let Some(error) = thread.error {
+        let first_failed_at = thread
+            .first_failed_at
+            .expect("failed coordinator records the first failure");
+        snapshot.state = PersistenceState::Blocked(BlockedPersistence {
+            pending_commits: pending,
+            oldest_pending_revision: thread.oldest_pending_revision,
+            first_failed_at: match snapshot.state {
+                PersistenceState::Blocked(state) => first_failed_at.min(state.first_failed_at),
+                PersistenceState::Degraded(state) => first_failed_at.min(state.first_failed_at),
+                PersistenceState::Recovering(state) => first_failed_at.min(state.first_failed_at),
+                _ => first_failed_at,
+            },
+            error: crate::StateError {
+                code: "threadPersistenceFailed".into(),
+                message: error,
+                retryable: true,
+            },
+        });
+    } else {
+        match &mut snapshot.state {
+            PersistenceState::Ready(_) if pending > 0 => {
+                snapshot.state = PersistenceState::Flushing(FlushingPersistence {
+                    pending_commits: pending,
+                    oldest_pending_revision: thread.oldest_pending_revision,
+                });
+            }
+            PersistenceState::Ready(value) => value.pending_commits = pending,
+            PersistenceState::Flushing(value) => value.pending_commits = pending,
+            PersistenceState::Degraded(value) => value.pending_commits = pending,
+            PersistenceState::Recovering(value) => value.pending_commits = pending,
+            PersistenceState::Blocked(value) => value.pending_commits = pending,
+        }
+    }
+    snapshot
 }
 
 struct ConfigurationObservation {
@@ -103,6 +315,14 @@ impl ConfigurationObservation {
                         model_catalog_snapshot(settings, catalog)?,
                     )))
                 }
+                StudioProductTopic::AgentProfiles => {
+                    let snapshot: crate::StudioAgentProfilesStateSnapshot =
+                        config.agent_profiles_snapshot()?.into();
+                    if last == Some(snapshot.state.revision()) {
+                        return Ok(None);
+                    }
+                    StudioProductBaselineState::AgentProfiles(Box::new(snapshot))
+                }
                 _ => return Ok(None),
             };
             Ok(Some(StudioProductBaseline {
@@ -155,6 +375,11 @@ impl StudioProductTopicSubscription {
         {
             return Ok(None);
         }
+        if let TopicSource::Owner(read) = &self.source
+            && read.runtime_closed.is_cancelled()
+        {
+            return Ok(None);
+        }
         if let Some(baseline) = self.baseline.take() {
             return Ok(Some(StudioProductFrame::Baseline(Box::new(baseline))));
         }
@@ -176,12 +401,50 @@ impl StudioProductTopicSubscription {
                             StudioProductBaselineState::ModelCatalog(state) => {
                                 StudioProductEventKind::ModelCatalogStateChanged(state)
                             }
+                            StudioProductBaselineState::AgentProfiles(state) => {
+                                StudioProductEventKind::AgentProfilesStateChanged(state)
+                            }
                             _ => unreachable!(
                                 "configuration observation only reads configuration topics"
                             ),
                         };
                         StudioProductFrame::Event(Box::new(read.delivery.event_envelope(kind)))
                     }));
+            }
+            TopicSource::Owner(read) => {
+                return Ok(read.next(&self.topic).await?.map(|frame| {
+                    let kind = match frame.state {
+                        StudioProductBaselineState::Persistence(state) => {
+                            StudioProductEventKind::PersistenceStateChanged(*state)
+                        }
+                        StudioProductBaselineState::PersistenceQueue(state) => {
+                            StudioProductEventKind::PersistenceQueueStateChanged(*state)
+                        }
+                        StudioProductBaselineState::McpCatalog(state) => {
+                            StudioProductEventKind::McpCatalogChanged(*state)
+                        }
+                        StudioProductBaselineState::Lsp(state) => {
+                            StudioProductEventKind::LspStateChanged(*state)
+                        }
+                        StudioProductBaselineState::Skills(state) => {
+                            StudioProductEventKind::SkillsStateChanged(*state)
+                        }
+                        StudioProductBaselineState::Recovery(state) => {
+                            StudioProductEventKind::RecoveryStateChanged(*state)
+                        }
+                        StudioProductBaselineState::ThreadModeCatalog(state) => {
+                            StudioProductEventKind::ThreadModeCatalogChanged(*state)
+                        }
+                        StudioProductBaselineState::Updater(state) => {
+                            StudioProductEventKind::UpdaterStateChanged(*state)
+                        }
+                        StudioProductBaselineState::ChildInteractions(state) => {
+                            StudioProductEventKind::ChildInteractionsChanged(*state)
+                        }
+                        _ => unreachable!("owner observation only reads owner topics"),
+                    };
+                    StudioProductFrame::Event(Box::new(read.delivery.event_envelope(kind)))
+                }));
             }
             TopicSource::SessionCosts { read, delivery } => {
                 return Ok(read.next().await?.map(|state| {
@@ -229,6 +492,9 @@ impl StudioRuntime {
             StudioProductTopic::ModelCatalog => {
                 Some(self.config_runtime.subscribe_model_catalogs())
             }
+            StudioProductTopic::AgentProfiles => {
+                Some(self.config_runtime.subscribe_agent_profiles())
+            }
             _ => None,
         };
         if let Some(signal) = signal {
@@ -236,7 +502,7 @@ impl StudioRuntime {
                 config: self.config_runtime.clone(),
                 acp: self.acp_accounts.clone(),
                 delivery: self.agent_facility.product_events.clone(),
-                runtime_closed: self.observations.configuration_cancellation(),
+                runtime_closed: self.observations.readers_cancellation(),
                 pull: PullObservation::open(signal, None, cancellation.clone()),
             });
             let baseline = read
@@ -276,6 +542,85 @@ impl StudioRuntime {
                     read,
                     delivery: Box::new(self.agent_facility.product_events.clone()),
                 },
+                cancellation,
+            });
+        }
+        let events = &self.agent_facility.product_events;
+        let owner = match &topic {
+            StudioProductTopic::Persistence => {
+                let writer = events.persistence_writer();
+                let coordinator = self.store.thread_persistence();
+                Some((
+                    OwnerQuery::Persistence(writer.clone(), coordinator.clone()),
+                    OwnerSignal::Persistence(PersistenceSignal {
+                        thread: coordinator.subscribe(),
+                        source: PersistenceSignalSource::Health(writer.subscribe_state()),
+                    }),
+                ))
+            }
+            StudioProductTopic::PersistenceQueue => {
+                let calls = self.store.calls();
+                let coordinator = self.store.thread_persistence();
+                Some((
+                    OwnerQuery::PersistenceQueue(calls.clone(), coordinator.clone()),
+                    OwnerSignal::Persistence(PersistenceSignal {
+                        thread: coordinator.subscribe(),
+                        source: PersistenceSignalSource::Queue(calls.subscribe_queue()),
+                    }),
+                ))
+            }
+            StudioProductTopic::McpCatalog { scope } => Some((
+                OwnerQuery::McpCatalog(self.config_runtime.clone(), scope.clone()),
+                OwnerSignal::Revision(self.config_runtime.watch_mcp_catalog(scope)?),
+            )),
+            StudioProductTopic::Lsp => Some((
+                OwnerQuery::Lsp(self.external_runtimes.lsp_state.clone()),
+                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
+            )),
+            StudioProductTopic::Skills { workspace_id } => Some((
+                OwnerQuery::Skills(self.skills.clone(), workspace_id.clone()),
+                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
+            )),
+            StudioProductTopic::Recovery => Some((
+                OwnerQuery::Recovery(self.recovery.clone()),
+                OwnerSignal::Revision(self.recovery.subscribe()),
+            )),
+            StudioProductTopic::ThreadModeCatalog => Some((
+                OwnerQuery::Mode(self.config_runtime.clone()),
+                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
+            )),
+            StudioProductTopic::Updater => Some((
+                OwnerQuery::Updater(self.updater.clone()),
+                OwnerSignal::Revision(self.updater.subscribe()),
+            )),
+            StudioProductTopic::ChildInteractions { host_thread_id } => {
+                let signal = events.subscribe_topic_signal(&topic);
+                self.ensure_root_host(host_thread_id).await?;
+                Some((
+                    OwnerQuery::ChildInteractions(events.clone(), host_thread_id.clone()),
+                    OwnerSignal::Topic(signal),
+                ))
+            }
+            _ => None,
+        };
+        if let Some((query, signal)) = owner {
+            let read = Box::new(OwnerObservation {
+                query,
+                delivery: events.clone(),
+                runtime_closed: self.observations.readers_cancellation(),
+                pull: PullObservation::open(signal, LastOwnerCut::default(), cancellation.clone()),
+            });
+            let baseline = read.next(&topic).await?.ok_or_else(|| {
+                StudioError::new(
+                    StudioErrorCode::Cancelled,
+                    "Resource observation closed",
+                    false,
+                )
+            })?;
+            return Ok(StudioProductTopicSubscription {
+                topic,
+                source: TopicSource::Owner(read),
+                baseline: Some(baseline),
                 cancellation,
             });
         }
@@ -320,7 +665,9 @@ impl StudioRuntime {
                         .await,
                 ))
             }
-            StudioProductTopic::SettingsConfig | StudioProductTopic::ModelCatalog => {
+            StudioProductTopic::SettingsConfig
+            | StudioProductTopic::ModelCatalog
+            | StudioProductTopic::AgentProfiles => {
                 return Ok(ConfigurationObservation::read(
                     &self.config_runtime,
                     &self.acp_accounts,
@@ -374,14 +721,11 @@ impl StudioRuntime {
             StudioProductTopic::Updater => {
                 StudioProductBaselineState::Updater(Box::new(self.read_update_state().await))
             }
-            StudioProductTopic::Persistence => StudioProductBaselineState::Persistence(Box::new(
-                self.agent_facility.product_events.persistence_state(),
-            )),
+            StudioProductTopic::Persistence => {
+                StudioProductBaselineState::Persistence(Box::new(self.read_persistence_state()))
+            }
             StudioProductTopic::PersistenceQueue => StudioProductBaselineState::PersistenceQueue(
-                Box::new(self.agent_facility.product_events.persistence_queue_state()),
-            ),
-            StudioProductTopic::AgentProfiles => StudioProductBaselineState::AgentProfiles(
-                Box::new(self.read_agent_profiles_state()?),
+                Box::new(self.read_persistence_queue_state()),
             ),
             StudioProductTopic::Bots => {
                 StudioProductBaselineState::Bots(Box::new(self.bots.snapshot().await))
@@ -431,6 +775,107 @@ mod tests {
         let events = ProductEventBus::new(store, writer);
         events.initialize_directories().await?;
         Ok((temp, events))
+    }
+
+    #[tokio::test]
+    async fn persistence_pulls_owner_fault_and_queue_without_starting_a_relay() -> Result<()> {
+        use super::super::bot_archive_test_host::BotArchiveTestHost;
+        use crate::studio::PersistenceState;
+        use crate::studio::storage::coordinator::{
+            PendingSequenceRange, ThreadPersistenceMetrics, ThreadPersistenceReport,
+        };
+
+        let temp = tempfile::tempdir()?;
+        let host = BotArchiveTestHost::new(temp.path()).await?;
+        let runtime = &host.runtime;
+        let events = &runtime.agent_facility.product_events;
+        let coordinator = runtime.store.thread_persistence();
+        let writer = events.persistence_writer();
+        let counts = || {
+            (
+                writer.state_subscriber_count_for_test(),
+                coordinator.state_subscriber_count_for_test(),
+            )
+        };
+        assert_eq!(counts(), (0, 0));
+
+        let owner = coordinator.claim("diagnostic-thread", 1)?;
+        let report = || ThreadPersistenceReport {
+            pending: Some(PendingSequenceRange { first: 7, last: 7 }),
+            error: Some("History failed".into()),
+            metrics: ThreadPersistenceMetrics {
+                history_admitted_sequence: 7,
+                history_durable_sequence: 6,
+                pending_bytes: 48,
+                in_flight_bytes: 16,
+                pressure_paused: true,
+                ..Default::default()
+            },
+        };
+        coordinator.report("diagnostic-thread", 1, report());
+        let health = runtime.read_persistence_state();
+        let PersistenceState::Blocked(blocked) = &health.state else {
+            anyhow::bail!("expected real History failure");
+        };
+        assert_eq!(blocked.pending_commits, 1);
+        assert_eq!(blocked.oldest_pending_revision, Some(7));
+        assert_eq!(blocked.error.message, "History failed");
+        assert_eq!(counts(), (0, 0));
+
+        let cancellation = CancellationToken::new();
+        let mut queue = runtime
+            .subscribe_product_topic_until(
+                StudioProductTopic::PersistenceQueue,
+                cancellation.clone(),
+            )
+            .await?;
+        assert_eq!(counts(), (0, 1));
+        let Some(StudioProductFrame::Baseline(frame)) = queue.recv().await? else {
+            anyhow::bail!("expected queue baseline");
+        };
+        let StudioProductBaselineState::PersistenceQueue(baseline) = frame.state else {
+            anyhow::bail!("expected queue projection");
+        };
+        assert_eq!(baseline.queue.pending_operations, 1);
+        assert_eq!(baseline.queue.pending_bytes, 48);
+        assert_eq!(baseline.queue.in_flight_bytes, 16);
+        assert!(baseline.queue.pressure_paused);
+
+        coordinator.report("diagnostic-thread", 1, report());
+        assert_eq!(runtime.read_persistence_state(), health);
+        assert!(futures::poll!(Box::pin(queue.recv())).is_pending());
+
+        coordinator.report(
+            "diagnostic-thread",
+            1,
+            ThreadPersistenceReport {
+                pending: None,
+                error: None,
+                metrics: ThreadPersistenceMetrics {
+                    history_admitted_sequence: 7,
+                    history_durable_sequence: 7,
+                    ..Default::default()
+                },
+            },
+        );
+        let Some(StudioProductFrame::Event(event)) = queue.recv().await? else {
+            anyhow::bail!("expected durable queue update");
+        };
+        let StudioProductEventKind::PersistenceQueueStateChanged(saved) = event.kind else {
+            anyhow::bail!("expected durable queue payload");
+        };
+        assert!(saved.revision > baseline.revision);
+        assert_eq!(saved.queue.pending_operations, 0);
+        assert_eq!(saved.queue.threads[0].history_durable_sequence, Some(7));
+        assert!(saved.queue.last_error.is_none());
+
+        cancellation.cancel();
+        assert!(queue.recv().await?.is_none());
+        drop(queue);
+        assert_eq!(counts(), (0, 0));
+        drop(owner);
+        runtime.shutdown_runtime().await?;
+        Ok(())
     }
 
     #[tokio::test]
@@ -737,11 +1182,12 @@ mod tests {
         pending
             .permissions
             .insert("approval".into(), permission_record()?);
-        runtime
-            .agent_facility
-            .product_events
-            .update_child_interactions(&child_id, &pending)?
-            .context("pending collection change")?;
+        assert!(
+            runtime
+                .agent_facility
+                .product_events
+                .update_child_interactions(&child_id, &pending)?
+        );
         let published = event_state(subscription.recv().await?)?;
         let pending_interactions = published.state.value().context("pending event")?;
         assert_eq!(pending_interactions.len(), 2);
@@ -783,21 +1229,23 @@ mod tests {
             .interactions
             .insert("question".into(), question_record(resolved_state()?, 2)?);
         resolved.permissions.clear();
-        runtime
-            .agent_facility
-            .product_events
-            .update_child_interactions(&child_id, &resolved)?
-            .context("decision removes pending interaction")?;
+        assert!(
+            runtime
+                .agent_facility
+                .product_events
+                .update_child_interactions(&child_id, &resolved)?
+        );
         let decided = event_state(subscription.recv().await?)?;
         assert!(decided.state.value().context("decision event")?.is_empty());
 
         let mut pending_again = pending.clone();
         pending_again.commit_sequence = 3;
-        runtime
-            .agent_facility
-            .product_events
-            .update_child_interactions(&child_id, &pending_again)?
-            .context("new pending interaction")?;
+        assert!(
+            runtime
+                .agent_facility
+                .product_events
+                .update_child_interactions(&child_id, &pending_again)?
+        );
         let republished = event_state(subscription.recv().await?)?;
         assert_eq!(republished.state.value().context("pending again")?.len(), 2);
 
@@ -820,8 +1268,8 @@ mod tests {
             bus.update_child_interactions(&stale_child, &stale)
         });
         barrier.wait().await;
-        assert!(newer_task.await??.is_some());
-        assert!(stale_task.await??.is_none());
+        assert!(newer_task.await??);
+        assert!(!stale_task.await??);
         let current = runtime.read_product_baseline(&topic).await?;
         let StudioProductBaselineState::ChildInteractions(current) = current.state else {
             unreachable!("child interaction baseline")
@@ -838,11 +1286,12 @@ mod tests {
 
         let mut removable = pending.clone();
         removable.commit_sequence = 5;
-        runtime
-            .agent_facility
-            .product_events
-            .update_child_interactions(&child_id, &removable)?
-            .context("pending interaction before archive")?;
+        assert!(
+            runtime
+                .agent_facility
+                .product_events
+                .update_child_interactions(&child_id, &removable)?
+        );
         let _ = event_state(subscription.recv().await?)?;
         // 成员级移除与重新注册经观察侧目录 delta 表达（归档在目录中是会话级终态）。
         runtime
@@ -881,11 +1330,12 @@ mod tests {
             .await?;
         let mut before_root_archive = pending;
         before_root_archive.commit_sequence = 6;
-        runtime
-            .agent_facility
-            .product_events
-            .update_child_interactions(&child_id, &before_root_archive)?
-            .context("restored child pending interaction")?;
+        assert!(
+            runtime
+                .agent_facility
+                .product_events
+                .update_child_interactions(&child_id, &before_root_archive)?
+        );
         let restored = event_state(subscription.recv().await?)?;
         runtime
             .agent_facility

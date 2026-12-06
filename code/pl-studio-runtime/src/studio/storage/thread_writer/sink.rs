@@ -170,19 +170,6 @@ fn output_transfer_plan(
 /// Publishes the current queue state so `wait_for_drain` and the product snapshot never report a
 /// Thread as finished while an admitted History export is still queued.
 pub(super) fn report(inner: &Inner, progress: &Progress) {
-    report_with_calls(
-        inner,
-        progress,
-        inner.desktop.as_ref().map(|desktop| desktop.store.calls()),
-    );
-}
-
-/// History-only observers pass no capability to sample or republish global calls state.
-fn report_with_calls(
-    inner: &Inner,
-    progress: &Progress,
-    calls: Option<&crate::studio::storage::calls::CallsStore>,
-) {
     inner.channel.report(progress);
     let Some(desktop) = &inner.desktop else {
         return;
@@ -204,16 +191,6 @@ fn report_with_calls(
         .saturating_add(progress.queue_metadata_bytes);
     // Only admitted History exports contribute here. Current has its own writer and dirty bit.
     let pending_operations = progress.effects.len() as u64;
-    let now = crate::studio::unix_seconds();
-    let oldest_pending_age_millis =
-        progress
-            .pending_saved_at
-            .first_key_value()
-            .map(|(saved_at, _)| {
-                u64::try_from(now.saturating_sub(*saved_at))
-                    .unwrap_or(0)
-                    .saturating_mul(1000)
-            });
     let max_admitted = progress
         .effects
         .back()
@@ -227,7 +204,10 @@ fn report_with_calls(
         pending_operations,
         pending_bytes,
         in_flight_bytes: progress.in_flight_bytes,
-        oldest_pending_age_millis,
+        oldest_pending_at: progress
+            .pending_saved_at
+            .first_key_value()
+            .map(|(at, _)| *at),
         pressure_paused: progress.pressure_paused,
     };
     desktop.store.thread_persistence().report(
@@ -238,7 +218,6 @@ fn report_with_calls(
             error: progress.error.clone(),
             metrics,
         },
-        calls,
     );
 }
 
@@ -419,7 +398,7 @@ impl ThreadStorageSink {
                         // Every incarnation must report shared history recovery for itself.
                         // This observer owns no calls watermark or accounting refresh work.
                         let progress = lock_progress(&inner);
-                        report_with_calls(&inner, &progress, None);
+                        report(&inner, &progress);
                     },
                     _ = stop_observer.changed() => break,
                     () = observer_stop.cancelled() => break,

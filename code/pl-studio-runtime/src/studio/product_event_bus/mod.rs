@@ -20,10 +20,7 @@ use std::sync::{
 use crate::ObservedResource;
 use tokio::sync::{Mutex, broadcast};
 
-use crate::{
-    PersistenceStateSnapshot, StudioPersistenceQueueStateSnapshot, StudioProductEventEnvelope,
-    StudioProductEventKind, StudioProductTopic,
-};
+use crate::{StudioProductEventEnvelope, StudioProductEventKind, StudioProductTopic};
 
 use super::StudioStore;
 use super::ids::unix_seconds;
@@ -57,8 +54,6 @@ pub struct ProductEventBus {
     sequence: Arc<AtomicU64>,
     revisions: Arc<ProductStateRevisions>,
     project_snapshot: Arc<std::sync::Mutex<Vec<crate::WorkspaceRecord>>>,
-    persistence_snapshot: Arc<std::sync::Mutex<PersistenceStateSnapshot>>,
-    persistence_queue: Arc<std::sync::Mutex<PersistenceQueuePublication>>,
     /// 唯一当前目录摘要；锁顺序为 index → child projection / writer / topics。
     /// 不跨 I/O 或 await；持久化批次不反写已提交的较新摘要。
     /// 其他快照 owner 同样持有自身同步锁直至 revision、载荷及 emit 完成；
@@ -68,7 +63,6 @@ pub struct ProductEventBus {
     /// Serialize durable commands only. Queries and hot writers never acquire this lock.
     directory_commands: Arc<Mutex<()>>,
     /// 已发布的 Mode catalog revision；按真变才发，避免重复装载空转发布。
-    mode_catalog_revision: Arc<std::sync::Mutex<u64>>,
     child_interactions: Arc<std::sync::Mutex<ChildInteractionsProjection>>,
 }
 
@@ -104,19 +98,23 @@ struct DomainRevision {
     updated_at: AtomicI64,
 }
 
-/// 持久化队列的已发布事实；`published` 为 `None` 表示尚未发布过首帧。
-#[derive(Default)]
-struct PersistenceQueuePublication {
-    revision: u64,
-    published: Option<crate::PersistenceQueueSnapshot>,
-    snapshot: StudioPersistenceQueueStateSnapshot,
-}
-
 impl ProductEventBus {
+    pub(in crate::studio) fn persistence_writer(&self) -> &ThreadWriteBehindWriter {
+        &self.writer
+    }
+
     pub(in crate::studio) async fn drain_directory_writes(&self) -> anyhow::Result<()> {
         self.writer.flush().await?;
         Ok(())
     }
+    /// Invalidate current readers of one committed resource.
+    pub(in crate::studio) fn notify_topic(&self, topic: &StudioProductTopic) {
+        self.topics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .notify(topic);
+    }
+
     /// Registers before the caller reads a baseline. Only source changes are retained, not frames.
     pub(crate) fn subscribe_topic_signal(&self, topic: &StudioProductTopic) -> ProductTopicSignal {
         TopicChannels::subscribe_signal(&self.topics, topic)
@@ -169,16 +167,9 @@ impl ProductEventBus {
             sequence: Arc::new(AtomicU64::new(0)),
             revisions: Arc::new(ProductStateRevisions::default()),
             project_snapshot: Arc::new(std::sync::Mutex::new(projects)),
-            persistence_snapshot: Arc::new(std::sync::Mutex::new(
-                PersistenceStateSnapshot::default(),
-            )),
-            persistence_queue: Arc::new(std::sync::Mutex::new(
-                PersistenceQueuePublication::default(),
-            )),
             thread_index: Arc::new(std::sync::Mutex::new(thread_index)),
             agent_history: Arc::default(),
             directory_commands: Arc::new(Mutex::new(())),
-            mode_catalog_revision: Arc::new(std::sync::Mutex::new(0)),
             child_interactions: Arc::new(std::sync::Mutex::new(child_interactions)),
         };
         events.initialize_revision(&events.revisions.thread);
@@ -225,6 +216,32 @@ impl ProductEventBus {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .dispatch(&envelope);
         envelope
+    }
+
+    /// Preserve ordered value delivery for topics that expose transitions. Materialize only
+    /// when a receiver was registered before the owner completed this change.
+    pub(crate) fn emit_observed(
+        &self,
+        topic: &StudioProductTopic,
+        build: impl FnOnce() -> StudioProductEventKind,
+    ) {
+        let mut topics = self
+            .topics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let internal = self.internal.receiver_count() > 0;
+        if !internal && !topics.has_value_receivers(topic) {
+            topics.notify(topic);
+            return;
+        }
+        let envelope = self.event_envelope(build());
+        debug_assert_eq!(StudioProductTopic::of_kind(&envelope.kind), *topic);
+        if internal {
+            let _ = self
+                .internal
+                .send(ProductPublication::Value(Arc::new(envelope.clone())));
+        }
+        topics.dispatch(&envelope);
     }
 
     /// Allocate a delivery sequence for a frame assembled by its own consumer.

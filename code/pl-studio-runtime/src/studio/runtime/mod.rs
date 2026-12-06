@@ -328,11 +328,11 @@ impl StudioRuntime {
     pub async fn retry_persistence(&self) -> Result<crate::PersistenceStateSnapshot> {
         let persistence = self.agent_facility.persistence.lock().await.clone();
         let Some(persistence) = persistence else {
-            return Ok(self.agent_facility.product_events.persistence_state());
+            return Ok(self.read_persistence_state());
         };
         persistence.retry_now();
         self.store.thread_persistence().retry_now();
-        Ok(self.agent_facility.product_events.persistence_state())
+        Ok(self.read_persistence_state())
     }
 
     /// Does not alter the independent product-directory write-behind retry.
@@ -383,21 +383,24 @@ impl StudioRuntime {
         Ok(self.persistence_queue_snapshot())
     }
 
-    /// 读取已发布的持久化队列 typed 快照（含 revision 与时间基线）。
-    pub fn read_persistence_queue_state(&self) -> crate::StudioPersistenceQueueStateSnapshot {
-        self.agent_facility.product_events.persistence_queue_state()
+    /// Read directory and Thread persistence health from their owners.
+    pub(super) fn read_persistence_state(&self) -> crate::PersistenceStateSnapshot {
+        product_subscription::read_persistence_state(
+            self.agent_facility.product_events.persistence_writer(),
+            self.store.thread_persistence(),
+        )
     }
 
-    /// 进程级持久化队列压力与逐 Thread 水位。
-    ///
-    /// 唯一事实源是持有全部 per-Thread writer 的持久化协调器；本入口只是把它已观测到的
-    /// 真实值投影为协议形态，不读取、不聚合、也不编造任何 GUI 本地计数。队列字节、最老
-    /// 待保存年龄、在途字节与最近错误都直接来自协调器，缺失即为未知而非零。
-    pub fn persistence_queue_snapshot(&self) -> crate::PersistenceQueueSnapshot {
+    /// Read the current queue, including its owners' revision and change time.
+    pub fn read_persistence_queue_state(&self) -> crate::StudioPersistenceQueueStateSnapshot {
         self.store
             .thread_persistence()
-            .report_calls(self.store.calls());
-        self.store.thread_persistence().queue_snapshot()
+            .queue_state(self.store.calls())
+    }
+
+    /// Process-wide persistence pressure and per-Thread watermarks.
+    pub fn persistence_queue_snapshot(&self) -> crate::PersistenceQueueSnapshot {
+        self.read_persistence_queue_state().queue
     }
 
     /// 从 agent framework 派生当前所有活动 turn。

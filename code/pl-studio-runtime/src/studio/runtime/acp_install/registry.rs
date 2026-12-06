@@ -425,10 +425,14 @@ impl AcpInstallInner {
     }
 
     pub(super) fn emit(&self, snapshot: AcpInstallSnapshot) {
+        self.publish(|| snapshot);
+    }
+
+    pub(super) fn publish(&self, snapshot: impl FnOnce() -> AcpInstallSnapshot) {
         self.events
-            .emit(crate::StudioProductEventKind::AcpInstallStateChanged(
-                Box::new(snapshot),
-            ));
+            .emit_observed(&crate::StudioProductTopic::AcpInstall, || {
+                crate::StudioProductEventKind::AcpInstallStateChanged(Box::new(snapshot()))
+            });
     }
 
     /// 在当前操作代次内应用一次状态转换；任何代次不匹配都是迟到结果，直接丢弃。
@@ -438,33 +442,31 @@ impl AcpInstallInner {
         generation: u64,
         apply: impl FnOnce(&AcpInstallState) -> Option<AcpInstallState>,
     ) {
-        let snapshot = {
-            let mut registry = self.lock();
-            let Some(slot) = registry.slots.get_mut(&provider) else {
-                return;
-            };
-            let current = slot
-                .operation
-                .as_ref()
-                .is_some_and(|operation| operation.generation == generation);
-            if !current {
-                tracing::debug!(
-                    provider = ?provider,
-                    "dropping ACP install result for a superseded operation"
-                );
-                return;
-            }
-            let Some(next) = apply(&slot.state) else {
-                return;
-            };
-            if slot.state == next {
-                return;
-            }
-            slot.state = next;
-            registry.bump();
-            registry.snapshot()
+        let mut registry = self.lock();
+        let Some(slot) = registry.slots.get_mut(&provider) else {
+            return;
         };
-        self.emit(snapshot);
+        let current = slot
+            .operation
+            .as_ref()
+            .is_some_and(|operation| operation.generation == generation);
+        if !current {
+            tracing::debug!(
+                provider = ?provider,
+                "dropping ACP install result for a superseded operation"
+            );
+            return;
+        }
+        let Some(next) = apply(&slot.state) else {
+            return;
+        };
+        if slot.state == next {
+            return;
+        }
+        slot.state = next;
+        registry.bump();
+        self.publish(|| registry.snapshot());
+        drop(registry);
     }
 
     /// 发布阶段进展：只允许从活跃阶段推进；取消中/收束中/终态一律不被覆盖。
@@ -567,7 +569,7 @@ impl AcpInstallInner {
         terminal: AcpInstallState,
         from_online_registry: bool,
     ) {
-        let (snapshot, ready_version) = {
+        let ready_version = {
             let mut registry = self.lock();
             let Some(slot) = registry.slots.get_mut(&provider) else {
                 return;
@@ -615,9 +617,9 @@ impl AcpInstallInner {
             slot.operation = None;
             registry.retire_operation(retired);
             registry.bump();
-            (registry.snapshot(), ready_version)
+            self.publish(|| registry.snapshot());
+            ready_version
         };
-        self.emit(snapshot);
         if let Some(version) = ready_version {
             self.accounts.installation_ready(provider, &version);
         }
@@ -625,20 +627,18 @@ impl AcpInstallInner {
 
     /// 更新当前 provider 的版本检查结果（不干扰正在进行的安装操作）。
     pub(super) fn note_update_state(&self, provider: AcpProvider, update: AcpInstallUpdateState) {
-        let snapshot = {
-            let mut registry = self.lock();
-            if registry.closed {
-                return;
-            }
-            let slot = registry.slots.entry(provider).or_insert_with(Slot::idle);
-            if slot.update == update {
-                return;
-            }
-            slot.update = update;
-            registry.bump();
-            registry.snapshot()
-        };
-        self.emit(snapshot);
+        let mut registry = self.lock();
+        if registry.closed {
+            return;
+        }
+        let slot = registry.slots.entry(provider).or_insert_with(Slot::idle);
+        if slot.update == update {
+            return;
+        }
+        slot.update = update;
+        registry.bump();
+        self.publish(|| registry.snapshot());
+        drop(registry);
     }
 
     /// 供后台/手动版本检查任务提交本机已安装扫描事实；仅匹配最新代次且未取消时生效。
@@ -648,42 +648,40 @@ impl AcpInstallInner {
         generation: u64,
         installed: Option<AcpInstalledServer>,
     ) {
-        let snapshot = {
-            let mut registry = self.lock();
-            if registry.closed {
-                return;
-            }
-            let current = registry
-                .check_tasks
-                .get(&provider)
-                .is_some_and(|task| task.generation == generation && !task.cancel.is_cancelled());
-            if !current {
-                return;
-            }
-            if installed.is_none() && !registry.slots.contains_key(&provider) {
-                return;
-            }
-            let slot = registry.slots.entry(provider).or_insert_with(Slot::idle);
-            // 绝不用更旧或空白扫描覆盖已通过在线升级发布的更高安装。
-            let next_installed = match (&slot.installed, installed) {
-                (Some(existing), Some(scanned)) => {
-                    if semver_gt(&scanned.release.version, &existing.release.version) {
-                        Some(scanned)
-                    } else {
-                        Some(existing.clone())
-                    }
+        let mut registry = self.lock();
+        if registry.closed {
+            return;
+        }
+        let current = registry
+            .check_tasks
+            .get(&provider)
+            .is_some_and(|task| task.generation == generation && !task.cancel.is_cancelled());
+        if !current {
+            return;
+        }
+        if installed.is_none() && !registry.slots.contains_key(&provider) {
+            return;
+        }
+        let slot = registry.slots.entry(provider).or_insert_with(Slot::idle);
+        // 绝不用更旧或空白扫描覆盖已通过在线升级发布的更高安装。
+        let next_installed = match (&slot.installed, installed) {
+            (Some(existing), Some(scanned)) => {
+                if semver_gt(&scanned.release.version, &existing.release.version) {
+                    Some(scanned)
+                } else {
+                    Some(existing.clone())
                 }
-                (Some(existing), None) => Some(existing.clone()),
-                (None, scanned) => scanned,
-            };
-            if slot.installed == next_installed {
-                return;
             }
-            slot.installed = next_installed;
-            registry.bump();
-            registry.snapshot()
+            (Some(existing), None) => Some(existing.clone()),
+            (None, scanned) => scanned,
         };
-        self.emit(snapshot);
+        if slot.installed == next_installed {
+            return;
+        }
+        slot.installed = next_installed;
+        registry.bump();
+        self.publish(|| registry.snapshot());
+        drop(registry);
     }
 
     /// 完成一次远端注册表版本检查，并在同一把锁内对比当下真实 `slot.installed`。
@@ -693,71 +691,67 @@ impl AcpInstallInner {
         generation: u64,
         result: Result<super::source::RegistryLookup, AcpInstallFailure>,
     ) {
-        let snapshot = {
-            let mut registry = self.lock();
-            if registry.closed {
-                return;
-            }
-            let current = registry
-                .check_tasks
-                .get(&provider)
-                .is_some_and(|task| task.generation == generation && !task.cancel.is_cancelled());
-            if !current {
-                return;
-            }
-            let now = unix_seconds();
-            let slot = registry.slots.entry(provider).or_insert_with(Slot::idle);
-            let next_update = match result {
-                Ok(super::source::RegistryLookup::Release(latest)) => {
-                    match slot.installed.as_ref() {
-                        Some(installed)
-                            if semver_lt(&installed.release.version, &latest.release.version) =>
-                        {
-                            AcpInstallUpdateState::UpdateAvailable {
-                                checked_at: now,
-                                latest: latest.release,
-                            }
-                        }
-                        Some(installed) => {
-                            let best_known =
-                                if semver_gt(&installed.release.version, &latest.release.version) {
-                                    installed.release.version.clone()
-                                } else {
-                                    latest.release.version
-                                };
-                            AcpInstallUpdateState::UpToDate {
-                                checked_at: now,
-                                latest_version: best_known,
-                            }
-                        }
-                        None => AcpInstallUpdateState::UpToDate {
-                            checked_at: now,
-                            latest_version: latest.release.version,
-                        },
-                    }
-                }
-                Ok(super::source::RegistryLookup::IncompatibleMajor { version }) => {
-                    AcpInstallUpdateState::IncompatibleMajor {
+        let mut registry = self.lock();
+        if registry.closed {
+            return;
+        }
+        let current = registry
+            .check_tasks
+            .get(&provider)
+            .is_some_and(|task| task.generation == generation && !task.cancel.is_cancelled());
+        if !current {
+            return;
+        }
+        let now = unix_seconds();
+        let slot = registry.slots.entry(provider).or_insert_with(Slot::idle);
+        let next_update = match result {
+            Ok(super::source::RegistryLookup::Release(latest)) => match slot.installed.as_ref() {
+                Some(installed)
+                    if semver_lt(&installed.release.version, &latest.release.version) =>
+                {
+                    AcpInstallUpdateState::UpdateAvailable {
                         checked_at: now,
-                        latest_version: version,
+                        latest: latest.release,
                     }
                 }
-                Err(failure) if failure.code == AcpInstallFailureCode::Cancelled => {
-                    return;
+                Some(installed) => {
+                    let best_known =
+                        if semver_gt(&installed.release.version, &latest.release.version) {
+                            installed.release.version.clone()
+                        } else {
+                            latest.release.version
+                        };
+                    AcpInstallUpdateState::UpToDate {
+                        checked_at: now,
+                        latest_version: best_known,
+                    }
                 }
-                Err(failure) => AcpInstallUpdateState::Failed {
+                None => AcpInstallUpdateState::UpToDate {
                     checked_at: now,
-                    failure,
+                    latest_version: latest.release.version,
                 },
-            };
-            if slot.update == next_update {
+            },
+            Ok(super::source::RegistryLookup::IncompatibleMajor { version }) => {
+                AcpInstallUpdateState::IncompatibleMajor {
+                    checked_at: now,
+                    latest_version: version,
+                }
+            }
+            Err(failure) if failure.code == AcpInstallFailureCode::Cancelled => {
                 return;
             }
-            slot.update = next_update;
-            registry.bump();
-            registry.snapshot()
+            Err(failure) => AcpInstallUpdateState::Failed {
+                checked_at: now,
+                failure,
+            },
         };
-        self.emit(snapshot);
+        if slot.update == next_update {
+            return;
+        }
+        slot.update = next_update;
+        registry.bump();
+        self.publish(|| registry.snapshot());
+        drop(registry);
     }
 
     /// 监督任务异常终止（panic）时的收尾：清理句柄槽、释放 busy 并发布可观察失败。
@@ -769,30 +763,28 @@ impl AcpInstallInner {
         generation: u64,
         failure: AcpInstallFailure,
     ) {
-        let snapshot = {
-            let mut registry = self.lock();
-            let Some(slot) = registry.slots.get_mut(&provider) else {
-                return;
-            };
-            let Some(operation) = slot.operation.as_ref().map(Arc::clone) else {
-                return;
-            };
-            if operation.generation != generation {
-                return;
-            }
-            let operation_id = operation.operation_id.clone();
-            let retired = Arc::clone(&operation);
-            slot.busy = false;
-            slot.state = AcpInstallState::Failed {
-                operation_id,
-                failure,
-            };
-            slot.operation = None;
-            registry.retire_operation(retired);
-            registry.bump();
-            registry.snapshot()
+        let mut registry = self.lock();
+        let Some(slot) = registry.slots.get_mut(&provider) else {
+            return;
         };
-        self.emit(snapshot);
+        let Some(operation) = slot.operation.as_ref().map(Arc::clone) else {
+            return;
+        };
+        if operation.generation != generation {
+            return;
+        }
+        let operation_id = operation.operation_id.clone();
+        let retired = Arc::clone(&operation);
+        slot.busy = false;
+        slot.state = AcpInstallState::Failed {
+            operation_id,
+            failure,
+        };
+        slot.operation = None;
+        registry.retire_operation(retired);
+        registry.bump();
+        self.publish(|| registry.snapshot());
+        drop(registry);
     }
 
     /// 把清理未收束的操作交给 owner 保管：保持 `Closing` 非终态、占住该 provider 的准入，并保
@@ -802,25 +794,23 @@ impl AcpInstallInner {
     /// `run` 内、panic 路径在 supervisor 自身），此时句柄仍是活的。终止事实由
     /// `Operation::mark_supervisor_finished` 记录，关闭阶段据此判断。
     pub(super) fn hold_residue(&self, provider: AcpProvider, hold: ResidueHold) {
-        let snapshot = {
-            let mut registry = self.lock();
-            if let Some(slot) = registry.slots.get_mut(&provider)
-                && slot
-                    .operation
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &hold.operation))
-            {
-                slot.busy = true;
-                slot.state = AcpInstallState::Closing {
-                    operation_id: hold.operation_id.clone(),
-                    failure: Some(hold.cleanup_failure.clone()),
-                };
-            }
-            registry.residue.insert(provider, hold);
-            registry.bump();
-            registry.snapshot()
-        };
-        self.emit(snapshot);
+        let mut registry = self.lock();
+        if let Some(slot) = registry.slots.get_mut(&provider)
+            && slot
+                .operation
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &hold.operation))
+        {
+            slot.busy = true;
+            slot.state = AcpInstallState::Closing {
+                operation_id: hold.operation_id.clone(),
+                failure: Some(hold.cleanup_failure.clone()),
+            };
+        }
+        registry.residue.insert(provider, hold);
+        registry.bump();
+        self.publish(|| registry.snapshot());
+        drop(registry);
     }
 
     /// 该 provider 是否还有未收束的资源保管。
@@ -841,35 +831,33 @@ impl AcpInstallInner {
 
     /// 收束尝试失败：保持保管，只刷新最新清理失败摘要与 `Closing` 事实。
     pub(super) fn note_residue_failure(&self, provider: AcpProvider, failure: AcpInstallFailure) {
-        let snapshot = {
-            let mut registry = self.lock();
-            let updated = {
-                let Some(hold) = registry.residue.get_mut(&provider) else {
-                    return;
-                };
-                hold.cleanup_failure = failure;
-                (
-                    hold.operation_id.clone(),
-                    Arc::clone(&hold.operation),
-                    hold.cleanup_failure.clone(),
-                )
+        let mut registry = self.lock();
+        let updated = {
+            let Some(hold) = registry.residue.get_mut(&provider) else {
+                return;
             };
-            let (operation_id, operation, cleanup_failure) = updated;
-            if let Some(slot) = registry.slots.get_mut(&provider)
-                && slot
-                    .operation
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &operation))
-            {
-                slot.state = AcpInstallState::Closing {
-                    operation_id,
-                    failure: Some(cleanup_failure),
-                };
-            }
-            registry.bump();
-            registry.snapshot()
+            hold.cleanup_failure = failure;
+            (
+                hold.operation_id.clone(),
+                Arc::clone(&hold.operation),
+                hold.cleanup_failure.clone(),
+            )
         };
-        self.emit(snapshot);
+        let (operation_id, operation, cleanup_failure) = updated;
+        if let Some(slot) = registry.slots.get_mut(&provider)
+            && slot
+                .operation
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &operation))
+        {
+            slot.state = AcpInstallState::Closing {
+                operation_id,
+                failure: Some(cleanup_failure),
+            };
+        }
+        registry.bump();
+        self.publish(|| registry.snapshot());
+        drop(registry);
     }
 
     /// 清理真正成功：移除保管，补发被推迟的业务终态并在同一提交里释放准入。

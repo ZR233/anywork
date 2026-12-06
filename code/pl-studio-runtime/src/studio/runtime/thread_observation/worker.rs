@@ -595,19 +595,14 @@ impl ProjectionWorker {
                     .join("; "),
             }
         });
-        self.services.recovery.update_if_current(
-            issue_id,
-            issue,
-            || {
+        self.services
+            .recovery
+            .update_if_current(issue_id, issue, || {
                 self.services
                     .session_of(&self.id)
                     .and_then(|session| session.observed_thread(&self.id))
                     .is_some_and(|thread| thread.same_instance(&self.thread))
-            },
-            |issues| {
-                self.services.events.emit_recovery_state(issues);
-            },
-        );
+            });
     }
 
     /// Takes over every admitted fact this projection owner has not folded yet, projects the current

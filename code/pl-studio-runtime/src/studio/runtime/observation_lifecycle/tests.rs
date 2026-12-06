@@ -12,7 +12,7 @@ async fn idle_observer_cancel_wakes_without_source_closing() {
     let (source, mut updates) = tokio::sync::watch::channel(());
     let (exited, exit) = oneshot::channel();
     let resource = owner
-        .start(RuntimeObserver::Profiles, move |cancel| async move {
+        .start(move |cancel| async move {
             let task_cancel = cancel.clone();
             let task = tokio::spawn(async move {
                 tokio::select! {
@@ -27,7 +27,7 @@ async fn idle_observer_cancel_wakes_without_source_closing() {
         .await
         .unwrap();
     owner.request_close();
-    let report = owner.close(RuntimeObserver::Profiles, None).await;
+    let report = owner.close(None).await;
     assert!(report.is_clean());
     exit.await.unwrap();
     assert_eq!(source.receiver_count(), 0);
@@ -41,7 +41,7 @@ async fn concurrent_start_keeps_one_identity_when_a_waiter_leaves() {
     let (entered, entry) = oneshot::channel();
     let (release, released) = oneshot::channel();
     let started = created.clone();
-    let first = owner.start(RuntimeObserver::Profiles, move |cancel| async move {
+    let first = owner.start(move |cancel| async move {
         started.fetch_add(1, Ordering::SeqCst);
         entered.send(()).unwrap();
         released.await.unwrap();
@@ -49,9 +49,8 @@ async fn concurrent_start_keeps_one_identity_when_a_waiter_leaves() {
         let task = tokio::spawn(async move { task_cancel.cancelled().await });
         Ok(ObserverTask::new(cancel, task))
     });
-    let second = owner.start(RuntimeObserver::Profiles, |_| async {
-        panic!("a concurrent caller must not run a replacement factory")
-    });
+    let second =
+        owner.start(|_| async { panic!("a concurrent caller must not run a replacement factory") });
     let mut leaving = Box::pin(first.clone());
     assert!(futures::poll!(&mut leaving).is_pending());
     entry.await.unwrap();
@@ -62,12 +61,7 @@ async fn concurrent_start_keeps_one_identity_when_a_waiter_leaves() {
     assert!(Arc::ptr_eq(&a, &b));
     assert_eq!(created.load(Ordering::SeqCst), 1);
     owner.request_close();
-    assert!(
-        owner
-            .close(RuntimeObserver::Profiles, None)
-            .await
-            .is_clean()
-    );
+    assert!(owner.close(None).await.is_clean());
 }
 
 #[tokio::test]
@@ -78,46 +72,32 @@ async fn all_start_waiters_may_leave_before_late_resource_and_close() {
     let (release, released) = oneshot::channel();
     let (exited, exit) = oneshot::channel();
     let count = created.clone();
-    let mut start = Box::pin(
-        owner.start(RuntimeObserver::Persistence, move |cancel| async move {
-            entered.send(()).unwrap();
-            released.await.unwrap();
-            count.fetch_add(1, Ordering::SeqCst);
-            let task_cancel = cancel.clone();
-            let task = tokio::spawn(async move {
-                task_cancel.cancelled().await;
-                exited.send(()).unwrap();
-            });
-            Ok(ObserverTask::new(cancel, task))
-        }),
-    );
+    let mut start = Box::pin(owner.start(move |cancel| async move {
+        entered.send(()).unwrap();
+        released.await.unwrap();
+        count.fetch_add(1, Ordering::SeqCst);
+        let task_cancel = cancel.clone();
+        let task = tokio::spawn(async move {
+            task_cancel.cancelled().await;
+            exited.send(()).unwrap();
+        });
+        Ok(ObserverTask::new(cancel, task))
+    }));
     assert!(futures::poll!(&mut start).is_pending());
     entry.await.unwrap();
     drop(start); // stored Shared 不再被任何启动等待者 poll。
     owner.request_close();
-    let pending = owner
-        .close(
-            RuntimeObserver::Persistence,
-            Some(pl_lifecycle::Instant::now()),
-        )
-        .await;
+    let pending = owner.close(Some(pl_lifecycle::Instant::now())).await;
     assert!(!pending.is_clean());
     assert_eq!(pending.pending.len(), 1);
     let identity = pending.pending[0].resource.clone();
     assert_eq!(identity.label, "persistenceObserver");
     release.send(()).unwrap();
-    assert!(
-        owner
-            .close(RuntimeObserver::Persistence, None)
-            .await
-            .is_clean()
-    );
+    assert!(owner.close(None).await.is_clean());
     exit.await.unwrap();
     assert_eq!(created.load(Ordering::SeqCst), 1);
     let result = owner
-        .start(RuntimeObserver::Persistence, |_| async {
-            panic!("a cancelled epoch must never restart")
-        })
+        .start(|_| async { panic!("a cancelled epoch must never restart") })
         .await;
     assert!(matches!(result, Err(error) if matches!(error.as_ref(), OpenError::Cancelled)));
 }
@@ -125,11 +105,10 @@ async fn all_start_waiters_may_leave_before_late_resource_and_close() {
 #[tokio::test]
 async fn unpolled_start_has_no_effect_and_loses_to_scope_close() {
     let owner = RuntimeObservationOwner::new();
-    let future = owner.start(RuntimeObserver::Lsp, |_| async {
-        panic!("closed scope must reject the factory without executing it")
-    });
+    let future = owner
+        .start(|_| async { panic!("closed scope must reject the factory without executing it") });
     owner.request_close();
-    assert!(owner.close(RuntimeObserver::Lsp, None).await.is_clean());
+    assert!(owner.close(None).await.is_clean());
     assert!(matches!(future.await, Err(error) if matches!(error.as_ref(), OpenError::ScopeClosed)));
 }
 
@@ -137,15 +116,15 @@ async fn unpolled_start_has_no_effect_and_loses_to_scope_close() {
 async fn task_panic_keeps_original_join_diagnostic_across_close_observations() {
     let owner = RuntimeObservationOwner::new();
     let original = owner
-        .start(RuntimeObserver::Profiles, |cancel| async move {
+        .start(|cancel| async move {
             let task = tokio::spawn(async { panic!("original observer panic identity") });
             Ok(ObserverTask::new(cancel, task))
         })
         .await
         .unwrap();
     owner.request_close();
-    let first = owner.close(RuntimeObserver::Profiles, None).await;
-    let again = owner.close(RuntimeObserver::Profiles, None).await;
+    let first = owner.close(None).await;
+    let again = owner.close(None).await;
     assert!(!first.is_clean());
     assert_eq!(first.failures.len(), 1);
     assert_eq!(first.failures[0].resource, again.failures[0].resource);
@@ -160,9 +139,7 @@ async fn task_panic_keeps_original_join_diagnostic_across_close_observations() {
     assert!(Arc::ptr_eq(&a.0, &b.0));
     assert!(a.to_string().contains("original observer panic identity"));
     let cached = owner
-        .start(RuntimeObserver::Profiles, |_| async {
-            panic!("panic must not open a replacement observer")
-        })
+        .start(|_| async { panic!("panic must not open a replacement observer") })
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&original, &cached));
@@ -173,7 +150,7 @@ async fn unexpected_abort_is_not_cooperative_cancellation() {
     let owner = RuntimeObservationOwner::new();
     let (abort_tx, abort_rx) = oneshot::channel();
     let _resource = owner
-        .start(RuntimeObserver::Profiles, |cancel| async move {
+        .start(|cancel| async move {
             let task = tokio::spawn(std::future::pending::<()>());
             abort_tx.send(task.abort_handle()).unwrap();
             Ok(ObserverTask::new(cancel, task))
@@ -182,7 +159,7 @@ async fn unexpected_abort_is_not_cooperative_cancellation() {
         .unwrap();
     abort_rx.await.unwrap().abort();
     owner.request_close();
-    let report = owner.close(RuntimeObserver::Profiles, None).await;
+    let report = owner.close(None).await;
     assert!(!report.is_clean());
     assert_eq!(report.failures.len(), 1);
     let CloseError::Resource(error) = &report.failures[0].error else {
@@ -213,19 +190,10 @@ async fn observers_do_not_keep_the_runtime_or_its_owner_alive() -> anyhow::Resul
     let runtime = Arc::downgrade(&host.runtime);
     let owner = Arc::downgrade(&host.runtime.observations);
     let scoped = host.runtime.observations.clone();
-    let mut resources = Vec::new();
-    for observer in [
-        RuntimeObserver::Profiles,
-        RuntimeObserver::Persistence,
-        RuntimeObserver::Lsp,
-    ] {
-        resources.push(
-            scoped
-                .start(observer, |_| async { panic!("already started") })
-                .await
-                .unwrap(),
-        );
-    }
+    let resource = scoped
+        .start(|_| async { panic!("already started") })
+        .await
+        .unwrap();
     let writer = host
         .runtime
         .agent_facility
@@ -251,12 +219,10 @@ async fn observers_do_not_keep_the_runtime_or_its_owner_alive() -> anyhow::Resul
         owner.upgrade().is_none(),
         "last real owner Drop must remain reachable"
     );
-    for resource in resources {
-        resource
-            .close()
-            .await
-            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-    }
+    resource
+        .close()
+        .await
+        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     executor.close().await?;
     writer.shutdown().await?;
     store.close().await?;

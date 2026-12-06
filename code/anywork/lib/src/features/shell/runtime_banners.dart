@@ -186,6 +186,15 @@ class _ApplicationRecoveryBannerState
   }
 }
 
+final _persistenceQueueDemand = Provider.autoDispose((ref) {
+  final client = ref.watch(anyworkClientProvider);
+  return useClientResource(
+    ref,
+    client.channels.acquirePersistenceQueue,
+    owner: 'persistence-status-panel',
+  );
+});
+
 /// 持久化状态与队列压力面板：始终挂载、自行决定是否可见。
 ///
 /// 状态消息来自 canonical 快照（保存进度、错误、落后量）；队列压力（排队操作数/字节、
@@ -224,6 +233,7 @@ class _PersistenceStatusPanelState
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(_persistenceQueueDemand);
     final panel = ref.watch(persistencePanelViewProvider);
     final snapshot = panel.snapshot;
     final selectedStorage = panel.selectedStorage;
@@ -232,7 +242,7 @@ class _PersistenceStatusPanelState
     final block = _storageBlock(selectedStorage);
     final state = snapshot.state;
     final attention = state.needsAttention;
-    // 队列租约由 persistencePanelView 持有。这里只读 canonical 队列与局部传输。
+    // 队列租约随诊断面板释放；折叠时仍读取横条所需的全局压力和故障。
     final queueView = panel.queue;
     final connection = panel.connection;
     final queue = queueView?.queue;

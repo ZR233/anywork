@@ -163,7 +163,7 @@ impl LspStateRuntime {
             let decision = current.state.decide(command)?;
             if decision.changed {
                 current.state = decision.next_state;
-                self.events.emit_lsp_state(current.clone());
+                self.events.notify_topic(&crate::StudioProductTopic::Lsp);
             }
         }
         Ok(())
@@ -216,20 +216,38 @@ impl LspStateRuntime {
             _ => {}
         }
         threads.revision = threads.revision.saturating_add(1);
-        let snapshot = crate::StudioThreadLspStateSnapshot {
-            thread_id: thread_id.to_owned(),
-            revision: threads.revision,
-            binding_id,
-            servers,
-        };
-        if snapshot.binding_id.is_some() {
-            threads
-                .published
-                .insert(thread_id.to_owned(), snapshot.clone());
+        let revision = threads.revision;
+        if binding_id.is_some() {
+            threads.published.insert(
+                thread_id.to_owned(),
+                crate::StudioThreadLspStateSnapshot {
+                    thread_id: thread_id.to_owned(),
+                    revision,
+                    binding_id,
+                    servers,
+                },
+            );
         } else {
             threads.published.remove(thread_id);
         }
-        self.events.emit_thread_lsp_state(snapshot);
+        self.events.emit_observed(
+            &crate::StudioProductTopic::ThreadLsp {
+                thread_id: thread_id.to_owned(),
+            },
+            || {
+                let state = threads
+                    .published
+                    .get(thread_id)
+                    .cloned()
+                    .unwrap_or_else(|| crate::StudioThreadLspStateSnapshot {
+                        thread_id: thread_id.to_owned(),
+                        revision,
+                        binding_id: None,
+                        servers: Vec::new(),
+                    });
+                crate::StudioProductEventKind::ThreadLspStateChanged(state)
+            },
+        );
     }
 }
 

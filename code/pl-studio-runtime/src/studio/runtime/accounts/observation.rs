@@ -112,10 +112,7 @@ pub(super) fn open(
         }
     };
     let cancellation = if matches!(&signal, AccountSignal::Configuration(_)) {
-        runtime
-            .observations
-            .configuration_cancellation()
-            .child_token()
+        runtime.observations.readers_cancellation().child_token()
     } else {
         CancellationToken::new()
     };

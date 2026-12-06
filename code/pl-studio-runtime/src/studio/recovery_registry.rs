@@ -218,6 +218,7 @@ impl State {
 #[derive(Debug, Clone)]
 pub struct StudioRecoveryRegistry {
     inner: Arc<Mutex<State>>,
+    updates: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 enum ThreadAccess {
@@ -317,11 +318,10 @@ impl StudioRecoveryRegistry {
         &self,
         thread: &crate::Thread,
         error: Option<&anyhow::Error>,
-    ) -> ObservedResource<Vec<StudioRecoveryIssue>> {
+    ) {
         let id = format!("execution-workspace:{}", thread.id);
         let issue = error.map(|error| Self::execution_workspace_issue(thread, error));
-        self.update_if_current(&id, issue, || true, |_| {});
-        self.state()
+        self.update_if_current(&id, issue, || true);
     }
 
     pub(crate) fn execution_workspace_issue(
@@ -343,6 +343,7 @@ impl StudioRecoveryRegistry {
 
     pub fn new() -> Self {
         Self {
+            updates: Arc::new(tokio::sync::watch::Sender::new(0)),
             inner: Arc::new(Mutex::new(State {
                 issues: Vec::new(),
                 removed: Vec::new(),
@@ -367,22 +368,31 @@ impl StudioRecoveryRegistry {
             .expect("recovery lock poisoned")
             .snapshot()
     }
+    pub(in crate::studio) fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.updates.subscribe()
+    }
+
+    fn changed(&self, state: &mut State) {
+        state.touch();
+        self.updates.send_replace(state.revision);
+    }
+
     pub(crate) fn begin(&self) {
         let mut inner = self.inner.lock().expect("recovery lock poisoned");
         inner.removed.clear();
         inner.retired_threads.clear();
         inner.scan = ScanState::Checking;
-        inner.touch();
+        self.changed(&mut inner);
     }
     pub(crate) fn stop(&self) {
         let mut inner = self.inner.lock().expect("recovery lock poisoned");
         inner.scan = ScanState::Stopped;
-        inner.touch();
+        self.changed(&mut inner);
     }
     pub(crate) fn fail(&self, error: StateError) {
         let mut inner = self.inner.lock().expect("recovery lock poisoned");
         inner.scan = ScanState::Failed(error);
-        inner.touch();
+        self.changed(&mut inner);
     }
     pub fn replace(&self, issues: Vec<StudioRecoveryIssue>) {
         let mut inner = self.inner.lock().expect("recovery lock poisoned");
@@ -402,14 +412,13 @@ impl StudioRecoveryRegistry {
             }
         }
         inner.scan = ScanState::Idle;
-        inner.touch();
+        self.changed(&mut inner);
     }
     pub(in crate::studio) fn update_if_current(
         &self,
         issue_id: &str,
         issue: Option<StudioRecoveryIssue>,
         is_current: impl FnOnce() -> bool,
-        publish: impl FnOnce(ObservedResource<Vec<StudioRecoveryIssue>>),
     ) {
         let mut inner = self.inner.lock().expect("recovery lock poisoned");
         if !is_current()
@@ -420,15 +429,14 @@ impl StudioRecoveryRegistry {
         {
             return;
         }
-        if issue.is_none() && !inner.issues.iter().any(|current| current.id == issue_id) {
+        if inner.issues.iter().find(|current| current.id == issue_id) == issue.as_ref() {
             return;
         }
         inner.issues.retain(|current| current.id != issue_id);
         if let Some(issue) = issue {
             inner.issues.push(issue);
         }
-        inner.touch();
-        publish(inner.snapshot());
+        self.changed(&mut inner);
     }
 
     /// Retire only the binding versions covered by successful durable confirmation.
@@ -439,12 +447,12 @@ impl StudioRecoveryRegistry {
         verified: &WorktreeLease,
         confirmed: &WorktreeLease,
         is_current: impl FnOnce() -> bool,
-        publish: impl FnOnce(ObservedResource<Vec<StudioRecoveryIssue>>),
     ) {
         let mut inner = self.inner.lock().expect("recovery lock poisoned");
         if !is_current() {
             return;
         }
+        let before = inner.issues.len();
         for lease in [verified, confirmed] {
             let removed = RemovedIssue::Worktree(Box::new(lease.clone()));
             inner.issues.retain(|issue| !removed.matches(issue));
@@ -456,33 +464,37 @@ impl StudioRecoveryRegistry {
                 inner.removed.push(removed);
             }
         }
-        inner.touch();
-        publish(inner.snapshot());
+        if before != inner.issues.len() {
+            self.changed(&mut inner);
+        }
     }
-    pub(crate) fn retire_thread(
-        &self,
-        thread_id: &str,
-    ) -> ObservedResource<Vec<StudioRecoveryIssue>> {
+    pub(crate) fn retire_thread(&self, thread_id: &str) {
         let mut inner = self.inner.lock().expect("recovery lock poisoned");
         inner.retired_threads.insert(thread_id.into());
+        let before = inner.issues.len();
         inner.issues.retain(|issue| {
             issue.thread_id.as_deref() != Some(thread_id) || is_worktree_issue(issue)
         });
-        inner.touch();
-        inner.snapshot()
+        if before != inner.issues.len() {
+            self.changed(&mut inner);
+        }
     }
-    pub fn remove(&self, issue_id: &str) -> ObservedResource<Vec<StudioRecoveryIssue>> {
+
+    pub(in crate::studio) fn remove_issue(&self, issue_id: &str) {
         let mut inner = self.inner.lock().expect("recovery lock poisoned");
         inner.removed.push(RemovedIssue::Issue(issue_id.into()));
+        let before = inner.issues.len();
         inner.issues.retain(|current| current.id != issue_id);
-        inner.touch();
-        inner.snapshot()
+        if before != inner.issues.len() {
+            self.changed(&mut inner);
+        }
     }
 
     pub(crate) fn delete_thread(&self, thread_id: &str) {
         let mut inner = self.inner.lock().expect("recovery lock poisoned");
         inner.retired_threads.insert(thread_id.to_owned());
         inner.deleted_threads.insert(thread_id.to_owned());
+        let before = inner.issues.len();
         inner
             .issues
             .retain(|issue| issue.thread_id.as_deref() != Some(thread_id));
@@ -490,7 +502,9 @@ impl StudioRecoveryRegistry {
             !matches!(removed,
             RemovedIssue::Worktree(lease) if lease.owner_thread_id == thread_id)
         });
-        inner.touch();
+        if before != inner.issues.len() {
+            self.changed(&mut inner);
+        }
     }
 }
 
@@ -571,9 +585,9 @@ mod binding_confirmation_tests {
             other_repository_problem.clone(),
         ]);
         registry.begin();
-        registry.confirm_worktree(&active, &active, || false, |_| panic!("stale confirmation"));
+        registry.confirm_worktree(&active, &active, || false);
         assert_eq!(registry.snapshot().len(), 3);
-        registry.confirm_worktree(&active, &active, || true, |_| {});
+        registry.confirm_worktree(&active, &active, || true);
         assert_eq!(registry.snapshot().len(), 2);
         // Physical inspection began before successful Active -> Active confirmation.
         registry.replace(vec![old, sibling.clone(), other_repository_problem.clone()]);
@@ -596,7 +610,7 @@ mod binding_confirmation_tests {
         preserved.state = WorktreeLeaseState::Preserved;
         let mut confirmed = preserved.clone();
         confirmed.transition(WorktreeLeaseState::Active);
-        registry.confirm_worktree(&preserved, &confirmed, || true, |_| {});
+        registry.confirm_worktree(&preserved, &confirmed, || true);
         let mut newer = confirmed.clone();
         newer.transition(WorktreeLeaseState::Preserved);
         let mut different_binding = confirmed.clone();

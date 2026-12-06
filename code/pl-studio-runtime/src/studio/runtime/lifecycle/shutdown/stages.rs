@@ -6,7 +6,7 @@ use super::run::ShutdownRun;
 use crate::StudioPendingPersistence;
 use crate::studio::StudioRuntime;
 use crate::studio::runtime::observation_lifecycle::{
-    ObservationCloseError, RuntimeObservationOwner, RuntimeObserver,
+    ObservationCloseError, RuntimeObservationOwner,
 };
 use anyhow::Result;
 use futures::future::BoxFuture;
@@ -248,16 +248,12 @@ where
 /// observer 严格路径真实无界，退出路径直接消费同一首次绝对期限。
 pub(super) async fn run_observer_stage(
     observations: Arc<RuntimeObservationOwner>,
-    observer: RuntimeObserver,
     budget: ShutdownBudget,
     order: usize,
 ) -> StageOutcome {
     let started = Instant::now();
     let report = observations
-        .close(
-            observer,
-            budget.deadline().map(tokio::time::Instant::from_std),
-        )
+        .close(budget.deadline().map(tokio::time::Instant::from_std))
         .await;
     let status = if report.is_clean() {
         StageStatus::Done
@@ -268,7 +264,7 @@ pub(super) async fn run_observer_stage(
     };
     StageOutcome {
         order,
-        stage: observer.label(),
+        stage: "lspState",
         status,
         elapsed: started.elapsed(),
     }
@@ -319,9 +315,7 @@ pub(super) mod stage_order {
     pub(in crate::studio::runtime::lifecycle::shutdown) const LSP_STOP: usize = 11;
     pub(in crate::studio::runtime::lifecycle::shutdown) const LSP_STOPPED: usize = 12;
     pub(in crate::studio::runtime::lifecycle::shutdown) const TOOL_REFRESH: usize = 13;
-    pub(in crate::studio::runtime::lifecycle::shutdown) const PERSISTENCE_OBSERVER: usize = 14;
     pub(in crate::studio::runtime::lifecycle::shutdown) const SSH: usize = 15;
-    pub(in crate::studio::runtime::lifecycle::shutdown) const AGENT_PROFILES: usize = 16;
     pub(in crate::studio::runtime::lifecycle::shutdown) const CHATGPT_AUTH: usize = 17;
     pub(in crate::studio::runtime::lifecycle::shutdown) const ACP_AUTH: usize = 18;
     pub(in crate::studio::runtime::lifecycle::shutdown) const BOTS: usize = 19;

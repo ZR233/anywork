@@ -20,13 +20,6 @@ impl ConfigRuntime {
         self.mcp_catalog.subscribe_authority(scope)
     }
 
-    pub(crate) fn install_mcp_catalog_publisher(
-        &self,
-        publish: impl Fn(McpCatalogSnapshot) + Send + Sync + 'static,
-    ) -> crate::Result<()> {
-        self.mcp_catalog.install_publisher(publish)
-    }
-
     /// 读取指定环境作用域的 MCP 配置目录快照。
     pub fn mcp_catalog_snapshot(
         &self,
@@ -40,6 +33,21 @@ impl ConfigRuntime {
         Ok(self
             .mcp_catalog
             .read_catalog(self.store.paths(), &snapshot.config.models, scope)?)
+    }
+
+    /// Register for catalog changes, separately from execution authority.
+    pub(crate) fn watch_mcp_catalog(
+        &self,
+        scope: &McpScope,
+    ) -> ConfigRuntimeResult<tokio::sync::watch::Receiver<u64>> {
+        let _command = self
+            .command_lock
+            .lock()
+            .map_err(|_| config_runtime_poisoned())?;
+        let snapshot = self.read()?;
+        Ok(self
+            .mcp_catalog
+            .watch_catalog(self.store.paths(), &snapshot.config.models, scope)?)
     }
 
     /// 订阅指定环境作用域的 MCP 配置目录变更唤醒。

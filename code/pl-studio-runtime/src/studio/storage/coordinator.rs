@@ -27,7 +27,7 @@ pub(crate) struct ThreadPersistenceMetrics {
     pub(crate) pending_operations: u64,
     pub(crate) pending_bytes: u64,
     pub(crate) in_flight_bytes: u64,
-    pub(crate) oldest_pending_age_millis: Option<u64>,
+    pub(crate) oldest_pending_at: Option<i64>,
     pub(crate) pressure_paused: bool,
 }
 
@@ -75,40 +75,18 @@ pub(crate) struct ThreadPersistenceSnapshot {
     pub(crate) oldest_pending_age_millis: Option<u64>,
     pub(crate) pressure_paused: bool,
     pub(crate) threads: Vec<crate::ThreadPersistenceSnapshot>,
-    /// Newest call-write ticket admitted by the global call recorder.
-    pub(crate) calls_admitted_ticket: u64,
-    /// Newest call-write ticket processed, including explicit rejection; not proof of durability.
-    pub(crate) calls_processed_ticket: u64,
-    /// Call mutations still queued in the global recorder.
-    pub(crate) calls_pending_operations: u64,
-    /// Encoded bytes of the call mutations still queued.
-    pub(crate) calls_pending_bytes: u64,
-    /// Encoded bytes of the call batch currently being written.
-    pub(crate) calls_in_flight_bytes: u64,
-    /// Age of the oldest queued call mutation; absent when nothing is queued.
-    pub(crate) calls_oldest_pending_age_millis: Option<u64>,
-    /// Last typed call-recorder error, kept until a durable write succeeds.
-    pub(crate) calls_last_error: Option<String>,
-    /// Whether the call recorder is refusing admission under queue pressure.
-    pub(crate) calls_pressure_paused: bool,
-    pub(crate) statistics_gap: bool,
     pub(crate) error: Option<String>,
 }
 
-/// Process-wide call-write queue pressure as last observed by an owning writer.
-///
-/// The call recorder is a single global writer, so any Thread's writer reports the same values.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct CallsQueueMetrics {
-    pub(crate) admitted_ticket: u64,
-    pub(crate) processed_ticket: u64,
-    pub(crate) pending_operations: u64,
-    pub(crate) pending_bytes: u64,
-    pub(crate) in_flight_bytes: u64,
-    pub(crate) oldest_pending_age_millis: Option<u64>,
-    pub(crate) last_error: Option<String>,
-    pub(crate) pressure_paused: bool,
-    pub(crate) statistics_gap: bool,
+/// Reliable drain facts. Diagnostic rows are built only by a queue query.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ThreadPersistenceProgress {
+    pub(crate) revision: u64,
+    pub(crate) health_revision: u64,
+    pub(crate) pending_commits: u64,
+    pub(crate) oldest_pending_revision: Option<u64>,
+    pub(crate) error: Option<String>,
+    pub(crate) first_failed_at: Option<i64>,
 }
 
 /// Watermarks reported by one per-Thread writer incarnation.
@@ -188,7 +166,7 @@ struct Inner {
     observations: Observations,
     queued_bytes: Arc<AtomicU64>,
     capacity: watch::Sender<u64>,
-    state: watch::Sender<ThreadPersistenceSnapshot>,
+    state: watch::Sender<ThreadPersistenceProgress>,
     retry: Notify,
 }
 
@@ -210,12 +188,6 @@ struct SharedStores {
 /// Derived readouts have their own locks and do not own the writer or its queue.
 #[derive(Debug, Default)]
 struct Observations {
-    /// Last cumulative usage summary per Thread.
-    ///
-    /// The projection reads this instead of re-aggregating whatever attempts are still resident, so
-    /// a hot increment, a reconnect first frame and a cold restore read one cumulative value.
-    /// Last observed global call-write queue pressure.
-    calls: Mutex<CallsQueueMetrics>,
     /// Explicit `state.prev.toml` fallback diagnostics, owned by this coordinator.
     ///
     /// A successful current save on the same instance clears the Thread's entry. Another
@@ -247,7 +219,7 @@ impl Drop for HistoryWriterRegistration {
 
 impl Default for ThreadPersistenceCoordinator {
     fn default() -> Self {
-        let (state, _) = watch::channel(ThreadPersistenceSnapshot::default());
+        let (state, _) = watch::channel(ThreadPersistenceProgress::default());
         let (capacity, _) = watch::channel(0);
         Self(Arc::new(Inner {
             threads: Mutex::new(BTreeMap::new()),
@@ -735,7 +707,7 @@ impl ThreadPersistenceCoordinator {
             }
         }
     }
-    pub(crate) fn subscribe(&self) -> watch::Receiver<ThreadPersistenceSnapshot> {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<ThreadPersistenceProgress> {
         self.0.state.subscribe()
     }
 
@@ -744,82 +716,59 @@ impl ThreadPersistenceCoordinator {
         self.0.state.receiver_count()
     }
 
-    pub(crate) fn snapshot(&self) -> ThreadPersistenceSnapshot {
+    pub(crate) fn progress(&self) -> ThreadPersistenceProgress {
         self.0.state.borrow().clone()
     }
 
-    /// Process-wide persistence queue pressure with the real per-Thread watermarks behind it.
-    ///
-    /// Bridge/GUI publication is a later task; this is the canonical runtime value it maps onto
-    /// [`crate::PersistenceQueueSnapshot`], so the protocol fields never report placeholders.
-    pub(crate) fn queue_snapshot(&self) -> crate::PersistenceQueueSnapshot {
-        // Re-sample the real Current owners so snapshot age advances even without a new save.
-        // This read does not publish to the watch channel, which would wake its own consumers.
-        // Recovery is cloned before the registry locks. record/clear take that map and then
-        // refresh, which takes the registry; the opposite order would deadlock.
-        let recovery = self.checkpoint_recovery_map();
+    pub(crate) fn snapshot(&self) -> ThreadPersistenceSnapshot {
+        let recovery = self
+            .0
+            .observations
+            .checkpoint_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let threads = self
             .0
             .threads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let calls = self
-            .0
-            .observations
-            .calls
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let snapshot = aggregate(&threads, &calls, &recovery);
-        crate::PersistenceQueueSnapshot {
-            statistics_gap: snapshot.statistics_gap,
-            pending_operations: snapshot
-                .threads
-                .iter()
-                .fold(0_u64, |total, thread| {
-                    total.saturating_add(thread.pending_operations)
-                })
-                .saturating_add(snapshot.calls_pending_operations),
-            pending_bytes: snapshot
-                .pending_bytes
-                .saturating_add(snapshot.calls_pending_bytes),
-            in_flight_bytes: snapshot
-                .in_flight_bytes
-                .saturating_add(snapshot.calls_in_flight_bytes),
-            oldest_pending_age_millis: match (
-                snapshot.oldest_pending_age_millis,
-                snapshot.calls_oldest_pending_age_millis,
-            ) {
-                (Some(left), Some(right)) => Some(left.max(right)),
-                (left, right) => left.or(right),
+        aggregate(&threads, &recovery)
+    }
+
+    /// Read the actual diagnostic queues without writing either owner's state.
+    pub(crate) fn queue_state(
+        &self,
+        calls: &CallsStore,
+    ) -> crate::StudioPersistenceQueueStateSnapshot {
+        let state = self.0.state.borrow();
+        let snapshot = self.snapshot();
+        let calls = calls.queue_progress();
+        crate::StudioPersistenceQueueStateSnapshot {
+            revision: state.revision.saturating_add(calls.revision),
+            updated_at: crate::studio::unix_seconds(),
+            queue: crate::PersistenceQueueSnapshot {
+                statistics_gap: calls.statistics_gap,
+                pending_operations: snapshot
+                    .threads
+                    .iter()
+                    .fold(calls.pending_operations, |total, thread| {
+                        total.saturating_add(thread.pending_operations)
+                    }),
+                pending_bytes: snapshot.pending_bytes.saturating_add(calls.pending_bytes),
+                in_flight_bytes: snapshot
+                    .in_flight_bytes
+                    .saturating_add(calls.in_flight_bytes),
+                oldest_pending_age_millis: snapshot
+                    .oldest_pending_age_millis
+                    .max(calls.oldest_pending_age_millis),
+                pressure_paused: snapshot.pressure_paused || calls.pressure_paused,
+                last_error: snapshot.error.or(calls.last_error),
+                threads: snapshot.threads,
             },
-            pressure_paused: snapshot.pressure_paused,
-            last_error: snapshot.error.clone().or(snapshot.calls_last_error.clone()),
-            threads: snapshot.threads,
         }
     }
 
-    pub(crate) fn report(
-        &self,
-        thread_id: &str,
-        owner: usize,
-        report: ThreadPersistenceReport,
-        calls: Option<&CallsStore>,
-    ) {
-        self.report_with_sample(
-            thread_id,
-            owner,
-            report,
-            calls.map(|calls| || calls.metrics()),
-        );
-    }
-
-    fn report_with_sample(
-        &self,
-        thread_id: &str,
-        owner: usize,
-        report: ThreadPersistenceReport,
-        calls: Option<impl FnOnce() -> CallsQueueMetrics>,
-    ) {
+    pub(crate) fn report(&self, thread_id: &str, owner: usize, report: ThreadPersistenceReport) {
         {
             let mut threads = self
                 .0
@@ -835,6 +784,12 @@ impl ThreadPersistenceCoordinator {
             let Some(incarnation) = status.incarnations.get_mut(&owner) else {
                 return;
             };
+            if incarnation.pending == report.pending
+                && incarnation.error == report.error
+                && incarnation.metrics == report.metrics
+            {
+                return;
+            }
             incarnation.pending = report.pending;
             incarnation.error = report.error;
             incarnation.metrics = report.metrics;
@@ -858,11 +813,6 @@ impl ThreadPersistenceCoordinator {
                 .collect::<Vec<_>>();
             for id in covered {
                 status.incarnations.remove(&id);
-            }
-            if let Some(calls) = calls {
-                // Validate the owner before sampling. Keep threads -> calls and adopt both
-                // observations before publishing once; history-only reports retain global calls.
-                self.adopt_calls_metrics(calls);
             }
         }
         self.refresh();
@@ -1088,46 +1038,6 @@ impl ThreadPersistenceCoordinator {
         store.clone()
     }
 
-    /// Samples and adopts global call-write pressure under one ordered boundary.
-    pub(crate) fn report_calls(&self, calls: &CallsStore) {
-        self.report_calls_with(|| calls.metrics());
-    }
-
-    fn report_calls_with(&self, sample: impl FnOnce() -> CallsQueueMetrics) {
-        self.adopt_calls_metrics(sample);
-        self.refresh();
-    }
-
-    /// Watch-driven publishers re-enter this after their own notification. Only a change
-    /// in the observed source can publish a new snapshot from this entry point.
-    pub(crate) fn refresh_calls_metrics(&self, calls: &CallsStore) -> bool {
-        self.refresh_calls_with(|| calls.metrics())
-    }
-
-    fn refresh_calls_with(&self, sample: impl FnOnce() -> CallsQueueMetrics) -> bool {
-        let changed = self.adopt_calls_metrics(sample);
-        if changed {
-            self.refresh();
-        }
-        changed
-    }
-
-    /// Serialize sampling with adoption so a delayed observation cannot overwrite a newer one.
-    fn adopt_calls_metrics(&self, sample: impl FnOnce() -> CallsQueueMetrics) -> bool {
-        let mut current = self
-            .0
-            .observations
-            .calls
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let metrics = sample();
-        if *current == metrics {
-            return false;
-        }
-        *current = metrics;
-        true
-    }
-
     pub(crate) fn retry_now(&self) {
         self.0.retry.notify_one();
     }
@@ -1148,17 +1058,9 @@ impl ThreadPersistenceCoordinator {
             if snapshot.pending_commits == 0 {
                 return Ok(());
             }
-            let queue = self.queue_snapshot();
             tracing::debug!(
-                calls_admitted = snapshot.calls_admitted_ticket,
-                calls_processed = snapshot.calls_processed_ticket,
-                calls_oldest_pending_age_millis = ?snapshot.calls_oldest_pending_age_millis,
-                pending_operations = queue.pending_operations,
-                pending_bytes = queue.pending_bytes,
-                in_flight_bytes = queue.in_flight_bytes,
-                oldest_pending_age_millis = ?queue.oldest_pending_age_millis,
-                pressure_paused = queue.pressure_paused,
-                threads = queue.threads.len(),
+                pending_commits = snapshot.pending_commits,
+                oldest_pending_revision = ?snapshot.oldest_pending_revision,
                 "waiting for Thread persistence to drain"
             );
             progress
@@ -1168,36 +1070,71 @@ impl ThreadPersistenceCoordinator {
         }
     }
 
-    /// Re-aggregates the process-wide observation from the per-Thread status and recovery map.
+    /// Update the reliable drain cut and invalidate diagnostic readers after an owner change.
     fn refresh(&self) {
-        let recovery = self.checkpoint_recovery_map();
-        // Capture inside watch's publication lock so an older aggregate cannot
-        // overtake a newer one. All callers release registry/calls locks first.
-        self.0.state.send_modify(|snapshot| {
+        self.0.state.send_modify(|state| {
             let threads = self
                 .0
                 .threads
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let calls = self
-                .0
-                .observations
-                .calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *snapshot = aggregate(&threads, &calls, &recovery);
+            let mut pending_commits = 0_u64;
+            let mut oldest: Option<u64> = None;
+            let mut error = None;
+            for status in threads.values() {
+                for incarnation in status.incarnations.values() {
+                    if let Some(range) = incarnation.pending {
+                        pending_commits = pending_commits.saturating_add(range.count());
+                        oldest = Some(oldest.map_or(range.first, |oldest| oldest.min(range.first)));
+                    }
+                    if error.is_none() {
+                        error = incarnation.failure();
+                    }
+                }
+                if error.is_none() {
+                    error = status.current.as_ref().and_then(|current| {
+                        current
+                            .writer
+                            .snapshot()
+                            .error
+                            .map(|failure| failure.to_string())
+                    });
+                }
+            }
+            let now = crate::studio::unix_seconds();
+            state.revision = state.revision.saturating_add(1);
+            if state.pending_commits != pending_commits
+                || state.oldest_pending_revision != oldest
+                || state.error != error
+            {
+                state.health_revision = state.health_revision.saturating_add(1);
+            }
+            state.pending_commits = pending_commits;
+            state.oldest_pending_revision = oldest;
+            state.first_failed_at = error.as_ref().map(|_| state.first_failed_at.unwrap_or(now));
+            state.error = error;
         });
     }
 
     /// Records one explicit checkpoint fallback for this coordinator's Threads.
     pub(crate) fn record_checkpoint_recovery(&self, thread_id: &str, diagnostic: String) {
-        self.0
-            .observations
-            .checkpoint_recovery
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(thread_id.to_owned(), diagnostic);
-        self.refresh();
+        let changed = {
+            let mut recovery = self
+                .0
+                .observations
+                .checkpoint_recovery
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if recovery.get(thread_id) == Some(&diagnostic) {
+                false
+            } else {
+                recovery.insert(thread_id.to_owned(), diagnostic);
+                true
+            }
+        };
+        if changed {
+            self.refresh();
+        }
     }
 
     /// Clears the fallback diagnostic after the same coordinator saves current successfully.
@@ -1212,15 +1149,6 @@ impl ThreadPersistenceCoordinator {
         if removed.is_some() {
             self.refresh();
         }
-    }
-
-    fn checkpoint_recovery_map(&self) -> BTreeMap<String, String> {
-        self.0
-            .observations
-            .checkpoint_recovery
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
     }
 }
 
@@ -1339,28 +1267,18 @@ fn record_released_commits(incarnation: &mut IncarnationStatus, thread_id: &str)
 
 fn aggregate(
     threads: &BTreeMap<String, ThreadStatus>,
-    calls: &CallsQueueMetrics,
     recovery: &BTreeMap<String, String>,
 ) -> ThreadPersistenceSnapshot {
     // `state.prev.toml` fallback is recorded on this coordinator and cleared by its own save.
     // It is that Thread's diagnostic, never a process-wide writer failure.
-    let mut snapshot = ThreadPersistenceSnapshot {
-        calls_admitted_ticket: calls.admitted_ticket,
-        calls_processed_ticket: calls.processed_ticket,
-        calls_pending_operations: calls.pending_operations,
-        calls_pending_bytes: calls.pending_bytes,
-        calls_in_flight_bytes: calls.in_flight_bytes,
-        calls_oldest_pending_age_millis: calls.oldest_pending_age_millis,
-        calls_last_error: calls.last_error.clone(),
-        calls_pressure_paused: calls.pressure_paused,
-        statistics_gap: calls.statistics_gap,
-        ..Default::default()
-    };
+    let mut snapshot = ThreadPersistenceSnapshot::default();
+    let now = crate::studio::unix_seconds();
     for (id, status) in threads {
         let mut row = crate::ThreadPersistenceSnapshot {
             thread_id: id.clone(),
             ..Default::default()
         };
+        let mut oldest_pending_at: Option<i64> = None;
         let mut newest_live = None;
         let mut newest = None;
         // Each incarnation contributes to outstanding History pressure. Only the latest live
@@ -1370,9 +1288,10 @@ fn aggregate(
             row.pending_operations = row.pending_operations.saturating_add(incarnation.owed());
             row.pending_bytes = row.pending_bytes.saturating_add(metrics.pending_bytes);
             row.in_flight_bytes = row.in_flight_bytes.saturating_add(metrics.in_flight_bytes);
-            row.oldest_pending_age_millis = row
-                .oldest_pending_age_millis
-                .max(metrics.oldest_pending_age_millis);
+            oldest_pending_at = match (oldest_pending_at, metrics.oldest_pending_at) {
+                (Some(left), Some(right)) => Some(left.min(right)),
+                (left, right) => left.or(right),
+            };
             row.pressure_paused |= metrics.pressure_paused;
             if let Some(pending) = incarnation.pending {
                 snapshot.oldest_pending_revision = Some(
@@ -1394,6 +1313,11 @@ fn aggregate(
                 newest_live = Some(metrics);
             }
         }
+        row.oldest_pending_age_millis = oldest_pending_at.map(|at| {
+            u64::try_from(now.saturating_sub(at))
+                .unwrap_or(0)
+                .saturating_mul(1000)
+        });
         snapshot.pending_commits = snapshot
             .pending_commits
             .saturating_add(row.pending_operations);
@@ -1542,8 +1466,8 @@ mod tests {
             error: None,
             ..history_report()
         };
-        coordinator.report("deleting", 1, pending(), None);
-        coordinator.report("untouched", 2, pending(), None);
+        coordinator.report("deleting", 1, pending());
+        coordinator.report("untouched", 2, pending());
         let deleted_channel = deleting.channel.clone();
         drop(deleting);
         coordinator.acknowledge_deleted_history_stop("deleting");
@@ -1595,30 +1519,22 @@ mod tests {
         let mut first = history_report();
         first.pending = Some(PendingSequenceRange { first: 3, last: 5 });
         first.metrics.pending_operations = 3;
-        first.metrics.oldest_pending_age_millis = Some(40);
-        coordinator.report("range-first", 1, first, None);
+        let now = crate::studio::unix_seconds();
+        first.metrics.oldest_pending_at = Some(now - 4);
+        coordinator.report("range-first", 1, first);
         let mut second = history_report();
         second.pending = Some(PendingSequenceRange {
             first: 10,
             last: 11,
         });
         second.metrics.pending_operations = 2;
-        second.metrics.oldest_pending_age_millis = Some(90);
-        coordinator.report("range-second", 2, second, None);
+        second.metrics.oldest_pending_at = Some(now - 9);
+        coordinator.report("range-second", 2, second);
 
         let snapshot = coordinator.snapshot();
         assert_eq!(snapshot.pending_commits, 5);
         assert_eq!(snapshot.oldest_pending_revision, Some(3));
-        assert_eq!(snapshot.oldest_pending_age_millis, Some(90));
-        {
-            let mut calls = coordinator.0.observations.calls.lock().unwrap();
-            calls.oldest_pending_age_millis = Some(120);
-        }
-        coordinator.refresh();
-        assert_eq!(
-            coordinator.queue_snapshot().oldest_pending_age_millis,
-            Some(120)
-        );
+        assert!(snapshot.oldest_pending_age_millis.unwrap() >= 9000);
         for (thread_id, owner) in [("range-first", 1), ("range-second", 2)] {
             coordinator.report(
                 thread_id,
@@ -1628,7 +1544,6 @@ mod tests {
                     error: None,
                     metrics: ThreadPersistenceMetrics::default(),
                 },
-                None,
             );
         }
         Ok(())
@@ -1670,28 +1585,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn joint_report_publishes_one_coherent_owned_snapshot() -> Result<()> {
+    async fn calls_admission_is_visible_without_a_history_report_or_read_feedback() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        // Prepare a real source without starting its worker: observations cannot race a drain.
         let calls = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
-        calls.mark_statistics_gap();
         let coordinator = ThreadPersistenceCoordinator::default();
-        let _registration = coordinator.claim("joint-report", 7)?;
-        let mut observed = coordinator.subscribe();
-        coordinator.report("joint-report", 7, history_report(), Some(&calls));
-        assert!(observed.has_changed()?);
-        let snapshot = observed.borrow_and_update().clone();
-        assert_eq!(snapshot.pending_commits, 1);
-        assert_eq!(snapshot.pending_bytes, 17);
-        assert_eq!(snapshot.calls_admitted_ticket, calls.admitted_ticket());
-        assert_eq!(snapshot.calls_processed_ticket, calls.processed_ticket());
-        assert!(snapshot.statistics_gap);
-        let thread = &snapshot.threads[0];
-        assert_eq!(thread.history_admitted_sequence, Some(3));
-        assert_eq!(thread.history_durable_sequence, Some(2));
-        assert_eq!(thread.last_error.as_deref(), Some("retained failure"));
+        let owner = coordinator.claim("joint-report", 7)?;
+        coordinator.report("joint-report", 7, history_report());
+        let history = coordinator.subscribe();
+        let mut calls_signal = calls.subscribe_queue();
+        let first = coordinator.queue_state(&calls);
+        assert_eq!(first.queue.pending_operations, 1);
 
-        let adopted_calls = coordinator.0.observations.calls.lock().unwrap().clone();
         calls.seed_fixture_usage(super::super::calls::SessionUsageProjection {
             root_thread_id: "joint-report".into(),
             thread_id: "joint-report".into(),
@@ -1700,131 +1604,22 @@ mod tests {
             has_incomplete_usage: false,
             purpose_costs: vec![],
         })?;
-        assert!(calls.admitted_ticket() > snapshot.calls_admitted_ticket);
-        let mut historical = history_report();
-        historical.pending = Some(PendingSequenceRange { first: 4, last: 4 });
-        historical.metrics.history_admitted_sequence = 4;
-        historical.metrics.history_durable_sequence = 3;
-        coordinator.report("joint-report", 7, historical, None);
-        assert_eq!(
-            *coordinator.0.observations.calls.lock().unwrap(),
-            adopted_calls
-        );
-        assert!(observed.has_changed()?);
-        let history_only = observed.borrow_and_update().clone();
-        assert_eq!(
-            history_only.calls_admitted_ticket,
-            snapshot.calls_admitted_ticket
-        );
-        assert_eq!(history_only.threads[0].history_admitted_sequence, Some(4));
-        assert_eq!(history_only.threads[0].history_durable_sequence, Some(3));
-        // A stale/unregistered incarnation owns neither history nor the authority to sample calls.
-        let unexpected_sample = || panic!("unknown writer cannot sample Calls");
-        coordinator.report_with_sample(
-            "joint-report",
-            8,
-            history_report(),
-            Some(unexpected_sample),
-        );
-        coordinator.report_with_sample(
-            "unregistered",
-            7,
-            history_report(),
-            Some(unexpected_sample),
-        );
-        assert!(!observed.has_changed()?);
-        assert_eq!(coordinator.snapshot(), history_only);
-        calls.close().await?;
-        Ok(())
-    }
+        calls_signal.changed().await?;
+        let queued = coordinator.queue_state(&calls);
+        assert!(queued.revision > first.revision);
+        assert_eq!(queued.queue.pending_operations, 2);
+        assert!(queued.queue.pending_bytes > first.queue.pending_bytes);
+        assert_eq!(queued.queue.threads.len(), 1);
+        assert_eq!(queued.queue.threads[0].history_admitted_sequence, Some(3));
+        assert_eq!(queued.queue.threads[0].history_durable_sequence, Some(2));
+        assert!(!history.has_changed()?);
+        assert!(!calls_signal.has_changed()?);
 
-    #[tokio::test]
-    async fn calls_sampling_and_adoption_are_ordered_across_all_entrypoints() -> Result<()> {
-        fn publish(
-            coordinator: &ThreadPersistenceCoordinator,
-            entry: usize,
-            sample: impl FnOnce() -> CallsQueueMetrics,
-        ) {
-            match entry {
-                0 => coordinator.report_with_sample("ordered", 7, history_report(), Some(sample)),
-                1 => coordinator.report_calls_with(sample),
-                2 => {
-                    coordinator.refresh_calls_with(sample);
-                }
-                _ => unreachable!(),
-            }
-        }
-
-        for entry in 0..3 {
-            let directory = tempfile::tempdir()?;
-            let calls = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
-            let coordinator = ThreadPersistenceCoordinator::default();
-            let _registration = coordinator.claim("ordered", 7)?;
-            let (entered, sampled) = tokio::sync::oneshot::channel();
-            let (release, waiting) = std::sync::mpsc::channel();
-            let first = tokio::task::spawn_blocking({
-                let coordinator = coordinator.clone();
-                let calls = calls.clone();
-                move || {
-                    publish(&coordinator, entry, || {
-                        let metrics = calls.metrics();
-                        entered.send(()).expect("test waits for sample");
-                        waiting.recv().expect("test releases sample");
-                        metrics
-                    })
-                }
-            });
-            tokio::time::timeout(std::time::Duration::from_secs(5), sampled).await??;
-            // The source was really sampled, but adoption is paused. No other entrypoint may
-            // sample/adopt a newer value and then be overwritten by this older observation.
-            let serialized = matches!(
-                coordinator.0.observations.calls.try_lock(),
-                Err(std::sync::TryLockError::WouldBlock)
-            );
-            calls.mark_statistics_gap();
-            let second = tokio::task::spawn_blocking({
-                let coordinator = coordinator.clone();
-                let calls = calls.clone();
-                move || publish(&coordinator, (entry + 1) % 3, || calls.metrics())
-            });
-            release.send(())?;
-            tokio::time::timeout(std::time::Duration::from_secs(5), first).await??;
-            tokio::time::timeout(std::time::Duration::from_secs(5), second).await??;
-            assert!(
-                serialized,
-                "entrypoint {entry} released the calls boundary after sampling"
-            );
-            assert!(coordinator.snapshot().statistics_gap);
-            assert!(
-                coordinator
-                    .0
-                    .observations
-                    .calls
-                    .lock()
-                    .unwrap()
-                    .statistics_gap
-            );
-            calls.close().await?;
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn unchanged_calls_metrics_do_not_feed_back_into_the_watch() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let calls = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
-        let coordinator = ThreadPersistenceCoordinator::default();
-        let mut observed = coordinator.subscribe();
-        assert!(!coordinator.refresh_calls_metrics(&calls));
-        assert!(!observed.has_changed()?);
         calls.mark_statistics_gap();
-        assert!(coordinator.refresh_calls_metrics(&calls));
-        assert!(observed.has_changed()?);
-        assert!(observed.borrow_and_update().statistics_gap);
-        assert!(!coordinator.refresh_calls_metrics(&calls));
-        assert!(!observed.has_changed()?);
-        coordinator.report_calls(&calls);
-        assert!(observed.has_changed()?);
+        calls_signal.changed().await?;
+        assert!(coordinator.queue_state(&calls).queue.statistics_gap);
+        assert!(!history.has_changed()?);
+        drop(owner);
         calls.close().await?;
         Ok(())
     }

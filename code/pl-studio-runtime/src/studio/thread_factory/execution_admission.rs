@@ -67,11 +67,9 @@ impl StudioThreadFactory {
             Err(error) if is_workspace_preparation_failure(error) => Some(error),
             Err(_) => return result,
         };
-        self.services.product_events.emit_recovery_state(
-            self.services
-                .recovery
-                .apply_execution_workspace_check(thread, failure),
-        );
+        self.services
+            .recovery
+            .apply_execution_workspace_check(thread, failure);
         result
     }
 

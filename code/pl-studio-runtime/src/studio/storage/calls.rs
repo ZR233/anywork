@@ -278,6 +278,7 @@ struct CallsWriter {
     processed_ticket: watch::Sender<u64>,
     materials: watch::Sender<CallsMaterialProgress>,
     writer_health: watch::Sender<()>,
+    queue_revision: watch::Sender<u64>,
     session_cost_signals: Mutex<TopicMap<watch::Sender<()>, String>>,
     /// Encoded bytes of the batch currently being written; a read-only pressure observation.
     in_flight_bytes: AtomicU64,
@@ -338,7 +339,25 @@ impl Drop for SessionCostSignal {
     }
 }
 
+/// Read cut of the single call writer's diagnostic queue.
+pub(super) struct CallsQueueProgress {
+    pub(super) revision: u64,
+    pub(super) pending_operations: u64,
+    pub(super) pending_bytes: u64,
+    pub(super) in_flight_bytes: u64,
+    pub(super) oldest_pending_age_millis: Option<u64>,
+    pub(super) last_error: Option<String>,
+    pub(super) pressure_paused: bool,
+    pub(super) statistics_gap: bool,
+}
+
 impl CallsWriter {
+    fn queue_changed(&self) {
+        self.queue_revision.send_modify(|revision| {
+            *revision = revision.saturating_add(1);
+        });
+    }
+
     fn session_cost_signals(
         &self,
     ) -> std::sync::MutexGuard<'_, TopicMap<watch::Sender<()>, String>> {
@@ -433,6 +452,7 @@ impl CallsWriter {
         });
         #[cfg(feature = "benchmarks")]
         self.observation.queue(queue.len(), queue.bytes);
+        self.queue_changed();
         drop(queue);
         if attributed || ticket.saturating_sub(1) <= *self.processed_ticket.borrow() {
             self.materials.send_modify(|_| {});
@@ -443,22 +463,34 @@ impl CallsWriter {
 }
 
 impl CallsStore {
-    pub(crate) fn metrics(&self) -> super::coordinator::CallsQueueMetrics {
-        let queue = queue_pressure(&self.writer);
-        super::coordinator::CallsQueueMetrics {
-            admitted_ticket: self.admitted_ticket(),
-            processed_ticket: self.processed_ticket(),
-            pending_operations: u64::try_from(queue.mutations).unwrap_or(u64::MAX),
-            pending_bytes: u64::try_from(queue.bytes).unwrap_or(u64::MAX),
-            in_flight_bytes: u64::try_from(self.in_flight_bytes()).unwrap_or(u64::MAX),
-            oldest_pending_age_millis: queue
-                .oldest_accepted_at
-                .map(|accepted| u64::try_from(accepted.elapsed().as_millis()).unwrap_or(u64::MAX)),
-            last_error: self.last_error(),
-            pressure_paused: queue.mutations >= MAX_QUEUE_MUTATIONS
-                || queue.bytes >= MAX_QUEUE_BYTES,
-            statistics_gap: self.statistics_gap(),
+    pub(super) fn queue_progress(&self) -> CallsQueueProgress {
+        let queue = self
+            .writer
+            .queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let revision = *self.writer.queue_revision.borrow();
+        let progress = self.writer.materials.borrow();
+        let in_flight = self.writer.in_flight_bytes.load(Ordering::Acquire);
+        CallsQueueProgress {
+            revision,
+            pending_operations: queue.len() as u64,
+            pending_bytes: queue.bytes as u64,
+            in_flight_bytes: in_flight,
+            oldest_pending_age_millis: queue.front().map(|entry| {
+                u64::try_from(entry.accepted_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+            }),
+            last_error: progress.last_error.clone(),
+            pressure_paused: queue.len() as u64
+                + self.writer.in_flight_mutations.load(Ordering::Acquire)
+                >= MAX_QUEUE_MUTATIONS as u64
+                || (queue.bytes as u64).saturating_add(in_flight) >= MAX_QUEUE_BYTES as u64,
+            statistics_gap: progress.statistics_gap,
         }
+    }
+
+    pub(in crate::studio) fn subscribe_queue(&self) -> watch::Receiver<u64> {
+        self.writer.queue_revision.subscribe()
     }
 
     pub(crate) fn statistics_gap(&self) -> bool {
@@ -546,6 +578,7 @@ impl CallsStore {
             processed_ticket,
             materials: watch::channel(CallsMaterialProgress::default()).0,
             writer_health: watch::channel(()).0,
+            queue_revision: watch::channel(0).0,
             session_cost_signals: Mutex::default(),
             in_flight_bytes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
@@ -913,11 +946,6 @@ impl CallsStore {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
-    }
-
-    /// 正在写入的一批 mutation 的编码字节数；只读观测，不参与写路径。
-    pub(crate) fn in_flight_bytes(&self) -> usize {
-        usize::try_from(self.writer.in_flight_bytes.load(Ordering::Acquire)).unwrap_or(usize::MAX)
     }
 
     /// 当前已处理的最高 ticket；提交或显式拒绝均会推进，不证明成功物化。

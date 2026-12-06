@@ -311,6 +311,7 @@ pub(super) fn publish_status(shared: &CallsWriter) {
         progress.versions.status += 1;
         true
     }) {
+        shared.queue_changed();
         shared.writer_health.send_replace(());
     }
 }

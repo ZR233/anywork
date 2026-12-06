@@ -1273,12 +1273,12 @@ async fn empty_material_is_noop_while_healthy_full_or_stopping() -> Result<()> {
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
     assert_empty_effect_unchanged(&store)?;
     assert_eq!(store.admitted_ticket(), 0);
-    assert_eq!(store.metrics().pending_operations, 0);
+    assert_eq!(store.queue_progress().pending_operations, 0);
     for index in 0..MAX_QUEUE_MUTATIONS {
         store.record_effect(&attempt_effect("thread", &format!("call-{index}"), 1));
     }
     assert_eq!(
-        store.metrics().pending_operations,
+        store.queue_progress().pending_operations,
         MAX_QUEUE_MUTATIONS as u64
     );
     assert_empty_effect_unchanged(&store)?;

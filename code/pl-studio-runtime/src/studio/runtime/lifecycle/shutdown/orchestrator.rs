@@ -10,7 +10,6 @@ use super::stages::{
     drain_stage_branches, ensure_service_stop, join_service_outcome, run_observer_stage,
     run_stage_owned, stage_order,
 };
-use crate::studio::runtime::observation_lifecycle::RuntimeObserver;
 use crate::studio::{
     StudioRuntime, StudioRuntimeCommand, StudioRuntimeSnapshot, StudioRuntimeStateKind,
     unix_seconds,
@@ -574,32 +573,13 @@ impl StudioRuntime {
         let observations = self.observations.clone();
         independent.push(
             async move {
-                let outcome = run_observer_stage(
-                    observations,
-                    RuntimeObserver::Lsp,
-                    budget,
-                    stage_order::LSP_STATE,
-                )
-                .await;
+                let outcome =
+                    run_observer_stage(observations, budget, stage_order::LSP_STATE).await;
                 let _ = lsp_projection_tx.send(outcome.is_done());
                 vec![outcome]
             }
             .boxed(),
         );
-        for (observer, order) in [
-            (
-                RuntimeObserver::Persistence,
-                stage_order::PERSISTENCE_OBSERVER,
-            ),
-            (RuntimeObserver::Profiles, stage_order::AGENT_PROFILES),
-        ] {
-            independent.push(
-                run_observer_stage(self.observations.clone(), observer, budget, order)
-                    .map(|outcome| vec![outcome])
-                    .boxed(),
-            );
-        }
-
         independent.push(self.stage_branch(
             budget,
             stage_order::BOTS,

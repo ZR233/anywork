@@ -86,7 +86,7 @@ impl StudioRuntime {
             product_events.clone(),
             local_executor.clone(),
         );
-        let updater = StudioUpdateRuntime::new(product_events.clone())?;
+        let updater = StudioUpdateRuntime::new()?;
         let lsp_state = LspStateRuntime::new(product_events.clone());
         // The configuration owner established and loaded the one canonical Mode manager.
         let thread_modes = config_runtime.thread_mode_manager();
@@ -235,12 +235,6 @@ impl StudioRuntime {
         runtime
             .acp_accounts
             .install_settings_observer(&runtime.config_runtime)?;
-        runtime.config_runtime.install_mcp_catalog_publisher({
-            let product_events = runtime.agent_facility.product_events.clone();
-            move |snapshot| {
-                product_events.emit_mcp_catalog(snapshot);
-            }
-        })?;
         Ok(runtime)
     }
 }

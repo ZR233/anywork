@@ -3,7 +3,7 @@ use pl_lsp::runtime::{LspRuntimeRegistry, LspServerSnapshot};
 use std::{future::Future, path::Path};
 
 use super::super::StudioRuntime;
-use super::super::observation_lifecycle::{ObservationStartError, ObserverTask, RuntimeObserver};
+use super::super::observation_lifecycle::{ObservationStartError, ObserverTask};
 use super::state::{LspOperation, health, project_servers};
 
 #[derive(Clone)]
@@ -155,9 +155,7 @@ impl StudioRuntime {
         let services = self.lsp_observation_services();
         let source = services.registry.clone();
         self.observations
-            .start(RuntimeObserver::Lsp, move |cancellation| {
-                services.create_observer(cancellation, source)
-            })
+            .start(move |cancellation| services.create_observer(cancellation, source))
             .await
             .map(|_| ())
             .map_err(|error| ObservationStartError(error).into())

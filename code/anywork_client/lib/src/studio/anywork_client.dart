@@ -868,7 +868,6 @@ class AnyworkClient {
         const AgentProfilesTopic(),
         const McpCatalogTopic(),
         const LspTopic(),
-        const PersistenceQueueTopic(),
         const BotsTopic(),
       ]),
     );
