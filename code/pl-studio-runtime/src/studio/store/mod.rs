@@ -125,14 +125,11 @@ impl StudioStore {
         workspace_id: &str,
         thread_id: &str,
     ) -> anyhow::Result<bool> {
-        let history = self.registered_session_paths(thread_id)?.history_database();
-        if !tokio::fs::try_exists(history).await?
-            && !has_legacy_checkpoint(
-                self.session_paths(workspace_id, thread_id)?.root(),
-                thread_id,
-                &self.thread_persistence,
-            )
-            .await?
+        // First-input preparation already owns validated Workspace/Thread paths.
+        // Its directory entry is committed only after the open succeeds.
+        let session = self.session_paths(workspace_id, thread_id)?;
+        if !tokio::fs::try_exists(session.history_database()).await?
+            && !has_legacy_checkpoint(session.root(), thread_id, &self.thread_persistence).await?
         {
             return Ok(false);
         }
