@@ -1,10 +1,10 @@
-//! Schema 27 scale evidence for indexed event pages.
+//! Schema 28 scale evidence for indexed event pages.
 //!
 //! The probe attaches to every physical reader connection and reuses the production
 //! `HistoryReader::events_page` query. It does not issue a parallel page implementation.
 
 use std::{
-    ffi::{CStr, c_char, c_int, c_uint, c_void},
+    ffi::{CStr, c_int, c_uint, c_void},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed},
@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait, Value, sqlx};
+use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait, sqlx};
 
 use super::{
     HistoryDemand, HistoryEventsQuery, HistoryLimits, HistoryStore, db::statement, schema,
@@ -29,11 +29,9 @@ struct ProbeState {
     page_vm_steps: AtomicU64,
     page_fullscan_steps: AtomicU64,
     other_statements: AtomicU64,
-    denied_reads: AtomicU64,
     invalid_counter: AtomicBool,
     budget_exceeded: AtomicBool,
     trace_removed: AtomicU64,
-    authorizer_removed: AtomicU64,
     installed: AtomicU64,
     unexpected_len: AtomicU64,
     unexpected_claimed: AtomicBool,
@@ -48,11 +46,9 @@ impl ProbeState {
             page_vm_steps: AtomicU64::new(0),
             page_fullscan_steps: AtomicU64::new(0),
             other_statements: AtomicU64::new(0),
-            denied_reads: AtomicU64::new(0),
             invalid_counter: AtomicBool::new(false),
             budget_exceeded: AtomicBool::new(false),
             trace_removed: AtomicU64::new(0),
-            authorizer_removed: AtomicU64::new(0),
             installed: AtomicU64::new(0),
             unexpected_len: AtomicU64::new(0),
             unexpected_claimed: AtomicBool::new(false),
@@ -66,7 +62,6 @@ impl ProbeState {
         self.page_vm_steps.store(0, Relaxed);
         self.page_fullscan_steps.store(0, Relaxed);
         self.other_statements.store(0, Relaxed);
-        self.denied_reads.store(0, Relaxed);
         self.invalid_counter.store(false, Relaxed);
         self.budget_exceeded.store(false, Relaxed);
         self.unexpected_len.store(0, Relaxed);
@@ -88,23 +83,14 @@ impl Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        // SAFETY: handle_address is the exposed address taken from LockedSqliteHandle while that
-        // worker was exclusively locked. SQLx drops this progress-handler closure only after that
-        // same handle is exclusive again and no native callback is in flight. No Rust reference is
-        // formed from the address. Both unregister calls return before the context Arc is released,
-        // and neither call executes SQL.
-        let (trace, authorizer) = unsafe {
+        // SAFETY: SQLx drops this callback with the native handle under exclusive
+        // access. Unregister its trace before releasing the Arc used as its context.
+        let trace = unsafe {
             let handle = self.handle_address as *mut libsqlite3_sys::sqlite3;
-            (
-                libsqlite3_sys::sqlite3_trace_v2(handle, 0, None, std::ptr::null_mut()),
-                libsqlite3_sys::sqlite3_set_authorizer(handle, None, std::ptr::null_mut()),
-            )
+            libsqlite3_sys::sqlite3_trace_v2(handle, 0, None, std::ptr::null_mut())
         };
         if trace == libsqlite3_sys::SQLITE_OK {
             self.state.trace_removed.fetch_add(1, Relaxed);
-        }
-        if authorizer == libsqlite3_sys::SQLITE_OK {
-            self.state.authorizer_removed.fetch_add(1, Relaxed);
         }
     }
 }
@@ -121,7 +107,6 @@ struct Work {
     page_vm_steps: u64,
     page_fullscan_steps: u64,
     other_statements: u64,
-    denied_reads: u64,
     unexpected_sql: String,
 }
 
@@ -143,7 +128,6 @@ impl Probe {
             drop(handle);
             held.push(connection);
         }
-        deny_probe(&mut held[0], &state).await?;
         state.reset_counters();
         drop(held);
         Ok(Self { state, connections })
@@ -168,8 +152,7 @@ impl Probe {
         drop(held);
         let installed = self.state.installed.load(Relaxed);
         ensure!(
-            self.state.trace_removed.load(Relaxed) == installed
-                && self.state.authorizer_removed.load(Relaxed) == installed,
+            self.state.trace_removed.load(Relaxed) == installed,
             "native callbacks were not unregistered on every reader connection"
         );
         ensure!(
@@ -195,7 +178,6 @@ impl Probe {
             page_vm_steps: self.state.page_vm_steps.load(Relaxed),
             page_fullscan_steps: self.state.page_fullscan_steps.load(Relaxed),
             other_statements: self.state.other_statements.load(Relaxed),
-            denied_reads: self.state.denied_reads.load(Relaxed),
             unexpected_sql,
         })
     }
@@ -234,99 +216,21 @@ fn install_locked(
         state: Arc::clone(state),
     };
     handle.set_progress_handler(1_000_000, move || registration.interrupt_at_budget());
-    // SAFETY: raw is protected by LockedSqliteHandle. Arc::as_ptr is aligned and stable for the
-    // State allocation. The progress handler retains that Arc until it unregisters both callbacks.
-    // Callbacks touch only atomics. This private fixture has no previous trace or authorizer.
-    let (trace, authorizer) = unsafe {
-        let context = Arc::as_ptr(state).cast_mut().cast::<c_void>();
-        (
-            libsqlite3_sys::sqlite3_trace_v2(
-                raw,
-                (libsqlite3_sys::SQLITE_TRACE_PROFILE | libsqlite3_sys::SQLITE_TRACE_ROW) as c_uint,
-                Some(trace_callback),
-                context,
-            ),
-            libsqlite3_sys::sqlite3_set_authorizer(raw, Some(authorize), context),
+    // SAFETY: LockedSqliteHandle excludes other calls. The progress handler retains
+    // the context Arc until the registration removes the trace.
+    let trace = unsafe {
+        libsqlite3_sys::sqlite3_trace_v2(
+            raw,
+            (libsqlite3_sys::SQLITE_TRACE_PROFILE | libsqlite3_sys::SQLITE_TRACE_ROW) as c_uint,
+            Some(trace_callback),
+            Arc::as_ptr(state).cast_mut().cast::<c_void>(),
         )
     };
-    if trace != libsqlite3_sys::SQLITE_OK || authorizer != libsqlite3_sys::SQLITE_OK {
+    if trace != libsqlite3_sys::SQLITE_OK {
         handle.remove_progress_handler();
-        bail!("native sampling registration failed: {trace}/{authorizer}");
+        bail!("native sampling registration failed: {trace}");
     }
     Ok(())
-}
-
-async fn deny_probe(
-    connection: &mut sqlx::pool::PoolConnection<sqlx::Sqlite>,
-    state: &ProbeState,
-) -> Result<()> {
-    let mut handle = connection.lock_handle().await.context("lock deny probe")?;
-    for sql in [
-        c"SELECT 1 FROM history_bodies LIMIT 1",
-        c"SELECT 1 FROM history_body_chunks LIMIT 1",
-    ] {
-        let before = state.denied_reads.load(Relaxed);
-        let stepped = prepare_and_step(&mut handle, sql.as_ptr())?;
-        ensure!(
-            stepped == libsqlite3_sys::SQLITE_AUTH
-                && state.denied_reads.load(Relaxed) == before + 1,
-            "body authorizer probe was not denied: step={stepped}"
-        );
-    }
-    Ok(())
-}
-
-fn prepare_and_step(
-    handle: &mut sqlx::sqlite::LockedSqliteHandle<'_>,
-    sql: *const c_char,
-) -> Result<c_int> {
-    fn sqlite_message(handle: &mut sqlx::sqlite::LockedSqliteHandle<'_>) -> String {
-        // SAFETY: the handle is exclusively locked. sqlite3_errmsg stays valid until the next
-        // SQLite call on this connection, and the text is copied before return.
-        unsafe {
-            let message = libsqlite3_sys::sqlite3_errmsg(handle.as_raw_handle().as_ptr());
-            if message.is_null() {
-                return String::new();
-            }
-            CStr::from_ptr(message).to_string_lossy().into_owned()
-        }
-    }
-
-    struct Statement(*mut libsqlite3_sys::sqlite3_stmt);
-    impl Drop for Statement {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: this test owns the statement, created under the exclusive handle, and
-                // finalizes it before that lock is released on every return path.
-                unsafe {
-                    libsqlite3_sys::sqlite3_finalize(self.0);
-                }
-            }
-        }
-    }
-    let mut stmt = Statement(std::ptr::null_mut());
-    // SAFETY: the connection is live and exclusively locked, sql is a NUL-terminated literal, and
-    // stmt is an output slot owned by the guard above until finalization.
-    let prepared = unsafe {
-        libsqlite3_sys::sqlite3_prepare_v2(
-            handle.as_raw_handle().as_ptr(),
-            sql,
-            -1,
-            &mut stmt.0,
-            std::ptr::null_mut(),
-        )
-    };
-    if prepared == libsqlite3_sys::SQLITE_AUTH {
-        return Ok(prepared);
-    }
-    ensure!(
-        prepared == libsqlite3_sys::SQLITE_OK,
-        "body deny probe failed to prepare: {prepared} {}",
-        sqlite_message(handle)
-    );
-    // SAFETY: stmt is the prepared statement owned by the guard, still under the same exclusive lock.
-    // The authorizer runs synchronously on this thread and only updates atomics.
-    Ok(unsafe { libsqlite3_sys::sqlite3_step(stmt.0) })
 }
 
 fn contains(sql: &[u8], needle: &[u8]) -> bool {
@@ -338,14 +242,10 @@ fn is_page_select(sql: &[u8]) -> bool {
     let is_events_page = contains(sql, b"FROM history_events")
         && contains(sql, b"seq>?")
         && contains(sql, b"seq<=?")
-        && contains(sql, b"ORDER BY seq DESC LIMIT")
-        && !contains(sql, b"history_bodies")
-        && !contains(sql, b"history_body_chunks");
+        && contains(sql, b"ORDER BY seq DESC LIMIT");
     let is_timeline_direct = contains(sql, b"FROM history_events d")
         && contains(sql, b"WHERE d.timeline_role=2 AND d.seq<=?")
-        && contains(sql, b"AS has_folded_after")
-        && !contains(sql, b"history_bodies")
-        && !contains(sql, b"history_body_chunks");
+        && contains(sql, b"AS has_folded_after");
     is_events_page || is_timeline_direct
 }
 
@@ -455,33 +355,7 @@ unsafe extern "C" fn trace_callback(
     0
 }
 
-unsafe extern "C" fn authorize(
-    context: *mut c_void,
-    action: c_int,
-    table: *const c_char,
-    _column: *const c_char,
-    _: *const c_char,
-    _: *const c_char,
-) -> c_int {
-    if action != libsqlite3_sys::SQLITE_READ || context.is_null() || table.is_null() {
-        return libsqlite3_sys::SQLITE_OK;
-    }
-    // SAFETY: SQLite supplies live NUL-terminated action arguments for this synchronous callback.
-    // The context has the same registration-owned Arc lifetime as the trace callback.
-    let (state, table) = unsafe {
-        (
-            &*context.cast::<ProbeState>(),
-            CStr::from_ptr(table).to_bytes(),
-        )
-    };
-    if table == b"history_bodies" || table == b"history_body_chunks" {
-        state.denied_reads.fetch_add(1, Relaxed);
-        return libsqlite3_sys::SQLITE_DENY;
-    }
-    libsqlite3_sys::SQLITE_OK
-}
-
-async fn seed(path: &std::path::Path, target: i64) -> Result<()> {
+async fn seed(path: &std::path::Path, target: i64, payload: &str) -> Result<()> {
     let db = schema::connect(path, false, false).await?;
     let current = db
         .query_one_raw(statement(
@@ -495,7 +369,7 @@ async fn seed(path: &std::path::Path, target: i64) -> Result<()> {
     let mut start = current + 1;
     while start <= target {
         let end = (start + INSERT_CHUNK - 1).min(target);
-        insert_range(&tx, start, end).await?;
+        insert_range(&tx, start, end, payload).await?;
         start = end + 1;
     }
     tx.commit().await?;
@@ -503,7 +377,12 @@ async fn seed(path: &std::path::Path, target: i64) -> Result<()> {
     Ok(())
 }
 
-async fn insert_range(db: &impl ConnectionTrait, start: i64, end: i64) -> Result<()> {
+async fn insert_range(
+    db: &impl ConnectionTrait,
+    start: i64,
+    end: i64,
+    payload: &str,
+) -> Result<()> {
     db.execute_raw(statement(
         "WITH RECURSIVE n(i) AS (SELECT ? UNION ALL SELECT i+1 FROM n WHERE i<?)
          INSERT INTO history_events(
@@ -512,36 +391,43 @@ async fn insert_range(db: &impl ConnectionTrait, start: i64, end: i64) -> Result
          SELECT i,'scale-'||i,
                 CASE WHEN i % 100 = 0 THEN 'text_completed' ELSE 'item_recorded' END,
                 CASE WHEN i % 100 = 0 THEN 2 ELSE 1 END,
-                i,i,0,'scale.v1','{\"ref\":\"body\"}'
+                i,i,0,'scale.v1',?
          FROM n",
-        vec![start.into(), end.into()],
+        vec![start.into(), end.into(), payload.into()],
     ))
     .await?;
-    db.execute_raw(statement(
-        "WITH RECURSIVE n(i) AS (SELECT ? UNION ALL SELECT i+1 FROM n WHERE i<?)
-         INSERT INTO history_bodies(
-            body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest
-         )
-         SELECT 'body-'||i,'scale-'||i,0,'body','body',?,NULL,? FROM n",
-        vec![
-            start.into(),
-            end.into(),
-            i64::try_from(SENTINEL.len())?.into(),
-            Value::Bytes(Some(vec![0; 32])),
-        ],
-    ))
-    .await?;
-    db.execute_raw(statement(
-        "WITH RECURSIVE n(i) AS (SELECT ? UNION ALL SELECT i+1 FROM n WHERE i<?)
-         INSERT INTO history_body_chunks(body_id,chunk_no,data)
-         SELECT 'body-'||i,0,? FROM n",
-        vec![
-            start.into(),
-            end.into(),
-            Value::Bytes(Some(SENTINEL.to_vec())),
-        ],
-    ))
-    .await?;
+    Ok(())
+}
+
+/// Keep the canonical resource bytes outside the live resource directory during
+/// both page probes. A page must return the published reference without opening
+/// the original, even when the resource directory is unavailable.
+fn separate_payload(directory: &std::path::Path) -> Result<String> {
+    let resources = directory.join("resources");
+    let store = crate::resource_store::FileResourceStore::new(resources.clone());
+    let reference = store
+        .store_bytes_if_non_empty(SENTINEL, "text/plain")?
+        .context("scale fixture requires nonempty resource bytes")?;
+    std::fs::rename(resources, directory.join("detached-resources"))?;
+    Ok(serde_json::to_string(
+        &serde_json::json!({ "text": reference }),
+    )?)
+}
+
+async fn assert_separate_payload(directory: &std::path::Path, payload: &str) -> Result<()> {
+    use base64::Engine as _;
+    let json: serde_json::Value = serde_json::from_str(payload)?;
+    let reference: crate::resource_store::ResourceContentRef =
+        serde_json::from_value(json["text"].clone())?;
+    let store = crate::resource_store::FileResourceStore::new(directory.join("detached-resources"));
+    let body = store
+        .read_range(&reference.resource_id, Some(&reference.media_type), 0, 4096)
+        .await?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(
+        body.bytes_base64
+            .context("scale fixture resource bytes missing")?,
+    )?;
+    assert_eq!(bytes, SENTINEL);
     Ok(())
 }
 
@@ -562,10 +448,6 @@ async fn assert_index_plan(path: &std::path::Path) -> Result<()> {
         plan.contains("SEARCH") && plan.contains("history_events") && !plan.contains("SCAN"),
         "event page does not use an index seek: {plan}"
     );
-    ensure!(
-        !plan.contains("history_bodies") && !plan.contains("history_body_chunks"),
-        "event page plan touches body storage: {plan}"
-    );
     db.close().await?;
     Ok(())
 }
@@ -577,9 +459,10 @@ async fn verify_indexed_event_pages(sizes: &[u64]) -> Result<()> {
         let store = HistoryStore::open(&path, THREAD, HistoryLimits::default()).await?;
         store.close().await?;
     }
+    let payload = separate_payload(dir.path())?;
     let mut baseline = None;
     for &size in sizes {
-        seed(&path, i64::try_from(size)?).await?;
+        seed(&path, i64::try_from(size)?, &payload).await?;
         let store = HistoryStore::open(&path, THREAD, HistoryLimits::default()).await?;
         let probe = Probe::install(&store.inner.reader).await?;
         let page = store
@@ -595,7 +478,7 @@ async fn verify_indexed_event_pages(sizes: &[u64]) -> Result<()> {
             )
             .await;
         let work = probe.finish(&store.inner.reader).await?;
-        let page = page.context("history event page failed while body reads were denied")?;
+        let page = page.context("history event page failed with original bytes detached")?;
         let expected_entries = PAGE_ROWS as u64;
         let expected_rows = expected_entries + u64::from(size > expected_entries);
         assert_eq!(page.entries.len() as u64, expected_entries, "{work:?}");
@@ -606,7 +489,6 @@ async fn verify_indexed_event_pages(sizes: &[u64]) -> Result<()> {
             "unexpected SQL: {}",
             work.unexpected_sql
         );
-        assert_eq!(work.denied_reads, 0, "{work:?}");
         assert_eq!(work.page_fullscan_steps, 0, "{work:?}");
         assert!(work.page_vm_steps > 0, "{work:?}");
         assert_eq!(page.entries[0].seq, size);
@@ -618,7 +500,7 @@ async fn verify_indexed_event_pages(sizes: &[u64]) -> Result<()> {
         );
         assert!(
             page.entries.iter().all(|entry| {
-                entry.payload_json == "{\"ref\":\"body\"}"
+                entry.payload_json == payload
                     && !entry
                         .payload_json
                         .as_bytes()
@@ -638,25 +520,12 @@ async fn verify_indexed_event_pages(sizes: &[u64]) -> Result<()> {
             baseline = Some(work.page_vm_steps);
         }
         eprintln!(
-            "Schema27 size={size} page_rows={} statements={} vm_steps={} fullscan=0 denied_body_reads=0",
+            "Schema28 size={size} page_rows={} statements={} vm_steps={} fullscan=0 resource_bytes_detached=1",
             work.page_rows, work.page_statements, work.page_vm_steps
         );
         store.close().await?;
     }
-    let db = schema::connect(&path, true, false).await?;
-    let chunk = db
-        .query_one_raw(statement(
-            "SELECT data FROM history_body_chunks WHERE body_id='body-1'",
-            vec![],
-        ))
-        .await?
-        .context("seeded body chunk missing")?;
-    let bytes: Vec<u8> = chunk.try_get("", "data")?;
-    assert_eq!(
-        bytes, SENTINEL,
-        "scale fixture did not retain a separate body"
-    );
-    db.close().await?;
+    assert_separate_payload(dir.path(), &payload).await?;
     assert_index_plan(&path).await?;
     Ok(())
 }
@@ -696,8 +565,7 @@ async fn assert_timeline_index_plans(path: &std::path::Path) -> Result<()> {
     ensure!(
         plan.contains("idx_events_boundaries")
             && plan.contains("idx_events_work")
-            && !plan.contains("SCAN")
-            && !plan.contains("history_bodies"),
+            && !plan.contains("SCAN"),
         "direct timeline 1-SQL query does not use covering indexes without SCAN: {plan}"
     );
     db.close().await?;
@@ -711,9 +579,10 @@ async fn verify_indexed_timeline_pages(sizes: &[u64]) -> Result<()> {
         let store = HistoryStore::open(&path, THREAD, HistoryLimits::default()).await?;
         store.close().await?;
     }
+    let payload = separate_payload(dir.path())?;
     let mut baseline = None;
     for &size in sizes {
-        seed(&path, i64::try_from(size)?).await?;
+        seed(&path, i64::try_from(size)?, &payload).await?;
         let store = HistoryStore::open(&path, THREAD, HistoryLimits::default()).await?;
         let probe = Probe::install(&store.inner.reader).await?;
         let page = store
@@ -728,7 +597,7 @@ async fn verify_indexed_timeline_pages(sizes: &[u64]) -> Result<()> {
             )
             .await;
         let work = probe.finish(&store.inner.reader).await?;
-        let page = page.context("timeline page failed while body reads were denied")?;
+        let page = page.context("timeline page failed with original bytes detached")?;
         assert!(!page.entries.is_empty(), "{work:?}");
         assert_eq!(
             work.page_statements, 1,
@@ -740,7 +609,6 @@ async fn verify_indexed_timeline_pages(sizes: &[u64]) -> Result<()> {
             "unexpected SQL: {}",
             work.unexpected_sql
         );
-        assert_eq!(work.denied_reads, 0, "{work:?}");
         assert_eq!(work.page_fullscan_steps, 0, "{work:?}");
         assert!(work.page_vm_steps > 0, "{work:?}");
         if let Some(steps) = baseline {
@@ -753,11 +621,12 @@ async fn verify_indexed_timeline_pages(sizes: &[u64]) -> Result<()> {
             baseline = Some(work.page_vm_steps);
         }
         eprintln!(
-            "Schema27 timeline size={size} statements={} vm_steps={} fullscan={} denied_body_reads=0",
+            "Schema28 timeline size={size} statements={} vm_steps={} fullscan={} resource_bytes_detached=1",
             work.page_statements, work.page_vm_steps, work.page_fullscan_steps
         );
         store.close().await?;
     }
+    assert_separate_payload(dir.path(), &payload).await?;
     assert_timeline_index_plans(&path).await?;
     Ok(())
 }
