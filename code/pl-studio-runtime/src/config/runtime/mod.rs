@@ -53,7 +53,7 @@ type NativeModelKey = pl_model::config::AccountModelKey;
 struct RuntimeState {
     native_revision: u64,
     native_tools: watch::Sender<u64>,
-    native_models: BTreeMap<NativeModelKey, watch::Sender<u64>>,
+    native_models: BTreeMap<(NativeModelKey, bool), watch::Sender<u64>>,
     desired: StudioConfig,
     snapshot: ConfigRuntimeSnapshot,
     catalog: ModelCatalogRuntimeSnapshot,
@@ -75,7 +75,8 @@ impl RuntimeState {
         }
         // Images is a shared tool, but its only account dependency is the selected backend.
         // Use the same resolver as Thread assembly and ignore declarations with no usable backend.
-        let image_changed = current.models.accounts != next.models.accounts
+        let accounts_changed = current.models.accounts != next.models.accounts;
+        let image_changed = accounts_changed
             && match (
                 current.models.image_generation_backend(),
                 next.models.image_generation_backend(),
@@ -87,15 +88,15 @@ impl RuntimeState {
         if tools_changed || image_changed {
             self.native_tools.send_modify(|revision| *revision += 1);
         }
-        let before = &current.models;
-        let after = &next.models;
-        self.native_models.retain(|key, updates| {
+        self.native_models.retain(|(key, primary), updates| {
             if updates.receiver_count() == 0 {
                 return false;
             }
-            if let Ok(account) = AccountId::new(key.account_id.clone())
-                && before.accounts.get(&account) != after.accounts.get(&account)
-                && native_model_changed(before, after, account, &key.model_id)
+            if accounts_changed
+                && let Ok(account) = AccountId::new(key.account_id.clone())
+                && (*primary
+                    || current.models.accounts.get(&account) != next.models.accounts.get(&account))
+                && native_model_changed(current, next, account, &key.model_id, *primary)
             {
                 updates.send_modify(|revision| *revision += 1);
             }
@@ -105,10 +106,11 @@ impl RuntimeState {
 }
 
 fn native_model_changed(
-    before: &pl_model::config::AgentModelConfig,
-    after: &pl_model::config::AgentModelConfig,
+    before: &StudioConfig,
+    after: &StudioConfig,
     account_id: AccountId,
     model_id: &str,
+    primary: bool,
 ) -> bool {
     let selector = pl_model::config::ModelRouteConfig {
         account_id,
@@ -117,15 +119,32 @@ fn native_model_changed(
     };
     let role = crate::config::root_agent_route_id();
     match (
-        before.resolve_route(role.clone(), &selector),
-        after.resolve_route(role, &selector),
+        before.models.resolve_route(role.clone(), &selector),
+        after.models.resolve_route(role, &selector),
     ) {
-        (Ok(before), Ok(after)) => {
-            before.endpoint != after.endpoint
-                || before.model != after.model
-                || before.context != after.context
-                || before.billing_context != after.billing_context
+        (Ok(previous), Ok(next)) => {
+            previous.endpoint != next.endpoint
+                || previous.model != next.model
+                || previous.context != next.context
+                || previous.billing_context != next.billing_context
+                || (primary && search_tools_changed(before, after, &previous, &next))
         }
+        (Err(_), Err(_)) => false,
+        _ => true,
+    }
+}
+
+fn search_tools_changed(
+    before: &StudioConfig,
+    after: &StudioConfig,
+    previous: &pl_model::config::ResolvedModelRoute,
+    next: &pl_model::config::ResolvedModelRoute,
+) -> bool {
+    match (
+        crate::agent_host::tools::web_search_plan(before, previous),
+        crate::agent_host::tools::web_search_plan(after, next),
+    ) {
+        (Ok(before), Ok(after)) => !before.same_tool_backends(&after),
         (Err(_), Err(_)) => false,
         _ => true,
     }
@@ -399,6 +418,7 @@ impl ConfigRuntime {
     pub(crate) fn subscribe_native_model(
         &self,
         key: NativeModelKey,
+        primary: bool,
     ) -> ConfigRuntimeResult<watch::Receiver<u64>> {
         let mut state = self.state.write().map_err(|_| config_runtime_poisoned())?;
         state
@@ -406,7 +426,7 @@ impl ConfigRuntime {
             .retain(|_, updates| updates.receiver_count() != 0);
         Ok(state
             .native_models
-            .entry(key)
+            .entry((key, primary))
             .or_insert_with(|| watch::Sender::new(1))
             .subscribe())
     }

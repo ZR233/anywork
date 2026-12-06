@@ -169,8 +169,10 @@ impl NativeModelConfiguration {
         locations: Arc<dyn pl_model::files::LocationResolver>,
     ) -> Result<Self> {
         let mut inputs = vec![config_owner.subscribe_native_tools()?];
-        for key in model_dependency_keys(snapshot)?.into_iter().flatten() {
-            inputs.push(config_owner.subscribe_native_model(key)?);
+        for (index, key) in model_dependency_keys(snapshot)?.into_iter().enumerate() {
+            if let Some(key) = key {
+                inputs.push(config_owner.subscribe_native_model(key, index == 0)?);
+            }
         }
         let inputs = inputs
             .into_iter()

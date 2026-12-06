@@ -44,14 +44,20 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
     let config = &runtime.config_runtime;
     let refresh = &runtime.tool_refresh;
     let tools = config.subscribe_native_tools()?;
-    let unrelated_model = config.subscribe_native_model(ModelKey {
-        account_id: id.to_string(),
-        model_id: "not-in-catalog".into(),
-    })?;
-    let mut effective_model = config.subscribe_native_model(ModelKey {
-        account_id: id.to_string(),
-        model_id: "catalog-gate-model".into(),
-    })?;
+    let unrelated_model = config.subscribe_native_model(
+        ModelKey {
+            account_id: id.to_string(),
+            model_id: "not-in-catalog".into(),
+        },
+        true,
+    )?;
+    let mut effective_model = config.subscribe_native_model(
+        ModelKey {
+            account_id: id.to_string(),
+            model_id: "catalog-gate-model".into(),
+        },
+        true,
+    )?;
     let scanned = || tokio::time::timeout(REFRESH_TIMEOUT, refresh.scanned.notified());
     let generation = config.model_catalog_generation(&id)?;
     scanned().await?;
@@ -609,7 +615,7 @@ async fn unused_account_does_not_supersede_a_prepared_native_catalog() -> anyhow
             account_id: selected.to_string(),
             model_id: "standalone-model".into(),
         };
-        let mut selected_signal = config.subscribe_native_model(model)?;
+        let mut selected_signal = config.subscribe_native_model(model, true)?;
         let before = thread.snapshot().runtime_bundle.revision;
         let (ready, release) = refresh.prepared_pause.arm(&record.id);
         runtime.thread_factory.retry_tool_refresh(&record.id);
@@ -817,6 +823,77 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
             .await?
             .found(pl_tool::image_generation::TOOL_IMAGE_GENERATION)
         );
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    let requests = provider.finish().await;
+    result?;
+    shutdown?;
+    requests?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn independent_search_backend_only_invalidates_the_primary_model_tools() -> anyhow::Result<()>
+{
+    use pl_model::config::{AccountCapabilitySelection, AccountConfig, AccountId};
+
+    let root = tempfile::tempdir()?;
+    let (runtime, mut provider) = discovery_host(&root.path().join("home")).await?;
+    let result = async {
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let project = runtime.open_project(&workspace).await?;
+        let record = runtime.create_thread(&project.id, "Search catalog").await?;
+        let thread = runtime.ensure_thread_owner(&record.id).await?;
+        wait_for_catalog_after(&thread, 1).await?;
+        let config = &runtime.config_runtime;
+        let key = model_dependency_keys(&thread.snapshot())?[0]
+            .clone()
+            .context("primary model")?;
+        let mut primary = config.subscribe_native_model(key.clone(), true)?;
+        let replay = config.subscribe_native_model(key, false)?;
+        let shared = config.subscribe_native_tools()?;
+        let id = AccountId::new("independent-search-fixture")?;
+        let mut search = AccountConfig::deepseek_template();
+        search.base_url = provider.base_url();
+        search.bearer_token = Some("search-fixture".into());
+        let mut capabilities = search.service_capabilities()?;
+        capabilities.web_search.standalone =
+            Some(pl_model::protocol::providers::deepseek::SEARCH_DIALECT);
+        search.capabilities = AccountCapabilitySelection::Explicit(capabilities);
+
+        let tool = pl_tool::search::TOOL_DEEPSEEK_WEB_SEARCH;
+        assert!(
+            !Probe::queue(&mut provider, &[tool])
+                .run(&thread)
+                .await?
+                .found(tool)
+        );
+        for enabled in [true, false] {
+            let before = thread.snapshot().runtime_bundle.revision;
+            config.update(config.read()?.revision, |desired| {
+                let mut next = desired.clone();
+                if enabled {
+                    next.models.accounts.insert(id.clone(), search.clone());
+                } else {
+                    next.models.accounts.remove(&id);
+                }
+                Ok(next)
+            })?;
+            tokio::time::timeout(REFRESH_TIMEOUT, primary.changed()).await??;
+            assert!(!replay.has_changed()?);
+            assert!(!shared.has_changed()?);
+            wait_for_catalog_after(&thread, before).await?;
+            assert_eq!(
+                Probe::queue(&mut provider, &[tool])
+                    .run(&thread)
+                    .await?
+                    .found(tool),
+                enabled
+            );
+        }
         Ok::<_, anyhow::Error>(())
     }
     .await;

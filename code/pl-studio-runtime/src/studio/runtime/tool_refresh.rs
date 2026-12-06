@@ -319,9 +319,11 @@ impl StudioRuntime {
                 };
                 for (index, key) in keys.iter().enumerate() {
                     if key != &model_keys[index] {
-                        subscriptions.models[index] = key
-                            .clone()
-                            .and_then(|key| self.config_runtime.subscribe_native_model(key).ok());
+                        subscriptions.models[index] = key.clone().and_then(|key| {
+                            self.config_runtime
+                                .subscribe_native_model(key, index == 0)
+                                .ok()
+                        });
                     }
                 }
                 model_keys = keys;

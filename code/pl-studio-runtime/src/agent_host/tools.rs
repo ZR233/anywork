@@ -136,7 +136,16 @@ pub(crate) fn web_search(
     config: &crate::StudioConfig,
     route: &pl_model::config::ResolvedModelRoute,
 ) -> anyhow::Result<Vec<Registration>> {
-    let search = pl_tool::search::plan_web_searches(
+    Ok(web_search_plan(config, route)?
+        .build_thread(&config.web_search)?
+        .tools)
+}
+
+pub(crate) fn web_search_plan(
+    config: &crate::StudioConfig,
+    route: &pl_model::config::ResolvedModelRoute,
+) -> crate::Result<pl_tool::search::WebSearchPlans> {
+    pl_tool::search::plan_web_searches(
         &config.models,
         route,
         &config.web_search,
@@ -144,9 +153,7 @@ pub(crate) fn web_search(
             enabled: config.deepseek_web_search.enabled,
             fetch_enabled: config.deepseek_web_search.fetch_enabled,
         },
-    )?
-    .build_thread(&config.web_search)?;
-    Ok(search.tools)
+    )
 }
 
 pub(crate) fn image_generation(

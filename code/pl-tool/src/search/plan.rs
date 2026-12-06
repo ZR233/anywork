@@ -31,7 +31,7 @@ pub enum WebSearchAvailability {
 }
 
 /// 已解析且可直接创建 standalone 客户端的 backend。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WebSearchBackend {
     pub account_id: AccountId,
     pub endpoint: ProtocolEndpoint,
@@ -81,6 +81,12 @@ pub struct WebSearchPlans {
 }
 
 impl WebSearchPlans {
+    /// Compare the actual tool bindings, without treating display-only availability as input.
+    pub fn same_tool_backends(&self, other: &Self) -> bool {
+        self.openai.backend == other.openai.backend
+            && self.deepseek.backend == other.deepseek.backend
+    }
+
     pub(super) fn plans(&self) -> [&WebSearchPlan; 2] {
         [&self.openai, &self.deepseek]
     }
