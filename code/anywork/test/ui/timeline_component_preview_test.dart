@@ -15,6 +15,7 @@ import 'package:anywork/src/features/conversation/timeline/widgets/conversation_
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_children_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_range_view.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/shared/studio_badges.dart';
 import 'package:anywork/src/shared/studio_markdown.dart';
@@ -610,9 +611,7 @@ void main() {
   ) async {
     await tester.pumpWidget(timelineContentWindowPreview());
     await tester.pumpAndSettle();
-    final disclosure = find.byKey(
-      StudioDriverKeys.timelineContentOpen('preview-deferred', 'payload'),
-    );
+    final disclosure = find.byType(TimelineResourceRangeView);
     expect(disclosure, findsOneWidget);
     final tile = find.descendant(
       of: disclosure,
@@ -626,20 +625,25 @@ void main() {
       return ExpansibleController.of(tester.element(title));
     }
 
-    expect(controller().isExpanded, isTrue);
     final copy = find.byKey(
-      StudioDriverKeys.timelineContentCopyWindow('preview-deferred', 'payload'),
+      StudioDriverKeys.timelineContentCopyWindow('preview-deferred', 'text'),
     );
+    final heading = find.text('查看正文');
+    expect(controller().isExpanded, isFalse);
+    expect(copy, findsNothing);
+    await tester.tap(heading);
+    await tester.pumpAndSettle();
+    expect(controller().isExpanded, isTrue);
     expect(copy, findsOneWidget);
     expect(
       find.descendant(of: copy, matching: find.byIcon(Icons.copy_rounded)),
       findsOneWidget,
     );
-    await tester.tap(find.text('按需查看原文 · 196608 字节'));
+    await tester.tap(heading);
     await tester.pumpAndSettle();
     expect(controller().isExpanded, isFalse);
     expect(copy, findsNothing);
-    await tester.tap(find.text('按需查看原文 · 196608 字节'));
+    await tester.tap(heading);
     await tester.pumpAndSettle();
     expect(controller().isExpanded, isTrue);
     expect(copy, findsOneWidget);
@@ -668,7 +672,9 @@ void main() {
     expect(copy(4), findsOneWidget);
     expect(find.byIcon(Icons.copy_rounded), findsNWidgets(2));
     expect(find.text('复制'), findsNothing);
-    expect(find.bySemanticsLabel('复制'), findsNWidgets(2));
+    final copyLabel = MaterialLocalizations.of(tester.element(userCopy))
+        .copyButtonLabel;
+    expect(find.byTooltip(copyLabel), findsNWidgets(2));
   });
 
   testWidgets(
@@ -770,7 +776,13 @@ void main() {
       conversationLiveStatusMemberDetailsExpandedPreview(),
     );
     await tester.pump();
-    expect(find.textContaining('[stderr] error:'), findsOneWidget);
+    expect(
+      find.textContaining(
+        'Analysis failed: missing required parameter',
+        findRichText: true,
+      ),
+      findsOneWidget,
+    );
     expect(
       find.textContaining('WorkGroupMemberRegistry 匹配分派表', findRichText: true),
       findsOneWidget,

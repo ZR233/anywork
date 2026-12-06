@@ -229,7 +229,19 @@ void main() {
       final menu = find.byKey(StudioDriverKeys.threadMenu(fixture.thread.id));
       Finder menuTrigger() =>
           find.descendant(of: menu, matching: find.byType(IconButton));
-      await tester.tap(menuTrigger());
+      Future<void> openThreadMenu() async {
+        final trigger = menuTrigger().hitTestable();
+        await scene.until(
+          () => trigger.evaluate().length == 1,
+          'thread menu trigger receives pointer events',
+        );
+        await pointer.moveTo(tester.getCenter(trigger));
+        await tester.pump();
+        await pointer.down(tester.getCenter(trigger));
+        await pointer.up();
+      }
+
+      await openThreadMenu();
       final renameAction = find
           .byKey(StudioDriverKeys.renameThread(fixture.thread.id))
           .hitTestable();
@@ -256,7 +268,7 @@ void main() {
 
       await pointer.moveTo(tester.getCenter(threadRow));
       await tester.pump();
-      await tester.tap(menuTrigger());
+      await openThreadMenu();
       final archiveAction = find
           .byKey(StudioDriverKeys.archiveThread(fixture.thread.id))
           .hitTestable();
@@ -510,7 +522,7 @@ void main() {
         await pointer.moveTo(tester.getCenter(threadRow));
         await tester.pump();
 
-        await tester.tap(menuTrigger());
+        await openThreadMenu();
         final deleteAction = find
             .byKey(StudioDriverKeys.deleteThread(deletedThreadId))
             .hitTestable();
