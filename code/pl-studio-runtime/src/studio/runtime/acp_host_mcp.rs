@@ -442,11 +442,11 @@ impl HostMcp {
         )?;
         self.program_owner = Some(program_owner.clone());
         if let Some(history) = history {
-            // Host MCP is prepared before the peer opens and the member is published.
-            // Its reserved workspace already owns the resource store for this Thread.
+            // Initial opens own the prepared resource store before the catalog publishes the
+            // member. Program history and tool results use that same resource store.
             let resources = workspace
                 .as_ref()
-                .context("ACP Program workspace is unavailable")?
+                .context("ACP Program workspace resources are unavailable")?
                 .binding
                 .store
                 .clone();

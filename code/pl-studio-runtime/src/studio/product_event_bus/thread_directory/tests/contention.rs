@@ -102,6 +102,29 @@ async fn update_uses_the_request_baseline_not_a_later_runtime_row() -> Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn child_metadata_resolves_the_root_by_session_and_agent_identity() -> Result<()> {
+    let mut root = row("root-thread", "p1", 1);
+    root.session_id = "session".into();
+    root.agent_id = "root-agent".into();
+    let mut child = row("child-thread", "p1", 2);
+    child.session_id.clone_from(&root.session_id);
+    child.agent_id = "child-agent".into();
+    child.parent_agent_id = Some(root.agent_id.clone());
+    let (_temp, events) = fixture(vec![root, child], vec![]).await?;
+
+    let child = events.read_thread_metadata("child-thread", "test")?;
+    assert_eq!(child.root_thread_id.as_deref(), Some("root-thread"));
+    assert_eq!(child.row.unwrap().session_id, "session");
+    let root = events.read_thread_metadata("root-thread", "test")?;
+    assert_eq!(root.root_thread_id.as_deref(), Some("root-thread"));
+    let missing = events.read_thread_metadata("missing", "test")?;
+    assert!(missing.root_thread_id.is_none());
+    assert!(missing.row.is_none());
+    events.writer.shutdown().await?;
+    Ok(())
+}
+
 async fn closing_child() -> Result<(tempfile::TempDir, ProductEventBus, AgentCloseRecord)> {
     let root = row("root", "p1", 1);
     let mut child = row("child", "p1", 2);

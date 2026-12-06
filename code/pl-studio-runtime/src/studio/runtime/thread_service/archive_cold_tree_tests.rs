@@ -19,6 +19,7 @@ use crate::{StudioHostKind, StudioRuntimeOptions};
 
 const LEGACY_ROUTE: &str = r#"{"provider":"deepseek","model":"deepseek-flash","effort":"high"}"#;
 const SCHEMA_27_MIGRATION: &str = "m20261125_000027_boundary_role_and_sparse_indexes";
+const SCHEMA_28_MIGRATION: &str = "m20261126_000028_resource_references";
 
 #[tokio::test]
 async fn archive_cold_tree_prepares_legacy_checkpoints_without_execution() -> Result<()> {
@@ -152,7 +153,7 @@ async fn archive_cold_tree_prepares_legacy_checkpoints_without_execution() -> Re
                     2
                 );
             }
-            assert_schema26(&session.history_database()).await?;
+            assert_current_history_schema(&session.history_database()).await?;
             let files = SessionFiles::new(&thread.id);
             assert!(!session.temp_dir().exists());
             assert!(!workspace.join(files.temp()).exists());
@@ -298,7 +299,7 @@ async fn seed_schema24_checkpoint(
     Ok(())
 }
 
-async fn assert_schema26(path: &Path) -> Result<()> {
+async fn assert_current_history_schema(path: &Path) -> Result<()> {
     let db = open_history(path).await?;
     let version = db
         .query_one_raw(Statement::from_string(
@@ -306,20 +307,23 @@ async fn assert_schema26(path: &Path) -> Result<()> {
             "SELECT schema_version FROM history_store_meta WHERE singleton=1",
         ))
         .await?
-        .context("schema 26 identity")?
+        .context("current History schema identity")?
         .try_get::<i64>("", "schema_version")?;
-    assert_eq!(version, 27, "cold read must reach Schema 27");
-    let migration = db
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Sqlite,
-            "SELECT version FROM seaql_migrations WHERE version=?",
-            vec![SCHEMA_27_MIGRATION.into()],
-        ))
-        .await?;
-    assert!(
-        migration.is_some(),
-        "Schema 27 migration {SCHEMA_27_MIGRATION} must be recorded"
+    assert_eq!(
+        version,
+        i64::from(crate::history::HISTORY_SCHEMA_VERSION),
+        "cold read must reach the current History schema",
     );
+    for version in [SCHEMA_27_MIGRATION, SCHEMA_28_MIGRATION] {
+        let migration = db
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "SELECT version FROM seaql_migrations WHERE version=?",
+                vec![version.into()],
+            ))
+            .await?;
+        assert!(migration.is_some(), "migration {version} must be recorded");
+    }
     db.close().await?;
     Ok(())
 }

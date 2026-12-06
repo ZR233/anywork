@@ -1503,15 +1503,19 @@ mod refresh_tests {
         factory.bind_resource_scope(id, resources)?;
         let connector = factory.services.mcp_connector.clone();
         let runtime = McpRuntime::new(connector);
-        let owner = standalone_mcp_owner(
-            id.into(),
-            ProducerLifetime::native(Arc::new(ThreadToolLifetime::default())),
+        let owner = ThreadMcpOwner::new(
+            OwnerMembership::native(
+                id.into(),
+                Arc::new(ThreadToolLifetime::default()),
+                factory.mcp_index.observation(id),
+            ),
             scope,
             root.into(),
             None,
             runtime.handle(),
             BTreeMap::new(),
         );
+        factory.mcp_index.register(&owner);
         resources.mcp.attach(&owner);
         Ok(owner)
     }
@@ -1530,7 +1534,9 @@ mod refresh_tests {
             temp.path(),
         )?;
         let product_events = &fixture.factory.services.product_events;
-        let mut events = product_events.subscribe_internal();
+        let mut events = product_events.subscribe_topic(&crate::StudioProductTopic::ThreadMcp {
+            thread_id: owner.thread_id.clone(),
+        });
         let generation = owner.read_snapshot().generation;
         let refresh = owner.update_snapshot(product_events, true);
         tokio::pin!(refresh);
@@ -1546,7 +1552,7 @@ mod refresh_tests {
         assert_eq!(owner.read_snapshot().generation, generation);
         assert!(matches!(
             events.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            Err(crate::ProductTopicTryRecvError::Empty)
         ));
 
         tokio::time::timeout(
@@ -2774,15 +2780,20 @@ pub(crate) mod tests {
         server.server.bearer_token = Some(MCP_KEY.to_owned());
         let servers = BTreeMap::from([(server.id.clone(), server)]);
         let lifetime = Arc::new(ThreadToolLifetime::default());
-        let owner = standalone_mcp_owner(
-            "early-close-member".into(),
-            ProducerLifetime::native(lifetime.clone()),
+        let id = "early-close-member";
+        let owner = ThreadMcpOwner::new(
+            OwnerMembership::native(
+                id.into(),
+                lifetime.clone(),
+                factory.mcp_index.observation(id),
+            ),
             McpScope::Host,
             root.to_owned(),
             None,
             mcp.handle(),
             servers.clone(),
         );
+        factory.mcp_index.register(&owner);
         owner
             .runtime
             .reconcile(
@@ -2857,7 +2868,11 @@ pub(crate) mod tests {
         // Hold the real MCP command boundary, not a parallel close model. Releasing it lets
         // the early MCP task advance only after session close has entered its shared run.
         let command_gate = owner.command_lock.lock().await;
-        let mut events = factory.services.product_events.subscribe_internal();
+        let mut events = factory.services.product_events.subscribe_topic(
+            &crate::StudioProductTopic::ThreadMcp {
+                thread_id: owner.thread_id.clone(),
+            },
+        );
         assert!(runtime.fence_exit_admission().await.is_empty());
         assert!(lifetime.cancellation.is_cancelled());
         let first = owner

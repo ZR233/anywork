@@ -677,6 +677,12 @@ void main() {
         expect(divider, findsOneWidget);
         expect(displayedPlan(), isEmpty);
         expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        expect(
+          find.byWidgetPredicate(
+            (widget) => widget is StudioMarkdown && widget.text == pending,
+          ),
+          findsNothing,
+        );
         expect(find.descendant(of: sidebar, matching: approve), findsNothing);
 
         await tester.tap(revisedCard);

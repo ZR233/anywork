@@ -1038,12 +1038,11 @@ void main() {
       await tester.ensureVisible(phases);
       await tester.pumpAndSettle();
       await tester.tap(phases.hitTestable());
+      final firstStage = find.text('{"text":"first-stage-value"}');
+      final secondStage = find.text('{"text":"second-stage-value"}');
       await pumpClientUntil(
         tester,
-        () => find
-            .text('{"text":"first-stage-value"}', findRichText: true)
-            .evaluate()
-            .isNotEmpty,
+        () => firstStage.evaluate().isNotEmpty,
         'first original stage',
       );
       final nextPhase = find.text('Next page');
@@ -1053,20 +1052,14 @@ void main() {
       await tester.tap(nextPhase.hitTestable());
       await pumpClientUntil(
         tester,
-        () => find
-            .text('{"text":"second-stage-value"}', findRichText: true)
-            .evaluate()
-            .isNotEmpty,
+        () => secondStage.evaluate().isNotEmpty,
         'next original stage',
       );
       expect(
         find.text('Stable finished body', findRichText: true),
         findsOneWidget,
       );
-      expect(
-        find.text('{"text":"first-stage-value"}', findRichText: true),
-        findsNothing,
-      );
+      expect(firstStage, findsNothing);
       expect(feed.detailRequests.map((request) => request.$2), [
         null,
         null,

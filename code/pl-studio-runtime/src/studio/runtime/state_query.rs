@@ -1,6 +1,9 @@
 use anyhow::Result;
 
-use crate::{StudioSkillsStateSnapshot, StudioStateSnapshot, StudioThreadDirectoryPage};
+use crate::{
+    StudioBootstrapSnapshot, StudioSkillsStateSnapshot, StudioStateSnapshot,
+    StudioThreadDirectoryPage,
+};
 
 use super::StudioRuntime;
 
@@ -9,7 +12,7 @@ const STATE_THREAD_PAGE_LIMIT: usize = 50;
 impl StudioRuntime {
     /// Explicit full-state request used by the public HTTP compatibility endpoint.
     pub async fn read_state(&self) -> Result<StudioStateSnapshot> {
-        let mut snapshot = self.read_state_snapshot(true).await?;
+        let mut snapshot = self.read_state_snapshot().await?;
         let directory = self
             .agent_facility
             .product_events
@@ -27,12 +30,30 @@ impl StudioRuntime {
         Ok(snapshot)
     }
 
-    /// Desktop bootstrap leaves costs and detailed persistence reads to active topic leases.
-    pub async fn read_bootstrap_state(&self) -> Result<StudioStateSnapshot> {
-        self.read_state_snapshot(false).await
+    /// Start with navigation, configuration and recovery facts required by the shell.
+    pub async fn read_bootstrap_state(&self) -> Result<StudioBootstrapSnapshot> {
+        let events = &self.agent_facility.product_events;
+        let settings_config = self
+            .config_runtime
+            .with_consistent_snapshot(|settings, _| {
+                super::settings_api::read_settings_config_state(&self.acp_accounts, settings)
+            })??;
+        Ok(StudioBootstrapSnapshot {
+            owner_epoch: self.owner_epoch.clone(),
+            runtime: self.runtime_snapshot().await?,
+            project_directory: events.read_project_directory().await?,
+            thread_directory: events
+                .read_thread_directory_page(None, STATE_THREAD_PAGE_LIMIT)
+                .await?,
+            settings_config,
+            recovery: crate::StudioRecoveryStateSnapshot {
+                state: self.recovery.state(),
+            },
+            persistence: self.read_persistence_state(),
+        })
     }
 
-    async fn read_state_snapshot(&self, include_queue: bool) -> Result<StudioStateSnapshot> {
+    async fn read_state_snapshot(&self) -> Result<StudioStateSnapshot> {
         let runtime = self.runtime_snapshot().await?;
         let project_directory = self
             .agent_facility
@@ -64,23 +85,20 @@ impl StudioRuntime {
                 ));
             }
         }
-        let (persistence, persistence_queue) = if include_queue {
-            self.agent_facility
-                .product_events
-                .persistence_writer()
-                .with_state_snapshot(|directory| {
-                    let (thread, queue) = self
-                        .store
-                        .thread_persistence()
-                        .diagnostic_cut(self.store.calls());
-                    (
-                        super::product_subscription::persistence_health(directory.clone(), thread),
-                        Some(queue),
-                    )
-                })
-        } else {
-            (self.read_persistence_state(), None)
-        };
+        let (persistence, persistence_queue) = self
+            .agent_facility
+            .product_events
+            .persistence_writer()
+            .with_state_snapshot(|directory| {
+                let (thread, queue) = self
+                    .store
+                    .thread_persistence()
+                    .diagnostic_cut(self.store.calls());
+                (
+                    super::product_subscription::persistence_health(directory.clone(), thread),
+                    Some(queue),
+                )
+            });
         Ok(StudioStateSnapshot {
             owner_epoch: self.owner_epoch.clone(),
             runtime,

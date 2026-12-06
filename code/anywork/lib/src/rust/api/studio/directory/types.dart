@@ -123,15 +123,18 @@ class BridgeThreadMetadataFrame {
   final String threadId;
   final BridgeResourceStamp stamp;
   final BridgeSessionDirectoryRow? row;
+  final String? rootThreadId;
 
   const BridgeThreadMetadataFrame({
     required this.threadId,
     required this.stamp,
     this.row,
+    this.rootThreadId,
   });
 
   @override
-  int get hashCode => threadId.hashCode ^ stamp.hashCode ^ row.hashCode;
+  int get hashCode =>
+      threadId.hashCode ^ stamp.hashCode ^ row.hashCode ^ rootThreadId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -140,5 +143,6 @@ class BridgeThreadMetadataFrame {
           runtimeType == other.runtimeType &&
           threadId == other.threadId &&
           stamp == other.stamp &&
-          row == other.row;
+          row == other.row &&
+          rootThreadId == other.rootThreadId;
 }

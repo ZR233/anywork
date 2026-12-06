@@ -15,6 +15,7 @@ use std::{
 
 const ACCOUNT: &str = "sidebar-fixture";
 const MODEL: &str = "fixture-model";
+const SESSIONS_PER_RUNTIME: usize = 250;
 
 fn config(home: &Path) -> Result<ConfigStore> {
     let store = ConfigStore::new(ConfigPaths::from_config_dir(home));
@@ -73,7 +74,7 @@ async fn seed(output: &Path, count: usize, interrupt: &Receiver<()>) -> Result<(
         ..StudioRuntimeOptions::desktop()
     };
     options.skill_search.include_default_user_dir = false;
-    let runtime = Box::pin(StudioRuntime::initialize(options)).await?;
+    let mut runtime = Box::pin(StudioRuntime::initialize(options.clone())).await?;
     let seeded = async {
         let primary = output.join("primary-project");
         fs::create_dir(&primary)?;
@@ -99,6 +100,13 @@ async fn seed(output: &Path, count: usize, interrupt: &Receiver<()>) -> Result<(
         let mut pinned = Vec::new();
         for index in 0..count {
             ensure!(interrupt.try_recv().is_err(), "sidebar profile fixture was interrupted");
+            if index > 0 && index % SESSIONS_PER_RUNTIME == 0 {
+                // Finish persistence and release this batch's runtime owners before opening
+                // the same isolated data for the next batch.
+                stop_seed_runtime(&runtime).await?;
+                runtime = Box::pin(StudioRuntime::initialize(options.clone())).await?;
+                eprintln!("resumed fixture generation after {index} sessions");
+            }
             let workspace = match index % 10 {
                 0 => &standalone.id,
                 1..=4 => &projects[(index / 10 * 4 + index % 10 - 1) % separate_count].id,
@@ -134,9 +142,9 @@ async fn seed(output: &Path, count: usize, interrupt: &Receiver<()>) -> Result<(
         }
         Ok::<_, anyhow::Error>((primary.id, pinned, raw_counts))
     }.await;
-    let stopped = runtime.shutdown_runtime().await?;
-    ensure!(stopped.state.is_stopped(), "runtime did not fully stop");
+    let stopped = stop_seed_runtime(&runtime).await;
     let (primary_id, pinned, counts) = seeded?;
+    stopped?;
     let total: u64 = counts
         .iter()
         .map(|count| count["threads"].as_u64().unwrap_or(0))
@@ -155,6 +163,12 @@ async fn seed(output: &Path, count: usize, interrupt: &Receiver<()>) -> Result<(
             &serde_json::json!({"sessions": count, "directory": counts, "pinned": pinned}),
         )?,
     )?;
+    Ok(())
+}
+
+async fn stop_seed_runtime(runtime: &StudioRuntime) -> Result<()> {
+    let stopped = runtime.shutdown_runtime().await?;
+    ensure!(stopped.state.is_stopped(), "runtime did not fully stop");
     Ok(())
 }
 

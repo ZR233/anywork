@@ -365,7 +365,7 @@ final class SidebarSelectedRootThreadIdProvider
 }
 
 String _$sidebarSelectedRootThreadIdHash() =>
-    r'4a1c6aafa117293e83191d2ae81562ba9ae5f2bf';
+    r'b06d364b99ce5e2a4b72f4c44907b37a8e858cb6';
 
 @ProviderFor(sidebarRecoveryIssue)
 final sidebarRecoveryIssueProvider = SidebarRecoveryIssueFamily._();
@@ -589,7 +589,7 @@ final class HeaderViewProvider
   }
 }
 
-String _$headerViewHash() => r'a8e9ea687b675aeae8eba6060a53f8f24d04b44c';
+String _$headerViewHash() => r'862c32075ec9ad7508f1a6e834ff076f56013251';
 
 /// 目的地会话的输入区事实。草稿仍由 interaction 域覆盖；这里只提供 canonical 会话。
 ///
@@ -670,7 +670,7 @@ final class ConversationWorkspaceProvider
 }
 
 String _$conversationWorkspaceHash() =>
-    r'97dd2165f4a4d424985156842adc7c0d16c481b0';
+    r'a3c12e554bbb3b07503cfbef2a4a8247ee59f649';
 
 /// 目的地会话的输入区事实。草稿仍由 interaction 域覆盖；这里只提供 canonical 会话。
 ///

@@ -1155,9 +1155,9 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     use pl_studio_runtime::{
         ChatTerminalOutcome, EventBodyV4, EventV4, ExecutionOutcome, ExportedBlobV4,
         ExportedContentV4, HistoryEntityState, ResultOutcome, ResultV4, RunManifestV4,
+        history::{HISTORY_PROTOCOL_VERSION, HistoryDemand},
     };
 
-    const CHILD_INPUT: &str = "child-export-input";
     const SKILL: &str = "cli-export-skill";
     const MARKER: &str = "CLI_EXPORT_SKILL_BODY";
     const READ_SKILL: &str = r#"
@@ -1186,6 +1186,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             .map(|line| serde_json::from_str(line).map_err(Into::into))
             .collect()
     }
+    let child_input = format!("child-export-input {}", "C".repeat(32 * 1024));
     let huge_answer = format!("root finished {}\n", "L".repeat(320 * 1024));
 
     let child_stage = ReplyStage::new();
@@ -1193,7 +1194,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     let child = FixtureServer::start(vec![
         Step::prompt(
             Protocol::ResponsesHttp,
-            CHILD_INPUT,
+            child_input.as_str(),
             0,
             native_tool(
                 "discover_tools",
@@ -1253,7 +1254,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                 json!({
                     "profileId": "cli_child",
                     "taskSummary": "check child export",
-                    "message": CHILD_INPUT
+                    "message": child_input
                 }),
             ),
         ),
@@ -1487,7 +1488,8 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     let mut sealed_threads = 0usize;
     let mut seen_run_sealed = false;
     let mut seen_child_spawn = false;
-    let mut seen_child_input = false;
+    let mut child_history_input = None;
+    let mut seen_root_input = false;
     let mut seen_spawn_completion = false;
 
     let spawn_call = events
@@ -1561,36 +1563,55 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             } => {
                 let contents = read_contents_manifest(&export_dir, contents_manifest)?;
                 let p_bytes = std::fs::read(export_dir.join(&payload.path))?;
-                assert_eq!(p_bytes.len() as u64, payload.byte_length);
-                assert_eq!(
-                    pl_studio_runtime::export_sha256_hex(&p_bytes),
-                    payload.sha256
-                );
-                let canonical: Value = serde_json::from_slice(&p_bytes)?;
-                let inline_text = canonical["text"].as_str();
-                if ev.thread_id.as_ref() == Some(child_thread)
+                let document: Value = serde_json::from_slice(&p_bytes)?;
+                let is_child_input = ev.thread_id.as_ref() == Some(child_thread)
                     && matches!(
                         header.event.source,
                         Some(pl_studio_runtime::ChatSourceId::InboxMessage { .. })
-                    )
-                {
+                    );
+                if is_child_input {
                     assert_eq!(atom.entity_kind, pl_studio_runtime::ChatAtomKind::Text);
                     assert_eq!(
                         atom.text_channel,
                         Some(pl_studio_runtime::ThreadTextChannel::ParentAgent)
                     );
+                    let body = contents
+                        .iter()
+                        .find(|content| content.json_pointer == "/text")
+                        .context("child input history reference must have an exported body")?;
+                    assert_eq!(body.role, Some(pl_studio_runtime::ChatContentRole::Body));
+                    assert_eq!(document["text"], serde_json::to_value(&body.resource_ref)?);
                     assert_eq!(
-                        inline_text,
-                        Some(CHILD_INPUT),
-                        "child task body must be preserved in the canonical input"
+                        std::fs::read(export_dir.join(&body.path))?,
+                        child_input.as_bytes()
                     );
-                    seen_child_input = true;
-                } else {
-                    assert_ne!(
-                        inline_text,
-                        Some(CHILD_INPUT),
+                    child_history_input = Some((
+                        ev.source
+                            .history_event_id
+                            .clone()
+                            .context("child input event identity")?,
+                        p_bytes.clone(),
+                        body.resource_ref.clone(),
+                    ));
+                }
+                if !is_child_input && atom.entity_kind == pl_studio_runtime::ChatAtomKind::Text {
+                    assert!(
+                        !document["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(child_input.as_str())),
                         "child task body must not be exported as model output or in another thread"
                     );
+                }
+                if ev.thread_id.as_ref() == Some(parent_thread)
+                    && atom.text_channel == Some(pl_studio_runtime::ThreadTextChannel::User)
+                {
+                    assert_eq!(document["text"].as_str(), Some(PROMPT));
+                    assert!(
+                        contents
+                            .iter()
+                            .all(|content| content.json_pointer != "/text")
+                    );
+                    seen_root_input = true;
                 }
                 if ev.thread_id.as_ref() == Some(parent_thread)
                     && let Some(tool) = &atom.tool
@@ -1602,6 +1623,11 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                     seen_spawn_completion |=
                         tool.name == "spawn_agent" && tool.call_id == spawn_call;
                 }
+                assert_eq!(p_bytes.len() as u64, payload.byte_length);
+                assert_eq!(
+                    pl_studio_runtime::export_sha256_hex(&p_bytes),
+                    payload.sha256
+                );
                 for content in contents {
                     let c_bytes = std::fs::read(export_dir.join(&content.path))?;
                     assert_eq!(c_bytes.len() as u64, content.byte_length);
@@ -1609,11 +1635,21 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                         pl_studio_runtime::export_sha256_hex(&c_bytes),
                         content.sha256
                     );
+
+                    if !is_child_input
+                        && atom.entity_kind == pl_studio_runtime::ChatAtomKind::Text
+                        && content.json_pointer == "/text"
+                    {
+                        assert!(
+                            !String::from_utf8_lossy(&c_bytes).contains(child_input.as_str()),
+                            "externalized child task body must not be exported as model output or in another thread"
+                        );
+                    }
                     if content.byte_length > 256 * 1024 {
                         assert_eq!(c_bytes, huge_answer.as_bytes());
                         assert_eq!(content.resource_ref.byte_len(), content.byte_length);
                         assert_eq!(
-                            canonical.pointer(&content.json_pointer),
+                            document.pointer(&content.json_pointer),
                             Some(&serde_json::to_value(&content.resource_ref)?),
                             "externalized content must refer to the same resource as its canonical slot"
                         );
@@ -1647,7 +1683,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     assert!(seen_agents >= 2, "expected root + child agents");
     assert!(seen_child_spawn, "expected child spawnToolCallId");
     assert!(
-        seen_child_input,
+        child_history_input.is_some(),
         "expected original parent-to-child input; completions={:?}",
         events
             .iter()
@@ -1658,6 +1694,45 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             })
             .collect::<Vec<_>>()
     );
+    assert!(seen_root_input, "expected original inline user input");
+    let (child_event_id, exported_payload, child_body) =
+        child_history_input.context("child input history")?;
+    let runtime = pl_studio_runtime::StudioRuntime::initialize(
+        pl_studio_runtime::StudioRuntimeOptions::cli(Some(environment.home.clone())),
+    )
+    .await?;
+    let committed = async {
+        let child_thread = child_thread.as_str();
+        let reader = runtime
+            .open_history_reader(child_thread, HISTORY_PROTOCOL_VERSION)
+            .await?;
+        let event = reader
+            .read_event(
+                child_event_id,
+                HistoryDemand {
+                    max_rows: 1,
+                    max_bytes: 1024 * 1024,
+                },
+            )
+            .await;
+        reader.close().await;
+        let event = event?;
+        let body = runtime
+            .read_resource_window(child_thread, child_body.id(), 0, 64 * 1024)
+            .await?;
+        Ok::<_, anyhow::Error>((event, body))
+    }
+    .await;
+    runtime.shutdown_runtime().await?;
+    let (committed, body) = committed?;
+    assert!(matches!(
+        committed.source,
+        Some(pl_studio_runtime::ChatSourceId::InboxMessage { .. })
+    ));
+    assert_eq!(committed.payload_json.as_bytes(), exported_payload);
+    assert_eq!(body.text.as_deref(), Some(child_input.as_str()));
+    assert_eq!(body.total_bytes, child_body.byte_len());
+    assert!(body.eof);
     assert!(
         seen_spawn_completion,
         "expected the completed nested spawn observation"

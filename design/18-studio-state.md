@@ -24,7 +24,11 @@ Studio 遵循命令查询分离原则：查询只读取所有者已发布的权�
 
 ### 启动聚合快照与会话工作区状态
 
-服务端启动快照聚合 `projectDirectory`、`threadDirectory`、`agentDirectory`、`modeCatalog`、`settings`、`recovery`、MCP/LSP、模型目录、根会话费用、`agentProfiles`、持久化队列与更新器（`updater`）状态。会话工作区（`ThreadWorkspace`）的当前状态、待处理交互、`ThreadRuntimeView`、工作流和 Plan 投影来自 Current；History 页面与正文不进入工作区轻量状态。客户端只用聚合快照做一次性 typed bootstrap 并拆入各自只读模型，正常命令成功后不重读聚合状态。每个运行实例拥有独立 `owner epoch`，引导快照与 ResourceStamp 引用同一 epoch。
+桌面启动只读取运行实例身份、就绪状态、项目目录、会话目录首窗口、设置配置、恢复提示和轻量持久化健康。会话元数据随同一切面提供所属会话的根 Thread 身份。可见会话的成员目录按 SessionId 建立基线及定向订阅，模式目录和更新由各自消费者订阅。模型目录按选择器需求读取，MCP、LSP、Skills、Profiles 和机器人由可见设置范围及各自实际消费者取得。选择项目本身不会订阅 Skills。HTTP 完整状态保留显式组合查询，只有请求该接口时才组装各项目 Skills、完整诊断及费用等领域信息。命令和订阅重连通过各自领域契约推进，成功后无需重读启动快照。每个运行实例的启动快照与 ResourceStamp 引用同一个所有者代次。
+
+会话工作区（`ThreadWorkspace`）的当前状态、待处理交互、`ThreadRuntimeView`、工作流和 Plan 投影来自 Current。History 页面与正文按需读取。
+
+产品状态运行时没有混合广播。会话成员主题登记变更信号后，只从目录索引读取该会话的成员及读切面。只有实际涉及该会话的写入唤醒订阅。统计按智能体分组与 HTTP 显式全目录查询可以读取完整目录。全目录主题也先登记信号再读，多个提交可合并为最新一帧。Rust 公开的底层类型化值接收器仍支持逐帧读取，只有该接口持有订阅时才建立对应的历史切面租约。
 
 模型统计由独立观察端口交付，不属于启动聚合快照。FRB 会话页面从 `ConversationFeed` 观察元数据；HTTP 另有单会话快照查询，冷态可读取目录、已保存 Current、历史元数据及已提交用量，不激活执行 owner。正文和工作组成员按需查询，不进入该快照。
 

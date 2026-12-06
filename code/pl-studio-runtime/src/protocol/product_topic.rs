@@ -27,6 +27,9 @@ pub enum StudioProductTopic {
     ProjectDirectory,
     ThreadDirectory,
     AgentDirectory,
+    SessionAgents {
+        session_id: String,
+    },
     SettingsConfig,
     ModelCatalog,
     Recovery,
@@ -77,6 +80,9 @@ impl StudioProductTopic {
             Self::McpCatalog {
                 scope: crate::McpScope::Ssh { ssh_alias },
             } if ssh_alias.trim().is_empty() => Err(scope_error("mcpCatalog", "sshAlias")),
+            Self::SessionAgents { session_id } if session_id.trim().is_empty() => {
+                Err(scope_error("sessionAgents", "sessionId"))
+            }
             Self::ThreadMcp { thread_id } if thread_id.trim().is_empty() => {
                 Err(scope_error("threadMcp", "threadId"))
             }
@@ -102,6 +108,9 @@ impl StudioProductTopic {
             StudioProductEventKind::ProjectDirectoryChanged(_) => Self::ProjectDirectory,
             StudioProductEventKind::ThreadDirectoryChanged(_) => Self::ThreadDirectory,
             StudioProductEventKind::AgentDirectoryChanged(_) => Self::AgentDirectory,
+            StudioProductEventKind::SessionAgentsChanged(state) => Self::SessionAgents {
+                session_id: state.session_id.clone(),
+            },
             StudioProductEventKind::SettingsConfigStateChanged(_) => Self::SettingsConfig,
             StudioProductEventKind::ModelCatalogStateChanged(_) => Self::ModelCatalog,
             StudioProductEventKind::RecoveryStateChanged(_) => Self::Recovery,
@@ -161,6 +170,7 @@ pub enum StudioProductBaselineState {
     ProjectDirectory(Box<StudioProjectDirectoryState>),
     ThreadDirectory(Box<StudioThreadDirectoryPage>),
     AgentDirectory(Box<StudioAgentDirectoryState>),
+    SessionAgents(Box<crate::StudioSessionAgentsState>),
     SettingsConfig(Box<StudioSettingsConfigStateSnapshot>),
     ModelCatalog(Box<StudioModelCatalogStateSnapshot>),
     Recovery(Box<StudioRecoveryStateSnapshot>),
@@ -190,6 +200,7 @@ impl StudioProductBaselineState {
             Self::ProjectDirectory(state) => revision_of(&state.state),
             Self::ThreadDirectory(state) => revision_of(&state.state),
             Self::AgentDirectory(state) => revision_of(&state.state),
+            Self::SessionAgents(state) => revision_of(&state.directory.state),
             Self::SettingsConfig(state) => revision_of(&state.state),
             Self::ModelCatalog(state) => revision_of(&state.state),
             Self::Recovery(state) => revision_of(&state.state),

@@ -1121,7 +1121,18 @@ final class _ColdSelectionTransport extends RecordingDemoTransport {
       resourceId: operation.resourceId,
       threadId: frameThreadId,
       revision: ++_metadataRevision,
-      response: response,
+      response: response.then((row) async {
+        final rootId = row.parentAgentId == null
+            ? row.threadId
+            : (await savedThreads())
+                  .where(
+                    (saved) =>
+                        saved.isRootRow && saved.sessionId == row.sessionId,
+                  )
+                  .firstOrNull
+                  ?.threadId;
+        return (row: row, rootThreadId: rootId);
+      }),
     );
   });
 
@@ -1169,7 +1180,7 @@ final class _ColdThreadObservation implements ThreadObservationHandle {
     required this.response,
   }) {
     response.then(
-      (row) => _publish(
+      (result) => _publish(
         ThreadMetadataFrame(
           threadId: threadId,
           stamp: ResourceStamp(
@@ -1177,7 +1188,8 @@ final class _ColdThreadObservation implements ThreadObservationHandle {
             ownerEpoch: 'cold-selection',
             revision: revision,
           ),
-          row: row,
+          row: result.row,
+          rootThreadId: result.rootThreadId,
         ),
       ),
       onError: (Object error, StackTrace stackTrace) =>
@@ -1191,7 +1203,7 @@ final class _ColdThreadObservation implements ThreadObservationHandle {
   Future<void> retryClose() => close();
   final String threadId;
   final int revision;
-  final Future<SessionDirectoryRow> response;
+  final Future<({SessionDirectoryRow row, String? rootThreadId})> response;
   Completer<ThreadMetadataFrame?>? _waiting;
   ThreadMetadataFrame? _queuedFrame;
   Object? _queuedError;

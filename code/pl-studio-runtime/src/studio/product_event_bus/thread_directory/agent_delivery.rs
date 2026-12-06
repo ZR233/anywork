@@ -38,6 +38,9 @@ impl AgentDirectoryHistory {
             .values()
             .filter_map(Weak::upgrade)
             .collect::<Vec<_>>();
+        if versions.is_empty() {
+            return;
+        }
         let after = changes
             .upserted
             .iter()

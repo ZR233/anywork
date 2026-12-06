@@ -531,7 +531,7 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
         db.execute_unprepared(
             "CREATE TRIGGER hold_descriptor_repair BEFORE INSERT ON history_events
              WHEN NEW.kind = 'retained_resource_recorded'
-              AND instr(NEW.payload_json, 'native.process-capture-repair.v1') > 0
+              AND json_type(NEW.payload_json, '$.captureRepair') = 'object'
              BEGIN SELECT RAISE(ABORT, 'hold committed capture supplement'); END",
         )
         .await?;
@@ -606,7 +606,7 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
         let committed = db.query_one_raw(Statement::from_sql_and_values(
             sea_orm::DbBackend::Sqlite,
             "SELECT COUNT(*) AS n FROM history_events WHERE call_id = ? AND kind = 'retained_resource_recorded'
-             AND instr(payload_json, 'native.process-capture-repair.v1') > 0",
+             AND json_type(payload_json, '$.captureRepair') = 'object'",
             [task.call_id.clone().into()],
         )).await?.context("capture supplement count")?.try_get::<i64>("", "n")?;
         assert_eq!(committed, 1);

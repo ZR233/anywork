@@ -20,14 +20,14 @@ class StudioBootstrap {
     required this.ownerEpoch,
     required this.projectDirectory,
     required this.threadDirectory,
-    required this.agentDirectory,
+    this.agentDirectory,
     required this.settingsState,
     required this.recoveryState,
-    this.mcpCatalog = const McpCatalogSnapshot(),
-    required this.lspState,
-    required this.skillsByProject,
-    required this.threadModeCatalog,
-    required this.updaterState,
+    this.mcpCatalog,
+    this.lspState,
+    this.skillsByProject = const {},
+    this.threadModeCatalog,
+    this.updaterState,
     required this.persistenceState,
     this.persistenceQueueState,
     this.agentProfilesState,
@@ -37,14 +37,14 @@ class StudioBootstrap {
   final String ownerEpoch;
   final ProjectDirectoryState projectDirectory;
   final ThreadDirectoryPage threadDirectory;
-  final AgentDirectoryState agentDirectory;
+  final AgentDirectoryState? agentDirectory;
   final SettingsStateSnapshot settingsState;
   final RecoveryStateSnapshot recoveryState;
-  final McpCatalogSnapshot mcpCatalog;
-  final LspStateSnapshot lspState;
+  final McpCatalogSnapshot? mcpCatalog;
+  final LspStateSnapshot? lspState;
   final Map<String, SkillsStateSnapshot> skillsByProject;
-  final ThreadModeCatalogView threadModeCatalog;
-  final UpdaterStateSnapshot updaterState;
+  final ThreadModeCatalogView? threadModeCatalog;
+  final UpdaterStateSnapshot? updaterState;
   final PersistenceStateSnapshot persistenceState;
   final PersistenceQueueStateView? persistenceQueueState;
   final AgentProfilesStateView? agentProfilesState;

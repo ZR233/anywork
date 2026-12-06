@@ -72,6 +72,9 @@ sealed class BridgeProductEventPayload with _$BridgeProductEventPayload {
   const factory BridgeProductEventPayload.agentDirectoryChanged(
     BridgeAgentDirectoryState field0,
   ) = BridgeProductEventPayload_AgentDirectoryChanged;
+  const factory BridgeProductEventPayload.sessionAgentsChanged(
+    BridgeSessionAgentsState field0,
+  ) = BridgeProductEventPayload_SessionAgentsChanged;
   const factory BridgeProductEventPayload.settingsConfigStateChanged(
     BridgeSettingsConfigStateSnapshot field0,
   ) = BridgeProductEventPayload_SettingsConfigStateChanged;

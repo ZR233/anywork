@@ -115,13 +115,14 @@ Finder _groupVerticalScrolls() => find.descendant(
   matching: find.byElementPredicate((element) {
     final widget = element.widget;
     if (widget is! Scrollable ||
-        axisDirectionToAxis(widget.axisDirection) != Axis.vertical) {
+        (widget.axisDirection != AxisDirection.down &&
+            widget.axisDirection != AxisDirection.up) ||
+        element is! StatefulElement) {
       return false;
     }
-    // SelectableText's built-in viewport can exist without scrolling.
-    final state = (element as StatefulElement).state as ScrollableState;
-    final position = state.position;
-    return position.maxScrollExtent > position.minScrollExtent;
+    final position = (element.state as ScrollableState).position;
+    return position.hasContentDimensions &&
+        position.maxScrollExtent > position.minScrollExtent;
   }),
 );
 

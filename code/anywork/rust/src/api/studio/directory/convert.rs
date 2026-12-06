@@ -71,5 +71,6 @@ pub(crate) fn metadata_frame(value: p::ThreadMetadataFrame) -> BridgeThreadMetad
         thread_id: value.thread_id,
         stamp: stamp(value.stamp),
         row: value.row.map(bridge_session_row),
+        root_thread_id: value.root_thread_id,
     }
 }

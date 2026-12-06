@@ -461,6 +461,7 @@ final class ThreadMetadataFrame {
     required this.threadId,
     required this.stamp,
     required this.row,
+    this.rootThreadId,
   }) {
     if (stamp.resourceKey != 'thread-directory') {
       throw ArgumentError.value(stamp.resourceKey, 'stamp.resourceKey');
@@ -473,6 +474,9 @@ final class ThreadMetadataFrame {
   final String threadId;
   final ResourceStamp stamp;
   final SessionDirectoryRow? row;
+
+  /// Root Thread from the same directory index cut as [row].
+  final String? rootThreadId;
 }
 
 /// 关机阶段的只读分类；canonical 状态由 [StudioShutdownProgress] 的 sealed variant 表达。
