@@ -2,41 +2,62 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_code_block.dart';
 import '../state/patch_presentation.dart';
 import 'timeline_copy_path_button.dart';
+import 'timeline_resource_range_view.dart';
 
-/// Colors the wire diff's line markers without interpreting file/hunk
-/// structure or counting lines. A byte window can start/end mid-line.
-class TimelinePatchWindow extends StatelessWidget {
-  const TimelinePatchWindow(this.text, {super.key});
+/// Restores the structured diff where the loaded bytes establish its shape.
+class TimelinePatchWindow extends StatefulWidget {
+  const TimelinePatchWindow(String text, {super.key})
+    : page = null,
+      _inlineText = text;
 
-  final String text;
+  const TimelinePatchWindow.page(TimelineResourcePage this.page, {super.key})
+    : _inlineText = null;
+
+  final TimelineResourcePage? page;
+  final String? _inlineText;
+
+  @override
+  State<TimelinePatchWindow> createState() => _TimelinePatchWindowState();
+}
+
+class _TimelinePatchWindowState extends State<TimelinePatchWindow> {
+  late TimelinePatchPage _projection = _project();
+
+  TimelinePatchPage _project([TimelinePatchContinuation? continuation]) =>
+      projectTimelinePatchPage(
+        widget.page?.text ?? widget._inlineText!,
+        first: (widget.page?.start ?? 0) == 0,
+        eof: widget.page?.eof ?? true,
+        previous: continuation,
+      );
+
+  @override
+  void didUpdateWidget(TimelinePatchWindow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.page == widget.page &&
+        oldWidget._inlineText == widget._inlineText) {
+      return;
+    }
+    final contiguous =
+        widget.page != null && oldWidget.page?.end == widget.page?.start;
+    _projection = _project(contiguous ? _projection.continuation : null);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final lines = text.split('\n');
-    return SelectionArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < lines.length; i++)
-            if (i < lines.length - 1 || lines[i].isNotEmpty)
-              ColoredBox(
-                color: lines[i].startsWith('+')
-                    ? (dark ? _darkAddition : _lightAddition)
-                    : lines[i].startsWith('-')
-                    ? (dark ? _darkDeletion : _lightDeletion)
-                    : Colors.transparent,
-                child: Text(
-                  lines[i],
-                  style: context.text.bodySmall?.copyWith(
-                    fontFamily: studioCodeFontFamily,
-                  ),
-                ),
-              ),
-        ],
-      ),
+    final (:leading, :document, :trailing, continuation: _) = _projection;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (leading.isNotEmpty)
+          StudioCodeBlock(text: leading, showCopyButton: false),
+        if (document != null) TimelinePatchDiffView(document: document),
+        if (trailing.isNotEmpty)
+          StudioCodeBlock(text: trailing, showCopyButton: false),
+      ],
     );
   }
 }

@@ -22,6 +22,8 @@ import 'package:anywork/src/l10n/app_localizations_en.dart';
 import 'package:anywork/src/l10n/app_localizations_zh.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/studio_code_block.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_patch_diff_view.dart';
+import 'package:gpt_markdown/custom_widgets/code_field.dart';
 import 'package:anywork_client/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -1024,10 +1026,13 @@ return [=[雪\n"quoted"]=]''';
   });
 
   testWidgets(
-    'saved run_code preserves text in native horizontally scrolling blocks',
+    'saved run_code uses the original code blocks for resource source and output',
     (tester) async {
-      final source = 'return "${List.filled(36, '雪').join()}"\n';
-      final result = List.filled(8, 'saved Lua output').join(' ');
+      final source =
+          'local result = "${'雪' * 36}"\n'
+          'if result then\n  return result\nend\n';
+      const result = '{\n  "status": "saved Lua output"\n}\n';
+      final reads = <(String, int)>[];
       final saved = _historyToolCard(
         id: 'history-lua',
         name: 'run_code',
@@ -1052,33 +1057,135 @@ return [=[雪\n"quoted"]=]''';
               child: _windows(
                 ChatItemView(item: saved, initiallyExpanded: true),
                 {'lua:source': source, 'lua:output': result},
+                reads: reads,
               ),
             ),
           ),
         ),
       );
+      await tester.pumpAndSettle();
+      expect(reads, [('lua:output', 0)]);
       await _expandResource(tester, 'lua');
       await tester.pumpAndSettle();
-      expect(find.text(result), findsOneWidget);
-      for (final text in [source]) {
-        final block = find.byWidgetPredicate(
-          (widget) => widget is StudioCodeBlock && widget.text == text,
-        );
-        expect(block, findsOneWidget);
-        final scroll = find.descendant(
+      expect(reads, [('lua:output', 0), ('lua:source', 0)]);
+      final fields = tester.widgetList<CodeField>(find.byType(CodeField));
+      expect(fields.map((block) => (block.name, block.codes)), [
+        ('lua', source),
+        ('json', result),
+      ]);
+      final block = find.byType(CodeField).first;
+      expect(
+        find.descendant(
           of: block,
-          matching: find.byType(SingleChildScrollView),
-        );
-        expect(
-          tester.widget<SingleChildScrollView>(scroll).scrollDirection,
-          Axis.horizontal,
-        );
-        final parent = tester.getRect(find.byType(ChatItemView));
-        final rect = tester.getRect(block);
-        expect(rect.left, greaterThanOrEqualTo(parent.left));
-        expect(rect.right, lessThanOrEqualTo(parent.right));
-        expect(tester.takeException(), isNull);
-      }
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is SingleChildScrollView &&
+                widget.scrollDirection == Axis.horizontal,
+          ),
+        ),
+        findsWidgets,
+      );
+      final parent = tester.getRect(find.byType(ChatItemView));
+      final rect = tester.getRect(block);
+      expect(rect.left, greaterThanOrEqualTo(parent.left));
+      expect(rect.right, lessThanOrEqualTo(parent.right));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'saved apply_patch keeps diff rows and split fragments on bounded pages',
+    (tester) async {
+      const prefix =
+          '*** Begin Patch\n'
+          '*** Update File: sample.lua\n'
+          '@@ result\n'
+          '-  before()\n'
+          '+  after()\n'
+          '+';
+      final firstPage =
+          prefix + 'x' * (timelineResourcePageBytes - prefix.length);
+      const splitSuffix = '+ continuation, not an added row\n';
+      const secondPage =
+          '$splitSuffix'
+          '   unchanged()\n'
+          '-  laterBefore()\n'
+          '+  laterAfter()\n'
+          '*** End Patch\n';
+      final patch = firstPage + secondPage;
+      final reads = <(String, int)>[];
+      final saved = _historyToolCard(
+        id: 'history-patch',
+        name: 'apply_patch',
+        contract: 'builtin.apply_patch@1',
+        status: 'succeeded',
+        arguments: '',
+        result: '',
+        fields: {
+          'files': [
+            {
+              'path': 'sample.lua',
+              'op': 'update',
+              'addedLines': 3,
+              'removedLines': 2,
+            },
+          ],
+          'patchRef': _resource('patch:source', patch),
+        },
+        toolData: null,
+        includeArtifact: false,
+      );
+      await tester.pumpWidget(
+        _host(
+          _windows(ChatItemView(item: saved, initiallyExpanded: true), {
+            'patch:source': patch,
+          }, reads: reads),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(reads, isEmpty);
+      expect(find.byType(TimelinePatchDiffView), findsNothing);
+      await _expandResource(tester, _zh.timelineToolDetailPatch);
+      await tester.pumpAndSettle();
+      expect(reads, [('patch:source', 0)]);
+      Finder diffLine(String text) => find.descendant(
+        of: find.byType(TimelinePatchDiffView),
+        matching: find.textContaining(text, findRichText: true),
+      );
+      expect(diffLine('  before()'), findsWidgets);
+      expect(diffLine('  after()'), findsWidgets);
+      expect(diffLine('laterAfter()'), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is StudioCodeBlock &&
+              widget.text == firstPage.substring(prefix.length - 1),
+        ),
+        findsOneWidget,
+      );
+      final next = find.byKey(
+        StudioDriverKeys.timelineContentNextWindow('history-patch', 'patchRef'),
+      );
+      await tester.ensureVisible(next);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(reads, [
+        ('patch:source', 0),
+        ('patch:source', timelineResourcePageBytes),
+      ]);
+      expect(diffLine('sample.lua'), findsWidgets);
+      expect(diffLine('  unchanged()'), findsWidgets);
+      expect(diffLine('  laterBefore()'), findsWidgets);
+      expect(diffLine('  laterAfter()'), findsWidgets);
+      expect(diffLine('continuation, not an added row'), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is StudioCodeBlock && widget.text == splitSuffix,
+        ),
+        findsOneWidget,
+      );
+      expect(next, findsNothing);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -2428,7 +2535,9 @@ return [=[雪\n"quoted"]=]''';
       );
       await tester.pumpAndSettle();
       expect(_row(tester).label, '已评估子智能体 rust-worker · 全部契约与单测通过');
-      expect(_visible(tester), contains('5/5 · 5/5'));
+      expect(_visible(tester), contains(_zh.modelDetailQuality));
+      expect(_visible(tester), contains(_zh.modelDetailInstructionFollowing));
+      expect(_visible(tester), contains('5/5'));
     },
   );
 

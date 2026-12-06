@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
-import '../../../../../../shared/studio_code_block.dart';
+import '../../../../../../shared/markdown/studio_markdown_code_block.dart';
 import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_activity_row.dart';
 import '../../support/run_code_detail_body.dart';
@@ -111,11 +111,8 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
           'codeRef',
           language is String ? language : 'Lua',
           resource: source,
-          bodyBuilder: (text) => StudioCodeBlock(
-            text: text,
-            language: language is String ? language : 'lua',
-            showCopyButton: false,
-          ),
+          showCopy: false,
+          bodyBuilder: (text) => _codeBlock(text, 'lua'),
         ),
       if (item.livePreview?.isNotEmpty == true ||
           item.resource('outputRef') != null)
@@ -125,13 +122,21 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
           text: item.livePreview,
           resource: item.resource('outputRef'),
           disclosed: true,
+          showCopy: false,
+          bodyBuilder: (text) => _codeBlock(text, runCodeOutputLanguage(text)),
         ),
       if (item.resource('error') case final error?)
         context.resourceView(
           'error',
           l10n.timelineToolDetailError,
           resource: error,
+          showCopy: false,
+          bodyBuilder: (text) => _codeBlock(text, runCodeOutputLanguage(text)),
         ),
     ];
   }
+
+  static Widget _codeBlock(String text, String language) => text.isEmpty
+      ? const SizedBox.shrink()
+      : StudioMarkdownCodeBlock(code: text, language: language);
 }

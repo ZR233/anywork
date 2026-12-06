@@ -2,6 +2,7 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/features/conversation/timeline/state/patch_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_patch_diff_view.dart';
+import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -57,26 +58,15 @@ List<Color> _rowBackgrounds(WidgetTester tester) => [
 
 void main() {
   testWidgets(
-    'resource window preserves partial lines and colors only wire markers',
+    'unrecognized patch preserves literal text without diff coloring',
     (tester) async {
       const text = 'line continued from prior page\n-before\n+after\n+partial';
       await tester.pumpWidget(_host(const TimelinePatchWindow(text)));
-      expect(find.text('line continued from prior page'), findsOneWidget);
-      expect(find.text('-before'), findsOneWidget);
-      expect(find.text('+after'), findsOneWidget);
-      expect(find.text('+partial'), findsOneWidget);
-      final rows = tester
-          .widgetList<ColoredBox>(
-            find.descendant(
-              of: find.byType(TimelinePatchWindow),
-              matching: find.byType(ColoredBox),
-            ),
-          )
-          .toList();
-      expect(rows.map((row) => row.color).toSet(), hasLength(3));
-      expect(rows.first.color, Colors.transparent);
-      expect(rows[2].color, rows[3].color);
-      expect(find.byType(SelectionArea), findsOneWidget);
+      expect(find.byType(TimelinePatchDiffView), findsNothing);
+      expect(
+        tester.widget<StudioCodeBlock>(find.byType(StudioCodeBlock)).text,
+        text,
+      );
       expect(tester.takeException(), isNull);
     },
   );

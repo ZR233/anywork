@@ -14,6 +14,7 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_acti
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_patch_diff_view.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/markdown/studio_markdown_code_block.dart';
 import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/expanded_work_timeline_fixture.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/timeline_preview_fixtures.dart';
@@ -33,6 +34,12 @@ const _expectedReadableText = <String, String>{
   'builtin.apply_patch@1': '修改片段',
   'builtin.spawn_agent@1': '核对离线搜索结果的标题',
   'builtin.send_message@1': '已确认失败状态与错误正文均可见。',
+  'builtin.read_agent_session@1': '已完成子代理会话中的定向检查。',
+  'builtin.evaluate_agent@1': '已核对输入与回执。',
+  'builtin.list_agents@1': 'preview-reviewer',
+  'builtin.interrupt_agent@1': 'preview-interrupt-target',
+  'builtin.close_agent@1': '工作树仍有未提交的改动。',
+  'builtin.wait_agent@1': '子代理已完成报告。',
   'builtin.wait@1': '已成功',
   'builtin.sleep@1': '1.2 秒',
   'builtin.view_image@1': 'chart.png',
@@ -84,6 +91,108 @@ Widget _host(Widget child, {double scale = 1}) => MaterialApp(
 );
 
 void main() {
+  testWidgets('nested evaluation stays visible when close cleanup fails', (
+    tester,
+  ) async {
+    await tester.pumpWidget(evaluateAgentToolDetailPreview());
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(TimelineToolItemView)),
+    );
+    expect(find.text(l10n.modelDetailQuality), findsWidgets);
+    expect(find.text(l10n.modelDetailInstructionFollowing), findsWidgets);
+    expect(find.text('5/5'), findsNWidgets(2));
+    expect(find.text('4/5'), findsNWidgets(2));
+    expect(find.text(l10n.agentInfoRevision), findsOneWidget);
+
+    await tester.pumpWidget(closeAgentToolDetailPreview());
+    await tester.pumpAndSettle();
+    final row = tester.widget<TimelineActivityRow>(
+      find.byType(TimelineActivityRow).first,
+    );
+    expect(row.isIssue, isTrue);
+    expect(find.text(l10n.timelineToolStateClosed), findsOneWidget);
+    expect(find.text(l10n.settingsWorktreeCleanup), findsOneWidget);
+    expect(find.text(l10n.agentInfoRevision), findsOneWidget);
+    expect(find.text('4/5'), findsNWidgets(2));
+    expect(find.text('工作树仍有未提交的改动。'), findsOneWidget);
+    expect(find.text('Agent service failed: 工作树仍有未提交的改动。'), findsNothing);
+  });
+
+  testWidgets(
+    'close keeps independent diagnostics and errors without a receipt',
+    (tester) async {
+      final fixture = toolDetailPreviewFixtures.singleWhere(
+        (fixture) => fixture.contract == 'builtin.close_agent@1',
+      );
+      final matchingDiagnostic = fixture.error!;
+      final independentDiagnostic = '$matchingDiagnostic（另有执行器故障）';
+      for (final (id, data, diagnostic) in [
+        ('independent', fixture.toolData, independentDiagnostic),
+        ('no-receipt', const ToolDataArtifactAbsent(), matchingDiagnostic),
+      ]) {
+        final item = ToolDetailPreviewFixture(
+          name: fixture.name,
+          contract: fixture.contract,
+          arguments: fixture.arguments,
+          status: 'failed',
+          toolData: data,
+          error: diagnostic,
+        ).toPresentation('preview-close-$id');
+        await tester.pumpWidget(_host(toolDetailPreviewItem(item)));
+        await tester.pumpAndSettle();
+        expect(find.text(diagnostic), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
+    'Native wait shows the report without treating cancellation as success',
+    (tester) async {
+      await tester.pumpWidget(waitAgentToolDetailPreview());
+      await tester.pumpAndSettle();
+      expect(find.text('子代理已完成报告。'), findsOneWidget);
+      expect(find.textContaining('commitSequence'), findsNothing);
+
+      await tester.pumpWidget(cancelledCollaborationToolDetailPreview());
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(TimelineToolItemView)),
+      );
+      final row = tester.widget<TimelineActivityRow>(
+        find.byType(TimelineActivityRow),
+      );
+      expect(row.label, contains(l10n.timelineToolStateCancelled));
+      expect(row.label, isNot(contains(l10n.timelineToolWaitAgentSucceeded)));
+      expect(find.text('子代理已完成报告。'), findsNothing);
+    },
+  );
+
+  testWidgets('note metadata is readable with no body or invalid line range', (
+    tester,
+  ) async {
+    final item = ToolDetailPreviewFixture(
+      name: 'read_session_note',
+      contract: 'builtin.read_session_note@1',
+      arguments: '',
+      payload: const {
+        'path': 'session-note.md',
+        'lineRange': {'startLine': 1, 'endLine': 0},
+        'revision': 17,
+        'totalBytes': 0,
+      },
+    ).toPresentation('preview-empty-note');
+    await tester.pumpWidget(_host(toolDetailPreviewItem(item)));
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(TimelineToolItemView)),
+    );
+    expect(find.text(l10n.agentInfoRevision), findsOneWidget);
+    expect(find.text('17'), findsOneWidget);
+    expect(find.text(l10n.timelineToolDetailBytes), findsOneWidget);
+    expect(find.text('1–0'), findsNothing);
+  });
+
   testWidgets(
     'ACP Host and Native comparison previews present the same Lua and result',
     (tester) async {
@@ -104,23 +213,30 @@ void main() {
           tester,
           find.descendant(of: native, matching: find.text('lua')),
         );
-        final acpBlocks = tester
-            .widgetList<CodeField>(find.byType(CodeField))
+        final nativeCodeFields = find
+            .descendant(of: native, matching: find.byType(CodeField))
+            .evaluate()
+            .toSet();
+        final acpBlocks = find
+            .byType(CodeField)
+            .evaluate()
+            .where((element) => !nativeCodeFields.contains(element))
+            .map((element) => element.widget as CodeField)
             .toList();
         final nativeBlocks = tester
-            .widgetList<StudioCodeBlock>(
+            .widgetList<StudioMarkdownCodeBlock>(
               find.descendant(
                 of: native,
-                matching: find.byType(StudioCodeBlock),
+                matching: find.byType(StudioMarkdownCodeBlock),
               ),
             )
             .toList();
         expect(acpBlocks.map((b) => b.name), ['lua', 'json']);
         expect(nativeBlocks, hasLength(2));
         expect(nativeBlocks[0].language, 'lua');
-        expect(nativeBlocks[0].text, acpBlocks[0].codes);
+        expect(nativeBlocks[0].code, acpBlocks[0].codes);
         expect(
-          jsonDecode(nativeBlocks[1].text),
+          jsonDecode(nativeBlocks[1].code),
           jsonDecode(acpBlocks[1].codes),
         );
         expect(find.textContaining('anywork_run_code'), findsNothing);
@@ -411,7 +527,13 @@ void main() {
       final expected = _expectedReadableText[fixture.contract];
       expect(expected, isNotNull, reason: '每个工具都要有独立正文期望：${fixture.contract}');
       expect(
-        find.textContaining(expected!),
+        fixture.contract == 'builtin.run_code@3'
+            ? find.byWidgetPredicate(
+                (widget) =>
+                    widget is StudioMarkdownCodeBlock &&
+                    widget.code.contains(expected!),
+              )
+            : find.textContaining(expected!),
         findsWidgets,
         reason: '${fixture.contract} 应呈现对应的合成输入或结果',
       );
@@ -434,8 +556,12 @@ void main() {
         expect(find.textContaining('[stdout 1] 已核对资源范围'), findsOneWidget);
       }
       if (fixture.contract == 'builtin.run_code@3') {
-        final output = find.text('资源窗口');
-        expect(output, findsOneWidget);
+        expect(
+          tester
+              .widgetList<CodeField>(find.byType(CodeField))
+              .any((block) => block.codes.contains('    已保留缩进')),
+          isTrue,
+        );
         expect(find.textContaining('nestedCallIds'), findsNothing);
         expect(find.textContaining('modelOutputBytes'), findsNothing);
       }
@@ -444,20 +570,27 @@ void main() {
     }
   });
 
-  testWidgets('apply_patch 展开修改片段后可读取删除行和新增行', (tester) async {
+  testWidgets('apply_patch 展开修改片段后可读取文件、上下文和增删行', (tester) async {
     await tester.pumpWidget(applyPatchToolDetailPreview());
     await tester.pumpAndSettle();
-    expect(find.byType(TimelinePatchWindow), findsNothing);
+    final patch = find.byType(TimelinePatchDiffView);
+    expect(patch, findsNothing);
     await _openDisclosure(tester, find.text('修改片段'));
-    final patch = find.byType(TimelinePatchWindow);
     expect(patch, findsOneWidget);
-    for (final line in [
-      '-1: Verification record, previous description.',
-      '+1: Verification record, description with resource windows.',
+    for (final text in [
+      'docs/verification-log.md',
+      'Result',
+      'context: report',
+      '  status: pending',
+      '  status: verified',
+      'docs/verification-notes.md',
     ]) {
       expect(
-        find.descendant(of: patch, matching: find.text(line)),
-        findsOneWidget,
+        find.descendant(
+          of: patch,
+          matching: find.textContaining(text, findRichText: true),
+        ),
+        findsWidgets,
       );
     }
     expect(tester.takeException(), isNull);

@@ -467,7 +467,9 @@ class TimelineToolItemContext {
     String? text,
     ResourceContentRef? resource,
     bool disclosed = false,
+    bool showCopy = true,
     Widget Function(String)? bodyBuilder,
+    Widget Function(TimelineResourcePage)? pageBodyBuilder,
   }) => TimelineResourceRangeView(
     key: ValueKey((item.id, field)),
     itemId: item.id,
@@ -478,6 +480,8 @@ class TimelineToolItemContext {
     resource: resource,
     reader: reader,
     disclosed: disclosed,
+    showCopy: showCopy,
+    pageBodyBuilder: pageBodyBuilder,
     bodyBuilder:
         bodyBuilder ??
         (text) => StudioCodeBlock(
@@ -621,6 +625,13 @@ abstract class TimelineToolItemAdapter {
     String text,
     ToolDataArtifact data,
   ) => decodeOutput(l10n, text);
+
+  /// Whether [diagnostic] repeats a diagnostic in the mounted tool-data body.
+  /// Only adapters that know the producer's exact diagnostic envelope opt in.
+  bool duplicatesStructuredDiagnostic(
+    TimelineToolItemContext context,
+    String diagnostic,
+  ) => false;
 
   List<ToolDetailValue> decodeOutputArtifacts(
     AppLocalizations l10n,

@@ -10,6 +10,7 @@ import '../../support/task_state_values_support.dart';
 import '../../support/tool_detail_values.dart';
 import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
+import 'agent_evaluation_fields.dart';
 
 /// Adapter for `builtin.evaluate_agent@1` (and uncontracted live
 /// `evaluate_agent` atoms).
@@ -54,10 +55,9 @@ class EvaluateAgentToolItem extends StructuredTimelineToolAdapter {
       ToolDataArtifactPresent(:final value) => jsonObject(value),
       _ => <String, dynamic>{},
     };
-    final evaluation = jsonObject(output['evaluation']);
     final rawComment =
-        jsonStringValue(arguments['comment']) ??
-        jsonStringValue(evaluation['comment']) ??
+        jsonStringValue(evaluationFields(arguments)['comment']) ??
+        jsonStringValue(evaluationFields(output)['comment']) ??
         jsonStringValue(output['summary']);
     final excerpt = toolCompactExcerpt(rawComment);
     return switch ((targetLabel, excerpt)) {
@@ -71,17 +71,9 @@ class EvaluateAgentToolItem extends StructuredTimelineToolAdapter {
   @override
   List<ToolDetailValue> input(AppLocalizations l10n, String text) {
     final data = toolArguments(l10n, text);
-    final rating = _formatRating(data);
-    final outcome = jsonStringValue(data['outcome']);
     return [
       ...toolField(l10n, data, 'target', l10n.timelineToolDetailTarget),
-      if (outcome != null)
-        ToolDetailText(
-          l10n.timelineToolDetailStatus,
-          _outcomeLabel(l10n, outcome),
-        ),
-      if (rating != null) ToolDetailText(l10n.timelineToolDetailRating, rating),
-      ...toolField(l10n, data, 'comment', l10n.timelineToolDetailComment),
+      ...evaluationDetails(l10n, evaluationFields(data)),
     ];
   }
 
@@ -90,13 +82,12 @@ class EvaluateAgentToolItem extends StructuredTimelineToolAdapter {
     if (result is! Map<String, dynamic>) {
       return toolAgentResult(l10n, result);
     }
-    final evaluation = jsonObject(result['evaluation']);
-    final source = evaluation.isNotEmpty
-        ? Map<String, dynamic>.from({...result, ...evaluation})
-        : result;
+    final source = evaluationFields(result);
     final values = <ToolDetailValue>[];
     final target =
-        jsonStringValue(source['target']) ?? jsonStringValue(source['agentId']);
+        jsonStringValue(result['target']) ??
+        jsonStringValue(source['target']) ??
+        jsonStringValue(source['agentId']);
     if (target != null) {
       values.add(ToolDetailText(l10n.timelineToolDetailTarget, target));
     }
@@ -105,25 +96,9 @@ class EvaluateAgentToolItem extends StructuredTimelineToolAdapter {
     if (role != null) {
       values.add(ToolDetailText(l10n.timelineToolDetailRole, role));
     }
-    final outcome = jsonStringValue(source['outcome']);
-    if (outcome != null) {
-      values.add(
-        ToolDetailText(
-          l10n.timelineToolDetailStatus,
-          _outcomeLabel(l10n, outcome),
-        ),
-      );
-    }
-    final rating = _formatRating(source);
-    if (rating != null) {
-      values.add(ToolDetailText(l10n.timelineToolDetailRating, rating));
-    }
-    final comment = jsonStringValue(source['comment']);
-    if (comment != null) {
-      values.add(ToolDetailText(l10n.timelineToolDetailComment, comment));
-    }
+    values.addAll(evaluationDetails(l10n, source));
     values.addAll(
-      toolResultFields(l10n, toolTaskStateValues(l10n, source), {
+      toolResultFields(l10n, toolTaskStateValues(l10n, result), {
         'status': l10n.timelineToolDetailStatus,
         'state': l10n.timelineToolDetailStatus,
         'summary': l10n.timelineToolDetailSummary,
@@ -135,28 +110,4 @@ class EvaluateAgentToolItem extends StructuredTimelineToolAdapter {
     }
     return values;
   }
-
-  static String? _formatRating(Map<String, Object?> data) {
-    final direct = data['rating'];
-    if (direct != null) {
-      final text = jsonStringValue(direct);
-      if (text != null) return text;
-    }
-    final quality = data['quality'];
-    final instruction = data['instructionFollowing'];
-    if (quality is num && instruction is num) {
-      return '$quality/5 · $instruction/5';
-    }
-    if (quality is num) return '$quality/5';
-    if (instruction is num) return '$instruction/5';
-    return null;
-  }
-
-  static String _outcomeLabel(AppLocalizations l10n, String outcome) =>
-      switch (outcome) {
-        'passed' => l10n.timelineToolStateSucceeded,
-        'failed' => l10n.timelineToolStateFailed,
-        'notRated' => l10n.timelineToolDetailNone,
-        _ => outcome,
-      };
 }
