@@ -204,12 +204,8 @@ class _AgentCostDetails extends ConsumerWidget {
       children: [
         CostDetails(
           costs: costs,
-          standardDetails: pricing == null
-              ? null
-              : ThreadPricingDetails(summary: pricing.standard),
-          actualDetails: pricing == null
-              ? null
-              : ThreadPricingDetails(summary: pricing.actual),
+          standardCacheSavings: pricing?.standard.cacheSavings ?? const [],
+          actualCacheSavings: pricing?.actual.cacheSavings ?? const [],
         ),
         ExpansionTile(
           tilePadding: EdgeInsets.zero,

@@ -42,6 +42,8 @@ flowchart LR
 | 模型统计汇总、推理强度和请求速度档位细分与调用历史 | Rust 统计所有者 | 独立 `StatisticsRepository` 归约器 | 所有者／统计材料来源；绑定页面可见需求与应用关闭（见 [§25.13](#2513-独立统计领域与呈现模块)） |
 | 按 Agent 的用量、实时速度、费用与调用历史 | Rust 唯一统计服务 | Client `AgentStatisticsRepository`（每个 `AgentKey` 一条按需共享的读 feed） | `AgentKey` 与快照 `ownerEpoch`/`revision`；最后一个观察者离开即关闭 feed，不取消采集（见 [§25.13](#2513-独立统计领域与呈现模块)） |
 | 轮次、活动、用量、交互与运行时元数据 | Rust 会话（`Thread`）所有者与 `SessionMetaLayer` | Client 单一 `ConversationSession` 归约器 | 会话 ID 与 `owner epoch`；选择切换结束观察，不终止轮次 |
+
+智能体详情的双维金额、证据与覆盖来源于 `AgentStatisticsRepository`，通过原 native 元数据补充对应维度的缓存节省。界面只消费现有观察，关闭详情释放自己的需求。会话观察的关闭不影响统计采集、Current 保存和可靠 History 写入。
 | 已提交 History 的时间线、封组 `WorkRange` 与 Flyer 增量补丁 | Rust `HistoryStore` + `TimelineDataLayer` | SDK 机械转发；Flutter `TimelineSessionOwner` 串行驱动 `InMemoryChatController` | `database_id`、稳定 `msg:<seq>`/`work:<first_seq>` 行身份、阅读代次 |
 | 实时状态栏状态机（思考工作组/流式正文/压缩/重连） | Rust `LiveStatusDataLayer` | Client 发布不可变 `LiveStatusSnapshot` | 会话 ID 与状态机修订号；仅驱动 `LiveStatusBar`，不触发主时间线重建 |
 | 当前选中项目、会话 | Client 本地选择意图 | 选择控制器（Selection controller） | 选择身份；旧异步命令结果不得覆盖较新的选择意图 |

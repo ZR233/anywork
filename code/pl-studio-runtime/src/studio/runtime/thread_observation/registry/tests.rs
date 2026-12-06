@@ -13,6 +13,172 @@ pub(super) struct SourceSelectionPause {
 }
 
 #[tokio::test]
+async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -> Result<()> {
+    use crate::studio::storage::calls::{CallAgentKey, CallIdentity, native_call_fixture};
+    use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
+    use any_agent::thread::ApiCallEventSink;
+    use std::time::{Duration, Instant};
+
+    for (history, active) in [(10, 1), (100, 10), (1000, 12), (5000, 12)] {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let endpoint = configure(&home).await?;
+        let runtime = StudioRuntime::initialize(options(&home)).await?;
+        let result = async {
+            let workspace = temp.path().join("target");
+            let unrelated = temp.path().join("other");
+            std::fs::create_dir(&workspace)?;
+            std::fs::create_dir(&unrelated)?;
+            let project = runtime.open_project(&workspace).await?;
+            let other_project = runtime.open_project(&unrelated).await?;
+            let mut seed = DirectoryDelta::default();
+            for index in 0..history {
+                let (mut entry, _, _) = DirectoryDelta::register_session(SessionDirectoryUpsert {
+                    session_id: format!("cold-{index}"),
+                    workspace_id: &other_project.id,
+                    title: "Cold observation fixture",
+                    mode: crate::mode::ThreadModeId::auto(),
+                    workspace_mode: crate::ThreadWorkspaceMode::Local,
+                    workspace_path: unrelated.to_string_lossy().into_owned(),
+                    role: crate::config::ROOT_AGENT_ROUTE_KEY,
+                });
+                seed.session_upserts.append(&mut entry.session_upserts);
+                seed.agent_upserts.append(&mut entry.agent_upserts);
+            }
+            let identity = crate::AgentThreadIdentity {
+                session_id: pl_protocol::SessionId::new("ledger-session")?,
+                agent_id: pl_protocol::AgentId::new("ledger-agent")?,
+                thread_id: pl_protocol::ThreadId::new("ledger-thread")?,
+                parent_agent_id: None,
+            };
+            let (mut entry, _, _) = DirectoryDelta::register_session_with_identity(
+                SessionDirectoryUpsert {
+                    session_id: identity.session_id.to_string(),
+                    workspace_id: &project.id,
+                    title: "Target observation",
+                    mode: crate::mode::ThreadModeId::auto(),
+                    workspace_mode: crate::ThreadWorkspaceMode::Local,
+                    workspace_path: workspace.to_string_lossy().into_owned(),
+                    role: crate::config::ROOT_AGENT_ROUTE_KEY,
+                },
+                identity.clone(),
+                crate::studio::unix_seconds(),
+            )?;
+            seed.session_upserts.append(&mut entry.session_upserts);
+            seed.agent_upserts.append(&mut entry.agent_upserts);
+            runtime.agent_facility.product_events.commit_directory(seed).await?;
+
+            let target = identity.thread_id.as_str();
+            let mut pins = vec![runtime.residency.pin_many([target.to_owned()])];
+            let owner = runtime.ensure_thread_owner(target).await?;
+            let mut owners = vec![owner.clone()];
+            for _ in 1..active {
+                let other = runtime.create_thread(&other_project.id, "Other observation").await?;
+                pins.push(runtime.residency.pin_many([other.id.clone()]));
+                owners.push(runtime.ensure_thread_owner(&other.id).await?);
+            }
+            for host in &owners {
+                let mut updates = host.subscribe();
+                tokio::time::timeout(Duration::from_secs(15), async {
+                    loop {
+                        let snapshot = updates.next_shared().await.context("owner closed")?;
+                        if snapshot.runtime_bundle.revision > 1 {
+                            return Ok::<_, anyhow::Error>(());
+                        }
+                    }
+                })
+                .await??;
+                host.flush().await?;
+            }
+            runtime.thread_observations.synchronize(None).await?;
+            let feed = runtime.open_conversation_feed(target, 8).await?;
+            let expected_owner_revision = owner.snapshot_shared().observation_revision;
+            assert_eq!(feed.session_meta_snapshot().usage.totals.inference_count, 0);
+            let observations = runtime.thread_observations.observations(None);
+            assert_eq!(observations.len(), active);
+            let (_, target_observation) = observations
+                .iter()
+                .find(|(id, _)| id == target)
+                .context("target projection worker")?;
+            let target_passes = || {
+                target_observation
+                    .state
+                    .projection_passes
+                    .load(Ordering::Relaxed)
+            };
+            let passes = || {
+                observations
+                    .iter()
+                    .filter(|(id, _)| id != target)
+                    .map(|(_, observation)| observation.state.projection_passes.load(Ordering::Relaxed))
+                    .collect::<Vec<_>>()
+            };
+            let others_before = passes();
+            let target_before = target_passes();
+            let calls = runtime.store.calls();
+            let sink = calls.native_call_sink_for_agent(
+                target,
+                target,
+                None,
+                Some(CallIdentity::new(
+                    CallAgentKey::new(identity.session_id.as_str(), identity.agent_id.as_str())?,
+                    "target-observation-fixture",
+                )?),
+            );
+            let started = Instant::now();
+            sink.publish(native_call_fixture("observation-ledger", 12, 0.25)?);
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    let frame = feed.next_event().await.context("target observation ended")?;
+                    if let crate::timeline::ConversationEvent::SessionMeta(meta) = frame
+                        && meta.usage.totals.inference_count == 1
+                    {
+                        assert_eq!(meta.usage.totals.total_tokens, 14);
+                        break;
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await??;
+            assert_eq!(owner.snapshot_shared().observation_revision, expected_owner_revision);
+            assert_eq!(passes(), others_before, "history={history}, active={active}");
+            assert_eq!(target_passes(), target_before, "display must not run reliable handoff");
+            assert_eq!(runtime.sessions.observed_threads().len(), active);
+            eprintln!(
+                "ledger observation history={history} active={active} unrelated_passes=0 elapsed_us={}",
+                started.elapsed().as_micros()
+            );
+            feed.close().await;
+            if history == 5000 {
+                runtime.store.history("cold-0").await?.close().await?;
+                for _ in 0..50 {
+                    for id in [target, "cold-0"] {
+                        let feed = runtime.open_conversation_feed(id, 8).await?;
+                        if id == "cold-0" {
+                            assert!(!feed.session_meta_snapshot().execution_present);
+                        }
+                        let close = feed.close_handle();
+                        feed.close().await;
+                        assert!(close.is_closed());
+                    }
+                }
+                assert_eq!(runtime.sessions.observed_threads().len(), active);
+                assert!(runtime.thread_observations.observations(Some("cold-0")).is_empty());
+            }
+            drop(pins);
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let shutdown = runtime.shutdown_runtime().await;
+        let requests = endpoint.finish().await;
+        result?;
+        shutdown?;
+        requests?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn source_selection_follows_a_replaced_observation_without_reading_current() -> Result<()> {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let temporary = tempfile::tempdir()?;

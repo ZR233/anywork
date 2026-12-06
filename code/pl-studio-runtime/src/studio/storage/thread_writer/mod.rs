@@ -46,8 +46,8 @@ mod sink;
 
 use channel::*;
 pub(crate) use channel::{
-    HistoryChannel, PendingProjectionRetention, ProjectionRetention, ProjectionTransfer,
-    ReviewDeliveryRetention,
+    HistoryChannel, HistoryStatus, PendingProjectionRetention, ProjectionRetention,
+    ProjectionTransfer, ReviewDeliveryRetention,
 };
 use order_index::{ExecutionIndexBudgetFull, OrderIndexState};
 pub(in crate::studio) use order_index::{ExecutionMaterialization, RuntimeOrderIndex};

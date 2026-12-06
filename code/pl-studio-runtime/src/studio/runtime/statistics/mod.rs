@@ -328,9 +328,14 @@ impl AgentStatisticsFeed {
 }
 
 impl AgentStatisticsSubscription {
+    pub(crate) fn take_baseline(&mut self) -> Option<Arc<AgentStatisticsSnapshot>> {
+        let baseline = self.baseline.take()?;
+        self.last_revision = Some(baseline.revision);
+        Some(baseline)
+    }
+
     pub(crate) async fn next(&mut self) -> Result<Option<AgentStatisticsEvent>, StatisticsError> {
-        if let Some(baseline) = self.baseline.take() {
-            self.last_revision = Some(baseline.revision);
+        if let Some(baseline) = self.take_baseline() {
             return Ok(Some(AgentStatisticsEvent::Snapshot(baseline)));
         }
         loop {

@@ -637,14 +637,6 @@ impl ConfigRuntime {
             .map_err(|_| config_runtime_poisoned())
     }
 
-    /// Scalar qualification waterline for hot projections; never clones catalog/config payloads.
-    pub(crate) fn model_catalog_revision(&self) -> ConfigRuntimeResult<u64> {
-        self.state
-            .read()
-            .map(|state| state.catalog.revision)
-            .map_err(|_| config_runtime_poisoned())
-    }
-
     /// 读取系统凭据库或当前进程租约中的 SSH 主机密码。
     pub fn load_ssh_password(&self, alias: &str) -> Result<Option<String>> {
         self.store.load_ssh_password(alias)

@@ -435,7 +435,7 @@ impl ThreadObservations {
         thread: AgentHost,
         resources: Arc<crate::session::NativeResources>,
     ) {
-        let observed = thread.snapshot();
+        let observed = thread.snapshot_shared();
         let recovered_through = observed.commit_sequence;
         // Bootstrap facts/extensions can already have commits. The monotonic execution/call
         // ledgers, not a zero commit fence, prove that no prior model Turn needs reconciliation.
@@ -464,6 +464,8 @@ impl ThreadObservations {
             .thread_persistence()
             .history_channel(&id);
         let state = Arc::new(WorkerState {
+            #[cfg(test)]
+            projection_passes: Default::default(),
             native_directory: self.0.projector.events.begin_native_observation(&id),
             deletion: Default::default(),
             join_failure: Default::default(),

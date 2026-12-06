@@ -892,10 +892,6 @@ impl CallsStore {
         self.writer.processed_ticket.subscribe()
     }
 
-    pub(crate) fn usage_version(&self) -> u64 {
-        self.writer.materials.borrow().versions.costs
-    }
-
     pub(crate) fn subscribe_materials(&self) -> watch::Receiver<CallsMaterialProgress> {
         self.writer.materials.subscribe()
     }
@@ -1375,5 +1371,7 @@ fn integer(value: u64) -> Result<i64> {
 
 #[cfg(test)]
 mod agent_tests;
+#[cfg(test)]
+pub(crate) use agent_tests::native_event as native_call_fixture;
 #[cfg(test)]
 mod storage_fault_tests;

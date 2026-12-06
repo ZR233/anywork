@@ -16491,12 +16491,6 @@ abstract class AppLocalizations {
   /// **'Session costs by account'**
   String get costAccountTotals;
 
-  /// No description provided for @costThreadUsage.
-  ///
-  /// In en, this message translates to:
-  /// **'Thread usage pricing'**
-  String get costThreadUsage;
-
   /// No description provided for @costLatestCall.
   ///
   /// In en, this message translates to:
