@@ -1313,8 +1313,57 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
 
         spawned.release();
         reached(&child_round1_done).await?;
+        let reader = env
+            .runtime
+            .open_history_reader(
+                &root.thread.id,
+                pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION,
+            )
+            .await?;
         child_round1_done.release();
-        reached(&send2_done).await?;
+        let send = tokio::select! {
+            reached = reached(&send2_done) => reached,
+            failed = async {
+                use pl_studio_runtime::history::{HistoryEntityState, HistoryEventKind};
+
+                let mut cut = reader.capture().await?;
+                loop {
+                    let page = reader.events_page(
+                        HistoryEventsQuery::Call { call_id: "eval-send-2".into() },
+                        Some(cut.clone()),
+                        None,
+                        HistoryDemand::default(),
+                    ).await?;
+                    for event in page.entries {
+                        if event.kind != HistoryEventKind::ToolCompleted {
+                            continue;
+                        }
+                        let envelope = decode_event_envelope(&event)?;
+                        if matches!(
+                            envelope.meta.state,
+                            HistoryEntityState::KnownTerminal { outcome }
+                                if outcome != pl_studio_runtime::ChatTerminalOutcome::Completed
+                        ) {
+                            let payload = serde_json::from_str::<serde_json::Value>(&event.payload_json)?;
+                            let result = support::public_event_material(
+                                &env.runtime, &root.thread.id, &payload["result"],
+                            ).await?;
+                            anyhow::bail!(
+                                "follow-up Program failed in committed History: {}; result: {:?}",
+                                event.payload_json,
+                                result.as_deref().map(String::from_utf8_lossy),
+                            );
+                        }
+                    }
+                    cut = reader.wait_changed(cut).await?;
+                }
+            } => failed,
+        };
+        reader.close().await;
+        send.with_context(|| format!(
+            "wait for follow-up Program; persistence: {:?}",
+            env.runtime.persistence_diagnostics(),
+        ))?;
 
         let child_turns = completed_turns(&env.runtime, &child_id, 2).await?;
         let turn1 = &child_turns[0];
