@@ -1,5 +1,5 @@
 //! Cold archive must not activate execution. Reading the archived current upgrades the
-//! frozen schema-24 checkpoint to Schema 27.
+//! frozen schema-24 checkpoint to the current History schema.
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -153,7 +153,7 @@ async fn archive_cold_tree_prepares_legacy_checkpoints_without_execution() -> Re
                     2
                 );
             }
-            assert_current_history_schema(&session.history_database()).await?;
+            assert_current_history_schema(&session.history_database(), &thread.id).await?;
             let files = SessionFiles::new(&thread.id);
             assert!(!session.temp_dir().exists());
             assert!(!workspace.join(files.temp()).exists());
@@ -299,31 +299,35 @@ async fn seed_schema24_checkpoint(
     Ok(())
 }
 
-async fn assert_current_history_schema(path: &Path) -> Result<()> {
+async fn assert_current_history_schema(path: &Path, thread_id: &str) -> Result<()> {
+    use crate::history::{HistoryLimits, HistoryStore};
+
+    // Ordinary admission checks the current schema, identity and its migration record.
+    HistoryStore::open_reader(path, thread_id, HistoryLimits::default())
+        .await?
+        .close()
+        .await;
     let db = open_history(path).await?;
-    let version = db
-        .query_one_raw(Statement::from_string(
+    let migration = db
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
-            "SELECT schema_version FROM history_store_meta WHERE singleton=1",
+            "SELECT COUNT(*) AS n FROM seaql_migrations WHERE version=?",
+            [SCHEMA_27_MIGRATION.into()],
         ))
         .await?
-        .context("current History schema identity")?
-        .try_get::<i64>("", "schema_version")?;
-    assert_eq!(
-        version,
-        i64::from(crate::history::HISTORY_SCHEMA_VERSION),
-        "cold read must reach the current History schema",
+        .context("migration count")?;
+    assert_eq!(migration.try_get::<i64>("", "n")?, 1);
+    let skipped = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            "SELECT version FROM seaql_migrations WHERE version=?",
+            [SCHEMA_28_MIGRATION.into()],
+        ))
+        .await?;
+    assert!(
+        skipped.is_none(),
+        "legacy History upgrades directly to current"
     );
-    for version in [SCHEMA_27_MIGRATION, SCHEMA_28_MIGRATION] {
-        let migration = db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Sqlite,
-                "SELECT version FROM seaql_migrations WHERE version=?",
-                vec![version.into()],
-            ))
-            .await?;
-        assert!(migration.is_some(), "migration {version} must be recorded");
-    }
     db.close().await?;
     Ok(())
 }

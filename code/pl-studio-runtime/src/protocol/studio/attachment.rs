@@ -101,7 +101,7 @@ pub struct StagedAttachmentRef {
 pub struct ThreadAttachment {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resource_ref: Option<crate::resource_store::ResourceContentRef>,
+    pub resource_ref: Option<crate::resource_store::ResourceReference>,
     pub modality: pl_model::completion::AttachmentModality,
     pub media_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

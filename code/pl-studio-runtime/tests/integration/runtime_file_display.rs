@@ -204,7 +204,7 @@ fn show_files_reply(call: &str, arguments: serde_json::Value) -> pl_provider_fix
         .unwrap()
         .rsplit_once("\nreturn ")
         .unwrap();
-    input["input"] = format!("{directives}\nlocal r={invocation}; return {{caption=r.caption, id=r.files[1].resource.id}}").into();
+    input["input"] = format!("{directives}\nlocal r={invocation}; return {{caption=r.caption, id=r.files[1].resource.resourceId}}").into();
     support::tool_reply("run_code", call, input)
 }
 
@@ -212,17 +212,7 @@ fn show_files_reply(call: &str, arguments: serde_json::Value) -> pl_provider_fix
 async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()> {
     const BYTES: &[u8] = b"private original file contents\n";
     const UNSELECTED: &[u8] = b"unselected original file contents\n";
-    let digest = any_agent::context::content_hash(BYTES);
-    let id = format!(
-        "{RESOURCE_ID_PREFIX}{}",
-        digest.strip_prefix("sha256:").context("digest")?
-    );
-    let unselected_id = format!(
-        "{RESOURCE_ID_PREFIX}{}",
-        any_agent::context::content_hash(UNSELECTED)
-            .strip_prefix("sha256:")
-            .context("digest")?
-    );
+    const UNAUTHORIZED: &str = "pl.studio.resource:0196a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6b";
     let mut env = support::Environment::new(
         vec![
             support::prompt_step(
@@ -245,7 +235,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                         "caption":"  selected files  ", "files":[
                             {"kind":"workspace","path":"report.txt"},
                             {"kind":"workspace","path":"missing.txt"},
-                            {"kind":"workspace","path":"report-copy.txt"},
+                            {"kind":"workspace","path":"report-copy.md"},
                             {"kind":"workspace","path":"unselected.txt"}
                         ]
                     }),
@@ -258,53 +248,39 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 2,
                 support::text_reply("done", "display-done"),
             ),
-            support::prompt_step(
-                "again",
-                3,
-                support::tool_reply(
-                    "discover_tools",
-                    "archive-select",
-                    json!({"op":"details","ids":["show_files"]}),
-                ),
-            ),
-            Step::tool_output(
-                Protocol::ResponsesHttp,
-                "archive-select",
-                "show_files",
-                4,
-                support::program_reply(
-                    "show_files",
-                    "archive-call",
-                    json!({
-                        "files":[
-                            {"kind":"attachment","attachmentId":id},
-                            {"kind":"attachment","attachmentId":"pl.studio.resource:unreferenced"},
-                            {"kind":"attachment","attachmentId":unselected_id}
-                        ]
-                    }),
-                ),
-            ),
-            Step::tool_output(
-                Protocol::ResponsesHttp,
-                "archive-call",
-                "files",
-                5,
-                support::text_reply("done", "archive-done"),
-            ),
         ],
         Vec::new(),
     )
     .await?;
     let result = async {
         std::fs::write(env.repo.join("report.txt"), BYTES)?;
-        std::fs::write(env.repo.join("report-copy.txt"), BYTES)?;
+        std::fs::write(env.repo.join("report-copy.md"), BYTES)?;
         std::fs::write(env.repo.join("unselected.txt"), UNSELECTED)?;
         let started = env.start(ThreadWorkspaceMode::Local, "display").await?;
         let thread = started.thread.id;
-        let turn = support::completed_prompt(&env.runtime, &thread, "display").await?;
+        let turn = support::completed_prompt(&env.runtime, &thread, "display")
+            .await
+            .context("initial show_files turn")?;
         let live_artifact = public_artifact(&env.runtime, &thread, &turn.id).await?;
         ensure!(live_artifact["caption"] == "selected files");
-        ensure!(live_artifact["files"][0]["resource"]["resourceId"] == id);
+        let resource_id = |index: usize| -> Result<String> {
+            let id = live_artifact["files"][index]["resource"]["resourceId"]
+                .as_str()
+                .context("display result has no resource id")?;
+            let key = id
+                .strip_prefix(RESOURCE_ID_PREFIX)
+                .context("Studio resource prefix")?;
+            let uuid = uuid::Uuid::parse_str(key)?;
+            ensure!(uuid.get_version_num() == 7);
+            Ok(id.to_owned())
+        };
+        let id = resource_id(0)?;
+        let identical = resource_id(2)?;
+        let unselected_id = resource_id(3)?;
+        ensure!(
+            id != identical,
+            "distinct retention of identical bytes shares one ID"
+        );
         ensure!(
             live_artifact["files"][1]["filename"] == "missing.txt"
                 && live_artifact["files"][1]["status"] == "failed"
@@ -336,7 +312,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
         );
 
         std::fs::remove_file(env.repo.join("report.txt"))?;
-        std::fs::remove_file(env.repo.join("report-copy.txt"))?;
+        std::fs::remove_file(env.repo.join("report-copy.md"))?;
         std::fs::remove_file(env.repo.join("unselected.txt"))?;
         let calls_before_read = env.root_provider.recorded().len();
         env.restart().await?;
@@ -355,6 +331,41 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
             "cold read re-executed model/tool"
         );
 
+        env.root_provider.extend_script(vec![
+            support::prompt_step(
+                "again",
+                3,
+                support::tool_reply(
+                    "discover_tools",
+                    "archive-select",
+                    json!({"op":"details","ids":["show_files"]}),
+                ),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "archive-select",
+                "show_files",
+                4,
+                support::program_reply(
+                    "show_files",
+                    "archive-call",
+                    json!({
+                        "files":[
+                            {"kind":"attachment","attachmentId":id},
+                            {"kind":"attachment","attachmentId":UNAUTHORIZED},
+                            {"kind":"attachment","attachmentId":unselected_id}
+                        ]
+                    }),
+                ),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "archive-call",
+                "files",
+                5,
+                support::text_reply("done", "archive-done"),
+            ),
+        ]);
         let revision = env
             .runtime
             .thread_snapshot(&thread)
@@ -375,7 +386,9 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 },
             )
             .await?;
-        let archive_turn = support::completed_prompt(&env.runtime, &thread, "again").await?;
+        let archive_turn = support::completed_prompt(&env.runtime, &thread, "again")
+            .await
+            .context("archive reselection turn")?;
         let requests = env.root_provider.recorded();
         for request in &requests[calls_before_read..] {
             assert_native_catalog(&request.body)?;
@@ -398,7 +411,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
         );
         ensure!(
             env.runtime
-                .read_thread_attachment(thread, "pl.studio.resource:unreferenced".into())
+                .read_thread_attachment(thread, UNAUTHORIZED.into())
                 .await
                 .is_err()
         );

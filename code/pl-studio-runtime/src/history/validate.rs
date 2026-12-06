@@ -1,7 +1,10 @@
 use serde_json::Value;
 
 use super::{
-    event::{decode_business_head_raw, decode_product_payload},
+    event::{
+        decode_business_head_raw, decode_product_payload, is_resource_candidate,
+        visit_product_resource_slots,
+    },
     *,
 };
 
@@ -54,9 +57,11 @@ pub(super) fn validate_common(event: &HistoryEvent) -> Result<usize> {
             "legacy body fields are not accepted".into(),
         ));
     }
-    validate_resource_refs(&parsed)?;
     if event.payload_schema == EVENT_SCHEMA {
+        visit_product_resource_slots(&parsed, true, |_, value| validate_resource_ref(value))?;
         validate_product_envelope(event)?;
+    } else {
+        validate_business_resource_slots(event, &parsed)?;
     }
 
     match (event.row_scope, &event.row_key) {
@@ -147,34 +152,50 @@ pub(super) fn validate_common(event: &HistoryEvent) -> Result<usize> {
         + 256)
 }
 
-fn validate_resource_refs(value: &Value) -> Result<()> {
-    match value {
-        Value::Object(fields) => {
-            if fields.contains_key("resourceId")
-                && (fields.contains_key("bytes") || fields.contains_key("mediaType"))
-            {
-                let reference =
-                    serde_json::from_value::<crate::resource_store::ResourceContentRef>(
-                        value.clone(),
-                    )
-                    .map_err(|error| {
-                        HistoryError::InvalidEvent(format!("invalid resource reference: {error}"))
-                    })?;
-                reference
-                    .to_resource_reference()
-                    .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
-            } else {
-                for field in fields.values() {
-                    validate_resource_refs(field)?;
-                }
-            }
+fn validate_resource_ref(value: &Value) -> Result<()> {
+    let reference =
+        <crate::resource_store::ResourceReference as serde::Deserialize>::deserialize(value)
+            .map_err(|error| {
+                HistoryError::InvalidEvent(format!("invalid resource reference: {error}"))
+            })?;
+    reference
+        .validate()
+        .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
+    validate_resource_id(reference.id())
+}
+
+fn validate_resource_id(id: &str) -> Result<()> {
+    crate::resource_store::resource_key(id).map_err(|error| {
+        HistoryError::InvalidEvent(format!("invalid resource reference: {error}"))
+    })?;
+    Ok(())
+}
+
+fn validate_business_resource_slots(event: &HistoryEvent, value: &Value) -> Result<()> {
+    let slots: &[&str] = match (event.payload_schema.as_str(), &event.kind) {
+        ("anywork.business/1", HistoryEventKind::RetainedResourceRecorded) => {
+            let id = event.entity_id.as_deref().unwrap_or_default();
+            validate_resource_id(id)?;
+            &["/resource", "/captureRepair"]
         }
-        Value::Array(elements) => {
-            for element in elements {
-                validate_resource_refs(element)?;
-            }
+        (
+            "anywork.business/1",
+            HistoryEventKind::ParentReportRecorded | HistoryEventKind::ReviewDeliveryRecorded,
+        ) => &["/deliveryRef"],
+        ("anywork.business/1", HistoryEventKind::BackgroundDeliveryRecorded) => {
+            &["/canonicalPayload"]
         }
-        _ => {}
+        ("anywork.turn/1", _) => &["/content/turn_detail"],
+        ("anywork.source/1", _) => &["/content/payload"],
+        _ => &[],
+    };
+    for slot in slots {
+        if let Some(field) = value
+            .pointer(slot)
+            .filter(|field| is_resource_candidate(field))
+        {
+            validate_resource_ref(field)?;
+        }
     }
     Ok(())
 }

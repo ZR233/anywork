@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use pl_studio_runtime::history::*;
 use pl_studio_runtime::resource_store::{
-    FileResourceStore, ResourceContentRef, spill_oversized_json_leaves,
+    FileResourceStore, ResourceReference, spill_oversized_json_leaves,
 };
 use pl_studio_runtime::{ChatActiveStatus, ChatTerminalOutcome};
 use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement};
@@ -24,20 +24,17 @@ fn publish_fixture(
     Ok(())
 }
 
-fn reference(value: &Value) -> Result<ResourceContentRef> {
+fn reference(value: &Value) -> Result<ResourceReference> {
     Ok(serde_json::from_value(value.clone())?)
 }
 
 async fn resource_bytes(
     resources: &FileResourceStore,
-    resource: &ResourceContentRef,
+    resource: &ResourceReference,
 ) -> Result<Vec<u8>> {
     use any_agent::context::ResourceReader as _;
     Ok(resources
-        .read(
-            resource.to_resource_reference()?,
-            tokio_util::sync::CancellationToken::new(),
-        )
+        .read(resource.clone(), tokio_util::sync::CancellationToken::new())
         .await?
         .to_vec())
 }
@@ -51,18 +48,11 @@ async fn field_bytes(resources: &FileResourceStore, value: &Value) -> Result<Vec
 
 async fn binary_window(
     resources: &FileResourceStore,
-    resource: &ResourceContentRef,
+    resource: &ResourceReference,
     offset: u64,
     max: usize,
 ) -> Result<Vec<u8>> {
-    let window = resources
-        .read_range(
-            &resource.resource_id,
-            Some(&resource.media_type),
-            offset,
-            max,
-        )
-        .await?;
+    let window = resources.read_range(resource, offset, max).await?;
     assert_eq!(window.offset, offset);
     Ok(STANDARD.decode(window.bytes_base64.context("binary resource")?)?)
 }
@@ -228,7 +218,7 @@ async fn committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<
     assert_eq!(before.entries.len(), 1);
     let body = reference(&decode_event_envelope(&first.to_record())?.fields["text"])?;
     assert_eq!(
-        reader.timeline_resource(&body.resource_id).await?,
+        reader.timeline_resource(body.id()).await?,
         Some(body.clone())
     );
     assert_eq!(
@@ -242,12 +232,7 @@ async fn committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<
     let other = resources
         .store_bytes_if_non_empty(b"unreferenced bytes", "text/plain")?
         .context("unreferenced resource")?;
-    assert!(
-        reader
-            .timeline_resource(&other.resource_id)
-            .await?
-            .is_none()
-    );
+    assert!(reader.timeline_resource(other.id()).await?.is_none());
     let changed = HistoryEvent::new(
         "first-status",
         HistoryEventKind::TurnChanged,
@@ -535,37 +520,28 @@ async fn failed_transaction_rolls_back_and_corrupt_resources_are_not_eof() -> Re
     let body = reference(&decode_event_envelope(&event.to_record())?.fields["text"])?;
     let batch = [first, event];
     assert!(store.accept_batch(&batch).await.is_err());
-    assert!(reader.timeline_resource(&body.resource_id).await?.is_none());
+    assert!(reader.timeline_resource(body.id()).await?.is_none());
     assert_eq!(reader.head().await?, 0);
     db.execute_unprepared("DROP TRIGGER reject_test_write")
         .await?;
     assert_eq!(store.accept_batch(&batch).await?, [1, 2]);
     assert_eq!(reader.head().await?, 2);
     assert_eq!(
-        reader.timeline_resource(&body.resource_id).await?,
+        reader.timeline_resource(body.id()).await?,
         Some(body.clone())
     );
     let hash = body
-        .resource_id
+        .id()
         .strip_prefix(pl_studio_runtime::resource_store::RESOURCE_ID_PREFIX)
-        .context("resource digest")?;
+        .context("resource key")?;
     let path = temp.path().join("resources").join(hash);
-    let first = resources
-        .read_range(&body.resource_id, Some(&body.media_type), 0, 64)
-        .await?;
+    let first = resources.read_range(&body, 0, 64).await?;
     assert_eq!(first.text, Some("original".repeat(8)));
-    let modified = std::fs::metadata(&path)?.modified()?;
-    std::fs::write(&path, vec![b'z'; body.bytes as usize])?;
     std::fs::OpenOptions::new()
         .write(true)
         .open(&path)?
-        .set_times(std::fs::FileTimes::new().set_modified(modified))?;
-    assert!(
-        resources
-            .read_range(&body.resource_id, Some(&body.media_type), 0, 64)
-            .await
-            .is_err()
-    );
+        .set_len(body.byte_len() - 1)?;
+    assert!(resources.read_range(&body, 0, 64).await.is_err());
     db.close().await?;
     reader.close().await;
     store.close().await?;
@@ -1318,7 +1294,7 @@ async fn product_envelope_spills_large_fields_and_preserves_original_bytes() -> 
         if !inline {
             let reference = reference(field)?;
             assert_eq!(
-                reader.timeline_resource(&reference.resource_id).await?,
+                reader.timeline_resource(reference.id()).await?,
                 Some(reference)
             );
         }
@@ -1337,6 +1313,54 @@ async fn product_envelope_spills_large_fields_and_preserves_original_bytes() -> 
     );
     assert_eq!(value["content"]["other"], other);
     assert_eq!(value["content"]["third"], third);
+
+    let mut meta = event_meta("declaration", false);
+    meta.entity_kind = HistoryEntityKind::ToolCall;
+    meta.text_channel = None;
+    let tool = work_tool_event(
+        "declaration",
+        HistoryEventKind::ToolCompleted,
+        10,
+        &run.to_string(),
+        Some("turn"),
+        "discover",
+        "discover_tools",
+        "declaration",
+        meta,
+        json!({}),
+        Map::new(),
+        &resources,
+    )?;
+    let mut payload: Value = serde_json::from_str(&tool.payload_json)?;
+    let declaration = json!({"properties": {
+        "resourceId": {"type": "string"},
+        "bytes": true,
+        "mediaType": {"type": "string"}
+    }});
+    let ungranted = resources
+        .store_bytes_if_non_empty(b"never granted by this event", "text/plain")?
+        .expect("non-empty material");
+    let lookalike = json!({"resourceId": "provider-file", "bytes": 5, "mediaType": "text/plain"});
+    payload["toolData"] = json!({"tools": [{"outputSchema": declaration}]});
+    payload["data"]["arguments"] = json!({"nested": [lookalike, ungranted]});
+    let mut invalid = tool.clone();
+    payload["stdoutRef"] = lookalike;
+    invalid.payload_json = payload.to_string();
+    let head = reader.head().await?;
+    assert!(matches!(
+        store.accept_batch(&[invalid]).await,
+        Err(HistoryError::InvalidEvent(reason)) if reason.contains("invalid resource reference")
+    ));
+    assert_eq!(reader.head().await?, head);
+    payload.as_object_mut().unwrap().remove("stdoutRef");
+    let mut tool = tool;
+    tool.payload_json = payload.to_string();
+    store.accept_batch(&[tool]).await?;
+    let saved = reader.read_event("declaration".into(), demand()).await?;
+    let saved: Value = serde_json::from_str(&saved.payload_json)?;
+    assert_eq!(saved["toolData"]["tools"][0]["outputSchema"], declaration);
+    assert_eq!(saved["data"]["arguments"], payload["data"]["arguments"]);
+    assert!(reader.timeline_resource(ungranted.id()).await?.is_none());
     reader.close().await;
     store.close().await?;
     Ok(())

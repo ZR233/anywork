@@ -44,16 +44,8 @@ async fn hidden_receipts_and_untrusted_tool_data_do_not_authorize_reads() -> any
         event("visible", HistoryTimelineRole::Boundary, json!({"toolData": {"copy": secret_json, "nested": {"copy": secret_json}}, "stdoutRef": public_json})),
     ]).await?;
     let reader = store.reader();
-    assert!(
-        reader
-            .timeline_resource(&secret.resource_id)
-            .await?
-            .is_none()
-    );
-    assert_eq!(
-        reader.timeline_resource(&public.resource_id).await?,
-        Some(public)
-    );
+    assert!(reader.timeline_resource(secret.id()).await?.is_none());
+    assert_eq!(reader.timeline_resource(public.id()).await?, Some(public));
     assert!(reader.timeline_resource("../other-thread").await?.is_none());
     reader.close().await;
     store.close().await?;
@@ -130,9 +122,7 @@ async fn resource_authorization_requires_an_independent_visible_product_slot_in_
     let local_reader = store.reader();
     let other_reader = other.reader();
     assert_eq!(
-        other_reader
-            .timeline_resource(&other_thread.resource_id)
-            .await?,
+        other_reader.timeline_resource(other_thread.id()).await?,
         Some(other_thread.clone())
     );
     for reference in [
@@ -144,15 +134,13 @@ async fn resource_authorization_requires_an_independent_visible_product_slot_in_
         other_thread,
     ] {
         assert_eq!(
-            local_reader
-                .timeline_resource(&reference.resource_id)
-                .await?,
+            local_reader.timeline_resource(reference.id()).await?,
             None,
             "unexpected grant for {reference:?}"
         );
     }
     assert_eq!(
-        local_reader.timeline_resource(&allowed.resource_id).await?,
+        local_reader.timeline_resource(allowed.id()).await?,
         Some(allowed)
     );
     local_reader.close().await;

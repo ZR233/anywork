@@ -429,48 +429,6 @@
         }
       }
     },
-    "HistoryBodyRole": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ],
-          "properties": {
-            "kind": {
-              "enum": [
-                "canonicalPayload",
-                "canonicalMetadata",
-                "body",
-                "reasoningSummary",
-                "toolArguments",
-                "toolOutput",
-                "attachment",
-                "waitPresentation"
-              ]
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "name"
-          ],
-          "properties": {
-            "kind": {
-              "const": "other"
-            },
-            "name": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        }
-      ]
-    },
     "ChatAtomKind": {
       "enum": [
         "input",
@@ -1336,14 +1294,38 @@
         }
       }
     },
+    "SessionResourceReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resourceId",
+        "bytes",
+        "mediaType"
+      ],
+      "properties": {
+        "resourceId": {
+          "type": "string",
+          "pattern": "^pl[.]studio[.]resource:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "minLength": 55,
+          "maxLength": 55
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "ExportedContentV4": {
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "bodyKey",
-        "nativeRef",
+        "jsonPointer",
+        "resourceRef",
         "role",
-        "historyRole",
         "path",
         "byteLength",
         "sha256",
@@ -1351,19 +1333,12 @@
         "encoding"
       ],
       "properties": {
-        "bodyKey": {
+        "jsonPointer": {
           "type": "string",
-          "minLength": 1
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$"
         },
-        "nativeRef": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/HistoryEventBodyRef"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "resourceRef": {
+          "$ref": "#/$defs/SessionResourceReference"
         },
         "role": {
           "oneOf": [
@@ -1379,9 +1354,6 @@
               "type": "null"
             }
           ]
-        },
-        "historyRole": {
-          "$ref": "#/$defs/HistoryBodyRole"
         },
         "path": {
           "$ref": "#/$defs/relativeBlobPath"
@@ -1400,8 +1372,7 @@
           ]
         },
         "encoding": {
-          "type": "string",
-          "minLength": 1
+          "enum": ["utf-8", "binary"]
         }
       }
     },

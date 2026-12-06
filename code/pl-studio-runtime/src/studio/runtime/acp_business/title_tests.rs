@@ -931,7 +931,7 @@ async fn composer_archives_image_previews_independently_of_acp_delivery() -> Res
                 assert!(preview.width().max(preview.height()) <= 1280 && bytes.len() <= 512 * 1024);
                 if delivery == Delivery::Direct {
                     let AttachmentStorage::Snapshot {
-                        content_sha256,
+                        resource_id,
                         byte_size,
                         ..
                     } = &record.storage
@@ -947,7 +947,7 @@ async fn composer_archives_image_previews_independently_of_acp_delivery() -> Res
                         let path = runtime
                             .store
                             .session_resources_dir(&target.thread_id)?
-                            .join(content_sha256);
+                            .join(crate::resource_store::resource_key(resource_id)?);
                         tokio::fs::OpenOptions::new()
                             .write(true)
                             .open(path)

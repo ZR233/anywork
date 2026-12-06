@@ -122,7 +122,8 @@ mod tests {
     use super::*;
     use any_agent::context::ResourceReader;
     use pl_tool::command::{
-        CommandCaptureStream, CommandProcessManager, CommandStartRequest, ExecutorCommandBackend,
+        CommandCaptureState, CommandCaptureStream, CommandProcessManager, CommandStartRequest,
+        ExecutorCommandBackend,
     };
     use std::time::Duration;
 
@@ -137,21 +138,22 @@ mod tests {
             binding.root(),
         )?);
         let manager = CommandProcessManager::new(backend);
+        let request = |id: &str, command: &str| CommandStartRequest {
+            interactive: false,
+            command: command.into(),
+            cwd: None,
+            timeout: Some(Duration::from_secs(10)),
+            max_output_bytes: 128,
+            session_id: "archive-owner".into(),
+            tool_id: id.into(),
+            call_id: id.into(),
+            cancellation_token: None,
+            output_observer: None,
+        };
         let mut snapshot = manager
             .run_task(
                 "task-archive-prefix",
-                CommandStartRequest {
-                    interactive: false,
-                    command: "printf '\\377\\000raw'; printf error >&2".into(),
-                    cwd: None,
-                    timeout: Some(Duration::from_secs(10)),
-                    max_output_bytes: 128,
-                    session_id: "archive-owner".into(),
-                    tool_id: "capture".into(),
-                    call_id: "call".into(),
-                    cancellation_token: None,
-                    output_observer: None,
-                },
+                request("capture", "printf '\\377\\000raw'; printf error >&2"),
             )
             .await?;
         let reliable = tempfile::tempdir()?;
@@ -170,11 +172,14 @@ mod tests {
         let retry = archive
             .retain("archive-owner", &snapshot, CommandCaptureStream::Stdout)
             .await?;
-        assert_eq!(reference, retry);
-        assert_eq!(
-            store.read(reference, Default::default()).await?.as_ref(),
-            b"\xff\0raw"
-        );
+        assert_ne!(reference.id(), retry.id());
+        for retained in [reference, retry] {
+            assert_eq!(retained.byte_len(), 5);
+            assert_eq!(
+                store.read(retained, Default::default()).await?.as_ref(),
+                b"\xff\0raw"
+            );
+        }
         let stderr = archive
             .retain("archive-owner", &snapshot, CommandCaptureStream::Stderr)
             .await?;
@@ -182,6 +187,27 @@ mod tests {
             store.read(stderr, Default::default()).await?.as_ref(),
             b"error"
         );
+        let empty = manager
+            .run_task(
+                "task-archive-empty-stdout",
+                request("empty-stdout", "printf diagnostic >&2"),
+            )
+            .await?;
+        assert!(empty.state.is_final());
+        let stdout = &empty.capture.as_ref().expect("settled capture").stdout;
+        assert_eq!(stdout.state, CommandCaptureState::Complete);
+        assert_eq!(stdout.confirmed_bytes, Some(0));
+        let retained_empty = archive
+            .retain("archive-owner", &empty, CommandCaptureStream::Stdout)
+            .await?;
+        assert_eq!(retained_empty.byte_len(), 0);
+        assert!(
+            store
+                .read(retained_empty, Default::default())
+                .await?
+                .is_empty()
+        );
+
         snapshot.capture.as_mut().unwrap().stdout.confirmed_bytes = None;
         assert!(
             archive

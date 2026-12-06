@@ -3,7 +3,7 @@ use crate::history::{
     BusinessFactEnvelope, HistoryDemand, HistoryEvent, HistoryEventKind, HistoryEventRecord,
     HistoryEventsQuery, HistoryReader, HistoryTimelineRole,
 };
-use crate::resource_store::{FileResourceStore, ResourceContentRef};
+use crate::resource_store::FileResourceStore;
 use crate::studio::storage::thread_writer::batch::events::store_json;
 use any_agent::{
     context::{OpaquePayload, ResourceReader, ResourceReference},
@@ -29,17 +29,14 @@ pub(crate) async fn read_material(
         );
         return Ok(Some(text.as_bytes().to_vec()));
     }
-    let reference: ResourceContentRef = serde_json::from_value(value.clone())?;
+    let reference: ResourceReference = serde_json::from_value(value.clone())?;
     ensure!(
-        max_bytes.is_none_or(|max| reference.bytes <= max as u64),
+        max_bytes.is_none_or(|max| reference.byte_len() <= max as u64),
         "history resource exceeds byte budget"
     );
     Ok(Some(
         resources
-            .read(
-                reference.to_resource_reference()?,
-                tokio_util::sync::CancellationToken::new(),
-            )
+            .read(reference, tokio_util::sync::CancellationToken::new())
             .await?
             .to_vec(),
     ))
@@ -157,14 +154,21 @@ pub(crate) async fn read_capture_repair(
                 ensure!(
                     event.call_id.as_deref() == Some(call_id)
                         && repair.call_id == call_id
-                        && repair.reference == reference,
+                        && repair.reference.same_material(&reference),
                     "capture proof differs from its retained resource fact"
                 );
                 if repair.stream != stream {
                     continue;
                 }
                 ensure!(
-                    found.as_ref().is_none_or(|previous| previous == &repair),
+                    found
+                        .as_ref()
+                        .is_none_or(|previous: &ProcessCaptureRepair| {
+                            previous.pid == repair.pid
+                                && previous.domain == repair.domain
+                                && previous.confirmed_bytes == repair.confirmed_bytes
+                                && previous.reference.same_material(&repair.reference)
+                        }),
                     "committed process capture proofs disagree for call {call_id:?}, fd {}",
                     stream.fd()
                 );
@@ -178,13 +182,13 @@ pub(crate) async fn read_capture_repair(
     }
 }
 
-pub(crate) async fn read(
+pub(crate) async fn find_retained(
     reader: &HistoryReader,
     resources: &crate::resource_store::FileResourceStore,
     id: &str,
-) -> Result<Vec<u8>> {
+) -> Result<Option<ResourceReference>> {
     let mut cursor = None;
-    let mut reference = None;
+    let mut reference: Option<ResourceReference> = None;
     loop {
         let page = reader
             .events_page(
@@ -200,10 +204,16 @@ pub(crate) async fn read(
             )
             .await?;
         for event in page.entries {
+            if event.kind != HistoryEventKind::RetainedResourceRecorded {
+                continue;
+            }
             let value = read_reference(resources, &event).await?;
             ensure!(value.id() == id, "resource fact identity differs");
             if let Some(old) = &reference {
-                ensure!(old == &value, "resource ownership facts conflict");
+                ensure!(
+                    old.same_material(&value),
+                    "resource ownership facts conflict"
+                );
             } else {
                 reference = Some(value);
             }
@@ -213,9 +223,5 @@ pub(crate) async fn read(
         };
         cursor = Some(next);
     }
-    let reference = reference.context("Thread has no original proof for this archived resource")?;
-    Ok(resources
-        .read(reference, tokio_util::sync::CancellationToken::new())
-        .await?
-        .to_vec())
+    Ok(reference)
 }

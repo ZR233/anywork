@@ -1,5 +1,5 @@
 //! File delivery ports, protocol parts and session-scoped upload coordination.
-use crate::completion::AttachmentInput;
+use crate::completion::{AttachmentInput, AttachmentSource, ResourceAccess};
 use crate::protocol::ProtocolEndpoint;
 use attachment_delivery::{BoundMethods, FileFacts, MethodFailure};
 use futures::future::BoxFuture;
@@ -232,7 +232,7 @@ impl NativeFileIo {
         }
     }
 
-    /// Deduplicates uploads by endpoint, service, verified content and upload semantics.
+    /// Deduplicates uploads by endpoint, service, material identity and upload semantics.
     pub async fn upload(
         &self,
         file: &FileFacts,
@@ -244,7 +244,14 @@ impl NativeFileIo {
             fingerprint: self.fingerprint,
             service: service.id.as_str().into(),
             revision: service.cache_revision,
-            digest: source.digest().into(),
+            material: match &self.input(file).source {
+                AttachmentSource::Resource { reference, access } => UploadMaterial::Retained {
+                    access: access.clone(),
+                    id: reference.id().to_owned(),
+                    len: reference.byte_len(),
+                },
+                _ => UploadMaterial::Buffered(source.reference().id().into()),
+            },
             semantics: semantics.into(),
         };
         let owner = match self
@@ -310,8 +317,18 @@ struct UploadKey {
     fingerprint: u64,
     service: String,
     revision: &'static str,
-    digest: String,
+    material: UploadMaterial,
     semantics: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
+enum UploadMaterial {
+    Retained {
+        access: ResourceAccess,
+        id: String,
+        len: u64,
+    },
+    Buffered(String),
 }
 
 enum UploadState {
@@ -426,7 +443,7 @@ mod tests {
             fingerprint: 1,
             service: "fixture".into(),
             revision: "one",
-            digest: "immutable".into(),
+            material: UploadMaterial::Buffered("immutable".into()),
             semantics: "purpose".into(),
         }
     }
@@ -528,7 +545,7 @@ mod tests {
                 ..key()
             },
             UploadKey {
-                digest: "other-content".into(),
+                material: UploadMaterial::Buffered("other-content".into()),
                 ..key()
             },
             UploadKey {

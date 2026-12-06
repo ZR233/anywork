@@ -25,13 +25,9 @@ impl ToolMediaHost for Media {
         assert!(media.model_image.is_none());
         self.0.lock().unwrap().push(media.bytes.to_vec());
         let digest = any_agent::context::content_hash(&media.bytes);
-        let reference = ResourceReference::new(
-            digest.clone(),
-            digest,
-            media.bytes.len() as u64,
-            media.media_type,
-        )
-        .unwrap();
+        let reference =
+            ResourceReference::new(digest.clone(), media.bytes.len() as u64, media.media_type)
+                .unwrap();
         // Even a host-provided model projection must never escape through show_files.
         let context = vec![
             pl_model::runtime::attachment_content(
@@ -247,7 +243,7 @@ async fn file_display_artifact_serializes_four_states_with_source_facts() {
         json!([
             {
                 "status":"ready", "filename":"first.md", "modality":"file",
-                "resource":{"id":digest,"contentDigest":digest,"byteLen":markdown.len(),"mediaType":"text/markdown"},
+                "resource":{"resourceId":digest,"bytes":markdown.len(),"mediaType":"text/markdown"},
                 "origin":{"kind":"local","path":std::path::Path::new(backend.canonical_path()).join("first.md")}
             },
             {
@@ -409,13 +405,7 @@ async fn archive_selection_uses_typed_thread_facts_including_legacy_cards() {
     );
     let media = Arc::new(Media::default());
     let tool = ThreadShowFilesTool::new(backend, media.clone());
-    let image = ResourceReference::new(
-        "old-image".into(),
-        format!("sha256:{}", "a".repeat(64)),
-        12,
-        "image/png".into(),
-    )
-    .unwrap();
+    let image = ResourceReference::new("old-image".into(), 12, "image/png".into()).unwrap();
     let mut call = context();
     call.context.records = vec![ContextRecord {
         id: "old-card".into(),
@@ -638,13 +628,7 @@ async fn real_thread_selects_a_legacy_card_whose_context_contains_no_media() {
     use pl_agent_tool::ToolHandle;
     use pl_tool::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
     let temp = tempfile::tempdir().unwrap();
-    let image = ResourceReference::new(
-        "legacy-image".into(),
-        format!("sha256:{}", "b".repeat(64)),
-        7,
-        "image/png".into(),
-    )
-    .unwrap();
+    let image = ResourceReference::new("legacy-image".into(), 7, "image/png".into()).unwrap();
     // Restore the old direct call and its text-only model result alongside the original receipt.
     let old_call = ModelToolCall {
         call_id: "historical-call".into(),

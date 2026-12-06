@@ -552,16 +552,16 @@ pub async fn public_event_material(
         return Ok(Some(text.as_bytes().to_vec()));
     }
     use base64::Engine as _;
-    let reference: pl_studio_runtime::resource_store::ResourceContentRef =
+    let reference: pl_studio_runtime::resource_store::ResourceReference =
         serde_json::from_value(field.clone())?;
     let mut bytes = Vec::new();
     loop {
         let offset = bytes.len() as u64;
         let window = runtime
-            .read_resource_window(thread, &reference.resource_id, offset, 64 * 1024)
+            .read_resource_window(thread, reference.id(), offset, 64 * 1024)
             .await?;
         ensure!(
-            window.offset == offset && window.total_bytes == reference.bytes,
+            window.offset == offset && window.total_bytes == reference.byte_len(),
             "resource window identity changed"
         );
         let chunk = if let Some(text) = window.text {
@@ -575,9 +575,9 @@ pub async fn public_event_material(
             "resource read made no progress"
         );
         bytes.extend(chunk);
-        ensure!(bytes.len() as u64 <= reference.bytes);
+        ensure!(bytes.len() as u64 <= reference.byte_len());
         if window.eof {
-            ensure!(bytes.len() as u64 == reference.bytes);
+            ensure!(bytes.len() as u64 == reference.byte_len());
             return Ok(Some(bytes));
         }
     }

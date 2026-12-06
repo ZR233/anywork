@@ -10,6 +10,7 @@ import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_display_unit.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_data_value.dart';
 import 'package:anywork/src/features/conversation/timeline/timeline_views.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_display_unit_view.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 
@@ -1264,6 +1265,10 @@ List<WorkGroupMember> _buildMixedWorkGroupMembers() => [
       'command': 'cargo flutter analyze',
       'exitCode': 101,
       'result': 'Analysis failed: missing required parameter',
+      'stderrRef': TimelinePreviewFixtures.resource(
+        'preview-matrix-exec-stderr',
+        '[stderr] error: missing required parameter\n',
+      ),
     }),
     startedAtMs: 111_000,
     finishedAtMs: 119_000,
@@ -1494,68 +1499,74 @@ Widget conversationLiveStatusMemberDetailsExpandedPreview() {
     members[6], // WorkGroupAgent
     members[11], // WorkGroupSkill
   ];
-  return liveStatusPreviewHost(
-    ConversationActivityBar(
-      children: [
-        Builder(
-          builder: (context) => TimelineWorkGroupShell(
-            scrollBody: true,
-            railInset: 15.5,
-            railContentInset: 25.5,
-            initiallyExpanded: true,
-            disclosureKey: const ValueKey('preview-live-details-disclosure'),
-            headerBuilder: (context, expanded) {
-              const titleText =
-                  'Designing **ToolResult** views 与 `WorkGroupMemberView`';
-              final titleStyle = context.text.bodySmall!.copyWith(
-                color: context.colors.onSurface,
-                fontSize: TimelineActivityRow.headerFontSize,
-                fontWeight: FontWeight.w500,
-                height: 1.36,
-              );
-              return TimelineActivityRow(
-                label: timelineMarkdownPlainText(titleText),
-                labelWidget: TimelineReasoningSummary(
-                  id: 'preview-live-details-summary',
-                  text: titleText,
-                  style: titleStyle,
-                  strutStyle: TimelineActivityRow.headerStrutStyle,
-                  inlineCodeBackgroundColor: context.colors.surfaceContainerHigh
-                      .withValues(alpha: .75),
+  final activity = ConversationActivityBar(
+    children: [
+      Builder(
+        builder: (context) => TimelineWorkGroupShell(
+          scrollBody: true,
+          railInset: 15.5,
+          railContentInset: 25.5,
+          initiallyExpanded: true,
+          disclosureKey: const ValueKey('preview-live-details-disclosure'),
+          headerBuilder: (context, expanded) {
+            const titleText =
+                'Designing **ToolResult** views 与 `WorkGroupMemberView`';
+            final titleStyle = context.text.bodySmall!.copyWith(
+              color: context.colors.onSurface,
+              fontSize: TimelineActivityRow.headerFontSize,
+              fontWeight: FontWeight.w500,
+              height: 1.36,
+            );
+            return TimelineActivityRow(
+              label: timelineMarkdownPlainText(titleText),
+              labelWidget: TimelineReasoningSummary(
+                id: 'preview-live-details-summary',
+                text: titleText,
+                style: titleStyle,
+                strutStyle: TimelineActivityRow.headerStrutStyle,
+                inlineCodeBackgroundColor: context.colors.surfaceContainerHigh
+                    .withValues(alpha: .75),
+              ),
+              labelColor: titleStyle.color,
+              icon: Icons.psychology_outlined,
+              iconColor: StudioTone.active.indicator(context),
+              indicatorStyle: TimelineActivityIndicatorStyle.restingCat,
+              active: true,
+              emphasized: true,
+              header: true,
+              expandable: true,
+              expanded: expanded,
+              meta: '执行了 38 秒',
+            );
+          },
+          bodyBuilder: (context) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < selected.length; i++) ...[
+                if (i > 0) const SizedBox(height: 2),
+                WorkGroupMemberView(
+                  key: ValueKey('details-${selected[i].id}'),
+                  member: selected[i],
+                  isLive: true,
+                  now: previewNow,
+                  initiallyExpanded: i < 2,
+                  bodyBuilder: (id, text) => StudioMarkdown(id: id, text: text),
                 ),
-                labelColor: titleStyle.color,
-                icon: Icons.psychology_outlined,
-                iconColor: StudioTone.active.indicator(context),
-                indicatorStyle: TimelineActivityIndicatorStyle.restingCat,
-                active: true,
-                emphasized: true,
-                header: true,
-                expandable: true,
-                expanded: expanded,
-                meta: '执行了 38 秒',
-              );
-            },
-            bodyBuilder: (context) => Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var i = 0; i < selected.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 2),
-                  WorkGroupMemberView(
-                    key: ValueKey('details-${selected[i].id}'),
-                    member: selected[i],
-                    isLive: true,
-                    now: previewNow,
-                    initiallyExpanded: i < 2,
-                    bodyBuilder: (id, text) =>
-                        StudioMarkdown(id: id, text: text),
-                  ),
-                ],
               ],
-            ),
+            ],
           ),
         ),
-      ],
+      ),
+    ],
+  );
+  return liveStatusPreviewHost(
+    TimelineResourceScope(
+      reader: TimelinePreviewFixtures.resourceReader(
+        'preview-live-details',
+        () => true,
+      ),
+      child: activity,
     ),
   );
 }

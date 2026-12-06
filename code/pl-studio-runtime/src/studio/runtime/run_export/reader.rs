@@ -1,16 +1,14 @@
-//! Streams Schema 28 originals and their referenced content from the same session owner.
+//! Streams canonical History originals and their referenced content from the same session owner.
 
 use crate::ChatContentRole;
-use crate::resource_store::{FileResourceStore, ResourceContentRef};
-use crate::{ChatClassFilter, ChatScope};
+use crate::resource_store::{FileResourceStore, ResourceReference};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt as _;
 
 use crate::history::{
-    HistoryDemand, HistoryEventMeta, HistoryEventRecord, HistoryEventsQuery, HistoryReader,
-    decode_event_envelope,
+    HistoryDemand, HistoryEventMeta, HistoryEventRecord, HistoryReader, decode_event_envelope,
 };
 
 use super::blob_sink::{BlobChunkWriter, ContentBlobSink};
@@ -59,18 +57,7 @@ pub async fn export_history_originals_window<S: ContentBlobSink>(
     sink: &mut S,
 ) -> Result<HistoryExportPage> {
     let (through, entries, has_more) = history
-        .events_window(
-            HistoryEventsQuery::Originals {
-                scope: ChatScope {
-                    query_class: ChatClassFilter::All {},
-                    parent_id: None,
-                },
-            },
-            Some(through),
-            Some(pivot),
-            true,
-            demand(),
-        )
+        .export_originals_window(through, pivot, demand())
         .await?;
     let next_pivot = entries.last().map(|detail| detail.seq).unwrap_or(pivot);
     let mut records = Vec::with_capacity(entries.len());
@@ -142,7 +129,12 @@ async fn stream_resource_manifest<S: ContentBlobSink>(
 ) -> Result<ExportedBlobV4> {
     let mut writer = sink.begin_blob().await?;
     let mut entries = Vec::new();
-    collect_resources(payload, "", &mut entries)?;
+    crate::history::event::visit_product_resource_slots(payload, true, |pointer, value| {
+        let reference = <ResourceReference as serde::Deserialize>::deserialize(value)?;
+        reference.validate().map_err(anyhow::Error::from)?;
+        entries.push((pointer.to_owned(), reference));
+        Ok(())
+    })?;
     for (json_pointer, reference) in entries {
         let blob = export_resource(resources, &reference, sink).await?;
         let role = content_role_from_pointer(&json_pointer);
@@ -162,38 +154,6 @@ async fn stream_resource_manifest<S: ContentBlobSink>(
     writer
         .finish(Some("application/x-ndjson".into()), "utf-8".into())
         .await
-}
-
-fn collect_resources(
-    value: &Value,
-    pointer: &str,
-    entries: &mut Vec<(String, ResourceContentRef)>,
-) -> Result<()> {
-    match value {
-        Value::Object(fields)
-            if fields.contains_key("resourceId")
-                && fields.contains_key("bytes")
-                && fields.contains_key("mediaType") =>
-        {
-            if let Ok(reference) = serde_json::from_value::<ResourceContentRef>(value.clone()) {
-                reference.to_resource_reference()?;
-                entries.push((pointer.into(), reference));
-            }
-        }
-        Value::Object(fields) => {
-            for (key, child) in fields {
-                let key = key.replace('~', "~0").replace('/', "~1");
-                collect_resources(child, &format!("{pointer}/{key}"), entries)?;
-            }
-        }
-        Value::Array(values) => {
-            for (index, child) in values.iter().enumerate() {
-                collect_resources(child, &format!("{pointer}/{index}"), entries)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 fn content_role_from_pointer(pointer: &str) -> Option<ChatContentRole> {
@@ -238,16 +198,16 @@ fn original_fingerprint(
 /// Verifies the file by reference before streaming the opened handle to the export sink.
 async fn export_resource<S: ContentBlobSink>(
     resources: &FileResourceStore,
-    reference: &ResourceContentRef,
+    reference: &ResourceReference,
     sink: &mut S,
 ) -> Result<ExportedBlobV4> {
     let file = resources
-        .verified_file(
-            reference.to_resource_reference()?,
+        .open_file(
+            reference.clone(),
             tokio_util::sync::CancellationToken::new(),
         )
         .await?;
-    let mut file = tokio::fs::File::from_std(file).take(reference.bytes);
+    let mut file = tokio::fs::File::from_std(file).take(reference.byte_len());
     let mut writer = sink.begin_blob().await?;
     let mut utf8 = Utf8StreamValidator::default();
     let mut buffer = vec![0; CONTENT_EXPORT_CHUNK_BYTES as usize];
@@ -261,15 +221,11 @@ async fn export_resource<S: ContentBlobSink>(
     }
     ensure!(file.limit() == 0, "resource was truncated during export");
     let blob = writer
-        .finish(Some(reference.media_type.clone()), utf8.finish().into())
+        .finish(
+            Some(reference.media_type().to_owned()),
+            utf8.finish().into(),
+        )
         .await?;
-    ensure!(
-        reference
-            .resource_id
-            .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
-            == Some(&blob.sha256),
-        "resource content changed during export"
-    );
     Ok(blob)
 }
 

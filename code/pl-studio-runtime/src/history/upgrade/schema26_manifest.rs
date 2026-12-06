@@ -470,7 +470,7 @@ mod tests {
             };
             assert!(
                 format!("{error:#}")
-                    .contains("history schema 27 requires explicit maintenance to reach schema 28")
+                    .contains("history schema 27 requires explicit maintenance to reach schema 29")
             );
             assert!(!backups.exists());
 
@@ -574,7 +574,7 @@ mod tests {
         assert!(
             rejected
                 .to_string()
-                .contains("history schema 27 requires explicit maintenance to reach schema 28")
+                .contains("history schema 27 requires explicit maintenance to reach schema 29")
         );
 
         let report = super::super::upgrade_history(&path, thread_id, directory.path()).await?;
@@ -677,18 +677,15 @@ mod tests {
             chunked_failure["recovery"]["effectiveWaitMillis"].as_str(),
             Some("18446744073709551615")
         );
-        let reference: crate::resource_store::ResourceContentRef =
+        let reference: crate::resource_store::ResourceReference =
             serde_json::from_value(manifest["content"]["turn_detail"].clone())?;
-        assert_eq!(reference.bytes, migrated.len() as u64);
-        use sha2::Digest as _;
-        assert_eq!(
-            reference.resource_id,
-            format!(
-                "{}{}",
-                crate::resource_store::RESOURCE_ID_PREFIX,
-                hex::encode(sha2::Sha256::digest(&migrated))
-            )
-        );
+        assert_eq!(reference.byte_len(), migrated.len() as u64);
+        assert!(crate::resource_store::resource_key(reference.id()).is_ok());
+        let original_reference: crate::resource_store::ResourceReference =
+            serde_json::from_value(manifest["content"]["turn_detail.original"].clone())?;
+        assert!(crate::resource_store::resource_key(original_reference.id()).is_ok());
+        assert_ne!(reference.id(), original_reference.id());
+        assert_eq!(original_reference.byte_len(), original.len() as u64);
         assert_eq!(
             crate::studio::history_resources::read_material(
                 &resources,
@@ -715,6 +712,12 @@ mod tests {
         reader.close().await;
 
         let db = super::super::super::schema::connect(&path, true, false).await?;
+        assert_eq!(
+            super::super::super::schema::require_current(&db, thread_id)
+                .await?
+                .0,
+            database
+        );
         assert!(!super::super::table_exists(&db, "history_bodies").await?);
         assert!(!super::super::table_exists(&db, "history_body_chunks").await?);
         db.close().await?;
@@ -1132,6 +1135,8 @@ mod tests {
         db.execute_unprepared("PRAGMA user_version=0").await?;
         let database_id = database_id(&db).await?;
         seed_legacy_rows(&db, &database_id).await?;
+        let original_head = super::super::super::db::event_head(&db).await?;
+        let original_tool = payload_json(&db, "tool-1").await?;
         db.close().await?;
 
         assert!(
@@ -1142,6 +1147,14 @@ mod tests {
             super::super::upgrade_history(&history_path, "thread-1", directory.path()).await?;
         assert_eq!(report.status, super::super::UpgradeStatus::Upgraded);
         assert_eq!(report.database_id, database_id);
+        let backup = super::super::super::schema::connect(
+            report.backup.as_deref().expect("legacy History backup"),
+            true,
+            false,
+        )
+        .await?;
+        assert_eq!(payload_json(&backup, "tool-1").await?, original_tool);
+        backup.close().await?;
         assert!(
             !super::super::requires_history_upgrade(&history_path, "thread-1", directory.path())
                 .await?
@@ -1178,15 +1191,11 @@ mod tests {
             .unwrap()
             .try_get("", "seq")?;
         assert_eq!(seq, 1);
-        let version: i64 = db
-            .query_one_raw(statement(
-                "SELECT schema_version FROM history_store_meta WHERE singleton=1",
-                vec![],
-            ))
-            .await?
-            .unwrap()
-            .try_get("", "schema_version")?;
-        assert_eq!(version, 28);
+        let identity = (database_id, original_head);
+        assert_eq!(
+            super::super::super::schema::require_current(&db, "thread-1").await?,
+            identity
+        );
 
         let rejected = db
             .execute_unprepared("UPDATE history_events SET recorded_at = recorded_at")
@@ -1206,12 +1215,23 @@ mod tests {
         let second =
             super::super::upgrade_history(&history_path, "thread-1", directory.path()).await?;
         assert_eq!(second.status, super::super::UpgradeStatus::AlreadyCurrent);
+        assert!(second.backup.is_none());
+        let db = super::super::super::schema::connect(&history_path, true, false).await?;
+        assert_eq!(
+            super::super::super::schema::require_current(&db, "thread-1").await?,
+            identity
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&payload_json(&db, "tool-1").await?)?,
+            tool
+        );
+        db.close().await?;
         Ok(())
     }
 
     #[tokio::test]
     async fn schema27_corrupt_body_digest_rolls_back_rewrites_and_keeps_backup() -> Result<()> {
-        use super::super::{schema, v27_to_v28};
+        use super::super::{schema, v27_to_v29};
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite");
         let thread_id = "corrupt-v27";
@@ -1268,7 +1288,7 @@ mod tests {
             .expect_err("append-only trigger was lost on rollback");
         assert!(update.to_string().contains("append-only"));
         db.close().await?;
-        let backup_dir = directory.path().join(v27_to_v28::BACKUP_ROOT);
+        let backup_dir = directory.path().join(v27_to_v29::BACKUP_ROOT);
         let operation = std::fs::read_dir(&backup_dir)?
             .next()
             .expect("backup operation")?;

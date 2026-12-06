@@ -9,7 +9,6 @@ import 'package:anywork/src/features/conversation/acp/view_models/acp_session_vi
 import 'package:anywork/src/features/conversation/interactions/views/plan_confirmation_view.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/file_reading_panel.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_detail_view.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
 import 'package:anywork/src/features/todo/todo_panel.dart';
@@ -519,7 +518,7 @@ void main() {
         const revised = '# Requested revision\n\nFrozen revision body.';
         final oldBytes = utf8.encode(old).length;
         final oldRef = ResourceContentRef(
-          resourceId: 'old-plan-document',
+          resourceId: '01930bd0-6100-7000-8000-000000000006',
           bytes: oldBytes,
           mediaType: 'text/markdown',
         );
@@ -668,15 +667,16 @@ void main() {
           () => feed.resourceRequests.isNotEmpty,
           'opening the old receipt requests its frozen body',
         );
-        expect(feed.resourceRequests.single, (
-          threadId: threadId,
-          resourceId: oldRef.resourceId,
-          offset: 0,
-          maxBytes: timelineResourcePageBytes,
-        ));
+        final request = feed.resourceRequests.single;
+        expect(request.threadId, threadId);
+        expect(request.resourceId, oldRef.resourceId);
+        expect(request.offset, 0);
+        expect(request.maxBytes, inInclusiveRange(1, 65536));
         expect(historyTab.hitTestable(), findsOneWidget);
         expect(currentTab, findsOneWidget);
         expect(divider, findsOneWidget);
+        expect(displayedPlan(), isEmpty);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
         expect(
           find.byWidgetPredicate(
             (widget) => widget is StudioMarkdown && widget.text == pending,

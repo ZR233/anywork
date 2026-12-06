@@ -28,16 +28,16 @@ impl From<AttachmentModalityV1> for crate::StudioAttachmentModality {
 #[derive(Debug, Serialize, Deserialize, Versioned)]
 #[versioned(version = "1.0.0")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AttachmentRecordV1 {
-    id: String,
-    thread_id: String,
+pub(in crate::studio) struct AttachmentRecordV1 {
+    pub(in crate::studio) id: String,
+    pub(in crate::studio) thread_id: String,
     modality: AttachmentModalityV1,
     media_type: String,
     filename: Option<String>,
     #[serde(rename = "storagePath")]
-    blob_relative_path: String,
-    byte_size: u64,
-    content_sha256: String,
+    pub(in crate::studio) blob_relative_path: String,
+    pub(in crate::studio) byte_size: u64,
+    pub(in crate::studio) content_sha256: String,
     width: Option<u32>,
     height: Option<u32>,
     created_at: i64,
@@ -47,8 +47,8 @@ struct AttachmentRecordV1 {
 #[versioned(version = "1.0.0")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AttachmentCatalogV1 {
-    thread_id: String,
-    records: Vec<AttachmentRecordV1>,
+    pub(in crate::studio) thread_id: String,
+    pub(in crate::studio) records: Vec<AttachmentRecordV1>,
 }
 
 impl IntoDomain<AttachmentRecordV1> for AttachmentRecordV1 {
@@ -66,9 +66,9 @@ impl IntoDomain<AttachmentCatalogV1> for AttachmentCatalogV1 {
 #[derive(Debug, Serialize, Deserialize, Versioned)]
 #[versioned(version = "2.0.0")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AttachmentCatalogV2 {
-    thread_id: String,
-    records: Vec<AttachmentRecordV1>,
+pub(in crate::studio) struct AttachmentCatalogV2 {
+    pub(in crate::studio) thread_id: String,
+    pub(in crate::studio) records: Vec<AttachmentRecordV1>,
 }
 impl MigratesTo<AttachmentCatalogV2> for AttachmentCatalogV1 {
     fn migrate(self) -> AttachmentCatalogV2 {
@@ -83,31 +83,21 @@ impl IntoDomain<AttachmentCatalogV2> for AttachmentCatalogV2 {
         self
     }
 }
-impl From<AttachmentCatalogV2> for AttachmentCatalog {
-    fn from(document: AttachmentCatalogV2) -> Self {
-        Self {
-            schema_version: 2,
-            host_authorizations: Vec::new(),
-            thread_id: document.thread_id,
-            records: document
-                .records
-                .into_iter()
-                .map(|record| crate::studio::records::AttachmentRecord {
-                    id: record.id,
-                    thread_id: record.thread_id,
-                    modality: record.modality.into(),
-                    media_type: record.media_type,
-                    filename: record.filename,
-                    storage: crate::AttachmentStorage::Snapshot {
-                        storage_path: record.blob_relative_path,
-                        byte_size: record.byte_size,
-                        content_sha256: record.content_sha256,
-                    },
-                    width: record.width,
-                    height: record.height,
-                    created_at: record.created_at,
-                })
-                .collect(),
+impl AttachmentRecordV1 {
+    pub(in crate::studio) fn into_record(self, resource_id: String) -> crate::AttachmentRecord {
+        crate::AttachmentRecord {
+            id: self.id,
+            thread_id: self.thread_id,
+            modality: self.modality.into(),
+            media_type: self.media_type,
+            filename: self.filename,
+            storage: crate::AttachmentStorage::Snapshot {
+                resource_id,
+                byte_size: self.byte_size,
+            },
+            width: self.width,
+            height: self.height,
+            created_at: self.created_at,
         }
     }
 }
@@ -130,7 +120,10 @@ fn migrator() -> Result<&'static Migrator> {
     Ok(MIGRATOR.get_or_init(|| migrator))
 }
 
-pub(super) fn decode_v2(path: &std::path::Path, content: &str) -> Result<AttachmentCatalog> {
+pub(in crate::studio) fn decode_v2(
+    path: &std::path::Path,
+    content: &str,
+) -> Result<AttachmentCatalogV2> {
     let loaded = crate::toml_schema::load::<AttachmentCatalogV1, AttachmentCatalogV2>(
         path,
         content,
@@ -138,14 +131,14 @@ pub(super) fn decode_v2(path: &std::path::Path, content: &str) -> Result<Attachm
         ENTITY,
         VERSION_KEY,
     )?;
-    Ok(loaded.document.into())
+    Ok(loaded.document)
 }
 
 #[derive(Debug, Serialize, Deserialize, Versioned)]
-#[versioned(version = "3.0.0")]
+#[versioned(version = "4.0.0")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AttachmentCatalogV3 {
-    thread_id: String,
+struct AttachmentCatalogV4 {
+    pub(in crate::studio) thread_id: String,
     records: Vec<crate::AttachmentRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     host_authorizations: Vec<crate::HostAttachmentAuthorization>,
@@ -155,9 +148,8 @@ pub(super) fn decode(path: &std::path::Path, content: &str) -> Result<Attachment
     let target = ATTACHMENT_CATALOG_SCHEMA_VERSION;
     let table = crate::toml_schema::parse(path, content, ENTITY, target)?;
     match crate::toml_schema::integer_header(&table, VERSION_KEY) {
-        Some(2) => decode_v2(path, content),
         Some(version) if version == target => {
-            let document: AttachmentCatalogV3 =
+            let document: AttachmentCatalogV4 =
                 crate::toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
             Ok(AttachmentCatalog {
                 schema_version: target,
@@ -177,9 +169,97 @@ pub(super) fn decode(path: &std::path::Path, content: &str) -> Result<Attachment
     }
 }
 
+/// Upgrade under the catalog reader/writer gate; only the current decoder is used afterward.
+pub(super) fn prepare_v3(
+    path: &std::path::Path,
+    content: &str,
+    root: &std::path::Path,
+) -> Result<Option<AttachmentCatalog>> {
+    use anyhow::{Context, ensure};
+    let mut table =
+        crate::toml_schema::parse(path, content, ENTITY, ATTACHMENT_CATALOG_SCHEMA_VERSION)?;
+    if crate::toml_schema::integer_header(&table, VERSION_KEY) != Some(3) {
+        return Ok(None);
+    }
+    let mut archive_paths = std::collections::BTreeMap::new();
+    let records = table
+        .get_mut("records")
+        .and_then(toml::Value::as_array_mut)
+        .context("legacy attachment catalog has no records")?;
+    for record in records {
+        let storage = record
+            .get_mut("storage")
+            .and_then(toml::Value::as_table_mut)
+            .context("legacy attachment has no storage")?;
+        let snapshot = match storage.get("kind").and_then(toml::Value::as_str) {
+            Some("snapshot") => storage,
+            Some("location") => match storage.get_mut("preview") {
+                None => continue,
+                Some(preview) => preview.as_table_mut().context("invalid legacy preview")?,
+            },
+            _ => anyhow::bail!("unknown legacy attachment storage"),
+        };
+        let digest = snapshot
+            .remove("contentSha256")
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .context("legacy attachment has no digest")?;
+        let stored = snapshot
+            .remove("storagePath")
+            .context("legacy attachment has no path")?;
+        ensure!(
+            stored.as_str() == Some(&format!("resources/{digest}")),
+            "legacy attachment path differs from digest"
+        );
+        let len = snapshot
+            .get("byteSize")
+            .and_then(toml::Value::as_integer)
+            .and_then(|len| u64::try_from(len).ok())
+            .context("invalid legacy attachment length")?;
+        let id = crate::resource_migration::materialize(root, &digest, len)?;
+        let key = crate::resource_store::resource_key(&id)?;
+        archive_paths.insert(root.join(digest), root.join(key));
+        snapshot.insert("resourceId".into(), id.into());
+    }
+    table.insert(
+        VERSION_KEY.into(),
+        i64::from(ATTACHMENT_CATALOG_SCHEMA_VERSION).into(),
+    );
+    let document: AttachmentCatalogV4 =
+        crate::toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
+    let mut catalog = AttachmentCatalog {
+        schema_version: ATTACHMENT_CATALOG_SCHEMA_VERSION,
+        thread_id: document.thread_id,
+        records: document.records,
+        host_authorizations: document.host_authorizations,
+    };
+    for authority in &mut catalog.host_authorizations {
+        if let Some(path) = archive_paths.get(&authority.path) {
+            authority.path = path.clone();
+        }
+    }
+    Ok(Some(catalog))
+}
+
+pub(super) fn backup_v3(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    let backup = path
+        .with_file_name("migration-backups")
+        .join("attachment-catalog-v3");
+    crate::resource_store::prepare_resource_directory(&backup)?;
+    let backup = backup.join("attachments.original.toml");
+    if backup.try_exists()? {
+        anyhow::ensure!(
+            std::fs::read(backup)? == bytes,
+            "attachment catalog backup differs from source"
+        );
+    } else {
+        pl_tool::workspace::write_file_atomically(&backup, bytes)?;
+    }
+    Ok(())
+}
+
 pub(super) fn encode(document: &AttachmentCatalog) -> Result<String> {
     crate::toml_schema::encode(
-        &AttachmentCatalogV3 {
+        &AttachmentCatalogV4 {
             thread_id: document.thread_id.clone(),
             records: document.records.clone(),
             host_authorizations: document.host_authorizations.clone(),
@@ -204,9 +284,8 @@ mod tests {
                 media_type: "image/png".into(),
                 filename: Some("image.png".into()),
                 storage: crate::AttachmentStorage::Snapshot {
-                    storage_path: "blobs/aa/blob".into(),
+                    resource_id: "pl.studio.resource:0196a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6b".into(),
                     byte_size: 4,
-                    content_sha256: "abcd".into(),
                 },
                 width: Some(2),
                 height: Some(2),
@@ -220,10 +299,74 @@ mod tests {
         let expected = catalog();
         let encoded = encode(&expected)?;
         let table: toml::Table = toml::from_str(&encoded)?;
-        assert_eq!(table[VERSION_KEY].as_integer(), Some(3));
+        assert_eq!(table[VERSION_KEY].as_integer(), Some(4));
         let loaded = decode(std::path::Path::new("attachments.toml"), &encoded)?;
         assert_eq!(loaded.thread_id, expected.thread_id);
         assert_eq!(loaded.records, expected.records);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upgrades_catalog_v3_snapshot_and_preserves_originals() -> Result<()> {
+        use crate::studio::StudioStore;
+
+        let store = StudioStore::open_memory().await?;
+        let mut thread = crate::Thread::placeholder("catalog-v3-thread");
+        thread.workspace_id = "project-test".into();
+        thread.agent_path = thread.id.clone();
+        crate::test_support::storage::register_test_thread(&store, &thread).await?;
+        let session = store.registered_session_paths(&thread.id)?;
+        let resources = session.resources_dir();
+        std::fs::create_dir_all(&resources)?;
+        let bytes = b"version three attachment";
+        let digest = any_agent::context::content_hash(bytes);
+        let key = digest.strip_prefix("sha256:").unwrap();
+        let legacy_file = resources.join(key);
+        std::fs::write(&legacy_file, bytes)?;
+        let original = format!(
+            r#"schemaVersion = 3
+threadId = "{}"
+[[records]]
+id = "snapshot"
+threadId = "{}"
+modality = "file"
+mediaType = "text/plain"
+createdAt = 1
+[records.storage]
+kind = "snapshot"
+storagePath = "resources/{key}"
+contentSha256 = "{key}"
+byteSize = {}
+"#,
+            thread.id,
+            thread.id,
+            bytes.len()
+        );
+        let path = session.attachments_catalog();
+        std::fs::write(&path, &original)?;
+
+        let (actual, media_type) = store.read_attachment_bytes(&thread.id, "snapshot").await?;
+        assert_eq!(actual, bytes);
+        assert_eq!(media_type, "text/plain");
+        let upgraded = std::fs::read_to_string(&path)?;
+        let catalog = decode(&path, &upgraded)?;
+        assert_eq!(catalog.schema_version, 4);
+        let crate::AttachmentStorage::Snapshot { resource_id, .. } = &catalog.records[0].storage
+        else {
+            anyhow::bail!("upgraded record is not a snapshot");
+        };
+        let key = crate::resource_store::resource_key(resource_id)?;
+        assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
+        assert_eq!(std::fs::read(legacy_file)?, bytes);
+        assert_eq!(
+            std::fs::read_to_string(
+                session
+                    .root()
+                    .join("migration-backups/attachment-catalog-v3/attachments.original.toml")
+            )?,
+            original,
+        );
+        store.close().await?;
         Ok(())
     }
 

@@ -32,7 +32,7 @@ pub fn projection<R: Serialize>(
         let value = serde_json::to_value(resource)?;
         Ok(value
             .as_str()
-            .or_else(|| value["id"].as_str())
+            .or_else(|| value["resourceId"].as_str())
             .map(str::to_owned))
     };
     process.stdout_ref = reference_id(stdout_resource)?;

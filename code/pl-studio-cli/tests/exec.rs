@@ -1563,18 +1563,18 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             } => {
                 let contents = read_contents_manifest(&export_dir, contents_manifest)?;
                 let p_bytes = std::fs::read(export_dir.join(&payload.path))?;
-                if ev.thread_id.as_ref() == Some(child_thread)
+                let document: Value = serde_json::from_slice(&p_bytes)?;
+                let is_child_input = ev.thread_id.as_ref() == Some(child_thread)
                     && matches!(
                         header.event.source,
                         Some(pl_studio_runtime::ChatSourceId::InboxMessage { .. })
-                    )
-                {
+                    );
+                if is_child_input {
                     assert_eq!(atom.entity_kind, pl_studio_runtime::ChatAtomKind::Text);
                     assert_eq!(
                         atom.text_channel,
                         Some(pl_studio_runtime::ThreadTextChannel::ParentAgent)
                     );
-                    let document: Value = serde_json::from_slice(&p_bytes)?;
                     let body = contents
                         .iter()
                         .find(|content| content.json_pointer == "/text")
@@ -1594,10 +1594,17 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                         body.resource_ref.clone(),
                     ));
                 }
+                if !is_child_input && atom.entity_kind == pl_studio_runtime::ChatAtomKind::Text {
+                    assert!(
+                        !document["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(child_input.as_str())),
+                        "child task body must not be exported as model output or in another thread"
+                    );
+                }
                 if ev.thread_id.as_ref() == Some(parent_thread)
                     && atom.text_channel == Some(pl_studio_runtime::ThreadTextChannel::User)
                 {
-                    let document: Value = serde_json::from_slice(&p_bytes)?;
                     assert_eq!(document["text"].as_str(), Some(PROMPT));
                     assert!(
                         contents
@@ -1628,9 +1635,26 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                         pl_studio_runtime::export_sha256_hex(&c_bytes),
                         content.sha256
                     );
+
+                    if !is_child_input
+                        && atom.entity_kind == pl_studio_runtime::ChatAtomKind::Text
+                        && content.json_pointer == "/text"
+                    {
+                        assert!(
+                            !String::from_utf8_lossy(&c_bytes).contains(child_input.as_str()),
+                            "externalized child task body must not be exported as model output or in another thread"
+                        );
+                    }
                     if content.byte_length > 256 * 1024 {
                         assert_eq!(c_bytes, huge_answer.as_bytes());
-                        seen_large_blob = true;
+                        assert_eq!(content.resource_ref.byte_len(), content.byte_length);
+                        assert_eq!(
+                            document.pointer(&content.json_pointer),
+                            Some(&serde_json::to_value(&content.resource_ref)?),
+                            "externalized content must refer to the same resource as its canonical slot"
+                        );
+                        seen_large_blob |= ev.thread_id.as_ref() == Some(parent_thread)
+                            && content.role == Some(pl_studio_runtime::ChatContentRole::Body);
                     }
                 }
             }
@@ -1694,7 +1718,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         reader.close().await;
         let event = event?;
         let body = runtime
-            .read_resource_window(child_thread, &child_body.resource_id, 0, 64 * 1024)
+            .read_resource_window(child_thread, child_body.id(), 0, 64 * 1024)
             .await?;
         Ok::<_, anyhow::Error>((event, body))
     }
@@ -1707,7 +1731,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     ));
     assert_eq!(committed.payload_json.as_bytes(), exported_payload);
     assert_eq!(body.text.as_deref(), Some(child_input.as_str()));
-    assert_eq!(body.total_bytes, child_body.bytes);
+    assert_eq!(body.total_bytes, child_body.byte_len());
     assert!(body.eof);
     assert!(
         seen_spawn_completion,

@@ -549,7 +549,7 @@ void main() {
           () => deleteAction.evaluate().length == 1,
           'thread menu delete action receives pointer events',
         );
-        await tester.tap(deleteAction);
+        await tester.tap(deleteAction, kind: ui.PointerDeviceKind.mouse);
         final dialog = find.byKey(
           StudioDriverKeys.deleteThreadDialog(deletedThreadId),
         );

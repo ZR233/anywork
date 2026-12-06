@@ -108,6 +108,7 @@ impl SessionMetaLayer {
 
 struct FeedInner {
     store: StudioStore,
+    sessions: crate::session::WeakSessionTable,
     thread_id: String,
     reader: Mutex<Option<HistoryReader>>,
     timeline: tokio::sync::Mutex<TimelineDataLayer>,
@@ -210,6 +211,7 @@ impl ConversationFeed {
         mut bus_rx: watch::Receiver<Option<MetaEventBus>>,
         initial_meta: SessionMetaSnapshot,
         initial_limit: u32,
+        sessions: crate::session::WeakSessionTable,
     ) -> Result<Self> {
         let thread_id = thread_id.into();
         let initial_bus = bus_rx.borrow_and_update().clone();
@@ -236,6 +238,7 @@ impl ConversationFeed {
 
         let inner = Arc::new(FeedInner {
             store,
+            sessions,
             thread_id,
             reader: Mutex::new(Some(reader)),
             timeline: tokio::sync::Mutex::new(tl),
@@ -368,15 +371,18 @@ impl ConversationFeed {
             )
         };
         let reader = self.history_reader().map_err(|_| retired())?;
-        let window = TimelineDataLayer::read_resource_window(
+        let (resources, reference) = TimelineDataLayer::resolve_resource(
             &self.inner.store,
+            &self.inner.sessions,
             Some(&reader),
             self.thread_id(),
             resource_id,
-            offset,
-            max_bytes,
         )
         .await?;
+        let window = resources
+            .read_range(&reference, offset, max_bytes as usize)
+            .await
+            .map_err(super::resource_read_error)?;
         self.ensure_active().map_err(|_| retired())?;
         Ok(window)
     }

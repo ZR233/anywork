@@ -375,7 +375,7 @@ async fn grouped_and_flat_v2_preserve_sqlite_families_and_share_resources() -> R
             );
         }
         let session = paths.session_paths(OWNER, THREAD)?;
-        assert_eq!(std::fs::read_dir(session.resources_dir())?.count(), 1);
+        assert_eq!(std::fs::read_dir(session.resources_dir())?.count(), 2);
         let hash = hex::encode(Sha256::digest(BODY));
         assert_eq!(
             tokio::fs::read(session.resources_dir().join(&hash)).await?,
@@ -407,7 +407,7 @@ async fn grouped_and_flat_v2_preserve_sqlite_families_and_share_resources() -> R
         assert_eq!(attachments[0].id, "kept-attachment-id");
         assert!(matches!(
             &attachments[0].storage,
-            crate::AttachmentStorage::Snapshot { storage_path, .. } if storage_path == &format!("resources/{hash}")
+            crate::AttachmentStorage::Snapshot { resource_id, .. } if crate::resource_store::resource_key(resource_id).is_ok()
         ));
         assert_eq!(
             store
@@ -889,7 +889,7 @@ async fn failed_shared_attachment_batch_keeps_tool_and_prior_attachment_resource
     let shared = resources
         .retain_file(&session.resources_dir().join(&hash), "text/plain")
         .await?;
-    assert_eq!(shared.content_digest(), format!("sha256:{hash}"));
+    assert_eq!(shared.byte_len(), BODY.len() as u64);
     assert!(
         resources
             .retain_file(&temp.path().join("not-created"), "text/plain")
@@ -903,7 +903,7 @@ async fn failed_shared_attachment_batch_keeps_tool_and_prior_attachment_resource
             .0,
         BODY
     );
-    assert_eq!(std::fs::read_dir(session.resources_dir())?.count(), 1);
+    assert_eq!(std::fs::read_dir(session.resources_dir())?.count(), 3);
     store.close().await?;
     Ok(())
 }

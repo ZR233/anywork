@@ -674,7 +674,14 @@ void main() {
     expect(find.text('复制'), findsNothing);
     final copyLabel = MaterialLocalizations.of(tester.element(userCopy))
         .copyButtonLabel;
-    expect(find.byTooltip(copyLabel), findsNWidgets(2));
+    final copyTooltips = find.byTooltip(copyLabel);
+    expect(copyTooltips, findsNWidgets(2));
+    for (var i = 0; i < 2; i++) {
+      expect(
+        tester.getSemantics(copyTooltips.at(i)).getSemanticsData().tooltip,
+        copyLabel,
+      );
+    }
   });
 
   testWidgets(
@@ -781,6 +788,18 @@ void main() {
         'Analysis failed: missing required parameter',
         findRichText: true,
       ),
+      findsOneWidget,
+    );
+    final stderr = find.text('标准错误');
+    expect(stderr, findsOneWidget);
+    expect(find.textContaining('[stderr] error:'), findsNothing);
+    await tester.tap(stderr);
+    // This live preview has a continuously animated activity indicator.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump();
+    expect(
+      find.textContaining('[stderr] error:', findRichText: true),
       findsOneWidget,
     );
     expect(

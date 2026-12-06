@@ -39,13 +39,7 @@ struct Child {
 }
 
 fn image_reference(id: &str) -> any_agent::context::ResourceReference {
-    any_agent::context::ResourceReference::new(
-        id.into(),
-        format!("sha256:{}", "0".repeat(64)),
-        0,
-        "image/png".into(),
-    )
-    .unwrap()
+    any_agent::context::ResourceReference::new(id.into(), 0, "image/png".into()).unwrap()
 }
 
 fn declared_image(id: &str) -> ContextContent {

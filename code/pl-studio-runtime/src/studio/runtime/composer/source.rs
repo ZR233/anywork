@@ -313,8 +313,7 @@ impl PreparedSource {
         let mut record = self.record(
             thread_id,
             AttachmentStorage::Snapshot {
-                storage_path: preview.storage_path,
-                content_sha256: preview.content_sha256,
+                resource_id: preview.resource_id,
                 byte_size: preview.byte_size,
             },
         )?;
@@ -333,13 +332,8 @@ impl PreparedSource {
         let reference = store
             .retain_bytes(preview.bytes.clone(), preview.media_type)
             .await?;
-        let hash = reference
-            .content_digest()
-            .strip_prefix("sha256:")
-            .context("invalid preview digest")?;
         Ok(LocationPreviewSnapshot {
-            storage_path: format!("resources/{hash}"),
-            content_sha256: hash.into(),
+            resource_id: reference.id().into(),
             media_type: preview.media_type.into(),
             byte_size: reference.byte_len(),
         })
@@ -518,7 +512,7 @@ async fn prepare_source(
             filename,
         } => {
             let lease = store
-                .verified_file(reference.clone(), operation.cancellation.clone())
+                .open_file(reference.clone(), operation.cancellation.clone())
                 .await?;
             let lease = tokio::fs::File::from_std(lease);
             let version = FileVersion::read(&lease).await?;
@@ -892,7 +886,7 @@ pub(in crate::studio::runtime) fn input_fingerprint(
             } => {
                 part(b"retained");
                 part(reference.id().as_bytes());
-                part(reference.content_digest().as_bytes());
+                part(&reference.byte_len().to_le_bytes());
                 part(filename.as_bytes());
             }
         }

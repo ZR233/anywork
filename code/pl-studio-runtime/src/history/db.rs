@@ -153,99 +153,53 @@ pub(super) async fn tool_receipt_events(
 pub(super) async fn timeline_resource(
     db: &impl ConnectionTrait,
     id: &str,
-) -> Result<Option<crate::resource_store::ResourceContentRef>> {
-    // A visible event is necessary, but only producer-owned fields are grants.
-    // Never traverse receiptRef, toolData, or arbitrary producer data for grants.
-    let row = db
-        .query_one_raw(statement(
-            "SELECT node.value AS resource
-         FROM history_events e JOIN json_tree(e.payload_json) node
-         WHERE e.timeline_role IN (1,2)
-           AND instr(e.payload_json, ?1) > 0
-           AND e.payload_schema='anywork.event/3'
-           AND node.type='object'
-           AND CASE WHEN node.type='object' THEN
-                json_extract(node.value,'$.resourceId')=?1
-                AND json_type(node.value,'$.bytes')='integer'
-                AND json_extract(node.value,'$.bytes')>0
-                AND json_type(node.value,'$.mediaType')='text'
-                AND (SELECT count(*) FROM json_each(node.value))=3
-               ELSE 0 END
-           AND (
-                node.fullkey IN (
-                    '$.text', '$.arguments', '$.result', '$.resource',
-                    '$.command', '$.error', '$.stdoutRef', '$.stderrRef', '$.patchRef', '$.codeRef',
-                    '$.outputRef', '$.contentRef', '$.toolDataRef', '$.caption',
-                    '$.modelRecoveryFailureRef'
-                )
-                OR node.path='$.content'
-                OR (node.fullkey='$.meta.wait.presentation'
-                    AND json_extract(e.payload_json,'$.meta.wait.kind')='deferred')
-                OR (node.fullkey IN ('$.data.path', '$.data.summary')
-                    AND json_extract(e.payload_json,'$.meta.entityKind')='fileChange')
-                OR EXISTS (
-                    SELECT 1 FROM json_each(e.payload_json, '$.outputArtifacts') part
-                    WHERE typeof(part.key)='integer' AND node.fullkey IN (
-                        printf('$.outputArtifacts[%d]', part.key),
-                        printf('$.outputArtifacts[%d].payload.content', part.key),
-                        printf('$.outputArtifacts[%d].fileDisplay.caption', part.key)
-                    )
-                )
-                OR EXISTS (
-                    SELECT 1 FROM json_each(e.payload_json, '$.outputArtifacts') part
-                    JOIN json_each(
-                        CASE WHEN part.type='object' THEN part.value ELSE '{}' END,
-                        '$.fileDisplay.files'
-                    ) file
-                    WHERE typeof(part.key)='integer' AND typeof(file.key)='integer'
-                    AND node.fullkey IN (
-                        printf('$.outputArtifacts[%d].fileDisplay.files[%d].resource', part.key, file.key),
-                        printf('$.outputArtifacts[%d].fileDisplay.files[%d].filename', part.key, file.key),
-                        printf('$.outputArtifacts[%d].fileDisplay.files[%d].message', part.key, file.key),
-                        printf('$.outputArtifacts[%d].fileDisplay.files[%d].url', part.key, file.key),
-                        printf('$.outputArtifacts[%d].fileDisplay.files[%d].origin.path', part.key, file.key)
-                    )
-                )
-                OR EXISTS (
-                    SELECT 1 FROM json_each(e.payload_json, '$.files') file
-                    WHERE typeof(file.key)='integer' AND node.fullkey IN (
-                        printf('$.files[%d].resource', file.key),
-                        printf('$.files[%d].path', file.key),
-                        printf('$.files[%d].from', file.key),
-                        printf('$.files[%d].filename', file.key),
-                        printf('$.files[%d].message', file.key),
-                        printf('$.files[%d].url', file.key),
-                        printf('$.files[%d].origin.path', file.key)
-                    )
-                )
-                OR EXISTS (
-                    SELECT 1 FROM json_each(e.payload_json, '$.data.attachments') attachment
-                    WHERE typeof(attachment.key)='integer' AND node.fullkey IN (
-                        printf('$.data.attachments[%d].resourceRef', attachment.key),
-                        printf('$.data.attachments[%d].filename', attachment.key)
-                    )
-                )
-                OR EXISTS (
-                    SELECT 1 FROM json_each(e.payload_json, '$.data.state.output.attachments') attachment
-                    WHERE typeof(attachment.key)='integer' AND node.fullkey IN (
-                        printf('$.data.state.output.attachments[%d].resourceRef', attachment.key),
-                        printf('$.data.state.output.attachments[%d].filename', attachment.key)
-                    )
-                )
-           )
-         ORDER BY e.seq DESC LIMIT 1",
-            vec![id.into()],
-        ))
-        .await?;
-    row.map(|row| {
-        let value: String = row.try_get("", "resource")?;
-        let reference: crate::resource_store::ResourceContentRef = serde_json::from_str(&value)?;
-        reference
-            .to_resource_reference()
-            .map_err(anyhow::Error::from)?;
-        Ok(reference)
-    })
-    .transpose()
+) -> Result<Option<crate::resource_store::ResourceReference>> {
+    if crate::resource_store::resource_key(id).is_err() {
+        return Ok(None);
+    }
+    // Search newest-first for visible candidates without unboundedly loading payloads.
+    // A raw ID occurrence is only a prefilter; the shared slot rules decide the grant.
+    const PAGE_ROWS: usize = 32;
+    let mut through = i64::MAX;
+    loop {
+        let rows = db
+            .query_all_raw(statement(
+                "SELECT seq,payload_json FROM history_events
+                 WHERE seq<=?1 AND timeline_role IN (1,2)
+                   AND payload_schema=?2 AND instr(payload_json, ?3)>0
+                 ORDER BY seq DESC LIMIT ?4",
+                vec![
+                    through.into(),
+                    EVENT_SCHEMA.into(),
+                    id.into(),
+                    (PAGE_ROWS as i32).into(),
+                ],
+            ))
+            .await?;
+        for row in &rows {
+            let value: String = row.try_get("", "payload_json")?;
+            let payload: serde_json::Value = serde_json::from_str(&value)?;
+            let mut found = None;
+            super::event::visit_product_resource_slots(&payload, false, |_, value| {
+                if found.is_none()
+                    && value["resourceId"].as_str() == Some(id)
+                    && let Ok(reference) =
+                        <crate::resource_store::ResourceReference as serde::Deserialize>::deserialize(value)
+                {
+                    reference.validate().map_err(anyhow::Error::from)?;
+                    found = Some(reference);
+                }
+                Ok(())
+            })?;
+            if found.is_some() {
+                return Ok(found);
+            }
+            through = row.try_get::<i64>("", "seq")? - 1;
+        }
+        if rows.len() < PAGE_ROWS {
+            return Ok(None);
+        }
+    }
 }
 
 pub(super) const EVENT_HEAD_SQL: &str = "SELECT COALESCE(MAX(seq),0) AS seq FROM history_events";

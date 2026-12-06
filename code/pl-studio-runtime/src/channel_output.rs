@@ -153,7 +153,8 @@ impl ChannelOutputBinding {
         bytes: Vec<u8>,
         cancel: &CancellationToken,
     ) -> ChannelDeliveryResult {
-        if let Err(error) = file.resource.verify(&bytes) {
+        if bytes.len() as u64 != file.resource.byte_len() {
+            let error = any_agent::context::ResourceError::LengthMismatch;
             return ChannelDeliveryResult::Rejected {
                 diagnostic: error.to_string(),
                 retryable: false,
@@ -273,9 +274,11 @@ impl ChannelRegistry {
                 "delivery requires a filename, not a path".into(),
             ));
         }
-        file.resource
-            .verify(&bytes)
-            .map_err(|error| ChannelError::Rejected(error.to_string()))?;
+        if bytes.len() as u64 != file.resource.byte_len() {
+            return Err(ChannelError::Rejected(
+                any_agent::context::ResourceError::LengthMismatch.to_string(),
+            ));
+        }
         let capabilities = self.capabilities(target)?;
         let limit = match file.modality {
             AttachmentModality::Image => capabilities.image_max_bytes,

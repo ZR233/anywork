@@ -4,8 +4,7 @@ use anyhow::Result;
 use serde_json::{Map, Value, json};
 
 use crate::resource_store::{
-    EVENT_BYTES, FileResourceStore, LEAF_BYTES, RESOURCE_ID_PREFIX, ResourceContentRef,
-    spill_oversized_json_leaves,
+    EVENT_BYTES, FileResourceStore, LEAF_BYTES, RESOURCE_ID_PREFIX, spill_oversized_json_leaves,
 };
 
 const PREVIEW_BYTES: usize = 32 * 1024;
@@ -94,10 +93,7 @@ pub(crate) fn publish_event_resources(
                 if let Some(value) = command.get(source).filter(|value| !value.is_null()) {
                     let reference: ResourceReference = serde_json::from_value(value.clone())?;
                     if reference.byte_len() != 0 {
-                        fields.insert(
-                            target.into(),
-                            serde_json::to_value(ResourceContentRef::from(&reference))?,
-                        );
+                        fields.insert(target.into(), serde_json::to_value(reference)?);
                     }
                 }
             }
@@ -247,8 +243,7 @@ pub(crate) fn publish_event_resources(
                         .and_then(|parts| parts.iter().find_map(|part| part.get("fileDisplay")))
                         .cloned()
                 });
-            if let Some(mut receipt) = receipt {
-                normalize_file_display_resources(&mut receipt)?;
+            if let Some(receipt) = receipt {
                 if let Some(files) = receipt.get("files") {
                     fields.insert("files".into(), files.clone());
                 }
@@ -273,7 +268,7 @@ pub(crate) fn publish_event_resources(
         }
         remove_tool_data(fields);
     }
-    normalize_output_artifact_resources(fields)?;
+    remove_duplicate_stream_artifacts(fields);
     prepare_typed_metadata(fields, resources)?;
     if let Some(data) = fields.get("toolData") {
         let bytes = serde_json::to_vec(data)?;
@@ -296,13 +291,13 @@ pub(crate) fn publish_event_resources(
 }
 
 fn tool_data_ref_overhead(bytes: usize) -> Result<usize> {
-    let encoded = serde_json::to_vec(&ResourceContentRef {
-        resource_id: RESOURCE_ID_PREFIX.into(),
-        bytes: bytes as u64,
-        media_type: TOOL_DATA_MEDIA_TYPE.into(),
-    })?;
-    // The ID has a fixed-width SHA-256 hex suffix; the replacement key adds "Ref".
-    Ok(encoded.len() + 64 + "Ref".len())
+    let encoded = serde_json::to_vec(&ResourceReference::new(
+        RESOURCE_ID_PREFIX.into(),
+        bytes as u64,
+        TOOL_DATA_MEDIA_TYPE.into(),
+    )?)?;
+    // The ID has a fixed-width hyphenated UUID suffix; the replacement key adds "Ref".
+    Ok(encoded.len() + 36 + "Ref".len())
 }
 
 fn put_ref(
@@ -327,53 +322,17 @@ fn remove_tool_data(fields: &mut Map<String, Value>) {
     }
 }
 
-fn normalize_resource(value: &mut Value) -> Result<()> {
-    if value["id"]
-        .as_str()
-        .is_some_and(|id| id.starts_with(crate::resource_store::RESOURCE_ID_PREFIX))
-        && value.get("contentDigest").is_some()
-        && value.get("byteLen").is_some()
-    {
-        let resource: ResourceReference = serde_json::from_value(value.clone())?;
-        let reference = ResourceContentRef::from(&resource);
-        anyhow::ensure!(
-            reference.to_resource_reference()? == resource,
-            "Studio resource digest differs from its ID"
-        );
-        *value = serde_json::to_value(reference)?;
-    }
-    Ok(())
-}
-
-fn normalize_file_display_resources(receipt: &mut Value) -> Result<()> {
-    if let Some(files) = receipt.get_mut("files").and_then(Value::as_array_mut) {
-        for file in files {
-            if let Some(reference) = file.get_mut("resource") {
-                normalize_resource(reference)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn normalize_output_artifact_resources(fields: &mut Map<String, Value>) -> Result<()> {
+fn remove_duplicate_stream_artifacts(fields: &mut Map<String, Value>) {
     let streams = ["stdoutRef", "stderrRef"].map(|field| fields.get(field).cloned());
     if let Some(parts) = fields
         .get_mut("outputArtifacts")
         .and_then(Value::as_array_mut)
     {
-        for part in &mut *parts {
-            normalize_resource(part)?;
-            if let Some(receipt) = part.get_mut("fileDisplay") {
-                normalize_file_display_resources(receipt)?;
-            }
-        }
         parts.retain(|part| !streams.iter().flatten().any(|stream| stream == part));
         if parts.is_empty() {
             fields.remove("outputArtifacts");
         }
     }
-    Ok(())
 }
 
 /// Typed heads cannot contain leaf replacement objects at fields declared as scalar strings.

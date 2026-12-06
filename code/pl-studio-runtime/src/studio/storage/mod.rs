@@ -84,7 +84,7 @@ mod schema_admission_tests {
         let state_store = super::state::StateStore::new(root.to_owned(), thread);
         assert!(store.history_for(workspace, thread).await.is_err());
         assert!(!paths.history_database().exists());
-        assert!(state_store.load_current_read_only().await?.is_none());
+        assert!(state_store.load_current().await?.is_none());
         let body = &bodies[0];
         let digest = body
             .entry

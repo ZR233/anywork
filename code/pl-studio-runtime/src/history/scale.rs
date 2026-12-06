@@ -416,13 +416,11 @@ fn separate_payload(directory: &std::path::Path) -> Result<String> {
 
 async fn assert_separate_payload(directory: &std::path::Path, payload: &str) -> Result<()> {
     let json: serde_json::Value = serde_json::from_str(payload)?;
-    let reference: crate::resource_store::ResourceContentRef =
+    let reference: crate::resource_store::ResourceReference =
         serde_json::from_value(json["text"].clone())?;
     let store = crate::resource_store::FileResourceStore::new(directory.join("detached-resources"));
-    let body = store
-        .read_range(&reference.resource_id, Some(&reference.media_type), 0, 4096)
-        .await?;
-    assert_eq!(body.total_bytes, reference.bytes);
+    let body = store.read_range(&reference, 0, 4096).await?;
+    assert_eq!(body.total_bytes, reference.byte_len());
     assert!(body.eof);
     let text = body.text.context("scale fixture text resource missing")?;
     assert_eq!(text.as_bytes(), SENTINEL);
@@ -518,7 +516,7 @@ async fn verify_indexed_event_pages(sizes: &[u64]) -> Result<()> {
             baseline = Some(work.page_vm_steps);
         }
         eprintln!(
-            "Schema28 size={size} page_rows={} statements={} vm_steps={} fullscan=0 resource_bytes_detached=1",
+            "Schema29 size={size} page_rows={} statements={} vm_steps={} fullscan=0 resource_bytes_detached=1",
             work.page_rows, work.page_statements, work.page_vm_steps
         );
         store.close().await?;
@@ -626,7 +624,7 @@ async fn verify_indexed_timeline_pages(sizes: &[u64]) -> Result<()> {
             baseline = Some(work.page_vm_steps);
         }
         eprintln!(
-            "Schema28 timeline size={size} statements={} vm_steps={} fullscan={} resource_bytes_detached=1",
+            "Schema29 timeline size={size} statements={} vm_steps={} fullscan={} resource_bytes_detached=1",
             work.page_statements, work.page_vm_steps, work.page_fullscan_steps
         );
         store.close().await?;

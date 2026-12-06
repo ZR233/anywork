@@ -13,18 +13,13 @@ def test_complete_archive_and_exact_content(archive):
     tool = next(
         e
         for e in artifacts.events
-        if e["type"] == "completion" and e["threadId"] == "thread-child-1"
+        if e["type"] == "completion"
+        and e["threadId"] == "thread-child-1"
+        and e["data"]["atom"]["entityKind"] == "toolCall"
     )
-    assert (
-        artifacts.content(
-            next(
-                value
-                for value in artifacts.manifest_contents(tool["data"]["contentsManifest"])
-                if value["historyRole"]["kind"] == "toolOutput"
-            )
-        )
-        == b"A" * 1024
-    )
+    output = artifacts.originals[tool["eventSeq"]].contents["/result"]
+    assert output["role"] == "toolOutput"
+    assert artifacts.content(output) == b"A" * 1024
 
 
 @pytest.mark.parametrize(
@@ -61,7 +56,7 @@ def test_reject_corrupted_success(archive, tmp_path, fault):
     elif fault == "unsealed":
         events.pop()
     elif fault == "sequence":
-        events.pop(4)
+        events[1]["eventSeq"] = events[0]["eventSeq"]
     elif fault == "duplicateBill":
         events.insert(5, events[4])
     elif fault == "badParent":
@@ -86,10 +81,10 @@ def test_reject_corrupted_success(archive, tmp_path, fault):
         raw[3] = b"broken\n"
         (archive / "events.jsonl").write_bytes(b"".join(raw))
     if fault in ("unsealed", "sequence", "duplicateBill", "badParent", "badCut", "spawn"):
-        rewrite_events(archive, events, result)
+        rewrite_events(archive, events, result, renumber=fault != "sequence")
     elif fault not in ("missingResult", "middleLine"):
         (archive / "result.json").write_text(json.dumps(result))
-    with pytest.raises(AnywkArtifactError):
+    with pytest.raises(AnywkArtifactError, match="连续序号" if fault == "sequence" else None):
         read_and_validate_run_artifacts(archive)
 
 

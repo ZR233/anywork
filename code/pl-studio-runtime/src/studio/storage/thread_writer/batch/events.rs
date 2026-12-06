@@ -12,13 +12,13 @@ use crate::history::{
     BusinessFactEnvelope, HistoryBusinessRowScope, HistoryEvent, HistoryEventKind, HistoryStore,
     HistoryTimelineRole, HistoryTurnHead,
 };
-use crate::resource_store::{FileResourceStore, ResourceContentRef};
+use crate::resource_store::{FileResourceStore, ResourceReference};
 use serde_json::{Value, json};
 
 pub(crate) async fn store_json(
     resources: &FileResourceStore,
     bytes: Vec<u8>,
-) -> Result<ResourceContentRef> {
+) -> Result<ResourceReference> {
     let resources = resources.clone();
     tokio::task::spawn_blocking(move || -> Result<_> {
         resources
@@ -338,7 +338,7 @@ pub(super) async fn prepare_effect_events(
             .process_capture_repairs
             .iter()
             .filter(|capture| {
-                capture.call_id == fact.call_id && capture.reference == fact.reference
+                capture.call_id == fact.call_id && capture.reference.same_material(&fact.reference)
             })
             .collect::<Vec<_>>();
         events.push(

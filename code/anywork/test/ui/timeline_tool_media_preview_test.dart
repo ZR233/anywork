@@ -10,7 +10,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('docs/verification-log.md'), findsWidgets);
-    expect(find.byType(TimelineDiffStatBadge), findsNWidgets(2));
+    expect(find.text('docs/verification-notes.md'), findsOneWidget);
+    final stats = tester.widgetList<TimelineDiffStatBadge>(
+      find.byType(TimelineDiffStatBadge),
+    );
+    expect(stats.map((badge) => (badge.additions, badge.deletions)), [
+      (2, 1),
+      (2, 0),
+    ]);
     expect(find.byType(TimelineAttachmentsView), findsNothing);
   });
 

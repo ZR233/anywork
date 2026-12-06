@@ -1,13 +1,14 @@
 """将原生完成原件与单次账单映射到固定 Harbor 的 ATIF 1.8。"""
 
 import json
+import re
 from collections import defaultdict
 
 from harbor.models.agent.context import AgentContext, ModelUsage
 from harbor.models.trajectories import Trajectory
 from harbor.utils.trajectory_validator import TrajectoryValidator
 
-from .artifacts import RunArtifacts, decode_json
+from .artifacts import CompletionOriginal, RunArtifacts
 from .costs import assessment_usd, decimal_text, harbor_number, sum_decimal, summarize_costs
 from .errors import AnywkArtifactError
 
@@ -21,6 +22,44 @@ def _native_event(event: dict, data: dict) -> dict:
         "payload": data.get("payload"),
         "contentsManifest": data.get("contentsManifest"),
     }
+
+
+def _completion_contents(artifacts: RunArtifacts, original: CompletionOriginal):
+    payload = original.payload
+    # Only History's named presentation slots can become ATIF text. Other resources are evidence.
+    slots = []
+    if "text" in payload:
+        slots.append(("/text", "body", payload["text"]))
+    parts = payload.get("content")
+    if isinstance(parts, dict):
+        for key, value in sorted(parts.items()):
+            match = re.fullmatch(r"part\.(outputText|reasoningText|summaryText)\.[0-9]+", key)
+            if match and (match[1] == "summaryText" or "text" not in payload):
+                role = "reasoningSummary" if match[1] == "summaryText" else "body"
+                slots.append((f"/content/{key}", role, value))
+    for role, fields in (
+        ("toolArguments", ("arguments", "codeRef", "patchRef")),
+        ("toolOutput", ("result", "outputRef")),
+    ):
+        for field in fields:
+            if field in payload:
+                slots.append((f"/{field}", role, payload[field]))
+                break
+
+    contents = defaultdict(list)
+    rendered = set()
+    for pointer, role, value in slots:
+        if isinstance(value, str):
+            contents[role].append(value)
+        elif isinstance(value, dict):
+            entry = original.contents.get(pointer)
+            if entry is None or entry["role"] != role:
+                raise ValueError("正文或工具槽缺少对应的 manifest 资源")
+            if entry["encoding"] == "utf-8":
+                contents[role].append(artifacts.content(entry).decode("utf-8"))
+                rendered.add(pointer)
+    opaque = [entry for pointer, entry in original.contents.items() if pointer not in rendered]
+    return contents, opaque
 
 
 def _valid_tokens(usage: dict) -> dict:
@@ -118,23 +157,8 @@ def _convert_run_to_atif(artifacts: RunArtifacts) -> Trajectory:
             data = event["data"]
             header = data["header"]["event"]
             atom = data["atom"]
-            contents = defaultdict(list)
-            opaque_contents = []
-            for content in artifacts.manifest_contents(data["contentsManifest"]):
-                role = content["role"]
-                if role is None:
-                    if content["historyRole"]["kind"] not in {
-                        "canonicalPayload",
-                        "canonicalMetadata",
-                    }:
-                        opaque_contents.append(content)
-                    continue
-                if content["encoding"] != "utf-8":
-                    if role == "body":
-                        raise ValueError("最终正文 body 不是 UTF-8")
-                    opaque_contents.append(content)
-                    continue
-                contents[role].append(artifacts.content(content).decode("utf-8"))
+            original = artifacts.originals[event["eventSeq"]]
+            contents, opaque_contents = _completion_contents(artifacts, original)
             body = "".join(contents["body"])
             source = header["source"] or {}
             parent_input = (
@@ -157,7 +181,7 @@ def _convert_run_to_atif(artifacts: RunArtifacts) -> Trajectory:
                 )
                 continue
             inference = header.get("attemptId")
-            payload = decode_json(artifacts.content(data["payload"]))
+            payload = original.payload
             if atom["entityKind"] == "inference":
                 inference = payload.get("data", {}).get("inferenceId")
             if atom["entityKind"] == "turnReceipt":
@@ -184,9 +208,9 @@ def _convert_run_to_atif(artifacts: RunArtifacts) -> Trajectory:
                     argument_refs = [
                         content
                         for content in opaque_contents
-                        if content["historyRole"]["kind"] == "toolArguments"
+                        if content["role"] == "toolArguments"
                     ]
-                    if argument_refs:
+                    if argument_refs and not arguments_text:
                         arguments = {"nativeOpaqueContents": argument_refs}
                     else:
                         try:
@@ -208,7 +232,7 @@ def _convert_run_to_atif(artifacts: RunArtifacts) -> Trajectory:
                 output_refs = [
                     content
                     for content in opaque_contents
-                    if content["historyRole"]["kind"] in {"toolOutput", "attachment"}
+                    if content["role"] == "toolOutput"
                 ]
                 if output or native_state is not None or output_refs:
                     result_extra = {
