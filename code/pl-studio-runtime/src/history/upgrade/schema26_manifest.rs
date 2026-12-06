@@ -1135,6 +1135,8 @@ mod tests {
         db.execute_unprepared("PRAGMA user_version=0").await?;
         let database_id = database_id(&db).await?;
         seed_legacy_rows(&db, &database_id).await?;
+        let original_head = super::super::super::db::event_head(&db).await?;
+        let original_tool = payload_json(&db, "tool-1").await?;
         db.close().await?;
 
         assert!(
@@ -1145,6 +1147,14 @@ mod tests {
             super::super::upgrade_history(&history_path, "thread-1", directory.path()).await?;
         assert_eq!(report.status, super::super::UpgradeStatus::Upgraded);
         assert_eq!(report.database_id, database_id);
+        let backup = super::super::super::schema::connect(
+            report.backup.as_deref().expect("legacy History backup"),
+            true,
+            false,
+        )
+        .await?;
+        assert_eq!(payload_json(&backup, "tool-1").await?, original_tool);
+        backup.close().await?;
         assert!(
             !super::super::requires_history_upgrade(&history_path, "thread-1", directory.path())
                 .await?
@@ -1181,15 +1191,11 @@ mod tests {
             .unwrap()
             .try_get("", "seq")?;
         assert_eq!(seq, 1);
-        let version: i64 = db
-            .query_one_raw(statement(
-                "SELECT schema_version FROM history_store_meta WHERE singleton=1",
-                vec![],
-            ))
-            .await?
-            .unwrap()
-            .try_get("", "schema_version")?;
-        assert_eq!(version, 28);
+        let identity = (database_id, original_head);
+        assert_eq!(
+            super::super::super::schema::require_current(&db, "thread-1").await?,
+            identity
+        );
 
         let rejected = db
             .execute_unprepared("UPDATE history_events SET recorded_at = recorded_at")
@@ -1209,6 +1215,17 @@ mod tests {
         let second =
             super::super::upgrade_history(&history_path, "thread-1", directory.path()).await?;
         assert_eq!(second.status, super::super::UpgradeStatus::AlreadyCurrent);
+        assert!(second.backup.is_none());
+        let db = super::super::super::schema::connect(&history_path, true, false).await?;
+        assert_eq!(
+            super::super::super::schema::require_current(&db, "thread-1").await?,
+            identity
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&payload_json(&db, "tool-1").await?)?,
+            tool
+        );
+        db.close().await?;
         Ok(())
     }
 

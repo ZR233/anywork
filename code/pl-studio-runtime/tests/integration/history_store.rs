@@ -1337,14 +1337,21 @@ async fn product_envelope_spills_large_fields_and_preserves_original_bytes() -> 
         "bytes": true,
         "mediaType": {"type": "string"}
     }});
+    let ungranted = resources
+        .store_bytes_if_non_empty(b"never granted by this event", "text/plain")?
+        .expect("non-empty material");
+    let lookalike = json!({"resourceId": "provider-file", "bytes": 5, "mediaType": "text/plain"});
     payload["toolData"] = json!({"tools": [{"outputSchema": declaration}]});
+    payload["data"]["arguments"] = json!({"nested": [lookalike, ungranted]});
     let mut invalid = tool.clone();
-    payload["stdoutRef"] = json!({"resourceId": {}, "bytes": {}, "mediaType": {}});
+    payload["stdoutRef"] = lookalike;
     invalid.payload_json = payload.to_string();
+    let head = reader.head().await?;
     assert!(matches!(
         store.accept_batch(&[invalid]).await,
         Err(HistoryError::InvalidEvent(reason)) if reason.contains("invalid resource reference")
     ));
+    assert_eq!(reader.head().await?, head);
     payload.as_object_mut().unwrap().remove("stdoutRef");
     let mut tool = tool;
     tool.payload_json = payload.to_string();
@@ -1352,6 +1359,8 @@ async fn product_envelope_spills_large_fields_and_preserves_original_bytes() -> 
     let saved = reader.read_event("declaration".into(), demand()).await?;
     let saved: Value = serde_json::from_str(&saved.payload_json)?;
     assert_eq!(saved["toolData"]["tools"][0]["outputSchema"], declaration);
+    assert_eq!(saved["data"]["arguments"], payload["data"]["arguments"]);
+    assert!(reader.timeline_resource(ungranted.id()).await?.is_none());
     reader.close().await;
     store.close().await?;
     Ok(())

@@ -1,4 +1,4 @@
-//! Streams Schema 28 originals and their referenced content from the same session owner.
+//! Streams canonical History originals and their referenced content from the same session owner.
 
 use crate::ChatContentRole;
 use crate::resource_store::{FileResourceStore, ResourceReference};
@@ -142,7 +142,12 @@ async fn stream_resource_manifest<S: ContentBlobSink>(
 ) -> Result<ExportedBlobV4> {
     let mut writer = sink.begin_blob().await?;
     let mut entries = Vec::new();
-    collect_resources(payload, "", &mut entries)?;
+    crate::history::event::visit_product_resource_slots(payload, true, |pointer, value| {
+        let reference = <ResourceReference as serde::Deserialize>::deserialize(value)?;
+        reference.validate().map_err(anyhow::Error::from)?;
+        entries.push((pointer.to_owned(), reference));
+        Ok(())
+    })?;
     for (json_pointer, reference) in entries {
         let blob = export_resource(resources, &reference, sink).await?;
         let role = content_role_from_pointer(&json_pointer);
@@ -162,38 +167,6 @@ async fn stream_resource_manifest<S: ContentBlobSink>(
     writer
         .finish(Some("application/x-ndjson".into()), "utf-8".into())
         .await
-}
-
-fn collect_resources(
-    value: &Value,
-    pointer: &str,
-    entries: &mut Vec<(String, ResourceReference)>,
-) -> Result<()> {
-    match value {
-        Value::Object(fields)
-            if fields.contains_key("resourceId")
-                && fields.contains_key("bytes")
-                && fields.contains_key("mediaType") =>
-        {
-            if let Ok(reference) = serde_json::from_value::<ResourceReference>(value.clone()) {
-                reference.validate()?;
-                entries.push((pointer.into(), reference));
-            }
-        }
-        Value::Object(fields) => {
-            for (key, child) in fields {
-                let key = key.replace('~', "~0").replace('/', "~1");
-                collect_resources(child, &format!("{pointer}/{key}"), entries)?;
-            }
-        }
-        Value::Array(values) => {
-            for (index, child) in values.iter().enumerate() {
-                collect_resources(child, &format!("{pointer}/{index}"), entries)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 fn content_role_from_pointer(pointer: &str) -> Option<ChatContentRole> {

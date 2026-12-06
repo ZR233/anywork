@@ -613,7 +613,7 @@ void main() {
     await tester.pumpAndSettle();
     final disclosure = find.byType(TimelineResourceRangeView);
     expect(disclosure, findsOneWidget);
-    final tile = find.ancestor(
+    final tile = find.descendant(
       of: disclosure,
       matching: find.byType(ExpansionTile),
     );

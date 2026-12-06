@@ -4,17 +4,17 @@
 
 运行时只使用无版本号的 `data/` 当前数据根；`v2/` 与 `studio/v2/` 仅作为显式、可接续的迁移输入。只支持 v2 会话与产品数据迁入当前布局，v2 之前的会话、产品数据库、调用统计与迁移状态**不导入、不激活、不自动归档，也不清空删除**。配置与凭据仍遵循 [20](./20-config.md) 的安全升级边界；用户技能唯一来源见 [10](./10-skills.md#102-目录层级与同名覆盖优先级)，产品数据根不再拥有用户技能目录。
 
-Native 会话目录使用独立的 `current.json` 与 `history.sqlite`：前者保存完整可恢复对象，后者保存 schema 28 原子事件历史；所有大正文、工具输出与附件统一共享会话 `resources/`（`FileResourceStore`）作为唯一物理事实源。current 的捕获、写入、读取和恢复不以历史数据库为依赖；覆盖写入的失败边界、代次隔离、附件校验与暂停恢复合同见 [15](./15-session-storage.md#native-current-与历史解耦的目标合同)。每 Thread 只允许一个 current writer 和一个 history writer，二者分别保存、关闭及报告错误，不以一方成功推进另一方。
+Native 会话目录使用独立的 `current.json` 与 `history.sqlite`：前者保存 schema 4 完整可恢复对象，后者保存 schema 29 原子事件历史；所有大正文、工具输出与附件统一共享会话 `resources/`（`FileResourceStore`）作为唯一物理事实源。current 的捕获、写入、读取和恢复不以历史数据库为依赖；覆盖写入的失败边界、代次隔离、附件校验与暂停恢复合同见 [15](./15-session-storage.md#native-current-与历史解耦的目标合同)。每 Thread 只允许一个 current writer 和一个 history writer，二者分别保存、关闭及报告错误，不以一方成功推进另一方。
 
-Native 追加历史使用 schema 28，由身份元数据 `history_store_meta` 和唯一业务表 `history_events` 组成（schema 28 已移除 `history_bodies` 与 `history_body_chunks`）。`history_events` 仅保存开放式索引标量列与尾部的 `payload_schema`（`anywork.event/3`）、`payload_json`（无 `kind` 枚举 `CHECK`，无持久化 `Work`/`Member`/`group_*` 行，超限字符串叶子与流式大输出按 [15.2](./15-session-storage.md#152-独立追加历史schema-28) 的 32 KiB 叶子外置与 64 KiB 聚合护栏表达为 `ResourceContentRef`）；`history_events` 由数据库触发器禁止更新与删除。读取和写入资格校验数据库身份、Thread 身份、schema 与迁移结果，坏库与非 schema 28 文件不在普通打开时自动重建（启动守卫 `require_current` 严格 fail-closed）；schema 24／25／26／27 库经由 §17.21 至 §17.26 显式迁移升级至 schema 28。具体接受、查询及关闭边界见 [15](./15-session-storage.md#独立追加历史)。
+Native 追加历史使用 schema 29，由身份元数据 `history_store_meta` 和唯一业务表 `history_events` 组成（schema 28 已移除 `history_bodies` 与 `history_body_chunks`）。`history_events` 仅保存开放式索引标量列与尾部的 `payload_schema`（`anywork.event/3`）、`payload_json`（无 `kind` 枚举 `CHECK`，无持久化 `Work`/`Member`/`group_*` 行，超限字符串叶子与流式大输出按 [15.2](./15-session-storage.md) 的 32 KiB 叶子外置与 64 KiB 聚合护栏表达为 `ResourceReference`）；`history_events` 由数据库触发器禁止更新与删除。读取和写入资格校验数据库身份、Thread 身份、schema 与迁移结果，坏库与非 schema 29 文件不在普通打开时自动重建（启动守卫 `require_current` 严格 fail-closed）；schema 24／25／26／27／28 库经由 §17.21 至 §17.26 的具名维护升级至 schema 29。具体接受、查询及关闭边界见 [15](./15-session-storage.md#独立追加历史)。
 
-名为 schema 24 的旧库先沿 §17.21 一次性迁移生成基础结构，并经 §17.22、§17.23 与 §17.26 串联升级到 schema 28；schema 27 旧库经 §17.26 将存量 `history_bodies` / `history_body_chunks` 提取落盘至会话 `resources/<sha256>`，升级事件为 `anywork.event/3`（`ResourceContentRef`）并删除两张旧正文表。旧表、旧 `HistoryClassifier`、旧 presentation writer 和备份不成为 schema 28 运行期 fallback；完整边界见 [17.21](#1721-独立当前状态与追加历史的升级边界)、[17.22](#1722-schema-25-到-26-原子事件迁移边界)、[17.23](#1723-schema-26-到-27-边界语义与索引精简迁移) 与 [17.26](#1726-schema-27-到-28-单一事实源与资源引用迁移)。
+名为 schema 24 的旧库先沿 §17.21 一次性迁移生成基础结构，并经 §17.22、§17.23 与 §17.26 串联升级到 schema 29；schema 27 旧库经 §17.26 将存量 `history_bodies` / `history_body_chunks` 提取落盘至会话 `resources/`，升级事件为 `anywork.event/3`（`ResourceReference`）并删除两张旧正文表。旧 SHA 标识按固定 namespace 映射为 UUIDv5，保留原件、旧文件名与备份；正常新保留使用独立 UUIDv7。旧表、旧 `HistoryClassifier`、旧 presentation writer 和备份不成为 schema 29 运行期 fallback；完整边界见 [17.21](#1721-独立当前状态与追加历史的升级边界)、[17.22](#1722-schema-25-到-26-原子事件迁移边界)、[17.23](#1723-schema-26-到-27-边界语义与索引精简迁移) 与 [17.26](#1726-资源单一事实源与-uuid-引用迁移)。
 
 显式打开冷会话的维护入口分别准备 Current 与历史格式；即使历史格式已经是当前版本或历史文件缺失，也先由 Current 写入准入边界完成旧快照迁移、校验与原件备份，再交给只读元数据读取。普通只读查询仍不修改文件，也不为显示历史启动模型执行。
 
 普通 Current 读取只接受当前格式，只有文件真实不存在才返回缺失。旧版快照明确要求维护，损坏数据保留实际错误；需要完整 Current 业务事实的组合 Feed 同样拒绝旧版，不能据此推断没有待交付、交互或 Plan，也不能将旧根当作未发布的新根。具名维护与恢复入口在既有写入准入边界转换旧快照、保留精确原件备份并原子发布；普通读取不提供内存升级或旧格式回退。
 
-迁移完成后的正常运行只使用 `current.json`、schema 28 history 和会话 `resources/` 单一物理资源库。不会双写旧格式、保留共同水位、从历史回放 current 或把迁移备份当备用数据源。迁移实现、失败回滚与最终运行证据由对应 PR 和测试提供；本文不把合同声明当作已完成验收。
+迁移完成后的正常运行只使用 schema 4 `current.json`、schema 29 history 和会话 `resources/` 单一物理资源库。不会双写旧格式、保留共同水位、从历史回放 current 或把迁移备份当备用数据源。迁移实现、失败回滚与最终运行证据由对应 PR 和测试提供；本文不把合同声明当作已完成验收。
 
 ### 当前结构与迁移输入
 
@@ -25,7 +25,7 @@ Native 追加历史使用 schema 28，由身份元数据 `history_store_meta` �
 | 配置与凭据关联 | `config.toml`、用户预设及操作系统凭据服务；迁移见 [20](./20-config.md) | 设置视图、模型目录观察缓存 |
 | 工作区与会话目录 | `workspaces.toml`、`catalog.toml` 的轻量目录事实 | 侧栏展示；旧产品库目录副本不再维护 |
 | 会话 Current | 单会话 `current.json` 的完整暂停恢复对象 | 内存 snapshot、Current State/body/collection |
-| 会话可靠历史 | 单会话 schema 27 `history.sqlite` 的原子事件与混合正文 | 内存页面、Current overlay、工作组视图折叠、传输 DTO、调用诊断 |
+| 会话可靠历史 | 单会话 schema 29 `history.sqlite` 的原子事件与受控资源引用 | 内存页面、Current overlay、工作组视图折叠、传输 DTO、调用诊断 |
 | 独立产品业务 | `studio.sqlite` 中模型评价等各领域事实 | 不承担会话正文恢复 |
 | 调用账本与统计 | Schema 14 `calls.sqlite`，Native 与 ACP 共用的双维终态账本（精确 Decimal 字符串存储 `Standard`/`Actual` 评估结果）、按 Agent 身份聚合的双维费用摘要、性能样本与对端费用归属状态 | 滚动 JSONL 是独立诊断，按自己的保留期管理 |
 
@@ -37,9 +37,9 @@ Native 追加历史使用 schema 28，由身份元数据 `history_store_meta` �
 
 旧缺口缺少来源或次数时，迁移为明确的历史未知；旧性能值与身份保留，无法证明的用途和首内容观测来源同样保持未知。不扫描过期诊断重建可靠累计，不补写旧 TTFT，不用当前时间、估算或零补齐观测。升级失败在原事务内回滚并保留原数据；不能清库恢复默认。
 
-Native 历史当前为 schema 27，Current JSON schema 为 3；`calls.sqlite` 使用自己的格式与迁移序列。旧历史格式 `10`／`11`、checkpoint `6`、模型回执 `5`、压缩回执 `4`、以及 schema 24／25 的既有持久化分组结构只作为显式迁移输入，正常 schema 27 reader 不再按这些格式运行。迁移成功后事件、正文、Turn/Source/Cost/Accounting 与 Current 分别按当前结构读取；旧性能样本缺少原始用量有效性证据时保持 `LegacyUnknown`，不能为汇总补造数值。
+Native 历史当前为 schema 29，Current JSON schema 为 4；`calls.sqlite` 使用自己的格式与迁移序列。旧历史格式 `10`／`11`、checkpoint `6`、模型回执 `5`、压缩回执 `4`、以及 schema 24／25 的既有持久化分组结构只作为显式迁移输入，正常 schema 29 reader 不再按这些格式运行。迁移成功后事件、正文、Turn/Source/Cost/Accounting 与 Current 分别按当前结构读取；旧性能样本缺少原始用量有效性证据时保持 `LegacyUnknown`，不能为汇总补造数值。
 
-历史格式 `10`／`11` 及既有原子 Timeline 阶段只作为 v24 迁移输入的冻结来源。迁移必须同时核对 official Applied 记录与实际表结构，不能仅凭数字、缺表或旧 checkpoint 版本猜测。已具备原子表的输入不得重建或重排 canonical 身份，已完成计量的输入不得重算累计；正文、未知时间、费用与 provenance 保留，标记与结构矛盾时停止并保全现场。schema 27 reader 不执行这些旧步骤。
+历史格式 `10`／`11` 及既有原子 Timeline 阶段只作为 v24 迁移输入的冻结来源。迁移必须同时核对 official Applied 记录与实际表结构，不能仅凭数字、缺表或旧 checkpoint 版本猜测。已具备原子表的输入不得重建或重排 canonical 身份，已完成计量的输入不得重算累计；正文、未知时间、费用与 provenance 保留，标记与结构矛盾时停止并保全现场。schema 29 reader 不执行这些旧步骤。
 
 调用库 Schema 14 在 Schema 13 的 Native/ACP 共用终态账本基础上，将账本与摘要全面升级为精确十进制双维费用结构（独立存储 `Standard` 与 `Actual` 维度、`Decimal` 字符串金额、`Estimated`/`Confirmed` 证据状态、覆盖缺口及无归属会话累计桶），并移除旧的单列浮点数费用语义，同时在同一写入事务内维护按 `session_id` 物化的 `session_cost_rollups` 会话费用汇总表（最初与 `call_usage_summary` 的智能体粒度费用摘要配套）；由 <=13 升级至 14 时严格保留既有事实与历史 `Unknown` 语义，绝不将历史未计价记录伪造为零费用。回顾其演进，Schema 13 首先把 `api_call_ledger` 重建为 Native 与 ACP 共用的广义终态账本：主键改为 `(kind, inference_id)`（`kind` 只有 `native`、`acp` 两个值），Native 行原值保留 `inference_id`、`root_thread_id`、`thread_id`、`run_id`、`recorded_at`、`content_hash` 与 `billing_json` 原字节，ACP 行以 `observation_json` 保存版本化的归一化终态而不重复保存回执，两者由 CHECK 约束互斥必填。账本、`call_usage_summary`、`call_usage_totals` 与 `performance_samples` 增加可空的 `session_id`、`agent_id`（同时有值或同时为空）及 `(session_id, agent_id, …)` 索引，账本另带 `instance_id`；性能样本增加 `source`、`evidence`、`unit` 与可空 `call_count`。新增 `acp_cost_state` 保存对端按账号、远端会话与币种报告的累计费用最新状态（baseline、reported、attributed、incomplete、instance、sequence）：它不是每次调用账单，重复通知不相加，并以 `UNIQUE(account_id, external_session_id, currency)` 拒绝同一远端会话归属另一个 Agent。AGY 实测通过 `agy_account_id`、`agy_conversation_id`、`agy_prompt_index` 三列及部分唯一索引绑定到同一 ACP 账本行，作为该记录的补全而不是另一笔费用。旧 schema 12 行在版本事务中原地迁移，新列以 `NULL` 起步；旧样本按 `purpose='acpTextEstimate'` 或可判定的 Native 痕迹一次性分类，无法判定的标 `legacyUnknown`，不升级为实测；无法确定归属的旧行保持 `NULL`，只参加合法的全局历史与原保留规则，不归入任何 Agent。运行导出用 `thread_id` 与运行编号只读 `kind='native'` 的原始回执。历史库中缺少调用账本对应记录的旧计量仍保留原件，运行期无需扫描会话历史重建统计。
 
@@ -99,9 +99,9 @@ Studio 数据根目录（默认 `~/.anywork/`）的目录结构如下：
 │   │   └── sessions/<thread-key>/  # thread-key = 稳定 Thread ID 的 SHA-256 十六进制摘要
 │   │       ├── session.toml        # 会话身份、父子归属与固定工作区绑定清单
 │   │       ├── current.json        # 完整、自足、暂停恢复的 Native current
-│   │       ├── history.sqlite      # schema 27 原子事件与混合正文
-│   │       ├── attachments.toml    # 会话附件清单，持久化路径相对于本会话目录
-│   │       ├── resources/<sha256>  # 附件、工具输出与媒体共用的可靠二进制
+│   │       ├── history.sqlite      # schema 29 原子事件与受控资源引用
+│   │       ├── attachments.toml    # 会话附件清单，使用当前资源引用
+│   │       ├── resources/<uuid>    # 附件、工具输出与媒体共用的可靠二进制
 │   │       └── temp/               # 宿主传输与处理中间文件；归档清理
 │   ├── calls/
 │   │   ├── calls.sqlite            # API 调用账本、累计费用、性能样本与诊断索引
@@ -130,7 +130,7 @@ Studio 数据根目录（默认 `~/.anywork/`）的目录结构如下：
 
 `<workspace-key>` 与 `<thread-key>` 分别为原稳定 Workspace ID 与 Thread ID 的 SHA-256 十六进制摘要，不使用显示名、路径或明文 ID。真实项目与无项目归属使用同一个 Workspace 类型、`workspaceId` 引用、路径解析和创建/恢复流程，`kind = project | standalone` 只决定产品语义，不产生平行存储实现。原稳定 ID 不重建；同路径不同归属及不同 SSH 身份继续隔离，重命名不移动目录。根、子和安全审查会话各自拥有独立目录。账号/查询摘要保持既有身份，不含可逆凭据。
 
-附件元数据由 `attachments.toml` 持有并显式区分两类变体：`Snapshot`（直投可靠快照，正文与工具资源共用 `resources/<sha256>` 内容寻址库，相同会话内相同字节只保留一份，损坏仍令恢复显式失败，不存在按临时策略删除可靠资源的入口）与 `Location`（位置引用提交事实，记录 `attachmentId`、`originKind`、`domain`、`filename`、`locatorId`、`lifetime` 及可选的有界 UI 展示预览快照引用 `preview`；外部大文件原件不复制进 `resources/`，但有效图片可在发送准入阶段将归一化后的有界展示预览存入 `resources/<sha256>`，该预览仅供用户消息气泡直接渲染，绝不作为模型投递内容上传或放宽对任意位置路径的按需读取；剪贴板粘贴内容若回退位置则单次原子落盘至会话执行侧 `temp/uploads/`，具有显式会话临时寿命并在归档时清理）。版本化解码兼容旧 `attachments.toml` v2 与 `pl.studio.prompt` v1，不重写历史原件。用户技能不复制到上述树，系统技能缓存也不承担用户来源回退。
+附件元数据由 `attachments.toml` 持有并显式区分两类变体：`Snapshot`（直投可靠快照，正文与工具资源共用 UUID 资源库，每次保留独立 UUIDv7，不按字节去重；读取校验路径、文件类型与声明长度，不承诺发现同长度字节篡改；不存在按临时策略删除可靠资源的入口）与 `Location`（位置引用提交事实，记录 `attachmentId`、`originKind`、`domain`、`filename`、`locatorId`、`lifetime` 及可选的有界 UI 展示预览快照引用 `preview`；外部大文件原件不复制进 `resources/`，但有效图片可在发送准入阶段将归一化后的有界展示预览存入 `resources/<uuid>`，该预览仅供用户消息气泡直接渲染，绝不作为模型投递内容上传或放宽对任意位置路径的按需读取；剪贴板粘贴内容若回退位置则单次原子落盘至会话执行侧 `temp/uploads/`，具有显式会话临时寿命并在归档时清理）。附件目录当前为 schema 4；旧目录与 `pl.studio.prompt` v1 只在具名迁移边界解码，不重写历史原件。用户技能不复制到上述树，系统技能缓存也不承担用户来源回退。
 
 会话数据库始终保存在宿主应用数据根目录下，绝不写入用户的本地或 SSH 项目工作区。进程启动前必须先取得 `~/.anywork/studio/runtime.lock` 的操作系统级跨进程文件独占锁；锁文件内记录的进程 PID、宿主类型与启动时间戳仅用于诊断展示，锁的实际所有权完全由操作系统文件锁裁决。
 
@@ -220,9 +220,9 @@ SQLite 分类使用官方主错误码而非诊断文案：具名数据迁移中�
 
 应用启动阶段不遍历磁盘上的会话目录，也不在首屏渲染后于后台批量激活历史会话。全局启动恢复仅处理本版本数据根目录级的全局资源与孤立的物理工作树租约。当 GUI 首屏就绪后，若恢复的界面状态存在当前选中的会话，则由 GUI 对该会话发起一次标准的打开命令；若无选中会话则不打开任何会话。其余历史会话的内部状态恢复与按需迁移推迟至用户显式打开、访问历史、发起执行或人工处置该会话时进行。
 
-显式历史访问用 schema 27 `HistoryReader` 的固定 cut 读取 `timeline_page`、`work_range_page`、event 与 body，不打开 `current.json`，也不激活执行 owner。显式继续或运行态观察才加载完整 Current。schema 24／25／26 文件先进入 17.21 至 17.23 的独占维护升级；升级完成前没有正常 HistoryReader。缺失历史库保持缺失，普通查询不为空页创建数据库或目录；未知 schema、身份、表或迁移记录明确失败，不伪装为空结果。
+显式历史访问用 schema 29 `HistoryReader` 的固定 cut 读取 `timeline_page`、`work_range_page`、event 与 body，不打开 `current.json`，也不激活执行 owner。需要完整 Current 的组合 Feed 或显式继续才加载 Current。schema 24／25／26／27／28 文件先进入 17.21 至 17.26 的独占维护升级；升级完成前没有正常 HistoryReader。缺失历史库保持缺失，普通查询不为空页创建数据库或目录；未知 schema、身份、表或迁移记录明确失败，不伪装为空结果。
 
-日常 History 读写只打开当前格式。启动准备、显式维护与执行恢复在原有独占资格下接入旧格式升级，取得通过身份和完整性校验的当前数据后才打开正常写端。已有会话的维护交接可以和写端的准入一起完成，但旧库、旧结构和升级事务只归维护代码；同一资格不重复取得。普通读取不打开写端、不接续升级日志，也不从备份或旧库补造结果。用于冷观察的 `current.json` v2 可在内存中转换为 v3，不能回写或产生备份；v1 仍只在维护入口解码。schema 27 的历史事件仍按其各自的负载契约展示，必要的纯内存表示转换不构成存储升级或回写。
+日常 History 读写只打开当前格式。启动准备、显式维护与执行恢复在原有独占资格下接入旧格式升级，取得通过身份和完整性校验的当前数据后才打开正常写端。已有会话的维护交接可以和写端的准入一起完成，但旧库、旧结构和升级事务只归维护代码；同一资格不重复取得。普通读取不打开写端、不接续升级日志，也不从备份或旧库补造结果。普通冷观察只接受 schema 4 Current，不在内存中升级旧版；组合 Feed 遇旧 Current 明确要求具名维护，只有真实 `NotFound` 才视为缺失。旧 Current 仅在显式 maintenance/recovery 中解码、准入、精确备份并原子发布，普通读取不写文件或激活执行。schema 29 的历史事件按其各自的负载契约展示，纯 committed History 读取保持独立。
 
 已经写入用户库的具名迁移身份属于持久化契约，不能因首次迁移的实现改进而删除注册。`m20261104_000001_history_background_results` 保留原身份、顺序和转换；已 Applied 时由 SeaORM 跳过，未知 Applied 名称仍明确拒绝，不删除或伪造账本。格式 15 曾存在六列和八列两种成员表，新增 `m20261107_000001_history_member_read_metadata` 在原子元数据步骤之后、旧后台修正之前处理这两种明确输入：已有六列表在同一迁移事务内补充 `updated_effect` 与 `payload_bytes`，从已保存投影切点取得活动头的保守更新上界、从原完成载荷取得确知长度；已有八列表保留原数据。格式 14 尚无派生成员表，由后继 TimelineItems 创建当前结构。升级不重建展示项，不改来源事实、顺序、正文、恢复内容或投影代际；DDL、回填及 Applied 同事务提交。Applied 后再次缺列属于损坏，普通打开不修补。
 
@@ -234,12 +234,12 @@ SQLite 分类使用官方主错误码而非诊断文案：具名数据迁移中�
 
 1. 校验 `catalog.toml` 中的会话身份与父子祖先归属关系；
 2. 合并针对同一会话的并发打开请求；
-3. 对 v2 布局输入先完成其显式布局/配置迁移；schema 24／25／26 Native 历史只在 [17.21](#1721-独立当前状态与追加历史的升级边界) 至 [17.23](#1723-schema-26-到-27-边界语义与索引精简迁移) 的维护阶段升级到 schema 27。该准备不启动模型或工具，也不把一次性迁移顺序当成日常 Current/History 协作；
-4. 验证并加载完整 `current.json` 及其资源，建立 paused 逻辑状态；没有 Current 时明确报告不可恢复，但历史仍可按 schema 27 打开；
+3. 对 v2 布局输入先完成其显式布局/配置迁移；schema 24／25／26／27／28 Native 历史只在 [17.21](#1721-独立当前状态与追加历史的升级边界) 至 [17.26](#1726-资源单一事实源与-uuid-引用迁移) 的维护阶段升级到 schema 29。该准备不启动模型或工具，也不把一次性迁移顺序当成日常 Current/History 协作；
+4. 验证并加载完整 schema 4 `current.json` 及其资源，建立 paused 逻辑状态；没有 Current 时明确报告不可恢复，但历史仍可按 schema 29 独立打开；
 5. 需要实时状态时由同一 owner 的 Current assembler 与 `CurrentReader` 提供 snapshot/watch；历史 UI 独立打开 `HistoryReader`。两者分别登记、分别失败，不能先拼接一套旧 tail/current；
 6. 恢复入口不重放历史副作用，也不从历史补造当前上下文。旧 partial stream、工具与进程只作为上次运行的暂停观察；是否继续执行由 Core 与 Continue 原控制合同决定。
 
-当父会话需要核对未驻留子会话的终态事实时，可以只打开其 schema 27 HistoryReader 查询固定 cut；该读取不激活子会话 owner、不加载 Current、不启动模型或工具。历史分页与正文读取始终不促发 Current 保存或 History flush。
+当父会话需要核对未驻留子会话的终态事实时，可以只打开其 schema 29 HistoryReader 查询固定 cut；该读取不激活子会话 owner、不加载 Current、不启动模型或工具。历史分页与正文读取始终不促发 Current 保存或 History flush。
 
 用户离开聊天页面只释放其 Current/History reader 与显示窗口，不停止后台执行。Current writer 在 owner 关闭时完成最终捕获与保存；History writer 独立 flush pending。两者都真实结束后才可释放相应实例，释放句柄不等于删除会话目录。
 
@@ -287,7 +287,7 @@ ChatGPT 安装身份保存在 `<Studio home>/data/chatgpt-host.toml`，具有独
 
 ## 17.4 对话历史、调用统计与实时流协调
 
-会话附件记录区分 `Snapshot` 与 `Location` 两种持久化变体：`Snapshot` 在单次留存、目录加载、运行时传递与输入历史载荷中保存相对于所属会话目录的 `resources/<sha256>` 路径（`storagePath`），唯有附件存储边界可结合会话身份解析宿主绝对路径，拒绝绝对路径与越出 `resources/` 的相对路径，消除旧双 `retain_file` 重复拷贝；`Location` 仅记录提交时的位置标识（`locatorId`）、执行域与展示元信息，真实定位映射保存在受保护的会话产品元数据中，推理准备期由受控 resolver 按当前授权投影，原文件消失或 `temp/uploads/` 归档清理后历史如实呈现“当时的位置，当前不可访问”。旧 `blobs/` 引用和遗留绝对路径仅在具名迁移边界转换，不在正常读取时回退。
+会话附件记录区分 `Snapshot` 与 `Location` 两种持久化变体：`Snapshot` 在单次留存、目录加载、运行时传递与输入历史载荷中使用唯一 `ResourceReference { resourceId, bytes, mediaType }`；资源存储边界结合会话身份解析 `resources/<uuid>`，拒绝非法 ID、越界路径与符号链接，不以文件存在代替授权；`Location` 仅记录提交时的位置标识（`locatorId`）、执行域与展示元信息，真实定位映射保存在受保护的会话产品元数据中，推理准备期由受控 resolver 按当前授权投影，原文件消失或 `temp/uploads/` 归档清理后历史如实呈现“当时的位置，当前不可访问”。旧 `blobs/` 引用、SHA 标识、`storagePath` 与遗留绝对路径仅在具名迁移边界转换，不在正常读取时回退。
 
 未提交的新会话在 `data/drafts/scopes/` 保留工作室的活动草稿指针，在 `data/drafts/sessions/` 保留该草稿的 `draft.json` 与 `resources/`。两处路径使用稳定身份派生。Rust 以修订号校验并原子保存草稿。客户端以 300 毫秒防抖保存编辑，并在发送前和正常退出封闭桥接前写入最新内容。文本和附件跨页面、项目选择及进程重启保留。工作区绑定的远程附件必须按原来源校验；本机选择的文件或粘贴内容由草稿资源库接管。首次提交将整个会话目录移入正式路径，派发仍引用同一份资源。独立会话的首次提交在创建执行目录前记录预定路径，恢复时沿用原路径并核验实际目录。草稿资源与发送操作暂存有独立寿命，普通暂存回收器只扫描自己的目录。
 
@@ -297,9 +297,9 @@ ChatGPT 安装身份保存在 `<Studio home>/data/chatgpt-host.toml`，具有独
 
 已发布会话的普通 Composer 添加本地文件与剪贴板内容时仅保存前端轻量引用；点击发送后按 `(operationId, slot)` 在发送操作作用域内接管内容（FRB 经本地授权句柄或 typed bytes 一次接管，HTTP 经流式 multipart/raw body 接管并由 JSON 控制面仅传受权 `sourceRef`，避免 4 MiB JSON 上限与路径越权）。未完成或失败提交的私有操作临时文件随最后一个操作所有者释放而回收，不影响共享可靠资源库或用户原文件；输入处于“结果未知”状态时继续保有冻结引用与操作追踪，已受理会话可靠资源不参与临时回收。机器人转发与 `session_tools` 直接传递已授权可靠源，不再经由 `uploads/` 伪造草稿。应用正常退出不会删除旧版本隔离目录、迁移备份、配置文件或系统凭据；客户端关闭仅负责收束在途资源任务，不得以清空本地数据代替生命周期确认（前端草稿状态契约见 [25](./25-frontend-state.md)）。
 
-每个活动 Native 会话由 Current writer 周期捕获完整 Core `ThreadCurrent` 并独立覆盖 `current.json`，同时由独立 History writer 无状态接纳 schema 28 原子事件。Current 保存不等待历史；History 的 pending、flush、压力与失败沿用原 `HistoryChannel` 责任；两者都不读取对方的提交位置。全局调用诊断记录器仍是独立的尽力而为后台任务，其队列积压或写入故障不阻塞会话执行、Current 或 History。历史 pending 按 Write-Ahead 顺序先落盘外置资源再提交 SQLite，失败可显式重试；Current 的 dirty/错误也独立保留，任何一方成功都不能掩盖另一方失败。
+每个活动 Native 会话由 Current writer 周期捕获完整 Core `ThreadCurrent` 并独立覆盖 `current.json`，同时由独立 History writer 无状态接纳 schema 29 原子事件。Current 保存不等待历史；History 的 pending、flush、压力与失败沿用原 `HistoryChannel` 责任；两者都不读取对方的提交位置。全局调用诊断记录器仍是独立的尽力而为后台任务，其队列积压或写入故障不阻塞会话执行、Current 或 History。历史 pending 按 Write-Ahead 顺序先落盘外置资源再提交 SQLite，失败可显式重试；Current 的 dirty/错误也独立保留，任何一方成功都不能掩盖另一方失败。
 
-问答与计划的源事实是 canonical interaction 和私有可靠回执，不维护平行回答账本。旧 v2 回填步骤只属于冻结迁移输入：能从原工具载荷、身份、ordinal 与时间证明的事实按原语义导入，缺证据不伪造回答。schema 28 运行期为真实业务变化追加不可变原子 History 事件（`anywork.event/3`，单叶 `> 32 KiB` 或事件总长 `> 64 KiB` 的字符串叶子及大工具输出/二进制附件统一以 `ResourceContentRef` 指向会话 `resources/`），已发布事实不原地修订。敏感值不进入公开快照、复制和详情；计划只保留当时文档与决定，不从最新计划倒推。
+问答与计划的源事实是 canonical interaction 和私有可靠回执，不维护平行回答账本。旧 v2 回填步骤只属于冻结迁移输入：能从原工具载荷、身份、ordinal 与时间证明的事实按原语义导入，缺证据不伪造回答。schema 29 运行期为真实业务变化追加不可变原子 History 事件（`anywork.event/3`，单叶 `> 32 KiB` 或事件总长 `> 64 KiB` 的字符串叶子及大工具输出/二进制附件统一以 `ResourceReference` 指向会话 `resources/`），已发布事实不原地修订。敏感值不进入公开快照、复制和详情；计划只保留当时文档与决定，不从最新计划倒推。
 
 子会话终态先形成 canonical ParentReport History 事件，再由父 recipient Current 的 `studio.pending-native-delivery:<message-id>` marker 负责精确投递。marker 同一 message ID/digest 幂等；已进入父 inbox 或 consumed identity 的同一消息不重复插入，只按 marker 的 `wake` 资格触发等待者。冷恢复只枚举 Current marker，不因 History 里存在旧报告就再次唤醒或首次发送。
 
@@ -333,7 +333,7 @@ Lua `proc.wait` 准备返回进程终态时，原 Current writer 保存待发通
 
 作者的 `data`、`content`、`details` 与实际 `delivered_context` 分别保留其含义。实际交付等于作者内容时可以共享材料或省略等价字段，显式空交付仍是空。后台通知使用带原调用身份的结果引用，不再复制完整作者结果。命令完整双流资源从作者的 `details.command` 接入既有资源保留责任，不要求将内部捕获引用放进模型内容。
 
-Current writer 与 History writer 从同一已准备业务批次取得各自需要的事实后分别保存。History writer 先接纳完整原子事件批次，再由现有通道 flush 到 schema 27；Current writer 的周期捕获与覆盖写不由 History flush 确认。任一 writer 失败都保留自己的 dirty/pending 和错误，不能通过关闭另一个 writer 或丢弃资源引用制造成功。
+Current writer 与 History writer 从同一已准备业务批次取得各自需要的事实后分别保存。History writer 先接纳完整原子事件批次，再由现有通道 flush 到 schema 29；Current writer 的周期捕获与覆盖写不由 History flush 确认。任一 writer 失败都保留自己的 dirty/pending 和错误，不能通过关闭另一个 writer 或丢弃资源引用制造成功。
 
 Turn、source、业务回执与资源 repair 作为 typed History 事件保存；执行恢复仍由完整 current 承担。历史不依赖 Core checkpoint、`history_meta`、`conversation_items` 或展示表，SDK 也不持第二份历史镜像。
 
@@ -341,11 +341,11 @@ Turn、source、业务回执与资源 repair 作为 typed History 事件保存�
 
 ## 17.5 Core 通用存储的持久化收束与诊断
 
-本节中的 checkpoint、effect 水位与 durable fence 只约束仍使用 Core 通用 SQLite 后端的调用方，不定义 Native `current.json` 或 schema 27 History 的共同提交关系。#480 负责的 Core 循环与 Continue 控制不在本节的迁移范围内；Native Current、History 的关闭与失败边界以 [15](./15-session-storage.md) 为准。
+本节中的 checkpoint、effect 水位与 durable fence 只约束仍使用 Core 通用 SQLite 后端的调用方，不定义 Native `current.json` 或 schema 29 History 的共同提交关系。#480 负责的 Core 循环与 Continue 控制不在本节的迁移范围内；Native Current、History 的关闭与失败边界以 [15](./15-session-storage.md) 为准。
 
 完整的模型协议回放材料作为内存提交时的冻结载荷随状态副作用一并落盘，活动会话在构造下一轮请求时直接读取内存中的权威上下文，绝不从历史展示分页、调用调试日志或界面展示投影中反向拼装模型请求。会话重新打开时，直接从同一事务保存的检查点与有序当前上下文表中读取记录，经校验会话身份、内容哈希、记录条数与历史保存水位无误后恢复至内存。底层的物理模型网络连接与 WebSocket 增量续接缓存不跨进程恢复：重开会话后的首次模型执行将发送完整上下文历史，待服务端响应成功后再建立新的连接内增量续接状态。单纯打开会话既不重新执行已完成的模型或工具调用，也不使用当前最新系统指令去重新渲染已持久化的历史上下文；旧版会话中原本未记录的协议回放材料亦不作事后猜测回填。
 
-使用 Core 通用 `ColdStore` 的调用方仍可由一个 writer 在同一事务保存其 effect、checkpoint、上下文与累计用量，并在事务提交后推进该 Core store 的 durable 位置。这是通用存储内部契约，不适用于 Native `current.json` 与 schema 27 History；Native 的 Current writer、History writer 和 reader 没有共同 flush watermark 或 SQLite 事务。
+使用 Core 通用 `ColdStore` 的调用方仍可由一个 writer 在同一事务保存其 effect、checkpoint、上下文与累计用量，并在事务提交后推进该 Core store 的 durable 位置。这是通用存储内部契约，不适用于 Native `current.json` 与 schema 29 History；Native 的 Current writer、History writer 和 reader 没有共同 flush watermark 或 SQLite 事务。
 
 一次正常提交使用同一写事务内取得的历史水位与检查点头部作为校验基准，供上下文增量和检查点写入共同消费，不为内部步骤重复读取同一事务头，也不新增事务外的检查点真值缓存。首次提交、已提交重放、上下文追加或替换仍校验实际版本、记录条数与连续水位；纯编码准备的提前不得改变重放确认、回滚或提交后确认的语义。
 
@@ -441,7 +441,7 @@ SSH 传输承载远端 MCP、LSP 和工具通信，不属于可无序关闭的�
 
 `storage-migration.toml` 保存本次操作身份、源/目标绑定和逐项进度；源原件保全于 `migration-backups/<operation-id>/`。完整保留产品库、calls 日志、bot 账本及其 SQLite 主库与 WAL/SHM 家族，不在数据库仍打开时搬动它们。已按项目分组与早期平铺 v2 会话都根据 canonical Workspace/Thread 身份转换至 §17.1 的同一个路径；未登记目录与未知文件只保全、不自动认领。旧归属 `projectId`、清单及文件格式只由具名迁移边界解码为当前 Workspace 结构，正常路径不接受别名或旧路径回退。
 
-附件和工具二进制在摘要与大小校验后汇入会话 `resources/`，同摘要内容冲突立即失败。旧附件绝对路径须证明位于该会话绑定的原资源根，转换后只使用当前相对引用；不会修改历史正文、工具原始输出字符串、供应商不透明载荷或重新执行历史副作用。恢复检查点的内部格式仍由该会话唯一写入器按需事务迁移，不以物理搬迁冒充格式升级。
+旧附件和工具二进制在迁移边界按旧源契约校验摘要与大小，旧 SHA 标识按 §17.26 确定映射为 UUIDv5，同一目标映射冲突立即失败。旧附件绝对路径须证明位于该会话绑定的原资源根，转换后只使用当前资源引用；保留原件、旧文件名和备份，不会修改历史正文、工具原始输出字符串、供应商不透明载荷或重新执行历史副作用。正常运行的资源读写不重新计算 SHA 或按内容去重。恢复检查点的内部格式仍由该会话唯一写入器按需事务迁移，不以物理搬迁冒充格式升级。
 
 布局操作使用既有受管移动及标准原子文件写入，不宣称跨文件 SQL 事务。逐项记录发布责任，处理移动已成功但日志尚未确认的中断；目标存在只有在操作记录及归属证明相符时才可接续，禁止盲目覆盖、合并或猜测完成。所有目标祖先和实际引用资源须校验链接边界。工作区身份以 canonical Workspace 为准；已分组 v2 目录缺少冗余的项目清单时，可在逐会话身份验证后生成当前工作区清单，原目录保持缺失状态；已有清单的身份冲突仍拒绝迁移。不受支持、损坏或身份矛盾的输入由 §17.2 的统一启动恢复完整备份后创建默认状态，权限/容量/占用与内部故障仍停止启动。校验完整后才发布当前 `layout.toml`，成功后的启动仅消费当前布局，不重扫全量资源。
 
@@ -464,7 +464,7 @@ SSH 传输承载远端 MCP、LSP 和工具通信，不属于可无序关闭的�
 - v2 前会话库、调用统计库与产品数据库原样隔离、不导入、不删除；v2 源与 SQLite sidecar 完整保全后按 §17.7 迁入当前布局，未知目录不认领；
 - 账号配置、系统凭据关联等非会话配置安全完成既有结构升级；受支持数据优先迁移，无法支持或迁移的输入按 §17.2 完整备份原件与操作责任后默认启动，正常中断继续接续原操作；
 - 当前布局下新建及迁入会话的数据在 WAL 已提交、进程重复启动与写入中途中断后均可完整恢复；
-- Native `current.json` 与 schema 27 history 分别验证自身身份、版本和资源；任一存储的提交、回执或 flush 都不推进另一方；
+- Native schema 4 `current.json` 与 schema 29 history 分别验证自身身份、版本和资源；任一存储的提交、回执或 flush 都不推进另一方；
 - 当历史写入器遭遇数据库锁忙（`SQLITE_BUSY`）、I/O 失败或确认状态未知时，可靠保存通道绝不丢失任何已受理批次；
 - 存在海量历史会话时，应用启动耗时保持恒定（不扫描历史会话库），且单会话游标分页查询成本不随历史总长度线性增长；
 - 冷历史分页与详情读取不激活执行所有者、不触发模型或工具，也不创建或清理执行侧临时目录；必要的格式升级仍由既有存储迁移边界负责。
@@ -473,7 +473,7 @@ SSH 传输承载远端 MCP、LSP 和工具通信，不属于可无序关闭的�
 
 运行期错误与持久化诊断统一携带操作名称（`operation`）、会话/轮次/交互/调用身份标识以及脱敏的关联追踪 ID（`correlation_id`），严禁在诊断中记录 API 密钥（token）、工作模式提示词正文、用户系统凭据或未经授权的完整请求正文。验收失败产物（artifact）可包含迁移状态记录、数据库表结构版本、SQLite `PRAGMA quick_check` 结果、写入水位、队列背压指标、GUI 日志与文件差异对比（diff）；包含用户原始数据的启动备份目录则受操作系统文件权限保护。
 
-内部工具执行记录在调用开始时分配身份，晚到供应商标识可按执行协议修订，但不是对外完成历史。公开工具结果只在真实完成并形成 canonical History 事件后出现。History `event_id`、row anchor、event seq、Current owner/revision 或 body 引用冲突、以及附件哈希损坏均按失败关闭，不用当前磁盘文件或渲染器掩盖损坏。
+内部工具执行记录在调用开始时分配身份，晚到供应商标识可按执行协议修订，但不是对外完成历史。公开工具结果只在真实完成并形成 canonical History 事件后出现。History `event_id`、row anchor、event seq、Current owner/revision 或资源引用的 ID/长度冲突，以及非法路径、符号链接、缺失或长度不符均按失败关闭，不用当前磁盘文件或渲染器掩盖错误。普通资源读取不承诺检测同长度篡改；旧源迁移和导出归档仍独立执行各自的摘要校验。
 
 ## 17.10 模型目录观察缓存迁移
 
@@ -481,11 +481,11 @@ SSH 传输承载远端 MCP、LSP 和工具通信，不属于可无序关闭的�
 
 ## 17.11 上下文来源与版本升级
 
-Native `current.json` 的 schema、schema 27 History 与生产者载荷分别版本化。执行端加载当前 schema 的 Current；冷观察的 v2 内存投影见 17.2。schema 24／25／26 History 只进入 17.21 至 17.23 的一次性迁移；v2 布局与 v2 前隔离数据仍按 17.7 的布局边界处理。普通打开不启动模型、不执行工具、不重放历史，也不把未知载荷补成空成功。上下文裁剪或回退只改变其真实领域事实，不连带回滚无关计划、工作流或凭证关联。
+Native `current.json` 的 schema、schema 29 History 与生产者载荷分别版本化。执行端和需要完整 Current 的冷观察均只加载 schema 4；严格读取与显式维护边界见 17.2。schema 24／25／26／27／28 History 只进入 17.21 至 17.26 的具名迁移；v2 布局与 v2 前隔离数据仍按 17.7 的布局边界处理。普通打开不启动模型、不执行工具、不重放历史，也不把未知载荷补成空成功。上下文裁剪或回退只改变其真实领域事实，不连带回滚无关计划、工作流或凭证关联。
 
 ### 生产者载荷的当前格式准备
 
-旧会话保存的模型工具声明由宿主在冻结迁移边界转换为当前工具声明，覆盖模型调用冻结目录与已发现工具。旧检查点引用外置声明正文时，先验证并还原正文，再转换声明。迁移保留稳定工具 ID、模型可见名称、输入与输出结构、编排资格和展示合同。只读准备保留原文件，持久化升级沿原 Current 写入准入和备份契约完成。
+旧会话保存的模型工具声明由宿主在冻结迁移边界转换为当前工具声明，覆盖模型调用冻结目录与已发现工具。旧检查点引用外置声明正文时，先验证并还原正文，再转换声明。迁移保留稳定工具 ID、模型可见名称、输入与输出结构、编排资格和展示合同。具名迁移内部的准备阶段保留原文件，持久化升级沿原 Current 写入准入和备份契约完成；普通读取不调用该准备阶段。
 
 生产者载荷的旧格式只在对应冻结迁移边界转换。模型请求/响应/失败回执、`assistant` 帧、计费与压缩回执逐项校验身份、顺序、修订、金额和 opaque 字节；无法证明的账号或模型保持未知，不按当前配置补造。转换成功后发布当前表示，损坏、冲突或未知必需版本使原步骤失败并保留原件。
 
@@ -662,7 +662,7 @@ ParentReport、ReviewException 与 ACP result 向 Native recipient 投递前，�
 
 外部连接器会话在自己的数据目录内收束并保存。首次升级所保留的旧机器人历史可以读取，桌面执行准入对这些身份关闭。
 
-工作树按原可靠租约和物理绑定逐个清理；强制授权只放开内容保护，不绕过 Git 锁、归属、端点、真实使用者或保存确认。只通过 Git 移除工作树及其精确注册，不递归删除兜底、不全仓 prune、不删除分支引用。`local` 根不删除普通项目目录，但范围内子会话自有工作树仍须清理。工作树内的执行侧产物随工作树删除，工作树之外的 `artifacts/` 保留；宿主 `current.json`、schema 27 `history.sqlite`、可靠资源、附件元数据、报告、评价与统计保留。删除临时目录不跟随符号链接或重解析点越界。归档前必须确认所有可靠交付不再依赖待删物理目录，未完成保存或资源保留时拒绝删除。清理可能部分完成，任何 I/O、权限、端点身份变化或 SSH 离线都返回真实失败，不先发布归档成功，也不清除重试责任。取消归档只恢复目录可见性，不恢复已清理文件或重建工作树；不设 TTL 自动清理。
+工作树按原可靠租约和物理绑定逐个清理；强制授权只放开内容保护，不绕过 Git 锁、归属、端点、真实使用者或保存确认。只通过 Git 移除工作树及其精确注册，不递归删除兜底、不全仓 prune、不删除分支引用。`local` 根不删除普通项目目录，但范围内子会话自有工作树仍须清理。工作树内的执行侧产物随工作树删除，工作树之外的 `artifacts/` 保留；宿主 `current.json`、schema 29 `history.sqlite`、可靠资源、附件元数据、报告、评价与统计保留。删除临时目录不跟随符号链接或重解析点越界。归档前必须确认所有可靠交付不再依赖待删物理目录，未完成保存或资源保留时拒绝删除。清理可能部分完成，任何 I/O、权限、端点身份变化或 SSH 离线都返回真实失败，不先发布归档成功，也不清除重试责任。取消归档只恢复目录可见性，不恢复已清理文件或重建工作树；不设 TTL 自动清理。
 
 ### 会话永久删除
 
@@ -777,11 +777,11 @@ v24 的 `conversation_items`、内容表与 typed metadata 只由迁移器读取
 
 迁移保留原 canonical 身份、已知时间、真实边界观察、空终稿、Turn disposition、累积费用、附件和仍需要的历史资源。任何身份、引用、顺序或正文校验失败都完整回滚数据库；不得清库、删除迁移备份、改写 v2 前隔离数据或把合同声明当作迁移验收。
 
-## 17.19 原子事件与资源引用在 schema 28 中的保存位置
+## 17.19 原子事件与资源引用在 schema 29 中的保存位置
 
-Native 展示不再有独立 `conversation_display_blocks`／`conversation_display_members` 运行表、`history_meta` 展示水位、`studio.display-delta` 写入链、持久化 `Work`/`Member` 锚点、`group_*` 派生事件、`BoundaryObserved` 截断观察，以及 `history_bodies` / `history_body_chunks` 分块表。主时间线的 `boundary`（`timeline_role = 2`）、工作过程 `work`（`timeline_role = 1`）与内部事件 `hidden`（`timeline_role = 0`）均作为独立原子事件按序追加至 `history_events`（前导纯索引标量列，无 `kind`/`source_kind` 冗余列，尾部为 `payload_schema = 'anywork.event/3'` + `payload_json`）；所有大正文、工具大输出（如 `exec` `stdoutRef`/`stderrRef`、`apply_patch` `patchRef`、`native.tool-task.v2` `receiptRef`）及超 32 KiB 叶子 / 64 KiB 事件聚合护栏溢出的字符串统一以 `ResourceContentRef` 指向会话 `resources/<sha256>`，由 `FileResourceStore` 单点持久化并提供范围窗口读取。
+Native 展示不再有独立 `conversation_display_blocks`／`conversation_display_members` 运行表、`history_meta` 展示水位、`studio.display-delta` 写入链、持久化 `Work`/`Member` 锚点、`group_*` 派生事件、`BoundaryObserved` 截断观察，以及 `history_bodies` / `history_body_chunks` 分块表。主时间线的 `boundary`（`timeline_role = 2`）、工作过程 `work`（`timeline_role = 1`）与内部事件 `hidden`（`timeline_role = 0`）均作为独立原子事件按序追加至 `history_events`（前导纯索引标量列，无 `kind`/`source_kind` 冗余列，尾部为 `payload_schema = 'anywork.event/3'` + `payload_json`）；所有大正文、工具大输出（如 `exec` `stdoutRef`/`stderrRef`、`apply_patch` `patchRef`、`native.tool-task.v2` `receiptRef`）及超 32 KiB 叶子 / 64 KiB 事件聚合护栏溢出的字符串统一以 `ResourceReference` 指向会话 `resources/<uuid>`，由 `FileResourceStore` 单点持久化并提供范围窗口读取。只有受控引用槽与显式 retained 事实参与引用校验；普通 Schema、参数 JSON、嵌套数据和开放 `toolData` 不因字段外形被识别为资源或获得读取权限。
 
-一次可靠 effect 可产生多个独立原子事件。产品分类器直接在类型化材料上确定完成事件和资源引用，按 schema 28 编码一次。追加任务冻结一个队列前缀，先通过会话 `FileResourceStore` 将外置资源按 Write-Ahead 顺序落盘（`sync_all` + 原子 `rename`），再在单一 SQLite 事务中写入 `history_events`。SQLite 失败后重试复用相同 `event_id` 与内容寻址资源 ID，数据库归属在写入器启动前校验。非工具类的进行中模型/压缩/子智能体起始状态仅保留在 Current 内存，不再向 `history_events` 写入无消费者的活跃 `hidden` 起始行。
+一次可靠 effect 可产生多个独立原子事件。产品分类器直接在类型化材料上确定完成事件和资源引用，按 schema 29 编码一次。追加任务冻结一个队列前缀，先通过会话 `FileResourceStore` 将外置资源按 Write-Ahead 顺序落盘（`sync_all` + 原子 `rename`），再在单一 SQLite 事务中写入 `history_events`。SQLite 失败后重试复用相同 `event_id` 与已分配的资源 ID；这不等于两次独立 retain 按内容去重。数据库归属在写入器启动前校验。非工具类的进行中模型/压缩/子智能体起始状态仅保留在 Current 内存，不再向 `history_events` 写入无消费者的活跃 `hidden` 起始行。
 
 历史查询先固定 SQLite 已提交切面，主时间线通过稀疏部分索引 `idx_events_boundaries(seq DESC) WHERE timeline_role = 2` 读取直展事件，并以相关性 `EXISTS` 沿单列稀疏部分索引 `idx_events_work(seq DESC) WHERE timeline_role = 1` 在 **1 条 SQL** 内短路探测相邻直展条目间是否存在 `work` 过程（并顺带为无后继直接展示的已结束尾段定位末条工作时间 `tail_folded_ended_at`）。展开后通过 `work_range_page(after_seq, before_seq)` 返回原始 `timeline_role = 1` 原子事件，由 Rust 在同区间内按 `call_id` / `entity_id` 折叠为最新态展示行。队列压力、故障与重试由可靠通道负责，物理事务与行序号由 HistoryStore 负责。
 
@@ -803,7 +803,7 @@ Linux 监督进程将一次安装终态原子写入 `$XDG_STATE_HOME/anywork/upd
 
 ## 17.21 独立当前状态与追加历史的升级边界
 
-[#470](https://github.com/ZR233/anywork/issues/470) 将 Native 会话切换到独立 Current、追加历史、独立读端和 V3 run export。以下描述 v24 到中间格式 schema 25 的升级与恢复边界；正常读写仍使用完成后继步骤的 schema 27。Current 的恢复和独立历史的追加契约见 [15](./15-session-storage.md)。
+[#470](https://github.com/ZR233/anywork/issues/470) 将 Native 会话切换到独立 Current、追加历史、独立读端和 V3 run export。以下描述 v24 到中间格式 schema 25 的历史升级与恢复边界；现役读写使用完成后继步骤的 schema 29，run export 使用 v4。Current 的恢复和独立历史的追加契约见 [15](./15-session-storage.md)。
 
 升级在会话的独占维护阶段完成，不启动执行，不允许旧 writer、新执行所有者或第二个迁移者同时接管。先严格验证来源版本、会话与数据库身份及源结构，再在迁移事务之外通过 `VACUUM INTO` 制作包含已提交 WAL 内容的完整一致性备份。校验备份结构、身份和完整性并完成文件与目录同步后，才发布备份；失败的临时副本不视为可恢复备份。
 
@@ -819,7 +819,7 @@ Linux 监督进程将一次安装终态原子写入 `$XDG_STATE_HOME/anywork/upd
 
 提交结果不明时重新连接观察实际格式，不能重复追加或猜测恢复，也不删除尚未确认归属与提交结果的报告。文件准备完成而数据库事务失败时保留有效 current；下次只有在独占维护阶段确认仍为 schema 24，才把所属暂存报告归档为 `uncommitted-report.json` 并重试历史升级。完整旧库、升级前已有 current 的副本、报告和仍被引用的资源保留用于显式维护与回滚；正常 current、history 与 Timeline 不访问这些备份。升级后的两个存储分别加载、分别失败，不把一次性准备顺序推广成日常共同水位或提交栅栏。
 
-明确恢复执行或存储维护时，由原恢复入口准备缺失的 `current.json`；schema 24／25 升级在现有维护锁内完成，其中 schema 24 库先经本节完成 24→25 转换后再串联 §17.22 与 §17.23 升至 schema 27。桌面打开已保存的会话时，先在现有维护锁内按需升级该会话已有的历史库，再打开会话流。该步骤无需启动执行，缺少历史库时也不会建库。Current 与 History reader 只读现有格式；不兼容或损坏的历史明确返回错误，原存档保持不变。已有有效 Current 仍独立读取，不因 History 损坏而失败。Windows 上创建迁移备份时，SQLite 的目标路径与普通连接一样保留规范化原生路径前缀，以支持完整会话目录深度；同步迁移备份及已有 Current 时，文件句柄必须具备写权限并保持原字节，不得通过截断或跳过落盘同步完成升级。
+明确恢复执行或存储维护时，由原恢复入口准备缺失的 `current.json`；schema 24／25 升级在现有维护锁内完成，其中 schema 24 库先经本节完成 24→25 转换后再串联 §17.22 与 §17.23 到中间 schema 27，并经 §17.26 升至当前 schema 29。桌面打开已保存的会话时，先在现有维护锁内按需升级该会话已有的历史库，再打开会话流。该步骤无需启动执行，缺少历史库时也不会建库。Current 与 History reader 只读现有格式；不兼容或损坏的历史明确返回错误，原存档保持不变。已有有效 Current 仍独立读取，不因 History 损坏而失败。Windows 上创建迁移备份时，SQLite 的目标路径与普通连接一样保留规范化原生路径前缀，以支持完整会话目录深度；同步迁移备份及已有 Current 时，文件句柄必须具备写权限并保持原字节，不得通过截断或跳过落盘同步完成升级。
 
 ## 17.22 Schema 25 到 26 原子事件迁移边界
 
@@ -859,15 +859,15 @@ schema 26 到 27 在相同独占维护入口执行零拷贝原地转换（旧 v2
 
 ## 17.24 工具结果维护修订 3
 
-统一作者结果不改变 History 表结构，数据库保持 schema `27`，完成本次维护后将 `PRAGMA user_version` 登记为 `3`。新建库直接创建当前格式。工具完整原件正文键为 `native.tool-task.v2`，读取器不再接受旧结果信封。
+本节记录统一作者结果引入时的历史迁移：当时不改变 History 表结构，数据库保持 schema `27`，完成该次维护后将 `PRAGMA user_version` 登记为 `3`。现役新建库直接创建 schema 29，不以本节中间格式运行。工具完整原件正文键为 `native.tool-task.v2`，读取器不再接受旧结果信封。
 
-原件同时保存框架实际终态、作者结果与当时交付内容。取消覆盖原调用失败时，delivery 的可选 `cancellationCause` 沿已有错误编码保留原种类和安全诊断；Current 与旧 checkpoint 导入的分片重建同样透传该事实，旧记录缺失时保持缺失。明确为空的交付内容不由作者正文补齐。读取完整正文时校验全部分片布局、精确长度及摘要，不以截取声明范围后摘要相同掩盖额外尾部字节或块。
+原件同时保存框架实际终态、作者结果与当时交付内容。取消覆盖原调用失败时，delivery 的可选 `cancellationCause` 沿已有错误编码保留原种类和安全诊断；Current 与旧 checkpoint 导入的分片重建同样透传该事实，旧记录缺失时保持缺失。明确为空的交付内容不由作者正文补齐。该历史迁移读取旧完整正文时校验全部分片布局、精确长度及摘要，不以截取声明范围后摘要相同掩盖额外尾部字节或块；这不是现役 UUID 资源读取的 SHA 校验。
 
 对含旧结果的库，原维护所有者先取得 `WriterLease`，核对库身份，并在 `migration-backups/history-27-tool-result` 发布和同步完整逻辑备份。具名迁移在一个 SQLite `IMMEDIATE` 事务中转换旧工具原件、后台 delivery 与受影响的产品 artifact，更新对应正文清单和引用，并恢复只追加触发器后登记修订。没有旧材料的库经检查后登记当前修订；任何转换或校验失败都保留原库与备份，不清空数据，也不把失败当作已完成维护。
 
 旧结果的完整业务载荷以 `details.legacyPayload` 保留，旧任务查询 artifact 以 `legacyToolTask` 保留。迁移只解释已识别的旧契约；未记录的程序值保持缺失，不从历史模型正文猜出 `data`。文件展示回执迁入直接的 `fileDisplay` 对象。原正文、媒体字节、任务和调用身份保持可追溯，模型当时实际收到的内容不能由新 renderer 改写。
 
-Current 中的 Core `ThreadCurrent` 使用 schema `2`，在正式 Current 升级边界转换旧结果与明确可识别的媒体，同时将收件箱通知转换为指向同一 delivery 的结果引用。调用身份重定位时同步重定位该引用，任务和消息身份保持不变。Current 与 History 仍各自承担保存与失败责任，本次维护不建立共同事务或共同保存水位。
+该次历史迁移的 Current 中，Core `ThreadCurrent` 使用 schema `2`，在正式 Current 升级边界转换旧结果与明确可识别的媒体，同时将收件箱通知转换为指向同一 delivery 的结果引用；后续继续按 §17.26 维护到现役 schema 4。调用身份重定位时同步重定位该引用，任务和消息身份保持不变。Current 与 History 仍各自承担保存与失败责任，本次维护不建立共同事务或共同保存水位。
 
 明确恢复入口在首次严格读取 Current 前，经原 `ThreadPersistenceCoordinator` 取得与 Current writer 注册共用的维护准入。目录规范化与物理身份校验复用原注册规则；已有 writer 必须由原所有者完成关闭、join 和释放后才能升级旧文件，维护方不强制关闭活跃执行，也不伪造运行 epoch。当前版与缺失文件不改写。旧版转换先在 `migration-backups/current-tool-result-v1/current.original.json` 保存精确原字节，再原子发布新文件；已有备份必须与本次原件一致。备份和发布直到同步落盘完成都持有准入，失败保留原件与备份供显式重试。普通只读查询仍不迁移、不激活执行。
 
