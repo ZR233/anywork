@@ -467,7 +467,9 @@ class TimelineToolItemContext {
     String? text,
     ResourceContentRef? resource,
     bool disclosed = false,
+    bool showCopy = true,
     Widget Function(String)? bodyBuilder,
+    Widget Function(TimelineResourcePage)? pageBodyBuilder,
   }) => TimelineResourceRangeView(
     key: ValueKey((item.id, field)),
     itemId: item.id,
@@ -478,6 +480,8 @@ class TimelineToolItemContext {
     resource: resource,
     reader: reader,
     disclosed: disclosed,
+    showCopy: showCopy,
+    pageBodyBuilder: pageBodyBuilder,
     bodyBuilder:
         bodyBuilder ??
         (text) => StudioCodeBlock(

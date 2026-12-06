@@ -16,6 +16,14 @@ import 'content_layout_witness.dart';
 import 'timeline_activity_row.dart';
 import 'timeline_expandable_item.dart';
 
+typedef TimelineResourcePage = ({
+  int start,
+  int end,
+  int total,
+  bool eof,
+  String text,
+});
+
 /// A bounded reader for one semantic field. Its key is the item and field,
 /// never the resource digest. A live preview is not an archive byte range.
 class TimelineResourceRangeView extends StatefulWidget {
@@ -32,6 +40,7 @@ class TimelineResourceRangeView extends StatefulWidget {
     this.summary = false,
     this.maxBodyHeight,
     this.bodyBuilder,
+    this.pageBodyBuilder,
     this.frameBody,
     this.witness,
     this.isDisplayActive,
@@ -50,6 +59,7 @@ class TimelineResourceRangeView extends StatefulWidget {
   final bool summary;
   final double? maxBodyHeight;
   final Widget Function(String)? bodyBuilder;
+  final Widget Function(TimelineResourcePage)? pageBodyBuilder;
   final Widget Function(Widget)? frameBody;
   final Widget Function(String, Widget)? witness;
   final bool Function()? isDisplayActive;
@@ -66,7 +76,7 @@ class _TimelineResourceRangeState extends State<TimelineResourceRangeView> {
   Object? _groupGeneration;
   ScrollPosition? _scroll;
   final _bodyScroll = ScrollController(keepScrollOffset: false);
-  ({int start, int end, int total, bool eof, String text})? _page;
+  TimelineResourcePage? _page;
   String? _retainedPreview;
   Object? _error;
   int _request = 0;
@@ -320,7 +330,9 @@ class _TimelineResourceRangeState extends State<TimelineResourceRangeView> {
         ? widget.text
         : page?.text ?? _retainedPreview ?? widget.text;
     final rendered =
-        widget.bodyBuilder?.call(text ?? '') ?? SelectableText(text ?? '');
+        (page == null ? null : widget.pageBodyBuilder?.call(page)) ??
+        widget.bodyBuilder?.call(text ?? '') ??
+        SelectableText(text ?? '');
     final witnessed = widget.witness?.call(text ?? '', rendered) ?? rendered;
     Widget content = KeyedSubtree(
       key: StudioDriverKeys.timelineContentWindow(widget.itemId, widget.field),

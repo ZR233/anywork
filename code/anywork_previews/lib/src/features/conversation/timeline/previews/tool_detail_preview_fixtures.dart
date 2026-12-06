@@ -220,6 +220,34 @@ final _nativeWaitReport = () {
   };
 }();
 
+const _previewRunCode = '''
+local function summary(ready)
+  if ready then
+    return "资源窗口"
+  end
+  return "未就绪"
+end
+
+return summary(true)
+''';
+const _previewRunCodeOutput = '''
+  资源窗口
+    已保留缩进
+''';
+const _previewToolDetailPatch = '''
+*** Begin Patch
+*** Update File: docs/verification-log.md
+@@ Result
+ context: report
+-  status: pending
++  status: verified
++  evidence: snapshots
+*** Add File: docs/verification-notes.md
++# Verification notes
++  Keep source indentation.
+*** End Patch
+''';
+
 final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
   ToolDetailPreviewFixture(
     name: 'run_code',
@@ -230,11 +258,11 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
       'status': 'succeeded',
       'codeRef': TimelinePreviewFixtures.resource(
         'preview-lua-code',
-        'return "资源窗口"',
+        _previewRunCode,
       ),
       'outputRef': TimelinePreviewFixtures.resource(
         'preview-lua-output',
-        '资源窗口',
+        _previewRunCodeOutput,
       ),
     },
   ),
@@ -329,7 +357,26 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
     name: 'apply_patch',
     contract: 'builtin.apply_patch@1',
     arguments: '',
-    payload: TimelinePreviewFixtures.patchFields,
+    payload: {
+      'files': const [
+        {
+          'op': 'update',
+          'path': 'docs/verification-log.md',
+          'addedLines': 2,
+          'removedLines': 1,
+        },
+        {
+          'op': 'add',
+          'path': 'docs/verification-notes.md',
+          'addedLines': 2,
+          'removedLines': 0,
+        },
+      ],
+      'patchRef': TimelinePreviewFixtures.resource(
+        'preview-detail-apply-patch',
+        _previewToolDetailPatch,
+      ),
+    },
   ),
   ToolDetailPreviewFixture(
     name: 'spawn_agent',

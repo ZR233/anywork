@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
+import '../../../../../../shared/typed_json.dart';
 import '../../../state/tool_presentation.dart';
 import '../../../state/chat_payload_reading.dart';
 import '../../../widgets/timeline_patch_diff_view.dart';
@@ -51,37 +52,45 @@ class ApplyPatchToolItem extends StructuredTimelineToolAdapter {
     TimelineToolItemContext context, {
     ToolAcceptanceProjection? acceptance,
   }) {
-    final files = context.item.payload['files'];
-    if (files is! List || files.isEmpty) return null;
+    final item = context.item;
+    final files = item.payload['files'];
+    final arguments = item.resource('patchRef') == null ? item.arguments : '';
+    final source = switch (decodeJsonObject(arguments)['input']) {
+      final String input => input,
+      _ => arguments,
+    };
+    if ((files is! List || files.isEmpty) && source.isEmpty) return null;
     final l10n = context.l10n;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final file in files.whereType<Map<String, Object?>>())
-          Wrap(
-            spacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(switch (file['op']) {
-                'add' => l10n.timelinePatchFileAdd,
-                'update' => l10n.timelinePatchFileUpdate,
-                'delete' => l10n.timelinePatchFileDelete,
-                'move' => 'Move',
-                _ => l10n.timelineToolDetailFile,
-              }),
-              if (file['path'] case final String path) ...[
-                SelectableText(path),
-                TimelineCopyPathButton(path: path),
+        if (files is List)
+          for (final file in files.whereType<Map<String, Object?>>())
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(switch (file['op']) {
+                  'add' => l10n.timelinePatchFileAdd,
+                  'update' => l10n.timelinePatchFileUpdate,
+                  'delete' => l10n.timelinePatchFileDelete,
+                  'move' => 'Move',
+                  _ => l10n.timelineToolDetailFile,
+                }),
+                if (file['path'] case final String path) ...[
+                  SelectableText(path),
+                  TimelineCopyPathButton(path: path),
+                ],
+                if ((file['addedLines'], file['removedLines'])
+                    case (final int additions, final int deletions)
+                    when additions > 0 || deletions > 0)
+                  TimelineDiffStatBadge(
+                    additions: additions,
+                    deletions: deletions,
+                  ),
               ],
-              if ((file['addedLines'], file['removedLines'])
-                  case (final int additions, final int deletions)
-                  when additions > 0 || deletions > 0)
-                TimelineDiffStatBadge(
-                  additions: additions,
-                  deletions: deletions,
-                ),
-            ],
-          ),
+            ),
+        if (source.isNotEmpty) TimelinePatchWindow(source),
       ],
     );
   }
@@ -106,7 +115,7 @@ class ApplyPatchToolItem extends StructuredTimelineToolAdapter {
         'patchRef',
         context.l10n.timelineToolDetailPatch,
         resource: patch,
-        bodyBuilder: TimelinePatchWindow.new,
+        pageBodyBuilder: TimelinePatchWindow.page,
       ),
   ];
 }
