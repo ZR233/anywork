@@ -447,7 +447,6 @@ void main() {
       await tester.pumpWidget(_host(toolDetailPreviewItem(item)));
       await tester.pumpAndSettle();
       final disclosure = switch (fixture.contract) {
-        'builtin.run_code@3' => 'lua',
         'builtin.exec@3' => '标准输出',
         'builtin.read_session_note@1' => '笔记',
         'builtin.search_session_note@1' => '匹配',
@@ -529,10 +528,16 @@ void main() {
       }
       if (fixture.contract == 'builtin.run_code@3') {
         expect(
+          find.text('  资源窗口\n    已保留缩进\n'),
+          findsOneWidget,
+          reason: '首次展开即显示结果，且保留原有缩进与换行',
+        );
+        expect(
           tester
               .widgetList<CodeField>(find.byType(CodeField))
-              .any((block) => block.codes.contains('    已保留缩进')),
-          isTrue,
+              .map((block) => block.name),
+          ['lua'],
+          reason: '只将 Lua 源码显示为代码，输出保留为结果正文',
         );
         expect(find.textContaining('nestedCallIds'), findsNothing);
         expect(find.textContaining('modelOutputBytes'), findsNothing);
