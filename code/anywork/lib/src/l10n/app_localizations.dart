@@ -16838,6 +16838,240 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Records'**
   String get statisticsViewRecords;
+
+  /// No description provided for @timelineConnectionModelIncidentRecovered.
+  ///
+  /// In en, this message translates to:
+  /// **'Model connection interrupted & restored'**
+  String get timelineConnectionModelIncidentRecovered;
+
+  /// No description provided for @timelineConnectionModelReconnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Model connection interrupted, retrying'**
+  String get timelineConnectionModelReconnecting;
+
+  /// No description provided for @timelineConnectionSshIncidentRecovered.
+  ///
+  /// In en, this message translates to:
+  /// **'SSH connection interrupted & restored'**
+  String get timelineConnectionSshIncidentRecovered;
+
+  /// No description provided for @timelineConnectionGenericIncidentRecovered.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection interrupted & restored'**
+  String get timelineConnectionGenericIncidentRecovered;
+
+  /// No description provided for @timelineConnectionReasonConnectionLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'WebSocket session duration limit reached'**
+  String get timelineConnectionReasonConnectionLimit;
+
+  /// No description provided for @timelineConnectionReasonTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection timed out'**
+  String get timelineConnectionReasonTimeout;
+
+  /// No description provided for @timelineConnectionReasonReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection interrupted or reset by peer'**
+  String get timelineConnectionReasonReset;
+
+  /// No description provided for @timelineConnectionReasonServiceUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Upstream service temporarily unavailable'**
+  String get timelineConnectionReasonServiceUnavailable;
+
+  /// No description provided for @timelineConnectionReasonPartialStream.
+  ///
+  /// In en, this message translates to:
+  /// **'Stream ended unexpectedly'**
+  String get timelineConnectionReasonPartialStream;
+
+  /// No description provided for @timelineConnectionReasonTransportError.
+  ///
+  /// In en, this message translates to:
+  /// **'Network transport error'**
+  String get timelineConnectionReasonTransportError;
+
+  /// No description provided for @timelineConnectionReasonSshDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'SSH tunnel disconnected'**
+  String get timelineConnectionReasonSshDisconnected;
+
+  /// No description provided for @timelineConnectionReasonSshFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'SSH connection establishment failed'**
+  String get timelineConnectionReasonSshFailed;
+
+  /// No description provided for @timelineConnectionPillRetryCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 retry} other{{count} retries}}'**
+  String timelineConnectionPillRetryCount(int count);
+
+  /// No description provided for @timelineConnectionPillAttemptProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry {attempt}/{max}'**
+  String timelineConnectionPillAttemptProgress(int attempt, int max);
+
+  /// No description provided for @timelineConnectionPillRecoverable.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-reconnecting'**
+  String get timelineConnectionPillRecoverable;
+
+  /// No description provided for @timelineConnectionPillUnrecoverable.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery failed'**
+  String get timelineConnectionPillUnrecoverable;
+
+  /// No description provided for @timelineConnectionDurationSeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'{seconds}s'**
+  String timelineConnectionDurationSeconds(String seconds);
+
+  /// No description provided for @timelineConnectionDurationMinutesSeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes}m {seconds}s'**
+  String timelineConnectionDurationMinutesSeconds(int minutes, String seconds);
+
+  /// No description provided for @timelineConnectionDetailsToggle.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection details'**
+  String get timelineConnectionDetailsToggle;
+
+  /// No description provided for @timelineConnectionFieldScope.
+  ///
+  /// In en, this message translates to:
+  /// **'Scope'**
+  String get timelineConnectionFieldScope;
+
+  /// No description provided for @timelineConnectionFieldTransport.
+  ///
+  /// In en, this message translates to:
+  /// **'Transport'**
+  String get timelineConnectionFieldTransport;
+
+  /// No description provided for @timelineConnectionFieldAttempts.
+  ///
+  /// In en, this message translates to:
+  /// **'Attempts'**
+  String get timelineConnectionFieldAttempts;
+
+  /// No description provided for @timelineConnectionFieldDuration.
+  ///
+  /// In en, this message translates to:
+  /// **'Duration'**
+  String get timelineConnectionFieldDuration;
+
+  /// No description provided for @timelineConnectionFieldTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'Target'**
+  String get timelineConnectionFieldTarget;
+
+  /// No description provided for @timelineConnectionFieldCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Error code'**
+  String get timelineConnectionFieldCode;
+
+  /// No description provided for @timelineConnectionFieldStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Status'**
+  String get timelineConnectionFieldStatus;
+
+  /// No description provided for @timelineConnectionScopeModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model inference channel'**
+  String get timelineConnectionScopeModel;
+
+  /// No description provided for @timelineConnectionScopeSsh.
+  ///
+  /// In en, this message translates to:
+  /// **'SSH remote tunnel'**
+  String get timelineConnectionScopeSsh;
+
+  /// No description provided for @timelineConnectionScopeGeneric.
+  ///
+  /// In en, this message translates to:
+  /// **'Network connection'**
+  String get timelineConnectionScopeGeneric;
+
+  /// No description provided for @timelineConnectionStatusRecovered.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovered and continued'**
+  String get timelineConnectionStatusRecovered;
+
+  /// No description provided for @timelineConnectionStatusRetrying.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovering automatically'**
+  String get timelineConnectionStatusRetrying;
+
+  /// No description provided for @timelineConnectionStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnected (not recovered)'**
+  String get timelineConnectionStatusFailed;
+
+  /// No description provided for @timelineConnectionTraceTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Event trace'**
+  String get timelineConnectionTraceTitle;
+
+  /// No description provided for @timelineConnectionRawDiagnostic.
+  ///
+  /// In en, this message translates to:
+  /// **'Raw diagnostic'**
+  String get timelineConnectionRawDiagnostic;
+
+  /// No description provided for @timelineConnectionCopyDiagnostic.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy diagnostic'**
+  String get timelineConnectionCopyDiagnostic;
+
+  /// No description provided for @timelineConnectionAttemptSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Attempt {attempt} / {max}'**
+  String timelineConnectionAttemptSummary(int attempt, int max);
+
+  /// No description provided for @timelineConnectionAttemptSingle.
+  ///
+  /// In en, this message translates to:
+  /// **'Attempt {attempt}'**
+  String timelineConnectionAttemptSingle(int attempt);
+
+  /// No description provided for @liveStatusModelReconnectingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Model connection interrupted, reconnecting'**
+  String get liveStatusModelReconnectingTitle;
+
+  /// No description provided for @liveStatusRetryLimitHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-reconnecting (max {max} attempts)'**
+  String liveStatusRetryLimitHint(int max);
 }
 
 class _AppLocalizationsDelegate

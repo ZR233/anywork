@@ -65,6 +65,10 @@ abstract final class LiveStatusMachine {
         :final retryAfterMs,
         :final attempt,
         :final maxAttempts,
+        :final transport,
+        :final fallbackTransport,
+        :final reasonKind,
+        :final startedAtMs,
       ):
         return LiveStatusReconnectingState(
           attemptId: attemptId,
@@ -72,6 +76,10 @@ abstract final class LiveStatusMachine {
           retryAfterMs: retryAfterMs,
           attempt: attempt,
           maxAttempts: maxAttempts,
+          transport: transport,
+          fallbackTransport: fallbackTransport,
+          reasonKind: reasonKind,
+          startedAtMs: startedAtMs,
         );
       case feed.LiveStatusCompacting(:final manual, :final startedAtMs):
         return LiveStatusCompactingState(

@@ -585,6 +585,52 @@
       });
       return card;
     }
+    if (item.kind === 'connection') {
+      const outcome = item.outcome || 'recovered';
+      const iconName = outcome === 'disconnected'
+        ? 'wifi-off'
+        : outcome === 'reconnecting'
+          ? 'refresh-cw'
+          : 'link-2';
+      const element = node(`
+        <details class="cv-conn-strip" data-history-kind="connection" data-outcome="${escape(outcome)}">
+          <summary class="cv-conn-summary">
+            <span class="cv-conn-icon">${icon(iconName)}</span>
+            <span class="cv-conn-main">
+              <span class="cv-conn-title">${escape(item.title)}</span>
+              ${item.reasonSummary ? `<span class="cv-conn-reason">· ${escape(item.reasonSummary)}</span>` : ''}
+              ${(item.pills || []).map((pill, idx) => `<span class="cv-conn-pill ${idx === 1 ? 'is-primary' : ''}">${escape(pill)}</span>`).join('')}
+              <span class="cv-chevron">${icon('chevron-right')}</span>
+            </span>
+          </summary>
+          <div class="cv-conn-rail">
+            <div class="cv-conn-details"></div>
+          </div>
+        </details>
+      `);
+      const detailsEl = element.querySelector('.cv-conn-details');
+      if (item.details?.length) {
+        const kvGrid = node('<div class="cv-conn-kv-grid"></div>');
+        item.details.forEach(kv => {
+          kvGrid.append(node(`<div class="cv-conn-kv-item"><label>${escape(kv.label)}</label><div class="${kv.mono ? 'is-mono' : ''}">${escape(kv.value)}</div></div>`));
+        });
+        detailsEl.append(kvGrid);
+      }
+      if (item.traceSteps?.length > 1) {
+        detailsEl.append(node('<div class="cv-conn-section-label">过程记录</div>'));
+        item.traceSteps.forEach(step => {
+          detailsEl.append(node(`<div class="cv-conn-trace-step"><span>${escape(step.title)} · ${escape(step.meta || '')}</span><span class="cv-tabular">${escape(step.time || '')}</span></div>`));
+        });
+      }
+      if (item.rawDiagnostic) {
+        const rawHeader = node('<div style="display:flex;align-items:center;justify-content:space-between;"><span class="cv-conn-section-label">原始诊断信息</span></div>');
+        rawHeader.append(button('复制诊断信息', 'copy', () => actions.copy(item.rawDiagnostic), 'cv-quiet'));
+        detailsEl.append(rawHeader);
+        detailsEl.append(node(`<div class="cv-conn-raw-box">${escape(item.rawDiagnostic)}</div>`));
+      }
+      element.open = Boolean(item.expanded);
+      return element;
+    }
     if (item.kind === 'receipt') {
       const tone = item.tone || (item.status === 'cancelled' || item.status === 'skipped'
         ? 'neutral'

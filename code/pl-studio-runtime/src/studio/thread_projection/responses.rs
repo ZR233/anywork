@@ -694,7 +694,7 @@ pub(super) fn recovery_notices(
     observation: &any_agent::model::ModelObservation,
 ) -> Vec<(String, String, crate::ModelRecoveryNotice)> {
     use any_agent::model::ModelRecoveryPhase;
-    let Some(status) = observation.recovery else {
+    let Some(status) = observation.recovery.as_ref() else {
         return Vec::new();
     };
     let notice = |decision: Option<&pl_model::runtime::ModelRecoveryDecision>, retry, phase| {

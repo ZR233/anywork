@@ -294,6 +294,25 @@
         app.fixtures.readImagesHistory().forEach(item => this.snapshot(item));
         this.state.agents.forEach(a => { a.status = 'completed'; });
         this.note('时间线查看图片 · 轻量单行折叠，展开即横向排布圆角缩略图，不展示文件地址');
+      } else if (spec.id === 'reconnect-history' || spec.id === 'reconnect-live') {
+        app.fixtures.reconnectHistory().slice(0, spec.id === 'reconnect-live' ? 2 : 7).forEach(item => this.snapshot(item));
+        if (spec.id === 'reconnect-live') {
+          this.state.live = {
+            id: 'live-reconnect-1',
+            kind: 'reconnecting',
+            title: '模型连接中断，正在重连',
+            attemptLabel: '第 1/5 次重连',
+            transportLabel: 'WS → HTTP',
+            reasonSummary: 'WebSocket 连接已达时长上限',
+            attemptDetail: '第 1 次（上限 5 次）',
+            rawDiagnostic: 'Responses websocket connection limit reached (60 minutes). Create a new websocket connection to continue.',
+            elapsed: 4
+          };
+          this.note('实时状态栏模型重连 · 34px 固定顶行只呈现本地化结论、次数/通道胶囊与短因，点击可展开原始诊断');
+        } else {
+          this.state.agents.forEach(a => { a.status = 'completed'; });
+          this.note('时间线连接故障历史 · 紧邻同故障 entity_id 配对收敛，未恢复断连左竖条高亮');
+        }
       } else if (!spec.empty) {
         app.fixtures.history().forEach(item => this.snapshot(item));
       }

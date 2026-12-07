@@ -129,9 +129,12 @@ impl Owner {
                 )
             }
             MemberFact::Connection(event) => {
-                let old = seen
-                    .connections
-                    .get(&(event.generation, event.kind as u8, event.retry));
+                let old = seen.connections.get(&(
+                    event.generation,
+                    event.incident_id,
+                    event.kind as u8,
+                    event.retry,
+                ));
                 (
                     event.turn_id != call.turn_id
                         || event.attempt_id != call.attempt_id
@@ -242,7 +245,12 @@ impl Owner {
             }
             MemberFact::Connection(event) => {
                 seen.connections.insert(
-                    (event.generation, event.kind as u8, event.retry),
+                    (
+                        event.generation,
+                        event.incident_id,
+                        event.kind as u8,
+                        event.retry,
+                    ),
                     (event.clone(), charge),
                 );
             }

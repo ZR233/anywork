@@ -324,6 +324,41 @@ void main() {
     );
   });
 
+  test('forwards typed model recovery metadata in LiveStatusReconnecting', () {
+    final projected = LiveStatusMachine.project(
+      'thread-main',
+      const feed.LiveStatusSnapshot(
+        revision: 9,
+        phase: feed.LiveStatusReconnecting(
+          attemptId: 'att-7',
+          message: 'Responses websocket connection limit reached (60 minutes).',
+          retryAfterMs: 1200,
+          attempt: 1,
+          maxAttempts: 5,
+          transport: 'ws',
+          fallbackTransport: 'http',
+          reasonKind: 'connectionLimitReached',
+          startedAtMs: 1700000000000,
+        ),
+      ),
+      receivedAt: DateTime.utc(2026),
+    );
+    expect(
+      projected.state,
+      const LiveStatusReconnectingState(
+        attemptId: 'att-7',
+        message: 'Responses websocket connection limit reached (60 minutes).',
+        retryAfterMs: 1200,
+        attempt: 1,
+        maxAttempts: 5,
+        transport: 'ws',
+        fallbackTransport: 'http',
+        reasonKind: 'connectionLimitReached',
+        startedAtMs: 1700000000000,
+      ),
+    );
+  });
+
   test('storage severity comes from typed flags', () {
     const paused = feed.ThreadStorageExecution.paused;
     for (final (storage, expected) in [

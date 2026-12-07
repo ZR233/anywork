@@ -27,8 +27,8 @@ pub use current::{
 };
 pub use member::{
     ApiCallEvent, ModelCompletedMember, ModelConnectionEvent, ModelConnectionEventKind,
-    ModelConnectionFact, ModelContentAvailableMember, ModelMemberError, ModelMemberObservation,
-    ModelMemberObserver, ModelMemberSender, ModelStartedMember,
+    ModelConnectionFact, ModelConnectionReasonKind, ModelContentAvailableMember, ModelMemberError,
+    ModelMemberObservation, ModelMemberObserver, ModelMemberSender, ModelStartedMember,
 };
 
 /// Factory for independent Thread sessions. Clients may share pools, but never mutable history.
@@ -1255,13 +1255,35 @@ pub enum ModelRecoveryPhase {
     Cancelled,
 }
 
+/// Additional live presentation metadata attached to [`ModelRecoveryStatus`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelRecoveryMeta {
+    pub transport: Option<String>,
+    pub fallback_transport: Option<String>,
+    pub reason_kind: Option<ModelConnectionReasonKind>,
+    pub started_at_ms: Option<i64>,
+    pub retry_after_ms: Option<u64>,
+}
+
 /// Persistent status, so watch coalescing cannot lose a retry boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRecoveryStatus {
     pub phase: ModelRecoveryPhase,
     pub retry: u32,
     pub max_retries: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_kind: Option<ModelConnectionReasonKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
 }
 
 /// Bounded recovery observation refused a producer's transition.
@@ -1540,6 +1562,7 @@ impl ModelProgressSender {
         let observation = latest.observation();
         let retry = observation
             .recovery
+            .as_ref()
             .map_or(observation.generation, |status| status.retry)
             .saturating_add(1);
         self.stage_recovery(
@@ -1562,7 +1585,28 @@ impl ModelProgressSender {
         recovery: Option<OpaquePayload>,
         phase: ModelRecoveryPhase,
     ) -> Result<(), ModelObservationLimit> {
-        self.stage_recovery_inner(max_retries, retry, message, recovery, phase, false)
+        self.stage_recovery_inner(
+            max_retries,
+            retry,
+            message,
+            recovery,
+            phase,
+            false,
+            ModelRecoveryMeta::default(),
+        )
+    }
+
+    /// Records the failed generation, recovery phase, and typed live metadata before retrying.
+    pub fn stage_recovery_with_meta(
+        &self,
+        max_retries: u32,
+        retry: u32,
+        message: Arc<str>,
+        recovery: Option<OpaquePayload>,
+        phase: ModelRecoveryPhase,
+        meta: ModelRecoveryMeta,
+    ) -> Result<(), ModelObservationLimit> {
+        self.stage_recovery_inner(max_retries, retry, message, recovery, phase, false, meta)
     }
 
     /// Records a failed preparation at the current generation without retiring inference parts.
@@ -1574,9 +1618,31 @@ impl ModelProgressSender {
         recovery: Option<OpaquePayload>,
         phase: ModelRecoveryPhase,
     ) -> Result<(), ModelObservationLimit> {
-        self.stage_recovery_inner(max_retries, retry, message, recovery, phase, true)
+        self.stage_recovery_inner(
+            max_retries,
+            retry,
+            message,
+            recovery,
+            phase,
+            true,
+            ModelRecoveryMeta::default(),
+        )
     }
 
+    /// Records a failed preparation, recovery phase, and typed live metadata before retrying.
+    pub fn stage_preparation_recovery_with_meta(
+        &self,
+        max_retries: u32,
+        retry: u32,
+        message: Arc<str>,
+        recovery: Option<OpaquePayload>,
+        phase: ModelRecoveryPhase,
+        meta: ModelRecoveryMeta,
+    ) -> Result<(), ModelObservationLimit> {
+        self.stage_recovery_inner(max_retries, retry, message, recovery, phase, true, meta)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn stage_recovery_inner(
         &self,
         max_retries: u32,
@@ -1585,6 +1651,7 @@ impl ModelProgressSender {
         recovery: Option<OpaquePayload>,
         phase: ModelRecoveryPhase,
         preparation: bool,
+        meta: ModelRecoveryMeta,
     ) -> Result<(), ModelObservationLimit> {
         let mut result = Ok(());
         self.sender.send_modify(|progress| {
@@ -1596,6 +1663,7 @@ impl ModelProgressSender {
                 || observation.generation >= max_retries
                 || observation
                     .recovery
+                    .as_ref()
                     .is_some_and(|status| retry <= status.retry)
                 || (!preparation
                     && observation.failed.iter().any(|failed| {
@@ -1609,6 +1677,7 @@ impl ModelProgressSender {
                 result = Err(ModelObservationLimit);
                 return;
             }
+            let summary_message = (!message.is_empty()).then(|| message.to_string());
             observation.failed.push(FailedModelObservation {
                 generation: observation.generation,
                 parts: if preparation {
@@ -1620,10 +1689,29 @@ impl ModelProgressSender {
                 preparation,
                 recovery,
             });
+            let previous = observation.recovery.as_ref();
+            let transport = previous
+                .and_then(|prev| prev.transport.clone())
+                .or(meta.transport);
+            let fallback_transport = meta
+                .fallback_transport
+                .or_else(|| previous.and_then(|prev| prev.fallback_transport.clone()));
+            let reason_kind = meta
+                .reason_kind
+                .or_else(|| previous.and_then(|prev| prev.reason_kind));
+            let started_at_ms = previous
+                .and_then(|prev| prev.started_at_ms)
+                .or(meta.started_at_ms);
             observation.recovery = Some(ModelRecoveryStatus {
                 phase,
                 retry,
                 max_retries,
+                message: summary_message,
+                transport,
+                fallback_transport,
+                reason_kind,
+                started_at_ms,
+                retry_after_ms: meta.retry_after_ms,
             });
             progress.version = progress.version.saturating_add(1);
         });

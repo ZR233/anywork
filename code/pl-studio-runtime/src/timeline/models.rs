@@ -207,20 +207,36 @@ pub enum TimelineItem {
         seq: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entity_id: Option<String>,
         scope: String,
         state: String,
         transport: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fallback_transport: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
         attempt: u32,
         max_attempts: u32,
         recoverable: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason_kind: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason_ref: Option<ResourceReference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
+        #[serde(default)]
+        incident_resolved: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disconnected_at_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disconnect_attempt: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reconnected_at_ms: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
@@ -477,6 +493,14 @@ pub enum LiveStatusPhase {
         attempt: u32,
         #[serde(default)]
         max_attempts: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transport: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback_transport: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason_kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at_ms: Option<i64>,
     },
     Stopping {
         #[serde(default, skip_serializing_if = "Option::is_none")]

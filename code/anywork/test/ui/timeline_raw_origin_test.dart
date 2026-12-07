@@ -109,11 +109,15 @@ void main() {
           ),
         ),
       );
-      expect(find.text('模型连接已断开'), findsOneWidget);
-      expect(
-        find.textContaining('websocket · 1/5 · peer reset'),
-        findsOneWidget,
+      expect(find.text('模型连接中断，正在重连'), findsOneWidget);
+      expect(find.text('WS'), findsOneWidget);
+      expect(find.text('第 1/5 次重连'), findsOneWidget);
+      expect(find.text('peer reset'), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey('connection-strip-toggle-model')),
       );
+      await tester.pump();
+      expect(find.text('peer reset'), findsOneWidget);
       expect(find.text('SSH 连接已恢复'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },

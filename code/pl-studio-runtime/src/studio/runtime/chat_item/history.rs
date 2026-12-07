@@ -347,6 +347,7 @@ pub(crate) fn build_active_state_event(
 
 pub(crate) fn build_connection_event(
     event: &mut HistoryEvent,
+    entity_id: String,
     data: serde_json::Value,
 ) -> Result<()> {
     let envelope = EventPayloadEnvelope {
@@ -354,7 +355,7 @@ pub(crate) fn build_connection_event(
         contract: EVENT_SCHEMA.into(),
         item_type: "connection".into(),
         meta: HistoryEventMeta {
-            entity_id: event.event_id.clone(),
+            entity_id: entity_id.clone(),
             entity_kind: crate::ChatAtomKind::TurnReceipt,
             delivery: crate::ChatDeliveryKind::Independent,
             state: HistoryEntityState::KnownTerminal {
@@ -378,7 +379,7 @@ pub(crate) fn build_connection_event(
         turn_id: event.turn_id.clone(),
         captured_at: None,
     };
-    event.entity_id = Some(event.event_id.clone());
+    event.entity_id = Some(entity_id);
     prepare_product_history(event, envelope)?;
     Ok(())
 }

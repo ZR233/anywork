@@ -18824,6 +18824,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           retryAfterMs: dco_decode_opt_box_autoadd_u_64(raw[3]),
           attempt: dco_decode_u_32(raw[4]),
           maxAttempts: dco_decode_u_32(raw[5]),
+          transport: dco_decode_opt_String(raw[6]),
+          fallbackTransport: dco_decode_opt_String(raw[7]),
+          reasonKind: dco_decode_opt_String(raw[8]),
+          startedAtMs: dco_decode_opt_box_autoadd_i_64(raw[9]),
         );
       case 5:
         return BridgeLiveStatusPhase_Stopping(
@@ -22969,19 +22973,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           id: dco_decode_String(raw[1]),
           seq: dco_decode_u_64(raw[2]),
           turnId: dco_decode_opt_String(raw[3]),
-          scope: dco_decode_String(raw[4]),
-          state: dco_decode_String(raw[5]),
-          transport: dco_decode_String(raw[6]),
-          fallbackTransport: dco_decode_opt_String(raw[7]),
-          attempt: dco_decode_u_32(raw[8]),
-          maxAttempts: dco_decode_u_32(raw[9]),
-          recoverable: dco_decode_bool(raw[10]),
-          reason: dco_decode_opt_String(raw[11]),
+          entityId: dco_decode_opt_String(raw[4]),
+          scope: dco_decode_String(raw[5]),
+          state: dco_decode_String(raw[6]),
+          transport: dco_decode_String(raw[7]),
+          fallbackTransport: dco_decode_opt_String(raw[8]),
+          target: dco_decode_opt_String(raw[9]),
+          code: dco_decode_opt_String(raw[10]),
+          attempt: dco_decode_u_32(raw[11]),
+          maxAttempts: dco_decode_u_32(raw[12]),
+          recoverable: dco_decode_bool(raw[13]),
+          reasonKind: dco_decode_opt_String(raw[14]),
+          reason: dco_decode_opt_String(raw[15]),
           reasonRef: dco_decode_opt_box_autoadd_bridge_resource_content_ref(
-            raw[12],
+            raw[16],
           ),
-          durationMs: dco_decode_opt_box_autoadd_u_64(raw[13]),
-          occurredAtMs: dco_decode_opt_box_autoadd_i_64(raw[14]),
+          durationMs: dco_decode_opt_box_autoadd_u_64(raw[17]),
+          incidentResolved: dco_decode_bool(raw[18]),
+          disconnectedAtMs: dco_decode_opt_box_autoadd_i_64(raw[19]),
+          disconnectAttempt: dco_decode_opt_box_autoadd_u_32(raw[20]),
+          reconnectedAtMs: dco_decode_opt_box_autoadd_i_64(raw[21]),
+          occurredAtMs: dco_decode_opt_box_autoadd_i_64(raw[22]),
         );
       case 6:
         return BridgeTimelineItem_TurnOutcome(
@@ -38378,12 +38390,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_retryAfterMs = sse_decode_opt_box_autoadd_u_64(deserializer);
         var var_attempt = sse_decode_u_32(deserializer);
         var var_maxAttempts = sse_decode_u_32(deserializer);
+        var var_transport = sse_decode_opt_String(deserializer);
+        var var_fallbackTransport = sse_decode_opt_String(deserializer);
+        var var_reasonKind = sse_decode_opt_String(deserializer);
+        var var_startedAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
         return BridgeLiveStatusPhase_Reconnecting(
           attemptId: var_attemptId,
           message: var_message,
           retryAfterMs: var_retryAfterMs,
           attempt: var_attempt,
           maxAttempts: var_maxAttempts,
+          transport: var_transport,
+          fallbackTransport: var_fallbackTransport,
+          reasonKind: var_reasonKind,
+          startedAtMs: var_startedAtMs,
         );
       case 5:
         var var_startedAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
@@ -43802,34 +43822,54 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_id = sse_decode_String(deserializer);
         var var_seq = sse_decode_u_64(deserializer);
         var var_turnId = sse_decode_opt_String(deserializer);
+        var var_entityId = sse_decode_opt_String(deserializer);
         var var_scope = sse_decode_String(deserializer);
         var var_state = sse_decode_String(deserializer);
         var var_transport = sse_decode_String(deserializer);
         var var_fallbackTransport = sse_decode_opt_String(deserializer);
+        var var_target = sse_decode_opt_String(deserializer);
+        var var_code = sse_decode_opt_String(deserializer);
         var var_attempt = sse_decode_u_32(deserializer);
         var var_maxAttempts = sse_decode_u_32(deserializer);
         var var_recoverable = sse_decode_bool(deserializer);
+        var var_reasonKind = sse_decode_opt_String(deserializer);
         var var_reason = sse_decode_opt_String(deserializer);
         var var_reasonRef =
             sse_decode_opt_box_autoadd_bridge_resource_content_ref(
               deserializer,
             );
         var var_durationMs = sse_decode_opt_box_autoadd_u_64(deserializer);
+        var var_incidentResolved = sse_decode_bool(deserializer);
+        var var_disconnectedAtMs = sse_decode_opt_box_autoadd_i_64(
+          deserializer,
+        );
+        var var_disconnectAttempt = sse_decode_opt_box_autoadd_u_32(
+          deserializer,
+        );
+        var var_reconnectedAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
         var var_occurredAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
         return BridgeTimelineItem_ConnectionNotice(
           id: var_id,
           seq: var_seq,
           turnId: var_turnId,
+          entityId: var_entityId,
           scope: var_scope,
           state: var_state,
           transport: var_transport,
           fallbackTransport: var_fallbackTransport,
+          target: var_target,
+          code: var_code,
           attempt: var_attempt,
           maxAttempts: var_maxAttempts,
           recoverable: var_recoverable,
+          reasonKind: var_reasonKind,
           reason: var_reason,
           reasonRef: var_reasonRef,
           durationMs: var_durationMs,
+          incidentResolved: var_incidentResolved,
+          disconnectedAtMs: var_disconnectedAtMs,
+          disconnectAttempt: var_disconnectAttempt,
+          reconnectedAtMs: var_reconnectedAtMs,
           occurredAtMs: var_occurredAtMs,
         );
       case 6:
@@ -59953,6 +59993,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         retryAfterMs: final retryAfterMs,
         attempt: final attempt,
         maxAttempts: final maxAttempts,
+        transport: final transport,
+        fallbackTransport: final fallbackTransport,
+        reasonKind: final reasonKind,
+        startedAtMs: final startedAtMs,
       ):
         sse_encode_i_32(4, serializer);
         sse_encode_String(attemptId, serializer);
@@ -59960,6 +60004,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_opt_box_autoadd_u_64(retryAfterMs, serializer);
         sse_encode_u_32(attempt, serializer);
         sse_encode_u_32(maxAttempts, serializer);
+        sse_encode_opt_String(transport, serializer);
+        sse_encode_opt_String(fallbackTransport, serializer);
+        sse_encode_opt_String(reasonKind, serializer);
+        sse_encode_opt_box_autoadd_i_64(startedAtMs, serializer);
       case BridgeLiveStatusPhase_Stopping(startedAtMs: final startedAtMs):
         sse_encode_i_32(5, serializer);
         sse_encode_opt_box_autoadd_i_64(startedAtMs, serializer);
@@ -64093,35 +64141,51 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         id: final id,
         seq: final seq,
         turnId: final turnId,
+        entityId: final entityId,
         scope: final scope,
         state: final state,
         transport: final transport,
         fallbackTransport: final fallbackTransport,
+        target: final target,
+        code: final code,
         attempt: final attempt,
         maxAttempts: final maxAttempts,
         recoverable: final recoverable,
+        reasonKind: final reasonKind,
         reason: final reason,
         reasonRef: final reasonRef,
         durationMs: final durationMs,
+        incidentResolved: final incidentResolved,
+        disconnectedAtMs: final disconnectedAtMs,
+        disconnectAttempt: final disconnectAttempt,
+        reconnectedAtMs: final reconnectedAtMs,
         occurredAtMs: final occurredAtMs,
       ):
         sse_encode_i_32(5, serializer);
         sse_encode_String(id, serializer);
         sse_encode_u_64(seq, serializer);
         sse_encode_opt_String(turnId, serializer);
+        sse_encode_opt_String(entityId, serializer);
         sse_encode_String(scope, serializer);
         sse_encode_String(state, serializer);
         sse_encode_String(transport, serializer);
         sse_encode_opt_String(fallbackTransport, serializer);
+        sse_encode_opt_String(target, serializer);
+        sse_encode_opt_String(code, serializer);
         sse_encode_u_32(attempt, serializer);
         sse_encode_u_32(maxAttempts, serializer);
         sse_encode_bool(recoverable, serializer);
+        sse_encode_opt_String(reasonKind, serializer);
         sse_encode_opt_String(reason, serializer);
         sse_encode_opt_box_autoadd_bridge_resource_content_ref(
           reasonRef,
           serializer,
         );
         sse_encode_opt_box_autoadd_u_64(durationMs, serializer);
+        sse_encode_bool(incidentResolved, serializer);
+        sse_encode_opt_box_autoadd_i_64(disconnectedAtMs, serializer);
+        sse_encode_opt_box_autoadd_u_32(disconnectAttempt, serializer);
+        sse_encode_opt_box_autoadd_i_64(reconnectedAtMs, serializer);
         sse_encode_opt_box_autoadd_i_64(occurredAtMs, serializer);
       case BridgeTimelineItem_TurnOutcome(
         id: final id,

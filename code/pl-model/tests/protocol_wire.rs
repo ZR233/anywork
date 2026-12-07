@@ -3218,7 +3218,7 @@ async fn failed_stream_retains_every_received_item_beyond_the_live_window() {
     assert_eq!(progress.observation().generation, 1);
     assert_eq!(progress.observation().failed.len(), 1);
     assert_eq!(
-        progress.observation().recovery.unwrap().phase,
+        progress.observation().recovery.as_ref().unwrap().phase,
         pl_model_types::model::ModelRecoveryPhase::Failed
     );
     let retained = &progress.observation().failed[0].parts;
@@ -3700,6 +3700,7 @@ async fn attachment_preparation_and_inference_share_retry_budget_and_keep_succes
         .unwrap()
         .observation()
         .recovery
+        .as_ref()
         .unwrap();
     assert_eq!(
         recovery.phase,

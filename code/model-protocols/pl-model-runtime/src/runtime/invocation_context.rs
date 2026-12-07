@@ -165,6 +165,7 @@ impl ModelInvocationContext {
         decision: super::ModelRecoveryDecision,
         phase: pl_model_types::model::ModelRecoveryPhase,
         preparation: bool,
+        meta: pl_model_types::model::ModelRecoveryMeta,
     ) -> Result<()> {
         let sender = self
             .progress
@@ -187,15 +188,23 @@ impl ModelInvocationContext {
             .map_err(|error| PureError::MemoryError(error.to_string()))?;
         let message = Arc::from(message);
         let staged = if preparation {
-            sender.stage_preparation_recovery(
+            sender.stage_preparation_recovery_with_meta(
                 MODEL_MAX_RETRIES,
                 retry,
                 message,
                 Some(decision),
                 phase,
+                meta,
             )
         } else {
-            sender.stage_recovery(MODEL_MAX_RETRIES, retry, message, Some(decision), phase)
+            sender.stage_recovery_with_meta(
+                MODEL_MAX_RETRIES,
+                retry,
+                message,
+                Some(decision),
+                phase,
+                meta,
+            )
         };
         staged.map_err(|error| PureError::Protocol(error.to_string()))?;
         // These parts now belong solely to the retained failed generation. A

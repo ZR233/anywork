@@ -679,6 +679,7 @@ async fn malformed_gemini_recovery_respects_retry_budget_and_cancellation() {
                     .unwrap()
                     .observation()
                     .recovery
+                    .as_ref()
                     .unwrap()
                     .phase,
                 pl_model_types::model::ModelRecoveryPhase::Exhausted

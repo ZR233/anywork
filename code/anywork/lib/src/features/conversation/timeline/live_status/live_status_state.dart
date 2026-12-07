@@ -152,6 +152,10 @@ final class LiveStatusReconnectingState extends LiveStatusState {
     this.retryAfterMs,
     required this.attempt,
     required this.maxAttempts,
+    this.transport,
+    this.fallbackTransport,
+    this.reasonKind,
+    this.startedAtMs,
   });
 
   final String attemptId;
@@ -159,6 +163,10 @@ final class LiveStatusReconnectingState extends LiveStatusState {
   final int? retryAfterMs;
   final int attempt;
   final int maxAttempts;
+  final String? transport;
+  final String? fallbackTransport;
+  final String? reasonKind;
+  final int? startedAtMs;
 
   @override
   bool operator ==(Object other) =>
@@ -168,7 +176,11 @@ final class LiveStatusReconnectingState extends LiveStatusState {
           message == other.message &&
           retryAfterMs == other.retryAfterMs &&
           attempt == other.attempt &&
-          maxAttempts == other.maxAttempts;
+          maxAttempts == other.maxAttempts &&
+          transport == other.transport &&
+          fallbackTransport == other.fallbackTransport &&
+          reasonKind == other.reasonKind &&
+          startedAtMs == other.startedAtMs;
 
   @override
   int get hashCode => Object.hash(
@@ -178,6 +190,10 @@ final class LiveStatusReconnectingState extends LiveStatusState {
     retryAfterMs,
     attempt,
     maxAttempts,
+    transport,
+    fallbackTransport,
+    reasonKind,
+    startedAtMs,
   );
 }
 

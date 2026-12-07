@@ -444,30 +444,46 @@ final class TimelineConnectionNotice extends TimelineItem {
     required super.id,
     required this.seq,
     this.turnId,
+    this.entityId,
     required this.scope,
     required this.state,
     required this.transport,
     this.fallbackTransport,
+    this.target,
+    this.code,
     required this.attempt,
     required this.maxAttempts,
     required this.recoverable,
+    this.reasonKind,
     this.reason,
     this.reasonRef,
     this.durationMs,
+    this.incidentResolved = false,
+    this.disconnectedAtMs,
+    this.disconnectAttempt,
+    this.reconnectedAtMs,
     this.occurredAtMs,
   });
   final int seq;
   final String? turnId;
+  final String? entityId;
   final String scope;
   final String state;
   final String transport;
   final String? fallbackTransport;
+  final String? target;
+  final String? code;
   final int attempt;
   final int maxAttempts;
   final bool recoverable;
+  final String? reasonKind;
   final String? reason;
   final ResourceContentRef? reasonRef;
   final int? durationMs;
+  final bool incidentResolved;
+  final int? disconnectedAtMs;
+  final int? disconnectAttempt;
+  final int? reconnectedAtMs;
   final int? occurredAtMs;
   @override
   bool operator ==(Object other) =>
@@ -476,16 +492,24 @@ final class TimelineConnectionNotice extends TimelineItem {
           id == other.id &&
           seq == other.seq &&
           turnId == other.turnId &&
+          entityId == other.entityId &&
           scope == other.scope &&
           state == other.state &&
           transport == other.transport &&
           fallbackTransport == other.fallbackTransport &&
+          target == other.target &&
+          code == other.code &&
           attempt == other.attempt &&
           maxAttempts == other.maxAttempts &&
           recoverable == other.recoverable &&
+          reasonKind == other.reasonKind &&
           reason == other.reason &&
           reasonRef == other.reasonRef &&
           durationMs == other.durationMs &&
+          incidentResolved == other.incidentResolved &&
+          disconnectedAtMs == other.disconnectedAtMs &&
+          disconnectAttempt == other.disconnectAttempt &&
+          reconnectedAtMs == other.reconnectedAtMs &&
           occurredAtMs == other.occurredAtMs;
   @override
   int get hashCode => Object.hashAll([
@@ -493,16 +517,24 @@ final class TimelineConnectionNotice extends TimelineItem {
     id,
     seq,
     turnId,
+    entityId,
     scope,
     state,
     transport,
     fallbackTransport,
+    target,
+    code,
     attempt,
     maxAttempts,
     recoverable,
+    reasonKind,
     reason,
     reasonRef,
     durationMs,
+    incidentResolved,
+    disconnectedAtMs,
+    disconnectAttempt,
+    reconnectedAtMs,
     occurredAtMs,
   ]);
 }
@@ -1319,12 +1351,20 @@ final class LiveStatusReconnecting extends LiveStatusPhase {
     this.retryAfterMs,
     required this.attempt,
     this.maxAttempts = 0,
+    this.transport,
+    this.fallbackTransport,
+    this.reasonKind,
+    this.startedAtMs,
   });
   final String attemptId;
   final String message;
   final int? retryAfterMs;
   final int attempt;
   final int maxAttempts;
+  final String? transport;
+  final String? fallbackTransport;
+  final String? reasonKind;
+  final int? startedAtMs;
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1333,7 +1373,11 @@ final class LiveStatusReconnecting extends LiveStatusPhase {
           message == other.message &&
           retryAfterMs == other.retryAfterMs &&
           attempt == other.attempt &&
-          maxAttempts == other.maxAttempts;
+          maxAttempts == other.maxAttempts &&
+          transport == other.transport &&
+          fallbackTransport == other.fallbackTransport &&
+          reasonKind == other.reasonKind &&
+          startedAtMs == other.startedAtMs;
   @override
   int get hashCode => Object.hashAll([
     LiveStatusReconnecting,
@@ -1342,6 +1386,10 @@ final class LiveStatusReconnecting extends LiveStatusPhase {
     retryAfterMs,
     attempt,
     maxAttempts,
+    transport,
+    fallbackTransport,
+    reasonKind,
+    startedAtMs,
   ]);
 }
 

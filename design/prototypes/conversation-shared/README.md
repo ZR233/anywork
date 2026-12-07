@@ -17,9 +17,9 @@
 
 - `../sidebar-shared/sidebar.css` 与 `../sidebar-shared/sidebar.js`：独立封装的 `StudioSidebar` 共享侧边栏组件与宿主应用矢量徽标（`VS Code` / `Zed` / `终端`），在全部会话概念稿页面单实例复用并与 `ConversationController` 双向同步，同时通过底栏「设置」与账号概念稿的「返回聊天」构成跨页闭环。一级菜单、二级「打开方式 ▶」子菜单与只读悬停详情卡统一挂载于窗口级 `.sb-portal`，避免被侧栏滚动区裁切。
 - `preview.css`：暹罗浅色主题 Material 3 作用域样式（绑定 MDUI `2.1.4` 主题色板与排版变量，使用 `:where(.cv-preview)` 零特异度基线避免覆盖组件类）、全域无轨道自动隐藏胶囊滚动条（静止完全隐藏，滚动中 `.is-scrolling` 或悬停滑块时浮现，`850ms` 后自动淡出，消除原生白底轨道与上下箭头）、统一应用外壳（承载可调宽 `--sb-width` 侧栏宿主与上下文顶栏）、起始页双层同心创建台、会话居中阅读列、实时状态栏、统一 `PromptComposerCard` 与锁定状态视觉、问答停靠区、子智能体只读底栏及右侧 M3 配置可配性检查器。
-- `fixtures.js`：项目目录（本地 Git、SSH 远程 Git、普通非 Git 目录）、非项目独立会话、工作模式、按账号分组的模型目录（含无推理强度模型）、外部 ACP 智能体目录及 `configOptions` / `modes` 配置快照生成器（覆盖 Codex、Antigravity、Grok Build、OpenCode 与旧版 Claude Code）、主/子智能体目录、时间线快照、可重复播放的事件序列，以及按生命周期划分的 **46 个统一场景**（侧边栏组件 5 个、创建期 12 个、运行期输入与锁定 14 个、时间线与状态栏 15 个）。
+- `fixtures.js`：项目目录（本地 Git、SSH 远程 Git、普通非 Git 目录）、非项目独立会话、工作模式、按账号分组的模型目录（含无推理强度模型）、外部 ACP 智能体目录及 `configOptions` / `modes` 配置快照生成器（覆盖 Codex、Antigravity、Grok Build、OpenCode 与旧版 Claude Code）、主/子智能体目录、时间线快照、可重复播放的事件序列，以及按生命周期划分的 **48 个统一场景**（侧边栏组件 5 个、创建期 12 个、运行期输入与锁定 14 个、时间线与状态栏 17 个）。
 - `state.js`：每个挂载点独立的 `ConversationController` 状态机，统一管理起始页到已建会话的四阶段准备交接、内置模型与普通会话配置与 ACP `dynamicOptions` 的呈现投影（`getComposerSchema`）、SSH 工作区绑定、`setAcpConfigValue` 会话态异步往返确认、权威配置可配性判定（`getLockState`）、唯一主操作槽位六态派生（`getPrimaryAction`）、状态提示说明（`explainLock`，展示区保持简洁并由右侧检查器承接完整协议与规则说明）、时间线与状态栏播放、停止收束过渡、待决问答期间的草稿暂存及主/子智能体视图切换。
-- `components.js`：时间线和实时状态栏共用的安全 Markdown、工作组（`live` 与 `history` 共用同一成员内容渲染）、工具详情查看、只读问答回执、独立折叠终态行、上下文压缩回执及分步问答停靠面板。
+- `components.js`：时间线和实时状态栏共用的安全 Markdown、工作组（`live` 与 `history` 共用同一成员内容渲染）、工具详情查看、连接中断与恢复紧凑条（紧邻配对与按需诊断面板）、只读问答回执、独立折叠终态行、上下文压缩回执及分步问答停靠面板。
 - `composer.js`：统一的锚定浮层菜单管理器、会话顶栏（创建期冻结徽标、`n 个智能体` 切换与行内唯一停止入口、复用 `StudioSidebar` 原色应用徽标的打开工作区菜单）、在起始页外层环境栏与会话底部停靠区之间**复用同一 DOM 实例**的 `PromptComposerCard`（切换场景或输入过程中保持焦点与选区不丢失）、四阶段环境准备卡片与子智能体只读底栏。
 - `preview.js`：可选统一页头/跨页视图切换标签/页脚装配（`data-page-chrome="true"`）、`StudioSidebar` 与双阶段视图挂载、右侧实时配置可配性矩阵刷新与对话框事件绑定。
 

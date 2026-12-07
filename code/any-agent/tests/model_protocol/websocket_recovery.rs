@@ -171,7 +171,7 @@ async fn completed_presentation_item_does_not_prevent_safe_recovery() {
                 "discarded attempt"
             );
             assert_eq!(
-                response.observation.recovery.unwrap().phase,
+                response.observation.recovery.as_ref().unwrap().phase,
                 any_agent::model::ModelRecoveryPhase::Recovered
             );
             let persisted: pl_model::completion::CompletionResponse =
@@ -503,7 +503,13 @@ async fn thread_slow_observer_and_final_receipt_keep_failed_generation_without_p
         "discarded secret fragment"
     );
     assert_eq!(
-        receipt.response.observation.recovery.unwrap().phase,
+        receipt
+            .response
+            .observation
+            .recovery
+            .as_ref()
+            .unwrap()
+            .phase,
         ModelRecoveryPhase::Recovered
     );
     thread
@@ -1029,9 +1035,12 @@ async fn cancellation_during_read_or_backoff_keeps_receipt_and_next_turn_uses_fr
                 };
                 if snapshot.model_progress.as_ref().is_some_and(|active| {
                     if backoff {
-                        active.progress.observation().recovery.is_some_and(|recovery| {
-                            recovery.phase == ModelRecoveryPhase::Waiting
-                        })
+                        active
+                            .progress
+                            .observation()
+                            .recovery
+                            .as_ref()
+                            .is_some_and(|recovery| recovery.phase == ModelRecoveryPhase::Waiting)
                     } else {
                         !active.progress.parts().is_empty()
                     }
@@ -1088,7 +1097,7 @@ async fn cancellation_during_read_or_backoff_keeps_receipt_and_next_turn_uses_fr
             );
             assert!(progress.parts().is_empty());
             assert_eq!(
-                progress.observation().recovery.unwrap().phase,
+                progress.observation().recovery.as_ref().unwrap().phase,
                 ModelRecoveryPhase::Cancelled
             );
             assert_eq!(

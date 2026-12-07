@@ -153,10 +153,10 @@ impl ModelProgressTracker {
         }
         self.generation = generation;
 
-        let next_recovery = progress.observation().recovery;
-        match (self.last_recovery, next_recovery) {
-            (prev, Some(status)) if prev != Some(status) => {
-                self.last_recovery = Some(status);
+        let next_recovery = progress.observation().recovery.clone();
+        match (&self.last_recovery, next_recovery) {
+            (prev, Some(status)) if prev.as_ref() != Some(&status) => {
+                self.last_recovery = Some(status.clone());
                 bus.emit(CoreEvent::Live(CoreLiveEvent::ModelRecovery {
                     attempt_id: attempt_id.to_owned(),
                     status,

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_markdown.dart';
+import '../state/timeline_connection_spec.dart';
 import '../state/timeline_display_models.dart';
 import '../widgets/timeline_activity_clock.dart';
 import '../widgets/timeline_activity_row.dart';
@@ -486,8 +487,175 @@ final class LiveStatusHeaderSpec {
     ),
   };
 
+  factory LiveStatusHeaderSpec.forReconnecting(
+    BuildContext context,
+    String? detail, {
+    int? attempt,
+    int? maxAttempts,
+    String? transport,
+    String? fallbackTransport,
+    String? reasonKind,
+    String? metaOverride,
+    int? seconds,
+  }) {
+    final l10n = context.l10n;
+    final colors = context.colors;
+    final statusColors = context.statusColors;
+    final hasAttempt = attempt != null && attempt > 0;
+    final isModelRecovery =
+        hasAttempt ||
+        (maxAttempts != null && maxAttempts > 0) ||
+        transport != null ||
+        fallbackTransport != null ||
+        reasonKind != null;
+    final label = isModelRecovery
+        ? l10n.liveStatusModelReconnectingTitle
+        : l10n.liveStatusConnectionReconnecting;
+    final transportLabel = TimelineConnectionSpec.transportTransitionLabel(
+      transport,
+      fallbackTransport,
+    );
+    final attemptLabel = hasAttempt
+        ? (maxAttempts != null && maxAttempts > 0
+              ? l10n.timelineConnectionPillAttemptProgress(attempt, maxAttempts)
+              : l10n.timelineConnectionAttemptSingle(attempt))
+        : null;
+    final reasonSummary =
+        TimelineConnectionSpec.localizedReasonKind(l10n, reasonKind) ??
+        (isModelRecovery ? null : _trimmed(detail));
+    final trimmedDetail = _trimmed(detail);
+    final meta =
+        metaOverride ??
+        (seconds != null
+            ? TimelineConnectionSpec.formatConnectionDuration(
+                l10n,
+                seconds * 1000,
+              )
+            : null);
+    final summaryParts = <String>[
+      label,
+      ?attemptLabel,
+      ?transportLabel,
+      ?reasonSummary,
+      if (isModelRecovery && trimmedDetail != null) trimmedDetail,
+      ?meta,
+    ];
+    final summaryText = summaryParts.join(' · ');
+    final warningColor = StudioTone.warning.indicator(context);
+
+    final labelWidget = Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Flexible(
+          fit: FlexFit.loose,
+          flex: 2,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            strutStyle: TimelineActivityRow.headerStrutStyle,
+            style: context.text.bodyMedium?.copyWith(
+              fontSize: TimelineActivityRow.headerFontSize,
+              fontWeight: FontWeight.w500,
+              color: colors.onSurface,
+            ),
+          ),
+        ),
+        if (attemptLabel != null) ...[
+          const SizedBox(width: 8),
+          _LiveReconnectPill(
+            label: attemptLabel,
+            backgroundColor: statusColors.warningContainer.withValues(
+              alpha: 0.72,
+            ),
+            borderColor: statusColors.warning.withValues(alpha: 0.3),
+            foregroundColor: statusColors.warning,
+          ),
+        ],
+        if (transportLabel != null) ...[
+          const SizedBox(width: 6),
+          _LiveReconnectPill(
+            label: transportLabel,
+            backgroundColor: colors.surfaceContainerHigh.withValues(
+              alpha: 0.72,
+            ),
+            borderColor: colors.outlineVariant.withValues(alpha: 0.45),
+            foregroundColor: colors.onSurfaceVariant,
+          ),
+        ],
+        if (reasonSummary != null) ...[
+          const SizedBox(width: 8),
+          Flexible(
+            fit: FlexFit.loose,
+            flex: 2,
+            child: Text(
+              '· $reasonSummary',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              strutStyle: TimelineActivityRow.headerStrutStyle,
+              style: context.text.bodySmall?.copyWith(
+                fontSize: TimelineActivityRow.headerMetaFontSize,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+
+    return LiveStatusHeaderSpec(
+      label: label,
+      icon: Icons.sync_outlined,
+      indicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
+      active: !(MediaQuery.maybeDisableAnimationsOf(context) ?? false),
+      tone: StudioTone.warning,
+      iconColor: warningColor,
+      labelWidget: labelWidget,
+      meta: meta,
+      semanticsLabel: summaryText,
+      emphasized: true,
+    );
+  }
+
   static String? _trimmed(String? value) {
     final trimmed = value?.trim();
     return trimmed != null && trimmed.isNotEmpty ? trimmed : null;
   }
+}
+
+class _LiveReconnectPill extends StatelessWidget {
+  const _LiveReconnectPill({
+    required this.label,
+    required this.backgroundColor,
+    required this.borderColor,
+    required this.foregroundColor,
+  });
+
+  final String label;
+  final Color backgroundColor;
+  final Color borderColor;
+  final Color foregroundColor;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: backgroundColor,
+      borderRadius: BorderRadius.circular(StudioRadii.pill),
+      border: Border.all(color: borderColor),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+      child: Text(
+        label,
+        maxLines: 1,
+        style: context.text.labelSmall?.copyWith(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w500,
+          color: foregroundColor,
+          height: 1.25,
+        ),
+      ),
+    ),
+  );
 }
