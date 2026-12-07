@@ -18063,7 +18063,11 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeLiveStatusPhas
                 let mut var_retryAfterMs = <Option<u64>>::sse_decode(deserializer);
                 let mut var_attempt = <u32>::sse_decode(deserializer);
                 let mut var_maxAttempts = <u32>::sse_decode(deserializer);
-                return crate::api::studio::types::presentation::BridgeLiveStatusPhase::Reconnecting{attempt_id: var_attemptId, message: var_message, retry_after_ms: var_retryAfterMs, attempt: var_attempt, max_attempts: var_maxAttempts};
+                let mut var_transport = <Option<String>>::sse_decode(deserializer);
+                let mut var_fallbackTransport = <Option<String>>::sse_decode(deserializer);
+                let mut var_reasonKind = <Option<String>>::sse_decode(deserializer);
+                let mut var_startedAtMs = <Option<i64>>::sse_decode(deserializer);
+                return crate::api::studio::types::presentation::BridgeLiveStatusPhase::Reconnecting{attempt_id: var_attemptId, message: var_message, retry_after_ms: var_retryAfterMs, attempt: var_attempt, max_attempts: var_maxAttempts, transport: var_transport, fallback_transport: var_fallbackTransport, reason_kind: var_reasonKind, started_at_ms: var_startedAtMs};
             }
             5 => {
                 let mut var_startedAtMs = <Option<i64>>::sse_decode(deserializer);
@@ -24226,20 +24230,28 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 let mut var_id = <String>::sse_decode(deserializer);
                 let mut var_seq = <u64>::sse_decode(deserializer);
                 let mut var_turnId = <Option<String>>::sse_decode(deserializer);
+                let mut var_entityId = <Option<String>>::sse_decode(deserializer);
                 let mut var_scope = <String>::sse_decode(deserializer);
                 let mut var_state = <String>::sse_decode(deserializer);
                 let mut var_transport = <String>::sse_decode(deserializer);
                 let mut var_fallbackTransport = <Option<String>>::sse_decode(deserializer);
+                let mut var_target = <Option<String>>::sse_decode(deserializer);
+                let mut var_code = <Option<String>>::sse_decode(deserializer);
                 let mut var_attempt = <u32>::sse_decode(deserializer);
                 let mut var_maxAttempts = <u32>::sse_decode(deserializer);
                 let mut var_recoverable = <bool>::sse_decode(deserializer);
+                let mut var_reasonKind = <Option<String>>::sse_decode(deserializer);
                 let mut var_reason = <Option<String>>::sse_decode(deserializer);
                 let mut var_reasonRef = <Option<
                     crate::api::studio::types::presentation::BridgeResourceContentRef,
                 >>::sse_decode(deserializer);
                 let mut var_durationMs = <Option<u64>>::sse_decode(deserializer);
+                let mut var_incidentResolved = <bool>::sse_decode(deserializer);
+                let mut var_disconnectedAtMs = <Option<i64>>::sse_decode(deserializer);
+                let mut var_disconnectAttempt = <Option<u32>>::sse_decode(deserializer);
+                let mut var_reconnectedAtMs = <Option<i64>>::sse_decode(deserializer);
                 let mut var_occurredAtMs = <Option<i64>>::sse_decode(deserializer);
-                return crate::api::studio::types::presentation::BridgeTimelineItem::ConnectionNotice{id: var_id, seq: var_seq, turn_id: var_turnId, scope: var_scope, state: var_state, transport: var_transport, fallback_transport: var_fallbackTransport, attempt: var_attempt, max_attempts: var_maxAttempts, recoverable: var_recoverable, reason: var_reason, reason_ref: var_reasonRef, duration_ms: var_durationMs, occurred_at_ms: var_occurredAtMs};
+                return crate::api::studio::types::presentation::BridgeTimelineItem::ConnectionNotice{id: var_id, seq: var_seq, turn_id: var_turnId, entity_id: var_entityId, scope: var_scope, state: var_state, transport: var_transport, fallback_transport: var_fallbackTransport, target: var_target, code: var_code, attempt: var_attempt, max_attempts: var_maxAttempts, recoverable: var_recoverable, reason_kind: var_reasonKind, reason: var_reason, reason_ref: var_reasonRef, duration_ms: var_durationMs, incident_resolved: var_incidentResolved, disconnected_at_ms: var_disconnectedAtMs, disconnect_attempt: var_disconnectAttempt, reconnected_at_ms: var_reconnectedAtMs, occurred_at_ms: var_occurredAtMs};
             }
             6 => {
                 let mut var_id = <String>::sse_decode(deserializer);
@@ -42270,6 +42282,10 @@ impl flutter_rust_bridge::IntoDart
                 retry_after_ms,
                 attempt,
                 max_attempts,
+                transport,
+                fallback_transport,
+                reason_kind,
+                started_at_ms,
             } => [
                 4.into_dart(),
                 attempt_id.into_into_dart().into_dart(),
@@ -42277,6 +42293,10 @@ impl flutter_rust_bridge::IntoDart
                 retry_after_ms.into_into_dart().into_dart(),
                 attempt.into_into_dart().into_dart(),
                 max_attempts.into_into_dart().into_dart(),
+                transport.into_into_dart().into_dart(),
+                fallback_transport.into_into_dart().into_dart(),
+                reason_kind.into_into_dart().into_dart(),
+                started_at_ms.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::studio::types::presentation::BridgeLiveStatusPhase::Stopping {
@@ -49587,32 +49607,48 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
                 id,
                 seq,
                 turn_id,
+                entity_id,
                 scope,
                 state,
                 transport,
                 fallback_transport,
+                target,
+                code,
                 attempt,
                 max_attempts,
                 recoverable,
+                reason_kind,
                 reason,
                 reason_ref,
                 duration_ms,
+                incident_resolved,
+                disconnected_at_ms,
+                disconnect_attempt,
+                reconnected_at_ms,
                 occurred_at_ms,
             } => [
                 5.into_dart(),
                 id.into_into_dart().into_dart(),
                 seq.into_into_dart().into_dart(),
                 turn_id.into_into_dart().into_dart(),
+                entity_id.into_into_dart().into_dart(),
                 scope.into_into_dart().into_dart(),
                 state.into_into_dart().into_dart(),
                 transport.into_into_dart().into_dart(),
                 fallback_transport.into_into_dart().into_dart(),
+                target.into_into_dart().into_dart(),
+                code.into_into_dart().into_dart(),
                 attempt.into_into_dart().into_dart(),
                 max_attempts.into_into_dart().into_dart(),
                 recoverable.into_into_dart().into_dart(),
+                reason_kind.into_into_dart().into_dart(),
                 reason.into_into_dart().into_dart(),
                 reason_ref.into_into_dart().into_dart(),
                 duration_ms.into_into_dart().into_dart(),
+                incident_resolved.into_into_dart().into_dart(),
+                disconnected_at_ms.into_into_dart().into_dart(),
+                disconnect_attempt.into_into_dart().into_dart(),
+                reconnected_at_ms.into_into_dart().into_dart(),
                 occurred_at_ms.into_into_dart().into_dart(),
             ]
             .into_dart(),
@@ -60044,6 +60080,10 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeLiveStatusPhas
                 retry_after_ms,
                 attempt,
                 max_attempts,
+                transport,
+                fallback_transport,
+                reason_kind,
+                started_at_ms,
             } => {
                 <i32>::sse_encode(4, serializer);
                 <String>::sse_encode(attempt_id, serializer);
@@ -60051,6 +60091,10 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeLiveStatusPhas
                 <Option<u64>>::sse_encode(retry_after_ms, serializer);
                 <u32>::sse_encode(attempt, serializer);
                 <u32>::sse_encode(max_attempts, serializer);
+                <Option<String>>::sse_encode(transport, serializer);
+                <Option<String>>::sse_encode(fallback_transport, serializer);
+                <Option<String>>::sse_encode(reason_kind, serializer);
+                <Option<i64>>::sse_encode(started_at_ms, serializer);
             }
             crate::api::studio::types::presentation::BridgeLiveStatusPhase::Stopping {
                 started_at_ms,
@@ -64779,32 +64823,48 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 id,
                 seq,
                 turn_id,
+                entity_id,
                 scope,
                 state,
                 transport,
                 fallback_transport,
+                target,
+                code,
                 attempt,
                 max_attempts,
                 recoverable,
+                reason_kind,
                 reason,
                 reason_ref,
                 duration_ms,
+                incident_resolved,
+                disconnected_at_ms,
+                disconnect_attempt,
+                reconnected_at_ms,
                 occurred_at_ms,
             } => {
                 <i32>::sse_encode(5, serializer);
                 <String>::sse_encode(id, serializer);
                 <u64>::sse_encode(seq, serializer);
                 <Option<String>>::sse_encode(turn_id, serializer);
+                <Option<String>>::sse_encode(entity_id, serializer);
                 <String>::sse_encode(scope, serializer);
                 <String>::sse_encode(state, serializer);
                 <String>::sse_encode(transport, serializer);
                 <Option<String>>::sse_encode(fallback_transport, serializer);
+                <Option<String>>::sse_encode(target, serializer);
+                <Option<String>>::sse_encode(code, serializer);
                 <u32>::sse_encode(attempt, serializer);
                 <u32>::sse_encode(max_attempts, serializer);
                 <bool>::sse_encode(recoverable, serializer);
+                <Option<String>>::sse_encode(reason_kind, serializer);
                 <Option<String>>::sse_encode(reason, serializer);
                 <Option<crate::api::studio::types::presentation::BridgeResourceContentRef>>::sse_encode(reason_ref, serializer);
                 <Option<u64>>::sse_encode(duration_ms, serializer);
+                <bool>::sse_encode(incident_resolved, serializer);
+                <Option<i64>>::sse_encode(disconnected_at_ms, serializer);
+                <Option<u32>>::sse_encode(disconnect_attempt, serializer);
+                <Option<i64>>::sse_encode(reconnected_at_ms, serializer);
                 <Option<i64>>::sse_encode(occurred_at_ms, serializer);
             }
             crate::api::studio::types::presentation::BridgeTimelineItem::TurnOutcome {

@@ -518,7 +518,7 @@ async fn websocket_only_budget_exhaustion_keeps_last_typed_cause_and_failed_obse
         "failed 5"
     );
     assert_eq!(
-        progress.observation().recovery.unwrap().phase,
+        progress.observation().recovery.as_ref().unwrap().phase,
         pl_model_types::model::ModelRecoveryPhase::Exhausted
     );
     assert_eq!(fixture.finish().await.unwrap().len(), 6);

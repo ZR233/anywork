@@ -141,6 +141,10 @@ sealed class BridgeLiveStatusPhase with _$BridgeLiveStatusPhase {
     BigInt? retryAfterMs,
     required int attempt,
     required int maxAttempts,
+    String? transport,
+    String? fallbackTransport,
+    String? reasonKind,
+    PlatformInt64? startedAtMs,
   }) = BridgeLiveStatusPhase_Reconnecting;
   const factory BridgeLiveStatusPhase.stopping({PlatformInt64? startedAtMs}) =
       BridgeLiveStatusPhase_Stopping;
@@ -519,16 +523,24 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
     required String id,
     required BigInt seq,
     String? turnId,
+    String? entityId,
     required String scope,
     required String state,
     required String transport,
     String? fallbackTransport,
+    String? target,
+    String? code,
     required int attempt,
     required int maxAttempts,
     required bool recoverable,
+    String? reasonKind,
     String? reason,
     BridgeResourceContentRef? reasonRef,
     BigInt? durationMs,
+    required bool incidentResolved,
+    PlatformInt64? disconnectedAtMs,
+    int? disconnectAttempt,
+    PlatformInt64? reconnectedAtMs,
     PlatformInt64? occurredAtMs,
   }) = BridgeTimelineItem_ConnectionNotice;
   const factory BridgeTimelineItem.turnOutcome({

@@ -3,8 +3,9 @@ use std::sync::Arc;
 use any_agent::{
     model::presentation::{PresentationPart, presentation_item_id, presentation_prefix},
     model::{
-        ModelProgress, ModelProgressSender, ModelRecoveryPhase, ModelTextChannel, ObservedItemKind,
-        ObservedPart, ObservedPartIdentity, ObservedPartKind, ProviderPartIdentity,
+        ModelConnectionReasonKind, ModelProgress, ModelProgressSender, ModelRecoveryMeta,
+        ModelRecoveryPhase, ModelTextChannel, ObservedItemKind, ObservedPart, ObservedPartIdentity,
+        ObservedPartKind, ProviderPartIdentity,
     },
 };
 
@@ -26,21 +27,35 @@ fn latest_snapshot_retains_failed_boundary_and_shared_content_for_a_slow_observe
     sender.charge_output(11).unwrap();
     let held = sender.latest();
     sender
-        .stage_recovery(
+        .stage_recovery_with_meta(
             5,
             1,
             Arc::from("connection interrupted"),
             None,
             ModelRecoveryPhase::Repairing,
+            ModelRecoveryMeta {
+                transport: Some("ws".into()),
+                fallback_transport: Some("http".into()),
+                reason_kind: Some(ModelConnectionReasonKind::ConnectionReset),
+                started_at_ms: Some(1_700_000_000_000),
+                retry_after_ms: Some(1_500),
+            },
         )
         .unwrap();
     let repairing = sender.latest();
     assert_eq!(repairing.observation().generation, 0);
     assert_eq!(repairing.observation().failed.len(), 1);
+    let recovery = repairing.observation().recovery.as_ref().unwrap();
+    assert_eq!(recovery.phase, ModelRecoveryPhase::Repairing);
+    assert_eq!(recovery.transport.as_deref(), Some("ws"));
+    assert_eq!(recovery.fallback_transport.as_deref(), Some("http"));
     assert_eq!(
-        repairing.observation().recovery.unwrap().phase,
-        ModelRecoveryPhase::Repairing
+        recovery.reason_kind,
+        Some(ModelConnectionReasonKind::ConnectionReset)
     );
+    assert_eq!(recovery.started_at_ms, Some(1_700_000_000_000));
+    assert_eq!(recovery.message.as_deref(), Some("connection interrupted"));
+    assert_eq!(recovery.retry_after_ms, Some(1_500));
     sender.finish_recovery(ModelRecoveryPhase::Waiting);
     assert_eq!(sender.latest().observation().generation, 0);
     assert_eq!(sender.latest().observation().failed.len(), 1);
@@ -67,7 +82,7 @@ fn latest_snapshot_retains_failed_boundary_and_shared_content_for_a_slow_observe
         "retry must not reset the shared quota"
     );
     assert_eq!(
-        latest.observation().recovery.unwrap().phase,
+        latest.observation().recovery.as_ref().unwrap().phase,
         ModelRecoveryPhase::Recovered
     );
     let stored: ModelProgress =
@@ -118,7 +133,7 @@ fn preparation_retries_share_the_budget_without_creating_inference_generations()
     let latest = sender.latest();
     let observation = latest.observation();
     assert_eq!(observation.generation, 1);
-    assert_eq!(observation.recovery.unwrap().retry, 4);
+    assert_eq!(observation.recovery.as_ref().unwrap().retry, 4);
     assert_eq!(observation.failed.len(), 4);
     let original = &observation.failed[2];
     assert!(!original.preparation);

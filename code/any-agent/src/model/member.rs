@@ -83,7 +83,7 @@ pub(crate) struct AdmittedMembers {
         std::collections::BTreeMap<(u32, String), (OpaquePayload, Option<MemberCharge>)>,
     pub(crate) started: std::collections::BTreeMap<(u32, StartedKey), AdmittedPart>,
     pub(crate) connections:
-        std::collections::BTreeMap<(u32, u8, u32), (ModelConnectionEvent, Option<MemberCharge>)>,
+        std::collections::BTreeMap<(u32, u32, u8, u32), (ModelConnectionEvent, Option<MemberCharge>)>,
 }
 
 #[derive(Debug)]
@@ -426,12 +426,14 @@ impl MemberAdmissionSender {
             turn_id: self.turn_id.to_string(),
             attempt_id: self.attempt_id.to_string(),
             generation,
+            incident_id: fact.incident_id,
             kind: fact.kind,
             transport: fact.transport,
             fallback_transport: fact.fallback_transport,
             retry: fact.retry,
             max_retries: fact.max_retries,
             recoverable: fact.recoverable,
+            reason_kind: fact.reason_kind,
             reason: fact.reason,
             duration_ms: fact.duration_ms,
         };
@@ -446,7 +448,7 @@ impl MemberAdmissionSender {
             + std::mem::size_of::<ModelMemberAdmission>()
             + std::mem::size_of::<ModelConnectionEvent>()
             + 128) as u64;
-        let key = (generation, event.kind as u8, event.retry);
+        let key = (generation, event.incident_id, event.kind as u8, event.retry);
         let duplicate = self
             .registry
             .0

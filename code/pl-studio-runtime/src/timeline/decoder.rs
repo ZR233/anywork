@@ -74,6 +74,9 @@ pub(crate) fn decode_boundary_content(
         || envelope.item_type == "connection"
     {
         let data = &envelope.data;
+        let entity_id = (!envelope.meta.entity_id.is_empty())
+            .then(|| envelope.meta.entity_id.clone())
+            .or_else(|| record.entity_id.clone());
         let scope = data
             .get("scope")
             .and_then(|v| v.as_str())
@@ -87,10 +90,18 @@ pub(crate) fn decode_boundary_content(
         let transport = data
             .get("transport")
             .and_then(|v| v.as_str())
-            .unwrap_or("http")
+            .unwrap_or("")
             .to_owned();
         let fallback_transport = data
             .get("fallbackTransport")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let target = data
+            .get("target")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let code = data
+            .get("code")
             .and_then(|v| v.as_str())
             .map(str::to_owned);
         let attempt = data.get("attempt").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
@@ -102,6 +113,10 @@ pub(crate) fn decode_boundary_content(
             .get("recoverable")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let reason_kind = data
+            .get("reasonKind")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
         let reason = data
             .get("reason")
             .and_then(|v| v.as_str())
@@ -111,16 +126,24 @@ pub(crate) fn decode_boundary_content(
             id,
             seq: record.seq,
             turn_id,
+            entity_id,
             scope,
             state,
             transport,
             fallback_transport,
+            target,
+            code,
             attempt,
             max_attempts,
             recoverable,
+            reason_kind,
             reason,
             reason_ref: serde_json::from_value(data["reason"].clone()).ok(),
             duration_ms,
+            incident_resolved: false,
+            disconnected_at_ms: None,
+            disconnect_attempt: None,
+            reconnected_at_ms: None,
             occurred_at_ms,
         };
     }
@@ -355,6 +378,102 @@ pub(crate) fn decode_boundary_content(
         record,
         format!("unhandled timeline boundary kind {}", record.kind.as_str()),
     )
+}
+
+/// Folds an adjacent matching `disconnected` + `reconnected` boundary pair that share the same
+/// non-empty `entity_id` into one resolved incident item in place.
+pub(super) fn try_pair_connection_notice(prev: &mut TimelineItem, next: &TimelineItem) -> bool {
+    let TimelineItem::ConnectionNotice {
+        entity_id: Some(prev_eid),
+        state: prev_state,
+        transport: prev_transport,
+        fallback_transport: prev_fallback,
+        target: prev_target,
+        code: prev_code,
+        attempt: prev_attempt,
+        max_attempts: prev_max_attempts,
+        recoverable: prev_recoverable,
+        reason_kind: prev_reason_kind,
+        reason: prev_reason,
+        reason_ref: prev_reason_ref,
+        duration_ms: prev_duration_ms,
+        incident_resolved: prev_resolved,
+        disconnected_at_ms: prev_disconnected_at,
+        disconnect_attempt: prev_disconnect_attempt,
+        reconnected_at_ms: prev_reconnected_at,
+        occurred_at_ms: prev_occurred_at,
+        ..
+    } = prev
+    else {
+        return false;
+    };
+    let TimelineItem::ConnectionNotice {
+        entity_id: Some(next_eid),
+        state: next_state,
+        transport: next_transport,
+        fallback_transport: next_fallback,
+        target: next_target,
+        code: next_code,
+        attempt: next_attempt,
+        max_attempts: next_max_attempts,
+        reason_kind: next_reason_kind,
+        reason: next_reason,
+        reason_ref: next_reason_ref,
+        duration_ms: next_duration_ms,
+        occurred_at_ms: next_occurred_at,
+        ..
+    } = next
+    else {
+        return false;
+    };
+    if *prev_resolved
+        || prev_state != "disconnected"
+        || next_state != "reconnected"
+        || prev_eid.is_empty()
+        || prev_eid != next_eid
+    {
+        return false;
+    }
+
+    let disconnected_at = *prev_occurred_at;
+    let reconnected_at = *next_occurred_at;
+    *prev_disconnected_at = disconnected_at;
+    *prev_reconnected_at = reconnected_at;
+    *prev_disconnect_attempt = Some(*prev_attempt);
+    *prev_state = "reconnected".to_owned();
+    *prev_resolved = true;
+    *prev_recoverable = true;
+    *prev_attempt = (*next_attempt).max(*prev_attempt);
+    *prev_max_attempts = (*next_max_attempts).max(*prev_max_attempts);
+    if prev_transport.is_empty() && !next_transport.is_empty() {
+        *prev_transport = next_transport.clone();
+    }
+    if next_fallback.is_some() {
+        *prev_fallback = next_fallback.clone();
+    }
+    if prev_target.is_none() {
+        *prev_target = next_target.clone();
+    }
+    if prev_code.is_none() {
+        *prev_code = next_code.clone();
+    }
+    if prev_reason_kind.is_none() {
+        *prev_reason_kind = next_reason_kind.clone();
+    }
+    if prev_reason.is_none() {
+        *prev_reason = next_reason.clone();
+    }
+    if prev_reason_ref.is_none() {
+        *prev_reason_ref = next_reason_ref.clone();
+    }
+    *prev_duration_ms = (*next_duration_ms).or(*prev_duration_ms).or_else(|| {
+        match (disconnected_at, reconnected_at) {
+            (Some(a), Some(b)) if b >= a => u64::try_from(b - a).ok(),
+            _ => None,
+        }
+    });
+    *prev_occurred_at = reconnected_at.or(disconnected_at);
+    true
 }
 
 #[must_use]

@@ -8966,4 +8966,135 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get statisticsViewRecords => '记录';
+
+  @override
+  String get timelineConnectionModelIncidentRecovered => '模型连接已中断并恢复';
+
+  @override
+  String get timelineConnectionModelReconnecting => '模型连接中断，正在重连';
+
+  @override
+  String get timelineConnectionSshIncidentRecovered => 'SSH 连接已中断并恢复';
+
+  @override
+  String get timelineConnectionGenericIncidentRecovered => '连接已中断并恢复';
+
+  @override
+  String get timelineConnectionReasonConnectionLimit => 'WebSocket 连接已达时长上限';
+
+  @override
+  String get timelineConnectionReasonTimeout => '连接超时';
+
+  @override
+  String get timelineConnectionReasonReset => '对端断开或连接重置';
+
+  @override
+  String get timelineConnectionReasonServiceUnavailable => '上游服务暂不可用';
+
+  @override
+  String get timelineConnectionReasonPartialStream => '响应流提前结束';
+
+  @override
+  String get timelineConnectionReasonTransportError => '网络传输异常';
+
+  @override
+  String get timelineConnectionReasonSshDisconnected => 'SSH 隧道连接断开';
+
+  @override
+  String get timelineConnectionReasonSshFailed => 'SSH 连接建立失败';
+
+  @override
+  String timelineConnectionPillRetryCount(int count) {
+    return '$count 次重试';
+  }
+
+  @override
+  String timelineConnectionPillAttemptProgress(int attempt, int max) {
+    return '第 $attempt/$max 次重连';
+  }
+
+  @override
+  String get timelineConnectionPillRecoverable => '自动重连中';
+
+  @override
+  String get timelineConnectionPillUnrecoverable => '重连失败';
+
+  @override
+  String timelineConnectionDurationSeconds(String seconds) {
+    return '$seconds 秒';
+  }
+
+  @override
+  String timelineConnectionDurationMinutesSeconds(int minutes, String seconds) {
+    return '$minutes 分 $seconds 秒';
+  }
+
+  @override
+  String get timelineConnectionDetailsToggle => '连接详情';
+
+  @override
+  String get timelineConnectionFieldScope => '范围';
+
+  @override
+  String get timelineConnectionFieldTransport => '传输通道';
+
+  @override
+  String get timelineConnectionFieldAttempts => '重试情况';
+
+  @override
+  String get timelineConnectionFieldDuration => '耗时';
+
+  @override
+  String get timelineConnectionFieldTarget => '目标主机';
+
+  @override
+  String get timelineConnectionFieldCode => '错误代码';
+
+  @override
+  String get timelineConnectionFieldStatus => '当前状态';
+
+  @override
+  String get timelineConnectionScopeModel => '模型推理通道';
+
+  @override
+  String get timelineConnectionScopeSsh => 'SSH 远程隧道';
+
+  @override
+  String get timelineConnectionScopeGeneric => '网络连接';
+
+  @override
+  String get timelineConnectionStatusRecovered => '已自动恢复并继续';
+
+  @override
+  String get timelineConnectionStatusRetrying => '等待自动重连';
+
+  @override
+  String get timelineConnectionStatusFailed => '已中断（未恢复）';
+
+  @override
+  String get timelineConnectionTraceTitle => '过程记录';
+
+  @override
+  String get timelineConnectionRawDiagnostic => '原始诊断信息';
+
+  @override
+  String get timelineConnectionCopyDiagnostic => '复制诊断信息';
+
+  @override
+  String timelineConnectionAttemptSummary(int attempt, int max) {
+    return '第 $attempt 次（上限 $max 次）';
+  }
+
+  @override
+  String timelineConnectionAttemptSingle(int attempt) {
+    return '第 $attempt 次';
+  }
+
+  @override
+  String get liveStatusModelReconnectingTitle => '模型连接中断，正在重连';
+
+  @override
+  String liveStatusRetryLimitHint(int max) {
+    return '自动重连中（上限 $max 次）';
+  }
 }

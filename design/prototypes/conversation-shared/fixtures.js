@@ -966,6 +966,105 @@
     ];
   }
 
+  function reconnectHistory() {
+    return [
+      {
+        id: 'conn-hist-user-1',
+        kind: 'user',
+        author: '你',
+        text: '请检查 WebSocket 长连接达到 60 分钟上限并自动切回 HTTP 的历史记录展示效果。',
+        time: '14:02'
+      },
+      {
+        id: 'conn-hist-group-1',
+        kind: 'workGroup',
+        status: 'completed',
+        elapsed: 14,
+        summary: '检查连接状态持久化与传输切换链路',
+        members: [
+          {
+            id: 'conn-hist-m1',
+            kind: 'read',
+            title: '读取文件',
+            target: 'recovery.rs',
+            status: 'completed',
+            elapsed: 1,
+            path: 'code/model-protocols/pl-model-runtime/src/runtime/invocation/recovery.rs'
+          }
+        ]
+      },
+      {
+        id: 'conn-hist-ws-http',
+        kind: 'connection',
+        outcome: 'recovered',
+        title: '模型连接已中断并恢复',
+        reasonSummary: 'WebSocket 连接已达时长上限',
+        pills: ['WS → HTTP', '1 次重试', '1.8 秒'],
+        details: [
+          { label: '范围', value: '模型推理通道' },
+          { label: '传输通道', value: 'WS → HTTP', mono: true },
+          { label: '重试情况', value: '第 1 次（上限 5 次）' },
+          { label: '耗时', value: '1.8 秒' },
+          { label: '当前状态', value: '已自动恢复并继续' }
+        ],
+        traceSteps: [
+          { title: '模型连接已断开', meta: 'WS · 第 1 次（上限 5 次）· WebSocket 连接已达时长上限', time: '14:02:18' },
+          { title: '模型连接已恢复', meta: 'WS → HTTP · 1.8 秒', time: '14:02:20' }
+        ],
+        rawDiagnostic: 'Responses websocket connection limit reached (60 minutes). Create a new websocket connection to continue.'
+      },
+      {
+        id: 'conn-hist-assistant-1',
+        kind: 'assistant',
+        author: '糊来帮',
+        text: '同一 `entity_id` 下紧邻发生的断开与恢复已收敛为单行紧凑连接摘要；当中间夹有其它对话或工作区时（如远程 SSH 隧道），仍保持发生与恢复两条独立时序行：'
+      },
+      {
+        id: 'conn-hist-ssh-disc',
+        kind: 'connection',
+        outcome: 'reconnecting',
+        title: 'SSH 连接已断开',
+        reasonSummary: 'SSH 隧道连接断开',
+        pills: ['SSH', '自动重连中'],
+        details: [
+          { label: '范围', value: 'SSH 远程隧道' },
+          { label: '目标主机', value: 'runner@10.3.10.194', mono: true },
+          { label: '当前状态', value: '等待自动重连' }
+        ],
+        rawDiagnostic: 'SSH channel closed unexpectedly (exit-status missing)'
+      },
+      {
+        id: 'conn-hist-ssh-reconn',
+        kind: 'connection',
+        outcome: 'recovered',
+        title: 'SSH 连接已恢复',
+        pills: ['SSH', '4.2 秒'],
+        details: [
+          { label: '范围', value: 'SSH 远程隧道' },
+          { label: '目标主机', value: 'runner@10.3.10.194', mono: true },
+          { label: '耗时', value: '4.2 秒' },
+          { label: '当前状态', value: '已自动恢复并继续' }
+        ]
+      },
+      {
+        id: 'conn-hist-failed',
+        kind: 'connection',
+        outcome: 'disconnected',
+        title: '模型连接已断开',
+        reasonSummary: '上游服务暂不可用',
+        pills: ['WS', '第 5/5 次重连'],
+        details: [
+          { label: '范围', value: '模型推理通道' },
+          { label: '传输通道', value: 'WS', mono: true },
+          { label: '重试情况', value: '第 5 次（上限 5 次）' },
+          { label: '错误代码', value: '503', mono: true },
+          { label: '当前状态', value: '已中断（未恢复）' }
+        ],
+        rawDiagnostic: 'HTTP 503 Service Unavailable after 5 retry attempts (upstream overloaded).'
+      }
+    ];
+  }
+
   const questions = {
     id: 'questions', kind: 'questions', title: '确认两个实现细节', index: 0,
     questions: [
@@ -1337,7 +1436,7 @@
       stage: 'session',
       live: 'reconnecting',
       label: '状态栏 · 连接重连中',
-      hint: '模型或同步通道断开时切换为独立 Reconnecting 单卡，显示尝试次数与倒计时，脱离进程不同时占位。'
+      hint: '模型或同步通道断开时切换为独立 Reconnecting 单卡，显示尝试次数、传输通道与可展开诊断详情，脱离进程不同时占位。'
     },
     {
       id: 'stopping-status',
@@ -1354,6 +1453,20 @@
       live: 'storageBlocked',
       label: '状态栏 · 存储阻塞告警',
       hint: '非运行状态下按权威存储标志呈现单行存储恢复/阻塞提示。'
+    },
+    {
+      id: 'reconnect-live',
+      group: 'timeline',
+      stage: 'session',
+      label: '状态栏 · 模型连接中断与自动重连',
+      hint: '模型重试阶段复用 34px 固定状态栏顶行：琥珀色圆形进度 + 本地化标题 + 第 1/5 次重连 / WS 胶囊 + 简明原因 + 实时计时；原始英文报错收敛在可点击展开的详情面板内。'
+    },
+    {
+      id: 'reconnect-history',
+      group: 'timeline',
+      stage: 'session',
+      label: '时间线 · 紧邻配对重连摘要与失败高亮',
+      hint: '主时间线按照 Plan B 将紧邻同故障 entity_id 的断开与恢复收敛为单行紧凑条（WS → HTTP / 重试次数 / 耗时），未恢复断连以左侧 3px 错误竖条与低饱和底色突出，展开可查看双列明细、过程记录与一键复制原始诊断。'
     },
     {
       id: 'questions',
@@ -1463,6 +1576,7 @@
     group,
     history,
     readImagesHistory,
+    reconnectHistory,
     childHistory,
     questions,
     scenarioGroups,

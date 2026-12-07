@@ -4709,5 +4709,102 @@
   "statisticsPerfTotalSamples": "Total samples",
   "statisticsPerfTotalOutputTokens": "Total output tokens",
   "statisticsPerfAverageThroughput": "Average throughput",
-  "statisticsViewRecords": "Records"
+  "statisticsViewRecords": "Records",
+  "timelineConnectionModelIncidentRecovered": "Model connection interrupted & restored",
+  "timelineConnectionModelReconnecting": "Model connection interrupted, retrying",
+  "timelineConnectionSshIncidentRecovered": "SSH connection interrupted & restored",
+  "timelineConnectionGenericIncidentRecovered": "Connection interrupted & restored",
+  "timelineConnectionReasonConnectionLimit": "WebSocket session duration limit reached",
+  "timelineConnectionReasonTimeout": "Connection timed out",
+  "timelineConnectionReasonReset": "Connection interrupted or reset by peer",
+  "timelineConnectionReasonServiceUnavailable": "Upstream service temporarily unavailable",
+  "timelineConnectionReasonPartialStream": "Stream ended unexpectedly",
+  "timelineConnectionReasonTransportError": "Network transport error",
+  "timelineConnectionReasonSshDisconnected": "SSH tunnel disconnected",
+  "timelineConnectionReasonSshFailed": "SSH connection establishment failed",
+  "timelineConnectionPillRetryCount": "{count, plural, =1{1 retry} other{{count} retries}}",
+  "@timelineConnectionPillRetryCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "timelineConnectionPillAttemptProgress": "Retry {attempt}/{max}",
+  "@timelineConnectionPillAttemptProgress": {
+    "placeholders": {
+      "attempt": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "timelineConnectionPillRecoverable": "Auto-reconnecting",
+  "timelineConnectionPillUnrecoverable": "Recovery failed",
+  "timelineConnectionDurationSeconds": "{seconds}s",
+  "@timelineConnectionDurationSeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "String"
+      }
+    }
+  },
+  "timelineConnectionDurationMinutesSeconds": "{minutes}m {seconds}s",
+  "@timelineConnectionDurationMinutesSeconds": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      },
+      "seconds": {
+        "type": "String"
+      }
+    }
+  },
+  "timelineConnectionDetailsToggle": "Connection details",
+  "timelineConnectionFieldScope": "Scope",
+  "timelineConnectionFieldTransport": "Transport",
+  "timelineConnectionFieldAttempts": "Attempts",
+  "timelineConnectionFieldDuration": "Duration",
+  "timelineConnectionFieldTarget": "Target",
+  "timelineConnectionFieldCode": "Error code",
+  "timelineConnectionFieldStatus": "Status",
+  "timelineConnectionScopeModel": "Model inference channel",
+  "timelineConnectionScopeSsh": "SSH remote tunnel",
+  "timelineConnectionScopeGeneric": "Network connection",
+  "timelineConnectionStatusRecovered": "Recovered and continued",
+  "timelineConnectionStatusRetrying": "Recovering automatically",
+  "timelineConnectionStatusFailed": "Disconnected (not recovered)",
+  "timelineConnectionTraceTitle": "Event trace",
+  "timelineConnectionRawDiagnostic": "Raw diagnostic",
+  "timelineConnectionCopyDiagnostic": "Copy diagnostic",
+  "timelineConnectionAttemptSummary": "Attempt {attempt} / {max}",
+  "@timelineConnectionAttemptSummary": {
+    "placeholders": {
+      "attempt": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "timelineConnectionAttemptSingle": "Attempt {attempt}",
+  "@timelineConnectionAttemptSingle": {
+    "placeholders": {
+      "attempt": {
+        "type": "int"
+      }
+    }
+  },
+  "liveStatusModelReconnectingTitle": "Model connection interrupted, reconnecting",
+  "liveStatusRetryLimitHint": "Auto-reconnecting (max {max} attempts)",
+  "@liveStatusRetryLimitHint": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  }
 }

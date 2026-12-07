@@ -9464,4 +9464,153 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get statisticsViewRecords => 'Records';
+
+  @override
+  String get timelineConnectionModelIncidentRecovered =>
+      'Model connection interrupted & restored';
+
+  @override
+  String get timelineConnectionModelReconnecting =>
+      'Model connection interrupted, retrying';
+
+  @override
+  String get timelineConnectionSshIncidentRecovered =>
+      'SSH connection interrupted & restored';
+
+  @override
+  String get timelineConnectionGenericIncidentRecovered =>
+      'Connection interrupted & restored';
+
+  @override
+  String get timelineConnectionReasonConnectionLimit =>
+      'WebSocket session duration limit reached';
+
+  @override
+  String get timelineConnectionReasonTimeout => 'Connection timed out';
+
+  @override
+  String get timelineConnectionReasonReset =>
+      'Connection interrupted or reset by peer';
+
+  @override
+  String get timelineConnectionReasonServiceUnavailable =>
+      'Upstream service temporarily unavailable';
+
+  @override
+  String get timelineConnectionReasonPartialStream =>
+      'Stream ended unexpectedly';
+
+  @override
+  String get timelineConnectionReasonTransportError =>
+      'Network transport error';
+
+  @override
+  String get timelineConnectionReasonSshDisconnected =>
+      'SSH tunnel disconnected';
+
+  @override
+  String get timelineConnectionReasonSshFailed =>
+      'SSH connection establishment failed';
+
+  @override
+  String timelineConnectionPillRetryCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count retries',
+      one: '1 retry',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String timelineConnectionPillAttemptProgress(int attempt, int max) {
+    return 'Retry $attempt/$max';
+  }
+
+  @override
+  String get timelineConnectionPillRecoverable => 'Auto-reconnecting';
+
+  @override
+  String get timelineConnectionPillUnrecoverable => 'Recovery failed';
+
+  @override
+  String timelineConnectionDurationSeconds(String seconds) {
+    return '${seconds}s';
+  }
+
+  @override
+  String timelineConnectionDurationMinutesSeconds(int minutes, String seconds) {
+    return '${minutes}m ${seconds}s';
+  }
+
+  @override
+  String get timelineConnectionDetailsToggle => 'Connection details';
+
+  @override
+  String get timelineConnectionFieldScope => 'Scope';
+
+  @override
+  String get timelineConnectionFieldTransport => 'Transport';
+
+  @override
+  String get timelineConnectionFieldAttempts => 'Attempts';
+
+  @override
+  String get timelineConnectionFieldDuration => 'Duration';
+
+  @override
+  String get timelineConnectionFieldTarget => 'Target';
+
+  @override
+  String get timelineConnectionFieldCode => 'Error code';
+
+  @override
+  String get timelineConnectionFieldStatus => 'Status';
+
+  @override
+  String get timelineConnectionScopeModel => 'Model inference channel';
+
+  @override
+  String get timelineConnectionScopeSsh => 'SSH remote tunnel';
+
+  @override
+  String get timelineConnectionScopeGeneric => 'Network connection';
+
+  @override
+  String get timelineConnectionStatusRecovered => 'Recovered and continued';
+
+  @override
+  String get timelineConnectionStatusRetrying => 'Recovering automatically';
+
+  @override
+  String get timelineConnectionStatusFailed => 'Disconnected (not recovered)';
+
+  @override
+  String get timelineConnectionTraceTitle => 'Event trace';
+
+  @override
+  String get timelineConnectionRawDiagnostic => 'Raw diagnostic';
+
+  @override
+  String get timelineConnectionCopyDiagnostic => 'Copy diagnostic';
+
+  @override
+  String timelineConnectionAttemptSummary(int attempt, int max) {
+    return 'Attempt $attempt / $max';
+  }
+
+  @override
+  String timelineConnectionAttemptSingle(int attempt) {
+    return 'Attempt $attempt';
+  }
+
+  @override
+  String get liveStatusModelReconnectingTitle =>
+      'Model connection interrupted, reconnecting';
+
+  @override
+  String liveStatusRetryLimitHint(int max) {
+    return 'Auto-reconnecting (max $max attempts)';
+  }
 }

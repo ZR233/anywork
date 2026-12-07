@@ -1001,14 +1001,14 @@ return stopping(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  idle,TResult Function( List<BridgeWorkGroupMember> items,  String? reasoningPreview,  PlatformInt64? startedAtMs)?  working,TResult Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)?  streamingText,TResult Function( bool manual,  PlatformInt64? startedAtMs)?  compacting,TResult Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts)?  reconnecting,TResult Function( PlatformInt64? startedAtMs)?  stopping,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  idle,TResult Function( List<BridgeWorkGroupMember> items,  String? reasoningPreview,  PlatformInt64? startedAtMs)?  working,TResult Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)?  streamingText,TResult Function( bool manual,  PlatformInt64? startedAtMs)?  compacting,TResult Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts,  String? transport,  String? fallbackTransport,  String? reasonKind,  PlatformInt64? startedAtMs)?  reconnecting,TResult Function( PlatformInt64? startedAtMs)?  stopping,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeLiveStatusPhase_Idle() when idle != null:
 return idle();case BridgeLiveStatusPhase_Working() when working != null:
 return working(_that.items,_that.reasoningPreview,_that.startedAtMs);case BridgeLiveStatusPhase_StreamingText() when streamingText != null:
 return streamingText(_that.attemptId,_that.itemId,_that.text,_that.startedAtMs);case BridgeLiveStatusPhase_Compacting() when compacting != null:
 return compacting(_that.manual,_that.startedAtMs);case BridgeLiveStatusPhase_Reconnecting() when reconnecting != null:
-return reconnecting(_that.attemptId,_that.message,_that.retryAfterMs,_that.attempt,_that.maxAttempts);case BridgeLiveStatusPhase_Stopping() when stopping != null:
+return reconnecting(_that.attemptId,_that.message,_that.retryAfterMs,_that.attempt,_that.maxAttempts,_that.transport,_that.fallbackTransport,_that.reasonKind,_that.startedAtMs);case BridgeLiveStatusPhase_Stopping() when stopping != null:
 return stopping(_that.startedAtMs);case _:
   return orElse();
 
@@ -1027,14 +1027,14 @@ return stopping(_that.startedAtMs);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  idle,required TResult Function( List<BridgeWorkGroupMember> items,  String? reasoningPreview,  PlatformInt64? startedAtMs)  working,required TResult Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)  streamingText,required TResult Function( bool manual,  PlatformInt64? startedAtMs)  compacting,required TResult Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts)  reconnecting,required TResult Function( PlatformInt64? startedAtMs)  stopping,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  idle,required TResult Function( List<BridgeWorkGroupMember> items,  String? reasoningPreview,  PlatformInt64? startedAtMs)  working,required TResult Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)  streamingText,required TResult Function( bool manual,  PlatformInt64? startedAtMs)  compacting,required TResult Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts,  String? transport,  String? fallbackTransport,  String? reasonKind,  PlatformInt64? startedAtMs)  reconnecting,required TResult Function( PlatformInt64? startedAtMs)  stopping,}) {final _that = this;
 switch (_that) {
 case BridgeLiveStatusPhase_Idle():
 return idle();case BridgeLiveStatusPhase_Working():
 return working(_that.items,_that.reasoningPreview,_that.startedAtMs);case BridgeLiveStatusPhase_StreamingText():
 return streamingText(_that.attemptId,_that.itemId,_that.text,_that.startedAtMs);case BridgeLiveStatusPhase_Compacting():
 return compacting(_that.manual,_that.startedAtMs);case BridgeLiveStatusPhase_Reconnecting():
-return reconnecting(_that.attemptId,_that.message,_that.retryAfterMs,_that.attempt,_that.maxAttempts);case BridgeLiveStatusPhase_Stopping():
+return reconnecting(_that.attemptId,_that.message,_that.retryAfterMs,_that.attempt,_that.maxAttempts,_that.transport,_that.fallbackTransport,_that.reasonKind,_that.startedAtMs);case BridgeLiveStatusPhase_Stopping():
 return stopping(_that.startedAtMs);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -1049,14 +1049,14 @@ return stopping(_that.startedAtMs);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  idle,TResult? Function( List<BridgeWorkGroupMember> items,  String? reasoningPreview,  PlatformInt64? startedAtMs)?  working,TResult? Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)?  streamingText,TResult? Function( bool manual,  PlatformInt64? startedAtMs)?  compacting,TResult? Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts)?  reconnecting,TResult? Function( PlatformInt64? startedAtMs)?  stopping,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  idle,TResult? Function( List<BridgeWorkGroupMember> items,  String? reasoningPreview,  PlatformInt64? startedAtMs)?  working,TResult? Function( String attemptId,  String itemId,  String text,  PlatformInt64? startedAtMs)?  streamingText,TResult? Function( bool manual,  PlatformInt64? startedAtMs)?  compacting,TResult? Function( String attemptId,  String message,  BigInt? retryAfterMs,  int attempt,  int maxAttempts,  String? transport,  String? fallbackTransport,  String? reasonKind,  PlatformInt64? startedAtMs)?  reconnecting,TResult? Function( PlatformInt64? startedAtMs)?  stopping,}) {final _that = this;
 switch (_that) {
 case BridgeLiveStatusPhase_Idle() when idle != null:
 return idle();case BridgeLiveStatusPhase_Working() when working != null:
 return working(_that.items,_that.reasoningPreview,_that.startedAtMs);case BridgeLiveStatusPhase_StreamingText() when streamingText != null:
 return streamingText(_that.attemptId,_that.itemId,_that.text,_that.startedAtMs);case BridgeLiveStatusPhase_Compacting() when compacting != null:
 return compacting(_that.manual,_that.startedAtMs);case BridgeLiveStatusPhase_Reconnecting() when reconnecting != null:
-return reconnecting(_that.attemptId,_that.message,_that.retryAfterMs,_that.attempt,_that.maxAttempts);case BridgeLiveStatusPhase_Stopping() when stopping != null:
+return reconnecting(_that.attemptId,_that.message,_that.retryAfterMs,_that.attempt,_that.maxAttempts,_that.transport,_that.fallbackTransport,_that.reasonKind,_that.startedAtMs);case BridgeLiveStatusPhase_Stopping() when stopping != null:
 return stopping(_that.startedAtMs);case _:
   return null;
 
@@ -1323,7 +1323,7 @@ as PlatformInt64?,
 
 
 class BridgeLiveStatusPhase_Reconnecting extends BridgeLiveStatusPhase {
-  const BridgeLiveStatusPhase_Reconnecting({required this.attemptId, required this.message, this.retryAfterMs, required this.attempt, required this.maxAttempts}): super._();
+  const BridgeLiveStatusPhase_Reconnecting({required this.attemptId, required this.message, this.retryAfterMs, required this.attempt, required this.maxAttempts, this.transport, this.fallbackTransport, this.reasonKind, this.startedAtMs}): super._();
 
 
  final  String attemptId;
@@ -1331,6 +1331,10 @@ class BridgeLiveStatusPhase_Reconnecting extends BridgeLiveStatusPhase {
  final  BigInt? retryAfterMs;
  final  int attempt;
  final  int maxAttempts;
+ final  String? transport;
+ final  String? fallbackTransport;
+ final  String? reasonKind;
+ final  PlatformInt64? startedAtMs;
 
 /// Create a copy of BridgeLiveStatusPhase
 /// with the given fields replaced by the non-null parameter values.
@@ -1342,18 +1346,18 @@ $BridgeLiveStatusPhase_ReconnectingCopyWith<BridgeLiveStatusPhase_Reconnecting> 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeLiveStatusPhase_Reconnecting&&(identical(other.attemptId, attemptId) || other.attemptId == attemptId)&&(identical(other.message, message) || other.message == message)&&(identical(other.retryAfterMs, retryAfterMs) || other.retryAfterMs == retryAfterMs)&&(identical(other.attempt, attempt) || other.attempt == attempt)&&(identical(other.maxAttempts, maxAttempts) || other.maxAttempts == maxAttempts));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeLiveStatusPhase_Reconnecting&&(identical(other.attemptId, attemptId) || other.attemptId == attemptId)&&(identical(other.message, message) || other.message == message)&&(identical(other.retryAfterMs, retryAfterMs) || other.retryAfterMs == retryAfterMs)&&(identical(other.attempt, attempt) || other.attempt == attempt)&&(identical(other.maxAttempts, maxAttempts) || other.maxAttempts == maxAttempts)&&(identical(other.transport, transport) || other.transport == transport)&&(identical(other.fallbackTransport, fallbackTransport) || other.fallbackTransport == fallbackTransport)&&(identical(other.reasonKind, reasonKind) || other.reasonKind == reasonKind)&&(identical(other.startedAtMs, startedAtMs) || other.startedAtMs == startedAtMs));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,attemptId,message,retryAfterMs,attempt,maxAttempts);
+    return Object.hash(runtimeType,attemptId,message,retryAfterMs,attempt,maxAttempts,transport,fallbackTransport,reasonKind,startedAtMs);
 }
 
 @override
 String toString() {
-    return 'BridgeLiveStatusPhase.reconnecting(attemptId: $attemptId, message: $message, retryAfterMs: $retryAfterMs, attempt: $attempt, maxAttempts: $maxAttempts)';
+    return 'BridgeLiveStatusPhase.reconnecting(attemptId: $attemptId, message: $message, retryAfterMs: $retryAfterMs, attempt: $attempt, maxAttempts: $maxAttempts, transport: $transport, fallbackTransport: $fallbackTransport, reasonKind: $reasonKind, startedAtMs: $startedAtMs)';
 }
 
 
@@ -1364,7 +1368,7 @@ abstract mixin class $BridgeLiveStatusPhase_ReconnectingCopyWith<$Res> implement
   factory $BridgeLiveStatusPhase_ReconnectingCopyWith(BridgeLiveStatusPhase_Reconnecting value, $Res Function(BridgeLiveStatusPhase_Reconnecting) _then) = _$BridgeLiveStatusPhase_ReconnectingCopyWithImpl;
 @useResult
 $Res call({
- String attemptId, String message, BigInt? retryAfterMs, int attempt, int maxAttempts
+ String attemptId, String message, BigInt? retryAfterMs, int attempt, int maxAttempts, String? transport, String? fallbackTransport, String? reasonKind, PlatformInt64? startedAtMs
 });
 
 
@@ -1381,14 +1385,18 @@ class _$BridgeLiveStatusPhase_ReconnectingCopyWithImpl<$Res>
 
 /// Create a copy of BridgeLiveStatusPhase
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? attemptId = null,Object? message = null,Object? retryAfterMs = freezed,Object? attempt = null,Object? maxAttempts = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? attemptId = null,Object? message = null,Object? retryAfterMs = freezed,Object? attempt = null,Object? maxAttempts = null,Object? transport = freezed,Object? fallbackTransport = freezed,Object? reasonKind = freezed,Object? startedAtMs = freezed,}) {
   return _then(BridgeLiveStatusPhase_Reconnecting(
 attemptId: null == attemptId ? _self.attemptId : attemptId // ignore: cast_nullable_to_non_nullable
 as String,message: null == message ? _self.message : message // ignore: cast_nullable_to_non_nullable
 as String,retryAfterMs: freezed == retryAfterMs ? _self.retryAfterMs : retryAfterMs // ignore: cast_nullable_to_non_nullable
 as BigInt?,attempt: null == attempt ? _self.attempt : attempt // ignore: cast_nullable_to_non_nullable
 as int,maxAttempts: null == maxAttempts ? _self.maxAttempts : maxAttempts // ignore: cast_nullable_to_non_nullable
-as int,
+as int,transport: freezed == transport ? _self.transport : transport // ignore: cast_nullable_to_non_nullable
+as String?,fallbackTransport: freezed == fallbackTransport ? _self.fallbackTransport : fallbackTransport // ignore: cast_nullable_to_non_nullable
+as String?,reasonKind: freezed == reasonKind ? _self.reasonKind : reasonKind // ignore: cast_nullable_to_non_nullable
+as String?,startedAtMs: freezed == startedAtMs ? _self.startedAtMs : startedAtMs // ignore: cast_nullable_to_non_nullable
+as PlatformInt64?,
   ));
 }
 
@@ -2244,7 +2252,7 @@ return fallback(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  String attachmentsJson,  PlatformInt64? occurredAtMs)?  userMessage,TResult Function( String id,  BigInt seq,  String? turnId,  String? attemptId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  bool isFinalTurnDelivery,  String outcome,  BridgeModelRecoveryNotice? modelRecovery,  BridgeResourceContentRef? modelRecoveryFailureRef,  PlatformInt64? occurredAtMs)?  assistantText,TResult Function( String id,  BigInt firstSeq,  BigInt lastSeq,  BigInt? afterBoundarySeq,  BigInt? beforeBoundarySeq,  int memberCount,  String summary,  BridgeWorkGroupStatus status,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  workGroup,TResult Function( String id,  BigInt seq,  String? turnId,  String summary,  String outcome,  BigInt? tokensBefore,  BigInt? tokensAfter,  PlatformInt64? occurredAtMs)?  compaction,TResult Function( String id,  BigInt seq,  String? turnId,  String decision,  String? document,  BridgeResourceContentRef? documentRef,  String? feedback,  BridgeResourceContentRef? feedbackRef,  PlatformInt64? occurredAtMs)?  planResolution,TResult Function( String id,  BigInt seq,  String? turnId,  String scope,  String state,  String transport,  String? fallbackTransport,  int attempt,  int maxAttempts,  bool recoverable,  String? reason,  BridgeResourceContentRef? reasonRef,  BigInt? durationMs,  PlatformInt64? occurredAtMs)?  connectionNotice,TResult Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String outcome,  String? message,  BridgeTurnFailureDto? turnFailure,  BridgeResourceContentRef? messageRef,  PlatformInt64? occurredAtMs)?  turnOutcome,TResult Function( String id,  BigInt seq,  String? turnId,  String callId,  String toolName,  String? presentationContract,  String state,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)?  standaloneTool,TResult Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  String? rawPreview,  PlatformInt64? occurredAtMs)?  fallback,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  String attachmentsJson,  PlatformInt64? occurredAtMs)?  userMessage,TResult Function( String id,  BigInt seq,  String? turnId,  String? attemptId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  bool isFinalTurnDelivery,  String outcome,  BridgeModelRecoveryNotice? modelRecovery,  BridgeResourceContentRef? modelRecoveryFailureRef,  PlatformInt64? occurredAtMs)?  assistantText,TResult Function( String id,  BigInt firstSeq,  BigInt lastSeq,  BigInt? afterBoundarySeq,  BigInt? beforeBoundarySeq,  int memberCount,  String summary,  BridgeWorkGroupStatus status,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  workGroup,TResult Function( String id,  BigInt seq,  String? turnId,  String summary,  String outcome,  BigInt? tokensBefore,  BigInt? tokensAfter,  PlatformInt64? occurredAtMs)?  compaction,TResult Function( String id,  BigInt seq,  String? turnId,  String decision,  String? document,  BridgeResourceContentRef? documentRef,  String? feedback,  BridgeResourceContentRef? feedbackRef,  PlatformInt64? occurredAtMs)?  planResolution,TResult Function( String id,  BigInt seq,  String? turnId,  String? entityId,  String scope,  String state,  String transport,  String? fallbackTransport,  String? target,  String? code,  int attempt,  int maxAttempts,  bool recoverable,  String? reasonKind,  String? reason,  BridgeResourceContentRef? reasonRef,  BigInt? durationMs,  bool incidentResolved,  PlatformInt64? disconnectedAtMs,  int? disconnectAttempt,  PlatformInt64? reconnectedAtMs,  PlatformInt64? occurredAtMs)?  connectionNotice,TResult Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String outcome,  String? message,  BridgeTurnFailureDto? turnFailure,  BridgeResourceContentRef? messageRef,  PlatformInt64? occurredAtMs)?  turnOutcome,TResult Function( String id,  BigInt seq,  String? turnId,  String callId,  String toolName,  String? presentationContract,  String state,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)?  standaloneTool,TResult Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  String? rawPreview,  PlatformInt64? occurredAtMs)?  fallback,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeTimelineItem_UserMessage() when userMessage != null:
 return userMessage(_that.id,_that.seq,_that.turnId,_that.inputId,_that.channel,_that.text,_that.contentRef,_that.attachmentsJson,_that.occurredAtMs);case BridgeTimelineItem_AssistantText() when assistantText != null:
@@ -2252,7 +2260,7 @@ return assistantText(_that.id,_that.seq,_that.turnId,_that.attemptId,_that.chann
 return workGroup(_that.id,_that.firstSeq,_that.lastSeq,_that.afterBoundarySeq,_that.beforeBoundarySeq,_that.memberCount,_that.summary,_that.status,_that.startedAtMs,_that.finishedAtMs);case BridgeTimelineItem_Compaction() when compaction != null:
 return compaction(_that.id,_that.seq,_that.turnId,_that.summary,_that.outcome,_that.tokensBefore,_that.tokensAfter,_that.occurredAtMs);case BridgeTimelineItem_PlanResolution() when planResolution != null:
 return planResolution(_that.id,_that.seq,_that.turnId,_that.decision,_that.document,_that.documentRef,_that.feedback,_that.feedbackRef,_that.occurredAtMs);case BridgeTimelineItem_ConnectionNotice() when connectionNotice != null:
-return connectionNotice(_that.id,_that.seq,_that.turnId,_that.scope,_that.state,_that.transport,_that.fallbackTransport,_that.attempt,_that.maxAttempts,_that.recoverable,_that.reason,_that.reasonRef,_that.durationMs,_that.occurredAtMs);case BridgeTimelineItem_TurnOutcome() when turnOutcome != null:
+return connectionNotice(_that.id,_that.seq,_that.turnId,_that.entityId,_that.scope,_that.state,_that.transport,_that.fallbackTransport,_that.target,_that.code,_that.attempt,_that.maxAttempts,_that.recoverable,_that.reasonKind,_that.reason,_that.reasonRef,_that.durationMs,_that.incidentResolved,_that.disconnectedAtMs,_that.disconnectAttempt,_that.reconnectedAtMs,_that.occurredAtMs);case BridgeTimelineItem_TurnOutcome() when turnOutcome != null:
 return turnOutcome(_that.id,_that.seq,_that.turnId,_that.inputId,_that.outcome,_that.message,_that.turnFailure,_that.messageRef,_that.occurredAtMs);case BridgeTimelineItem_StandaloneTool() when standaloneTool != null:
 return standaloneTool(_that.id,_that.seq,_that.turnId,_that.callId,_that.toolName,_that.presentationContract,_that.state,_that.summary,_that.payloadJson,_that.occurredAtMs);case BridgeTimelineItem_Fallback() when fallback != null:
 return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_that.rawPreview,_that.occurredAtMs);case _:
@@ -2273,7 +2281,7 @@ return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_t
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  String attachmentsJson,  PlatformInt64? occurredAtMs)  userMessage,required TResult Function( String id,  BigInt seq,  String? turnId,  String? attemptId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  bool isFinalTurnDelivery,  String outcome,  BridgeModelRecoveryNotice? modelRecovery,  BridgeResourceContentRef? modelRecoveryFailureRef,  PlatformInt64? occurredAtMs)  assistantText,required TResult Function( String id,  BigInt firstSeq,  BigInt lastSeq,  BigInt? afterBoundarySeq,  BigInt? beforeBoundarySeq,  int memberCount,  String summary,  BridgeWorkGroupStatus status,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)  workGroup,required TResult Function( String id,  BigInt seq,  String? turnId,  String summary,  String outcome,  BigInt? tokensBefore,  BigInt? tokensAfter,  PlatformInt64? occurredAtMs)  compaction,required TResult Function( String id,  BigInt seq,  String? turnId,  String decision,  String? document,  BridgeResourceContentRef? documentRef,  String? feedback,  BridgeResourceContentRef? feedbackRef,  PlatformInt64? occurredAtMs)  planResolution,required TResult Function( String id,  BigInt seq,  String? turnId,  String scope,  String state,  String transport,  String? fallbackTransport,  int attempt,  int maxAttempts,  bool recoverable,  String? reason,  BridgeResourceContentRef? reasonRef,  BigInt? durationMs,  PlatformInt64? occurredAtMs)  connectionNotice,required TResult Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String outcome,  String? message,  BridgeTurnFailureDto? turnFailure,  BridgeResourceContentRef? messageRef,  PlatformInt64? occurredAtMs)  turnOutcome,required TResult Function( String id,  BigInt seq,  String? turnId,  String callId,  String toolName,  String? presentationContract,  String state,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)  standaloneTool,required TResult Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  String? rawPreview,  PlatformInt64? occurredAtMs)  fallback,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  String attachmentsJson,  PlatformInt64? occurredAtMs)  userMessage,required TResult Function( String id,  BigInt seq,  String? turnId,  String? attemptId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  bool isFinalTurnDelivery,  String outcome,  BridgeModelRecoveryNotice? modelRecovery,  BridgeResourceContentRef? modelRecoveryFailureRef,  PlatformInt64? occurredAtMs)  assistantText,required TResult Function( String id,  BigInt firstSeq,  BigInt lastSeq,  BigInt? afterBoundarySeq,  BigInt? beforeBoundarySeq,  int memberCount,  String summary,  BridgeWorkGroupStatus status,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)  workGroup,required TResult Function( String id,  BigInt seq,  String? turnId,  String summary,  String outcome,  BigInt? tokensBefore,  BigInt? tokensAfter,  PlatformInt64? occurredAtMs)  compaction,required TResult Function( String id,  BigInt seq,  String? turnId,  String decision,  String? document,  BridgeResourceContentRef? documentRef,  String? feedback,  BridgeResourceContentRef? feedbackRef,  PlatformInt64? occurredAtMs)  planResolution,required TResult Function( String id,  BigInt seq,  String? turnId,  String? entityId,  String scope,  String state,  String transport,  String? fallbackTransport,  String? target,  String? code,  int attempt,  int maxAttempts,  bool recoverable,  String? reasonKind,  String? reason,  BridgeResourceContentRef? reasonRef,  BigInt? durationMs,  bool incidentResolved,  PlatformInt64? disconnectedAtMs,  int? disconnectAttempt,  PlatformInt64? reconnectedAtMs,  PlatformInt64? occurredAtMs)  connectionNotice,required TResult Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String outcome,  String? message,  BridgeTurnFailureDto? turnFailure,  BridgeResourceContentRef? messageRef,  PlatformInt64? occurredAtMs)  turnOutcome,required TResult Function( String id,  BigInt seq,  String? turnId,  String callId,  String toolName,  String? presentationContract,  String state,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)  standaloneTool,required TResult Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  String? rawPreview,  PlatformInt64? occurredAtMs)  fallback,}) {final _that = this;
 switch (_that) {
 case BridgeTimelineItem_UserMessage():
 return userMessage(_that.id,_that.seq,_that.turnId,_that.inputId,_that.channel,_that.text,_that.contentRef,_that.attachmentsJson,_that.occurredAtMs);case BridgeTimelineItem_AssistantText():
@@ -2281,7 +2289,7 @@ return assistantText(_that.id,_that.seq,_that.turnId,_that.attemptId,_that.chann
 return workGroup(_that.id,_that.firstSeq,_that.lastSeq,_that.afterBoundarySeq,_that.beforeBoundarySeq,_that.memberCount,_that.summary,_that.status,_that.startedAtMs,_that.finishedAtMs);case BridgeTimelineItem_Compaction():
 return compaction(_that.id,_that.seq,_that.turnId,_that.summary,_that.outcome,_that.tokensBefore,_that.tokensAfter,_that.occurredAtMs);case BridgeTimelineItem_PlanResolution():
 return planResolution(_that.id,_that.seq,_that.turnId,_that.decision,_that.document,_that.documentRef,_that.feedback,_that.feedbackRef,_that.occurredAtMs);case BridgeTimelineItem_ConnectionNotice():
-return connectionNotice(_that.id,_that.seq,_that.turnId,_that.scope,_that.state,_that.transport,_that.fallbackTransport,_that.attempt,_that.maxAttempts,_that.recoverable,_that.reason,_that.reasonRef,_that.durationMs,_that.occurredAtMs);case BridgeTimelineItem_TurnOutcome():
+return connectionNotice(_that.id,_that.seq,_that.turnId,_that.entityId,_that.scope,_that.state,_that.transport,_that.fallbackTransport,_that.target,_that.code,_that.attempt,_that.maxAttempts,_that.recoverable,_that.reasonKind,_that.reason,_that.reasonRef,_that.durationMs,_that.incidentResolved,_that.disconnectedAtMs,_that.disconnectAttempt,_that.reconnectedAtMs,_that.occurredAtMs);case BridgeTimelineItem_TurnOutcome():
 return turnOutcome(_that.id,_that.seq,_that.turnId,_that.inputId,_that.outcome,_that.message,_that.turnFailure,_that.messageRef,_that.occurredAtMs);case BridgeTimelineItem_StandaloneTool():
 return standaloneTool(_that.id,_that.seq,_that.turnId,_that.callId,_that.toolName,_that.presentationContract,_that.state,_that.summary,_that.payloadJson,_that.occurredAtMs);case BridgeTimelineItem_Fallback():
 return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_that.rawPreview,_that.occurredAtMs);}
@@ -2298,7 +2306,7 @@ return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_t
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  String attachmentsJson,  PlatformInt64? occurredAtMs)?  userMessage,TResult? Function( String id,  BigInt seq,  String? turnId,  String? attemptId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  bool isFinalTurnDelivery,  String outcome,  BridgeModelRecoveryNotice? modelRecovery,  BridgeResourceContentRef? modelRecoveryFailureRef,  PlatformInt64? occurredAtMs)?  assistantText,TResult? Function( String id,  BigInt firstSeq,  BigInt lastSeq,  BigInt? afterBoundarySeq,  BigInt? beforeBoundarySeq,  int memberCount,  String summary,  BridgeWorkGroupStatus status,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  workGroup,TResult? Function( String id,  BigInt seq,  String? turnId,  String summary,  String outcome,  BigInt? tokensBefore,  BigInt? tokensAfter,  PlatformInt64? occurredAtMs)?  compaction,TResult? Function( String id,  BigInt seq,  String? turnId,  String decision,  String? document,  BridgeResourceContentRef? documentRef,  String? feedback,  BridgeResourceContentRef? feedbackRef,  PlatformInt64? occurredAtMs)?  planResolution,TResult? Function( String id,  BigInt seq,  String? turnId,  String scope,  String state,  String transport,  String? fallbackTransport,  int attempt,  int maxAttempts,  bool recoverable,  String? reason,  BridgeResourceContentRef? reasonRef,  BigInt? durationMs,  PlatformInt64? occurredAtMs)?  connectionNotice,TResult? Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String outcome,  String? message,  BridgeTurnFailureDto? turnFailure,  BridgeResourceContentRef? messageRef,  PlatformInt64? occurredAtMs)?  turnOutcome,TResult? Function( String id,  BigInt seq,  String? turnId,  String callId,  String toolName,  String? presentationContract,  String state,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)?  standaloneTool,TResult? Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  String? rawPreview,  PlatformInt64? occurredAtMs)?  fallback,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  String attachmentsJson,  PlatformInt64? occurredAtMs)?  userMessage,TResult? Function( String id,  BigInt seq,  String? turnId,  String? attemptId,  String channel,  String text,  BridgeResourceContentRef? contentRef,  bool isFinalTurnDelivery,  String outcome,  BridgeModelRecoveryNotice? modelRecovery,  BridgeResourceContentRef? modelRecoveryFailureRef,  PlatformInt64? occurredAtMs)?  assistantText,TResult? Function( String id,  BigInt firstSeq,  BigInt lastSeq,  BigInt? afterBoundarySeq,  BigInt? beforeBoundarySeq,  int memberCount,  String summary,  BridgeWorkGroupStatus status,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  workGroup,TResult? Function( String id,  BigInt seq,  String? turnId,  String summary,  String outcome,  BigInt? tokensBefore,  BigInt? tokensAfter,  PlatformInt64? occurredAtMs)?  compaction,TResult? Function( String id,  BigInt seq,  String? turnId,  String decision,  String? document,  BridgeResourceContentRef? documentRef,  String? feedback,  BridgeResourceContentRef? feedbackRef,  PlatformInt64? occurredAtMs)?  planResolution,TResult? Function( String id,  BigInt seq,  String? turnId,  String? entityId,  String scope,  String state,  String transport,  String? fallbackTransport,  String? target,  String? code,  int attempt,  int maxAttempts,  bool recoverable,  String? reasonKind,  String? reason,  BridgeResourceContentRef? reasonRef,  BigInt? durationMs,  bool incidentResolved,  PlatformInt64? disconnectedAtMs,  int? disconnectAttempt,  PlatformInt64? reconnectedAtMs,  PlatformInt64? occurredAtMs)?  connectionNotice,TResult? Function( String id,  BigInt seq,  String? turnId,  String? inputId,  String outcome,  String? message,  BridgeTurnFailureDto? turnFailure,  BridgeResourceContentRef? messageRef,  PlatformInt64? occurredAtMs)?  turnOutcome,TResult? Function( String id,  BigInt seq,  String? turnId,  String callId,  String toolName,  String? presentationContract,  String state,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)?  standaloneTool,TResult? Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  String? rawPreview,  PlatformInt64? occurredAtMs)?  fallback,}) {final _that = this;
 switch (_that) {
 case BridgeTimelineItem_UserMessage() when userMessage != null:
 return userMessage(_that.id,_that.seq,_that.turnId,_that.inputId,_that.channel,_that.text,_that.contentRef,_that.attachmentsJson,_that.occurredAtMs);case BridgeTimelineItem_AssistantText() when assistantText != null:
@@ -2306,7 +2314,7 @@ return assistantText(_that.id,_that.seq,_that.turnId,_that.attemptId,_that.chann
 return workGroup(_that.id,_that.firstSeq,_that.lastSeq,_that.afterBoundarySeq,_that.beforeBoundarySeq,_that.memberCount,_that.summary,_that.status,_that.startedAtMs,_that.finishedAtMs);case BridgeTimelineItem_Compaction() when compaction != null:
 return compaction(_that.id,_that.seq,_that.turnId,_that.summary,_that.outcome,_that.tokensBefore,_that.tokensAfter,_that.occurredAtMs);case BridgeTimelineItem_PlanResolution() when planResolution != null:
 return planResolution(_that.id,_that.seq,_that.turnId,_that.decision,_that.document,_that.documentRef,_that.feedback,_that.feedbackRef,_that.occurredAtMs);case BridgeTimelineItem_ConnectionNotice() when connectionNotice != null:
-return connectionNotice(_that.id,_that.seq,_that.turnId,_that.scope,_that.state,_that.transport,_that.fallbackTransport,_that.attempt,_that.maxAttempts,_that.recoverable,_that.reason,_that.reasonRef,_that.durationMs,_that.occurredAtMs);case BridgeTimelineItem_TurnOutcome() when turnOutcome != null:
+return connectionNotice(_that.id,_that.seq,_that.turnId,_that.entityId,_that.scope,_that.state,_that.transport,_that.fallbackTransport,_that.target,_that.code,_that.attempt,_that.maxAttempts,_that.recoverable,_that.reasonKind,_that.reason,_that.reasonRef,_that.durationMs,_that.incidentResolved,_that.disconnectedAtMs,_that.disconnectAttempt,_that.reconnectedAtMs,_that.occurredAtMs);case BridgeTimelineItem_TurnOutcome() when turnOutcome != null:
 return turnOutcome(_that.id,_that.seq,_that.turnId,_that.inputId,_that.outcome,_that.message,_that.turnFailure,_that.messageRef,_that.occurredAtMs);case BridgeTimelineItem_StandaloneTool() when standaloneTool != null:
 return standaloneTool(_that.id,_that.seq,_that.turnId,_that.callId,_that.toolName,_that.presentationContract,_that.state,_that.summary,_that.payloadJson,_that.occurredAtMs);case BridgeTimelineItem_Fallback() when fallback != null:
 return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_that.rawPreview,_that.occurredAtMs);case _:
@@ -2747,22 +2755,30 @@ as PlatformInt64?,
 
 
 class BridgeTimelineItem_ConnectionNotice extends BridgeTimelineItem {
-  const BridgeTimelineItem_ConnectionNotice({required this.id, required this.seq, this.turnId, required this.scope, required this.state, required this.transport, this.fallbackTransport, required this.attempt, required this.maxAttempts, required this.recoverable, this.reason, this.reasonRef, this.durationMs, this.occurredAtMs}): super._();
+  const BridgeTimelineItem_ConnectionNotice({required this.id, required this.seq, this.turnId, this.entityId, required this.scope, required this.state, required this.transport, this.fallbackTransport, this.target, this.code, required this.attempt, required this.maxAttempts, required this.recoverable, this.reasonKind, this.reason, this.reasonRef, this.durationMs, required this.incidentResolved, this.disconnectedAtMs, this.disconnectAttempt, this.reconnectedAtMs, this.occurredAtMs}): super._();
 
 
 @override final  String id;
  final  BigInt seq;
  final  String? turnId;
+ final  String? entityId;
  final  String scope;
  final  String state;
  final  String transport;
  final  String? fallbackTransport;
+ final  String? target;
+ final  String? code;
  final  int attempt;
  final  int maxAttempts;
  final  bool recoverable;
+ final  String? reasonKind;
  final  String? reason;
  final  BridgeResourceContentRef? reasonRef;
  final  BigInt? durationMs;
+ final  bool incidentResolved;
+ final  PlatformInt64? disconnectedAtMs;
+ final  int? disconnectAttempt;
+ final  PlatformInt64? reconnectedAtMs;
  final  PlatformInt64? occurredAtMs;
 
 /// Create a copy of BridgeTimelineItem
@@ -2775,18 +2791,18 @@ $BridgeTimelineItem_ConnectionNoticeCopyWith<BridgeTimelineItem_ConnectionNotice
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeTimelineItem_ConnectionNotice&&(identical(other.id, id) || other.id == id)&&(identical(other.seq, seq) || other.seq == seq)&&(identical(other.turnId, turnId) || other.turnId == turnId)&&(identical(other.scope, scope) || other.scope == scope)&&(identical(other.state, state) || other.state == state)&&(identical(other.transport, transport) || other.transport == transport)&&(identical(other.fallbackTransport, fallbackTransport) || other.fallbackTransport == fallbackTransport)&&(identical(other.attempt, attempt) || other.attempt == attempt)&&(identical(other.maxAttempts, maxAttempts) || other.maxAttempts == maxAttempts)&&(identical(other.recoverable, recoverable) || other.recoverable == recoverable)&&(identical(other.reason, reason) || other.reason == reason)&&(identical(other.reasonRef, reasonRef) || other.reasonRef == reasonRef)&&(identical(other.durationMs, durationMs) || other.durationMs == durationMs)&&(identical(other.occurredAtMs, occurredAtMs) || other.occurredAtMs == occurredAtMs));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeTimelineItem_ConnectionNotice&&(identical(other.id, id) || other.id == id)&&(identical(other.seq, seq) || other.seq == seq)&&(identical(other.turnId, turnId) || other.turnId == turnId)&&(identical(other.entityId, entityId) || other.entityId == entityId)&&(identical(other.scope, scope) || other.scope == scope)&&(identical(other.state, state) || other.state == state)&&(identical(other.transport, transport) || other.transport == transport)&&(identical(other.fallbackTransport, fallbackTransport) || other.fallbackTransport == fallbackTransport)&&(identical(other.target, target) || other.target == target)&&(identical(other.code, code) || other.code == code)&&(identical(other.attempt, attempt) || other.attempt == attempt)&&(identical(other.maxAttempts, maxAttempts) || other.maxAttempts == maxAttempts)&&(identical(other.recoverable, recoverable) || other.recoverable == recoverable)&&(identical(other.reasonKind, reasonKind) || other.reasonKind == reasonKind)&&(identical(other.reason, reason) || other.reason == reason)&&(identical(other.reasonRef, reasonRef) || other.reasonRef == reasonRef)&&(identical(other.durationMs, durationMs) || other.durationMs == durationMs)&&(identical(other.incidentResolved, incidentResolved) || other.incidentResolved == incidentResolved)&&(identical(other.disconnectedAtMs, disconnectedAtMs) || other.disconnectedAtMs == disconnectedAtMs)&&(identical(other.disconnectAttempt, disconnectAttempt) || other.disconnectAttempt == disconnectAttempt)&&(identical(other.reconnectedAtMs, reconnectedAtMs) || other.reconnectedAtMs == reconnectedAtMs)&&(identical(other.occurredAtMs, occurredAtMs) || other.occurredAtMs == occurredAtMs));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,id,seq,turnId,scope,state,transport,fallbackTransport,attempt,maxAttempts,recoverable,reason,reasonRef,durationMs,occurredAtMs);
+    return Object.hashAll([runtimeType,id,seq,turnId,entityId,scope,state,transport,fallbackTransport,target,code,attempt,maxAttempts,recoverable,reasonKind,reason,reasonRef,durationMs,incidentResolved,disconnectedAtMs,disconnectAttempt,reconnectedAtMs,occurredAtMs]);
 }
 
 @override
 String toString() {
-    return 'BridgeTimelineItem.connectionNotice(id: $id, seq: $seq, turnId: $turnId, scope: $scope, state: $state, transport: $transport, fallbackTransport: $fallbackTransport, attempt: $attempt, maxAttempts: $maxAttempts, recoverable: $recoverable, reason: $reason, reasonRef: $reasonRef, durationMs: $durationMs, occurredAtMs: $occurredAtMs)';
+    return 'BridgeTimelineItem.connectionNotice(id: $id, seq: $seq, turnId: $turnId, entityId: $entityId, scope: $scope, state: $state, transport: $transport, fallbackTransport: $fallbackTransport, target: $target, code: $code, attempt: $attempt, maxAttempts: $maxAttempts, recoverable: $recoverable, reasonKind: $reasonKind, reason: $reason, reasonRef: $reasonRef, durationMs: $durationMs, incidentResolved: $incidentResolved, disconnectedAtMs: $disconnectedAtMs, disconnectAttempt: $disconnectAttempt, reconnectedAtMs: $reconnectedAtMs, occurredAtMs: $occurredAtMs)';
 }
 
 
@@ -2797,7 +2813,7 @@ abstract mixin class $BridgeTimelineItem_ConnectionNoticeCopyWith<$Res> implemen
   factory $BridgeTimelineItem_ConnectionNoticeCopyWith(BridgeTimelineItem_ConnectionNotice value, $Res Function(BridgeTimelineItem_ConnectionNotice) _then) = _$BridgeTimelineItem_ConnectionNoticeCopyWithImpl;
 @override @useResult
 $Res call({
- String id, BigInt seq, String? turnId, String scope, String state, String transport, String? fallbackTransport, int attempt, int maxAttempts, bool recoverable, String? reason, BridgeResourceContentRef? reasonRef, BigInt? durationMs, PlatformInt64? occurredAtMs
+ String id, BigInt seq, String? turnId, String? entityId, String scope, String state, String transport, String? fallbackTransport, String? target, String? code, int attempt, int maxAttempts, bool recoverable, String? reasonKind, String? reason, BridgeResourceContentRef? reasonRef, BigInt? durationMs, bool incidentResolved, PlatformInt64? disconnectedAtMs, int? disconnectAttempt, PlatformInt64? reconnectedAtMs, PlatformInt64? occurredAtMs
 });
 
 
@@ -2814,22 +2830,30 @@ class _$BridgeTimelineItem_ConnectionNoticeCopyWithImpl<$Res>
 
 /// Create a copy of BridgeTimelineItem
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? seq = null,Object? turnId = freezed,Object? scope = null,Object? state = null,Object? transport = null,Object? fallbackTransport = freezed,Object? attempt = null,Object? maxAttempts = null,Object? recoverable = null,Object? reason = freezed,Object? reasonRef = freezed,Object? durationMs = freezed,Object? occurredAtMs = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? seq = null,Object? turnId = freezed,Object? entityId = freezed,Object? scope = null,Object? state = null,Object? transport = null,Object? fallbackTransport = freezed,Object? target = freezed,Object? code = freezed,Object? attempt = null,Object? maxAttempts = null,Object? recoverable = null,Object? reasonKind = freezed,Object? reason = freezed,Object? reasonRef = freezed,Object? durationMs = freezed,Object? incidentResolved = null,Object? disconnectedAtMs = freezed,Object? disconnectAttempt = freezed,Object? reconnectedAtMs = freezed,Object? occurredAtMs = freezed,}) {
   return _then(BridgeTimelineItem_ConnectionNotice(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,seq: null == seq ? _self.seq : seq // ignore: cast_nullable_to_non_nullable
 as BigInt,turnId: freezed == turnId ? _self.turnId : turnId // ignore: cast_nullable_to_non_nullable
+as String?,entityId: freezed == entityId ? _self.entityId : entityId // ignore: cast_nullable_to_non_nullable
 as String?,scope: null == scope ? _self.scope : scope // ignore: cast_nullable_to_non_nullable
 as String,state: null == state ? _self.state : state // ignore: cast_nullable_to_non_nullable
 as String,transport: null == transport ? _self.transport : transport // ignore: cast_nullable_to_non_nullable
 as String,fallbackTransport: freezed == fallbackTransport ? _self.fallbackTransport : fallbackTransport // ignore: cast_nullable_to_non_nullable
+as String?,target: freezed == target ? _self.target : target // ignore: cast_nullable_to_non_nullable
+as String?,code: freezed == code ? _self.code : code // ignore: cast_nullable_to_non_nullable
 as String?,attempt: null == attempt ? _self.attempt : attempt // ignore: cast_nullable_to_non_nullable
 as int,maxAttempts: null == maxAttempts ? _self.maxAttempts : maxAttempts // ignore: cast_nullable_to_non_nullable
 as int,recoverable: null == recoverable ? _self.recoverable : recoverable // ignore: cast_nullable_to_non_nullable
-as bool,reason: freezed == reason ? _self.reason : reason // ignore: cast_nullable_to_non_nullable
+as bool,reasonKind: freezed == reasonKind ? _self.reasonKind : reasonKind // ignore: cast_nullable_to_non_nullable
+as String?,reason: freezed == reason ? _self.reason : reason // ignore: cast_nullable_to_non_nullable
 as String?,reasonRef: freezed == reasonRef ? _self.reasonRef : reasonRef // ignore: cast_nullable_to_non_nullable
 as BridgeResourceContentRef?,durationMs: freezed == durationMs ? _self.durationMs : durationMs // ignore: cast_nullable_to_non_nullable
-as BigInt?,occurredAtMs: freezed == occurredAtMs ? _self.occurredAtMs : occurredAtMs // ignore: cast_nullable_to_non_nullable
+as BigInt?,incidentResolved: null == incidentResolved ? _self.incidentResolved : incidentResolved // ignore: cast_nullable_to_non_nullable
+as bool,disconnectedAtMs: freezed == disconnectedAtMs ? _self.disconnectedAtMs : disconnectedAtMs // ignore: cast_nullable_to_non_nullable
+as PlatformInt64?,disconnectAttempt: freezed == disconnectAttempt ? _self.disconnectAttempt : disconnectAttempt // ignore: cast_nullable_to_non_nullable
+as int?,reconnectedAtMs: freezed == reconnectedAtMs ? _self.reconnectedAtMs : reconnectedAtMs // ignore: cast_nullable_to_non_nullable
+as PlatformInt64?,occurredAtMs: freezed == occurredAtMs ? _self.occurredAtMs : occurredAtMs // ignore: cast_nullable_to_non_nullable
 as PlatformInt64?,
   ));
 }

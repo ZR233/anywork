@@ -696,13 +696,23 @@ impl LiveStatusDataLayer {
                     ModelRecoveryPhase::Repairing
                     | ModelRecoveryPhase::Waiting
                     | ModelRecoveryPhase::Retrying => {
+                        let prev_started = match &state.phase {
+                            Some(LiveStatusPhase::Reconnecting { started_at_ms, .. }) => {
+                                *started_at_ms
+                            }
+                            _ => None,
+                        };
                         state.clear_working_container();
                         state.phase = Some(LiveStatusPhase::Reconnecting {
                             attempt_id: attempt_id.clone(),
-                            message: String::new(),
-                            retry_after_ms: None,
+                            message: status.message.clone().unwrap_or_default(),
+                            retry_after_ms: status.retry_after_ms,
                             attempt: status.retry,
                             max_attempts: status.max_retries,
+                            transport: status.transport.clone(),
+                            fallback_transport: status.fallback_transport.clone(),
+                            reason_kind: status.reason_kind.map(|kind| kind.as_str().to_owned()),
+                            started_at_ms: status.started_at_ms.or(prev_started).or(Some(now_ms)),
                         });
                     }
                     ModelRecoveryPhase::Recovered
