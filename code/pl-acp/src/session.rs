@@ -5,7 +5,7 @@
 //! 协议结果；丢弃调用 future 不取消已经受理的命令，丢弃 driver 更不表示进程已回收。
 //! [`Session::close`] 只确认开始关闭；完整关闭事实从 driver join 的 [`Exit`] 读取。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -102,6 +102,23 @@ pub enum AcceptedPermission {
 
 type OnPermissionAnswered = Box<dyn FnOnce(AcceptedPermission) + Send>;
 
+/// Ordered transport lifecycle for host-owned prompt context. Runs under the
+/// session lock; callbacks must be short and must not reenter the session.
+pub enum HostContextEvent<'a> {
+    /// Before publication of a user prompt. The host may remove redundant
+    /// context blocks; admission is still reported only after publication.
+    Preparing {
+        run: RunId,
+        context: &'a mut Vec<ContentBlock>,
+    },
+    /// Only a business response confirms delivery, including Cancelled.
+    Responded { run: RunId, received: bool },
+    /// A new completed compaction invalidated all earlier context deliveries.
+    Compacted,
+}
+
+pub type OnHostContext = Box<dyn FnMut(HostContextEvent<'_>) + Send>;
+
 /// Values prepared by the host for this connection; bearer headers must never be logged.
 #[derive(Default)]
 pub struct OpenSetup {
@@ -110,6 +127,7 @@ pub struct OpenSetup {
     pub allow_once_for_tool: Option<AllowOnceForTool>,
     pub project_observed_tool_call: Option<ProjectObservedToolCall>,
     pub on_permission_cancelled: Option<OnPermissionCancelled>,
+    pub on_host_context: Option<OnHostContext>,
 }
 
 #[derive(Clone)]
@@ -533,10 +551,12 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostInstructionsDelivery {
     SystemPromptAppend,
+    AntigravitySystemPromptAppend,
     PromptAssistantContext,
 }
 
-/// 本实例准备的宿主指令，以及是否已通过选定的协议路径交付。
+/// 本实例准备的宿主指令，以及是否已通过选定的协议路径确认交付。
+/// Prompt 上下文仅在对端返回业务响应（含 Cancelled）后确认；RPC/传输错误不确认。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostInstructionsSnapshot {
     pub text: Arc<str>,
@@ -1328,6 +1348,9 @@ fn make_channel<O>(
         title_changes: Some(title_changes),
         activity_changes: Some(activity_changes),
         host_instructions: None,
+        on_host_context: None,
+        completed_compactions: HashSet::new(),
+        context_generation: 0,
         on_text_performance: request.on_text_performance.clone(),
         on_statistics_observation: request.on_statistics_observation.clone(),
         statistics,
@@ -1498,6 +1521,9 @@ pub(crate) struct State {
     title_changes: Option<watch::Sender<Option<SessionTitleUpdate>>>,
     activity_changes: Option<watch::Sender<Option<PromptActivity>>>,
     host_instructions: Option<HostInstructionsSnapshot>,
+    on_host_context: Option<OnHostContext>,
+    completed_compactions: HashSet<CompactionId>,
+    context_generation: u64,
     on_text_performance: Option<OnTextPerformance>,
     on_statistics_observation: Option<OnStatisticsObservation>,
     /// Statistics hook settlement: claims are counted under this lock and
@@ -1748,6 +1774,21 @@ impl State {
         let mut text_performance = None;
         let mut pending = None;
         match &notification.update {
+            SessionUpdate::CompactionUpdate(update)
+                if update.status == CompactionStatus::Completed
+                    && self
+                        .completed_compactions
+                        .insert(update.compaction_id.clone()) =>
+            {
+                self.context_generation += 1;
+                if let Some(instructions) = &mut self.host_instructions {
+                    instructions.sent = false;
+                    instructions.delivery = HostInstructionsDelivery::PromptAssistantContext;
+                }
+                if let Some(notify) = &mut self.on_host_context {
+                    notify(HostContextEvent::Compacted);
+                }
+            }
             SessionUpdate::SessionInfoUpdate(update) if !self.closing => {
                 let title = match &update.title {
                     MaybeUndefined::Undefined => None,
@@ -1911,7 +1952,11 @@ impl State {
                 self.modes = response.modes.clone();
                 self.ready = true;
                 if let Some(instructions) = &mut self.host_instructions
-                    && instructions.delivery == HostInstructionsDelivery::SystemPromptAppend
+                    && matches!(
+                        instructions.delivery,
+                        HostInstructionsDelivery::SystemPromptAppend
+                            | HostInstructionsDelivery::AntigravitySystemPromptAppend
+                    )
                 {
                     instructions.sent = true;
                 }
@@ -2469,11 +2514,24 @@ impl Driver {
         owner.allow_once_for_tool = setup.allow_once_for_tool;
         owner.project_observed_tool_call = setup.project_observed_tool_call;
         owner.on_permission_cancelled = setup.on_permission_cancelled;
+        owner.on_host_context = setup.on_host_context;
         let append = owner
             .capabilities
             .session_capabilities
             .system_prompt
             .is_some();
+        // Antigravity retains and stacks append on load (verified with agy 1.5.25).
+        // Reopening must use a fresh prompt prefix rather than stacking another append.
+        let private_append = !append
+            && matches!(self.request.intent, Open::New)
+            && owner
+                .capabilities
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("antigravity"))
+                .and_then(|value| value.pointer("/systemPrompt/append"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
         owner.host_instructions = setup
             .instructions
             .filter(|text| !text.is_empty())
@@ -2481,6 +2539,8 @@ impl Driver {
                 text: text.into(),
                 delivery: if append {
                     HostInstructionsDelivery::SystemPromptAppend
+                } else if private_append {
+                    HostInstructionsDelivery::AntigravitySystemPromptAppend
                 } else {
                     HostInstructionsDelivery::PromptAssistantContext
                 },
@@ -2497,6 +2557,16 @@ impl Driver {
                     ))])
                     .mode(SystemPromptMode::Append)
                 });
+        let meta = owner
+            .host_instructions
+            .as_ref()
+            .filter(|_| private_append)
+            .map(|instructions| {
+                Meta::from_iter([(
+                    "antigravity".into(),
+                    serde_json::json!({"systemPrompt": {"append": instructions.text.as_ref()}}),
+                )])
+            });
         let state = self.state.clone();
         let account = self.connection.clone().expect("registered connection");
         let cwd = &self.request.cwd;
@@ -2505,7 +2575,8 @@ impl Driver {
                 let request = connection.prepare_request(
                     NewSessionRequest::new(cwd)
                         .mcp_servers(setup.mcp_servers)
-                        .system_prompt(system_prompt),
+                        .system_prompt(system_prompt)
+                        .meta(meta),
                 );
                 owner.open_request = Some(request.raw_id().clone());
                 let result = request.on_receiving_result(async move |result| {
@@ -2765,10 +2836,25 @@ fn start_prompt(
         host: mut content,
         client_input_id,
     } = prompt;
-    let prompt_instructions = owner.host_instructions.as_mut().filter(|instructions| {
-        matches!(origin, PromptOrigin::User(_))
-            && instructions.delivery == HostInstructionsDelivery::PromptAssistantContext
-    });
+    let id = RunId {
+        instance: owner.instance,
+        sequence: owner.next_run + 1,
+    };
+    if matches!(origin, PromptOrigin::User(_))
+        && let Some(notify) = &mut owner.on_host_context
+    {
+        notify(HostContextEvent::Preparing {
+            run: id,
+            context: &mut content,
+        });
+    }
+    let context_generation = owner.context_generation;
+    // A systemPrompt append is confirmed during open. After compaction there
+    // is no new open request, so resend through assistant-only prompt context.
+    let prompt_instructions = owner
+        .host_instructions
+        .as_ref()
+        .filter(|instructions| matches!(origin, PromptOrigin::User(_)) && !instructions.sent);
     if let Some(instructions) = &prompt_instructions {
         content.insert(
             0,
@@ -2778,11 +2864,8 @@ fn start_prompt(
             ),
         );
     }
+    let delivers_host_instructions = prompt_instructions.is_some();
     content.extend(user.iter().cloned());
-    let id = RunId {
-        instance: owner.instance,
-        sequence: owner.next_run + 1,
-    };
     let selected = |category| {
         owner.config_options.as_ref()?.iter().find_map(|option| {
             if option.category.as_ref() == Some(&category)
@@ -2825,6 +2908,22 @@ fn start_prompt(
                         let mut owner = lock(&state);
                         if owner.finished || owner.active.as_ref().map(|run| run.id) != Some(id) {
                             return Ok(());
+                        }
+                        // SDK callback registration can succeed even when publication
+                        // fails. Only a business response confirms delivery; every
+                        // stop reason counts, independently of turn success.
+                        if result.is_ok()
+                            && owner.context_generation == context_generation
+                            && delivers_host_instructions
+                            && let Some(instructions) = &mut owner.host_instructions
+                        {
+                            instructions.sent = true;
+                        }
+                        if let Some(notify) = &mut owner.on_host_context {
+                            notify(HostContextEvent::Responded {
+                                run: id,
+                                received: result.is_ok(),
+                            });
                         }
                         let active = owner.active.take().expect("matched run");
                         active.input_lifetime.cancel();
@@ -2925,9 +3024,6 @@ fn start_prompt(
         return Err(error);
     }
     owner.next_run = id.sequence;
-    if let Some(instructions) = prompt_instructions {
-        instructions.sent = true;
-    }
     if matches!(origin, PromptOrigin::Host(_)) {
         // The response callback takes the same owner lock before completing
         // this run, so even a prompt with no updates has an ordered start.
@@ -3319,6 +3415,7 @@ mod tests {
     struct PeerState {
         opens: Vec<&'static str>,
         setups: Vec<(Vec<McpServer>, Option<SystemPrompt>)>,
+        setup_requests: Vec<serde_json::Value>,
         prompt_requests: Vec<PromptRequest>,
         prompts: Vec<Responder<PromptResponse>>,
         config_requests: Vec<SetSessionConfigOptionRequest>,
@@ -3437,6 +3534,7 @@ mod tests {
                 .on_receive_request(async move |request: NewSessionRequest, responder: Responder<NewSessionResponse>, connection: ConnectionTo<Client>| {
                     assert_eq!(request.cwd.to_str(), Some("/workspace/real-business"));
                     peer_lock(&new_state).opens.push("new");
+                    peer_lock(&new_state).setup_requests.push(serde_json::to_value(&request).unwrap());
                     peer_lock(&new_state).setups.push((request.mcp_servers, request.system_prompt));
                     if new_scenario.auth_required { return responder.respond_with_error(RpcError::auth_required()); }
                     connection.send_notification(update("business", text("unbound must not be claimed")))?;
@@ -3447,6 +3545,7 @@ mod tests {
                 .on_receive_request(async move |request: LoadSessionRequest, responder: Responder<LoadSessionResponse>, connection: ConnectionTo<Client>| {
                     assert_eq!(request.session_id.to_string(), "business");
                     peer_lock(&load_state).opens.push("load");
+                    peer_lock(&load_state).setup_requests.push(serde_json::to_value(&request).unwrap());
                     peer_lock(&load_state).setups.push((request.mcp_servers, request.system_prompt));
                     if load_scenario.load_replay {
                         connection.send_notification(update("foreign", text("must not bind")))?;
@@ -3463,6 +3562,7 @@ mod tests {
                 }, agent_client_protocol::on_receive_request!())
                 .on_receive_request(async move |request: ResumeSessionRequest, responder: Responder<ResumeSessionResponse>, _: ConnectionTo<Client>| {
                     peer_lock(&resume_state).opens.push("resume");
+                    peer_lock(&resume_state).setup_requests.push(serde_json::to_value(&request).unwrap());
                     peer_lock(&resume_state).setups.push((request.mcp_servers, request.system_prompt));
                     responder.respond(ResumeSessionResponse::new().config_options(resume_scenario.config.clone())
                         .modes(resume_scenario.modes.clone()))
@@ -4037,6 +4137,7 @@ mod tests {
                 Open::New,
                 Open::Load("business".into()),
                 Open::Resume("business".into()),
+                Open::Recover("business".into()),
             ] {
                 let calls = Arc::new(AtomicU64::new(0));
                 let callback_calls = calls.clone();
@@ -4061,7 +4162,7 @@ mod tests {
                         })
                     })
                 }));
-                let mut harness = Harness::new(intent, scenario);
+                let mut harness = Harness::new(intent, scenario.clone());
                 harness.ready().await;
                 let expected_instructions = HostInstructionsSnapshot {
                     text: Arc::from("Host instructions\n保持原文"),
@@ -4096,7 +4197,7 @@ mod tests {
                 assert_eq!(
                     admitted.host_instructions,
                     Some(HostInstructionsSnapshot {
-                        sent: true,
+                        sent: system_prompt,
                         ..expected_instructions.clone()
                     })
                 );
@@ -4137,13 +4238,14 @@ mod tests {
                 harness.wait(|peer| peer.prompt_requests.len() == 2).await;
                 {
                     let peer = peer_lock(&harness.state);
-                    for (request, original) in peer
+                    for (index, (request, original)) in peer
                         .prompt_requests
                         .iter()
                         .zip([&source, &replacement_source])
+                        .enumerate()
                     {
                         let mut expected = Vec::new();
-                        if !system_prompt {
+                        if !system_prompt && index == 0 {
                             expected.push(ContentBlock::Text(
                                 TextContent::new("Host instructions\n保持原文").annotations(
                                     Annotations::new().audience(vec![Role::Assistant]),
@@ -4178,10 +4280,453 @@ mod tests {
                     matches!(harness.event().await, Event::Completed(value) if value.run == second)
                 );
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
+                let third = input("third user input");
+                harness.session.submit(third.clone()).await.unwrap();
+                harness.wait(|peer| peer.prompt_requests.len() == 3).await;
+                assert_eq!(peer_lock(&harness.state).prompt_requests[2].prompt, third);
+                harness.complete(StopReason::EndTurn).await;
+                completion_changed(&mut changes).await.unwrap();
                 harness.finish().await;
                 assert!(completion_changed(&mut changes).await.is_err());
+
+                // Opening the same remote session creates a fresh delivery snapshot.
+                let mut reopened = Harness::new(Open::Recover("business".into()), scenario);
+                reopened.ready().await;
+                let source = input("first user input after reopen");
+                reopened.session.submit(source.clone()).await.unwrap();
+                reopened.wait(|peer| peer.prompt_requests.len() == 1).await;
+                let mut expected = Vec::new();
+                if !system_prompt {
+                    expected.push(ContentBlock::Text(
+                        TextContent::new("Host instructions\n保持原文")
+                            .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                    ));
+                }
+                expected.extend(source);
+                assert_eq!(
+                    peer_lock(&reopened.state).prompt_requests[0].prompt,
+                    expected
+                );
+                assert_eq!(calls.load(Ordering::SeqCst), 2);
+                reopened.complete(StopReason::EndTurn).await;
+                reopened.finish().await;
             }
         }
+    }
+
+    fn antigravity_meta(append: serde_json::Value) -> Meta {
+        Meta::from_iter([(
+            "antigravity".into(),
+            serde_json::json!({"systemPrompt": {"append": append}}),
+        )])
+    }
+
+    #[tokio::test]
+    async fn antigravity_append_negotiates_strictly_and_never_stacks_on_reopen() {
+        for meta in [
+            None,
+            Some(Meta::new()),
+            Some(Meta::from_iter([(
+                "antigravity".into(),
+                serde_json::json!(true),
+            )])),
+            Some(Meta::from_iter([(
+                "antigravity".into(),
+                serde_json::json!({"systemPrompt": true}),
+            )])),
+            Some(antigravity_meta(serde_json::Value::Null)),
+            Some(antigravity_meta(serde_json::json!("true"))),
+            Some(antigravity_meta(serde_json::json!(false))),
+            Some(antigravity_meta(serde_json::json!(true))),
+        ] {
+            for standard in [false, true] {
+                for intent in [
+                    Open::New,
+                    Open::Load("business".into()),
+                    Open::Resume("business".into()),
+                    Open::Recover("business".into()),
+                ] {
+                    let private = !standard
+                        && matches!(intent, Open::New)
+                        && meta == Some(antigravity_meta(serde_json::json!(true)));
+                    let mut scenario = fallback_instruction_scenario();
+                    scenario.capabilities.meta = meta.clone();
+                    if standard {
+                        scenario.capabilities.session_capabilities.system_prompt =
+                            Some(SessionSystemPromptCapabilities::new());
+                    }
+                    let mut harness = Harness::new(intent, scenario);
+                    harness.ready().await;
+                    let delivery = if standard {
+                        HostInstructionsDelivery::SystemPromptAppend
+                    } else if private {
+                        HostInstructionsDelivery::AntigravitySystemPromptAppend
+                    } else {
+                        HostInstructionsDelivery::PromptAssistantContext
+                    };
+                    let snapshot = harness.session.host_instructions().unwrap();
+                    assert_eq!(snapshot.delivery, delivery);
+                    assert_eq!(snapshot.sent, standard || private);
+                    {
+                        let peer = peer_lock(&harness.state);
+                        let request = &peer.setup_requests[0];
+                        if standard {
+                            assert_eq!(
+                                request["systemPrompt"],
+                                serde_json::json!({
+                                    "mode": "append",
+                                    "content": [{"type": "text", "text": "Host instructions"}]
+                                })
+                            );
+                        } else {
+                            assert!(request.get("systemPrompt").is_none(), "{request}");
+                        }
+                        if private {
+                            assert_eq!(
+                                request["_meta"],
+                                serde_json::json!({
+                                    "antigravity": {"systemPrompt": {"append": "Host instructions"}}
+                                })
+                            );
+                        } else {
+                            assert!(request.get("_meta").is_none(), "{request}");
+                        }
+                    }
+                    let mut changes = harness.session.completion_changes();
+                    for (index, text) in ["first", "second"].into_iter().enumerate() {
+                        harness.session.submit(input(text)).await.unwrap();
+                        harness
+                            .wait(|peer| peer.prompt_requests.len() == index + 1)
+                            .await;
+                        {
+                            let peer = peer_lock(&harness.state);
+                            let request = &peer.prompt_requests[index];
+                            let expected = if index == 0 && !standard && !private {
+                                fallback_prompt(text)
+                            } else {
+                                input(text)
+                            };
+                            assert_eq!(request.prompt, expected);
+                            assert!(request.meta.is_none());
+                        }
+                        harness.complete(StopReason::EndTurn).await;
+                        completion_changed(&mut changes).await.unwrap();
+                        assert!(harness.session.host_instructions().unwrap().sent);
+                    }
+                    harness.finish().await;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn host_instructions_retry_rpc_errors_but_accept_every_business_stop_reason() {
+        for reason in [
+            StopReason::EndTurn,
+            StopReason::MaxTokens,
+            StopReason::Refusal,
+            StopReason::Cancelled,
+        ] {
+            let mut harness = Harness::new(Open::New, fallback_instruction_scenario());
+            harness.ready().await;
+            let mut changes = harness.session.completion_changes();
+            harness.session.submit(input("rejected")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+            assert!(!harness.session.host_instructions().unwrap().sent);
+            assert!(matches!(
+                harness.session.submit(input("busy")).await,
+                Err(Error::Busy)
+            ));
+            let failure = RpcError::internal_error().data("peer rejected prompt");
+            harness
+                .control
+                .send(PeerCommand::FailPrompt(failure.clone()))
+                .await
+                .unwrap();
+            completion_changed(&mut changes).await.unwrap();
+            let snapshot = harness.session.snapshot().await.unwrap();
+            assert!(
+                matches!(snapshot.last_completed.unwrap().result, Err(error) if error == failure)
+            );
+            assert!(!snapshot.host_instructions.unwrap().sent);
+
+            harness.session.submit(input("retry")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+            {
+                let peer = peer_lock(&harness.state);
+                for (request, user) in peer.prompt_requests.iter().zip(["rejected", "retry"]) {
+                    assert_eq!(request.prompt, fallback_prompt(user));
+                }
+            }
+            harness.complete(reason).await;
+            completion_changed(&mut changes).await.unwrap();
+            assert!(harness.session.host_instructions().unwrap().sent);
+            harness
+                .session
+                .submit(input("after confirmation"))
+                .await
+                .unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 3).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[2].prompt,
+                input("after confirmation")
+            );
+            harness.complete(StopReason::EndTurn).await;
+            harness.finish().await;
+        }
+    }
+
+    fn fallback_instruction_scenario() -> Scenario {
+        Scenario {
+            prepare: Some(Arc::new(|_| {
+                Box::pin(async {
+                    Ok(OpenSetup {
+                        instructions: Some("Host instructions".into()),
+                        ..OpenSetup::default()
+                    })
+                })
+            })),
+            ..Scenario::default()
+        }
+    }
+
+    async fn observe_compaction(harness: &mut Harness, notification_update: SessionUpdate) {
+        harness
+            .updates(vec![update("business", notification_update.clone())])
+            .await;
+        loop {
+            if let Event::Update(notification, _) = harness.event().await
+                && notification.update == notification_update
+            {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_compaction_resends_instructions_next_turn_once_even_during_a_prompt() {
+        for delivery in ["prompt", "standard", "antigravity"] {
+            let mut scenario = fallback_instruction_scenario();
+            if delivery == "standard" {
+                scenario.capabilities.session_capabilities.system_prompt =
+                    Some(SessionSystemPromptCapabilities::new());
+            } else if delivery == "antigravity" {
+                scenario.capabilities.meta = Some(antigravity_meta(serde_json::json!(true)));
+            }
+            let mut harness = Harness::new(Open::New, scenario);
+            harness.ready().await;
+            let mut changes = harness.session.completion_changes();
+            harness.session.submit(input("first")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+            harness.complete(StopReason::EndTurn).await;
+            completion_changed(&mut changes).await.unwrap();
+
+            for status in [
+                CompactionStatus::InProgress,
+                CompactionStatus::Failed,
+                CompactionStatus::Cancelled,
+            ] {
+                observe_compaction(
+                    &mut harness,
+                    SessionUpdate::CompactionUpdate(CompactionUpdate::new("compact-1", status)),
+                )
+                .await;
+                assert!(harness.session.host_instructions().unwrap().sent);
+            }
+            observe_compaction(
+                &mut harness,
+                SessionUpdate::CompactionSummaryChunk(CompactionSummaryChunk::new(
+                    "compact-1",
+                    ContentBlock::from("summary"),
+                )),
+            )
+            .await;
+            assert!(harness.session.host_instructions().unwrap().sent);
+            let completed = |id| {
+                SessionUpdate::CompactionUpdate(CompactionUpdate::new(
+                    id,
+                    CompactionStatus::Completed,
+                ))
+            };
+            observe_compaction(&mut harness, completed("compact-1")).await;
+            assert!(!harness.session.host_instructions().unwrap().sent);
+            harness.session.submit(input("second")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[1].prompt,
+                fallback_prompt("second")
+            );
+
+            // This reset must survive the response to the already dispatched prompt.
+            observe_compaction(&mut harness, completed("compact-2")).await;
+            assert_eq!(peer_lock(&harness.state).prompt_requests.len(), 2);
+            harness.complete(StopReason::Cancelled).await;
+            completion_changed(&mut changes).await.unwrap();
+            assert!(!harness.session.host_instructions().unwrap().sent);
+            harness.session.submit(input("third")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 3).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[2].prompt,
+                fallback_prompt("third")
+            );
+            harness.complete(StopReason::EndTurn).await;
+            completion_changed(&mut changes).await.unwrap();
+            observe_compaction(&mut harness, completed("compact-2")).await;
+            assert!(harness.session.host_instructions().unwrap().sent);
+            harness.session.submit(input("fourth")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 4).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[3].prompt,
+                input("fourth")
+            );
+            harness.complete(StopReason::EndTurn).await;
+            harness.finish().await;
+        }
+    }
+
+    fn fallback_prompt(user: &str) -> Vec<ContentBlock> {
+        vec![
+            ContentBlock::Text(
+                TextContent::new("Host instructions")
+                    .annotations(Annotations::new().audience(vec![Role::Assistant])),
+            ),
+            ContentBlock::Text(TextContent::new(user)),
+        ]
+    }
+
+    #[tokio::test]
+    async fn host_instructions_remain_pending_after_transport_loss_and_recover_on_reopen() {
+        let mut harness = Harness::new(Open::New, fallback_instruction_scenario());
+        harness.ready().await;
+        let session = harness.session.clone();
+        session.submit(input("response lost")).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            fallback_prompt("response lost")
+        );
+        harness.control.send(PeerCommand::Eof).await.unwrap();
+        harness.join().await;
+        let snapshot = session.snapshot().await.unwrap();
+        assert!(snapshot.last_completed.unwrap().result.is_err());
+        assert!(!snapshot.host_instructions.unwrap().sent);
+
+        let mut reopened = Harness::new(
+            Open::Recover("business".into()),
+            fallback_instruction_scenario(),
+        );
+        reopened.ready().await;
+        reopened
+            .session
+            .submit(input("after transport loss"))
+            .await
+            .unwrap();
+        reopened.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&reopened.state).prompt_requests[0].prompt,
+            fallback_prompt("after transport loss")
+        );
+        reopened.complete(StopReason::EndTurn).await;
+        reopened.finish().await;
+    }
+
+    #[tokio::test]
+    async fn host_instructions_retry_after_real_sdk_publication_failure() {
+        // Keep the SDK close callback open: its consumer queue still accepts
+        // callbacks, but EOF makes RequestPublication reject the outgoing request.
+        let (closing, closed) = oneshot::channel();
+        let release = Arc::new(Notify::new());
+        let gate = release.clone();
+        let sdk = tokio::spawn(async move {
+            Client
+                .v1()
+                .on_close(async move |connection| {
+                    closing.send(connection).unwrap();
+                    gate.notified().await;
+                    Ok(())
+                })
+                .connect_to(ByteStreams::new(
+                    tokio::io::sink().compat_write(),
+                    tokio::io::empty().compat(),
+                ))
+                .await
+        });
+        let closing = tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .unwrap()
+            .unwrap();
+        let deliveries = Arc::new(Mutex::new(Vec::new()));
+        let delivered = deliveries.clone();
+        let mut scenario = fallback_instruction_scenario();
+        scenario.prepare = Some(Arc::new(move |_| {
+            let delivered = delivered.clone();
+            Box::pin(async move {
+                Ok(OpenSetup {
+                    instructions: Some("Host instructions".into()),
+                    on_host_context: Some(Box::new(move |event| {
+                        if let HostContextEvent::Responded { received, .. } = event {
+                            delivered.lock().unwrap().push(received);
+                        }
+                    })),
+                    ..OpenSetup::default()
+                })
+            })
+        }));
+        let mut harness = Harness::new(Open::New, scenario);
+        harness.ready().await;
+        let mut changes = harness.session.completion_changes();
+        // Inject only the failing transport handle at the real session/SDK
+        // boundary; the original owner and its subsequent public submit stay live.
+        {
+            let mut owner = lock(&harness.session.state);
+            start_prompt(
+                &closing,
+                &harness.session.state,
+                &mut owner,
+                PromptContent {
+                    user: input("not enqueued"),
+                    host: input("unpublished host state"),
+                    client_input_id: None,
+                },
+                PromptOrigin::User(None),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        }
+        completion_changed(&mut changes).await.unwrap();
+        let snapshot = harness.session.snapshot().await.unwrap();
+        assert!(snapshot.ready);
+        assert!(
+            matches!(snapshot.last_completed.unwrap().result, Err(error) if agent_client_protocol::is_incoming_transport_closed(&error))
+        );
+        assert!(!snapshot.host_instructions.unwrap().sent);
+        assert!(peer_lock(&harness.state).prompt_requests.is_empty());
+        assert_eq!(
+            *deliveries.lock().unwrap(),
+            [false],
+            "SDK publication failure must not confirm business-owned context"
+        );
+        harness
+            .session
+            .submit(input("retry after enqueue failure"))
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            fallback_prompt("retry after enqueue failure")
+        );
+        harness.complete(StopReason::EndTurn).await;
+        completion_changed(&mut changes).await.unwrap();
+        assert!(harness.session.host_instructions().unwrap().sent);
+        assert_eq!(*deliveries.lock().unwrap(), [false, true]);
+        harness.finish().await;
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), sdk)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
@@ -4639,6 +5184,12 @@ mod tests {
                 .unwrap()
                 .to_untyped_message()
                 .unwrap();
+            assert!(
+                initialize.params["clientCapabilities"]["session"]["compaction"]
+                    .as_object()
+                    .unwrap()
+                    .is_empty()
+            );
             assert!(
                 initialize.params["clientCapabilities"]["session"]["configOptions"]["boolean"]
                     .as_object()
@@ -8024,7 +8575,20 @@ mod tests {
     async fn cancellation_wins_against_a_queued_user_prompt_and_loses_after_send() {
         use std::{future::Future, task::Poll};
 
-        let mut harness = Harness::new(Open::New, Scenario::default());
+        let mut harness = Harness::new(
+            Open::New,
+            Scenario {
+                prepare: Some(Arc::new(|_| {
+                    Box::pin(async {
+                        Ok(OpenSetup {
+                            instructions: Some("Host instructions".into()),
+                            ..OpenSetup::default()
+                        })
+                    })
+                })),
+                ..Scenario::default()
+            },
+        );
         harness.ready().await;
         let admission = UserPromptAdmission::new(CancellationToken::new());
         let session = harness.session.clone();
@@ -8044,6 +8608,8 @@ mod tests {
         })
         .await;
         assert!(matches!(queued.await, Err(Error::Cancelled)));
+        assert!(!session.host_instructions().unwrap().sent);
+        assert!(peer_lock(&harness.state).prompt_requests.is_empty());
 
         let admission = UserPromptAdmission::new(CancellationToken::new());
         let (admitted, callback) = oneshot::channel();
@@ -8065,7 +8631,13 @@ mod tests {
         harness.wait(|peer| !peer.prompt_requests.is_empty()).await;
         assert_eq!(
             peer_lock(&harness.state).prompt_requests[0].prompt,
-            input("sent")
+            vec![
+                ContentBlock::Text(
+                    TextContent::new("Host instructions")
+                        .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                ),
+                input("sent").remove(0),
+            ]
         );
         assert_eq!(
             entry_page(&mut harness.observer).await,
@@ -8076,6 +8648,58 @@ mod tests {
                 client_input_id: Some(Arc::from("sent-id")),
                 chunks: vec![chunk("sent")],
             }]
+        );
+        harness.complete(StopReason::EndTurn).await;
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn host_prompt_before_user_input_preserves_pending_host_instructions() {
+        let mut harness = Harness::new(
+            Open::New,
+            Scenario {
+                prepare: Some(Arc::new(|_| {
+                    Box::pin(async {
+                        Ok(OpenSetup {
+                            instructions: Some("Host instructions".into()),
+                            ..OpenSetup::default()
+                        })
+                    })
+                })),
+                ..Scenario::default()
+            },
+        );
+        harness.ready().await;
+        let mut changes = harness.session.completion_changes();
+        let reminder = input("Host reminder");
+        harness
+            .session
+            .submit_host_prompt(reminder.clone(), &CancellationToken::new())
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            reminder
+        );
+        assert!(!harness.session.host_instructions().unwrap().sent);
+        harness.complete(StopReason::EndTurn).await;
+        completion_changed(&mut changes).await.unwrap();
+        harness
+            .session
+            .submit(input("First user input"))
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[1].prompt,
+            vec![
+                ContentBlock::Text(
+                    TextContent::new("Host instructions")
+                        .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                ),
+                ContentBlock::Text(TextContent::new("First user input")),
+            ]
         );
         harness.complete(StopReason::EndTurn).await;
         harness.finish().await;

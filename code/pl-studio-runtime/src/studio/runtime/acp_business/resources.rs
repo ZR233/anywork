@@ -1,4 +1,6 @@
 mod close;
+#[cfg(test)]
+mod host_context_tests;
 mod interaction_projection;
 mod permission_decisions;
 mod statistics;
@@ -13,7 +15,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use pl_acp::session::schema as sdk;
 use pl_acp::session::{
-    Driver, Exit, Observer, OpenRequest, OpenSetup, RunId, Session, SessionTitleUpdate,
+    Driver, Exit, HostContextEvent, Observer, OpenRequest, OpenSetup, RunId, Session,
+    SessionTitleUpdate,
 };
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
@@ -139,6 +142,54 @@ impl MountedHostMcp {
     }
 }
 
+#[derive(Default)]
+struct TurnHostStates {
+    recent: VecDeque<AcpLatestTurnHostState>,
+    confirmed: Option<String>,
+    // Preparation, admission and response all hold the SDK state lock first.
+    // A selected candidate becomes pending on local SDK admission, which does
+    // not prove publication or receipt by the peer.
+    selected: Option<RunId>,
+    pending: Option<(RunId, AcpLatestTurnHostState)>,
+}
+
+impl TurnHostStates {
+    fn observe(&mut self, event: HostContextEvent<'_>) {
+        match event {
+            HostContextEvent::Preparing { run, context } => {
+                if let [sdk::ContentBlock::Text(text)] = context.as_slice()
+                    && self.confirmed.as_deref() == Some(text.text.as_str())
+                {
+                    context.clear();
+                }
+                self.selected = (!context.is_empty()).then_some(run);
+            }
+            HostContextEvent::Responded { run, received } => {
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(pending, _)| *pending == run)
+                {
+                    let (_, state) = self.pending.take().expect("matched pending host state");
+                    if received {
+                        self.confirmed = Some(state.content.clone());
+                        // SDK publication failure and a peer RPC error can share
+                        // the same result path. Only a business response proves
+                        // this context reached the peer.
+                        self.recent.truncate(1);
+                        self.recent.push_front(state);
+                    }
+                }
+            }
+            HostContextEvent::Compacted => {
+                self.confirmed = None;
+                // A later response to the pre-compaction prompt cannot restore it.
+                self.pending = None;
+            }
+        }
+    }
+}
+
 /// The actual ACP branch, allocated and registered before launch starts.
 /// No protocol updates or transcript are copied into this owner.
 pub(crate) struct AcpResources {
@@ -148,7 +199,7 @@ pub(crate) struct AcpResources {
     pub(crate) workspace_id: String,
     pub(super) account_summary: AcpAccountSummary,
     pub(super) protocol_cwd: OnceLock<String>,
-    turn_host_states: Arc<std::sync::Mutex<VecDeque<AcpLatestTurnHostState>>>,
+    turn_host_states: Arc<std::sync::Mutex<TurnHostStates>>,
     pub(crate) completion: super::AcpSessionCompletion,
     /// Whether preparation starts parked, with no initiating display consumer.
     pub(super) opens_headless: bool,
@@ -450,6 +501,7 @@ impl AcpResources {
             on_permission_cancelled: Some(Box::new(move |id| {
                 decisions.record(id, TerminalPermission::Cancelled);
             })),
+            on_host_context: Some(self.host_context_observer()),
         })
     }
 
@@ -495,6 +547,16 @@ impl AcpResources {
             .map_or(&[], |mcp| mcp.sensitive_values.as_slice())
     }
 
+    pub(super) fn host_context_observer(&self) -> pl_acp::session::OnHostContext {
+        let states = self.turn_host_states.clone();
+        Box::new(move |event| {
+            states
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .observe(event);
+        })
+    }
+
     pub(super) fn retain_host_state_on_admission(
         &self,
         host_state: Option<AcpLatestTurnHostState>,
@@ -508,8 +570,11 @@ impl AcpResources {
             let mut states = states
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            states.truncate(1);
-            states.push_front(host_state);
+            if states.selected != Some(run) {
+                return;
+            }
+            states.selected = None;
+            states.pending = Some((run, host_state));
         }
     }
 
@@ -522,6 +587,7 @@ impl AcpResources {
         self.turn_host_states
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recent
             .iter()
             .find(|state| {
                 state
@@ -1057,7 +1123,7 @@ mod tests {
         );
     }
 
-    fn test_resources() -> Arc<AcpResources> {
+    pub(super) fn test_resources() -> Arc<AcpResources> {
         let (_, publication) = tokio::sync::watch::channel(Some(Ok(())));
         AcpResources::new(
             "status-workspace".into(),
@@ -1075,13 +1141,22 @@ mod tests {
     fn latest_turn_host_state_is_bounded_by_snapshot_admission() {
         let resources = test_resources();
         for seq in 1..=3 {
+            let run = RunId {
+                instance: resources.instance,
+                sequence: seq,
+            };
+            resources.host_context_observer()(HostContextEvent::Preparing {
+                run,
+                context: &mut vec![format!("turn {seq}").into()],
+            });
             resources.retain_host_state_on_admission(Some(AcpLatestTurnHostState {
                 content: format!("turn {seq}"),
                 workflow_revision: None,
                 run_sequence: None,
-            }))(RunId {
-                instance: resources.instance,
-                sequence: seq,
+            }))(run);
+            resources.host_context_observer()(HostContextEvent::Responded {
+                run,
+                received: true,
             });
             if seq == 1 {
                 assert!(resources.latest_turn_host_state(0).is_none());

@@ -169,6 +169,7 @@ pub struct BridgeAcpHostInstructionsInfo {
 #[derive(Debug, Clone, PartialEq, Copy, Eq)]
 pub enum BridgeAcpHostInstructionsDelivery {
     SystemPromptAppend,
+    AntigravitySystemPromptAppend,
     PromptAssistantContext,
 }
 
