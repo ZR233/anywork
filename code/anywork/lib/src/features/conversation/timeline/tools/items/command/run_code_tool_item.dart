@@ -7,6 +7,7 @@ import '../../../widgets/timeline_activity_row.dart';
 import '../../support/run_code_detail_body.dart';
 import '../../support/structured_tool_adapter.dart';
 import '../../support/tool_detail_values.dart';
+import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
 
 /// Presents asynchronous Lua programs and their authored results.
@@ -49,21 +50,19 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
   @override
   TimelineToolRowSummary buildRowSummary(TimelineToolItemContext context) {
     final base = super.buildRowSummary(context);
-    final isReceipt = switch (context.controller.toolData) {
-      ToolDataArtifactPresent(
-        value: {'id': String(), 'status': 'queued' || 'running'},
-      ) =>
-        true,
-      _ => false,
-    };
-    if (context.item.statusString != 'succeeded' || !isReceipt) {
-      return base;
-    }
-    final target = rowTarget(context.l10n, context.item);
+    final l10n = context.l10n;
+    final item = context.item;
+    final state = item.frozenObservation
+        ? l10n.timelineToolArchivedUnfinished
+        : !item.executionPresent && isTimelineToolActive(item.statusString)
+        ? l10n.timelineToolNotResumed
+        : _stateLabel(l10n, item.statusString, context.controller.toolData);
     return TimelineToolRowSummary(
       icon: base.icon,
-      label: target ?? context.l10n.timelineToolNameRunCode,
-      meta: context.l10n.promptAccepted,
+      label: displayName(l10n, item),
+      meta: base.meta,
+      essentialMeta: state,
+      keepEssentialMetaExpanded: true,
       active: base.active,
       isIssue: base.isIssue,
       isStopped: base.isStopped,
@@ -73,11 +72,34 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     );
   }
 
-  @override
-  String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
-    final target = extractRunCodeTarget(item.arguments);
-    return target.isEmpty ? null : target;
-  }
+  String? _stateLabel(
+    AppLocalizations l10n,
+    String status,
+    ToolDataArtifact data,
+  ) => switch (status) {
+    'succeeded' || 'completed' => switch (data) {
+      ToolDataArtifactPresent(
+        value: {'id': String(), 'status': 'queued' || 'running'},
+      ) =>
+        l10n.promptAccepted,
+      _ => l10n.timelineToolStateCompleted,
+    },
+    'queued' => l10n.timelineToolStateQueued,
+    'running' ||
+    'streaming' ||
+    'approved' ||
+    'started' => l10n.timelineToolStateRunning,
+    'waiting' => l10n.timelineToolStateWaiting,
+    'awaitingApproval' || 'waitingApproval' => l10n.toolStatusAwaitingApproval,
+    'cancelling' => l10n.timelineToolStateCancelling,
+    'failed' => l10n.toolStatusFailed,
+    'denied' => l10n.toolStatusDenied,
+    'cancelled' => l10n.toolStatusCancelled,
+    'interrupted' => l10n.timelineToolStateInterrupted,
+    'backgroundStarted' => l10n.timelineToolStateBackgroundStarted,
+    'backgrounded' => l10n.timelineToolStateBackgrounded,
+    _ => null,
+  };
 
   @override
   List<ToolDetailValue> input(AppLocalizations l10n, String text) {

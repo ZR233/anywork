@@ -2065,14 +2065,15 @@ return [=[雪\n"quoted"]=]''';
   testWidgets('run_code renders Lua source and ACP retains its own display', (
     tester,
   ) async {
+    const firstLine = 'local out = proc.wait(tools.exec{command="ls"})';
+    const source = '$firstLine\nreturn out.stdout';
     final runCodeItem = TimelineToolPresentation(
       id: 'run-code-1',
       toolCallId: 'call-run-code-1',
       name: 'run_code',
       presentationContract: 'builtin.run_code@3',
       statusString: 'succeeded',
-      arguments:
-          'local out = proc.wait(tools.exec{command="ls"})\nreturn out.stdout',
+      arguments: source,
       output: 'notes.txt\n',
     );
     expect(
@@ -2151,7 +2152,10 @@ return [=[雪\n"quoted"]=]''';
       _host(
         Column(
           children: [
-            TimelineToolItemView(item: runCodeItem, initiallyExpanded: true),
+            TimelineToolItemView(
+              key: const ValueKey("native-lua"),
+              item: runCodeItem,
+            ),
             TimelineToolItemView(item: acpCodeHistory, initiallyExpanded: true),
           ],
         ),
@@ -2159,12 +2163,65 @@ return [=[雪\n"quoted"]=]''';
     );
     await tester.pumpAndSettle();
 
+    final native = find.byKey(const ValueKey('native-lua'));
+    Finder inNative(Finder matching) =>
+        find.descendant(of: native, matching: matching);
+    final title = inNative(find.text(_zh.timelineToolNameRunCode));
+    final state = inNative(find.text(_zh.timelineToolStateCompleted));
+    expect(title, findsOneWidget);
+    expect(state, findsOneWidget);
+    expect(
+      tester.getTopLeft(state).dx,
+      greaterThan(tester.getTopLeft(title).dx),
+    );
+    expect(tester.getCenter(state).dy, closeTo(tester.getCenter(title).dy, 2));
+    expect(find.textContaining(firstLine), findsNothing);
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(title, findsOneWidget);
+    expect(state, findsOneWidget);
+    expect(find.textContaining(firstLine), findsOneWidget);
+    expect(find.text(source), findsOneWidget);
+    expect(find.text(_zh.timelineToolNameRunCode), findsNWidgets(2));
+    expect(find.text(_zh.timelineToolStateCompleted), findsNWidgets(2));
+
     expect(find.text('lua'), findsNWidgets(2));
     expect(find.textContaining('notes.txt'), findsOneWidget);
     expect(find.textContaining('from-acp-lua'), findsWidgets);
     expect(find.textContaining('nestedCallIds'), findsNothing);
     expect(find.textContaining('modelOutputBytes'), findsNothing);
     expect(find.text(acpCodeHistory.output), findsOneWidget);
+
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(220, 720);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      _host(
+        TimelineToolItemView(
+          item: _tool(
+            'builtin.run_code@3',
+            source,
+            '',
+            name: 'run_code',
+            toolData: const ToolDataArtifactPresent({
+              'id': 'task:accepted-program',
+              'status': 'queued',
+            }),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(_zh.promptAccepted).hitTestable(), findsOneWidget);
+    expect(find.text(_zh.timelineToolStateCompleted), findsNothing);
+    expect(find.textContaining(firstLine), findsNothing);
+    await tester.tap(find.text(_zh.timelineToolNameRunCode));
+    await tester.pumpAndSettle();
+    expect(find.text(_zh.promptAccepted).hitTestable(), findsOneWidget);
+    expect(find.text(_zh.timelineToolStateCompleted), findsNothing);
+    expect(find.textContaining(firstLine), findsOneWidget);
+    expect(find.textContaining('task:accepted-program'), findsOneWidget);
   });
 
   testWidgets(

@@ -6,18 +6,6 @@ import '../../../../../l10n/studio_l10n.dart';
 import 'terminal_detail_body.dart';
 import 'tool_detail_values.dart';
 
-/// Extracts the first nonblank source line after the leading directives.
-String extractRunCodeTarget(String source) {
-  var leadingDirectives = true;
-  for (final line in source.split('\n')) {
-    if (leadingDirectives && line.startsWith('--!')) continue;
-    leadingDirectives = false;
-    final trimmed = line.trim();
-    if (trimmed.isNotEmpty) return trimmed;
-  }
-  return '';
-}
-
 /// Unwraps clean human-readable output and optional error from either a
 /// decoded JSON object or raw serialized text.
 ({String output, String? error}) decodeRunCodeOutputValue(Object? raw) {
