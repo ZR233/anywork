@@ -114,8 +114,13 @@ abstract final class AccountTemplatePreviewFixtures {
   }
 
   static List<AccountModelPresentation> declaredModels(String id) {
-    if (const {'openai-compatible', 'mimo-api', 'mimo-token-plan'}.contains(id))
+    if (const {
+      'openai-compatible',
+      'mimo-api',
+      'mimo-token-plan',
+    }.contains(id)) {
       return const [];
+    }
     if (id == 'vertex-ai' || id == 'gemini') {
       return [
         AccountModelPresentation(

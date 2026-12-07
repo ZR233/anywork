@@ -199,11 +199,11 @@ pub fn deserialize_standard_tariffs<'de, D: Deserializer<'de>>(
     #[serde(untagged)]
     enum Encoded {
         Current(Vec<StandardTariff>),
-        Previous(StandardTariff),
+        Previous(Box<StandardTariff>),
     }
     Ok(match Option::<Encoded>::deserialize(deserializer)? {
         Some(Encoded::Current(tariffs)) => tariffs,
-        Some(Encoded::Previous(tariff)) => vec![tariff],
+        Some(Encoded::Previous(tariff)) => vec![*tariff],
         None => Vec::new(),
     })
 }
