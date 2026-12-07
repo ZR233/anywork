@@ -429,6 +429,7 @@ impl OpenAiWireStreamDecoder {
                 .protocol_failure("invalid OpenAI stream usage")
                 .with_source(error)
         })?;
+        let service_tier = reported_service_tier(&value);
         let mut event: SseStreamEvent = serde_json::from_value(value).map_err(|error| {
             context
                 .protocol_failure("invalid OpenAI stream event")
@@ -455,6 +456,12 @@ impl OpenAiWireStreamDecoder {
                 .into());
         }
         let mut events = self.decoder.decode(&event);
+        if let Some(service_tier) = service_tier {
+            events.insert(
+                0,
+                ModelStreamEvent::ResponseServiceTierObserved { service_tier },
+            );
+        }
         let reached_terminal = event.kind == "response.completed";
         let usage_capture = sample.map(|(usage, capture)| {
             let terminal = match context.wire_api {
@@ -573,10 +580,18 @@ fn usage_observation(
             .and_then(Value::as_str)
             .or_else(|| response.and_then(|r| r.get("model")?.as_str()))
             .map(str::to_owned),
-        service_tier: response.and_then(|r| r.get("service_tier")?.as_str().map(str::to_owned)),
+        service_tier: reported_service_tier(value),
         usage: serde_json::to_value(usage)?,
     };
     Ok(Some((report, capture)))
+}
+
+fn reported_service_tier(value: &Value) -> Option<String> {
+    value
+        .get("response")
+        .and_then(|response| response.get("service_tier")?.as_str())
+        .or_else(|| value.get("service_tier")?.as_str())
+        .map(str::to_owned)
 }
 
 fn failed_frame(value: &Value, failure: ProviderFailure, api: WireApi) -> DecodedSseFrame {
@@ -598,6 +613,12 @@ fn failed_frame(value: &Value, failure: ProviderFailure, api: WireApi) -> Decode
             });
             capture
         });
+    if let Some(service_tier) = reported_service_tier(value) {
+        events.insert(
+            0,
+            ModelStreamEvent::ResponseServiceTierObserved { service_tier },
+        );
+    }
     events.push(ModelStreamEvent::Failed { failure });
     DecodedSseFrame {
         events,

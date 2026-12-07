@@ -385,6 +385,7 @@ fn history_sample(row: &PerformanceSampleRow) -> StudioModelPerformanceSample {
             configured_model: model_id.clone(),
             sent_model: row.sent_model.clone(),
             reported_model: row.reported_model.clone(),
+            reported_service_tier: None,
         });
     StudioModelPerformanceSample {
         thread_id: row.thread_id.clone(),

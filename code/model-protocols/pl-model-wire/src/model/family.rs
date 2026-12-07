@@ -34,7 +34,7 @@ pub struct ModelInstanceSpec {
     pub context_window: u64,
     pub max_context_window: u64,
     pub max_output_tokens: Option<u64>,
-    pub pricing: Option<StandardTariff>,
+    pub standard_tariffs: Vec<StandardTariff>,
 }
 
 impl ModelFamily {
@@ -71,7 +71,7 @@ impl ModelFamily {
             context_window,
             max_context_window,
             max_output_tokens,
-            pricing,
+            standard_tariffs,
         } = spec;
         let mut model = ModelDefinition {
             observation: None,
@@ -87,7 +87,7 @@ impl ModelFamily {
                 default_temperature: None,
                 max_output_tokens,
                 pricing: Default::default(),
-                standard_tariff: pricing,
+                standard_tariffs,
                 account_pricing_source: None,
                 parameters: Vec::new(),
                 effort_label: None,

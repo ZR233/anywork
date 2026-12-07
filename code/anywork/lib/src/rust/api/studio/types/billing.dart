@@ -117,6 +117,8 @@ class BridgeTariffSource {
   final PlatformInt64 verifiedAt;
   final String? serviceTier;
   final String? version;
+  final PlatformInt64? effectiveFrom;
+  final PlatformInt64? effectiveUntil;
 
   const BridgeTariffSource({
     required this.kind,
@@ -124,6 +126,8 @@ class BridgeTariffSource {
     required this.verifiedAt,
     this.serviceTier,
     this.version,
+    this.effectiveFrom,
+    this.effectiveUntil,
   });
 
   @override
@@ -132,7 +136,9 @@ class BridgeTariffSource {
       reference.hashCode ^
       verifiedAt.hashCode ^
       serviceTier.hashCode ^
-      version.hashCode;
+      version.hashCode ^
+      effectiveFrom.hashCode ^
+      effectiveUntil.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -143,7 +149,9 @@ class BridgeTariffSource {
           reference == other.reference &&
           verifiedAt == other.verifiedAt &&
           serviceTier == other.serviceTier &&
-          version == other.version;
+          version == other.version &&
+          effectiveFrom == other.effectiveFrom &&
+          effectiveUntil == other.effectiveUntil;
 }
 
 enum BridgeTariffSourceKind {
@@ -206,12 +214,20 @@ class BridgeTokenPriceTier {
 
 class BridgeWeeklyPriceAdjustment {
   final int utcOffsetMinutes;
+  final String? timeZone;
+  final List<String> excludedDates;
+  final PlatformInt64? effectiveFrom;
+  final PlatformInt64? effectiveUntil;
   final Uint8List weekdays;
   final List<BridgeDailyPriceWindow> windows;
   final String multiplier;
 
   const BridgeWeeklyPriceAdjustment({
     required this.utcOffsetMinutes,
+    this.timeZone,
+    required this.excludedDates,
+    this.effectiveFrom,
+    this.effectiveUntil,
     required this.weekdays,
     required this.windows,
     required this.multiplier,
@@ -220,6 +236,10 @@ class BridgeWeeklyPriceAdjustment {
   @override
   int get hashCode =>
       utcOffsetMinutes.hashCode ^
+      timeZone.hashCode ^
+      excludedDates.hashCode ^
+      effectiveFrom.hashCode ^
+      effectiveUntil.hashCode ^
       weekdays.hashCode ^
       windows.hashCode ^
       multiplier.hashCode;
@@ -230,6 +250,10 @@ class BridgeWeeklyPriceAdjustment {
       other is BridgeWeeklyPriceAdjustment &&
           runtimeType == other.runtimeType &&
           utcOffsetMinutes == other.utcOffsetMinutes &&
+          timeZone == other.timeZone &&
+          excludedDates == other.excludedDates &&
+          effectiveFrom == other.effectiveFrom &&
+          effectiveUntil == other.effectiveUntil &&
           weekdays == other.weekdays &&
           windows == other.windows &&
           multiplier == other.multiplier;

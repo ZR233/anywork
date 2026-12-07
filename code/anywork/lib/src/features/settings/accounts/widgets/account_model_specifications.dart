@@ -406,7 +406,7 @@ class AccountModelPricing extends StatelessWidget {
     final account = _RatesGroup(
       key: const ValueKey('model-account-tariff'),
       title: l10n.costAccountRates,
-      pricing: value.accountPricing,
+      pricing: [?value.accountPricing],
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -449,19 +449,18 @@ class AccountModelPricing extends StatelessWidget {
 class _RatesGroup extends StatelessWidget {
   const _RatesGroup({super.key, required this.title, required this.pricing});
   final String title;
-  final ModelPricingView? pricing;
+  final List<ModelPricingView> pricing;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final rates = pricing;
+    final tables = pricing.where((table) => table.tiers.isNotEmpty).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(title, style: Theme.of(context).textTheme.titleMedium),
-        if (rates == null || rates.tiers.isEmpty)
-          Text(l10n.accountsPriceMissing)
-        else ...[
+        if (tables.isEmpty) Text(l10n.accountsPriceMissing),
+        for (final rates in tables) ...[
           Card.outlined(
             color: accountGroupSurface(context),
             clipBehavior: Clip.antiAlias,

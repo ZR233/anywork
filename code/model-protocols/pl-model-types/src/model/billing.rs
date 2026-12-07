@@ -9,7 +9,10 @@ use super::accounting::{
     UsageReport, ZeroCostReason,
 };
 use super::money::{Currency, Decimal, Money, decimal_string};
-use super::pricing::{ModelPricing, TokenPriceTier, WeeklyPriceAdjustment};
+use super::pricing::{
+    ModelPriceQuote, ModelPriceTierDto, ModelPricing, ResolvedBand, TokenPriceTier,
+    WeeklyPriceAdjustment, validate_pricing_usage,
+};
 
 /// A resolved vendor/model pair, not a route, transport protocol, requested alias or display name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -79,11 +82,23 @@ pub struct TariffSource {
     /// Optional source scope. If specified, only that exact service tier is covered.
     pub service_tier: Option<String>,
     pub version: Option<String>,
+    /// UTC Unix seconds, inclusive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_from: Option<i64>,
+    /// UTC Unix seconds, exclusive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StandardTariff {
+    /// An official comparison table from a different market; never selects an account rate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference_only: bool,
+    /// Cache-write usage must be known even if no unconditional write rate is available.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_cache_write_usage: bool,
     pub model_identity: CanonicalModelId,
     pub pricing: ModelPricing,
     pub source: TariffSource,
@@ -155,8 +170,8 @@ pub enum ChargeEvidence {
     AmbiguousProviderReport,
 }
 
-/// Owned facts frozen by the caller for one physical invocation. Resolve aliases and choose any
-/// applicable official tariff before construction; this type does not perform catalog lookup.
+/// Owned facts frozen by the caller for one physical invocation. Resolve aliases before
+/// construction; resolution of the frozen definitions does not perform catalog lookup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BillingContext {
@@ -166,8 +181,31 @@ pub struct BillingContext {
     /// UTC Unix seconds at the start of this request.
     pub started_at: i64,
     pub service_tier: Option<String>,
-    pub standard_tariff: Option<StandardTariff>,
+    /// Frozen official tables. Order does not select the account billing currency.
+    #[serde(
+        default,
+        alias = "standardTariff",
+        deserialize_with = "deserialize_standard_tariffs"
+    )]
+    pub standard_tariffs: Vec<StandardTariff>,
     pub billing_policy: BillingPolicy,
+}
+
+/// Decodes pre-list persisted records at the serialization boundary, without making up rates.
+pub fn deserialize_standard_tariffs<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<StandardTariff>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Encoded {
+        Current(Vec<StandardTariff>),
+        Previous(StandardTariff),
+    }
+    Ok(match Option::<Encoded>::deserialize(deserializer)? {
+        Some(Encoded::Current(tariffs)) => tariffs,
+        Some(Encoded::Previous(tariff)) => vec![tariff],
+        None => Vec::new(),
+    })
 }
 
 /// Immutable matched pricing rules and provenance. Later catalog edits cannot affect this value.
@@ -182,6 +220,10 @@ pub struct TariffSnapshot {
     weekly_adjustment: Option<WeeklyPriceAdjustment>,
     #[serde(with = "decimal_string")]
     multiplier: Decimal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolved_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolved_rates: Option<ModelPriceTierDto>,
 }
 
 impl TariffSnapshot {
@@ -192,6 +234,7 @@ impl TariffSnapshot {
         tier: &TokenPriceTier,
         weekly_adjustment: Option<&WeeklyPriceAdjustment>,
         multiplier: Decimal,
+        resolved_rates: ModelPriceTierDto,
     ) -> Self {
         Self {
             model_identity: ctx.model_identity.clone(),
@@ -201,6 +244,8 @@ impl TariffSnapshot {
             tier: tier.clone(),
             weekly_adjustment: weekly_adjustment.cloned(),
             multiplier,
+            resolved_at: Some(ctx.started_at),
+            resolved_rates: Some(resolved_rates),
         }
     }
 
@@ -245,8 +290,8 @@ pub fn account_usage(
     ctx: &BillingContext,
     evidence: &ChargeEvidence,
 ) -> InferenceAccounting {
-    let standard = calculate_standard(&usage, &usage, ctx, CostEvidence::OfficialTariff);
-    let actual = calculate_actual(&usage, ctx, evidence, &standard);
+    let standard = assess_official(&usage, &usage, ctx, OfficialTariffUse::UsdReference);
+    let actual = calculate_actual(&usage, ctx, evidence);
     InferenceAccounting {
         usage,
         costs: UsageCosts { standard, actual },
@@ -254,25 +299,120 @@ pub fn account_usage(
     }
 }
 
-fn calculate_standard(
+/// Resolve the official USD baseline for model selection using zero for every token counter.
+pub fn official_usd_quote(
+    tariffs: &[StandardTariff],
+    at: i64,
+) -> Result<ModelPriceQuote, CostUnknownReason> {
+    let identity = &tariffs
+        .first()
+        .ok_or(CostUnknownReason::MissingPrice)?
+        .model_identity;
+    let zero = UsageReport {
+        input_tokens: Some(0),
+        output_tokens: Some(0),
+        reasoning_tokens: Some(0),
+        cache_read_tokens: Some(0),
+        cache_write_tokens: Some(0),
+        total_tokens: Some(0),
+    };
+    resolve_official(
+        tariffs,
+        identity,
+        OfficialTariffUse::UsdReference,
+        &zero,
+        at,
+        None,
+    )?
+    .quote()
+}
+
+#[derive(Clone, Copy)]
+enum OfficialTariffUse {
+    UsdReference,
+    Account,
+}
+
+impl OfficialTariffUse {
+    fn includes(self, tariff: &StandardTariff) -> bool {
+        match self {
+            Self::UsdReference => tariff
+                .pricing
+                .currency()
+                .is_some_and(|currency| currency.as_str() == "USD"),
+            Self::Account => !tariff.reference_only,
+        }
+    }
+
+    fn evidence(self) -> CostEvidence {
+        match self {
+            Self::UsdReference => CostEvidence::OfficialTariff,
+            Self::Account => CostEvidence::AccountTariff,
+        }
+    }
+}
+
+fn resolve_official<'a>(
+    tariffs: &'a [StandardTariff],
+    identity: &CanonicalModelId,
+    purpose: OfficialTariffUse,
+    usage: &UsageReport,
+    at: i64,
+    service_tier: Option<&str>,
+) -> Result<ResolvedBand<'a>, CostUnknownReason> {
+    let mut matched = None;
+    let mut missing = CostUnknownReason::MissingPrice;
+    let mut missing_usage = false;
+    for tariff in tariffs {
+        if !purpose.includes(tariff) {
+            continue;
+        }
+        if &tariff.model_identity != identity {
+            missing = CostUnknownReason::UnknownModel;
+            continue;
+        }
+        if tariff.source.kind != TariffSourceKind::Official {
+            continue;
+        }
+        match tariff
+            .pricing
+            .resolve(usage, at, service_tier, &tariff.source)
+        {
+            Ok(mut band) if matched.is_none() => {
+                band.requires_cache_write_usage = tariff.requires_cache_write_usage;
+                matched = Some(band);
+            }
+            // Applicable tables must select a unique price, even across currencies.
+            Ok(_) => return Err(CostUnknownReason::MissingPrice),
+            Err(CostUnknownReason::MissingUsage) => missing_usage = true,
+            Err(reason) => missing = reason,
+        }
+    }
+    // An unresolved band might also apply. Do not select another table on incomplete facts.
+    if missing_usage {
+        return Err(CostUnknownReason::MissingUsage);
+    }
+    matched.ok_or(missing)
+}
+
+fn assess_official(
     charged: &UsageReport,
     physical: &UsageReport,
     ctx: &BillingContext,
-    evidence: CostEvidence,
+    purpose: OfficialTariffUse,
 ) -> CostAssessment {
-    let unavailable = match &ctx.standard_tariff {
-        Some(tariff) if tariff.model_identity != ctx.model_identity => {
-            CostUnknownReason::UnknownModel
-        }
-        Some(tariff) if tariff.source.kind == TariffSourceKind::Official => {
-            return tariff
-                .pricing
-                .assess(charged, physical, ctx, &tariff.source, evidence);
-        }
-        _ => CostUnknownReason::MissingPrice,
-    };
-    match super::pricing::validate_usage(charged) {
-        Ok(()) => CostAssessment::unknown(unavailable),
+    if let Err(reason) = validate_pricing_usage(charged, physical) {
+        return CostAssessment::unknown(reason);
+    }
+    match resolve_official(
+        &ctx.standard_tariffs,
+        &ctx.model_identity,
+        purpose,
+        physical,
+        ctx.started_at,
+        ctx.service_tier.as_deref(),
+    ) {
+        Ok(band) => band.assess(charged, ctx, purpose.evidence()),
         Err(reason) => CostAssessment::unknown(reason),
     }
 }
@@ -281,7 +421,6 @@ fn calculate_actual(
     usage: &UsageReport,
     ctx: &BillingContext,
     evidence: &ChargeEvidence,
-    standard: &CostAssessment,
 ) -> CostAssessment {
     match evidence {
         ChargeEvidence::ProviderConfirmed(money) if money.amount < Decimal::ZERO => {
@@ -318,9 +457,6 @@ fn calculate_actual(
         BillingPolicy::Subscription {
             overage: OveragePolicy::Unknown,
         } => CostAssessment::unknown(CostUnknownReason::UnknownQuotaConsumption),
-        BillingPolicy::Metered {
-            tariff: AccountTariff::Standard,
-        } => standard.clone().with_evidence(CostEvidence::AccountTariff),
         BillingPolicy::Metered { tariff } => assess_account_tariff(tariff, usage, usage, ctx),
         BillingPolicy::Unknown => CostAssessment::unknown(
             if matches!(evidence, ChargeEvidence::AmbiguousProviderReport) {
@@ -348,7 +484,7 @@ fn assess_account_tariff(
 ) -> CostAssessment {
     match tariff {
         AccountTariff::Standard => {
-            calculate_standard(charged, physical, ctx, CostEvidence::AccountTariff)
+            assess_official(charged, physical, ctx, OfficialTariffUse::Account)
         }
         AccountTariff::Custom(tariff) => tariff.pricing.assess(
             charged,

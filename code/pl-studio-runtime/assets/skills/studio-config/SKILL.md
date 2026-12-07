@@ -32,6 +32,11 @@ that the provider omits.
 Gemini 的对象参数、单候选、输出上限及系统指令保留字段见
 [Gemini 请求限制](references/main-config.md#gemini-请求限制)，原生请求配置不能绕过这些边界。
 
+官方多币种价格表与账号实际费率分开；选模比较使用当前时刻的官网 USD 基础档单价，
+不改变“不计费、订阅、按量”的类别顺序。账号合同价格的时区、时段及有效期配置见
+[Account billing policy](references/main-config.md#account-billing-policy)。
+已保存路由的型号被移出目录后，不会自动改成后继型号；应主动选择有效型号。
+
 使用 [MiniMax 账号模板](references/main-config.md#minimax-账号模板)时，按 Key 的地区
 和计费方式选择模板。按量 Key 查余额，M Plan／Token Plan Key 查订阅额度。该节也列出
 内置模型的默认自动压缩阈值和账号覆盖方式。

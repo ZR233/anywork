@@ -724,11 +724,7 @@ impl ModelCatalogControl {
 }
 
 fn mimo_inventory(include_old: bool) -> Vec<String> {
-    let mut models = vec![
-        "mimo-v2.5-pro".into(),
-        "mimo-v2.5".into(),
-        "mimo-v2.6-pro".into(),
-    ];
+    let mut models = vec!["fixture-mimo-chat".into(), "mimo-v2.6-pro".into()];
     if include_old {
         models.push("fixture-model-old".into());
     }

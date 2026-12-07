@@ -104,7 +104,13 @@ impl DelegationModels {
         request: GetDelegationModelRequest,
     ) -> Result<DelegationModelDetail> {
         let snapshot = self.config.read()?;
-        self.detail(&snapshot.config, request).await
+        self.detail(
+            &snapshot.config,
+            request,
+            crate::studio::ids::unix_seconds(),
+            false,
+        )
+        .await
     }
 
     pub(crate) async fn get_delegation_models(
@@ -115,11 +121,12 @@ impl DelegationModels {
             .validate()
             .map_err(|error| crate::StudioError::invalid_argument(error.to_string()))?;
         let (snapshot, catalog) = self.config.read_with_catalog()?;
+        let at = crate::studio::ids::unix_seconds();
         let mut results = Vec::with_capacity(request.models.len());
         for model in request.models {
             let account_id = model.account_id.clone();
             let model_id = model.model_id.clone();
-            results.push(match self.detail(&snapshot.config, model).await {
+            results.push(match self.detail(&snapshot.config, model, at, true).await {
                 Ok(detail) => DelegationModelResult::Found {
                     account_id,
                     model_id,
@@ -142,6 +149,8 @@ impl DelegationModels {
         &self,
         config: &crate::StudioConfig,
         request: GetDelegationModelRequest,
+        at: i64,
+        selection_tool: bool,
     ) -> Result<DelegationModelDetail> {
         let account_id = AccountId::new(request.account_id.clone())?;
         let account = config
@@ -171,10 +180,21 @@ impl DelegationModels {
             .await?;
         let evaluations =
             crate::studio::store::agent_evaluations::summarize_window(&recent_evaluations)?;
+        let official_usd_price =
+            pl_model::model::official_usd_quote(&entry.model.extra.standard_tariffs, at).ok();
+        let mut descriptor = pl_model::config::model_descriptor(&entry);
+        if selection_tool {
+            descriptor.standard_pricing.clear();
+            descriptor.account_pricing = None;
+            // Custom tariff definitions inside the account policy also contain unit prices.
+            // Selectors receive the policy category via billingKind, not account rate terms.
+            descriptor.billing_policy = pl_model::model::BillingPolicy::Unknown;
+        }
         Ok(DelegationModelDetail {
             account_id: key.account_id.clone(),
             account_name: account.name.clone(),
-            descriptor: pl_model::config::model_descriptor(&entry),
+            descriptor,
+            official_usd_price,
             available: availability.is_ok(),
             unavailable_reason: availability.err().map(|error| error.to_string()),
             billing_kind: account.billing_kind()?,

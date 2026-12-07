@@ -72,7 +72,7 @@ pub(crate) fn unknown_billing_context(
         model_identity: CanonicalModelId::new("unresolved", model_id).expect("fixture model ID"),
         started_at: 0,
         service_tier: None,
-        standard_tariff: None,
+        standard_tariffs: Vec::new(),
         billing_policy: BillingPolicy::Unknown,
     }
 }
@@ -112,7 +112,9 @@ pub(crate) fn loopback_billing_context(
     let model_identity = CanonicalModelId::new("fixture", model)?;
     let mut context = unknown_billing_context(&account, model);
     context.model_identity = model_identity.clone();
-    context.standard_tariff = Some(StandardTariff {
+    context.standard_tariffs = vec![StandardTariff {
+        reference_only: false,
+        requires_cache_write_usage: false,
         model_identity,
         pricing: ModelPricing::rates(
             Currency::new("USD")?,
@@ -129,8 +131,10 @@ pub(crate) fn loopback_billing_context(
             verified_at: 0,
             service_tier: None,
             version: None,
+            effective_from: None,
+            effective_until: None,
         },
-    });
+    }];
     Ok(context)
 }
 

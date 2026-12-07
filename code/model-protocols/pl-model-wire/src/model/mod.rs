@@ -37,7 +37,7 @@ pub use pl_model_types::model::{
     wire_assignments_from_value,
 };
 
-pub use pl_model_types::model::{capabilities, parameter, pricing, usage};
+pub use pl_model_types::model::{capabilities, official_usd_quote, parameter, pricing, usage};
 
 pub mod reasoning_fields;
 

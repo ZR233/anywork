@@ -490,7 +490,7 @@ fn billing_kind_freezes_accounting_without_erasing_reference_prices() {
         input_tokens: Some(1_000),
         output_tokens: Some(100),
         cache_read_tokens: Some(400),
-        cache_write_tokens: Some(100),
+        cache_write_tokens: Some(0),
         reasoning_tokens: Some(50),
         total_tokens: Some(1_100),
     };
@@ -539,7 +539,7 @@ fn billing_kind_freezes_accounting_without_erasing_reference_prices() {
         );
     }
     let mut detached_catalog = frozen.model.clone();
-    detached_catalog.extra.standard_tariff = None;
+    detached_catalog.extra.standard_tariffs = Vec::new();
     assert_eq!(
         account_usage(
             usage.clone(),
@@ -765,7 +765,8 @@ fn luna_catalog_quotes_preserve_decimal_rate_precision() {
         ("gpt-5.6-luna", ["1.2", "1.8"], ["0.02", "0.04"]),
     ] {
         let descriptor = model_descriptor(&member(&account, model));
-        let price = serde_json::to_value(descriptor.standard_pricing.unwrap()).unwrap();
+        let price =
+            serde_json::to_value(descriptor.standard_pricing.into_iter().next().unwrap()).unwrap();
         assert_eq!(price["tiers"].as_array().unwrap().len(), 2);
         for index in 0..2 {
             assert_eq!(price["tiers"][index]["outputPerMtok"], output[index]);
@@ -781,7 +782,9 @@ fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed()
     let expected = member(&account, "gpt-6-luna")
         .model
         .extra
-        .standard_tariff
+        .standard_tariffs
+        .into_iter()
+        .next()
         .unwrap();
     let mut discovered = ModelDefinition::compatible("gpt-6-luna");
     discovered
@@ -803,6 +806,8 @@ fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed()
         verified_at: 10,
         service_tier: None,
         version: None,
+        effective_from: None,
+        effective_until: None,
     });
     let mut alias = discovered.clone();
     alias.base.slug = "gpt-6-luna-alias".into();
@@ -810,10 +815,10 @@ fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed()
         .set_model_catalog_overlay(vec![discovered.clone(), alias])
         .unwrap();
     let known = member(&account, "gpt-6-luna");
-    assert_eq!(known.model.extra.standard_tariff.as_ref(), Some(&expected));
+    assert_eq!(known.model.extra.standard_tariffs.first(), Some(&expected));
     let view = model_descriptor(&known);
     assert_eq!(
-        view.standard_pricing.unwrap().source,
+        view.standard_pricing.into_iter().next().unwrap().source,
         expected.source.reference
     );
     assert_eq!(
@@ -824,8 +829,8 @@ fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed()
         member(&account, "gpt-6-luna-alias")
             .model
             .extra
-            .standard_tariff
-            .is_none()
+            .standard_tariffs
+            .is_empty()
     );
 
     let mut other_vendor = AccountConfig::from_bundled_catalog(
@@ -844,8 +849,8 @@ fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed()
         member(&other_vendor, "gpt-6-luna")
             .model
             .extra
-            .standard_tariff
-            .is_none()
+            .standard_tariffs
+            .is_empty()
     );
 
     // Explicit Unknown is not overridden by a discovery candidate.
@@ -887,7 +892,7 @@ fn official_catalogs_keep_vendor_identity_sources_and_exact_rates_separate() {
         let account = template.account;
         for entry in account.effective_catalog(None).unwrap() {
             let model = entry.model;
-            if let Some(tariff) = model.extra.standard_tariff {
+            for tariff in model.extra.standard_tariffs {
                 tariffs += 1;
                 providers.insert(tariff.model_identity.provider_id().to_owned());
                 assert_eq!(tariff.model_identity.model_id(), model.base.slug);

@@ -926,7 +926,7 @@ class BridgeModelDescriptor {
   final BridgeModelCapabilities capabilities;
   final BridgeModelReasoningDescriptor? reasoning;
   final BridgeModelServiceTierParameterDescriptor? serviceTiers;
-  final BridgeModelPricing? standardPricing;
+  final List<BridgeModelPricing> standardPricing;
   final BridgeModelPricing? accountPricing;
   final BridgeBillingPolicy billingPolicy;
   final bool billingPolicyExplicit;
@@ -946,7 +946,7 @@ class BridgeModelDescriptor {
     required this.capabilities,
     this.reasoning,
     this.serviceTiers,
-    this.standardPricing,
+    required this.standardPricing,
     this.accountPricing,
     required this.billingPolicy,
     required this.billingPolicyExplicit,
@@ -1096,12 +1096,18 @@ class BridgeModelPricing {
   final List<BridgeModelPriceTier> tiers;
   final String source;
   final PlatformInt64 verifiedAt;
+  final String? sourceVersion;
+  final PlatformInt64? effectiveFrom;
+  final PlatformInt64? effectiveUntil;
 
   const BridgeModelPricing({
     required this.currency,
     required this.tiers,
     required this.source,
     required this.verifiedAt,
+    this.sourceVersion,
+    this.effectiveFrom,
+    this.effectiveUntil,
   });
 
   @override
@@ -1109,7 +1115,10 @@ class BridgeModelPricing {
       currency.hashCode ^
       tiers.hashCode ^
       source.hashCode ^
-      verifiedAt.hashCode;
+      verifiedAt.hashCode ^
+      sourceVersion.hashCode ^
+      effectiveFrom.hashCode ^
+      effectiveUntil.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1119,7 +1128,10 @@ class BridgeModelPricing {
           currency == other.currency &&
           tiers == other.tiers &&
           source == other.source &&
-          verifiedAt == other.verifiedAt;
+          verifiedAt == other.verifiedAt &&
+          sourceVersion == other.sourceVersion &&
+          effectiveFrom == other.effectiveFrom &&
+          effectiveUntil == other.effectiveUntil;
 }
 
 class BridgeModelReasoningDescriptor {

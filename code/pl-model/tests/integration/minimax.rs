@@ -447,7 +447,7 @@ fn minimax_subscription_keeps_reference_rates_but_does_not_estimate_call_cost() 
         let ModelPricing::Rates {
             currency: standard_currency,
             ..
-        } = &m4.extra.standard_tariff.as_ref().unwrap().pricing
+        } = &m4.extra.standard_tariffs.first().unwrap().pricing
         else {
             panic!("expected the published regional rates");
         };
@@ -489,7 +489,7 @@ fn minimax_subscription_keeps_reference_rates_but_does_not_estimate_call_cost() 
             route.endpoint.service_capabilities.files,
             FileUploadCapability::NONE
         );
-        assert!(route.model.extra.standard_tariff.is_none());
+        assert!(route.model.extra.standard_tariffs.is_empty());
     }
 }
 
@@ -510,7 +510,7 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
                 let model = &bundled.iter().find(|entry| entry.model.base.slug == id).unwrap().model;
                 assert_eq!(model.base.context_window, Some(1_000_000));
                 assert_eq!(model.extra.max_output_tokens, Some(output));
-                let tariff = model.extra.standard_tariff.as_ref().unwrap();
+                let tariff = model.extra.standard_tariffs.first().unwrap();
                 let ModelPricing::Rates { currency: rate_currency, tiers, .. } = &tariff.pricing
                 else {
                     panic!("expected published rates");
@@ -528,7 +528,7 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
             let other = if region == "minimax" { "https://api.minimax.cn/v1" } else { "https://api.minimax.io/v1" };
             account.base_url = other.into();
             assert_eq!(account.service_capabilities().unwrap().files, FileUploadCapability::NONE);
-            assert!(account.effective_catalog(None).unwrap().iter().all(|entry| entry.model.extra.standard_tariff.is_none()));
+            assert!(account.effective_catalog(None).unwrap().iter().all(|entry| entry.model.extra.standard_tariffs.is_empty()));
 
             let server = Loopback::new().await;
             account.base_url = server.base();
@@ -551,18 +551,18 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
             assert_eq!(m4.base.context_window, Some(1_000_000));
             assert_eq!(m4.extra.max_output_tokens, Some(262_144));
             assert!(m4.extra.capabilities.supports_input_modality(ModelModality::Video));
-            assert!(m4.extra.standard_tariff.is_none());
+            assert!(m4.extra.standard_tariffs.is_empty());
             let old = &effective.iter().find(|entry| entry.model.base.slug == M3).unwrap().model;
             assert!(!old.extra.capabilities.reasoning);
             assert!(!old.extra.capabilities.supports_input_modality(ModelModality::Video));
-            assert!(old.extra.standard_tariff.is_none());
+            assert!(old.extra.standard_tariffs.is_empty());
 
             account.base_url = official_base.into();
             let restored = account.effective_catalog(None).unwrap();
             let m4 = &restored.iter().find(|entry| entry.model.base.slug == M4).unwrap().model;
             assert_eq!(
-                m4.extra.standard_tariff,
-                bundled.iter().find(|entry| entry.model.base.slug == M4).unwrap().model.extra.standard_tariff
+                m4.extra.standard_tariffs,
+                bundled.iter().find(|entry| entry.model.base.slug == M4).unwrap().model.extra.standard_tariffs
             );
         }
     }).await.unwrap();

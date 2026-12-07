@@ -534,8 +534,12 @@ AccountModelView accountModelFromCatalog(frb.BridgeModelDescriptor model) {
     reasoningEfforts: reasoning?.candidates ?? const [],
     reasoningLabel: reasoning?.label ?? '',
     defaultReasoningEffort: reasoning?.defaultCandidate ?? '',
-    standardPricing: _modelPricingFromFrb(model.standardPricing),
-    accountPricing: _modelPricingFromFrb(model.accountPricing),
+    standardPricing: List.unmodifiable(
+      model.standardPricing.map(_modelPricingFromFrb),
+    ),
+    accountPricing: model.accountPricing == null
+        ? null
+        : _modelPricingFromFrb(model.accountPricing!),
     billingPolicy: billingPolicyFromFrb(model.billingPolicy),
     billingPolicyExplicit: model.billingPolicyExplicit,
     wireApi: model.transport.protocol,
@@ -581,22 +585,23 @@ ModelInputCapabilityView _modelInputCapabilityFromFrb(
   mediaTypes: capability.mediaTypes,
 );
 
-ModelPricingView? _modelPricingFromFrb(frb.BridgeModelPricing? pricing) =>
-    pricing == null
-    ? null
-    : ModelPricingView(
-        currency: pricing.currency,
-        source: pricing.source,
-        verifiedAt: pricing.verifiedAt.toInt(),
-        tiers: [
-          for (final tier in pricing.tiers)
-            ModelPriceTierView(
-              label: tier.label,
-              serviceTier: tier.serviceTier,
-              inputPerMtok: tier.inputPerMtok,
-              outputPerMtok: tier.outputPerMtok,
-              cacheReadPerMtok: tier.cacheReadPerMtok,
-              cacheWritePerMtok: tier.cacheWritePerMtok,
-            ),
-        ],
-      );
+ModelPricingView _modelPricingFromFrb(frb.BridgeModelPricing pricing) =>
+    ModelPricingView(
+      currency: pricing.currency,
+      source: pricing.source,
+      verifiedAt: pricing.verifiedAt.toInt(),
+      sourceVersion: pricing.sourceVersion,
+      effectiveFrom: pricing.effectiveFrom?.toInt(),
+      effectiveUntil: pricing.effectiveUntil?.toInt(),
+      tiers: List.unmodifiable([
+        for (final tier in pricing.tiers)
+          ModelPriceTierView(
+            label: tier.label,
+            serviceTier: tier.serviceTier,
+            inputPerMtok: tier.inputPerMtok,
+            outputPerMtok: tier.outputPerMtok,
+            cacheReadPerMtok: tier.cacheReadPerMtok,
+            cacheWritePerMtok: tier.cacheWritePerMtok,
+          ),
+      ]),
+    );

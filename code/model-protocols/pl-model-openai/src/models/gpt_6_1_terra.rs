@@ -15,17 +15,13 @@ pub(super) const MODEL: Definition = Definition {
             pl_model_wire::model::Decimal::from_parts(10, 0, 0, false, 1),
             pl_model_wire::model::Decimal::from_parts(50, 0, 0, false, 1),
             Some(pl_model_wire::model::Decimal::from_parts(5, 0, 0, false, 2)),
-            Some(pl_model_wire::model::Decimal::from_parts(
-                125, 0, 0, false, 2,
-            )),
+            None,
         ),
         TokenPriceTier::flat(
             pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
             pl_model_wire::model::Decimal::from_parts(75, 0, 0, false, 1),
             Some(pl_model_wire::model::Decimal::from_parts(1, 0, 0, false, 1)),
-            Some(pl_model_wire::model::Decimal::from_parts(
-                25, 0, 0, false, 1,
-            )),
+            None,
         ),
     ),
     pricing_source: "https://developers.openai.com/api/docs/models/gpt-6.1-terra",

@@ -3,7 +3,6 @@ use pl_model_openai_glm::models::{
     models as zhipu_models, responses_models as zhipu_responses_models, zhipu_default_model_ids,
     zhipu_responses_default_model_ids,
 };
-use pl_model_openai_mimo::models::{mimo_default_model_ids, models as mimo_models};
 use pl_model_openai_minimax::{
     endpoint::{AccountKind as MiniMaxAccountKind, Region as MiniMaxRegion},
     models as minimax,
@@ -102,7 +101,7 @@ impl AccountCatalogRegistry {
             },
             model_catalog("zhipu", zhipu_models(), zhipu_default_model_ids())?,
             zhipu_responses_catalog(),
-            mimo_catalog()?,
+            model_catalog("mimo", Vec::new(), &[])?,
             model_catalog(
                 MiniMaxRegion::Global.catalog_id(),
                 minimax::models(MiniMaxRegion::Global),
@@ -168,7 +167,7 @@ impl AccountCatalogRegistry {
             template(
                 "mimo-api",
                 crate::protocol::providers::mimo::endpoint("MiMo API", MIMO_API_BASE_URL),
-                "mimo-v2.5-pro",
+                "",
                 "mimo",
                 "MIMO_API_KEY",
                 "Xiaomi MiMo public API.",
@@ -180,7 +179,7 @@ impl AccountCatalogRegistry {
                     "MiMo Token Plan",
                     MIMO_TOKEN_PLAN_BASE_URL,
                 ),
-                "mimo-v2.5-pro",
+                "",
                 "mimo",
                 "MIMO_TOKEN_PLAN_API_KEY",
                 "Xiaomi MiMo Token Plan endpoint.",
@@ -470,14 +469,6 @@ fn model_catalog(
     })
 }
 
-fn mimo_catalog() -> Result<ModelCatalog> {
-    let mut catalog = model_catalog("mimo", mimo_models(), mimo_default_model_ids())?;
-    catalog.discovery = Some(ModelCatalogDiscovery {
-        transport: crate::model::ModelTransportProfile::chat_completions_http(),
-    });
-    Ok(catalog)
-}
-
 /// Coding Plan 的 Responses 目录与通用 Chat 目录共用模型 model_id，因此独立构造而不是按 model_id 过滤。
 fn zhipu_responses_catalog() -> ModelCatalog {
     let model_ids = zhipu_responses_default_model_ids();
@@ -600,13 +591,19 @@ pub fn model_descriptor(entry: &AccountModelEntry) -> ModelDescriptor {
             default: parameter.default_candidate(None),
             candidates: parameter.candidates.clone(),
         });
-    let standard_pricing = model.extra.standard_tariff.as_ref().and_then(|tariff| {
-        tariff
-            .pricing
-            .catalog_pricing(&tariff.source)
-            .ok()
-            .flatten()
-    });
+    let standard_pricing = model
+        .extra
+        .standard_tariffs
+        .iter()
+        .filter(|tariff| tariff.source.kind == crate::model::TariffSourceKind::Official)
+        .filter_map(|tariff| {
+            tariff
+                .pricing
+                .catalog_pricing(&tariff.source)
+                .ok()
+                .flatten()
+        })
+        .collect();
     let account_pricing = model
         .extra
         .account_pricing_source

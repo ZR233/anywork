@@ -495,7 +495,7 @@ abstract class AccountModelPresentation with _$AccountModelPresentation {
     String? summary,
     @Default(AccountModelSpecificationFacts())
     AccountModelSpecificationFacts specificationFacts,
-    ModelPricingView? standardPricing,
+    @Default([]) List<ModelPricingView> standardPricing,
     ModelPricingView? accountPricing,
     @Default(BillingPolicy.unknown()) BillingPolicy billingPolicy,
     @Default(false) bool billingPolicyExplicit,

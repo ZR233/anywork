@@ -27,6 +27,8 @@ fn source(kind: TariffSourceKind, reference: &str) -> TariffSource {
         verified_at: 42,
         service_tier: None,
         version: None,
+        effective_from: None,
+        effective_until: None,
     }
 }
 
@@ -38,14 +40,16 @@ fn context(pricing: ModelPricing, billing_policy: BillingPolicy) -> BillingConte
         model_identity: identity.clone(),
         started_at: 0,
         service_tier: None,
-        standard_tariff: Some(StandardTariff {
+        standard_tariffs: vec![StandardTariff {
+            reference_only: false,
+            requires_cache_write_usage: false,
             model_identity: identity,
             pricing,
             source: source(
                 TariffSourceKind::Official,
                 "https://official.example/pricing",
             ),
-        }),
+        }],
         billing_policy,
     }
 }
@@ -145,7 +149,7 @@ fn missing_data_and_the_different_meanings_of_zero_remain_distinct() {
     use CostUnknownReason::*;
     use ZeroCostReason::*;
     let mut ctx = context(rates("USD", "4", "6"), BillingPolicy::NoCharge);
-    ctx.standard_tariff = None;
+    ctx.standard_tariffs = Vec::new();
     let usage = report(1_000_000, 1_000_000);
     let run = |usage, ctx: &BillingContext| account_usage(usage, ctx, &ChargeEvidence::None).costs;
     let both = run(usage.clone(), &ctx);
@@ -166,7 +170,7 @@ fn missing_data_and_the_different_meanings_of_zero_remain_distinct() {
         "configured contract"
     );
 
-    ctx.standard_tariff = context(rates("USD", "0", "0"), BillingPolicy::Unknown).standard_tariff;
+    ctx.standard_tariffs = context(rates("USD", "0", "0"), BillingPolicy::Unknown).standard_tariffs;
     ctx.billing_policy = subscription(OveragePolicy::Included);
     let both = run(UsageReport::default(), &ctx);
     assert_eq!(both.standard.value, unknown(MissingUsage));
@@ -363,9 +367,9 @@ fn exact_canonical_identity_and_official_provenance_are_required_for_standard() 
     }
 
     ctx.model_identity = canonical;
-    ctx.standard_tariff.as_mut().unwrap().source.kind = TariffSourceKind::ProviderDiscovery;
+    ctx.standard_tariffs.first_mut().unwrap().source.kind = TariffSourceKind::ProviderDiscovery;
     assert_eq!(evaluate(&ctx).standard.value, unknown(MissingPrice));
-    ctx.standard_tariff.as_mut().unwrap().source = source(TariffSourceKind::Official, " ");
+    ctx.standard_tariffs.first_mut().unwrap().source = source(TariffSourceKind::Official, " ");
     assert_eq!(evaluate(&ctx).standard.value, unknown(MissingPrice));
     assert!(
         serde_json::from_value::<CanonicalModelId>(serde_json::json!({
@@ -449,7 +453,11 @@ fn price_bands_are_half_open_on_both_axes_and_do_not_fallback_across_service_tie
     }
 
     ctx.service_tier = None;
-    ctx.standard_tariff.as_mut().unwrap().source.service_tier = Some("priority".into());
+    ctx.standard_tariffs
+        .first_mut()
+        .unwrap()
+        .source
+        .service_tier = Some("priority".into());
     let costs = account_usage(report(10, 20), &ctx, &ChargeEvidence::None).costs;
     assert_eq!(
         costs.standard.value,
@@ -562,6 +570,10 @@ fn published_deepseek_flash_fixture_uses_frozen_local_weekday_and_window_edges()
     // Repository DeepSeek Flash fixture: CNY 1 input, 4 output, 0.02 hit; weekday peak x2.
     let schedule = WeeklyPriceAdjustment {
         utc_offset_minutes: 480,
+        time_zone: None,
+        effective_from: None,
+        effective_until: None,
+        excluded_dates: vec![],
         weekdays: vec![1, 2, 3, 4, 5],
         windows: vec![
             DailyPriceWindow {
@@ -620,7 +632,7 @@ fn published_deepseek_flash_fixture_uses_frozen_local_weekday_and_window_edges()
         assert_eq!(snapshot.multiplier(), dec(multiplier));
         assert_eq!(snapshot.weekly_adjustment(), Some(&schedule));
     }
-    let tariff = ctx.standard_tariff.unwrap();
+    let tariff = ctx.standard_tariffs.into_iter().next().unwrap();
     let display = tariff
         .pricing
         .catalog_pricing(&tariff.source)
@@ -690,7 +702,7 @@ fn snapshot_content_identity_roundtrips_and_changes_with_rules_or_provenance() {
     assert_eq!(snapshot.currency().as_str(), "USD");
     assert_eq!(
         snapshot.source(),
-        &ctx.standard_tariff.as_ref().unwrap().source
+        &ctx.standard_tariffs.first().unwrap().source
     );
 
     ctx.started_at = 42; // no rule change; the snapshot is content-addressed, not call-addressed
@@ -703,10 +715,10 @@ fn snapshot_content_identity_roundtrips_and_changes_with_rules_or_provenance() {
             .unwrap()
     };
     assert_eq!(select(&ctx), id);
-    ctx.standard_tariff.as_mut().unwrap().source.version = Some("v2".into());
+    ctx.standard_tariffs.first_mut().unwrap().source.version = Some("v2".into());
     let version_change = select(&ctx);
     assert_ne!(version_change, id);
-    ctx.standard_tariff.as_mut().unwrap().pricing = rates("USD", "5", "6");
+    ctx.standard_tariffs.first_mut().unwrap().pricing = rates("USD", "5", "6");
     assert_ne!(select(&ctx), version_change);
     assert_eq!(snapshot.snapshot_id().unwrap(), id);
 }
@@ -723,6 +735,10 @@ fn rejects_invalid_declarative_tables_and_uncovered_bands() {
     };
     let schedule = WeeklyPriceAdjustment {
         utc_offset_minutes: 0,
+        time_zone: None,
+        effective_from: None,
+        effective_until: None,
+        excluded_dates: vec![],
         weekdays: vec![4],
         windows: vec![DailyPriceWindow {
             start_minute: 10,

@@ -19111,9 +19111,10 @@ impl SseDecode for crate::api::studio::types::settings::BridgeModelDescriptor {
         let mut var_serviceTiers = <Option<
             crate::api::studio::types::settings::BridgeModelServiceTierParameterDescriptor,
         >>::sse_decode(deserializer);
-        let mut var_standardPricing = <Option<
-            crate::api::studio::types::settings::BridgeModelPricing,
-        >>::sse_decode(deserializer);
+        let mut var_standardPricing =
+            <Vec<crate::api::studio::types::settings::BridgeModelPricing>>::sse_decode(
+                deserializer,
+            );
         let mut var_accountPricing = <Option<
             crate::api::studio::types::settings::BridgeModelPricing,
         >>::sse_decode(deserializer);
@@ -19241,11 +19242,17 @@ impl SseDecode for crate::api::studio::types::settings::BridgeModelPricing {
             );
         let mut var_source = <String>::sse_decode(deserializer);
         let mut var_verifiedAt = <i64>::sse_decode(deserializer);
+        let mut var_sourceVersion = <Option<String>>::sse_decode(deserializer);
+        let mut var_effectiveFrom = <Option<i64>>::sse_decode(deserializer);
+        let mut var_effectiveUntil = <Option<i64>>::sse_decode(deserializer);
         return crate::api::studio::types::settings::BridgeModelPricing {
             currency: var_currency,
             tiers: var_tiers,
             source: var_source,
             verified_at: var_verifiedAt,
+            source_version: var_sourceVersion,
+            effective_from: var_effectiveFrom,
+            effective_until: var_effectiveUntil,
         };
     }
 }
@@ -22744,12 +22751,16 @@ impl SseDecode for crate::api::studio::types::billing::BridgeTariffSource {
         let mut var_verifiedAt = <i64>::sse_decode(deserializer);
         let mut var_serviceTier = <Option<String>>::sse_decode(deserializer);
         let mut var_version = <Option<String>>::sse_decode(deserializer);
+        let mut var_effectiveFrom = <Option<i64>>::sse_decode(deserializer);
+        let mut var_effectiveUntil = <Option<i64>>::sse_decode(deserializer);
         return crate::api::studio::types::billing::BridgeTariffSource {
             kind: var_kind,
             reference: var_reference,
             verified_at: var_verifiedAt,
             service_tier: var_serviceTier,
             version: var_version,
+            effective_from: var_effectiveFrom,
+            effective_until: var_effectiveUntil,
         };
     }
 }
@@ -25713,6 +25724,10 @@ impl SseDecode for crate::api::studio::types::billing::BridgeWeeklyPriceAdjustme
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_utcOffsetMinutes = <i16>::sse_decode(deserializer);
+        let mut var_timeZone = <Option<String>>::sse_decode(deserializer);
+        let mut var_excludedDates = <Vec<String>>::sse_decode(deserializer);
+        let mut var_effectiveFrom = <Option<i64>>::sse_decode(deserializer);
+        let mut var_effectiveUntil = <Option<i64>>::sse_decode(deserializer);
         let mut var_weekdays = <Vec<u8>>::sse_decode(deserializer);
         let mut var_windows =
             <Vec<crate::api::studio::types::billing::BridgeDailyPriceWindow>>::sse_decode(
@@ -25721,6 +25736,10 @@ impl SseDecode for crate::api::studio::types::billing::BridgeWeeklyPriceAdjustme
         let mut var_multiplier = <String>::sse_decode(deserializer);
         return crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment {
             utc_offset_minutes: var_utcOffsetMinutes,
+            time_zone: var_timeZone,
+            excluded_dates: var_excludedDates,
+            effective_from: var_effectiveFrom,
+            effective_until: var_effectiveUntil,
             weekdays: var_weekdays,
             windows: var_windows,
             multiplier: var_multiplier,
@@ -27537,6 +27556,20 @@ impl SseDecode for Vec<crate::api::studio::types::settings::BridgeModelPriceTier
                 <crate::api::studio::types::settings::BridgeModelPriceTier>::sse_decode(
                     deserializer,
                 ),
+            );
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::studio::types::settings::BridgeModelPricing> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(
+                <crate::api::studio::types::settings::BridgeModelPricing>::sse_decode(deserializer),
             );
         }
         return ans_;
@@ -43675,6 +43708,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::settings::Brid
             self.tiers.into_into_dart().into_dart(),
             self.source.into_into_dart().into_dart(),
             self.verified_at.into_into_dart().into_dart(),
+            self.source_version.into_into_dart().into_dart(),
+            self.effective_from.into_into_dart().into_dart(),
+            self.effective_until.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -47759,6 +47795,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::billing::Bridg
             self.verified_at.into_into_dart().into_dart(),
             self.service_tier.into_into_dart().into_dart(),
             self.version.into_into_dart().into_dart(),
+            self.effective_from.into_into_dart().into_dart(),
+            self.effective_until.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -51472,6 +51510,10 @@ impl flutter_rust_bridge::IntoDart
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.utc_offset_minutes.into_into_dart().into_dart(),
+            self.time_zone.into_into_dart().into_dart(),
+            self.excluded_dates.into_into_dart().into_dart(),
+            self.effective_from.into_into_dart().into_dart(),
+            self.effective_until.into_into_dart().into_dart(),
             self.weekdays.into_into_dart().into_dart(),
             self.windows.into_into_dart().into_dart(),
             self.multiplier.into_into_dart().into_dart(),
@@ -60933,7 +60975,7 @@ impl SseEncode for crate::api::studio::types::settings::BridgeModelDescriptor {
             serializer,
         );
         <Option<crate::api::studio::types::settings::BridgeModelServiceTierParameterDescriptor>>::sse_encode(self.service_tiers, serializer);
-        <Option<crate::api::studio::types::settings::BridgeModelPricing>>::sse_encode(
+        <Vec<crate::api::studio::types::settings::BridgeModelPricing>>::sse_encode(
             self.standard_pricing,
             serializer,
         );
@@ -61042,6 +61084,9 @@ impl SseEncode for crate::api::studio::types::settings::BridgeModelPricing {
         );
         <String>::sse_encode(self.source, serializer);
         <i64>::sse_encode(self.verified_at, serializer);
+        <Option<String>>::sse_encode(self.source_version, serializer);
+        <Option<i64>>::sse_encode(self.effective_from, serializer);
+        <Option<i64>>::sse_encode(self.effective_until, serializer);
     }
 }
 
@@ -63689,6 +63734,8 @@ impl SseEncode for crate::api::studio::types::billing::BridgeTariffSource {
         <i64>::sse_encode(self.verified_at, serializer);
         <Option<String>>::sse_encode(self.service_tier, serializer);
         <Option<String>>::sse_encode(self.version, serializer);
+        <Option<i64>>::sse_encode(self.effective_from, serializer);
+        <Option<i64>>::sse_encode(self.effective_until, serializer);
     }
 }
 
@@ -65923,6 +65970,10 @@ impl SseEncode for crate::api::studio::types::billing::BridgeWeeklyPriceAdjustme
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i16>::sse_encode(self.utc_offset_minutes, serializer);
+        <Option<String>>::sse_encode(self.time_zone, serializer);
+        <Vec<String>>::sse_encode(self.excluded_dates, serializer);
+        <Option<i64>>::sse_encode(self.effective_from, serializer);
+        <Option<i64>>::sse_encode(self.effective_until, serializer);
         <Vec<u8>>::sse_encode(self.weekdays, serializer);
         <Vec<crate::api::studio::types::billing::BridgeDailyPriceWindow>>::sse_encode(
             self.windows,
@@ -67369,6 +67420,16 @@ impl SseEncode for Vec<crate::api::studio::types::settings::BridgeModelPriceTier
             <crate::api::studio::types::settings::BridgeModelPriceTier>::sse_encode(
                 item, serializer,
             );
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::studio::types::settings::BridgeModelPricing> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::studio::types::settings::BridgeModelPricing>::sse_encode(item, serializer);
         }
     }
 }

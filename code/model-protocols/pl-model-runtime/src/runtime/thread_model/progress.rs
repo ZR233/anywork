@@ -264,6 +264,7 @@ impl ProgressProjection {
             }
             ModelStreamEvent::ResponseStarted { .. }
             | ModelStreamEvent::ResponseModelObserved { .. }
+            | ModelStreamEvent::ResponseServiceTierObserved { .. }
             | ModelStreamEvent::ToolCallCaller { .. }
             | ModelStreamEvent::NativeContext { .. }
             | ModelStreamEvent::Replay(_)

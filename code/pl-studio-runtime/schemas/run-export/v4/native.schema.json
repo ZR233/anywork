@@ -206,6 +206,9 @@
               "type": "null"
             }
           ]
+        },
+        "reportedServiceTier": {
+          "type": "string"
         }
       }
     },
@@ -1401,6 +1404,42 @@
         "multiplier": {
           "type": "string",
           "pattern": "^(?:0|-?(?:[1-9][0-9]*(?:\\.[0-9]*[1-9])?|0\\.[0-9]*[1-9]))$"
+        },
+        "resolvedAt": {
+          "type": "integer"
+        },
+        "resolvedRates": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "label",
+            "inputPerMtok",
+            "outputPerMtok"
+          ],
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "serviceTier": {
+              "type": "string"
+            },
+            "inputPerMtok": {
+              "type": "string",
+              "pattern": "^(?:0|-?(?:[1-9][0-9]*(?:\\.[0-9]*[1-9])?|0\\.[0-9]*[1-9]))$"
+            },
+            "outputPerMtok": {
+              "type": "string",
+              "pattern": "^(?:0|-?(?:[1-9][0-9]*(?:\\.[0-9]*[1-9])?|0\\.[0-9]*[1-9]))$"
+            },
+            "cacheReadPerMtok": {
+              "type": "string",
+              "pattern": "^(?:0|-?(?:[1-9][0-9]*(?:\\.[0-9]*[1-9])?|0\\.[0-9]*[1-9]))$"
+            },
+            "cacheWritePerMtok": {
+              "type": "string",
+              "pattern": "^(?:0|-?(?:[1-9][0-9]*(?:\\.[0-9]*[1-9])?|0\\.[0-9]*[1-9]))$"
+            }
+          }
         }
       },
       "required": [
@@ -1691,6 +1730,12 @@
               "type": "null"
             }
           ]
+        },
+        "effectiveFrom": {
+          "type": "integer"
+        },
+        "effectiveUntil": {
+          "type": "integer"
         }
       },
       "required": [
@@ -1819,6 +1864,22 @@
         "multiplier": {
           "type": "string",
           "pattern": "^(?:0|-?(?:[1-9][0-9]*(?:\\.[0-9]*[1-9])?|0\\.[0-9]*[1-9]))$"
+        },
+        "effectiveFrom": {
+          "type": "integer"
+        },
+        "effectiveUntil": {
+          "type": "integer"
+        },
+        "timeZone": {
+          "type": "string"
+        },
+        "excludedDates": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "date"
+          }
         }
       },
       "required": [
@@ -1897,6 +1958,12 @@
         },
         "source": {
           "$ref": "#/$defs/TariffSource"
+        },
+        "referenceOnly": {
+          "type": "boolean"
+        },
+        "requiresCacheWriteUsage": {
+          "type": "boolean"
         }
       }
     },
@@ -2073,7 +2140,6 @@
         "modelIdentity",
         "startedAt",
         "serviceTier",
-        "standardTariff",
         "billingPolicy"
       ],
       "properties": {
@@ -2121,8 +2187,26 @@
         },
         "billingPolicy": {
           "$ref": "#/$defs/BillingPolicy"
+        },
+        "standardTariffs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StandardTariff"
+          }
         }
-      }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "standardTariffs"
+          ]
+        },
+        {
+          "required": [
+            "standardTariff"
+          ]
+        }
+      ]
     }
   }
 }

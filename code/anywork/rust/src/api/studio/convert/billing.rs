@@ -125,6 +125,8 @@ impl From<&TariffSource> for BridgeTariffSource {
             verified_at: value.verified_at,
             service_tier: value.service_tier.clone(),
             version: value.version.clone(),
+            effective_from: value.effective_from,
+            effective_until: value.effective_until,
         }
     }
 }
@@ -149,6 +151,10 @@ impl From<&WeeklyPriceAdjustment> for BridgeWeeklyPriceAdjustment {
     fn from(value: &WeeklyPriceAdjustment) -> Self {
         Self {
             utc_offset_minutes: value.utc_offset_minutes,
+            time_zone: value.time_zone.clone(),
+            excluded_dates: value.excluded_dates.clone(),
+            effective_from: value.effective_from,
+            effective_until: value.effective_until,
             weekdays: value.weekdays.clone(),
             windows: value
                 .windows
@@ -222,6 +228,10 @@ mod tests {
                         }],
                         weekly_adjustment: Some(BridgeWeeklyPriceAdjustment {
                             utc_offset_minutes: 480,
+                            time_zone: None,
+                            excluded_dates: vec![],
+                            effective_from: None,
+                            effective_until: None,
                             weekdays: vec![1],
                             windows: vec![BridgeDailyPriceWindow {
                                 start_minute: 60,
@@ -236,6 +246,8 @@ mod tests {
                         verified_at: 1000,
                         service_tier: Some("priority".into()),
                         version: None,
+                        effective_from: None,
+                        effective_until: None,
                     },
                 },
             ))),

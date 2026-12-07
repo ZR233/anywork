@@ -16,7 +16,8 @@ pub use accounting::{
 pub use billing::{
     AccountTariff, AccountTariffDefinition, BillingContext, BillingPolicy, CanonicalModelId,
     CanonicalModelIdError, ChargeEvidence, OveragePolicy, StandardTariff, TariffSnapshot,
-    TariffSource, TariffSourceKind, account_usage,
+    TariffSource, TariffSourceKind, account_usage, deserialize_standard_tariffs,
+    official_usd_quote,
 };
 pub use capabilities::{
     ModelCapabilities, ModelInputCapability, ModelInputLimits, ModelInputSource, ModelModality,

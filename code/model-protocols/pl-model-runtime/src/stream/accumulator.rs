@@ -527,6 +527,14 @@ impl StreamCompletionAccumulator {
             ModelStreamEvent::ResponseModelObserved { model, terminal } => {
                 self.observe_reported_model(&model, terminal);
             }
+            ModelStreamEvent::ResponseServiceTierObserved { service_tier } => {
+                if !service_tier.is_empty()
+                    && service_tier.trim() == service_tier
+                    && let Some(observation) = &mut self.model_observation
+                {
+                    observation.reported_service_tier = Some(service_tier);
+                }
+            }
         }
 
         // Only validated events may create reliable beginnings. The collector drains these before

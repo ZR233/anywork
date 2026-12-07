@@ -4714,6 +4714,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeModelPricing> dco_decode_list_bridge_model_pricing(dynamic raw);
+
+  @protected
   List<BridgeModelSelectionSource>
   dco_decode_list_bridge_model_selection_source(dynamic raw);
 
@@ -11477,6 +11480,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeModelPriceTier> sse_decode_list_bridge_model_price_tier(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BridgeModelPricing> sse_decode_list_bridge_model_pricing(
     SseDeserializer deserializer,
   );
 
@@ -19567,6 +19575,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_model_price_tier(
     List<BridgeModelPriceTier> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_bridge_model_pricing(
+    List<BridgeModelPricing> self,
     SseSerializer serializer,
   );
 

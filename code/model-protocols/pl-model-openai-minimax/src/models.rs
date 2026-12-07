@@ -18,20 +18,22 @@ pub(crate) const VIDEO_TYPES: &[&str] = &[
 ];
 
 pub fn models(region: Region) -> Vec<ModelDefinition> {
-    const VERIFIED_AT: i64 = 1_796_342_400; // 2026-12-04 UTC
+    const VERIFIED_AT: i64 = 1_796_601_600; // 2026-12-07 UTC
     const CONTEXT_WINDOW: u64 = 1_000_000;
     const COMPACTION_HEADROOM: u64 = 2_048;
-    let (currency, source, rates) = match region {
-        Region::Global => (
-            "USD",
-            "https://platform.minimax.io/docs/pricing/overview.md",
-            [("0.80", "3.10", "0.05"), ("0.15", "0.60", "0.015")],
-        ),
-        Region::China => (
-            "CNY",
-            "https://platform.minimax.cn/docs/pricing/overview.md",
-            [("5.00", "20.00", "0.30"), ("1.00", "4.00", "0.10")],
-        ),
+    let usd = (
+        "USD",
+        "https://platform.minimax.io/docs/pricing/overview.md",
+        [("0.80", "3.10", "0.05"), ("0.15", "0.60", "0.015")],
+    );
+    let cny = (
+        "CNY",
+        "https://platform.minimax.cn/docs/pricing/overview.md",
+        [("5.00", "20.00", "0.30"), ("1.00", "4.00", "0.10")],
+    );
+    let market_rates = match region {
+        Region::Global => [usd, cny],
+        Region::China => [cny, usd],
     };
     let family = family();
     MODEL_IDS
@@ -40,12 +42,9 @@ pub fn models(region: Region) -> Vec<ModelDefinition> {
             ("MiniMax M4", "MiniMax flagship chat model.", 262_144),
             ("MiniMax M3.1 Flash", "MiniMax Flash chat model.", 524_288),
         ])
-        .zip(rates)
+        .enumerate()
         .map(
-            |(
-                (&model_id, (display_name, description, max_output_tokens)),
-                (input, output, read),
-            )| {
+            |(index, (&model_id, (display_name, description, max_output_tokens)))| {
                 let mut model = family.instantiate(ModelInstanceSpec {
                     model_id,
                     display_name,
@@ -53,26 +52,37 @@ pub fn models(region: Region) -> Vec<ModelDefinition> {
                     context_window: CONTEXT_WINDOW,
                     max_context_window: CONTEXT_WINDOW,
                     max_output_tokens: Some(max_output_tokens),
-                    pricing: Some(StandardTariff {
-                        model_identity: CanonicalModelId::new("minimax", model_id)
-                            .expect("catalog identity"),
-                        pricing: ModelPricing::rates(
-                            Currency::new(currency).expect("catalog currency"),
-                            vec![TokenPriceTier::flat(
-                                parse_decimal(input).expect("catalog input rate"),
-                                parse_decimal(output).expect("catalog output rate"),
-                                Some(parse_decimal(read).expect("catalog cache read rate")),
-                                None,
-                            )],
-                        ),
-                        source: TariffSource {
-                            kind: TariffSourceKind::Official,
-                            reference: source.into(),
-                            verified_at: VERIFIED_AT,
-                            service_tier: None,
-                            version: None,
-                        },
-                    }),
+                    standard_tariffs: market_rates
+                        .iter()
+                        .enumerate()
+                        .map(|(market, &(currency, source, rates))| {
+                            let (input, output, read) = rates[index];
+                            StandardTariff {
+                                reference_only: market != 0,
+                                requires_cache_write_usage: false,
+                                model_identity: CanonicalModelId::new("minimax", model_id)
+                                    .expect("catalog identity"),
+                                pricing: ModelPricing::rates(
+                                    Currency::new(currency).expect("catalog currency"),
+                                    vec![TokenPriceTier::flat(
+                                        parse_decimal(input).expect("catalog input rate"),
+                                        parse_decimal(output).expect("catalog output rate"),
+                                        Some(parse_decimal(read).expect("catalog cache read rate")),
+                                        None,
+                                    )],
+                                ),
+                                source: TariffSource {
+                                    kind: TariffSourceKind::Official,
+                                    reference: source.into(),
+                                    verified_at: VERIFIED_AT,
+                                    service_tier: None,
+                                    version: None,
+                                    effective_from: None,
+                                    effective_until: None,
+                                },
+                            }
+                        })
+                        .collect(),
                 });
                 // Reserve the ordinary request's output budget plus MiniMax Code 0.8.0 headroom.
                 model.base.auto_compact_token_limit =

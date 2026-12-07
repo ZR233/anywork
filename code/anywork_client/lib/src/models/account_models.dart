@@ -111,7 +111,7 @@ class AccountModelView {
     this.capabilities = const [],
     this.reasoningLabel = '',
     this.defaultReasoningEffort = '',
-    this.standardPricing,
+    this.standardPricing = const [],
     this.accountPricing,
     this.billingPolicy = const BillingPolicy.unknown(),
     this.billingPolicyExplicit = false,
@@ -147,7 +147,7 @@ class AccountModelView {
   final List<String> capabilities;
   final String reasoningLabel;
   final String defaultReasoningEffort;
-  final ModelPricingView? standardPricing;
+  final List<ModelPricingView> standardPricing;
   final ModelPricingView? accountPricing;
   final BillingPolicy billingPolicy;
   final bool billingPolicyExplicit;
@@ -175,7 +175,7 @@ class AccountModelView {
     List<String>? capabilities,
     String? reasoningLabel,
     String? defaultReasoningEffort,
-    Object? standardPricing = _accountSettingsUnset,
+    List<ModelPricingView>? standardPricing,
     Object? accountPricing = _accountSettingsUnset,
     BillingPolicy? billingPolicy,
     bool? billingPolicyExplicit,
@@ -204,9 +204,7 @@ class AccountModelView {
       reasoningLabel: reasoningLabel ?? this.reasoningLabel,
       defaultReasoningEffort:
           defaultReasoningEffort ?? this.defaultReasoningEffort,
-      standardPricing: identical(standardPricing, _accountSettingsUnset)
-          ? this.standardPricing
-          : standardPricing as ModelPricingView?,
+      standardPricing: standardPricing ?? this.standardPricing,
       accountPricing: identical(accountPricing, _accountSettingsUnset)
           ? this.accountPricing
           : accountPricing as ModelPricingView?,

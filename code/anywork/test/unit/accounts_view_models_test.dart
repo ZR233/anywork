@@ -2698,7 +2698,7 @@ void main() {
         ),
         ('', null, null),
       );
-      expect(projected.standardPricing, isNull);
+      expect(projected.standardPricing, isEmpty);
       expect(projected.performance, isNull);
       expect(projected.evaluations, isEmpty);
     }
@@ -3575,7 +3575,7 @@ void main() {
       (model().performance!.sampleCount, model().performance!.ttftSampleCount),
       (2, 2),
     );
-    expect(model().standardPricing, isNull);
+    expect(model().standardPricing, isEmpty);
     expect(model().accountPricing, isNull);
     expect(model().evaluationSummary.count, 10);
     expect(model().evaluationSummary.quality, closeTo(28 / 9, .000001));

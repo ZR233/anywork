@@ -342,18 +342,20 @@ void main() {
             ),
             name: 'M',
             origin: AccountModelOrigin.bundled,
-            standardPricing: ModelPricingView(
-              currency: 'USD',
-              source: 'official.example',
-              verifiedAt: 0,
-              tiers: [
-                ModelPriceTierView(
-                  label: 'Default',
-                  inputPerMtok: '0.000001',
-                  outputPerMtok: '2',
-                ),
-              ],
-            ),
+            standardPricing: [
+              ModelPricingView(
+                currency: 'USD',
+                source: 'official.example',
+                verifiedAt: 0,
+                tiers: [
+                  ModelPriceTierView(
+                    label: 'Default',
+                    inputPerMtok: '0.000001',
+                    outputPerMtok: '2',
+                  ),
+                ],
+              ),
+            ],
             accountPricing: ModelPricingView(
               currency: 'CNY',
               source: 'account.example',

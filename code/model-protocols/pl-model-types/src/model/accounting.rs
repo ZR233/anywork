@@ -152,16 +152,6 @@ impl CostAssessment {
             breakdown: None,
         }
     }
-
-    pub(super) fn with_evidence(mut self, replacement: CostEvidence) -> Self {
-        match &mut self.value {
-            CostValue::Known { evidence, .. } | CostValue::Zero { evidence, .. } => {
-                *evidence = replacement;
-            }
-            CostValue::Unknown { .. } => {}
-        }
-        self
-    }
 }
 
 impl Default for CostAssessment {

@@ -1264,7 +1264,7 @@ async fn current_endpoint_prefix_query_auth_and_safe_identity_are_used() {
         Some(pl_model::model::DEFAULT_FALLBACK_AUTO_COMPACT_LIMIT)
     );
     assert_eq!(descriptor.max_output_tokens, None);
-    assert_eq!(descriptor.standard_pricing, None);
+    assert!(descriptor.standard_pricing.is_empty());
     assert_eq!(descriptor.reasoning, None);
     for change in 0..4 {
         let mut changed = config.clone();
@@ -1505,7 +1505,7 @@ async fn rich_envelopes_drive_real_inference_wire_and_unknown_pricing_preserves_
                 .auto_compact_limit,
             Some(expected_limit)
         );
-        assert_eq!(descriptor.standard_pricing, None);
+        assert!(descriptor.standard_pricing.is_empty());
         let reasoning = descriptor.reasoning.unwrap();
         assert_eq!(reasoning.candidates, ["gentle", "new-ultra"]);
         assert_eq!(reasoning.default.as_deref(), Some("new-ultra"));
@@ -2135,10 +2135,10 @@ async fn online_declarations_override_builtin_metadata_across_successful_polls()
     assert_eq!(entry.origin, pl_model::config::AccountModelOrigin::Online);
     // 价格仍只按本地精确 ID 关联。
     assert_eq!(
-        entry.model.extra.standard_tariff,
-        builtin.extra.standard_tariff
+        entry.model.extra.standard_tariffs,
+        builtin.extra.standard_tariffs
     );
-    assert!(entry.model.extra.standard_tariff.is_some());
+    assert!(!entry.model.extra.standard_tariffs.is_empty());
     let descriptor = model_descriptor(entry);
     assert_eq!(descriptor.context_window, Some(2_000_000));
     assert_eq!(descriptor.max_context_window, Some(2_000_000));
@@ -2361,10 +2361,10 @@ async fn captured_deepseek_inventory_decodes_metadata_and_keeps_local_pricing() 
             .find(|model| model.base.slug == model_id)
             .unwrap();
         assert_eq!(
-            entry.model.extra.standard_tariff,
-            local.extra.standard_tariff
+            entry.model.extra.standard_tariffs,
+            local.extra.standard_tariffs
         );
-        assert!(entry.model.extra.standard_tariff.is_some());
+        assert!(!entry.model.extra.standard_tariffs.is_empty());
     }
 }
 
@@ -2460,10 +2460,10 @@ async fn deepseek_online_reasoning_closure_drops_thinking_body_and_narrows_inher
         pl_model::config::AccountModelOrigin::Online
     );
     assert_eq!(
-        flash_entry.model.extra.standard_tariff,
-        builtin.extra.standard_tariff
+        flash_entry.model.extra.standard_tariffs,
+        builtin.extra.standard_tariffs
     );
-    assert!(flash_entry.model.extra.standard_tariff.is_some());
+    assert!(!flash_entry.model.extra.standard_tariffs.is_empty());
     assert!(!flash_entry.model.extra.capabilities.reasoning);
     assert!(flash_entry.model.effort_parameter().is_none());
     let descriptor = model_descriptor(flash_entry);
