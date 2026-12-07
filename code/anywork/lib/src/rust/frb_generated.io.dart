@@ -1841,6 +1841,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeTurnFailureDto dco_decode_box_bridge_turn_failure_dto(dynamic raw);
 
   @protected
+  BridgeWeeklyPriceAdjustment dco_decode_box_bridge_weekly_price_adjustment(
+    dynamic raw,
+  );
+
+  @protected
   StartNewThreadResponse dco_decode_box_start_new_thread_response(dynamic raw);
 
   @protected
@@ -5621,6 +5626,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeTurnFailureDto? dco_decode_opt_box_bridge_turn_failure_dto(dynamic raw);
 
   @protected
+  BridgeWeeklyPriceAdjustment?
+  dco_decode_opt_box_bridge_weekly_price_adjustment(dynamic raw);
+
+  @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
 
   @protected
@@ -7809,6 +7818,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeTurnFailureDto sse_decode_box_bridge_turn_failure_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeWeeklyPriceAdjustment sse_decode_box_bridge_weekly_price_adjustment(
     SseDeserializer deserializer,
   );
 
@@ -12631,6 +12645,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeWeeklyPriceAdjustment?
+  sse_decode_opt_box_bridge_weekly_price_adjustment(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
 
   @protected
@@ -15112,6 +15132,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_bridge_turn_failure_dto(
     BridgeTurnFailureDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_bridge_weekly_price_adjustment(
+    BridgeWeeklyPriceAdjustment self,
     SseSerializer serializer,
   );
 
@@ -20840,6 +20866,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_bridge_turn_failure_dto(
     BridgeTurnFailureDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_bridge_weekly_price_adjustment(
+    BridgeWeeklyPriceAdjustment? self,
     SseSerializer serializer,
   );
 

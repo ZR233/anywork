@@ -47,7 +47,7 @@ pub enum BridgeTariffRates {
     Rates {
         currency: String,
         tiers: Vec<BridgeTokenPriceTier>,
-        weekly_adjustment: Option<BridgeWeeklyPriceAdjustment>,
+        weekly_adjustment: Option<Box<BridgeWeeklyPriceAdjustment>>,
     },
 }
 

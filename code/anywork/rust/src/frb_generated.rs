@@ -9564,6 +9564,17 @@ impl SseDecode for Box<crate::api::studio::types::thread_stream::BridgeTurnFailu
     }
 }
 
+impl SseDecode for Box<crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        return Box::new(
+            <crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment>::sse_decode(
+                deserializer,
+            ),
+        );
+    }
+}
+
 impl SseDecode for Box<crate::api::studio::types::response::StartNewThreadResponse> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -22700,7 +22711,7 @@ impl SseDecode for crate::api::studio::types::billing::BridgeTariffRates {
                         deserializer,
                     );
                 let mut var_weeklyAdjustment = <Option<
-                    crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment,
+                    Box<crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment>,
                 >>::sse_decode(deserializer);
                 return crate::api::studio::types::billing::BridgeTariffRates::Rates {
                     currency: var_currency,
@@ -30653,6 +30664,19 @@ impl SseDecode for Option<Box<crate::api::studio::types::thread_stream::BridgeTu
         if (<bool>::sse_decode(deserializer)) {
             return Some(<Box<
                 crate::api::studio::types::thread_stream::BridgeTurnFailureDto,
+            >>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<Box<crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<Box<
+                crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment,
             >>::sse_decode(deserializer));
         } else {
             return None;
@@ -53574,6 +53598,15 @@ impl SseEncode for Box<crate::api::studio::types::thread_stream::BridgeTurnFailu
     }
 }
 
+impl SseEncode for Box<crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment>::sse_encode(
+            *self, serializer,
+        );
+    }
+}
+
 impl SseEncode for Box<crate::api::studio::types::response::StartNewThreadResponse> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -63696,7 +63729,7 @@ impl SseEncode for crate::api::studio::types::billing::BridgeTariffRates {
                 <Vec<crate::api::studio::types::billing::BridgeTokenPriceTier>>::sse_encode(
                     tiers, serializer,
                 );
-                <Option<crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment>>::sse_encode(weekly_adjustment, serializer);
+                <Option<Box<crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment>>>::sse_encode(weekly_adjustment, serializer);
             }
             _ => {
                 unimplemented!("");
@@ -69987,6 +70020,18 @@ impl SseEncode for Option<Box<crate::api::studio::types::thread_stream::BridgeTu
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <Box<crate::api::studio::types::thread_stream::BridgeTurnFailureDto>>::sse_encode(
+                value, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode for Option<Box<crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <Box<crate::api::studio::types::billing::BridgeWeeklyPriceAdjustment>>::sse_encode(
                 value, serializer,
             );
         }

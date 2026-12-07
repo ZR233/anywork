@@ -13126,6 +13126,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeWeeklyPriceAdjustment dco_decode_box_bridge_weekly_price_adjustment(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_bridge_weekly_price_adjustment(raw);
+  }
+
+  @protected
   StartNewThreadResponse dco_decode_box_start_new_thread_response(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_start_new_thread_response(raw);
@@ -21943,8 +21951,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return BridgeTariffRates_Rates(
           currency: dco_decode_String(raw[1]),
           tiers: dco_decode_list_bridge_token_price_tier(raw[2]),
-          weeklyAdjustment:
-              dco_decode_opt_box_autoadd_bridge_weekly_price_adjustment(raw[3]),
+          weeklyAdjustment: dco_decode_opt_box_bridge_weekly_price_adjustment(
+            raw[3],
+          ),
         );
       default:
         throw Exception("unreachable");
@@ -27101,6 +27110,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeWeeklyPriceAdjustment?
+  dco_decode_opt_box_bridge_weekly_price_adjustment(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_bridge_weekly_price_adjustment(raw);
+  }
+
+  @protected
   List<String>? dco_decode_opt_list_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_list_String(raw);
@@ -31055,6 +31073,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_bridge_turn_failure_dto(deserializer));
+  }
+
+  @protected
+  BridgeWeeklyPriceAdjustment sse_decode_box_bridge_weekly_price_adjustment(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bridge_weekly_price_adjustment(deserializer));
   }
 
   @protected
@@ -42435,9 +42461,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_currency = sse_decode_String(deserializer);
         var var_tiers = sse_decode_list_bridge_token_price_tier(deserializer);
         var var_weeklyAdjustment =
-            sse_decode_opt_box_autoadd_bridge_weekly_price_adjustment(
-              deserializer,
-            );
+            sse_decode_opt_box_bridge_weekly_price_adjustment(deserializer);
         return BridgeTariffRates_Rates(
           currency: var_currency,
           tiers: var_tiers,
@@ -49914,6 +49938,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeWeeklyPriceAdjustment?
+  sse_decode_opt_box_bridge_weekly_price_adjustment(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_bridge_weekly_price_adjustment(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -54220,6 +54258,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_bridge_turn_failure_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_bridge_weekly_price_adjustment(
+    BridgeWeeklyPriceAdjustment self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_weekly_price_adjustment(self, serializer);
   }
 
   @protected
@@ -63108,7 +63155,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_i_32(1, serializer);
         sse_encode_String(currency, serializer);
         sse_encode_list_bridge_token_price_tier(tiers, serializer);
-        sse_encode_opt_box_autoadd_bridge_weekly_price_adjustment(
+        sse_encode_opt_box_bridge_weekly_price_adjustment(
           weeklyAdjustment,
           serializer,
         );
@@ -69425,6 +69472,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_bridge_turn_failure_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_bridge_weekly_price_adjustment(
+    BridgeWeeklyPriceAdjustment? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_bridge_weekly_price_adjustment(self, serializer);
     }
   }
 

@@ -100,7 +100,9 @@ impl From<AccountTariff> for BridgeAccountTariff {
                         } => BridgeTariffRates::Rates {
                             currency: currency.to_string(),
                             tiers: tiers.iter().map(Into::into).collect(),
-                            weekly_adjustment: weekly_adjustment.as_ref().map(Into::into),
+                            weekly_adjustment: weekly_adjustment
+                                .as_ref()
+                                .map(|adjustment| Box::new(adjustment.into())),
                         },
                     },
                     source: (&definition.source).into(),
@@ -226,7 +228,7 @@ mod tests {
                             cache_read_per_mtok: None,
                             cache_write_per_mtok: Some("0".into()),
                         }],
-                        weekly_adjustment: Some(BridgeWeeklyPriceAdjustment {
+                        weekly_adjustment: Some(Box::new(BridgeWeeklyPriceAdjustment {
                             utc_offset_minutes: 480,
                             time_zone: None,
                             excluded_dates: vec![],
@@ -238,7 +240,7 @@ mod tests {
                                 end_minute: 120,
                             }],
                             multiplier: "0.25".into(),
-                        }),
+                        })),
                     },
                     source: BridgeTariffSource {
                         kind: BridgeTariffSourceKind::AccountContract,
