@@ -255,6 +255,11 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             context,
             item,
             includeAttachments: !compactImageResult,
+            includeExitCode:
+                !summary.keepEssentialMetaExpanded ||
+                item.exitCode == null ||
+                summary.essentialMeta !=
+                    l10n.timelineToolExitCode(item.exitCode!),
           );
           final outputUnavailable =
               item.error?.trim().isNotEmpty == true &&
@@ -276,7 +281,32 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             l10n,
             item.payload['outputArtifacts'],
           );
+          final failure = switch (item.error) {
+            final error?
+                when error.trim().isNotEmpty &&
+                    (toolDataBody == null ||
+                        !_adapter.duplicatesStructuredDiagnostic(
+                          toolContext,
+                          error,
+                        )) &&
+                    (error.trim() != item.output.trim() ||
+                        outputUnavailable ||
+                        _adapter.prioritizesError ||
+                        !_adapter.readsOutput(
+                          item.statusString,
+                          output: item.output,
+                          toolData: _controller.toolData,
+                        )) =>
+              Text(
+                error,
+                style: context.text.bodySmall?.copyWith(
+                  color: toolDiagnosticColor(context, item),
+                ),
+              ),
+            _ => null,
+          };
           final panelChildren = <Widget>[
+            if (_adapter.prioritizesError) ?failure,
             if (artifactValues.isNotEmpty)
               TimelineToolSemanticBody(values: artifactValues),
             ?inlineBody,
@@ -289,26 +319,7 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
                   color: context.colors.onSurfaceVariant,
                 ),
               ),
-            if (item.error case final error?
-                when error.trim().isNotEmpty &&
-                    (toolDataBody == null ||
-                        !_adapter.duplicatesStructuredDiagnostic(
-                          toolContext,
-                          error,
-                        )) &&
-                    (error.trim() != item.output.trim() ||
-                        outputUnavailable ||
-                        !_adapter.readsOutput(
-                          item.statusString,
-                          output: item.output,
-                          toolData: _controller.toolData,
-                        )))
-              Text(
-                error,
-                style: context.text.bodySmall?.copyWith(
-                  color: toolDiagnosticColor(context, item),
-                ),
-              ),
+            if (!_adapter.prioritizesError) ?failure,
             if (widget.additionalContentBuilder != null)
               Builder(builder: widget.additionalContentBuilder!),
           ];
@@ -396,9 +407,12 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             if (!expanded && execution.cwd != null) execution.cwd!,
           ].join(' · ');
     Widget buildActivityRow(String? meta) {
-      final rowMeta = !expanded && summary.essentialMeta != null
-          ? [summary.essentialMeta!, ?meta].join(' · ')
-          : meta;
+      final essentialMeta = !expanded || summary.keepEssentialMetaExpanded
+          ? summary.essentialMeta
+          : null;
+      final rowMeta = essentialMeta == null
+          ? meta
+          : [essentialMeta, ?meta].join(' · ');
       switch (effectiveIcon) {
         case TimelineToolIconWidget(:final builder, :final fallbackIcon):
           final iconState = TimelineToolRowIconState(
@@ -418,7 +432,7 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             expanded: expanded,
             expandable: expandable,
             meta: rowMeta,
-            essentialMeta: expanded ? null : summary.essentialMeta,
+            essentialMeta: essentialMeta,
           );
         case TimelineToolIconData(
           :final icon,
@@ -451,7 +465,7 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             expanded: expanded,
             expandable: expandable,
             meta: rowMeta,
-            essentialMeta: expanded ? null : summary.essentialMeta,
+            essentialMeta: essentialMeta,
           );
       }
     }

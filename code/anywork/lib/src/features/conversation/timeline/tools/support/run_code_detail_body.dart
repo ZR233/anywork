@@ -2,11 +2,10 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../../app/theme/studio_tokens.dart';
-import '../../../../../l10n/studio_l10n.dart';
-import '../../../../../shared/studio_markdown.dart';
 import '../../../../../l10n/app_localizations.dart';
-import 'tool_status_labels.dart';
+import '../../../../../l10n/studio_l10n.dart';
+import 'terminal_detail_body.dart';
+import 'tool_detail_values.dart';
 
 /// Returns `true` when [rawArguments] encodes a code-execution payload (with a
 /// non-empty `code` string and without a shell `command` string).
@@ -18,18 +17,6 @@ bool hasCodeExecutionPayload(String rawArguments) {
   return code is String &&
       code.trim().isNotEmpty &&
       !(command is String && command.trim().isNotEmpty);
-}
-
-/// Extracts the first nonblank source line after the leading directives.
-String extractRunCodeTarget(String source) {
-  var leadingDirectives = true;
-  for (final line in source.split('\n')) {
-    if (leadingDirectives && line.startsWith('--!')) continue;
-    leadingDirectives = false;
-    final trimmed = line.trim();
-    if (trimmed.isNotEmpty) return trimmed;
-  }
-  return '';
 }
 
 /// Decodes an already identified run_code: bare Lua, MCP RunInput.input, or
@@ -54,75 +41,45 @@ String extractRunCodeTarget(String source) {
   return (code: code, args: hasNonEmptyArgs ? args : null);
 }
 
-/// Unwraps authored program output/errors and saved ACP MCP text envelopes.
-/// Other objects (including asynchronous receipts and process results) retain
-/// all their fields, so an identity/status or exit fact cannot disappear.
-({String output, String? error}) decodeRunCodeOutput(String rawOutput) =>
-    decodeRunCodeOutputValue(rawOutput);
-
-/// Unwraps clean human-readable output and optional error from either a
-/// decoded JSON object or raw serialized text.
-({String output, String? error}) decodeRunCodeOutputValue(Object? raw) {
-  if (raw == null) return const (output: '', error: null);
-  final Map<Object?, Object?>? map;
-  final String trimmed;
-  if (raw is Map<Object?, Object?>) {
-    map = raw;
-    trimmed = '';
-  } else {
-    trimmed = '$raw';
-    if (trimmed.isEmpty) return const (output: '', error: null);
-    map = _decodeJsonObject(trimmed);
+/// Only the Native run_code adapter passes its producer-authored tool data.
+({String output, String? error}) runCodeResult(Object? data) {
+  if (data case {'output': final String output, 'error': final String? error}
+      when data.keys.every(
+        const {'output', 'error', 'diagnostic', 'modelOutputBytes'}.contains,
+      )) {
+    // The Native producer supplies the user-facing diagnostic in `error`;
+    // `diagnostic` is its typed counterpart and the byte budget is internal.
+    return (output: output, error: error);
   }
-  if (map == null) {
-    try {
-      final value = jsonDecode(trimmed);
-      if (value is List) return (output: _prettyJson(value), error: null);
-    } on FormatException {
-      // Plain output remains literal, including its trailing newlines.
-    }
-    return (output: trimmed, error: null);
-  }
+  return (
+    output: switch (data) {
+      '' => '""',
+      String text => text,
+      _ => _prettyJson(data),
+    },
+    error: null,
+  );
+}
 
-  if (map.containsKey('output') &&
-      map.keys.every((key) => key == 'output' || key == 'error')) {
-    final outputValue = map['output'];
-    final errorValue = map['error'];
-    final outputText = switch (outputValue) {
-      null => '',
-      String s => s,
-      _ => _prettyJson(outputValue),
-    };
-    final errorText = switch (errorValue) {
-      null => null,
-      String s when s.trim().isEmpty => null,
-      String s => s,
-      _ => _prettyJson(errorValue),
-    };
-    return (output: outputText, error: errorText);
-  }
-
-  final content = map['content'];
-  if (content is List<Object?>) {
-    final texts = <String>[];
-    for (final entry in content) {
-      if (entry is Map<Object?, Object?> &&
-          entry['type'] == 'text' &&
-          entry['text'] is String) {
-        final text = (entry['text'] as String);
-        if (text.isNotEmpty) texts.add(text);
-      }
-    }
-    if (texts.isNotEmpty) {
-      return (output: texts.join('\n'), error: null);
-    }
-  }
-
-  return (output: _prettyJson(map), error: null);
+List<ToolDetailValue> runCodeResultValues(
+  AppLocalizations l10n,
+  ({String output, String? error}) result, {
+  String? displayedError,
+}) {
+  final effectiveError = _firstNonEmpty(displayedError, result.error);
+  return [
+    if (result.error case final error?
+        when error.trim().isNotEmpty && error.trim() != displayedError?.trim())
+      ToolDetailText(l10n.timelineToolDetailError, error, code: true),
+    if (result.output.isNotEmpty &&
+        result.output != effectiveError &&
+        result.output != result.error)
+      ToolDetailText(l10n.timelineToolDetailResult, result.output),
+  ];
 }
 
 /// Clean, readable code-mode detail body showing Lua code, optional non-empty
-/// structured `args`, and unwrapped output/error blocks.
+/// structured `args`, and literal background preview text.
 class RunCodeDetailBody extends StatelessWidget {
   const RunCodeDetailBody({
     this.arguments = '',
@@ -145,77 +102,34 @@ class RunCodeDetailBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
-
     final decodedArgs = !showCode
         ? null
         : rawSource
         ? (code: arguments, args: null)
         : decodeRunCodeArguments(arguments);
-    final codeText = decodedArgs?.code;
-    final hasCode = codeText != null && codeText.trim().isNotEmpty;
-    final argsText = decodedArgs?.args != null
-        ? _prettyJson(decodedArgs!.args)
-        : null;
-    final rawFallbackArgs = showCode && !hasCode && arguments.trim().isNotEmpty
-        ? arguments
-        : null;
-
-    final decodedOut = showOutput
-        ? decodeRunCodeOutput(output)
-        : const (output: '', error: null);
-    final outputText = decodedOut.output;
-
-    final effectiveError = includeError
-        ? _firstNonEmpty(error, decodedOut.error)
-        : null;
-    final showErrorBlock =
-        effectiveError != null && effectiveError.trim() != outputText.trim();
-
-    final blocks = <Widget>[
-      if (hasCode) StudioMarkdownCodeBlock(code: codeText, language: 'lua'),
-      if (argsText != null)
-        StudioMarkdownCodeBlock(
-          code: argsText,
-          language: 'json',
-          label: context.l10n.timelineToolArguments,
+    final code = decodedArgs?.code;
+    final resultValues = runCodeResultValues(context.l10n, (
+      output: showOutput ? output : '',
+      error: includeError ? error : null,
+    ));
+    final l10n = context.l10n;
+    return TerminalDetailBody(
+      wrap: true,
+      values: [
+        ...resultValues.where((value) => value is ToolDetailText && value.code),
+        if (code != null && code.trim().isNotEmpty)
+          ToolDetailText(luaSourceLabel, code, code: true),
+        if (decodedArgs?.args case final args?)
+          ToolDetailText(
+            l10n.timelineToolArguments,
+            _prettyJson(args),
+            code: true,
+          )
+        else if (showCode && code == null && arguments.trim().isNotEmpty)
+          ToolDetailText(l10n.timelineToolArguments, arguments, code: true),
+        ...resultValues.where(
+          (value) => value is ToolDetailText && !value.code,
         ),
-      if (rawFallbackArgs != null)
-        StudioMarkdownCodeBlock(
-          code: rawFallbackArgs,
-          language: runCodeOutputLanguage(rawFallbackArgs),
-          label: context.l10n.timelineToolArguments,
-        ),
-      if (showOutput && outputText.isNotEmpty)
-        StudioMarkdownCodeBlock(
-          code: outputText,
-          language: runCodeOutputLanguage(outputText),
-        ),
-      if (showErrorBlock)
-        Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: colors.error.withValues(alpha: .08),
-            border: Border.all(color: colors.error.withValues(alpha: .35)),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: StudioMarkdownCodeBlock(
-            code: effectiveError,
-            language: runCodeOutputLanguage(effectiveError),
-            label: context.l10n.timelineToolDetailError,
-          ),
-        ),
-    ];
-
-    if (blocks.isEmpty) return const SizedBox.shrink();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (var i = 0; i < blocks.length; i++)
-          Padding(
-            padding: EdgeInsets.only(bottom: i + 1 < blocks.length ? 6 : 0),
-            child: blocks[i],
-          ),
       ],
     );
   }
@@ -246,28 +160,4 @@ String? _firstNonEmpty(String? primary, String? fallback) {
   final f = fallback;
   if (f != null && f.trim().isNotEmpty) return f;
   return null;
-}
-
-/// Shared Native/ACP title, with protocol-only status names normalized.
-String runCodeRowLabel(AppLocalizations l10n, String status, String source) {
-  final normalized = switch (status) {
-    'pending' => 'queued',
-    'inProgress' => 'running',
-    'unknown' => '',
-    _ => status,
-  };
-  final target = extractRunCodeTarget(source);
-  return [
-    toolStatusTitle(l10n, normalized, l10n.timelineToolNameRunCode),
-    if (target.isNotEmpty) target,
-  ].join(' · ');
-}
-
-String runCodeOutputLanguage(String output) {
-  try {
-    final value = jsonDecode(output);
-    return value is Map || value is List ? 'json' : 'plaintext';
-  } on FormatException {
-    return 'plaintext';
-  }
 }

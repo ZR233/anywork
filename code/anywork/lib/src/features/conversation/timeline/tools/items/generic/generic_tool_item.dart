@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
-import '../../../../../../shared/studio_code_block.dart';
 import '../../../../../../shared/typed_json.dart';
 import '../../../state/tool_data_value.dart';
 import '../../../state/tool_presentation.dart';
@@ -132,12 +131,15 @@ class GenericToolItem extends StructuredTimelineToolAdapter {
       ...?slots.resourceBodies,
     ];
     final children = <Widget>[
-      StudioCodeBlock(
-        text: source,
-        language: 'Lua',
-        showHorizontalScrollbar: true,
-      ),
-      if (forwarded)
+      if (item.error case final String error
+          when error.isNotEmpty &&
+              !values.whereType<ToolDetailText>().any((v) => v.text == error))
+        Text(error),
+      if (source.trim().isNotEmpty)
+        TerminalDetailBody(
+          values: [ToolDetailText(luaSourceLabel, source, code: true)],
+        ),
+      if (forwarded && output.isNotEmpty)
         TimelineActivityDisclosure(
           key: ValueKey('timeline-exec-raw:${item.id}'),
           titleBuilder: (_, expanded) => TimelineActivityRow(
@@ -149,12 +151,6 @@ class GenericToolItem extends StructuredTimelineToolAdapter {
         )
       else
         ...output,
-      if (item.error case final String error
-          when error.isNotEmpty &&
-              !values.whereType<ToolDetailText>().any(
-                (v) => v.text.contains(error),
-              ))
-        Text(error),
       if (context.additionalContentBuilder case final builder?)
         Builder(builder: builder),
     ];

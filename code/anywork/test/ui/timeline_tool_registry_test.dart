@@ -319,11 +319,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final blocks = tester
-          .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
-          .toList();
-      expect(blocks.map((block) => block.text), [command]);
-      expect(blocks.single.horizontalScroll, isTrue);
+      final block = tester.widget<CodeField>(find.byType(CodeField));
+      expect(block.codes, command);
+      expect(block.name, 'plaintext');
       expect(_visible(tester), isNot(contains('程序')));
       expect(_visible(tester), isNot(contains('结果')));
       expect(_visible(tester), contains('退出码 0'));
@@ -1026,7 +1024,7 @@ return [=[雪\n"quoted"]=]''';
   });
 
   testWidgets(
-    'saved run_code uses the original code blocks for resource source and output',
+    'saved run_code preserves separate source and raw result resources',
     (tester) async {
       final source =
           'local result = "${'雪' * 36}"\n'
@@ -1064,15 +1062,14 @@ return [=[雪\n"quoted"]=]''';
         ),
       );
       await tester.pumpAndSettle();
-      expect(reads, [('lua:output', 0)]);
-      await _expandResource(tester, 'lua');
-      await tester.pumpAndSettle();
-      expect(reads, [('lua:output', 0), ('lua:source', 0)]);
+      expect(reads, containsAll([('lua:source', 0), ('lua:output', 0)]));
+      expect(reads, hasLength(2));
       final fields = tester.widgetList<CodeField>(find.byType(CodeField));
       expect(fields.map((block) => (block.name, block.codes)), [
         ('lua', source),
-        ('json', result),
       ]);
+      expect(find.text('结果'), findsOneWidget);
+      expect(find.text(result), findsOneWidget);
       final block = find.byType(CodeField).first;
       expect(
         find.descendant(
@@ -1092,6 +1089,50 @@ return [=[雪\n"quoted"]=]''';
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('saved Lua paginates without copying partial pages', (
+    tester,
+  ) async {
+    final prefix = '-- ${'x' * (timelineResourcePageBytes - 4)}\n';
+    const tail = 'return 42\n';
+    final source = '$prefix$tail';
+    final reads = <(String, int)>[];
+    final item = _historyToolCard(
+      id: 'paged-lua',
+      name: 'run_code',
+      contract: 'builtin.run_code@3',
+      status: 'succeeded',
+      arguments: '',
+      result: '',
+      fields: {'codeRef': _resource('source-resource', source)},
+      toolData: null,
+      includeArtifact: false,
+    );
+    await tester.pumpWidget(
+      _host(
+        _windows(ChatItemView(item: item, initiallyExpanded: true), {
+          'source-resource': source,
+        }, reads: reads),
+      ),
+    );
+    await tester.pumpAndSettle();
+    CodeField block() => tester.widget<CodeField>(find.byType(CodeField));
+    expect(reads, [('source-resource', 0)]);
+    expect(block().codes, prefix);
+    expect(block().style.showCopyButton, isFalse);
+    final next = find.byKey(
+      StudioDriverKeys.timelineContentNextWindow('paged-lua', 'codeRef'),
+    );
+    await tester.ensureVisible(next);
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(reads, [
+      ('source-resource', 0),
+      ('source-resource', timelineResourcePageBytes),
+    ]);
+    expect(block().codes, tail);
+    expect(block().style.showCopyButton, isFalse);
+  });
 
   testWidgets(
     'saved apply_patch keeps diff rows and split fragments on bounded pages',
@@ -1188,6 +1229,76 @@ return [=[雪\n"quoted"]=]''';
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Native run_code separates trusted errors from literal results', (
+    tester,
+  ) async {
+    const short = '  {"code":17,"error":"literal field"}\n';
+    const error = 'Lua: cannot open /workspace/input.txt';
+    final long = '${List.filled(18, '  log ${'界' * 35}\n').join()}last line\n';
+    final showMore = find.text('展开全部');
+    for (final (output, failure) in [(short, null), (long, error)]) {
+      await tester.pumpWidget(
+        _host(
+          Center(
+            child: SizedBox(
+              width: 280,
+              child: TimelineToolItemView(
+                key: ValueKey(failure),
+                item: TimelineToolPresentation(
+                  id: 'native-lua',
+                  toolCallId: 'native-lua',
+                  name: 'run_code',
+                  presentationContract: 'builtin.run_code@3',
+                  statusString: failure == null ? 'succeeded' : 'failed',
+                  arguments: 'return value',
+                  output: failure ?? 'model preview, not the authored output',
+                  error: failure,
+                  toolData: ToolDataArtifactPresent({
+                    'output': output,
+                    'error': failure,
+                    'modelOutputBytes': 4096,
+                  }),
+                ),
+                initiallyExpanded: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final result = find.text('结果');
+      expect(result, findsOneWidget);
+      expect(find.textContaining('modelOutputBytes'), findsNothing);
+      expect(find.textContaining('model preview'), findsNothing);
+      expect(find.textContaining('退出码'), findsNothing);
+      if (failure == null) {
+        expect(find.text(output), findsOneWidget);
+        expect(showMore, findsNothing);
+        expect(find.textContaining('literal field'), findsOneWidget);
+      } else {
+        final reason = find.text(failure);
+        expect(reason, findsOneWidget);
+        expect(
+          tester.getTopLeft(reason).dy,
+          lessThan(tester.getTopLeft(result).dy),
+        );
+        expect(find.textContaining('last line'), findsNothing);
+        expect(showMore, findsOneWidget);
+        await tester.ensureVisible(showMore);
+        await tester.tap(showMore);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text(output),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(tester.takeException(), isNull);
+    }
+  });
 
   test('a run_code receipt and program output keep separate meanings', () {
     final receipt = _decodeOutputData('builtin.run_code@3', {
@@ -1868,113 +1979,24 @@ return [=[雪\n"quoted"]=]''';
     },
   );
 
-  testWidgets('run_code renders Lua source and ACP retains its own display', (
-    tester,
-  ) async {
-    final runCodeItem = TimelineToolPresentation(
-      id: 'run-code-1',
-      toolCallId: 'call-run-code-1',
-      name: 'run_code',
-      presentationContract: 'builtin.run_code@3',
-      statusString: 'succeeded',
-      arguments:
-          'local out = proc.wait(tools.exec{command="ls"})\nreturn out.stdout',
-      output: '',
-      livePreview: 'notes.txt\n',
-    );
-    expect(
-      timelineToolItemRegistry
-          .resolve(TimelineToolMatchContext.fromPresentation(runCodeItem))
-          .id,
-      'builtin.run_code@3',
-    );
-
-    final legacyShellExec = TimelineToolPresentation(
-      id: 'legacy-shell-exec',
-      toolCallId: 'call-legacy-shell',
-      name: 'exec',
-      presentationContract: '',
-      statusString: 'succeeded',
-      arguments: jsonEncode({'command': 'pwd'}),
-      output: '/workspace',
-    );
-    expect(
-      timelineToolItemRegistry
-          .resolve(TimelineToolMatchContext.fromPresentation(legacyShellExec))
-          .id,
-      'builtin.exec@3',
-    );
-
-    final removedLegacyFs = TimelineToolPresentation(
-      id: 'legacy-write-file',
-      toolCallId: 'call-legacy-write',
-      name: 'write_file',
-      presentationContract: 'builtin.write_file@1',
-      statusString: 'succeeded',
-      arguments: jsonEncode({'path': 'a.txt', 'content': 'hi'}),
-      output: '',
-    );
-    expect(
-      timelineToolItemRegistry
-          .resolve(TimelineToolMatchContext.fromPresentation(removedLegacyFs))
-          .id,
-      'generic@1',
-    );
-
-    final acpCodeHistory = TimelineToolPresentation(
-      id: 'acp-run-code-history',
-      toolCallId: 'call-acp-lua',
-      name: 'mcp_anywork_anywork_run_code',
-      presentationContract: 'acp.tool.execute',
-      statusString: 'succeeded',
-      arguments: jsonEncode({
-        'code': 'return "from-acp-lua"',
-        'args': {'env': 'prod'},
-      }),
-      output: jsonEncode({'output': 'from-acp-lua', 'error': null}),
-    );
-    final acpLegacyRemoved = TimelineToolPresentation(
-      id: 'acp-legacy-fs',
-      toolCallId: 'call-acp-fs',
-      name: 'anywork_write_file',
-      presentationContract: 'acp.tool.edit',
-      statusString: 'succeeded',
-      arguments: jsonEncode({'path': 'old.txt'}),
-      output: 'ok',
-    );
-    expect(
-      timelineToolItemRegistry
-          .resolve(TimelineToolMatchContext.fromPresentation(acpCodeHistory))
-          .id,
-      'acp.tool',
-    );
-    expect(
-      timelineToolItemRegistry
-          .resolve(TimelineToolMatchContext.fromPresentation(acpLegacyRemoved))
-          .id,
-      'acp.tool',
-    );
-
-    await tester.pumpWidget(
-      _host(
-        Column(
-          children: [
-            TimelineToolItemView(item: runCodeItem, initiallyExpanded: true),
-            TimelineToolItemView(item: acpCodeHistory, initiallyExpanded: true),
-          ],
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('lua'), findsNWidgets(2));
-    expect(find.text('参数'), findsOneWidget);
-    expect(find.textContaining('notes.txt'), findsOneWidget);
-    expect(find.textContaining('from-acp-lua'), findsWidgets);
-    expect(find.textContaining('nestedCallIds'), findsNothing);
-    expect(find.textContaining('modelOutputBytes'), findsNothing);
-    expect(find.textContaining('"error":null'), findsNothing);
-  });
+  test(
+    'legacy execution and file names still route by presentation contract',
+    () {
+      for (final (contract, name, expected) in [
+        ('', 'exec', 'builtin.exec@3'),
+        ('builtin.write_file@1', 'write_file', 'generic@1'),
+        ('acp.tool.edit', 'anywork_write_file', 'acp.tool'),
+      ]) {
+        expect(
+          timelineToolItemRegistry
+              .resolveForPresentation(_tool(contract, '', '', name: name))
+              .id,
+          expected,
+          reason: '$name ($contract)',
+        );
+      }
+    },
+  );
 
   testWidgets(
     'inline command uses shared selectable panel without raw parameters or transport identity',
@@ -2345,7 +2367,7 @@ return [=[雪\n"quoted"]=]''';
         expect(row.meta, '${spec.zh} · 失败');
         expect(row.isIssue, isTrue);
       } else {
-        expect(row.meta, spec.zh);
+        expect(row.meta, spec.kind == 'execute' ? '已完成' : spec.zh);
       }
 
       await tester.pumpWidget(
@@ -2365,7 +2387,14 @@ return [=[雪\n"quoted"]=]''';
           ),
         ),
       );
-      expect(_row(tester).meta, spec.en);
+      expect(_row(tester).meta, spec.kind == 'execute' ? 'Completed' : spec.en);
+      if (spec.kind == 'execute') {
+        await tester.tap(find.byType(TimelineActivityRow));
+        await tester.pumpAndSettle();
+        expect(find.text('plain peer input'), findsOneWidget);
+        expect(find.text('plain peer output'), findsOneWidget);
+        expect(_row(tester).meta, 'Completed');
+      }
     }
 
     expect(

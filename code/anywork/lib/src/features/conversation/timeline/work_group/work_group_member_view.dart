@@ -116,7 +116,7 @@ class WorkGroupMemberView extends StatelessWidget {
                       WorkGroupMemberView(
                         key: ValueKey(parent.id),
                         member: parent,
-                        initiallyExpanded: true,
+                        detailsOnly: true,
                         isLive: isLive,
                         now: now,
                         bodyBuilder: bodyBuilder,
@@ -143,6 +143,7 @@ class HistoricalWorkMemberView extends StatefulWidget {
     required this.isDisplayActive,
     this.forwardedCalls = const [],
     this.initiallyExpanded = false,
+    this.inlineForwarded = false,
     this.bodyBuilder,
     this.attachmentBuilder,
     this.monotonicMicros,
@@ -160,6 +161,7 @@ class HistoricalWorkMemberView extends StatefulWidget {
   final bool Function() isDisplayActive;
   final List<WorkMemberHead> forwardedCalls;
   final bool initiallyExpanded;
+  final bool inlineForwarded;
   final Widget Function(String, String)? bodyBuilder;
   final Widget Function(ChatItemPresentation)? attachmentBuilder;
   final int Function()? monotonicMicros;
@@ -185,12 +187,14 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
       _hasInitialExpansion = true;
       final head = widget.head;
       final handoff = TimelineResourceScope.handoffOf(context);
-      _expanded = switch (head.kind) {
-        ToolMemberHead(:final callId) =>
-          handoff?.toolExpanded(timelineHandoffId(head.id, callId)) ??
-              widget.initiallyExpanded,
-        _ => widget.initiallyExpanded,
-      };
+      _expanded =
+          widget.inlineForwarded ||
+          switch (head.kind) {
+            ToolMemberHead(:final callId) =>
+              handoff?.toolExpanded(timelineHandoffId(head.id, callId)) ??
+                  widget.initiallyExpanded,
+            _ => widget.initiallyExpanded,
+          };
     }
     final scroll = Scrollable.maybeOf(context)?.position;
     if (scroll != _scroll) {
@@ -352,7 +356,7 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
                                   head: parent,
                                   read: widget.read,
                                   isDisplayActive: isCurrent,
-                                  initiallyExpanded: true,
+                                  inlineForwarded: true,
                                   bodyBuilder: widget.bodyBuilder,
                                   attachmentBuilder: widget.attachmentBuilder,
                                   monotonicMicros: widget.monotonicMicros,
@@ -386,6 +390,15 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
               );
             },
           );
+    if (widget.inlineForwarded) {
+      // Keep a stable paint target throughout the request. With no title
+      // row, replacing the placeholder with a 1px loading indicator can
+      // retire the request while the disclosure is still settling.
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 28),
+        child: SizedBox(width: double.infinity, child: body),
+      );
+    }
     switch (head.kind) {
       case final ToolMemberHead tool
           when historicalToolPresentsFiles(tool) &&

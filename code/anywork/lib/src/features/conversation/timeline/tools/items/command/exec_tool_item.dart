@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
 import '../../../../../../shared/typed_json.dart';
+import '../../../../../../shared/markdown/studio_markdown_code_block.dart';
 import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_activity_row.dart';
 import '../../support/structured_tool_adapter.dart';
@@ -29,6 +30,9 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
     TimelineToolMatcher.toolName('exec', requireEmptyContract: true),
     TimelineToolMatcher.toolName('exec_command', requireEmptyContract: true),
   ]);
+
+  @override
+  bool get prioritizesError => true;
 
   @override
   List<String> get targetFields => const ['command'];
@@ -103,6 +107,7 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
       label: label,
       meta: base.meta,
       essentialMeta: exitLabel,
+      keepEssentialMetaExpanded: true,
       active: base.active,
       isIssue: base.isIssue || exitCode != 0,
       isStopped: base.isStopped,
@@ -122,6 +127,15 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
     required: true,
   );
 
+  List<ToolDetailValue> commandValues(AppLocalizations l10n, String text) {
+    final arguments = decodeJsonObject(text);
+    final command =
+        arguments['command'] ?? jsonObject(arguments['args'])['command'];
+    return command is! String || command.trim().isEmpty
+        ? const []
+        : [ToolDetailText(l10n.timelineToolDetailProgram, command, code: true)];
+  }
+
   @override
   Widget? buildInlineBody(
     TimelineToolItemContext context, {
@@ -130,7 +144,8 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
     final item = context.item;
     final l10n = context.l10n;
     final values = <ToolDetailValue>[
-      if (item.payload['command'] case final String command)
+      if (item.payload['command'] case final String command
+          when item.resource('command') == null)
         ToolDetailText(l10n.timelineToolDetailProgram, command, code: true)
       else if (item.resource('command') == null && item.arguments.isNotEmpty)
         ...decodeInput(l10n, item.arguments),
@@ -157,13 +172,24 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
   List<Widget> buildResourceBodies(TimelineToolItemContext context) {
     final item = context.item;
     final l10n = context.l10n;
-    final preview = item.livePreview ?? item.output;
+    final output = item.output;
+    final preview =
+        item.livePreview ?? (output.trim() == item.error?.trim() ? '' : output);
     return [
       if (item.resource('command') case final command?)
         context.resourceView(
           'command',
           l10n.timelineToolDetailProgram,
           resource: command,
+          disclosed: true,
+          showCopy: false,
+          bodyBuilder: (text) => text.isEmpty
+              ? const SizedBox.shrink()
+              : StudioMarkdownCodeBlock(code: text, showCopy: false),
+          pageBodyBuilder: (page) => StudioMarkdownCodeBlock(
+            code: page.text,
+            showCopy: page.start == 0 && page.eof,
+          ),
         ),
       if (preview.isNotEmpty || item.resource('result') != null)
         context.resourceView(

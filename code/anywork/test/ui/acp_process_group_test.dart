@@ -23,13 +23,16 @@ import 'package:material_ui/material_ui.dart';
 
 import 'acp_components_support.dart';
 
-Finder get _reading => find.byType(CustomScrollView);
+Finder get _reading => find.descendant(
+  of: find.byType(AcpConversationContentView),
+  matching: find.byWidgetPredicate(
+    (widget) => widget is CustomScrollView && widget.reverse,
+    description: 'ACP reversed conversation viewport',
+  ),
+);
 
-ScrollPosition _readingPosition(WidgetTester tester) => tester
-    .state<ScrollableState>(
-      find.descendant(of: _reading, matching: find.byType(Scrollable)).first,
-    )
-    .position;
+ScrollPosition _readingPosition(WidgetTester tester) =>
+    tester.widget<CustomScrollView>(_reading).controller!.position;
 
 Widget _app(Widget child) => MaterialApp(
   theme: pureStudioTheme(),
@@ -47,6 +50,8 @@ AcpTimelineToolCallItem _tool({
   String? kindLabel,
   String arguments = '完整参数不可隐藏',
   String output = '完整输出',
+  String name = '更新文件',
+  ({bool ownerObservation, String? source})? acpProgram,
 }) => AcpTimelineToolCallItem(
   id: 'tool',
   toolCallId: 'call',
@@ -55,13 +60,15 @@ AcpTimelineToolCallItem _tool({
   tool: TimelineToolPresentation(
     id: 'tool',
     toolCallId: 'call',
-    name: '更新文件',
+    name: name,
     presentationContract: kindLabel == null
         ? 'acp.tool'
         : 'acp.tool.$kindLabel',
+    acpHostToolName: name == 'run_code' ? 'anywork_run_code' : null,
     statusString: 'succeeded',
     arguments: arguments,
     output: output,
+    acpProgram: acpProgram,
   ),
   diffs: patch
       ? [
@@ -106,7 +113,6 @@ void main() {
         acpTestApp(
           AcpTimelineProcessGroupView(
             initiallyExpanded: true,
-            initiallyExpandTools: true,
             row: AcpTimelineProcessRow(
               id: 'host-code-group',
               items: [
@@ -128,7 +134,9 @@ void main() {
           .toList();
       expect(rows.first.label, '运行代码');
       expect(rows.first.icon, Icons.code);
-      expect(rows.last.label, '运行代码 运行中 · return 42');
+      expect(rows.last.label, '运行代码');
+      expect(rows.last.meta, '运行中');
+      expect(rows.last.active, isTrue);
       expect(rows.last.icon, Icons.code);
       expect(
         tester
@@ -136,6 +144,12 @@ void main() {
             .workGroupMember,
         isTrue,
       );
+      expect(find.byType(CodeField), findsNothing);
+      await tester.tap(find.byType(TimelineActivityRow).last);
+      await tester.pump(const Duration(milliseconds: 300));
+      final source = tester.widget<CodeField>(find.byType(CodeField));
+      expect(source.name, 'lua');
+      expect(source.codes, 'return 42');
       expect(find.byType(TimelineExpandedItems), findsOneWidget);
       expect(find.byType(TimelineExpandableItem), findsOneWidget);
       expect(find.byType(SelectionArea), findsOneWidget);
@@ -254,61 +268,61 @@ void main() {
     expect(group.row.items, hasLength(2));
   });
 
-  for (final change in ['追加工具', '原位增长长输出']) {
-    testWidgets('已展开组内$change且行数不变时继续跟随底部', (tester) async {
-      final harness = await AcpComponentHarness.create(
-        entries: [_protocolTool(0, 'follow', output: _longOutput('初始', 70))],
-      );
-      addTearDown(() => harness.close(tester));
-      await tester.pumpWidget(
-        harness.scope(const AcpTimelineConnector(threadId: 'thread')),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byType(TimelineActivityRow).first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('工具 follow'));
-      await tester.pumpAndSettle();
-      final position = _readingPosition(tester);
-      expect(position.maxScrollExtent, greaterThan(300));
-      expect(position.extentBefore, lessThan(1));
-      final oldCount = tester
-          .widget<AcpConversationContentView>(
-            find.byType(AcpConversationContentView),
-          )
-          .rows
-          .length;
-      final oldExtent = position.maxScrollExtent;
-      harness.entry(
-        change == '追加工具'
-            ? _protocolTool(
-                1,
-                'appended',
-                diffText: List.generate(30, (i) => 'line $i').join('\n'),
-              )
-            : _protocolTool(0, 'follow', output: _longOutput('增长', 150)),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<AcpConversationContentView>(
-              find.byType(AcpConversationContentView),
-            )
-            .rows
-            .length,
-        oldCount,
-      );
-      expect(position.maxScrollExtent, greaterThan(oldExtent + 300));
-      expect(
-        position.extentBefore,
-        lessThan(1),
-        reason: '用户原本在底部时，同一过程组新增详情仍应跟随',
-      );
-    });
-  }
+  testWidgets('已展开组追加成员和更新已展开正文仍跟随底部', (tester) async {
+    final harness = await AcpComponentHarness.create(
+      entries: [
+        ..._scrollHistory(),
+        _protocolTool(30, 'follow', output: '初始输出'),
+      ],
+    );
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TimelineActivityRow).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('工具 follow'));
+    await tester.pumpAndSettle();
+    final position = _readingPosition(tester);
+    expect(position.maxScrollExtent, greaterThan(300));
+    expect(position.extentBefore, lessThan(1));
+    expect(find.text('初始输出').hitTestable(), findsOneWidget);
+
+    int outerRows() => tester
+        .widget<AcpConversationContentView>(
+          find.byType(AcpConversationContentView),
+        )
+        .rows
+        .length;
+    final oldCount = outerRows();
+    final group = find.byType(AcpTimelineProcessGroupView);
+    final originalGroup = tester.element(group);
+
+    harness.entry(_protocolTool(31, 'appended'));
+    await tester.pumpAndSettle();
+    expect(outerRows(), oldCount);
+    expect(tester.element(group), same(originalGroup));
+    expect(find.text('工具 appended').hitTestable(), findsOneWidget);
+    expect(find.text('初始输出').hitTestable(), findsOneWidget);
+    expect(position.extentBefore, lessThan(1));
+
+    const updated = '初始输出\n连接已确认\n后续正文可见';
+    harness.entry(_protocolTool(30, 'follow', output: updated));
+    await tester.pumpAndSettle();
+    expect(outerRows(), oldCount);
+    expect(tester.element(group), same(originalGroup));
+    expect(find.text(updated).hitTestable(), findsOneWidget);
+    expect(find.text('工具 appended').hitTestable(), findsOneWidget);
+    expect(position.extentBefore, lessThan(1));
+  });
 
   testWidgets('ACP 上翻可继续阅读，手动滚回或点击 Flyer 按钮恢复', (tester) async {
     final harness = await AcpComponentHarness.create(
-      entries: [_protocolTool(0, 'reading', output: _longOutput('初始', 80))],
+      entries: [
+        ..._scrollHistory(),
+        _protocolTool(30, 'reading', output: '初始输出'),
+      ],
     );
     addTearDown(() => harness.close(tester));
     await tester.pumpWidget(
@@ -328,17 +342,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
     final oldEnd = position.maxScrollExtent;
+    final heldOffset = position.extentBefore;
     expect(position.extentBefore, greaterThan(160));
     expect(returnButton.hitTestable(), findsOneWidget);
-    harness.entry(
-      _protocolTool(
-        1,
-        'reading-appended',
-        diffText: List.generate(40, (i) => 'diff line $i').join('\n'),
-      ),
-    );
+    harness.entry(_protocolTool(31, 'reading-appended'));
     await tester.pumpAndSettle();
     expect(position.maxScrollExtent, greaterThan(oldEnd));
+    expect(position.extentBefore, greaterThanOrEqualTo(heldOffset - 1));
     expect(position.extentBefore, greaterThan(160));
     expect(returnButton.hitTestable(), findsOneWidget);
 
@@ -348,9 +358,10 @@ void main() {
     expect(returnButton.hitTestable(), findsNothing);
 
     final resumedEnd = position.maxScrollExtent;
-    harness.entry(_protocolTool(2, 'reading-resumed'));
+    harness.entry(_protocolTool(32, 'reading-resumed'));
     await tester.pumpAndSettle();
     expect(position.maxScrollExtent, greaterThan(resumedEnd));
+    expect(find.text('工具 reading-resumed').hitTestable(), findsOneWidget);
     expect(position.extentBefore, lessThan(1));
 
     await tester.drag(_reading, const Offset(0, 400));
@@ -376,15 +387,35 @@ void main() {
       expect(find.byType(TimelineToolItemView), findsOneWidget);
       expect(find.text('完整参数不可隐藏'), findsOneWidget);
       expect(find.text('完整输出'), findsOneWidget);
-      expect(find.text(patch ? '编辑' : '执行'), findsOneWidget);
-      for (final code in tester.widgetList<StudioCodeBlock>(
-        find.byType(StudioCodeBlock),
-      )) {
-        expect(code.maxHeight, isNull, reason: '完整详情不能有内部高度上限');
-        expect(code.horizontalScroll, isFalse, reason: '长参数与输出应在主滚动中换行');
-      }
+      expect(
+        find.byType(TimelinePatchDiffView),
+        patch ? findsOneWidget : findsNothing,
+      );
+      if (patch) expect(find.text('sample.txt'), findsOneWidget);
     });
   }
+
+  testWidgets('ACP run_code 源码保留 Lua 原文并进入共享 Markdown 代码块', (tester) async {
+    const source = '  local text = "`*_# [x]"\n  return text  ';
+    await tester.pumpWidget(
+      _app(
+        AcpToolCard(
+          item: _tool(
+            kindLabel: 'execute',
+            name: 'run_code',
+            arguments: '{}',
+            output: '',
+            acpProgram: (ownerObservation: true, source: source),
+          ),
+          initiallyExpanded: true,
+        ),
+      ),
+    );
+    final field = tester.widget<CodeField>(find.byType(CodeField));
+    expect(field.name, 'lua');
+    expect(field.codes, source);
+    expect(find.byType(CodeField), findsOneWidget);
+  });
 
   testWidgets('无详情轻量工具不可展开且不显示箭头', (tester) async {
     await tester.pumpWidget(
@@ -944,7 +975,12 @@ AcpToolEntryChangeView _protocolTool(
   ),
 );
 
-String _longOutput(String prefix, int lines) => List.generate(
-  lines,
-  (index) => '$prefix $index：${List.filled(6, '完整保留的过程输出与状态信息。').join()}',
-).join('\n');
+Iterable<AcpMessageEntryChangeView> _scrollHistory() sync* {
+  for (var index = 0; index < 30; index++) {
+    yield acpTextEntry(
+      index,
+      '历史消息 $index',
+      kind: index.isEven ? AcpEntryKindView.user : AcpEntryKindView.text,
+    );
+  }
+}

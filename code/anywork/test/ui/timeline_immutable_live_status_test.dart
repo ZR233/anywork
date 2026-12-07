@@ -458,16 +458,35 @@ void main() {
       expect(target.hitTestable(), findsOneWidget);
       await tester.tap(target.hitTestable());
       await tester.pump(const Duration(milliseconds: 300));
+      if (scope.evaluate().single.widget is CompletionRunConnector) {
+        final inlineParent = find.descendant(
+          of: scope,
+          matching: find.byKey(ValueKey(parent.id)),
+        );
+        await pumpClientUntil(
+          tester,
+          () => inlineParent.evaluate().isNotEmpty,
+          'forwarding body mounted after the target detail loads',
+        );
+        await tester.ensureVisible(inlineParent);
+        await tester.pump();
+      }
       await pumpClientUntil(
         tester,
         () => find
-            .descendant(of: scope, matching: find.text('exec · Completed'))
+            .descendant(
+              of: scope,
+              matching: find.text('return inspect_project()'),
+            )
             .evaluate()
             .isNotEmpty,
         'forwarding detail appears on demand',
       );
       expect(
-        find.descendant(of: scope, matching: find.text('exec · Completed')),
+        find.descendant(
+          of: scope,
+          matching: find.text('return inspect_project()'),
+        ),
         findsOneWidget,
       );
       expect(
@@ -480,7 +499,7 @@ void main() {
     }
     final historicalParent = find.descendant(
       of: find.byType(CompletionRunConnector),
-      matching: find.text('exec · Completed'),
+      matching: find.text('return inspect_project()'),
     );
     await tester.ensureVisible(historicalParent);
     await tester.pump();
@@ -490,7 +509,7 @@ void main() {
       'visible forwarding parent detail requested',
     );
     expect(feed.detailRequests, [(first.id, null), (parent.id, null)]);
-    expect(find.text('exec · Completed'), findsNWidgets(2));
+    expect(find.text('exec · Completed'), findsNothing);
     expect(find.text('Original child result'), findsNWidgets(2));
     expect(lease.controller.messages, originalMessages);
     expect(members, [parent, first, second]);
