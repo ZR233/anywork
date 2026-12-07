@@ -618,17 +618,17 @@ fn published_deepseek_flash_fixture_uses_frozen_local_weekday_and_window_edges()
         let costs = accounting.costs;
         assert_eq!(
             costs.standard.value,
-            known("CNY", total, CostEvidence::OfficialTariff)
+            unknown(CostUnknownReason::MissingPrice)
         );
         assert_eq!(
             costs.actual.value,
             known("CNY", total, CostEvidence::AccountTariff)
         );
         assert_eq!(
-            costs.standard.breakdown.unwrap().cache_savings,
+            costs.actual.breakdown.unwrap().cache_savings,
             Some(dec(savings))
         );
-        let snapshot = costs.standard.tariff_snapshot.unwrap();
+        let snapshot = costs.actual.tariff_snapshot.unwrap();
         assert_eq!(snapshot.multiplier(), dec(multiplier));
         assert_eq!(snapshot.weekly_adjustment(), Some(&schedule));
     }
@@ -679,7 +679,7 @@ fn published_gemini_hydrogen_fixture_matches_cached_and_uncached_calls() {
 }
 
 #[test]
-fn snapshot_content_identity_roundtrips_and_changes_with_rules_or_provenance() {
+fn snapshot_identity_tracks_complete_frozen_content_and_provenance() {
     let mut ctx = context(
         rates("USD", "4.0000", "6"),
         metered(AccountTariff::Standard),
@@ -705,7 +705,6 @@ fn snapshot_content_identity_roundtrips_and_changes_with_rules_or_provenance() {
         &ctx.standard_tariffs.first().unwrap().source
     );
 
-    ctx.started_at = 42; // no rule change; the snapshot is content-addressed, not call-addressed
     let select = |ctx: &BillingContext| {
         evaluate(ctx)
             .standard
@@ -714,10 +713,27 @@ fn snapshot_content_identity_roundtrips_and_changes_with_rules_or_provenance() {
             .snapshot_id()
             .unwrap()
     };
-    assert_eq!(select(&ctx), id);
+    assert_eq!(select(&ctx), id, "identical frozen content is stable");
+    let mut other_account = ctx.clone();
+    other_account.account_id = AccountId::new("other-account").unwrap();
+    assert_eq!(
+        select(&other_account),
+        id,
+        "unpersisted account metadata is not part of the snapshot"
+    );
+
+    // The attempt start time is persisted as resolved_at, so it changes snapshot content.
+    ctx.started_at = 42;
+    let time_change = select(&ctx);
+    assert_ne!(time_change, id);
+    assert_eq!(
+        select(&ctx),
+        time_change,
+        "identical frozen content is stable"
+    );
     ctx.standard_tariffs.first_mut().unwrap().source.version = Some("v2".into());
     let version_change = select(&ctx);
-    assert_ne!(version_change, id);
+    assert_ne!(version_change, time_change);
     ctx.standard_tariffs.first_mut().unwrap().pricing = rates("USD", "5", "6");
     assert_ne!(select(&ctx), version_change);
     assert_eq!(snapshot.snapshot_id().unwrap(), id);
