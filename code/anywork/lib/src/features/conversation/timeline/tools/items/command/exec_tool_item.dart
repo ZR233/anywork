@@ -99,7 +99,8 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
       return TimelineToolRowSummary(
         icon: base.icon,
         label: target ?? context.l10n.timelineToolNameExec,
-        meta: context.l10n.promptAccepted,
+        essentialMeta: context.l10n.promptAccepted,
+        keepEssentialMetaExpanded: true,
         active: base.active,
         isIssue: base.isIssue,
         isStopped: base.isStopped,

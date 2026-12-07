@@ -290,6 +290,7 @@ class TimelineToolRowSummary {
     required this.label,
     this.meta,
     this.essentialMeta,
+    this.keepEssentialMetaExpanded = false,
     this.active = false,
     this.isIssue = false,
     this.isStopped = false,
@@ -302,8 +303,11 @@ class TimelineToolRowSummary {
   final String label;
   final String? meta;
 
-  /// A terminal failure must remain readable when optional metadata is hidden.
+  /// Status information that must remain readable even on narrow rows.
   final String? essentialMeta;
+
+  /// Keep essential status in the row when it isn't repeated in the details.
+  final bool keepEssentialMetaExpanded;
   final bool active;
   final bool isIssue;
   final bool isStopped;

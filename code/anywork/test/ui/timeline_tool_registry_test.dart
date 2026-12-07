@@ -24,6 +24,7 @@ import 'package:anywork/src/l10n/app_localizations_zh.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork_client/models.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -532,8 +533,19 @@ void main() {
   testWidgets(
     'oversized shell artifacts keep bounded text paging and parse failure visible',
     (tester) async {
-      final stdout =
-          '${'line\n' * 14000}{"exitCode":0,"stdout":"literal tail"}';
+      const tail = '{"exitCode":0,"stdout":"literal tail"}';
+      final stdout = '${'line\n' * 14000}$tail';
+      final copied = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
       final data = {'stdout': stdout, 'stderr': '', 'exitCode': 0};
       final artifacts = jsonEncode([
         {'toolData': data},
@@ -588,11 +600,50 @@ void main() {
       await tester.ensureVisible(next);
       await tester.tap(next);
       await tester.pumpAndSettle();
+      expect(reads.where((request) => request.$1 == 'tool.result'), [
+        ('tool.result', 0),
+        ('tool.result', 64 * 1024),
+      ]);
+      expect(next, findsNothing);
+      expect(_visible(tester), contains('超过 64 KiB 解析上限'));
+      expect(find.textContaining(tail), findsNothing);
+
+      final resultWindow = find.byKey(
+        StudioDriverKeys.timelineContentWindow('large-terminal', 'tool.result'),
+      );
+      final showFull = find.descendant(
+        of: resultWindow,
+        matching: find.widgetWithText(TextButton, _zh.timelineOutcomeShowMore),
+      );
+      await tester.ensureVisible(showFull);
+      await tester.pumpAndSettle();
+      await tester.tap(showFull.hitTestable());
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      expect(dialog, findsOneWidget);
+      final secondWindow = stdout.substring(64 * 1024);
+      expect(secondWindow, endsWith(tail));
       expect(
-        find.textContaining('{"exitCode":0,"stdout":"literal tail"}'),
+        find.descendant(of: dialog, matching: find.text(secondWindow)),
         findsOneWidget,
       );
-      expect(reads, contains(('tool.result', 64 * 1024)));
+      final material = MaterialLocalizations.of(tester.element(dialog));
+      await tester.tap(
+        find.descendant(
+          of: dialog,
+          matching: find.widgetWithText(TextButton, material.copyButtonLabel),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(copied, [secondWindow]);
+      await tester.tap(
+        find.descendant(
+          of: dialog,
+          matching: find.widgetWithText(TextButton, material.closeButtonLabel),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
       expect(_visible(tester), contains('超过 64 KiB 解析上限'));
       expect(tester.takeException(), isNull);
     },
@@ -1833,6 +1884,11 @@ return [=[雪\n"quoted"]=]''';
   testWidgets('exec shows a PID receipt and renders the later process result', (
     tester,
   ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(220, 750);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     const pid = 'task:process';
     final spawned = _tool(
       'builtin.exec@3',
@@ -1841,8 +1897,16 @@ return [=[雪\n"quoted"]=]''';
       toolData: const ToolDataArtifactPresent(pid),
     );
     await tester.pumpWidget(_host(TimelineToolItemView(item: spawned)));
-    expect(_row(tester).label, contains(_zh.promptAccepted));
-    expect(_visible(tester), isNot(contains('退出码')));
+    expect(find.text('fixture').hitTestable(), findsOneWidget);
+    expect(find.text(_zh.promptAccepted).hitTestable(), findsOneWidget);
+    expect(find.textContaining(_zh.timelineToolStateCompleted), findsNothing);
+    expect(find.textContaining('退出码'), findsNothing);
+    expect(find.text(pid), findsNothing);
+    await tester.tap(find.text('fixture').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text(pid).hitTestable(), findsOneWidget);
+    expect(find.text(_zh.promptAccepted).hitTestable(), findsOneWidget);
+    expect(find.textContaining(_zh.timelineToolStateCompleted), findsNothing);
 
     final completed = _tool(
       'builtin.exec@3',
@@ -1860,9 +1924,14 @@ return [=[雪\n"quoted"]=]''';
       }),
     );
     await tester.pumpWidget(_host(TimelineToolItemView(item: completed)));
-    await tester.tap(find.byType(TimelineActivityRow));
     await tester.pumpAndSettle();
-    expect(_visible(tester), contains('退出码 7'));
+    expect(find.textContaining(_zh.timelineToolCommandFailed), findsOneWidget);
+    expect(find.text(_zh.promptAccepted), findsNothing);
+    expect(find.text(pid), findsNothing);
+    expect(
+      find.text(_zh.timelineToolExitCode(7)).hitTestable(),
+      findsOneWidget,
+    );
     expect(_visible(tester), contains('captured output'));
     expect(_visible(tester), contains('captured error'));
   });
@@ -2464,6 +2533,8 @@ return [=[雪\n"quoted"]=]''';
       if (spec.kind == 'edit') {
         expect(row.meta, '${spec.zh} · 失败');
         expect(row.isIssue, isTrue);
+      } else if (spec.kind == 'execute') {
+        expect(find.text(_zh.timelineToolStateCompleted), findsOneWidget);
       } else {
         expect(row.meta, spec.zh);
       }
@@ -2485,7 +2556,40 @@ return [=[雪\n"quoted"]=]''';
           ),
         ),
       );
-      expect(_row(tester).meta, spec.en);
+      if (spec.kind == 'execute') {
+        expect(find.byIcon(spec.icon), findsOneWidget);
+        expect(find.text(_en.timelineToolStateCompleted), findsOneWidget);
+        await tester.tap(find.text('Peer execute'));
+        await tester.pumpAndSettle();
+        expect(find.text('plain peer input'), findsOneWidget);
+        expect(find.text('plain peer output'), findsOneWidget);
+      } else {
+        expect(_row(tester).meta, spec.en);
+      }
+    }
+
+    for (final (status, display) in [
+      ('pending', _zh.timelineToolStateQueued),
+      ('running', _zh.timelineToolStateRunning),
+      ('failed', _zh.toolStatusFailed),
+      ('unknown', null),
+    ]) {
+      await tester.pumpWidget(
+        _host(
+          TimelineToolItemView(
+            item: _tool('acp.tool.execute', '', '', status: status, name: ''),
+          ),
+        ),
+      );
+      expect(find.text(_zh.acpToolKindExecute), findsOneWidget, reason: status);
+      expect(find.text(_zh.timelineToolStateCompleted), findsNothing);
+      if (display != null) {
+        expect(find.text(display), findsOneWidget, reason: status);
+      } else {
+        expect(find.text(_zh.timelineToolStateQueued), findsNothing);
+        expect(find.text(_zh.timelineToolStateRunning), findsNothing);
+        expect(find.text(_zh.toolStatusFailed), findsNothing);
+      }
     }
 
     expect(

@@ -466,9 +466,12 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             if (!expanded && execution.cwd != null) execution.cwd!,
           ].join(' · ');
     Widget buildActivityRow(String? meta) {
-      final rowMeta = !expanded && summary.essentialMeta != null
-          ? [summary.essentialMeta!, ?meta].join(' · ')
-          : meta;
+      final essentialMeta = !expanded || summary.keepEssentialMetaExpanded
+          ? summary.essentialMeta
+          : null;
+      final rowMeta = essentialMeta == null
+          ? meta
+          : [essentialMeta, ?meta].join(' · ');
       switch (effectiveIcon) {
         case TimelineToolIconWidget(:final builder, :final fallbackIcon):
           final iconState = TimelineToolRowIconState(
@@ -488,7 +491,7 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             expanded: expanded,
             expandable: expandable,
             meta: rowMeta,
-            essentialMeta: expanded ? null : summary.essentialMeta,
+            essentialMeta: essentialMeta,
           );
         case TimelineToolIconData(
           :final icon,
@@ -521,7 +524,7 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             expanded: expanded,
             expandable: expandable,
             meta: rowMeta,
-            essentialMeta: expanded ? null : summary.essentialMeta,
+            essentialMeta: essentialMeta,
           );
       }
     }
