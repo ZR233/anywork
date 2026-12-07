@@ -232,23 +232,22 @@ class AcpToolItem extends TimelineToolItemAdapter {
       ),
       _ => const <ToolDetailValue>[],
     };
-    final result = hasOutput
-        ? ToolDetailText(
-            item.statusString == 'failed'
-                ? l10n.timelineToolDetailError
-                : l10n.timelineToolOutput,
-            item.output,
-            code: true,
-          )
-        : null;
-    final isFailure = item.statusString == 'failed';
+    final result = item.acpResult;
+    final resultText = result?.text ?? item.output;
+    final outputMayBeClipped =
+        item.acpProgram?.ownerObservation == true &&
+        utf8.encode(item.output).length >= 4093;
     final executionValues = <ToolDetailValue>[
-      if (isFailure) ?result,
+      if (result?.isError == true)
+        ToolDetailText(l10n.timelineToolDetailError, resultText, code: true),
       if (arguments.isNotEmpty)
         ...arguments
       else if (hasArguments)
         ToolDetailText(l10n.timelineToolArguments, item.arguments, code: true),
-      if (!isFailure) ?result,
+      if (resultText.isNotEmpty &&
+          result?.isError != true &&
+          result?.fields.isNotEmpty != true)
+        ToolDetailText(l10n.timelineToolDetailResult, resultText),
     ];
 
     if (locations.isEmpty &&
@@ -257,7 +256,8 @@ class AcpToolItem extends TimelineToolItemAdapter {
         contentBlocks.isEmpty &&
         arguments.isEmpty &&
         !hasArguments &&
-        !hasOutput) {
+        !hasOutput &&
+        executionValues.isEmpty) {
       return null;
     }
 
@@ -273,11 +273,18 @@ class AcpToolItem extends TimelineToolItemAdapter {
       mainAxisSize: MainAxisSize.min,
       spacing: 8,
       children: [
-        if (execution && executionValues.isNotEmpty)
+        if (execution && (executionValues.isNotEmpty || result != null))
           TerminalDetailBody(
             values: executionValues,
             wrap: item.acpProgram != null,
             copySource: !mayBeClipped,
+            copyResult: !outputMayBeClipped,
+            resultFields: [
+              if (result != null)
+                for (final MapEntry(:key, :value) in result.fields.entries)
+                  ToolDetailText(key, value),
+            ],
+            rawResult: result == null ? null : item.output,
           ),
         if (locations.isNotEmpty || terminals.isNotEmpty)
           Column(

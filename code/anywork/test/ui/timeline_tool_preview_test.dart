@@ -15,7 +15,6 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_patc
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/markdown/studio_markdown_code_block.dart';
-import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/expanded_work_timeline_fixture.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/timeline_preview_fixtures.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/tool_detail_preview_fixtures.dart';
@@ -210,13 +209,15 @@ void main() {
         expect(native, findsOneWidget);
         expect(find.byType(TimelineExpandedItems), findsNWidgets(2));
         final allBlocks = tester.widgetList<CodeField>(find.byType(CodeField));
-        expect(allBlocks.map((block) => block.name), ['lua', 'lua']);
-        expect(allBlocks.first.codes, allBlocks.last.codes);
-        final outputs = tester
-            .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
-            .where((block) => block.text.contains('"stdout"'));
-        expect(outputs, hasLength(2));
-        expect(jsonDecode(outputs.first.text), jsonDecode(outputs.last.text));
+        expect(allBlocks.map((block) => block.name), ['lua', 'lua', 'lua']);
+        expect(allBlocks.take(2).map((block) => block.codes), [
+          'return "已检查 3 个文件；无更改。"',
+          'return "已检查 3 个文件；无更改。"',
+        ]);
+        expect(find.text('已检查 3 个文件；无更改。'), findsNWidgets(2));
+        expect(find.text('已检查 2 个文件\n'), findsOneWidget);
+        expect(find.text('Lua 第 2 行：缺少核验清单'), findsOneWidget);
+        expect(find.textContaining('modelOutputBytes'), findsNothing);
         expect(find.textContaining('anywork_run_code'), findsNothing);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());

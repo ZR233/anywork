@@ -1024,7 +1024,7 @@ return [=[雪\n"quoted"]=]''';
   });
 
   testWidgets(
-    'saved run_code uses the original code blocks for resource source and output',
+    'saved run_code preserves separate source and raw result resources',
     (tester) async {
       final source =
           'local result = "${'雪' * 36}"\n'
@@ -1068,12 +1068,8 @@ return [=[雪\n"quoted"]=]''';
       expect(fields.map((block) => (block.name, block.codes)), [
         ('lua', source),
       ]);
-      expect(
-        tester
-            .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
-            .map((block) => block.text),
-        contains(result),
-      );
+      expect(find.text('结果'), findsOneWidget);
+      expect(find.text(result), findsOneWidget);
       final block = find.byType(CodeField).first;
       expect(
         find.descendant(
@@ -1233,6 +1229,76 @@ return [=[雪\n"quoted"]=]''';
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Native run_code separates trusted errors from literal results', (
+    tester,
+  ) async {
+    const short = '  {"code":17,"error":"literal field"}\n';
+    const error = 'Lua: cannot open /workspace/input.txt';
+    final long = '${List.filled(18, '  log ${'界' * 35}\n').join()}last line\n';
+    final showMore = find.text('展开全部');
+    for (final (output, failure) in [(short, null), (long, error)]) {
+      await tester.pumpWidget(
+        _host(
+          Center(
+            child: SizedBox(
+              width: 280,
+              child: TimelineToolItemView(
+                key: ValueKey(failure),
+                item: TimelineToolPresentation(
+                  id: 'native-lua',
+                  toolCallId: 'native-lua',
+                  name: 'run_code',
+                  presentationContract: 'builtin.run_code@3',
+                  statusString: failure == null ? 'succeeded' : 'failed',
+                  arguments: 'return value',
+                  output: failure ?? 'model preview, not the authored output',
+                  error: failure,
+                  toolData: ToolDataArtifactPresent({
+                    'output': output,
+                    'error': failure,
+                    'modelOutputBytes': 4096,
+                  }),
+                ),
+                initiallyExpanded: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final result = find.text('结果');
+      expect(result, findsOneWidget);
+      expect(find.textContaining('modelOutputBytes'), findsNothing);
+      expect(find.textContaining('model preview'), findsNothing);
+      expect(find.textContaining('退出码'), findsNothing);
+      if (failure == null) {
+        expect(find.text(output), findsOneWidget);
+        expect(showMore, findsNothing);
+        expect(find.textContaining('literal field'), findsOneWidget);
+      } else {
+        final reason = find.text(failure);
+        expect(reason, findsOneWidget);
+        expect(
+          tester.getTopLeft(reason).dy,
+          lessThan(tester.getTopLeft(result).dy),
+        );
+        expect(find.textContaining('last line'), findsNothing);
+        expect(showMore, findsOneWidget);
+        await tester.ensureVisible(showMore);
+        await tester.tap(showMore);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text(output),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(tester.takeException(), isNull);
+    }
+  });
 
   test('a run_code receipt and program output keep separate meanings', () {
     final receipt = _decodeOutputData('builtin.run_code@3', {

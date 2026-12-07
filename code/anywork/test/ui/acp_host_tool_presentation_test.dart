@@ -140,6 +140,64 @@ void main() {
     },
   );
 
+  testWidgets(
+    'ACP keeps typed fields and MCP text distinct from process facts',
+    (tester) async {
+      const literal = '  {"code":17,"status":"failed"}\n';
+      final object = AcpJsonObject({
+        'path': const AcpJsonString('/workspace/result.txt'),
+        'code': AcpJsonInteger(BigInt.from(17)),
+      });
+      final mcp = AcpJsonObject({
+        'content': AcpJsonArray([
+          AcpJsonObject({
+            'type': const AcpJsonString('text'),
+            'text': const AcpJsonString(literal),
+          }),
+        ]),
+      });
+      for (final (output, structured) in [(object, true), (mcp, false)]) {
+        final card = _card(
+          name: 'mcp__anywork__anywork_run_code',
+          kind: AcpToolKindView.execute,
+          input: AcpJsonObject({'input': const AcpJsonString('return value')}),
+          output: output,
+        );
+        await tester.pumpWidget(
+          acpTestApp(
+            SingleChildScrollView(
+              child: AcpToolCard(
+                key: ValueKey(structured),
+                item: card,
+                initiallyExpanded: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('已受理'), findsOneWidget);
+        expect(find.textContaining('退出码'), findsNothing);
+        final raw = formatAcpJsonText(output);
+        expect(find.text(raw), findsNothing);
+        if (structured) {
+          expect(find.text('path'), findsOneWidget);
+          expect(find.text('/workspace/result.txt'), findsOneWidget);
+          expect(find.text('code'), findsOneWidget);
+          expect(find.text('17'), findsOneWidget);
+        } else {
+          expect(find.text(literal), findsOneWidget);
+          expect(find.text('17'), findsNothing);
+        }
+        await tester.tap(find.text('展开全部'));
+        await tester.pumpAndSettle();
+        expect(find.text(raw), findsOneWidget);
+        await tester.tap(find.byType(TextButton).last);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
   testWidgets('Host raw Lua and MCP RunInput share native run_code details', (
     tester,
   ) async {

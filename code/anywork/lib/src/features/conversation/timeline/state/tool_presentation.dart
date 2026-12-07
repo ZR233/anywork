@@ -16,6 +16,7 @@ final class TimelineToolPresentation {
     required this.output,
     this.acpHostToolName,
     this.acpProgram,
+    this.acpResult,
     this.createdAt,
     this.completedAt,
     this.error,
@@ -44,6 +45,10 @@ final class TimelineToolPresentation {
   /// Lua source and observation provenance for the identified ACP host Program.
   /// The peer call may complete with a receipt; only the owner observes the Program.
   final ({bool ownerObservation, String? source})? acpProgram;
+
+  /// Public result fields or MCP text delivered as typed ACP data, not inferred
+  /// from the serialized [output]. No field here is an execution fact.
+  final ({String? text, bool isError, Map<String, String> fields})? acpResult;
   final String presentationContract;
   final String statusString;
   final String arguments;

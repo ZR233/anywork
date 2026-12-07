@@ -1,15 +1,16 @@
+import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
 import '../../../../../../shared/markdown/studio_markdown_code_block.dart';
-import '../../../state/tool_presentation.dart';
 import '../../../state/tool_data_value.dart';
-import '../../support/terminal_detail_body.dart';
-import '../../support/tool_status_labels.dart';
+import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_activity_row.dart';
 import '../../support/run_code_detail_body.dart';
 import '../../support/structured_tool_adapter.dart';
+import '../../support/terminal_detail_body.dart';
 import '../../support/tool_detail_values.dart';
+import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
 
 /// Presents asynchronous Lua programs and their authored results.
@@ -110,21 +111,8 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
   }
 
   @override
-  List<ToolDetailValue> output(AppLocalizations l10n, Object? result) {
-    final decoded = decodeRunCodeOutputValue(result);
-    return [
-      if (decoded.output.isNotEmpty)
-        ToolDetailText(l10n.timelineToolOutput, decoded.output, code: true),
-      if (decoded.error != null &&
-          decoded.error!.isNotEmpty &&
-          decoded.error != decoded.output)
-        ToolDetailText(
-          l10n.timelineToolDetailError,
-          decoded.error!,
-          code: true,
-        ),
-    ];
-  }
+  List<ToolDetailValue> output(AppLocalizations l10n, Object? result) =>
+      runCodeResultValues(l10n, runCodeResult(result));
 
   @override
   Widget? buildInlineBody(
@@ -132,32 +120,52 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     ToolAcceptanceProjection? acceptance,
   }) {
     final item = context.item;
+    final l10n = context.l10n;
     final code = item.payload['code'];
     final source = code is String ? code : item.arguments;
     final hasSource =
         item.resource('codeRef') == null && source.trim().isNotEmpty;
-    final output = item.output;
-    final hasOutput =
-        output.isNotEmpty &&
-        output.trim() != item.error?.trim() &&
-        item.resource('outputRef') == null &&
-        item.resource('result') == null &&
-        context.controller.toolData is ToolDataArtifactAbsent;
-    return hasSource || hasOutput
+    final result = switch (context.controller.toolData) {
+      ToolDataArtifactPresent(:final value) => runCodeResult(value),
+      ToolDataArtifactAbsent()
+          when _outputResource(item) == null &&
+              item.livePreview?.isNotEmpty != true =>
+        (output: item.output, error: null),
+      _ => (output: '', error: null),
+    };
+    final values = runCodeResultValues(
+      l10n,
+      result,
+      displayedError: item.error,
+    );
+    return hasSource || values.isNotEmpty
         ? TerminalDetailBody(
             wrap: true,
             values: [
+              ...values.where((value) => value is ToolDetailText && value.code),
               if (hasSource) ToolDetailText(luaSourceLabel, source, code: true),
-              if (hasOutput)
-                ToolDetailText(
-                  context.l10n.timelineToolOutput,
-                  output,
-                  code: true,
-                ),
+              ...values.where(
+                (value) => value is ToolDetailText && !value.code,
+              ),
             ],
           )
         : null;
   }
+
+  @override
+  Widget? buildToolDataBody(
+    TimelineToolItemContext context, {
+    ToolAcceptanceProjection? acceptance,
+  }) => switch (context.controller.toolData) {
+    ToolDataArtifactInvalid() => super.buildToolDataBody(
+      context,
+      acceptance: acceptance,
+    ),
+    _ => null,
+  };
+
+  static ResourceContentRef? _outputResource(TimelineToolPresentation item) =>
+      item.resource('outputRef') ?? item.resource('result');
 
   @override
   bool handlesResourcePath(String path) =>
@@ -169,6 +177,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     final l10n = context.l10n;
     final value = item.payload['language'];
     final language = value is String && value.trim().isNotEmpty ? value : 'lua';
+    final output = _outputResource(item);
     return [
       if (item.resource('error') case final error?)
         context.resourceView(
@@ -176,7 +185,8 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
           l10n.timelineToolDetailError,
           resource: error,
           showCopy: false,
-          bodyBuilder: (text) => _output(l10n.timelineToolDetailError, text),
+          bodyBuilder: (text) =>
+              _diagnostic(l10n.timelineToolDetailError, text),
         ),
       if (item.resource('codeRef') case final source?)
         context.resourceView(
@@ -198,21 +208,36 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
             showCopy: page.start == 0 && page.eof,
           ),
         ),
-      if (item.livePreview?.isNotEmpty == true ||
-          item.resource('outputRef') != null)
+      if (output != null ||
+          (context.controller.toolData is ToolDataArtifactAbsent &&
+              item.livePreview?.isNotEmpty == true))
         context.resourceView(
           'outputRef',
-          l10n.timelineToolOutput,
+          l10n.timelineToolDetailResult,
           text: item.livePreview,
-          resource: item.resource('outputRef'),
+          resource: output,
           disclosed: true,
           showCopy: false,
-          bodyBuilder: (text) => _output(l10n.timelineToolOutput, text),
+          bodyBuilder: (text) => text.isEmpty
+              ? const SizedBox.shrink()
+              : TerminalResultText(
+                  text: text,
+                  bounded: false,
+                  copy: output == null,
+                ),
+          pageBodyBuilder: (page) => page.text.isEmpty
+              ? const SizedBox.shrink()
+              : TerminalResultText(
+                  text: page.text,
+                  bounded: false,
+                  copy: page.start == 0 && page.eof,
+                ),
         ),
     ];
   }
 
-  static Widget _output(String title, String text) => TerminalDetailBody(
+  static Widget _diagnostic(String title, String text) => TerminalDetailBody(
+    copyResult: false,
     values: [if (text.isNotEmpty) ToolDetailText(title, text, code: true)],
     wrap: true,
   );

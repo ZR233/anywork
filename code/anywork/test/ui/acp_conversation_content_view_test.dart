@@ -1,13 +1,12 @@
 import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/views/acp_conversation_content_view.dart';
-import 'package:anywork/src/features/conversation/timeline/tools/support/run_code_detail_body.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expandable_item.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/support/tool_detail_panel.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gpt_markdown/custom_widgets/code_field.dart';
+import 'package:anywork/src/shared/markdown/studio_markdown_code_block.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../support/pump_client_future.dart';
@@ -21,6 +20,7 @@ void main() {
       addTearDown(() => harness.close(tester));
       const lua =
           'local pid = tools["exec"]({command="pwd"})\nreturn proc.wait(pid)\n';
+      const result = '  {"stdout":"/workspace","code":0}\n';
       harness.emit(
         AcpHostToolsUpdatedEventView([
           AcpToolCallView(
@@ -30,9 +30,10 @@ void main() {
             kind: AcpToolKindView.execute,
             status: AcpToolCallStatusView.completed,
             rawInput: const AcpJsonString(lua),
-            rawOutput: const AcpJsonString(
-              '{"stdout":"/workspace\\n","code":0}',
-            ),
+            rawOutput: const AcpJsonString(result),
+            content: const [
+              AcpToolContentView(content: AcpTextContentView(text: 'ACP note')),
+            ],
             locations: const [
               AcpToolCallLocationView(path: '/workspace/main.dart', line: 4),
             ],
@@ -59,25 +60,32 @@ void main() {
           SingleChildScrollView(child: AcpTimelineEntryView(item: item)),
         ),
       );
-      expect(find.byType(CodeField), findsNothing);
+      final luaBlock = find.byWidgetPredicate(
+        (widget) =>
+            widget is StudioMarkdownCodeBlock &&
+            widget.language == 'lua' &&
+            widget.code == lua,
+      );
+      expect(find.textContaining('已完成'), findsOneWidget);
+      expect(luaBlock, findsNothing);
+      expect(find.text(result), findsNothing);
       await tester.tap(find.byType(TimelineActivityRow));
       await tester.pumpAndSettle();
       expect(find.byType(TimelineExpandableItem), findsOneWidget);
       expect(find.byType(TimelineToolDetailPanel), findsOneWidget);
-      expect(find.byType(RunCodeDetailBody), findsOneWidget);
+      expect(luaBlock, findsOneWidget);
+      expect(find.text('结果'), findsOneWidget);
+      expect(find.text(result), findsOneWidget);
       expect(find.text('/workspace/main.dart:4'), findsOneWidget);
-      final blocks = tester
-          .widgetList<CodeField>(find.byType(CodeField))
-          .toList();
-      expect(blocks.map((b) => b.name), ['lua', 'json']);
-      expect(blocks.first.codes, lua);
       expect(
-        blocks.last.codes,
-        '{\n  "stdout": "/workspace\\n",\n  "code": 0\n}',
+        find.textContaining('ACP note', findRichText: true),
+        findsOneWidget,
       );
+      expect(find.textContaining('退出码'), findsNothing);
       await tester.tap(find.byType(TimelineActivityRow));
       await tester.pumpAndSettle();
-      expect(find.byType(CodeField), findsNothing);
+      expect(luaBlock, findsNothing);
+      expect(find.text(result), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
