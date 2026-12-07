@@ -640,9 +640,9 @@ void main() {
         (outcome) =>
             outcome.turnId == stoppedTurnId &&
             outcome.inputId == cancelledTurn.inputId &&
-            outcome.outcome == 'interrupted',
+            outcome.outcome == 'cancelled',
       ),
-      description: 'history interruption receipt for the exact stopped Turn',
+      description: 'history cancellation receipt for the exact stopped Turn',
     );
     // A successful RPC is NOT the end condition: wait for the canonical
     // execution to disappear, the exact Turn to terminate and its continuation.

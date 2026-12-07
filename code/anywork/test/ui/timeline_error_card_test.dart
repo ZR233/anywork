@@ -342,31 +342,33 @@ void main() {
     },
   );
 
-  testWidgets('budgetLimited and cancelled turns render localized details', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      _host(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ChatItemView(item: TimelinePreviewFixtures.budgetLimitedTurn),
-            ChatItemView(item: TimelinePreviewFixtures.cancelledTurn),
-          ],
+  testWidgets(
+    'budget limits and user stops render distinct localized details',
+    (tester) async {
+      await tester.pumpWidget(
+        _host(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ChatItemView(item: TimelinePreviewFixtures.budgetLimitedTurn),
+              ChatItemView(item: TimelinePreviewFixtures.cancelledTurn),
+            ],
+          ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    expect(find.text('轮次达到预算上限'), findsOneWidget);
-    expect(find.text('已达到模型步数上限，本轮执行已停止。'), findsOneWidget);
-    expect(find.text('模型 24 步'), findsOneWidget);
-    expect(find.text('工具 41 次'), findsOneWidget);
-    expect(find.text('等待 2 次'), findsOneWidget);
-    expect(find.text('已整理上下文'), findsOneWidget);
-    expect(find.text('本轮已取消'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+      expect(find.text('轮次达到预算上限'), findsOneWidget);
+      expect(find.text('已达到模型步数上限，本轮执行已停止。'), findsOneWidget);
+      expect(find.text('模型 24 步'), findsOneWidget);
+      expect(find.text('工具 41 次'), findsOneWidget);
+      expect(find.text('等待 2 次'), findsOneWidget);
+      expect(find.text('已整理上下文'), findsOneWidget);
+      expect(find.text('本轮已停止'), findsOneWidget);
+      expect(find.text('本轮已取消'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('narrow viewport with 1.6x text scale and English locale', (
     tester,

@@ -167,25 +167,18 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
     // Stop/continue failures are already owned and rendered by the command
     // board. Only boundary/platform failures need the local action error row.
     bool ownerReportsFailure = false,
-  }) {
-    if (!ref.mounted) return Future<void>.value();
+  }) async {
+    if (!ref.mounted) return;
     _actionFailure = null;
-    // Call synchronously: Client must freeze/clear before the first await.
+    // Invoke before yielding so Client can freeze/clear synchronously. Awaiting
+    // here also normalizes actions whose Future carries a command receipt.
     try {
-      final work = action();
-      return work.catchError((Object error) {
-        if (!ref.mounted) return;
-        if (!ownerReportsFailure) {
-          _actionFailure = error;
-          ref.invalidateSelf();
-        }
-      });
+      await action();
     } catch (error) {
-      if (!ownerReportsFailure) {
+      if (ref.mounted && !ownerReportsFailure) {
         _actionFailure = error;
         ref.invalidateSelf();
       }
-      return Future<void>.value();
     }
   }
 
