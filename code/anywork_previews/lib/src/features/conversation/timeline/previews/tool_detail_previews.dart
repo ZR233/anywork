@@ -74,6 +74,10 @@ ThemeData _theme(Brightness brightness) {
   return base.copyWith(
     brightness: brightness,
     colorScheme: scheme,
+    textTheme: base.textTheme.apply(
+      bodyColor: scheme.onSurface,
+      displayColor: scheme.onSurface,
+    ),
     scaffoldBackgroundColor: scheme.surface,
     canvasColor: scheme.surface,
   );

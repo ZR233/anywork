@@ -214,8 +214,35 @@ void main() {
           'return "已检查 3 个文件；无更改。"',
           'return "已检查 3 个文件；无更改。"',
         ]);
-        expect(find.text('已检查 3 个文件；无更改。'), findsNWidgets(2));
-        expect(find.text('已检查 2 个文件\n'), findsOneWidget);
+        final success = find.text('已检查 3 个文件；无更改。');
+        final partial = find.text('已检查 2 个文件\n');
+        expect(success, findsNWidgets(2));
+        expect(partial, findsOneWidget);
+        for (final result in [success.at(0), success.at(1), partial]) {
+          final paragraph = tester.renderObject<RenderParagraph>(
+            find.descendant(of: result, matching: find.byType(RichText)),
+          );
+          final foreground = paragraph.text.style!.color!;
+          Color? background;
+          tester.element(result).visitAncestorElements((ancestor) {
+            if (ancestor.widget case DecoratedBox(
+              decoration: BoxDecoration(color: final Color fill),
+            )) {
+              background = fill;
+              return false;
+            }
+            return true;
+          });
+          expect(background, isNotNull);
+          final a = foreground.computeLuminance() + .05;
+          final b = background!.computeLuminance() + .05;
+          final brightness = Theme.of(tester.element(result)).brightness;
+          expect(
+            (a > b ? a / b : b / a),
+            greaterThanOrEqualTo(4.5),
+            reason: '$brightness result must contrast against its panel',
+          );
+        }
         expect(find.text('Lua 第 2 行：缺少核验清单'), findsOneWidget);
         expect(find.textContaining('modelOutputBytes'), findsNothing);
         expect(find.textContaining('anywork_run_code'), findsNothing);

@@ -131,7 +131,10 @@ class TerminalResultText extends StatelessWidget {
     final preview = bounded ? _executionPreview(text) : text;
     final clipped = preview != text;
     final label = context.l10n.timelineToolDetailResult;
-    final style = context.text.bodySmall?.copyWith(height: 1.4);
+    final style = context.text.bodySmall?.copyWith(
+      color: context.colors.onSurface,
+      height: 1.4,
+    );
     final displayed = clipped ? '$preview…' : preview;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
