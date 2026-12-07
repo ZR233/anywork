@@ -725,7 +725,7 @@ pub struct BridgeModelDescriptor {
     pub capabilities: BridgeModelCapabilities,
     pub reasoning: Option<BridgeModelReasoningDescriptor>,
     pub service_tiers: Option<BridgeModelServiceTierParameterDescriptor>,
-    pub standard_pricing: Option<BridgeModelPricing>,
+    pub standard_pricing: Vec<BridgeModelPricing>,
     pub account_pricing: Option<BridgeModelPricing>,
     pub billing_policy: BridgeBillingPolicy,
     pub billing_policy_explicit: bool,
@@ -848,6 +848,9 @@ pub struct BridgeModelPricing {
     pub tiers: Vec<BridgeModelPriceTier>,
     pub source: String,
     pub verified_at: i64,
+    pub source_version: Option<String>,
+    pub effective_from: Option<i64>,
+    pub effective_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -999,7 +1002,7 @@ impl From<pl_studio_runtime::ModelDescriptor> for BridgeModelDescriptor {
                         .collect(),
                 }
             }),
-            standard_pricing: model.standard_pricing.map(Into::into),
+            standard_pricing: model.standard_pricing.into_iter().map(Into::into).collect(),
             account_pricing: model.account_pricing.map(Into::into),
             billing_policy: model.billing_policy.into(),
             billing_policy_explicit: model.billing_policy_explicit,
@@ -1032,6 +1035,9 @@ impl From<pl_studio_runtime::ModelPricingDto> for BridgeModelPricing {
             currency: value.currency.to_string(),
             source: value.source,
             verified_at: value.verified_at,
+            source_version: value.source_version,
+            effective_from: value.effective_from,
+            effective_until: value.effective_until,
             tiers: value
                 .tiers
                 .into_iter()

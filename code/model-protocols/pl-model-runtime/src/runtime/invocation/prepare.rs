@@ -88,6 +88,7 @@ impl ModelRuntime {
                 configured_model: self.model.base.slug.clone(),
                 sent_model,
                 reported_model: None,
+                reported_service_tier: None,
             },
         ))
     }

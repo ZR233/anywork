@@ -1841,6 +1841,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeTurnFailureDto dco_decode_box_bridge_turn_failure_dto(dynamic raw);
 
   @protected
+  BridgeWeeklyPriceAdjustment dco_decode_box_bridge_weekly_price_adjustment(
+    dynamic raw,
+  );
+
+  @protected
   StartNewThreadResponse dco_decode_box_start_new_thread_response(dynamic raw);
 
   @protected
@@ -4712,6 +4717,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeModelPricing> dco_decode_list_bridge_model_pricing(dynamic raw);
+
+  @protected
   List<BridgeModelSelectionSource>
   dco_decode_list_bridge_model_selection_source(dynamic raw);
 
@@ -5616,6 +5624,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeTurnFailureDto? dco_decode_opt_box_bridge_turn_failure_dto(dynamic raw);
+
+  @protected
+  BridgeWeeklyPriceAdjustment?
+  dco_decode_opt_box_bridge_weekly_price_adjustment(dynamic raw);
 
   @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
@@ -7806,6 +7818,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeTurnFailureDto sse_decode_box_bridge_turn_failure_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeWeeklyPriceAdjustment sse_decode_box_bridge_weekly_price_adjustment(
     SseDeserializer deserializer,
   );
 
@@ -11479,6 +11496,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeModelPricing> sse_decode_list_bridge_model_pricing(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<BridgeModelSelectionSource>
   sse_decode_list_bridge_model_selection_source(SseDeserializer deserializer);
 
@@ -12619,6 +12641,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeTurnFailureDto? sse_decode_opt_box_bridge_turn_failure_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeWeeklyPriceAdjustment?
+  sse_decode_opt_box_bridge_weekly_price_adjustment(
     SseDeserializer deserializer,
   );
 
@@ -15104,6 +15132,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_bridge_turn_failure_dto(
     BridgeTurnFailureDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_bridge_weekly_price_adjustment(
+    BridgeWeeklyPriceAdjustment self,
     SseSerializer serializer,
   );
 
@@ -19569,6 +19603,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_bridge_model_pricing(
+    List<BridgeModelPricing> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_bridge_model_selection_source(
     List<BridgeModelSelectionSource> self,
     SseSerializer serializer,
@@ -20826,6 +20866,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_bridge_turn_failure_dto(
     BridgeTurnFailureDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_bridge_weekly_price_adjustment(
+    BridgeWeeklyPriceAdjustment? self,
     SseSerializer serializer,
   );
 

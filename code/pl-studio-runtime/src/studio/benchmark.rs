@@ -509,6 +509,7 @@ fn billing(index: usize, old: bool, padding: usize) -> InferenceBillingRecord {
             configured_model: "bench-model".into(),
             sent_model: "bench-wire-model".into(),
             reported_model: Some("bench-wire-model".into()),
+            reported_service_tier: None,
         }),
         effort: Some("medium".into()),
         requested_service_tier: Some("standard".into()),

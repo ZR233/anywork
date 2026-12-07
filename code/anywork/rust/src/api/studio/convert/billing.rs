@@ -100,7 +100,9 @@ impl From<AccountTariff> for BridgeAccountTariff {
                         } => BridgeTariffRates::Rates {
                             currency: currency.to_string(),
                             tiers: tiers.iter().map(Into::into).collect(),
-                            weekly_adjustment: weekly_adjustment.as_ref().map(Into::into),
+                            weekly_adjustment: weekly_adjustment
+                                .as_ref()
+                                .map(|adjustment| Box::new(adjustment.into())),
                         },
                     },
                     source: (&definition.source).into(),
@@ -125,6 +127,8 @@ impl From<&TariffSource> for BridgeTariffSource {
             verified_at: value.verified_at,
             service_tier: value.service_tier.clone(),
             version: value.version.clone(),
+            effective_from: value.effective_from,
+            effective_until: value.effective_until,
         }
     }
 }
@@ -149,6 +153,10 @@ impl From<&WeeklyPriceAdjustment> for BridgeWeeklyPriceAdjustment {
     fn from(value: &WeeklyPriceAdjustment) -> Self {
         Self {
             utc_offset_minutes: value.utc_offset_minutes,
+            time_zone: value.time_zone.clone(),
+            excluded_dates: value.excluded_dates.clone(),
+            effective_from: value.effective_from,
+            effective_until: value.effective_until,
             weekdays: value.weekdays.clone(),
             windows: value
                 .windows
@@ -220,15 +228,19 @@ mod tests {
                             cache_read_per_mtok: None,
                             cache_write_per_mtok: Some("0".into()),
                         }],
-                        weekly_adjustment: Some(BridgeWeeklyPriceAdjustment {
+                        weekly_adjustment: Some(Box::new(BridgeWeeklyPriceAdjustment {
                             utc_offset_minutes: 480,
+                            time_zone: None,
+                            excluded_dates: vec![],
+                            effective_from: None,
+                            effective_until: None,
                             weekdays: vec![1],
                             windows: vec![BridgeDailyPriceWindow {
                                 start_minute: 60,
                                 end_minute: 120,
                             }],
                             multiplier: "0.25".into(),
-                        }),
+                        })),
                     },
                     source: BridgeTariffSource {
                         kind: BridgeTariffSourceKind::AccountContract,
@@ -236,6 +248,8 @@ mod tests {
                         verified_at: 1000,
                         service_tier: Some("priority".into()),
                         version: None,
+                        effective_from: None,
+                        effective_until: None,
                     },
                 },
             ))),

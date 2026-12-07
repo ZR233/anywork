@@ -171,6 +171,9 @@ final class _JsonReader {
   /// A required signed 64-bit integer.
   int integer(String key) => _require(key, (value) => _integer(value, at(key)));
 
+  int? optionalInteger(String key) =>
+      _optional(key, (value) => _integer(value, at(key)));
+
   static final _u64Max = (BigInt.one << 64) - BigInt.one;
   static final _decimal = RegExp(r'^(0|[1-9][0-9]*)$');
 
@@ -243,6 +246,16 @@ final class _JsonReader {
   List<T> array<T>(String key, T Function(Object?, String) parse) {
     final location = at(key);
     return _require(key, (value) {
+      if (value is! List) throw _error(location, 'must be a JSON array');
+      return List.unmodifiable([
+        for (var i = 0; i < value.length; i++) parse(value[i], '$location[$i]'),
+      ]);
+    });
+  }
+
+  List<T>? optionalArray<T>(String key, T Function(Object?, String) parse) {
+    final location = at(key);
+    return _optional(key, (value) {
       if (value is! List) throw _error(location, 'must be a JSON array');
       return List.unmodifiable([
         for (var i = 0; i < value.length; i++) parse(value[i], '$location[$i]'),

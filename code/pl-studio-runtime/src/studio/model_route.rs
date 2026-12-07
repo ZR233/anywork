@@ -205,7 +205,7 @@ pub(crate) fn unavailable_placeholder(
             )?,
             started_at: 0,
             service_tier: None,
-            standard_tariff: None,
+            standard_tariffs: Vec::new(),
             billing_policy: pl_model::model::BillingPolicy::Unknown,
         },
         role,

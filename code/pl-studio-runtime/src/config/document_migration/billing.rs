@@ -232,6 +232,8 @@ pub(super) fn migrate_model_price(
         verified_at,
         service_tier: None,
         version: None,
+        effective_from: None,
+        effective_until: None,
     })?;
     // This payload is stored inside an untyped TOML map. Missing optional source fields
     // deserialize as None, while JSON null cannot be represented by TOML.

@@ -265,6 +265,8 @@ fn normalize(
             verified_at: 0,
             service_tier: None,
             version: None,
+            effective_from: None,
+            effective_until: None,
         });
     } else if model
         .observation
@@ -616,7 +618,7 @@ fn minimal(
             default_temperature: None,
             max_output_tokens: None,
             pricing: ModelPricing::Unknown,
-            standard_tariff: None,
+            standard_tariffs: Vec::new(),
             account_pricing_source: None,
             parameters: Vec::new(),
             effort_label: None,

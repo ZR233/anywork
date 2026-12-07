@@ -800,7 +800,9 @@ abstract final class StudioDriverState {
                     'maxOutputTokens': model.maxOutputTokens,
                     'reasoningEfforts': model.reasoningEfforts,
                     'defaultReasoningEffort': model.defaultReasoningEffort,
-                    'priced': model.standardPricing?.tiers.isNotEmpty ?? false,
+                    'priced': model.standardPricing.any(
+                      (table) => table.tiers.isNotEmpty,
+                    ),
                     'accountPriced':
                         model.accountPricing?.tiers.isNotEmpty ?? false,
                   },

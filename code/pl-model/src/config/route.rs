@@ -127,7 +127,7 @@ impl AgentModelConfig {
         })
     }
 
-    /// Check declaration integrity without discarding persisted choices removed by an endpoint.
+    /// Check declaration integrity without discarding persisted choices removed by an endpoint or bundled catalog.
     /// Malformed accounts, profiles, duplicate declarations, missing accounts and empty routes
     /// still fail; unreferenced accounts may have empty model declarations. Saving declarations
     /// is separate from strictly resolving new or changed selections with `resolve_route`.
@@ -165,7 +165,13 @@ impl AgentModelConfig {
             .iter()
             .find(|entry| entry.model.base.slug == route.model_id)
         else {
-            if account.discovery_profile()?.is_none() {
+            // Bundled membership is determined by the installed product, not the user's
+            // saved intent. The same unavailable state covers provider inventory changes.
+            if matches!(
+                &account.catalog,
+                super::AccountModelCatalogConfig::Explicit { .. }
+            ) && account.discovery_profile()?.is_none()
+            {
                 return Err(PureError::ConfigError(format!(
                     "model route references missing model: {}",
                     route.model_id
@@ -374,8 +380,8 @@ impl AgentModelConfig {
                 account_model_id: None,
                 model_identity: model
                     .extra
-                    .standard_tariff
-                    .as_ref()
+                    .standard_tariffs
+                    .first()
                     .map(|tariff| tariff.model_identity.clone())
                     .unwrap_or(
                         crate::model::CanonicalModelId::new("unresolved", model.base.slug.clone())
@@ -383,7 +389,7 @@ impl AgentModelConfig {
                     ),
                 started_at: 0,
                 service_tier: None,
-                standard_tariff: model.extra.standard_tariff.clone(),
+                standard_tariffs: model.extra.standard_tariffs.clone(),
                 billing_policy: account.model_billing_policy(&model)?,
             },
             role,

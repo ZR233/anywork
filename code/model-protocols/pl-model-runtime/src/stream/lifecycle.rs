@@ -232,9 +232,8 @@ impl StreamLifecycle {
                 events.push(ModelStreamEvent::ResponseStarted { response_id });
                 events
             }
-            ModelStreamEvent::ResponseModelObserved { model, terminal } => {
-                vec![ModelStreamEvent::ResponseModelObserved { model, terminal }]
-            }
+            event @ (ModelStreamEvent::ResponseModelObserved { .. }
+            | ModelStreamEvent::ResponseServiceTierObserved { .. }) => vec![event],
             ModelStreamEvent::ToolCallReady {
                 stream_id,
                 item_id,

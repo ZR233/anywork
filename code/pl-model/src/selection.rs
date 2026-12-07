@@ -443,40 +443,6 @@ static BUNDLED_SELECTION_GUIDES: &[BundledSelectionGuide] = &[
         },
     },
     BundledSelectionGuide {
-        catalogs: &["mimo"],
-        model_id: "mimo-v2.5-pro",
-        guide: ModelSelectionGuide {
-            summary: "小米 MiMo 长程 Agent 档位，思考模式配合百万级上下文，以 Token Plan 订阅计量；适合中长流程的工具编排任务。",
-            task_suitability: &[AgentTaskCategory::Tooling, AgentTaskCategory::LongContext],
-            limitations: &[
-                "榜单已将该型号标注 deprecated，只继续更新默认 10k 输入工作负载，其他工作负载结果为历史数据",
-                "Artificial Analysis 指数 26 属于上述归档测量，不是实时结果，也不应当前速度承诺",
-                "目录能力为纯文本输入，不能按视觉或多模态任务派发",
-                "Token Plan 的 1x/Pro 2x 倍率只描述计量方式，不证明额度充足",
-            ],
-            sources: &[
-                ModelSelectionSource {
-                    kind: ModelSelectionSourceKind::Official,
-                    url: "https://mimo.xiaomi.com/mimo-v2-5",
-                    verified_at: VERIFIED_AT,
-                    measurement: None,
-                },
-                ModelSelectionSource {
-                    kind: ModelSelectionSourceKind::Benchmark,
-                    url: "https://artificialanalysis.ai/models/mimo-v2-5-pro/",
-                    verified_at: VERIFIED_AT,
-                    measurement: Some(ModelSelectionMeasurement {
-                        model: "MiMo V2.5 Pro",
-                        effort: None,
-                        metric: "Artificial Analysis Intelligence Index",
-                        metric_version: Some("v4.3.2"),
-                        score: Some(26.0),
-                    }),
-                },
-            ],
-        },
-    },
-    BundledSelectionGuide {
         catalogs: &["gemini", "vertex-ai"],
         model_id: "gemini-4-hydrogen",
         guide: ModelSelectionGuide {
@@ -544,39 +510,6 @@ static BUNDLED_SELECTION_GUIDES: &[BundledSelectionGuide] = &[
     },
     BundledSelectionGuide {
         catalogs: &["gemini", "vertex-ai"],
-        model_id: "gemini-4-argon",
-        guide: ModelSelectionGuide {
-            summary: "Google Gemini 4 高效前沿推理模型，面向复杂编码、Agent 编排与数理科学任务，相对 Carbon 响应更快且单轮思考词元开销更低。",
-            task_suitability: &[
-                AgentTaskCategory::Reasoning,
-                AgentTaskCategory::Coding,
-                AgentTaskCategory::Tooling,
-                AgentTaskCategory::Multimodal,
-                AgentTaskCategory::LongContext,
-            ],
-            limitations: &[
-                "仅提供付费层（无 Free Tier）；目录内置为 2026-12-01 起的正式标准价，2026-11-30 前存在官方半价促销",
-                "支持思考档位 low/medium/high（默认 medium），不支持 minimal 或 xhigh；仅支持隐式上下文缓存",
-                "最高难度的深度验证与长程排查可升级评估 gemini-4-carbon",
-            ],
-            sources: &[
-                ModelSelectionSource {
-                    kind: ModelSelectionSourceKind::Official,
-                    url: "https://ai.google.dev/gemini-api/docs/models/gemini-4-argon",
-                    verified_at: GEMINI4_VERIFIED_AT,
-                    measurement: None,
-                },
-                ModelSelectionSource {
-                    kind: ModelSelectionSourceKind::Official,
-                    url: "https://ai.google.dev/gemini-api/docs/pricing",
-                    verified_at: GEMINI4_VERIFIED_AT,
-                    measurement: None,
-                },
-            ],
-        },
-    },
-    BundledSelectionGuide {
-        catalogs: &["gemini", "vertex-ai"],
         model_id: "gemini-4-carbon",
         guide: ModelSelectionGuide {
             summary: "Google Gemini 4 最强深度推理旗舰模型，适合复杂架构设计、长程自主编码、密集多模态核验、科研推理与安全审计。",
@@ -588,7 +521,7 @@ static BUNDLED_SELECTION_GUIDES: &[BundledSelectionGuide] = &[
                 AgentTaskCategory::LongContext,
             ],
             limitations: &[
-                "仅提供付费层（无 Free Tier），单轮思考词元消耗与首字延迟最高；目录内置为 2026-12-01 起的正式标准价（2026-11-30 前有半价促销）",
+                "仅提供付费层（无 Free Tier），单轮思考词元消耗与首字延迟最高",
                 "支持思考档位 low/medium/high（默认 medium），不支持 minimal 或 xhigh；仅支持隐式上下文缓存",
                 "日常迭代与交互式任务优先考虑 gemini-4-hydrogen 或 gemini-4-neon",
             ],

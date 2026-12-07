@@ -269,13 +269,19 @@ impl ModelRuntime {
                         Ok(response) => response.model_observation.as_ref(),
                         Err(error) => error.model_observation.as_deref(),
                     };
+                    if let Some(tier) = reported
+                        .and_then(|observation| observation.reported_service_tier.as_deref())
+                    {
+                        // OpenAI reports `default` for the ordinary unnamed table.
+                        billing_context.service_tier = (tier != "default").then(|| tier.to_owned());
+                    }
                     if reported.is_some_and(|observation| {
                         observation.sent_model != billing_context.model_identity.model_id()
                             || observation.reported_model.as_deref().is_some_and(|model| {
                                 model != billing_context.model_identity.model_id()
                             })
                     }) {
-                        billing_context.standard_tariff = None;
+                        billing_context.standard_tariffs = Vec::new();
                     }
                     let accounting = crate::model::account_usage(
                         usage,

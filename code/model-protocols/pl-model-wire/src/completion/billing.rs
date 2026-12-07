@@ -137,6 +137,8 @@ pub struct InferenceModelObservation {
     pub sent_model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_service_tier: Option<String>,
 }
 
 /// The terminal result of a real model transport attempt.

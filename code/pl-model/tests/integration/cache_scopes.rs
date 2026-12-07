@@ -202,7 +202,7 @@ async fn cache_scopes_isolate_agents_accounts_models_and_auxiliary_work_on_the_w
                     .unwrap(),
                 started_at: 0,
                 service_tier: None,
-                standard_tariff: None,
+                standard_tariffs: Vec::new(),
                 billing_policy: pl_model::model::BillingPolicy::NoCharge,
             },
             effort: None,

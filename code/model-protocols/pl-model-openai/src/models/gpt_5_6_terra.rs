@@ -17,17 +17,13 @@ pub(super) const MODEL: Definition = Definition {
             pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
             pl_model_wire::model::Decimal::from_parts(120, 0, 0, false, 1),
             Some(pl_model_wire::model::Decimal::from_parts(2, 0, 0, false, 1)),
-            Some(pl_model_wire::model::Decimal::from_parts(
-                25, 0, 0, false, 1,
-            )),
+            None,
         ),
         TokenPriceTier::flat(
             pl_model_wire::model::Decimal::from_parts(40, 0, 0, false, 1),
             pl_model_wire::model::Decimal::from_parts(180, 0, 0, false, 1),
             Some(pl_model_wire::model::Decimal::from_parts(4, 0, 0, false, 1)),
-            Some(pl_model_wire::model::Decimal::from_parts(
-                50, 0, 0, false, 1,
-            )),
+            None,
         ),
     ),
     pricing_source: PRICING_SOURCE,

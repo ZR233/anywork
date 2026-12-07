@@ -17,7 +17,6 @@ pub fn default_models() -> Result<Vec<ModelDefinition>, ModelDefinitionError> {
     let mut models = pl_model_openai_deepseek::bundled_definition()?.models;
     models.extend(pl_model_openai::bundled_definition()?.models);
     models.extend(pl_model_openai_xai::bundled_definition()?.models);
-    models.extend(pl_model_openai_mimo::models::models());
     models.extend(pl_model_openai_glm::models::models());
     models.extend(pl_model_gemini::bundled_definition()?.models);
     Ok(models)

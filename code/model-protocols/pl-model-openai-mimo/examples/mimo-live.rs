@@ -23,7 +23,7 @@ async fn main() -> ExampleResult {
                 Profile {
                     default_wire: Wire::Chat,
                     supported: &[WireApi::ChatCompletions],
-                    defaults: pl_model_openai_mimo::models::models(),
+                    defaults: Vec::new(),
                     adapter: &pl_model_openai_mimo::adapter::ADAPTER,
                     allow_tool_stream: false,
                 },

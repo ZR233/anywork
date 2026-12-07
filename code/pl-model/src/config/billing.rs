@@ -108,6 +108,8 @@ mod tests {
                 verified_at: 1,
                 service_tier: None,
                 version: None,
+                effective_from: None,
+                effective_until: None,
             },
         };
         assert_eq!(

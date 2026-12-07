@@ -32,6 +32,7 @@ AccountModelView immutableModelDescriptor(AccountModelView model) =>
             mediaTypes: List.unmodifiable(capability.mediaTypes),
           ),
       ]),
+      standardPricing: List.unmodifiable(model.standardPricing),
       outputModalities: List.unmodifiable(model.outputModalities),
       capabilities: List.unmodifiable(model.capabilities),
       supportedConnectionModes: List.unmodifiable(

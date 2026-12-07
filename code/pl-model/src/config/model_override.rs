@@ -33,7 +33,7 @@ impl From<ModelDefinition> for AccountModelOverride {
             extra: {
                 let mut value: Map<String, Value> =
                     serde_json::from_value(json!(model.extra)).expect("ModelExtras object");
-                value.remove("standard_tariff");
+                value.remove("standard_tariffs");
                 value.remove("account_pricing_source");
                 value
             },
@@ -95,7 +95,8 @@ impl AccountModelOverride {
                 false,
             );
         }
-        if self.extra.contains_key("standard_tariff") {
+        if self.extra.contains_key("standard_tariffs") || self.extra.contains_key("standard_tariff")
+        {
             return Err(crate::PureError::ConfigError(
                 "official tariffs are read-only catalog facts".into(),
             ));
@@ -145,6 +146,8 @@ impl AccountModelOverride {
                     verified_at: 0,
                     service_tier: None,
                     version: None,
+                    effective_from: None,
+                    effective_until: None,
                 }));
         }
         model.extra = extra;

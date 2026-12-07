@@ -822,7 +822,7 @@ impl LegacyModelRequestReceipt {
             .map(|prompt| prompt.migrate(binding.account_id.as_str()));
         ModelRequestReceipt {
             billing_policy: None,
-            standard_tariff: None,
+            standard_tariffs: Vec::new(),
             binding,
             tools: self.tools,
             tool_choice: self.tool_choice,

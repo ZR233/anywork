@@ -42,6 +42,9 @@ pub enum ModelStreamEvent<Replay = OpaquePayload> {
         model: String,
         terminal: bool,
     },
+    ResponseServiceTierObserved {
+        service_tier: String,
+    },
     BlockOpened {
         id: String,
         kind: ModelBlockKind,
@@ -215,6 +218,7 @@ impl<Replay> ModelStreamEvent<Replay> {
             }
             Self::ResponseStarted { .. }
             | Self::ResponseModelObserved { .. }
+            | Self::ResponseServiceTierObserved { .. }
             | Self::BlockOpened { .. }
             | Self::BlockClosed { .. }
             | Self::ToolInputStarted { .. }

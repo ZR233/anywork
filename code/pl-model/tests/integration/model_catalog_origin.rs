@@ -760,7 +760,7 @@ async fn discovery_keeps_manual_members_and_complete_online_inventory() {
 async fn discovery_keeps_mimo_media_models() {
     let server = Server::json(json!({
         "data":[
-            {"id":"mimo-v2.5-pro"},
+            {"id":"fixture-mimo-chat"},
             {"id":"mimo-v2.5-asr"},
             {"id":"mimo-v2.5-tts"},
             {"id":"mimo-v2.5-tts-voiceclone"},
@@ -789,7 +789,7 @@ async fn discovery_keeps_mimo_media_models() {
             .map(|model| model.base.slug.as_str())
             .collect::<Vec<_>>(),
         vec![
-            "mimo-v2.5-pro",
+            "fixture-mimo-chat",
             "mimo-v2.5-asr",
             "mimo-v2.5-tts",
             "mimo-v2.5-tts-voiceclone",
@@ -832,14 +832,20 @@ async fn media_only_inventory_remains_selectable() {
 
 #[tokio::test]
 async fn chat_discovery_profile_accepts_chat_transport_and_joins_exact_prices() {
-    let catalog = builtin_model_catalog(&ModelCatalogId::new("mimo").unwrap()).unwrap();
-    let priced = catalog
-        .models
-        .iter()
-        .find(|model| model.base.slug == "mimo-v2.5-pro")
-        .unwrap();
-    let server =
-        Server::json(json!({"data":[{"id":"mimo-v2.5-pro"},{"id":"mimo-chat-only"}]})).await;
+    let price = ModelPricing::rates(
+        pl_model::model::Currency::new("CNY").unwrap(),
+        vec![pl_model::model::TokenPriceTier::flat(
+            pl_model::model::Decimal::ONE,
+            pl_model::model::Decimal::TWO,
+            None,
+            None,
+        )],
+    );
+    let server = Server::json(json!({"data":[
+        {"id":"fixture-mimo-chat", "pricing":price},
+        {"id":"mimo-chat-only"}
+    ]}))
+    .await;
     let mut config = mimo_provider(&server.url);
     let models = updated(
         ModelCatalogQuery::for_account(&config)
@@ -856,10 +862,10 @@ async fn chat_discovery_profile_accepts_chat_transport_and_joins_exact_prices() 
     let catalog = config.effective_catalog(None).unwrap();
     let joined = catalog
         .iter()
-        .find(|entry| entry.model.base.slug == "mimo-v2.5-pro")
+        .find(|entry| entry.model.base.slug == "fixture-mimo-chat")
         .unwrap();
     assert_eq!(joined.origin, AccountModelOrigin::Online);
-    assert_eq!(joined.model.extra.pricing, priced.extra.pricing);
+    assert_eq!(joined.model.extra.pricing, price);
     let unknown = catalog
         .iter()
         .find(|entry| entry.model.base.slug == "mimo-chat-only")
@@ -888,5 +894,5 @@ fn unknown_online_price_is_not_zero_and_descriptor_keeps_origin() {
     assert_eq!(entry.model.extra.pricing, ModelPricing::Unknown);
     let descriptor = model_descriptor(entry);
     assert_eq!(descriptor.origin, pl_model::config::ModelOriginDto::Online);
-    assert_eq!(descriptor.standard_pricing, None);
+    assert!(descriptor.standard_pricing.is_empty());
 }

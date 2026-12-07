@@ -11,7 +11,7 @@ use super::BillingKind;
 use crate::model::{AgentTaskCategory, ModelContextResolution, ModelPricingDto, ModelTypeSupport};
 
 /// Account/模型目录跨产品传输协议版本。
-pub const ACCOUNT_CATALOG_SCHEMA_VERSION: u32 = 20;
+pub const ACCOUNT_CATALOG_SCHEMA_VERSION: u32 = 21;
 
 /// 无敏感信息、可供 Web 与桌面端直接渲染的账号模板目录快照。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
@@ -141,8 +141,8 @@ pub struct ModelDescriptor {
     pub reasoning: Option<ModelReasoningDescriptor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_tiers: Option<ModelServiceTierParameterDescriptor>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub standard_pricing: Option<ModelPricingDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub standard_pricing: Vec<ModelPricingDto>,
     #[schemars(with = "serde_json::Value")]
     #[schema(schema_with = billing_policy_schema)]
     pub billing_policy: crate::model::BillingPolicy,
@@ -384,11 +384,15 @@ fn billing_policy_schema() -> utoipa::openapi::schema::Schema {
     let adjustment = object(
         json!({
             "utcOffsetMinutes": {"type": "integer"},
+            "timeZone": text,
+            "excludedDates": {"type": "array", "items": {"type": "string", "format": "date"}},
+            "effectiveFrom": {"type": "integer"},
+            "effectiveUntil": {"type": "integer"},
             "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 7}},
             "windows": {"type": "array", "items": window},
             "multiplier": decimal
         }),
-        &["utcOffsetMinutes", "weekdays", "windows", "multiplier"],
+        &["weekdays", "windows", "multiplier"],
     );
     let rates = object(
         json!({
@@ -403,6 +407,8 @@ fn billing_policy_schema() -> utoipa::openapi::schema::Schema {
         json!({
             "kind": {"type": "string", "enum": ["official", "accountConfiguration", "providerDiscovery", "accountContract"]},
             "reference": text,
+            "effectiveFrom": {"type": "integer"},
+            "effectiveUntil": {"type": "integer"},
             "verifiedAt": {"type": "integer"},
             "serviceTier": optional_text,
             "version": optional_text
