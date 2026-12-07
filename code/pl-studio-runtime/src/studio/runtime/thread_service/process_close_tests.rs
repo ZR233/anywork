@@ -434,7 +434,6 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
 #[tokio::test]
 async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -> Result<()> {
     use any_agent::thread::cold::ProcessCaptureStream;
-    use pl_tool::command::ProcessControl;
 
     const DROP_REPAIR_GATE: &str = "DROP TRIGGER IF EXISTS hold_descriptor_repair";
     const GATED_COMMAND: &str = r#"

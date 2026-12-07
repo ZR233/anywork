@@ -111,6 +111,9 @@ impl SessionRuntime {
             None => spec.tools,
         };
         let storage_setup = async {
+            if let Some(binding) = &initial_binding {
+                thread.register_owned_resource(binding.lifetime.commands.clone())?;
+            }
             thread.set_resources(spec.resources).await?;
             thread.set_capacity(spec.capacity).await?;
             if let Some(store) = spec.history_sink {

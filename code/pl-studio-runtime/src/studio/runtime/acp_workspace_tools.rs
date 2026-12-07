@@ -16,7 +16,7 @@ struct WorkspacePermissionDenied(&'static str);
 
 pub(in crate::studio) struct WorkspaceTools {
     pub(super) binding: PreparedAcpWorkspace,
-    commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
+    pub(super) commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
     workspace_authorization: any_agent::tool::opaque::ToolAuthorization,
     capabilities: pl_tool::workspace::ToolCapabilityConfig,
     permission_mode: crate::approval::PermissionMode,
@@ -153,11 +153,9 @@ impl WorkspaceTools {
 
     pub(super) async fn close(&self) -> Result<()> {
         self.stop();
-        self.commands.stop_and_join().await;
         if let Some(lsp) = &self.binding.lsp {
             lsp.lease.close().await?;
         }
-        self.commands.close().await;
         Ok(())
     }
 

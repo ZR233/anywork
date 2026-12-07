@@ -5,7 +5,6 @@ use pl_tool::command::{
     CommandCaptureState, CommandProcessLifecycle, CommandProcessManager, CommandStartRequest,
     ExecutorCommandBackend,
 };
-use pl_tool_command::process::ProcessControl;
 use std::{sync::Arc, time::Duration};
 
 async fn root_and_tail(expire: bool) -> anyhow::Result<()> {
@@ -125,7 +124,8 @@ async fn remote_helper_default_stdin_is_eof_and_interactive_input_remains_explic
             .await?;
         anyhow::ensure!(receipt.written_bytes == 7);
         anyhow::ensure!(
-            ProcessControl::close(&manager, id, 0, None, Default::default())
+            manager
+                .close_stdin(id, 0, None, Default::default())
                 .await?
                 .closed
         );

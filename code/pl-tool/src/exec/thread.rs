@@ -57,29 +57,15 @@ impl<A: CommandOutputArchive> FrozenCommandOutputArchive for A {
     }
 }
 
-/// Thread-owned exec registration over a frozen set of authorized execution routes.
+/// Exec registration over a frozen set of routes, borrowing an instance-owned process manager.
 #[derive(Debug)]
 pub struct ThreadExecTool<B: CommandBackend = crate::command::ExecutorCommandBackend> {
     definition: pl_agent_tool::ToolDefinition,
     processes: Arc<CommandProcessManager<B>>,
     domains: Arc<crate::execution_domain::ThreadExecutionDomains<B>>,
-    owns_processes: bool,
 }
 
 impl<B: CommandBackend> ThreadExecTool<B> {
-    /// Owns a fresh process manager for a standalone tool installation.
-    pub fn new(
-        domains: Arc<crate::execution_domain::ThreadExecutionDomains<B>>,
-        definition: pl_agent_tool::ToolDefinition,
-    ) -> Self {
-        Self {
-            definition,
-            processes: Arc::new(CommandProcessManager::unbound()),
-            domains,
-            owns_processes: true,
-        }
-    }
-
     /// Borrows the Thread's process manager across catalog refreshes.
     /// The activation owner closes the manager at the Thread's retirement boundary.
     pub fn from_process_manager(
@@ -91,7 +77,6 @@ impl<B: CommandBackend> ThreadExecTool<B> {
             definition,
             processes,
             domains,
-            owns_processes: false,
         }
     }
 
@@ -567,13 +552,6 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
                 Err(ToolError::new(failure).with_output(output))
             }
         }
-    }
-
-    async fn close(&self) -> Result<(), ToolError> {
-        if self.owns_processes {
-            self.processes.close().await;
-        }
-        Ok(())
     }
 }
 

@@ -393,16 +393,28 @@ impl WorkspaceRegistrationSink<'_> {
                 Error = any_agent::tool::opaque::ToolError,
             >,
     {
-        let PreparedWorkspaceRegistration {
-            registration,
-            metadata,
-        } = prepared;
         let author = pl_tool::binding::NativeWorkspaceTool::new(author);
-        let author = if metadata.records_skill_view {
+        let author = if prepared.metadata.records_skill_view {
             author.with_skill_view_effect()
         } else {
             author
         };
+        self.attach_native(prepared, author);
+    }
+
+    pub(crate) fn attach_native<T>(&mut self, prepared: PreparedWorkspaceRegistration, author: T)
+    where
+        T: pl_agent_tool::Tool<
+                Input = any_agent::context::OpaquePayload,
+                Context = any_agent::tool::opaque::CallContext,
+                Output = any_agent::tool::ToolOutput,
+                Error = any_agent::tool::opaque::ToolError,
+            >,
+    {
+        let PreparedWorkspaceRegistration {
+            registration,
+            metadata,
+        } = prepared;
         let mut registration = registration.attach(ToolHandle::new(author));
         if let Some(contract) = metadata.presentation {
             registration =

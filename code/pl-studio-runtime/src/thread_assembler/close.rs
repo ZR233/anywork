@@ -603,7 +603,7 @@ impl SessionRuntime {
             return Box::pin(self.close_thread_for_purpose(id, operation, purpose)).await;
         }
         let resources = self.native_resources(&thread)?;
-        self.finish_native_retirement(id, &resources, &incarnation, purpose)
+        self.finish_native_retirement(id, &thread, &resources, &incarnation, purpose)
             .await?;
         let removed = {
             let mut state = self.0.state();

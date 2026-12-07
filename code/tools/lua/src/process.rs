@@ -12,6 +12,7 @@ pub enum ProcessCall {
     Ps {
         pid: Option<String>,
         domain: Option<String>,
+        active_only: bool,
     },
     Wait {
         pid: String,
@@ -140,12 +141,14 @@ fn release_on_close(lua: &Lua, token: CancellationToken) -> mlua::Result<Functio
 }
 
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PsOptions {
     #[serde(default, deserialize_with = "super::input::present")]
     pid: Option<String>,
     #[serde(default, deserialize_with = "super::input::present")]
     domain: Option<String>,
+    #[serde(default)]
+    active_only: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -343,11 +346,19 @@ impl Method {
             )));
         }
         if matches!(self, Self::Ps) {
-            let PsOptions { pid, domain } = options(lua, args.pop_front())?;
+            let PsOptions {
+                pid,
+                domain,
+                active_only,
+            } = options(lua, args.pop_front())?;
             if pid.as_ref().is_some_and(String::is_empty) {
                 return Err(invalid("pid must be nonempty"));
             }
-            return Ok(ProcessCall::Ps { pid, domain });
+            return Ok(ProcessCall::Ps {
+                pid,
+                domain,
+                active_only,
+            });
         }
         let pid = pid(args.pop_front())?;
         match self {

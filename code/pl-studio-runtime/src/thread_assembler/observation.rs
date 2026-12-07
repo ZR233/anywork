@@ -300,6 +300,10 @@ impl SessionRuntime {
         }
         if purpose == ClosePurpose::Delete {
             thread.prepare_close_for_deletion();
+        } else {
+            // History preparation can fail and be retried on the still-open actor. Seal
+            // physical admission immediately, but let Core join it during its own close.
+            thread.begin_owned_resource_shutdown();
         }
         let observer = self.0.state().observation.clone();
         let observed = observer
@@ -311,13 +315,6 @@ impl SessionRuntime {
                 Some(lifetime) => Some(lifetime.gate.lock().await),
                 None => None,
             };
-            // Preserve close must keep the original capture until History confirms its handoff.
-            if let Some(lifetime) = &lifetime {
-                match purpose {
-                    ClosePurpose::Preserve => lifetime.commands.stop_and_join().await,
-                    ClosePurpose::Delete => lifetime.commands.close().await,
-                }
-            }
             scope
                 .candidates
                 .retry(Some(&thread))

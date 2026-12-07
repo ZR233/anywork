@@ -21,6 +21,7 @@ pub(super) struct PendingCall {
 
 pub(super) struct NestedScope {
     pub plan: Arc<crate::tool::opaque::ToolPlan>,
+    pub authority: crate::tool::opaque::ExecutionAuthority,
     pub context: crate::context::ContextSnapshot,
     pub model_projection: Option<OpaquePayload>,
     pub invocations: Arc<std::sync::Mutex<Vec<String>>>,
@@ -961,7 +962,7 @@ impl Owner {
                 tool_id,
                 reply,
             } => {
-                let _ = reply.send(self.authorize_process(&caller, &executor, &tool_id));
+                let _ = reply.send(self.authorize_process_read(&caller, &executor, &tool_id));
             }
             LoopEvent::RegisterProcessWait {
                 caller,

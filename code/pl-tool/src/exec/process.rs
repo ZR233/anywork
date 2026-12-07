@@ -1,8 +1,8 @@
 //! Same-Thread authorization and physical I/O over the Owner's Process identity.
 use crate::command::{
-    CommandBackend, CommandProcessManager, ProcessCancelReceipt, ProcessCloseReceipt,
-    ProcessControl, ProcessError, ProcessErrorCode, ProcessInfo, ProcessReadOptions,
-    ProcessReadPage, ProcessResult, ProcessStatus, ProcessWaitTimeout, ProcessWriteReceipt,
+    CommandBackend, CommandProcessInfo, CommandProcessManager, ProcessCloseReceipt, ProcessError,
+    ProcessErrorCode, ProcessInfo, ProcessReadOptions, ProcessReadPage, ProcessResult,
+    ProcessStatus, ProcessWaitTimeout, ProcessWriteReceipt,
 };
 use crate::execution_domain::{ExecutionDomainError, ThreadExecutionDomains};
 use any_agent::thread::{
@@ -10,6 +10,7 @@ use any_agent::thread::{
     task::{TaskRecord, TaskStatus},
 };
 use any_agent::tool::{opaque::ToolAuthorization, task::TaskCancellationReceipt};
+use pl_tool_command::list_commands::ListCommandsArgs;
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
@@ -52,11 +53,20 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
         self
     }
 
+    /// Lists only authorized Process tasks. Admission, OS facts and archived delivery may
+    /// briefly disagree while startup or capture handoff is in progress.
     pub async fn ps(
         &self,
-        pid: Option<&str>,
-        domain: Option<&str>,
-    ) -> Result<Vec<ProcessInfo>, ProcessError> {
+        args: &ListCommandsArgs,
+    ) -> Result<Vec<CommandProcessInfo>, ProcessError> {
+        let pid = args.pid.as_deref();
+        let domain = args.domain.as_deref();
+        if pid == Some("") {
+            return Err(ProcessError::new(
+                ProcessErrorCode::InvalidArgument,
+                "pid must be nonempty",
+            ));
+        }
         let records = match pid {
             Some(pid) => vec![self.authorize_process(pid, domain).await?],
             None => {
@@ -71,48 +81,106 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
         };
         let mut results = Vec::with_capacity(records.len());
         for record in records {
-            if pid.is_none() {
-                match self.authorize_record(&record).await {
-                    Ok(_) => {}
-                    Err(error)
-                        if matches!(
+            match self.command_info(record).await {
+                Ok(info) if !args.active_only || info.process.status.is_active() => {
+                    results.push(info);
+                }
+                Ok(_) => {}
+                Err(error)
+                    if pid.is_none()
+                        && matches!(
                             error.code,
                             ProcessErrorCode::PermissionDenied | ProcessErrorCode::NotFound
-                        ) =>
-                    {
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            if record.status.is_terminal() {
-                results.push(self.terminal_result(&record).await?.info);
-            } else {
-                match self
-                    .processes
-                    .process_result(&record.id, record.process_domain.as_deref(), 0)
-                    .await
-                {
-                    Ok(mut result) => {
-                        result.info.cancel_requested |= record.cancel_requested;
-                        results.push(result.info);
-                    }
-                    Err(error) if error.code == ProcessErrorCode::NotFound => {
-                        // The original terminal fact may win while the physical lookup is in flight.
-                        let latest = self
-                            .authorize_process(&record.id, record.process_domain.as_deref())
-                            .await?;
-                        results.push(if latest.status.is_terminal() {
-                            self.terminal_result(&latest).await?.info
-                        } else {
-                            starting_info(&latest)
-                        });
-                    }
-                    Err(error) => return Err(error),
-                }
+                        ) => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(results)
+    }
+
+    async fn command_info(
+        &self,
+        mut record: TaskRecord,
+    ) -> Result<CommandProcessInfo, ProcessError> {
+        self.authorize_record(&record).await?;
+        let domain = record.process_domain.as_deref();
+        let invocation = self
+            .processes
+            .process_invocation(&record.id, domain)
+            .await?;
+        let physical = if record.status.is_terminal() {
+            None // A committed terminal result is authoritative.
+        } else {
+            match self.processes.process_result(&record.id, domain, 0).await {
+                Ok(result) => Some(result.info),
+                Err(error) if error.code == ProcessErrorCode::NotFound => {
+                    // Startup may still be pending, or terminal handoff may have won the race.
+                    record = self.authorize_process(&record.id, domain).await?;
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let (mut process, archived_cwd) = if record.status.is_terminal() {
+            match self.terminal_delivery(&record).await {
+                Ok(delivery) => {
+                    let cwd = delivery
+                        .output
+                        .details()
+                        .and_then(|details| details.get("execution"))
+                        .filter(|execution| {
+                            execution["domain"].as_str() == record.process_domain.as_deref()
+                        })
+                        .and_then(|execution| execution["cwd"].as_str())
+                        .map(str::to_owned);
+                    (saved_process_result(&record, &delivery)?.info, cwd)
+                }
+                Err(error) if error.code == ProcessErrorCode::NotAvailable => {
+                    (process_without_delivery(&record).info, None)
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            (physical.unwrap_or_else(|| starting_info(&record)), None)
+        };
+        process.cancel_requested |= record.cancel_requested;
+        let (command, interactive, cwd) = match invocation {
+            Some(invocation) => (
+                Some(invocation.command.clone()),
+                Some(invocation.interactive),
+                invocation.resolved_cwd.clone().or(archived_cwd),
+            ),
+            None => {
+                let input = record
+                    .invocation
+                    .as_ref()
+                    .filter(|call| {
+                        call.tool_id == record.tool_id
+                            && call.call_id == record.call_id
+                            && call.rejection.is_none()
+                    })
+                    .and_then(|call| {
+                        any_agent::binding::decode_tool_input::<super::ExecInput>(&call.arguments)
+                            .ok()
+                    });
+                let (command, interactive) = input.map_or((None, None), |input| {
+                    (Some(input.command), Some(input.interactive))
+                });
+                (command, interactive, archived_cwd)
+            }
+        };
+        // Awaiting the physical or archived facts must not broaden the original grant.
+        self.authorize_process(&record.id, record.process_domain.as_deref())
+            .await?;
+        Ok(CommandProcessInfo {
+            process,
+            command,
+            interactive,
+            cwd,
+            started_at_ms: record.started_at_ms,
+            finished_at_ms: record.finished_at_ms,
+            origin_program_id: record.origin_program_id,
+        })
     }
 
     pub async fn read(
@@ -195,7 +263,9 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
         cancellation: CancellationToken,
     ) -> Result<ProcessCloseReceipt, ProcessError> {
         self.wait_for_pipe(pid, domain, &cancellation).await?;
-        ProcessControl::close(self.processes.as_ref(), pid, fd, domain, cancellation).await
+        self.processes
+            .close_stdin(pid, fd, domain, cancellation)
+            .await
     }
 
     async fn wait_for_pipe(
@@ -224,18 +294,6 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
     }
 
     pub async fn kill(
-        &self,
-        pid: &str,
-        domain: Option<&str>,
-    ) -> Result<ProcessCancelReceipt, ProcessError> {
-        let receipt = self.cancel(pid, domain).await?;
-        Ok(ProcessCancelReceipt {
-            id: pid.into(),
-            cancel_requested: !matches!(receipt, TaskCancellationReceipt::AlreadyFinished),
-        })
-    }
-
-    pub(crate) async fn cancel(
         &self,
         pid: &str,
         domain: Option<&str>,
@@ -306,12 +364,7 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
                 })
             }
             ProcessWait::TimedOut(record) => {
-                let info = self
-                    .ps(Some(pid), domain)
-                    .await?
-                    .into_iter()
-                    .next()
-                    .unwrap_or_else(|| starting_info(&record));
+                let info = self.command_info(*record).await?.process;
                 Ok(ThreadProcessWait::Timeout(ProcessWaitTimeout {
                     pid: info.pid,
                     domain: info.domain,
@@ -363,11 +416,6 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
             };
             ProcessError::new(code, error.to_string())
         })
-    }
-
-    async fn terminal_result(&self, record: &TaskRecord) -> Result<ProcessResult, ProcessError> {
-        let delivery = self.terminal_delivery(record).await?;
-        saved_process_result(record, &delivery)
     }
 
     async fn terminal_delivery(&self, record: &TaskRecord) -> Result<ToolDelivery, ProcessError> {
@@ -575,7 +623,11 @@ pub fn saved_process_result(
         result.info.cancel_requested |= task.cancel_requested;
         return Ok(result);
     }
-    // Cancellation, denial, cold interruption or failure before author startup may have no capture.
+    Ok(process_without_delivery(task))
+}
+
+// Cancellation, denial, cold interruption or failure before author startup may have no capture.
+fn process_without_delivery(task: &TaskRecord) -> ProcessResult {
     let (status, code) = match task.status {
         TaskStatus::Interrupted => (ProcessStatus::Interrupted, ProcessErrorCode::Interrupted),
         TaskStatus::TimedOut => (ProcessStatus::TimedOut, ProcessErrorCode::TimedOut),
@@ -584,7 +636,7 @@ pub fn saved_process_result(
     };
     let mut info = starting_info(task);
     info.status = status;
-    Ok(ProcessResult {
+    ProcessResult {
         info,
         stdout: String::new(),
         stderr: String::new(),
@@ -596,7 +648,7 @@ pub fn saved_process_result(
             code,
             format!("process ended with task status {:?}", task.status),
         )),
-    })
+    }
 }
 
 fn owner_error(error: any_agent::thread::ThreadError) -> ProcessError {

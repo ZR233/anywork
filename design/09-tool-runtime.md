@@ -56,7 +56,7 @@ History 的公共工具元信息由原 Thread/runtime 提供。作者可在现�
 
 工具调用以 `ToolDiagnostic` 表达公开错误码、原因、可用的参数路径与修复建议，原始类型化错误仍归调用所有者。参数路径由解码器给出。直接调用、任务查询、Lua 和宿主 MCP 复用同一诊断。宿主 MCP 把结构化诊断放入 `_meta["io.anywork/error"]`，业务结构与部分结果仍遵循作者输出声明。Lua 的 `pcall` 还可读取已观测结果。错误向外传播时，程序增加真实工具身份和 Lua 栈行号。原始参数模式保留安全分类和位置，动态原因与路径由授权的子调用回执持有。程序失败只记录决议，不重放已执行的调用。
 
-`tools.exec` 与 `proc` 共享同一个线程进程所有者。工具换代不释放仍由受管进程持有的服务。MCP 传输代次租约与 Anywork 授权身份分别维护，冻结作者按实际能力代次接纳调用。
+`tools.exec`、`list_commands` 与 `proc` 共享同一个线程进程所有者（`CommandProcessManager`），并作为线程级 `ThreadResource` 登记在 `AgentHost` / `ThreadHandle` 生命周期上，独立于热刷新的工具目录。工具换代不释放仍由受管进程持有的服务；线程关闭或最后句柄释放时由 `AgentHost` 统一封闭准入、终止并汇合所辖命令进程。MCP 传输代次租约与 Anywork 授权身份分别维护，冻结作者按实际能力代次接纳调用。
 
 声明与内部注册身份先准备并校验，再无失败地附着实例。`Registration::prepare` 接收稳定的内部 ID、经过校验的 `ToolDefinition` 和供应商编排资格。`PreparedRegistration::attach` 接管已完成静态适配的 `RuntimeTool`。读回声明时使用与作者构造声明相同的校验。模型适配层在准备请求时将冻结声明转为模型协议所需的形状。后续批量拒绝、目录替换、取消及关闭失败仍由原 Thread 的候选清理、在途租约与同实例重试负责。内部 ID 和模型可见名称各自保有身份。
 
@@ -90,7 +90,7 @@ Native 工具执行沿用现有 Thread effect window 和 Current owner。每个�
 
 ### 原子替换与租约延续
 
-Native 和 ACP Host MCP 由同一工作区注册入口选择 `exec`、补丁、Git 与 Lua 程序作者。入口使用已冻结的工作区执行域、命令管理器和资源库。Native 附加自身的权限与工具展示，ACP 对同一批注册施加宿主许可，再由无模型的 External AgentHost 原子登记。Native 热更新由 Core 的 `RuntimeBundle` 提交。
+Native 和 ACP Host MCP 由同一工作区注册入口选择 `exec`、`list_commands`、补丁、Git 与 Lua 程序作者。入口使用已冻结的工作区执行域、命令管理器和资源库。Native 附加自身的权限与工具展示，ACP 对同一批注册施加宿主许可，再由无模型的 External AgentHost 原子登记。Native 热更新由 Core 的 `RuntimeBundle` 提交。
 
 工具的动态注册与撤销在线程所有者的串行边界内完成，准备失败时不发布残缺目录。连接重连不改变工具声明身份，已冻结的模型调用继续持有旧执行器租约；但在准入前、执行前与控制结果提交前，系统仍会再次核验该工具权限是否已被撤销。
 
@@ -130,18 +130,20 @@ MCP 按配置作用域观察有效授权。原 Thread 的 MCP 运行单元在发
 
 | Lua 函数 | 行为 |
 | --- | --- |
-| `proc.ps([options])` | 稳定顺序列出受管进程，可按 `domain` 过滤或按 `pid` 查询单项。 |
+| `proc.ps([options])` | 稳定顺序列出本 Agent 打开的受管命令（含不透明 `pid` 句柄、原始 `command`、已解析 `cwd`、`interactive`、状态、时间与来源 Program），支持按 `domain`、`activeOnly` 过滤或按 `pid` 查询单项。 |
 | `proc.wait(pid[, options])` | 等待最终结果。等待期限到只放弃本次观察，进程继续。 |
 | `proc.kill(pid[, options])` | 请求终止受管进程树，返回取消回执。最终状态使用 `proc.wait`。 |
 | `proc.read(pid, fd[, options])` | 读取 fd 1 或 2 的有界字节页，支持 UTF-8 和 base64。 |
 | `proc.write(pid, 0, data[, options])` | 写入 stdin 并返回实际接纳字节数。 |
 | `proc.close(pid, 0[, options])` | 发送 stdin EOF，相同句柄的已关闭记录可幂等确认。 |
 
-PID 永远绑定已登记的域与连接租约。省略 `domain` 时跟随原身份，显式域不符返回 `domain_mismatch`。访问前核对 Thread、当前授权和域权限。远端断开后原进程结算 `interrupted`，可读已保留事实。会话关闭和域撤销回收所辖资源。各进程的物理状态、管道、双流捕获和退出由同一个 `CommandProcessManager` 持有。Owner 发布相应任务投影与可靠结果。恢复历史不重新挂接物理 PID。
+共享工作区工具目录在 `exec` 同级提供可发现工具 `list_commands`（`tools.list_commands({pid?, domain?, activeOnly?})`），与 `proc.ps` 共用同一授权查询与命令记录投影，不新增 Native 顶层工具或 ACP 顶层 MCP 入口；返回的不透明 `pid` 句柄可直接用于后续 `proc.wait`、`proc.read`、`proc.write`、`proc.close`、`proc.kill`。
+
+PID 永远绑定已登记的域与连接租约。省略 `domain` 时跟随原身份，显式域不符返回 `domain_mismatch`。访问前核对 Thread、当前授权和域权限。远端断开后原进程结算 `interrupted`，可读已保留事实。会话关闭、最后句柄释放和域撤销通过 `AgentHost` 登记的 `ThreadResource` 统一回收所辖资源。各进程的物理状态、管道、双流捕获和退出由同一个 `CommandProcessManager` 持有。Owner 发布相应任务投影与可靠结果。恢复历史不重新挂接物理 PID。
 
 PID 已受理且物理启动尚未完成时，已授权的 `proc.read` 在两路输出的游标起点返回空页、原游标和 `eof=false`。启动完成后可沿同一游标继续读取。
 
-进程退出后归还原并发名额。共享 History 提交确认同一 PID 的终态与两路可回读捕获后，进程管理器释放物理条目和缓冲。保存型 Native 关闭先停止并等待生产者，保有原绑定与捕获，直至 History 完成可靠交接。归档未确认时继续保留原捕获供重试。
+进程退出后归还原并发名额。共享 History 提交确认同一 PID 的终态与两路可回读捕获后，进程管理器释放物理条目和缓冲。`ThreadResource` 关闭遵循两阶段语义：进入关闭或最后句柄 `Drop` 时先同步 `begin_shutdown()` 封闭准入并请求取消，随后在 `JoinTasks` 阶段通过 `stop_and_join()` 等待进程与双流捕获排空；删除型关闭自动执行 `release()` 清理条目，保存型 Native 关闭保有原绑定与捕获直至 History 完成可靠交接，再通过 `release_owned_resources()` 释放，归档准备失败时准入保持封闭并保留原捕获供重试。
 
 Native 单路捕获补存沿原 History 写入器提交。补存记录在原资源事件中绑定原调用、PID、执行域、fd、确认字节数和可回读资源引用，保留原终态与模型结果。读取原结果缺失的流时核对这份已提交证明。两路使用相同资源内容时，各自确认原 fd 和范围。后续 `proc.wait`、`proc.read` 和 `proc.ps` 使用原任务与归档，继续受同一域和租约权限约束。
 
