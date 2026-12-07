@@ -46,6 +46,13 @@ enum ComposerAdmission {
 }
 
 impl PreparedAcpComposer {
+    /// Read only the receipt for this original operation and target instance. Absence does
+    /// not prove that a transport-failed request was not dispatched.
+    pub fn accepted_receipt(&self) -> Result<Option<AcpComposerReceipt>, AcpBusinessFailure> {
+        let resources = self.studio.business_resources(&self.target)?;
+        Ok(composer_receipt(&resources, &self.operation_id).map(|(_, receipt)| receipt))
+    }
+
     /// Confirms cancellation only while the original operation cannot have sent its prompt.
     pub fn cancel(&self) -> bool {
         let mut state = self.state.lock().unwrap();

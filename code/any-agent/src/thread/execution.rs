@@ -107,6 +107,7 @@ pub(super) struct ActiveRun {
     pub(super) operation_id: Option<String>,
     pub(super) start_stops: u64,
     pub(super) restored: bool,
+    pub(super) recovery_context: Option<ContextRecord>,
     // Own the cancellation installation until all primary work really returns.
     pub(super) _cancellation: cancellation::ActiveExecution,
 }
@@ -365,6 +366,7 @@ impl Owner {
                 Ok(interrupted)
             }
             StopScope::Shutdown { deleting } => {
+                self.revoke_stopped_followup(ContinuationNotExecuted::Closed)?;
                 if deleting {
                     self.interrupt.begin_delete();
                 } else {
@@ -879,9 +881,19 @@ impl Owner {
 
     pub(super) fn start_run(
         &mut self,
+        input: TurnInput,
+        reply: RunReply,
+        primary_input_id: Option<String>,
+    ) -> Result<(), (ThreadError, RunReply)> {
+        self.start_run_with_execution(input, reply, primary_input_id, None)
+    }
+
+    pub(super) fn start_run_with_execution(
+        &mut self,
         mut input: TurnInput,
         reply: RunReply,
         primary_input_id: Option<String>,
+        reserved_execution_id: Option<String>,
     ) -> Result<(), (ThreadError, RunReply)> {
         if self.active.is_some() || self.primary.is_some() {
             return Err((ThreadError::InputRequiresIdle, reply));
@@ -906,7 +918,7 @@ impl Owner {
         let cancellation = self.interrupt.activate(&input.cancellation);
         let turn_cancel = cancellation.token.clone();
         input.cancellation = turn_cancel.clone();
-        if let Err(error) = self.begin_execution() {
+        if let Err(error) = self.begin_execution(reserved_execution_id) {
             return Err((error, reply));
         }
         let first = StepInput {
@@ -936,6 +948,7 @@ impl Owner {
             operation_id: None,
             start_stops: self.interrupt.stops(),
             restored: false,
+            recovery_context: self.continuation_context(),
             next_attempt: Some(first.attempt_id),
             recovery_used: false,
             review_report_committed: false,
@@ -1284,7 +1297,7 @@ impl Owner {
             }
             self.state.turns = turns.into();
         }
-        if let Some(reason) = self.turn_continuation_reason(&result) {
+        if let Some(reason) = self.turn_continuation_reason(turn_id, &result) {
             self.form_continuation(reason, Some(turn_id.clone()), &format!("turn:{turn_id}"));
         }
         if let Some(id) = &run.operation_id
@@ -1314,10 +1327,12 @@ impl Owner {
             self.settle_operation_output(&operation);
         }
         self.clear_output_capacity_pause();
-        let cleared_execution = self.state.execution.as_ref().is_some_and(|execution| {
-            execution.turn_id.is_none() || execution.turn_id.as_deref() == Some(turn_id)
-        });
-        self.finish_execution_with_emit(turn_id, false);
+        let waits_for_cleanup = was_stopping && self.stop_cleanup_pending(turn_id);
+        let cleared_execution = if waits_for_cleanup {
+            None
+        } else {
+            self.finish_execution_with_emit(turn_id, false)
+        };
         self.finish_current_work_if_idle();
         let result = match self.publish() {
             Ok(()) => result,
@@ -1326,9 +1341,9 @@ impl Owner {
                 Err(error)
             }
         };
-        if cleared_execution {
+        if let Some(execution_id) = cleared_execution {
             self.event_bus.emit(events::CoreEvent::Live(
-                events::CoreLiveEvent::RunActivity { execution: None },
+                events::CoreLiveEvent::ExecutionEnded { execution_id },
             ));
             self.publish_snapshot();
         }
@@ -1360,13 +1375,7 @@ impl Owner {
                 let _ = reply.send(result.map(|_| self.state.context.clone()));
             }
         }
-        if was_stopping
-            && !self
-                .state
-                .tasks
-                .values()
-                .any(|task| task.turn_id == run.input.turn_id && !task.status.is_terminal())
-        {
+        if was_stopping && !waits_for_cleanup {
             self.stopping_turn = None;
             self.publish_snapshot();
         }

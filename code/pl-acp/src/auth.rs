@@ -170,6 +170,11 @@ impl CleanupBudget {
         }
     }
 
+    /// The configured duration; unlike `deadline`, this never starts session shutdown.
+    pub(crate) fn duration(&self) -> Duration {
+        self.timeout
+    }
+
     /// 首次调用开始关闭；克隆对象共享该时刻，不能为下个阶段重新计时。
     pub fn deadline(&self) -> tokio::time::Instant {
         *self

@@ -461,20 +461,17 @@ abstract class AcpComposerViewState with _$AcpComposerViewState {
   bool get hasSendableInput =>
       draftText.trim().isNotEmpty || attachments.isNotEmpty;
 
-  bool get canCancelPreparation =>
-      submitting &&
-      !isRunning &&
-      blocker?.kind != AcpComposerBlockerKind.sending;
+  bool get canCancelPreparation => submitting;
 
   AcpComposerPrimaryActionKind get primaryActionKind {
+    if (canCancelPreparation) return AcpComposerPrimaryActionKind.stop;
     if (blocker?.kind == AcpComposerBlockerKind.sending) {
       return AcpComposerPrimaryActionKind.continuing;
     }
-    if (interrupting) return AcpComposerPrimaryActionKind.stopping;
-    if (submitting && !canCancelPreparation) {
-      return AcpComposerPrimaryActionKind.continuing;
+    if (interrupting && !hasSendableInput) {
+      return AcpComposerPrimaryActionKind.stopping;
     }
-    if (canCancelPreparation || (isRunning && !hasSendableInput)) {
+    if (isRunning && !hasSendableInput) {
       return AcpComposerPrimaryActionKind.stop;
     }
     return isRunning

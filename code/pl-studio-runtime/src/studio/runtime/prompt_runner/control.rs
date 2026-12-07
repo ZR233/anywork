@@ -215,16 +215,35 @@ impl StudioRuntime {
                 request.expected_model_route_revision,
             )),
         };
-        if let Some(thread) = self
+        let saved_epoch = if let Some(thread) = self
             .session_of(&thread_id)
             .and_then(|session| session.thread(&thread_id))
-            && let any_agent::thread::ContinuationRead::Known(operation) = thread
+        {
+            if let any_agent::thread::ContinuationRead::Known(operation) = thread
                 .read_resume(core_request.clone())
                 .await
                 .map_err(control_error)?
-        {
-            return Ok(self.continue_response(thread_id, operation));
-        }
+            {
+                return Ok(self.continue_response(thread_id, operation));
+            }
+            None
+        } else {
+            let protocol = crate::Thread::from(record);
+            self.check_thread_read_access(&protocol)?;
+            let saved = Box::pin(self.store.load_current_read_only(&protocol))
+                .await?
+                .filter(|saved| {
+                    saved
+                        .recovery_continuation()
+                        .is_some_and(|point| point.id == request.expected_continuation_token)
+                })
+                .ok_or_else(|| control_error(any_agent::thread::ThreadError::StaleContinuation))?;
+            check_route_revision(
+                &saved.state.to_paused_snapshot(),
+                request.expected_model_route_revision,
+            )?;
+            Some(saved.saved_runtime_epoch)
+        };
         let (record, thread, session, agent_operation) = self
             .prepare_prompt_admission(
                 &thread_id,
@@ -234,12 +253,14 @@ impl StudioRuntime {
             .await?;
         ensure_thread_not_archived(&record, UserThreadAction::Continue)?;
         // Activation precedes the per-agent operation permit. Recheck after acquiring that permit.
-        if let any_agent::thread::ContinuationRead::Known(operation) = thread
-            .read_resume(core_request.clone())
-            .await
-            .map_err(control_error)?
-        {
-            return Ok(self.continue_response(thread_id, operation));
+        match thread.read_resume(core_request.clone()).await {
+            Ok(any_agent::thread::ContinuationRead::Known(operation)) => {
+                return Ok(self.continue_response(thread_id, operation));
+            }
+            Ok(any_agent::thread::ContinuationRead::NotAccepted) => {}
+            // The owner validates this handoff atomically with admission below.
+            Err(any_agent::thread::ThreadError::StaleContinuation) if saved_epoch.is_some() => {}
+            Err(error) => return Err(control_error(error)),
         }
         check_route_revision(&thread.snapshot(), request.expected_model_route_revision)?;
         let config_revision = self.config_runtime.native_runtime_revision()?;
@@ -255,15 +276,18 @@ impl StudioRuntime {
                 && !self.shutdown_committed(),
             "runtime configuration or lifecycle changed during continuation"
         );
-        let operation = thread
-            .resume_execution(
-                core_request,
-                any_agent::thread::input::InputDriverOptions {
-                    max_model_steps: any_agent::thread::ModelStepLimit::Unlimited,
-                },
-            )
-            .await
-            .map_err(control_error)?;
+        let options = any_agent::thread::input::InputDriverOptions {
+            max_model_steps: any_agent::thread::ModelStepLimit::Unlimited,
+        };
+        let operation = match saved_epoch {
+            Some(epoch) => {
+                thread
+                    .resume_from_checkpoint(core_request, options, epoch)
+                    .await
+            }
+            None => thread.resume_execution(core_request, options).await,
+        }
+        .map_err(control_error)?;
         drop(agent_operation);
         self.residency.touch(&thread_id);
         Ok(self.continue_response(thread_id, operation))
@@ -548,7 +572,7 @@ mod tests {
                 .synchronize(Some(&id))
                 .await?;
             let point = stopped.continuation.context("stopped continuation")?.id;
-            let mut request = ContinueThreadRequest {
+            let request = ContinueThreadRequest {
                 operation_id: "continue-once".into(),
                 expected_continuation_token: point,
                 expected_model_route_revision: route,
@@ -593,19 +617,10 @@ mod tests {
                 reason(&error) == Some("staleContinuation"),
                 "unexpected cold stale error: {error:#}"
             );
-            let restored = session
-                .thread(&id)
-                .context("cold activation retained its owner")?;
-            let fresh = restored
-                .snapshot()
-                .continuation
-                .context("fresh continuation")?
-                .id;
             ensure!(
-                fresh != request.expected_continuation_token,
-                "cold activation reused an old token"
+                session.thread(&id).is_none(),
+                "an invalid cold token activated the owner"
             );
-            request.expected_continuation_token = fresh;
             let accepted = tokio::time::timeout(
                 support::integration_test_deadline()?,
                 env.runtime.continue_thread(id.clone(), request.clone()),
@@ -619,6 +634,25 @@ mod tests {
                 .execution
                 .context("continued execution")?
                 .id;
+            let observed = env
+                .runtime
+                .read_continuation_operation(
+                    id.clone(),
+                    request.operation_id.clone(),
+                    request.expected_continuation_token.clone(),
+                )
+                .await?;
+            ensure!(observed.execution_id.as_deref() == Some(execution.as_str()));
+            let unrelated = ContinueThreadRequest {
+                operation_id: "unrelated".into(),
+                ..request.clone()
+            };
+            let stale_error = env
+                .runtime
+                .continue_thread(id.clone(), unrelated)
+                .await
+                .unwrap_err();
+            ensure!(reason(&stale_error) == Some("staleContinuation"));
             let replay = env
                 .runtime
                 .continue_thread(id.clone(), request.clone())

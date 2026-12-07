@@ -269,6 +269,21 @@ final class _FrbAcpPreparedComposer
         command: 'submitComposer',
       );
       return _acpComposerReceiptFromFrb(receipt);
+    } on acp_business.AcpBusinessFailureView {
+      rethrow;
+    } catch (error, stack) {
+      // A failed response is not permission to send again. Look up only this
+      // original operation while its qualified instance is still reachable.
+      try {
+        final receipt = await _acpBusinessCall(
+          handle.acceptedReceipt,
+          command: 'readComposerReceipt',
+        );
+        if (receipt != null) return _acpComposerReceiptFromFrb(receipt);
+      } catch (_) {
+        // Keep the original uncertainty (and its diagnostic) if the read fails.
+      }
+      Error.throwWithStackTrace(error, stack);
     } finally {
       _dispose();
     }

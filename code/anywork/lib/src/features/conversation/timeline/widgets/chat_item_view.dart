@@ -404,6 +404,13 @@ class _ChatItemViewState extends State<ChatItemView> {
         rawRecord: rawRecord,
       );
     }
+    if (summary.cancellation?.causeKind == 'userRequested') {
+      return _disclosure(
+        Icons.stop_circle_outlined,
+        context.l10n.timelineTurnStopped,
+        [rawRecord],
+      );
+    }
     final title = switch (state) {
       'completed' => context.l10n.timelineTurnCompleted,
       'cancelled' || 'interrupted' => localizedTurnCancellationCause(

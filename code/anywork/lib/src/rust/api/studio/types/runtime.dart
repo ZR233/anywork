@@ -112,15 +112,18 @@ class BridgeAgentExecution {
   final String id;
   final BridgeAgentExecutionPhase phase;
   final String? turnId;
+  final bool followupPending;
 
   const BridgeAgentExecution({
     required this.id,
     required this.phase,
     this.turnId,
+    required this.followupPending,
   });
 
   @override
-  int get hashCode => id.hashCode ^ phase.hashCode ^ turnId.hashCode;
+  int get hashCode =>
+      id.hashCode ^ phase.hashCode ^ turnId.hashCode ^ followupPending.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -129,7 +132,8 @@ class BridgeAgentExecution {
           runtimeType == other.runtimeType &&
           id == other.id &&
           phase == other.phase &&
-          turnId == other.turnId;
+          turnId == other.turnId &&
+          followupPending == other.followupPending;
 }
 
 enum BridgeAgentExecutionPhase {

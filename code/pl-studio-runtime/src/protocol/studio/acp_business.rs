@@ -335,11 +335,21 @@ pub enum AcpHostInteractionAnswer {
 pub struct AcpCompletedRun {
     pub run: AcpRunId,
     pub completion_sequence: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_stop: Option<AcpLocalStop>,
     #[schema(value_type = Object)]
     pub result: Result<PromptResponse, AcpBusinessFailure>,
     pub summary: String,
     pub truncated: bool,
     pub text_performance: Option<AcpTextPerformance>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpLocalStop {
+    User,
+    Replacement,
+    Closing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -448,6 +458,10 @@ pub enum AcpSessionEvent {
     HostPromptStarted {
         run: AcpRunId,
     },
+    RunStopping {
+        run: AcpRunId,
+        stopping: bool,
+    },
 }
 
 /// Thin transport framing around one admitted open, its owner result and original observation.
@@ -467,6 +481,8 @@ pub enum AcpSessionFrame {
         /// Active SDK run at the same cut as the reattached observation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active_run: Option<AcpRunId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopping_run: Option<AcpRunId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         info_snapshot: Option<Box<AcpSessionInfoSnapshot>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -496,6 +512,8 @@ pub struct AcpBusinessSnapshot {
     #[schema(value_type = Option<serde_json::Value>)]
     pub modes: Option<SessionModeState>,
     pub active_run: Option<AcpRunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopping_run: Option<AcpRunId>,
     pub last_completed: Option<AcpCompletedRun>,
     pub observation_gap: Option<AcpObservationGap>,
     pub auth_methods: Vec<super::AcpAuthMethod>,

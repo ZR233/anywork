@@ -101,6 +101,8 @@ Future<BridgeAcpBusinessClose> closeAcpSession({
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeAcpPreparedComposer>>
 abstract class BridgeAcpPreparedComposer implements RustOpaqueInterface {
+  Future<BridgeAcpComposerReceipt?> acceptedReceipt();
+
   Future<bool> cancel();
 
   Future<BridgeAcpComposerReceipt> submit({

@@ -55,6 +55,7 @@ pub(super) fn project_execution(snapshot: &ThreadSnapshot) -> Option<crate::Agen
             },
             execution.turn_id.clone(),
         )
+        .with_followup_pending(snapshot.execution_followup_pending)
     })
 }
 

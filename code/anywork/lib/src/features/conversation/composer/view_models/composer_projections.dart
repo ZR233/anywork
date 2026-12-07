@@ -17,9 +17,8 @@ import '../../interactions/state/interaction_payload.dart';
 import '../state/composer_view_state.dart';
 
 final class ComposerProjections {
-  const ComposerProjections(this.ref, this.queuedStopStartedAtMs);
+  const ComposerProjections(this.ref);
   final Ref ref;
-  final int? queuedStopStartedAtMs;
 
   StartPageComposerViewState start(String workspaceId) {
     final sessionDraft = ref.watch(startSessionControllerProvider);
@@ -121,9 +120,6 @@ final class ComposerProjections {
       continuation: session.runtime?.continuation,
       stopCommand: stopCommand,
       continueCommand: continueCommand,
-      queuedStopStartedAtMs: stopCommand?.startedAtMs == queuedStopStartedAtMs
-          ? queuedStopStartedAtMs
-          : null,
       saveBlocked:
           storage != null && (storage.hasFault || storage.resumeRequired),
       recoveryIssue: recoveryBlocker,

@@ -126,6 +126,7 @@ final class AcpConversationState {
     this.configPending = false,
     this.sendPending = false,
     this.activeRun,
+    this.stoppingRun,
     this.lastCompleted,
     this.error,
     this.configError,
@@ -171,6 +172,7 @@ final class AcpConversationState {
   final bool configPending;
   final bool sendPending;
   final AcpRunIdView? activeRun;
+  final AcpRunIdView? stoppingRun;
   final AcpCompletedRunView? lastCompleted;
   final Object? error;
   final Object? configError;
@@ -284,6 +286,7 @@ final class AcpConversationSession {
   _AcpPendingSend? _pendingSend;
   bool get _sendPending => _pendingSend != null;
   AcpRunIdView? _activeRun;
+  AcpRunIdView? _stoppingRun;
   // The ordered stream may still be delivering a host prompt's updates after
   // the receipt for a later user prompt has arrived.
   AcpRunIdView? _observedHostRun;
@@ -343,6 +346,7 @@ final class AcpConversationSession {
     configPending: _configPending,
     sendPending: _sendPending,
     activeRun: _activeRun,
+    stoppingRun: _stoppingRun,
     lastCompleted: _lastCompleted,
     error: _error,
     configError: _configError,
@@ -416,6 +420,7 @@ final class AcpConversationSession {
             :final hasObservation,
             :final historyIncomplete,
             :final activeRun,
+            :final stoppingRun,
             :final infoSnapshot,
             :final workflowState,
             :final activeSkills,
@@ -424,6 +429,7 @@ final class AcpConversationSession {
             _target = target;
             _hasObservation = hasObservation;
             _activeRun = activeRun;
+            _stoppingRun = stoppingRun;
             final sameInstance = target == _previousTarget;
             // One real terminal fact survives observation handoff only within
             // the exact product instance. Live run/responders come from Accepted.
@@ -579,6 +585,18 @@ final class AcpConversationSession {
       case AcpHostPromptStartedEventView(:final run):
         _observedHostRun = run;
         if (_canActivateRun(run)) _activeRun = run;
+      case AcpRunStoppingEventView(:final run, :final stopping):
+        // Accepted frames qualify the product member; run IDs independently name
+        // the SDK instance within this observation.
+        if (stopping &&
+            !_isStaleRun(run, _stoppingRun) &&
+            !_isStaleRun(run, _activeRun) &&
+            !_isStaleRun(run, _lastCompleted?.run)) {
+          _stoppingRun = run;
+          if (_activeRun == run) _permissions = const [];
+        } else if (!stopping && _stoppingRun == run) {
+          _stoppingRun = null;
+        }
       case AcpCompletedEventView(:final completed):
         final run = completed.run;
         final isHostPrompt = _observedHostRun == run;
@@ -909,9 +927,23 @@ final class AcpConversationSession {
   /// Cancels the exact operation in this owner, including one awaiting prepare.
   Future<bool> cancelComposer(String operationId) async {
     final operation = _composerOperations[operationId];
-    if (operation == null || operation._receipt != null) return false;
-    final confirmed = await operation.cancel();
-    if (!confirmed || operation._receipt != null) return false;
+    if (operation == null) return false;
+    final confirmed = operation._receipt == null && await operation.cancel();
+    if (!confirmed || operation._receipt != null) {
+      // Publication can win the stop race. Only this operation's receipt may
+      // authorize a stop of the successor, never an arbitrary newer active run.
+      final receipt =
+          operation._receipt ??
+          await operation.result.future.then<AcpComposerReceipt?>(
+            (receipt) => receipt,
+            onError: (Object _) => null,
+          );
+      final run = receipt?.run;
+      if (run != null && (_activeRun == run || _stoppingRun == run)) {
+        await _interruptRun(run);
+      }
+      return false;
+    }
     if (operation.result.isCompleted &&
         identical(_composerOperations[operationId], operation)) {
       _removeComposer(operationId, operation);
@@ -944,7 +976,7 @@ final class AcpConversationSession {
       operationId: operationId,
       text: text,
       attachments: attachments,
-      expectedActiveRun: _activeRun,
+      expectedActiveRun: _activeRun ?? _stoppingRun,
     );
     final operation = _ComposerPresentation(request);
     // Both ownership and the shared completion exist before publication can reenter.
@@ -1269,22 +1301,19 @@ final class AcpConversationSession {
   }
 
   Future<void> interrupt() async {
-    final target = _requireTarget();
-    final run = _activeRun;
-    final generation = _sendGeneration;
+    final run = _activeRun ?? _stoppingRun;
     if (run == null) {
       throw AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.notReady,
         message: 'No qualified ACP run is available to interrupt',
       );
     }
+    await _interruptRun(run);
+  }
+
+  Future<void> _interruptRun(AcpRunIdView run) async {
+    final target = _requireTarget();
     await _client.interrupt(AcpInterruptRequestView(target: target, run: run));
-    if (!_disposing &&
-        generation == _sendGeneration &&
-        (_activeRun ?? _lastCompleted?.run) == run) {
-      _permissions = const [];
-      _publish();
-    }
   }
 
   Future<AcpBusinessCloseView> closeMember() async {

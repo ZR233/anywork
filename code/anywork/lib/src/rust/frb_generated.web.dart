@@ -682,6 +682,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_acp_local_detection_snapshot(dynamic raw);
 
   @protected
+  BridgeAcpLocalStop dco_decode_box_autoadd_bridge_acp_local_stop(dynamic raw);
+
+  @protected
   BridgeAcpMetaField dco_decode_box_autoadd_bridge_acp_meta_field(dynamic raw);
 
   @protected
@@ -2275,6 +2278,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpLocalDetectionState dco_decode_bridge_acp_local_detection_state(
     dynamic raw,
   );
+
+  @protected
+  BridgeAcpLocalStop dco_decode_bridge_acp_local_stop(dynamic raw);
 
   @protected
   BridgeAcpMemberCloseFailure dco_decode_bridge_acp_member_close_failure(
@@ -4999,6 +5005,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpComposerReceipt?
+  dco_decode_opt_box_autoadd_bridge_acp_composer_receipt(dynamic raw);
+
+  @protected
   BridgeAcpConfigCategory?
   dco_decode_opt_box_autoadd_bridge_acp_config_category(dynamic raw);
 
@@ -5043,6 +5053,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeAcpLatestTurnHostState?
   dco_decode_opt_box_autoadd_bridge_acp_latest_turn_host_state(dynamic raw);
+
+  @protected
+  BridgeAcpLocalStop? dco_decode_opt_box_autoadd_bridge_acp_local_stop(
+    dynamic raw,
+  );
 
   @protected
   BridgeAcpModeId? dco_decode_opt_box_autoadd_bridge_acp_mode_id(dynamic raw);
@@ -6331,6 +6346,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeAcpLocalDetectionSnapshot
   sse_decode_box_autoadd_bridge_acp_local_detection_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpLocalStop sse_decode_box_autoadd_bridge_acp_local_stop(
     SseDeserializer deserializer,
   );
 
@@ -8376,6 +8396,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpLocalDetectionState sse_decode_bridge_acp_local_detection_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpLocalStop sse_decode_bridge_acp_local_stop(
     SseDeserializer deserializer,
   );
 
@@ -11832,6 +11857,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpComposerReceipt?
+  sse_decode_opt_box_autoadd_bridge_acp_composer_receipt(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpConfigCategory?
   sse_decode_opt_box_autoadd_bridge_acp_config_category(
     SseDeserializer deserializer,
@@ -11890,6 +11921,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeAcpLatestTurnHostState?
   sse_decode_opt_box_autoadd_bridge_acp_latest_turn_host_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpLocalStop? sse_decode_opt_box_autoadd_bridge_acp_local_stop(
     SseDeserializer deserializer,
   );
 
@@ -13453,6 +13489,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_acp_local_detection_snapshot(
     BridgeAcpLocalDetectionSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_acp_local_stop(
+    BridgeAcpLocalStop self,
     SseSerializer serializer,
   );
 
@@ -15787,6 +15829,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_acp_local_detection_state(
     BridgeAcpLocalDetectionState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_local_stop(
+    BridgeAcpLocalStop self,
     SseSerializer serializer,
   );
 
@@ -19976,6 +20024,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_composer_receipt(
+    BridgeAcpComposerReceipt? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bridge_acp_config_category(
     BridgeAcpConfigCategory? self,
     SseSerializer serializer,
@@ -20038,6 +20092,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_acp_latest_turn_host_state(
     BridgeAcpLatestTurnHostState? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_local_stop(
+    BridgeAcpLocalStop? self,
     SseSerializer serializer,
   );
 

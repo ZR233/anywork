@@ -292,6 +292,11 @@ fn completed(v: p::AcpCompletedRun) -> R<BridgeAcpCompletedRun> {
     Ok(BridgeAcpCompletedRun {
         run: v.run.into(),
         completion_sequence: v.completion_sequence,
+        local_stop: v.local_stop.map(|reason| match reason {
+            p::AcpLocalStop::User => BridgeAcpLocalStop::User,
+            p::AcpLocalStop::Replacement => BridgeAcpLocalStop::Replacement,
+            p::AcpLocalStop::Closing => BridgeAcpLocalStop::Closing,
+        }),
         result: match v.result {
             Ok(v) => BridgeAcpPromptResult::Succeeded {
                 response: prompt_response(v)?,
@@ -338,6 +343,7 @@ pub(crate) fn snapshot(v: p::AcpBusinessSnapshot) -> R<BridgeAcpBusinessSnapshot
             .transpose()?,
         modes: v.modes.map(config::modes).transpose()?,
         active_run: v.active_run.map(Into::into),
+        stopping_run: v.stopping_run.map(Into::into),
         last_completed: v.last_completed.map(completed).transpose()?,
         observation_gap: v.observation_gap.map(gap),
         auth_methods: v
@@ -408,6 +414,7 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
             has_observation,
             history_incomplete,
             active_run,
+            stopping_run,
             info_snapshot: info,
             workflow_state: ws,
             active_skills,
@@ -416,6 +423,7 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
             has_observation,
             history_incomplete,
             active_run: active_run.map(Into::into),
+            stopping_run: stopping_run.map(Into::into),
             info_snapshot: info.map(|v| Box::new(info_snapshot(*v))),
             workflow_state: ws.map(|v| Box::new(workflow_state(*v))),
             active_skills,
@@ -522,6 +530,12 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
                     BridgeAcpSessionEvent::ActiveSkillsUpdated { active_skills }
                 }
                 p::AcpSessionEvent::Gap { gap: v } => BridgeAcpSessionEvent::Gap { gap: gap(v) },
+                p::AcpSessionEvent::RunStopping { run, stopping } => {
+                    BridgeAcpSessionEvent::RunStopping {
+                        run: run.into(),
+                        stopping,
+                    }
+                }
                 p::AcpSessionEvent::HostPromptStarted { run: v } => {
                     BridgeAcpSessionEvent::HostPromptStarted { run: v.into() }
                 }

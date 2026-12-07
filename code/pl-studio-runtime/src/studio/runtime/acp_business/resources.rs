@@ -746,9 +746,14 @@ impl AcpResources {
         use pl_acp::session::Error;
         self.session()
             .map_err(|_| Error::NotReady)?
-            .interrupt(run)
-            .await?;
-        stop_external_run_scope(self.program_owner.get().cloned(), run).await
+            .interrupt_with_cleanup(
+                run,
+                Some(Box::pin(stop_external_run_scope(
+                    self.program_owner.get().cloned(),
+                    run,
+                ))),
+            )
+            .await
     }
 
     pub(super) fn replacement_options(

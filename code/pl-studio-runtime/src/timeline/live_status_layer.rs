@@ -58,7 +58,10 @@ struct State {
     stream_started_at_ms: Option<i64>,
     stream_dirty: bool,
     turn_active: bool,
-    stopping: bool,
+    execution: Option<any_agent::thread::ActiveExecution>,
+    owner_activity_observed: bool,
+    ended_executions: std::collections::VecDeque<String>,
+    stopped_turns: std::collections::VecDeque<String>,
     // A question boundary clears the working container before its Program completes.
 }
 
@@ -106,8 +109,13 @@ impl State {
         self.enter_working(now_ms);
     }
 
+    fn stopping(&self) -> bool {
+        self.execution
+            .as_ref()
+            .is_some_and(|run| run.phase == ExecutionPhase::Stopping)
+    }
+
     fn enter_stopping(&mut self, now_ms: i64) {
-        self.stopping = true;
         self.clear_working_container();
         self.clear_stream_buffer();
         let started = match self.phase {
@@ -124,7 +132,6 @@ impl State {
         self.clear_working_container();
         self.clear_stream_buffer();
         self.turn_active = false;
-        self.stopping = false;
     }
 
     fn upsert_work_member(&mut self, member: WorkGroupMember) {
@@ -436,47 +443,72 @@ impl LiveStatusDataLayer {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now_ms = now_millis();
 
-        if let CoreLiveEvent::RunActivity { execution } = event {
-            return match execution {
-                Some(exec) if exec.phase == ExecutionPhase::Stopping => {
-                    let already_stopping = state.stopping
-                        && matches!(state.phase, Some(LiveStatusPhase::Stopping { .. }));
-                    state.turn_active = true;
-                    state.enter_stopping(now_ms);
-                    if already_stopping {
-                        None
-                    } else {
-                        state.revision += 1;
-                        Some(state.snapshot())
-                    }
+        match event {
+            CoreLiveEvent::RunActivity {
+                execution: Some(exec),
+            } => {
+                state.owner_activity_observed = true;
+                if state.ended_executions.contains(&exec.id) {
+                    return None;
                 }
-                Some(_) => {
-                    if state.stopping {
+                let same = state
+                    .execution
+                    .as_ref()
+                    .is_some_and(|current| current.id == exec.id);
+                if same && state.stopping() && exec.phase != ExecutionPhase::Stopping {
+                    return None;
+                }
+                let already_stopping = same && state.stopping();
+                state.execution = Some(exec.clone());
+                state.turn_active = true;
+                if exec.phase == ExecutionPhase::Stopping {
+                    if already_stopping {
                         return None;
                     }
-                    state.turn_active = true;
-                    if matches!(state.current_phase(), LiveStatusPhase::Idle) {
-                        state.enter_fresh_working(now_ms);
-                        state.revision += 1;
-                        return Some(state.snapshot());
-                    }
-                    None
+                    state.enter_stopping(now_ms);
+                } else if !same || matches!(state.current_phase(), LiveStatusPhase::Idle) {
+                    state.clear_stream_buffer();
+                    state.enter_fresh_working(now_ms);
+                } else {
+                    return None;
                 }
-                None => {
-                    if !matches!(state.current_phase(), LiveStatusPhase::Idle)
-                        || state.turn_active
-                        || state.stopping
-                    {
-                        state.enter_idle();
-                        state.revision += 1;
-                        return Some(state.snapshot());
-                    }
-                    None
+                state.revision += 1;
+                return Some(state.snapshot());
+            }
+            // An empty baseline is not evidence that a currently tracked execution ended.
+            CoreLiveEvent::RunActivity { execution: None } => {
+                state.owner_activity_observed = true;
+                return None;
+            }
+            CoreLiveEvent::ExecutionEnded { execution_id } => {
+                if !state
+                    .execution
+                    .as_ref()
+                    .is_some_and(|run| &run.id == execution_id)
+                {
+                    return None;
                 }
-            };
+                let run = state.execution.take().expect("matched live execution");
+                if run.phase == ExecutionPhase::Stopping
+                    && let Some(turn_id) = run.turn_id
+                {
+                    state.stopped_turns.push_back(turn_id);
+                    if state.stopped_turns.len() > 32 {
+                        state.stopped_turns.pop_front();
+                    }
+                }
+                state.ended_executions.push_back(run.id);
+                if state.ended_executions.len() > 32 {
+                    state.ended_executions.pop_front();
+                }
+                state.enter_idle();
+                state.revision += 1;
+                return Some(state.snapshot());
+            }
+            _ => {}
         }
 
-        if state.stopping {
+        if state.stopping() {
             return None;
         }
 
@@ -731,7 +763,9 @@ impl LiveStatusDataLayer {
                 }
                 None
             }
-            CoreLiveEvent::RunActivity { .. } => unreachable!(),
+            CoreLiveEvent::RunActivity { .. } | CoreLiveEvent::ExecutionEnded { .. } => {
+                unreachable!()
+            }
         }
     }
 
@@ -741,7 +775,7 @@ impl LiveStatusDataLayer {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.stopping {
+        if state.stopping() {
             state.stream_dirty = false;
             state.reasoning_dirty = false;
             return None;
@@ -787,10 +821,36 @@ impl LiveStatusDataLayer {
             .or(Some(record.recorded_at))
             .unwrap_or_else(now_millis);
 
-        // 1. Hidden lifecycle events own turn boundaries.
+        if record
+            .turn_id
+            .as_ref()
+            .is_some_and(|turn| state.stopped_turns.contains(turn))
+        {
+            return None;
+        }
+        // A physical execution ends only after the owner has finished its cleanup. History may
+        // be delivered much later or seal a Turn before its execution relinquishes the scope.
+        if let Some(execution) = &state.execution {
+            if matches!(
+                record.kind,
+                HistoryEventKind::TurnStarted
+                    | HistoryEventKind::TurnEnded
+                    | HistoryEventKind::RunEnded
+                    | HistoryEventKind::TurnReceiptRecorded
+            ) {
+                return None;
+            }
+            if let (Some(current), Some(turn)) = (&execution.turn_id, &record.turn_id)
+                && current != turn
+                && record.timeline_role != HistoryTimelineRole::Work
+            {
+                return None;
+            }
+        }
+        // 1. Hidden lifecycle events own turn boundaries when no live execution was observed.
         match &record.kind {
             HistoryEventKind::TurnStarted => {
-                if state.stopping {
+                if state.owner_activity_observed {
                     return None;
                 }
                 state.turn_active = true;
@@ -804,7 +864,7 @@ impl LiveStatusDataLayer {
             HistoryEventKind::TurnEnded | HistoryEventKind::RunEnded => {
                 if matches!(state.current_phase(), LiveStatusPhase::Idle)
                     && !state.turn_active
-                    && !state.stopping
+                    && !state.stopping()
                 {
                     return None;
                 }
@@ -812,38 +872,10 @@ impl LiveStatusDataLayer {
                 state.revision += 1;
                 return Some(state.snapshot());
             }
-            HistoryEventKind::StepPreempted => {
-                if state.stopping {
-                    return None;
-                }
-                let needs_reset = !state.working_items.is_empty()
-                    || state.reasoning_preview.is_some()
-                    || !state.reasoning_buffers.is_empty()
-                    || !state.stream_text.is_empty()
-                    || state.stream_attempt_id.is_some()
-                    || state.stream_dirty
-                    || state.reasoning_dirty
-                    || !matches!(state.current_phase(), LiveStatusPhase::Working { .. });
-                state.clear_stream_buffer();
-                if state.turn_active {
-                    if needs_reset {
-                        state.enter_fresh_working(now_ms);
-                        state.revision += 1;
-                        return Some(state.snapshot());
-                    }
-                    return None;
-                }
-                if !matches!(state.current_phase(), LiveStatusPhase::Idle) {
-                    state.enter_idle();
-                    state.revision += 1;
-                    return Some(state.snapshot());
-                }
-                return None;
-            }
             _ => {}
         }
 
-        if state.stopping {
+        if state.stopping() {
             return None;
         }
 
@@ -951,6 +983,10 @@ impl LiveStatusDataLayer {
                 // Any Boundary item naturally segments the current work group.
                 match &record.kind {
                     HistoryEventKind::InputAccepted | HistoryEventKind::InboxMessageReceived => {
+                        if state.owner_activity_observed {
+                            // An insertion does not interrupt the model stream already in progress.
+                            return None;
+                        }
                         state.turn_active = true;
                         state.clear_stream_buffer();
                         let keep_empty_working = matches!(

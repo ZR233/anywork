@@ -119,6 +119,7 @@ impl MetaEventBus {
                                 // Only the ordered history handoff may admit durable facts. After
                                 // a lag, a broadcast commit could otherwise overtake its backlog.
                                 if let CoreEvent::Live(event) = event
+                                    && current_live_source(event, &batch.view)
                                     && tx.send(BusInput::Event(event.clone())).await.is_err()
                                 {
                                     return;
@@ -184,19 +185,19 @@ impl MetaEventBus {
     ) {
         let terminal = turn.is_some_and(|turn| turn.state != any_agent::thread::TurnState::Running);
         let started = turn.is_some_and(|turn| turn.state == any_agent::thread::TurnState::Running);
-        if started {
-            self.observe_turn(HistoryEventKind::TurnStarted, recorded_at);
+        if let Some(turn) = turn.filter(|_| started) {
+            self.observe_turn(HistoryEventKind::TurnStarted, &turn.turn_id, recorded_at);
         }
         self.observe_events(events);
-        if terminal {
-            self.observe_turn(HistoryEventKind::TurnEnded, recorded_at);
+        if let Some(turn) = turn.filter(|_| terminal) {
+            self.observe_turn(HistoryEventKind::TurnEnded, &turn.turn_id, recorded_at);
         }
     }
 
-    fn observe_turn(&self, kind: HistoryEventKind, recorded_at: i64) {
-        let record =
-            HistoryEvent::new("", kind, HistoryTimelineRole::Hidden, recorded_at).to_record();
-        self.observe_record(&record);
+    fn observe_turn(&self, kind: HistoryEventKind, turn_id: &str, recorded_at: i64) {
+        let mut event = HistoryEvent::new("", kind, HistoryTimelineRole::Hidden, recorded_at);
+        event.turn_id = Some(turn_id.to_owned());
+        self.observe_record(&event.to_record());
     }
 
     fn observe_events(&self, events: &[HistoryEvent]) {
@@ -226,6 +227,26 @@ impl MetaEventBus {
         self.inner.tasks.close();
         self.inner.tasks.wait().await;
     }
+}
+
+/// Model callbacks are attempt-scoped. A queued delta can outlive its attempt but cannot
+/// describe a different foreground execution. Tool progress remains independently scoped.
+fn current_live_source(event: &CoreLiveEvent, view: &any_agent::thread::ThreadSnapshot) -> bool {
+    let attempt_id = match event {
+        CoreLiveEvent::TextStreamStarted { attempt_id, .. }
+        | CoreLiveEvent::TextStreamDelta { attempt_id, .. }
+        | CoreLiveEvent::TextStreamEnded { attempt_id, .. }
+        | CoreLiveEvent::ReasoningDelta { attempt_id, .. }
+        | CoreLiveEvent::ModelRecovery { attempt_id, .. }
+        | CoreLiveEvent::ModelRecoveryCleared { attempt_id } => attempt_id,
+        _ => return true,
+    };
+    let Some(turn_id) = view.execution.as_ref().and_then(|run| run.turn_id.as_ref()) else {
+        return false;
+    };
+    view.attempts
+        .iter()
+        .any(|attempt| &attempt.attempt_id == attempt_id && &attempt.turn_id == turn_id)
 }
 
 async fn run_serial_actor(

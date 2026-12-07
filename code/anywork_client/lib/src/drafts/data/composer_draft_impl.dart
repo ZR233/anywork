@@ -113,14 +113,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   Future<void>? _closing;
   DraftStamp? _unknownStamp;
   DirectoryObservation<ThreadMetadataFrame>? _metadata;
-  // The frozen unknown input stays sealed. A different input needs either a
-  // new product instance or a later real completion for the original target.
+  // Unverified input stays sealed by its own operation identity, not by later runs.
   ({
     String operationId,
-    AcpSessionTargetView target,
-    AcpConversationSession owner,
-    AcpCompletedRunView? completionBeforeSend,
-    AcpRunIdView? runBeforeSend,
     DraftStamp stamp,
     String text,
     List<AttachmentRef> attachments,
@@ -495,43 +490,12 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   ) {
     final unknown = _acpUnknown;
     if (unknown == null) return;
-    final owner = _dependencies.acpSessions?.conversationForThread(threadId);
     final sameInput =
         unknown.stamp == inputStamp ||
         (unknown.text == text && _sameIds(unknown.attachments, attachments));
-    if (sameInput ||
-        (owner?.state.target == unknown.target &&
-            !owner!.canRecover &&
-            !_unknownAcpCompleted)) {
+    if (sameInput) {
       throw StateError('The previous ACP submission outcome is unknown');
     }
-  }
-
-  bool get _unknownAcpCompleted {
-    final unknown = _acpUnknown;
-    if (unknown == null) return false;
-    final before = unknown.completionBeforeSend;
-    final runBefore = unknown.runBeforeSend;
-    bool completedOn(AcpConversationSession? owner) {
-      if (owner?.state.target != unknown.target) return false;
-      final completed = owner!.state.lastCompleted;
-      if (completed == null || identical(completed, before)) return false;
-      // Stopping the old run is not evidence that the replacement was sent.
-      if (runBefore != null &&
-          (completed.run.instance != runBefore.instance ||
-              completed.run.sequence <= runBefore.sequence)) {
-        return false;
-      }
-      // Same-target reattachment changes the Dart owner, not run eligibility.
-      // Accepted snapshots do not hydrate lastCompleted; this is a real event.
-      return before == null ||
-          (completed.run.instance == before.run.instance &&
-              completed.run.sequence > before.run.sequence &&
-              completed.completionSequence > before.completionSequence);
-    }
-
-    return completedOn(unknown.owner) ||
-        completedOn(_dependencies.acpSessions?.conversationForThread(threadId));
   }
 
   Future<AcpConversationSession> _recoverAcp(
@@ -630,9 +594,6 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         value.observationEnded) {
       throw StateError('The ACP prompt target is unavailable or unresolved');
     }
-    if (_acpUnknown?.target == target && !_unknownAcpCompleted) {
-      throw StateError('The previous ACP submission outcome is unknown');
-    }
     if (value.configPending || value.configError != null || value.sendPending) {
       throw AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.busy,
@@ -646,10 +607,6 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     var accepted = false;
     var clear = false;
     var dispatched = false;
-    AcpSessionTargetView? dispatchedTarget;
-    AcpConversationSession? dispatchedOwner;
-    AcpCompletedRunView? completionBeforeSend;
-    AcpRunIdView? runBeforeSend;
     final frozenStamp = stamp;
     final generation = _generation;
     final text = state.draft;
@@ -698,11 +655,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         throw StateError('The ACP draft was discarded before dispatch');
       }
       dispatched = true;
-      dispatchedTarget = target;
-      dispatchedOwner = owner;
       _acpDispatchOwner = owner;
-      completionBeforeSend = owner.state.lastCompleted;
-      runBeforeSend = owner.state.activeRun;
       await owner.submitComposer(operationId.value, text, attachments);
       accepted = true;
       clear = !_closed && stamp == frozenStamp && _generation == generation;
@@ -717,13 +670,13 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         );
       }
     } catch (error) {
+      final cancelled =
+          (error is AcpBusinessFailureView &&
+              error.kind == AcpBusinessFailureKindView.cancelled) ||
+          (!dispatched && _cancelledInputs.contains(operationId?.value));
       if (dispatched && error is! AcpBusinessFailureView) {
         _acpUnknown = (
           operationId: operationId!.value,
-          target: dispatchedTarget!,
-          owner: dispatchedOwner!,
-          completionBeforeSend: completionBeforeSend,
-          runBeforeSend: runBeforeSend,
           stamp: frozenStamp,
           text: text,
           attachments: attachments,
@@ -731,14 +684,21 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       }
       if (!_closed && _generation == generation) {
         apply(
-          ComposerThreadState.failure(
-            error: error,
-            draft: state.draft,
-            attachments: state.attachments,
-            submissionRevision: state.submissionRevision,
-            attachmentGeneration: state.attachmentGeneration,
-            inputId: operationId?.value,
-          ),
+          cancelled
+              ? ComposerThreadState.idle(
+                  draft: state.draft,
+                  attachments: state.attachments,
+                  submissionRevision: state.submissionRevision,
+                  attachmentGeneration: state.attachmentGeneration,
+                )
+              : ComposerThreadState.failure(
+                  error: error,
+                  draft: state.draft,
+                  attachments: state.attachments,
+                  submissionRevision: state.submissionRevision,
+                  attachmentGeneration: state.attachmentGeneration,
+                  inputId: operationId?.value,
+                ),
         );
       }
     } finally {

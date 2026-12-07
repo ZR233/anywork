@@ -25,7 +25,6 @@ part 'composer_view_model.g.dart';
 /// One target-bound presentation owner, not a second draft or submission owner.
 @riverpod
 class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
-  int? _queuedStopStartedAtMs;
   int? _expiredStopStartedAtMs;
   final _submissionOperations = <String>{};
   final _submissionFailures = <String, Object>{};
@@ -35,7 +34,7 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
 
   @override
   FutureOr<ComposerViewState> build(ComposerTarget target) {
-    final projections = ComposerProjections(ref, _queuedStopStartedAtMs);
+    final projections = ComposerProjections(ref);
     final now = DateTime.now().millisecondsSinceEpoch;
     ComposerViewState result;
     switch (target) {
@@ -84,7 +83,6 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
             blocker: thread.canonicalBlocker,
             failure: thread.operationFailure,
             stopCommand: thread.stopCommand,
-            queuedStopStartedAtMs: thread.queuedStopStartedAtMs,
             inputCapabilities: model?.inputCapabilities ?? const [],
             nowMs:
                 _expiredStopStartedAtMs == thread.stopCommand?.startedAtMs &&
@@ -240,19 +238,14 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
 
   @override
   void stop(String expectedExecutionId) {
-    final current = _current?.thread;
     if (target case ThreadComposerTarget(:final threadId)) {
-      final commands = _client.threadCommands;
-      final previous = current?.stopCommand?.startedAtMs;
-      _run(() async {
-        final outcome = await commands.stop(
+      _run(
+        () => _client.threadCommands.stop(
           threadId,
           expectedExecutionId: expectedExecutionId,
-        );
-        if (!ref.mounted) return;
-        _queuedStopStartedAtMs = outcome is StopQueued ? previous : null;
-        ref.invalidateSelf();
-      }, ownerReportsFailure: true);
+        ),
+        ownerReportsFailure: true,
+      );
     }
   }
 

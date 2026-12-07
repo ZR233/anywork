@@ -26,6 +26,7 @@ pub struct AcpSessionOpen {
     pub completion: AcpSessionCompletion,
     pub history_incomplete: bool,
     pub active_run: Option<AcpRunId>,
+    pub stopping_run: Option<AcpRunId>,
     pub info_snapshot: Option<AcpSessionInfoSnapshot>,
     pub workflow_state: Option<AcpWorkflowStateSnapshot>,
     pub active_skills: Vec<String>,
@@ -1176,6 +1177,11 @@ async fn observe_resident(
         .and(snapshot.as_ref())
         .and_then(|snapshot| snapshot.active_run)
         .map(projection::run);
+    let stopping_run = observation
+        .as_ref()
+        .and(snapshot.as_ref())
+        .and_then(|snapshot| snapshot.stopping_run)
+        .map(projection::run);
     let history_incomplete = snapshot
         .as_ref()
         .is_some_and(|snapshot| snapshot.resumed_without_history);
@@ -1197,6 +1203,7 @@ async fn observe_resident(
         completion: acp.completion.clone(),
         history_incomplete,
         active_run,
+        stopping_run,
         info_snapshot,
         workflow_state,
         active_skills,

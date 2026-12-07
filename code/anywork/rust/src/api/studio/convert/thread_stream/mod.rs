@@ -385,6 +385,7 @@ pub(crate) fn runtime_snapshot(value: ThreadRuntimeSnapshot) -> BridgeThreadRunt
         workflow: value.workflow.map(workflow_runtime_snapshot),
         plan: value.plan.map(plan_runtime_snapshot),
         execution: value.execution.map(|execution| BridgeAgentExecution {
+            followup_pending: execution.followup_pending(),
             turn_id: execution.turn_id().map(str::to_owned),
             phase: match execution.phase() {
                 pl_studio_runtime::AgentExecutionPhase::Preparing => {

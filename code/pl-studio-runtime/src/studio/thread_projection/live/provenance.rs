@@ -305,33 +305,6 @@ fn lifecycle_audit_events(
             any_agent::thread::input::InputState::Pending => {}
         }
     }
-    // 1b. Soft step preemption audit meta-events (Hidden = 0).
-    for (index, preemption) in effect.step_preemptions.iter().enumerate() {
-        let event_id = format!("step-preempted:{run_str}:{}:{index}", effect.sequence);
-        let mut ev = HistoryEvent::new(
-            event_id,
-            HistoryEventKind::StepPreempted,
-            HistoryTimelineRole::Hidden,
-            recorded_at,
-        );
-        ev.occurred_at = Some(recorded_at);
-        ev.run_id = Some(run_str.clone());
-        ev.turn_id = Some(preemption.turn_id.clone());
-        ev.attempt_id = preemption.attempt_id.clone();
-        ev.entity_id = preemption.attempt_id.clone();
-        ev.payload_schema = "anywork.business/1".into();
-        ev.payload_json = serde_json::json!({
-            "factType": "step_preempted",
-            "turnId": preemption.turn_id,
-            "attemptId": preemption.attempt_id,
-            "phase": preemption.phase,
-            "triggerInputIds": preemption.trigger_input_ids,
-            "partialRecordId": preemption.partial_record_id,
-        })
-        .to_string();
-        events.push(ev);
-    }
-
     events
 }
 

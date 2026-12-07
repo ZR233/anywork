@@ -533,6 +533,20 @@ impl Owner {
             run.current_step_inputs = pending_input_ids.clone();
         }
         let mut frozen_input = messages;
+        if collect_pending
+            && let Some(record) = self
+                .active
+                .as_ref()
+                .and_then(|run| run.recovery_context.as_ref())
+            && !self
+                .state
+                .context
+                .records
+                .iter()
+                .any(|previous| previous.id == record.id)
+        {
+            frozen_input.push(record.clone());
+        }
         if !input.content.is_empty() {
             frozen_input.push(ContextRecord {
                 tool_data: Default::default(),
@@ -796,6 +810,14 @@ impl Owner {
             return Err(error);
         }
         drop((previous, previous_retry_plan, previous_claim));
+        if let Some(run) = self.active.as_mut()
+            && run
+                .recovery_context
+                .as_ref()
+                .is_some_and(|note| step.frozen_input.iter().any(|record| record.id == note.id))
+        {
+            run.recovery_context = None;
+        }
         step.tool_projection = tool_projection;
         let model = self.model.take().ok_or(ThreadError::ModelUnavailable)?;
         let available = model.is_available();

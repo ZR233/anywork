@@ -1907,7 +1907,7 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
         if items.is_empty() && reasoning_preview.is_none()
     ));
 
-    // Stopping latches until RunActivity(None) arrives.
+    // Stopping latches until ExecutionEnded arrives.
     let stopping = layer
         .on_live_event(&CoreLiveEvent::RunActivity {
             execution: Some(ActiveExecution {
@@ -1934,9 +1934,11 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
         LiveStatusPhase::Stopping { .. }
     ));
 
-    // RunActivity(None) resets Stopping -> Idle.
+    // ExecutionEnded resets Stopping -> Idle.
     let idle = layer
-        .on_live_event(&CoreLiveEvent::RunActivity { execution: None })
+        .on_live_event(&CoreLiveEvent::ExecutionEnded {
+            execution_id: "exec-1".into(),
+        })
         .unwrap();
     assert!(matches!(idle.phase, LiveStatusPhase::Idle));
 
@@ -1944,45 +1946,64 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
 }
 
 #[test]
-fn live_status_resets_streaming_text_to_working_on_step_preempted() {
+fn old_execution_settlement_cannot_clear_or_reopen_the_new_status() {
+    use any_agent::thread::{ActiveExecution, ExecutionPhase};
     let layer = LiveStatusDataLayer::new();
+    let activity = |id: &str, phase| CoreLiveEvent::RunActivity {
+        execution: Some(ActiveExecution {
+            id: id.into(),
+            phase,
+            turn_id: Some(format!("turn-{id}")),
+        }),
+    };
+    layer
+        .on_live_event(&activity("a", ExecutionPhase::Stopping))
+        .unwrap();
+    let end = CoreLiveEvent::ExecutionEnded {
+        execution_id: "a".into(),
+    };
     assert!(
         layer
-            .on_live_event(&CoreLiveEvent::ReasoningDelta {
-                attempt_id: "att-1".into(),
-                item_id: "reason-1".into(),
-                generation: 0,
-                text: "old reasoning summary".into(),
-                replace: false,
-                is_summary: true,
-            })
-            .is_some()
-    );
-    assert!(
-        layer
-            .on_live_event(&CoreLiveEvent::TextStreamStarted {
-                attempt_id: "att-1".into(),
-                item_id: "item-1".into(),
-                generation: 0,
-            })
-            .is_some()
-    );
-    assert!(
-        layer
-            .on_live_event(&CoreLiveEvent::TextStreamDelta {
-                attempt_id: "att-1".into(),
-                item_id: "item-1".into(),
-                generation: 0,
-                text: "partial delta".into(),
-                replace: false,
-            })
+            .on_live_event(&CoreLiveEvent::RunActivity { execution: None })
             .is_none()
     );
+    assert!(matches!(
+        layer.on_live_event(&end).unwrap().phase,
+        LiveStatusPhase::Idle
+    ));
+    layer
+        .on_live_event(&activity("b", ExecutionPhase::Running))
+        .unwrap();
+    let mut receipt = HistoryEvent::new(
+        "a:receipt",
+        HistoryEventKind::TurnReceiptRecorded,
+        HistoryTimelineRole::Boundary,
+        2_000,
+    );
+    receipt.turn_id = Some("turn-a".into());
+    assert!(layer.on_history_record(&receipt.to_record()).is_none());
+    assert!(layer.on_live_event(&end).is_none());
+    assert!(
+        layer
+            .on_live_event(&activity("a", ExecutionPhase::Stopping))
+            .is_none()
+    );
+    assert!(matches!(
+        layer.snapshot().phase,
+        LiveStatusPhase::Working { .. }
+    ));
+}
 
-    let mut record = crate::protocol::history::HistoryEventRecord {
+#[test]
+fn legacy_hidden_preemption_remains_readable_without_changing_live_phase() {
+    let layer = LiveStatusDataLayer::new();
+    let kind: HistoryEventKind = serde_json::from_str(r#""step_preempted""#).unwrap();
+    assert_eq!(kind, HistoryEventKind::Other("step_preempted".into()));
+    assert_eq!(serde_json::to_string(&kind).unwrap(), r#""step_preempted""#);
+    let record = crate::protocol::history::HistoryEventRecord {
         seq: 1,
         event_id: "step-preempted:1".into(),
-        kind: HistoryEventKind::StepPreempted,
+        kind,
         timeline_role: HistoryTimelineRole::Hidden,
         occurred_at: Some(2_000),
         recorded_at: 2_000,
@@ -2000,42 +2021,8 @@ fn live_status_resets_streaming_text_to_working_on_step_preempted() {
         payload_schema: "anywork.business/1".into(),
         payload_json: "{}".into(),
     };
-    let snapshot = layer
-        .on_history_record(&record)
-        .expect("StepPreempted should immediately transition StreamingText -> Working");
-    assert!(matches!(
-        &snapshot.phase,
-        LiveStatusPhase::Working {
-            items,
-            reasoning_preview: None,
-            ..
-        } if items.is_empty()
-    ));
-    assert!(
-        layer.flush_coalesced().is_none(),
-        "stale buffered stream_text must not re-emit StreamingText after preemption"
-    );
-
-    let stopping = layer
-        .on_live_event(&CoreLiveEvent::RunActivity {
-            execution: Some(any_agent::thread::ActiveExecution {
-                id: "exec-1".into(),
-                phase: any_agent::thread::ExecutionPhase::Stopping,
-                turn_id: Some("turn-1".into()),
-            }),
-        })
-        .expect("RunActivity(Stopping) should latch Stopping");
-    assert!(matches!(stopping.phase, LiveStatusPhase::Stopping { .. }));
-    assert!(
-        layer.on_history_record(&record).is_none(),
-        "StepPreempted must be ignored while Stopping is latched"
-    );
-
-    record.kind = HistoryEventKind::TurnEnded;
-    let idle = layer
-        .on_history_record(&record)
-        .expect("TurnEnded should transition Stopping -> Idle");
-    assert!(matches!(idle.phase, LiveStatusPhase::Idle));
+    assert!(layer.on_history_record(&record).is_none());
+    assert!(matches!(layer.snapshot().phase, LiveStatusPhase::Idle));
 }
 
 #[test]
@@ -2347,7 +2334,9 @@ fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> R
         other => panic!("expected Working, got {other:?}"),
     }
 
-    let ended = CoreLiveEvent::RunActivity { execution: None };
+    let ended = CoreLiveEvent::ExecutionEnded {
+        execution_id: "exec-1".into(),
+    };
     let late_progress = CoreLiveEvent::ToolProgress {
         task_id: "task-sed".into(),
         call_id: "call-sed".into(),

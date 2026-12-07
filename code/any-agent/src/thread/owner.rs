@@ -72,6 +72,7 @@ pub(super) struct Owner {
     pub(super) current_model_running: bool,
     pub(super) current_snapshot_missing: bool,
     pub(super) is_current_owner: bool,
+    pub(super) restored_continuation: Option<super::continuation::RestoredContinuation>,
     pub(super) current_saved_execution: Option<ActiveExecution>,
     pub(super) current_saved_lifecycle: Option<ThreadLifecycle>,
     pub(super) current_task_start_ordinal: u64,
@@ -105,6 +106,7 @@ pub(super) struct Owner {
     pub(super) permission_leases:
         std::collections::BTreeMap<String, crate::tool::opaque::ExecutionAuthority>,
     pub(super) stopping_turn: Option<String>,
+    pub(super) stopped_followup: Option<super::continuation::StoppedFollowup>,
     pub(super) turn_admission: Arc<admission::TurnAdmission>,
     /// 第一个原因生效时，旧执行可读取的 inbox 上界。
     pub(super) turn_admission_inbox_through: u64,
@@ -263,7 +265,10 @@ impl Owner {
     /// reconstructed from a restored Turn or counter. The legacy checkpoint ordinal is still
     /// advanced for its existing consumers, but grants no authority to address a new execution.
     /// Entering the real Turn only fills the Turn reference and moves the phase.
-    pub(super) fn begin_execution(&mut self) -> Result<(), ThreadError> {
+    pub(super) fn begin_execution(
+        &mut self,
+        reserved_id: Option<String>,
+    ) -> Result<(), ThreadError> {
         if self.state.execution.is_some() {
             return Ok(());
         }
@@ -274,7 +279,7 @@ impl Owner {
             .ok_or(ThreadError::RevisionExhausted)?;
         self.state.execution_sequence = sequence;
         self.state.execution = Some(ActiveExecution {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: reserved_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             phase: ExecutionPhase::Preparing,
             turn_id: None,
         });
@@ -290,6 +295,7 @@ impl Owner {
     /// Records that the owned execution really entered its Turn.
     pub(super) fn enter_running_execution(&mut self, turn_id: &str) {
         let changed = match self.state.execution.as_mut() {
+            Some(execution) if execution.phase == ExecutionPhase::Stopping => false,
             Some(execution) if execution.turn_id.is_none() => {
                 execution.turn_id = Some(turn_id.to_owned());
                 execution.phase = ExecutionPhase::Running;
@@ -356,20 +362,27 @@ impl Owner {
         self.finish_execution_with_emit(turn_id, true);
     }
 
-    pub(super) fn finish_execution_with_emit(&mut self, turn_id: &str, emit: bool) {
+    pub(super) fn finish_execution_with_emit(
+        &mut self,
+        turn_id: &str,
+        emit: bool,
+    ) -> Option<String> {
         let owned = self.state.execution.as_ref().is_some_and(|execution| {
             execution.turn_id.is_none() || execution.turn_id.as_deref() == Some(turn_id)
         });
-        if owned {
-            self.state.execution = None;
+        let ended = owned.then(|| self.state.execution.take().expect("owned execution").id);
+        if let Some(execution_id) = &ended {
             if emit {
                 self.event_bus.emit(events::CoreEvent::Live(
-                    events::CoreLiveEvent::RunActivity { execution: None },
+                    events::CoreLiveEvent::ExecutionEnded {
+                        execution_id: execution_id.clone(),
+                    },
                 ));
                 self.publish_snapshot();
             }
             self.settle_drain_waiters();
         }
+        ended
     }
 
     /// Leaves owed work behind as a durable point before a close has to cut it.
@@ -379,7 +392,20 @@ impl Owner {
     /// of the same checkpoint boundary as the close, so the final saved state says what was still
     /// owed; it is never a reason to start anything by itself.
     pub(super) fn form_host_shutdown(&mut self) {
-        if self.driver_mode.is_external() {
+        // Closing an already-paused Thread, including one still draining from the user's
+        // stop, does not mean the host interrupted the user's work.
+        if self.driver_mode.is_external()
+            || (self
+                .state
+                .continuation
+                .as_ref()
+                .is_some_and(|point| point.reason == Some(ContinuationReason::UserStop))
+                && self
+                    .state
+                    .execution
+                    .as_ref()
+                    .is_none_or(|run| run.phase == ExecutionPhase::Stopping))
+        {
             return;
         }
         let source_turn = self
@@ -440,12 +466,13 @@ impl Owner {
                 tokio::task::yield_now().await;
                 continue;
             }
+            let stop_settled = self.continuation_ready();
             self.settle_drain_waiters();
             let ready = if self.lifecycle.is_closing() {
                 self.advance_close()
             } else {
                 self.install_ready_bundle();
-                if self.driver_mode.is_external() {
+                if self.driver_mode.is_external() || !stop_settled {
                     Ok(false)
                 } else {
                     self.start_immediate_work()
@@ -643,7 +670,7 @@ impl Owner {
                 command,
                 UserCommand::CurrentResume { .. }
                     | UserCommand::Turn(_, _)
-                    | UserCommand::Resume(_, _, _)
+                    | UserCommand::Resume(_, _, _, _)
                     | UserCommand::ContinueMessage(_, _, _, _)
                     | UserCommand::SubmitInput(_, _, _)
                     | UserCommand::DrivePending(_, _)
@@ -717,8 +744,8 @@ impl Owner {
             UserCommand::ContinueMessage(message, options, receipt, reply) => {
                 let _ = reply.send(self.continue_message(message, options, receipt.as_deref()));
             }
-            UserCommand::Resume(request, options, reply) => {
-                let _ = reply.send(self.resume(request, options));
+            UserCommand::Resume(request, options, saved_epoch, reply) => {
+                let _ = reply.send(self.resume(request, options, saved_epoch));
             }
             UserCommand::InterruptTurn { expected, reply } => {
                 let running_turn = self
@@ -747,29 +774,7 @@ impl Owner {
                 let _ = reply.send(result);
             }
             UserCommand::InterruptExecution { expected, reply } => {
-                let current = self.state.execution.clone();
-                let result = match current {
-                    Some(execution) if execution.id == expected => {
-                        let turn_id = execution.turn_id.clone();
-                        self.note_execution_phase(ExecutionPhase::Stopping);
-                        self.pause_execution();
-                        let source = turn_id
-                            .as_ref()
-                            .map_or_else(|| "execution".to_owned(), |id| format!("turn:{id}"));
-                        self.form_continuation(
-                            ContinuationReason::UserStop,
-                            turn_id.clone(),
-                            &source,
-                        );
-                        let tasks = turn_id.as_ref().map_or(Ok(()), |turn_id| {
-                            self.stopping_turn = Some(turn_id.clone());
-                            self.cancel_turn_tasks(turn_id)
-                        });
-                        let cancelled = self.interrupt.interrupt();
-                        self.publish().and(tasks).map(|()| cancelled)
-                    }
-                    Some(_) | None => Err(ThreadError::InvalidIdentity),
-                };
+                let result = self.interrupt_execution(&expected);
                 let _ = reply.send(result);
             }
             UserCommand::CancelExecution { expected, reply } => {
@@ -1364,6 +1369,7 @@ impl Owner {
         let live_measurement_withdrawn = self.stopping_turn.is_some()
             || self.interrupt.is_closing()
             || self.interrupt.active_cancelled();
+        snapshot.execution_followup_pending = self.stopped_followup.is_some();
         snapshot.model_progress = self
             .model_progress
             .as_ref()
@@ -1538,7 +1544,6 @@ impl Owner {
                 auxiliary_settlements: self.auxiliary_settlements.take(),
             },
             std::mem::take(&mut self.pending_context_compactions).into(),
-            Arc::from([]),
         ) else {
             self.pending_output_claim = None;
             return Ok(());

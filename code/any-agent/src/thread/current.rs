@@ -622,11 +622,37 @@ impl ThreadCurrent {
         Ok(())
     }
 
+    /// The continuation basis visible from this exact saved checkpoint, without activation.
+    pub fn recovery_continuation(&self) -> Option<ContinuationPoint> {
+        self.state.continuation.clone().or_else(|| {
+            (self.state.execution.is_some()
+                || self.model_call.is_some()
+                || self.state.inputs.iter().any(|input| {
+                    input.input.purpose.is_message()
+                        && input.state == super::input::InputState::Pending
+                }))
+            .then(|| {
+                let mut point = ContinuationPoint::new(
+                    self.snapshot_revision,
+                    &self.saved_runtime_epoch.to_string(),
+                    self.state
+                        .execution
+                        .as_ref()
+                        .and_then(|e| e.turn_id.clone()),
+                    Some(super::ContinuationReason::ProcessInterrupted),
+                );
+                point.created_at = self.saved_at;
+                point
+            })
+        })
+    }
+
     /// Activates a *paused* logical object. Source identities and old observations remain unchanged.
     /// This does not construct a session, task, executor, permission lease or model request.
     pub fn activate_paused(mut self, thread_id: &str) -> Result<Self, CurrentError> {
         self.validate(thread_id)?;
         self.reconcile_saved_local_state()?;
+        self.state.continuation = self.recovery_continuation();
         self.state.process_observation_saves.clear();
         self.state.last_process_observation_revision = None;
         self.saved_runtime_epoch = RuntimeEpoch::new();
@@ -647,21 +673,6 @@ impl ThreadCurrent {
             .cloned()
             .collect::<Vec<_>>()
             .into();
-        if self.state.continuation.is_none()
-            && (self.state.execution.is_some()
-                || self.model_call.is_some()
-                || !self.state.inputs.is_empty())
-        {
-            self.state.continuation = Some(ContinuationPoint::new(
-                0,
-                "restored",
-                self.state
-                    .execution
-                    .as_ref()
-                    .and_then(|e| e.turn_id.clone()),
-                Some(super::ContinuationReason::ProcessInterrupted),
-            ));
-        }
 
         for operation in &mut self.state.continuation_operations {
             if operation.disposition == super::ContinuationDisposition::Scheduled {

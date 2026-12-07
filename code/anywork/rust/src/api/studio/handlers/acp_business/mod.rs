@@ -57,6 +57,15 @@ pub struct BridgeAcpPreparedComposer {
 }
 
 impl BridgeAcpPreparedComposer {
+    pub async fn accepted_receipt(
+        &self,
+    ) -> Result<Option<BridgeAcpComposerReceipt>, BridgeAcpBusinessError> {
+        self.prepared
+            .accepted_receipt()
+            .map(|receipt| receipt.map(composer_receipt))
+            .map_err(convert::business_error)
+    }
+
     pub async fn submit(
         &self,
         text: String,

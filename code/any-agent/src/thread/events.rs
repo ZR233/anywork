@@ -61,8 +61,13 @@ pub enum CoreLiveEvent {
     ModelRecoveryCleared {
         attempt_id: String,
     },
+    /// Owner's live execution or the empty state at a subscription baseline.
     RunActivity {
         execution: Option<ActiveExecution>,
+    },
+    /// The named live execution has relinquished its foreground scope.
+    ExecutionEnded {
+        execution_id: String,
     },
 }
 
