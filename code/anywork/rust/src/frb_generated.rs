@@ -23823,6 +23823,7 @@ impl SseDecode for crate::api::studio::types::thread_stream::BridgeThreadRuntime
         let mut var_deferred_ = <Vec<
             crate::api::studio::types::presentation::BridgeCurrentStateField,
         >>::sse_decode(deserializer);
+        let mut var_pendingInputIds = <Vec<String>>::sse_decode(deserializer);
         let mut var_usage =
             <crate::api::studio::types::thread_stream::BridgeThreadRuntimeUsage>::sse_decode(
                 deserializer,
@@ -23860,6 +23861,7 @@ impl SseDecode for crate::api::studio::types::thread_stream::BridgeThreadRuntime
         return crate::api::studio::types::thread_stream::BridgeThreadRuntimeSnapshot {
             thread_id: var_threadId,
             deferred: var_deferred_,
+            pending_input_ids: var_pendingInputIds,
             usage: var_usage,
             live_usage: var_liveUsage,
             turn_completion_tokens: var_turnCompletionTokens,
@@ -49159,6 +49161,7 @@ impl flutter_rust_bridge::IntoDart
         [
             self.thread_id.into_into_dart().into_dart(),
             self.deferred.into_into_dart().into_dart(),
+            self.pending_input_ids.into_into_dart().into_dart(),
             self.usage.into_into_dart().into_dart(),
             self.live_usage.into_into_dart().into_dart(),
             self.turn_completion_tokens.into_into_dart().into_dart(),
@@ -64578,6 +64581,7 @@ impl SseEncode for crate::api::studio::types::thread_stream::BridgeThreadRuntime
             self.deferred,
             serializer,
         );
+        <Vec<String>>::sse_encode(self.pending_input_ids, serializer);
         <crate::api::studio::types::thread_stream::BridgeThreadRuntimeUsage>::sse_encode(
             self.usage, serializer,
         );

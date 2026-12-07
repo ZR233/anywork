@@ -43,6 +43,7 @@ class ChatItemView extends StatefulWidget {
     this.onExpansionChanged,
     this.initiallyExpanded = false,
     this.promptBubble = false,
+    this.inputStatus,
   });
   final ChatItemPresentation item;
   final Widget Function(String id, String text)? bodyBuilder;
@@ -58,6 +59,7 @@ class ChatItemView extends StatefulWidget {
   final ValueChanged<bool>? onExpansionChanged;
   final bool initiallyExpanded;
   final bool promptBubble;
+  final Widget? inputStatus;
   @override
   State<ChatItemView> createState() => _ChatItemViewState();
 }
@@ -252,7 +254,12 @@ class _ChatItemViewState extends State<ChatItemView> {
       final recovery? => TimelineModelRecoveryStatus(notice: recovery),
       null => null,
     },
-    trailing: _media(),
+    trailing: widget.inputStatus == null
+        ? _media()
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [_media(), widget.inputStatus!],
+          ),
   );
 
   /// An input's single Body owns its footer. Frame the content and attachments

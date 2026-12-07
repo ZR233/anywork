@@ -372,6 +372,7 @@ pub(crate) fn runtime_snapshot(value: ThreadRuntimeSnapshot) -> BridgeThreadRunt
             .into_iter()
             .map(current_state_field)
             .collect(),
+        pending_input_ids: value.pending_input_ids,
         usage: runtime_usage(value.usage),
         live_usage: value.live_usage.map(runtime_live_usage),
         turn_completion_tokens: value.turn_completion_tokens,

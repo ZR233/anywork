@@ -658,6 +658,7 @@
   "composerSend": "Send",
   "composerStop": "Stop",
   "composerSubmissionSending": "Sending",
+  "timelineInputPending": "Waiting to be included in a model request",
   "composerSubmissionAccepted": "Received, waiting for sync",
   "composerSubmissionFailed": "Send failed",
   "composerSubmissionUnknown": "Send outcome unconfirmed",

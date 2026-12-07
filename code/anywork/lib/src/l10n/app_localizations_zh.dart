@@ -1357,6 +1357,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerSubmissionSending => '正在发送';
 
   @override
+  String get timelineInputPending => '等待纳入模型请求';
+
+  @override
   String get composerSubmissionAccepted => '已收到，等待同步';
 
   @override

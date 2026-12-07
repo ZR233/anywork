@@ -22747,34 +22747,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 17)
-      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
+    if (arr.length != 18)
+      throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
     return BridgeThreadRuntimeSnapshot(
       threadId: dco_decode_String(arr[0]),
       deferred_: dco_decode_list_bridge_current_state_field(arr[1]),
-      usage: dco_decode_bridge_thread_runtime_usage(arr[2]),
+      pendingInputIds: dco_decode_list_String(arr[2]),
+      usage: dco_decode_bridge_thread_runtime_usage(arr[3]),
       liveUsage: dco_decode_opt_box_autoadd_bridge_thread_runtime_live_usage(
-        arr[3],
+        arr[4],
       ),
-      turnCompletionTokens: dco_decode_u_64(arr[4]),
-      turnResponseMillis: dco_decode_u_64(arr[5]),
-      todo: dco_decode_opt_box_autoadd_bridge_todo_list_snapshot(arr[6]),
-      activeSkills: dco_decode_list_String(arr[7]),
-      activeMcpServers: dco_decode_list_String(arr[8]),
-      activeLspServers: dco_decode_list_String(arr[9]),
-      progress: dco_decode_opt_String(arr[10]),
+      turnCompletionTokens: dco_decode_u_64(arr[5]),
+      turnResponseMillis: dco_decode_u_64(arr[6]),
+      todo: dco_decode_opt_box_autoadd_bridge_todo_list_snapshot(arr[7]),
+      activeSkills: dco_decode_list_String(arr[8]),
+      activeMcpServers: dco_decode_list_String(arr[9]),
+      activeLspServers: dco_decode_list_String(arr[10]),
+      progress: dco_decode_opt_String(arr[11]),
       mcpHealth: dco_decode_opt_box_autoadd_bridge_thread_mcp_health_snapshot(
-        arr[11],
-      ),
-      workflow: dco_decode_opt_box_autoadd_bridge_workflow_runtime_snapshot(
         arr[12],
       ),
-      plan: dco_decode_opt_box_autoadd_bridge_plan_runtime_snapshot(arr[13]),
-      execution: dco_decode_opt_box_autoadd_bridge_agent_execution(arr[14]),
-      continuation: dco_decode_opt_box_autoadd_bridge_continuation_view(
-        arr[15],
+      workflow: dco_decode_opt_box_autoadd_bridge_workflow_runtime_snapshot(
+        arr[13],
       ),
-      updatedAt: dco_decode_i_64(arr[16]),
+      plan: dco_decode_opt_box_autoadd_bridge_plan_runtime_snapshot(arr[14]),
+      execution: dco_decode_opt_box_autoadd_bridge_agent_execution(arr[15]),
+      continuation: dco_decode_opt_box_autoadd_bridge_continuation_view(
+        arr[16],
+      ),
+      updatedAt: dco_decode_i_64(arr[17]),
     );
   }
 
@@ -43478,6 +43479,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_deferred_ = sse_decode_list_bridge_current_state_field(
       deserializer,
     );
+    var var_pendingInputIds = sse_decode_list_String(deserializer);
     var var_usage = sse_decode_bridge_thread_runtime_usage(deserializer);
     var var_liveUsage =
         sse_decode_opt_box_autoadd_bridge_thread_runtime_live_usage(
@@ -43513,6 +43515,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return BridgeThreadRuntimeSnapshot(
       threadId: var_threadId,
       deferred_: var_deferred_,
+      pendingInputIds: var_pendingInputIds,
       usage: var_usage,
       liveUsage: var_liveUsage,
       turnCompletionTokens: var_turnCompletionTokens,
@@ -63918,6 +63921,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.threadId, serializer);
     sse_encode_list_bridge_current_state_field(self.deferred_, serializer);
+    sse_encode_list_String(self.pendingInputIds, serializer);
     sse_encode_bridge_thread_runtime_usage(self.usage, serializer);
     sse_encode_opt_box_autoadd_bridge_thread_runtime_live_usage(
       self.liveUsage,

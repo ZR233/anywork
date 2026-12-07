@@ -1436,6 +1436,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerSubmissionSending => 'Sending';
 
   @override
+  String get timelineInputPending =>
+      'Waiting to be included in a model request';
+
+  @override
   String get composerSubmissionAccepted => 'Received, waiting for sync';
 
   @override
