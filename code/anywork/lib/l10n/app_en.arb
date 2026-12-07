@@ -4528,7 +4528,7 @@
   "agentInfoInjected": "Injected",
   "agentInfoNotInjected": "Not injected",
   "agentInfoInstructionsSent": "Sent",
-  "agentInfoInstructionsPending": "Pending first turn",
+  "agentInfoInstructionsPending": "Pending delivery",
   "agentInfoRetry": "Retry",
   "agentInfoSource": "Source",
   "agentInfoScope": "Scope",

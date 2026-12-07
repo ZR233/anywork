@@ -31,6 +31,7 @@ typedef AcpAgentInfoMetadata = ({
   List<AcpSessionConfigOptionView>? configOptions,
   AcpSessionModeStateView? modes,
   int? completedTurns,
+  int? completedCompactions,
   AcpWorkflowStateView? workflow,
 });
 
@@ -48,6 +49,7 @@ AcpAgentInfoMetadata acpAgentInfoMetadata(AcpConversationState? state) {
     configOptions: state?.configOptions,
     modes: state?.modes,
     completedTurns: state?.completedTurns,
+    completedCompactions: state?.completedCompactions,
     // The ACP observation replaces this object on each workflow update.
     // Its internal runtime revision is only available in the detail response.
     workflow: state?.workflowState,

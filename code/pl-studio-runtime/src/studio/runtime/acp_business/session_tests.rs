@@ -85,6 +85,10 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
                     workflow_revision: None,
                     run_sequence: None,
                 }))(future_run);
+                resources.host_context_observer()(pl_acp::session::HostContextEvent::Responded {
+                    run: future_run,
+                    received: true,
+                });
                 assert!(resources.latest_turn_host_state(1).is_some());
                 assert!(
                     runtime
@@ -2872,20 +2876,66 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
                 },
             )
             .await?;
-        let failed = turn(&fixture, &mut open, "prompt-fail").await?;
+        turn(&fixture, &mut open, "prompt-fail").await?;
+        assert_eq!(
+            fixture
+                .runtime
+                .read_acp_agent_info(target.clone())
+                .await?
+                .latest_turn_host_state,
+            Some(initial.clone()),
+            "a real peer RPC error cannot replace the last confirmed sidebar state"
+        );
+        let retry = turn(&fixture, &mut open, "normal").await?; // Failed RPC did not confirm.
         let changed = fixture
             .runtime
             .read_acp_agent_info(target.clone())
             .await?
             .latest_turn_host_state
             .context("changed injected state")?;
-        assert_eq!(changed.run_sequence, Some(failed.sequence));
+        assert_eq!(changed.run_sequence, Some(retry.sequence));
         assert_ne!(changed.content, initial.content);
-        turn(&fixture, &mut open, "normal").await?; // Failed RPC did not confirm.
         turn(&fixture, &mut open, "normal").await?; // Confirmed identical content omitted.
+        resources
+            .workflow_plan
+            .get()
+            .context("workflow plan")?
+            .transition_plan_fixture(
+                PlanTransitionArgs {
+                    target_state: PlanState::Drafting,
+                    content: Some("# Pending changed plan\n\n- Reset before confirmation".into()),
+                    reason: Some("exercise compaction with an unconfirmed dynamic block".into()),
+                    expected_revision: Some(1),
+                    feedback: None,
+                    force: false,
+                    idempotency_key: None,
+                },
+                super::AcpPlanToolContext {
+                    call_id: "host-state-plan-2".into(),
+                    turn_id: "host-state-turn-2".into(),
+                    now_ms: 1_700_000_000_001,
+                },
+            )
+            .await?;
         turn(&fixture, &mut open, "host-state-compaction").await?; // Reset during this prompt.
+        assert_eq!(
+            fixture
+                .runtime
+                .read_acp_agent_info(target.clone())
+                .await?
+                .latest_turn_host_state,
+            Some(changed.clone()),
+            "the old response carrying a pending dynamic block cannot restore the compaction reset"
+        );
         let cancelled = turn(&fixture, &mut open, "prompt-cancelled").await?;
         turn(&fixture, &mut open, "normal").await?; // Cancelled business response did confirm.
+        let after_compaction = fixture
+            .runtime
+            .read_acp_agent_info(target.clone())
+            .await?
+            .latest_turn_host_state
+            .context("confirmed after compaction")?;
+        assert_ne!(after_compaction.content, changed.content);
         assert_eq!(
             fixture
                 .runtime
@@ -2916,12 +2966,13 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
             .collect::<Vec<_>>();
         assert_eq!(
             states.iter().map(Vec::len).collect::<Vec<_>>(),
-            [1, 0, 1, 1, 0, 0, 1, 0]
+            [1, 0, 1, 1, 0, 1, 1, 0]
         );
         assert_eq!(states[0][0], initial.content);
         assert_eq!(states[2][0], changed.content);
         assert_eq!(states[3][0], changed.content);
-        assert_eq!(states[6][0], changed.content);
+        assert_eq!(states[5][0], after_compaction.content);
+        assert_eq!(states[6][0], after_compaction.content);
         let remote_sid = fixture
             .runtime
             .acp_session_snapshot(target.clone())
@@ -2965,7 +3016,7 @@ async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction
             .latest_turn_host_state
             .context("reopened state")?;
         assert_eq!(
-            reopened_state.content, changed.content,
+            reopened_state.content, after_compaction.content,
             "the same text must be resent after reopening the same remote session"
         );
         assert_eq!(reopened_state.run_sequence, Some(run.sequence));
@@ -3011,6 +3062,15 @@ async fn first_prompt_failure_keeps_published_instance_closeable() -> Result<()>
             break;
         }
     }
+    assert!(
+        fixture
+            .runtime
+            .read_acp_agent_info(open.target.clone())
+            .await?
+            .latest_turn_host_state
+            .is_none(),
+        "a first peer RPC error has not confirmed any sidebar context"
+    );
     assert!(
         fixture
             .runtime

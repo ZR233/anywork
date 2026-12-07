@@ -9080,7 +9080,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agentInfoInstructionsSent => 'Sent';
 
   @override
-  String get agentInfoInstructionsPending => 'Pending first turn';
+  String get agentInfoInstructionsPending => 'Pending delivery';
 
   @override
   String get agentInfoRetry => 'Retry';

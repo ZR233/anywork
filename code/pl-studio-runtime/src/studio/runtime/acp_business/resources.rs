@@ -1,4 +1,6 @@
 mod close;
+#[cfg(test)]
+mod host_context_tests;
 mod interaction_projection;
 mod permission_decisions;
 mod statistics;
@@ -145,9 +147,10 @@ struct TurnHostStates {
     recent: VecDeque<AcpLatestTurnHostState>,
     confirmed: Option<String>,
     // Preparation, admission and response all hold the SDK state lock first.
-    // A selected candidate becomes pending only if publication actually succeeds.
+    // A selected candidate becomes pending on local SDK admission, which does
+    // not prove publication or receipt by the peer.
     selected: Option<RunId>,
-    pending: Option<(RunId, String)>,
+    pending: Option<(RunId, AcpLatestTurnHostState)>,
 }
 
 impl TurnHostStates {
@@ -167,9 +170,14 @@ impl TurnHostStates {
                     .as_ref()
                     .is_some_and(|(pending, _)| *pending == run)
                 {
-                    let (_, content) = self.pending.take().expect("matched pending host state");
+                    let (_, state) = self.pending.take().expect("matched pending host state");
                     if received {
-                        self.confirmed = Some(content);
+                        self.confirmed = Some(state.content.clone());
+                        // SDK publication failure and a peer RPC error can share
+                        // the same result path. Only a business response proves
+                        // this context reached the peer.
+                        self.recent.truncate(1);
+                        self.recent.push_front(state);
                     }
                 }
             }
@@ -566,9 +574,7 @@ impl AcpResources {
                 return;
             }
             states.selected = None;
-            states.pending = Some((run, host_state.content.clone()));
-            states.recent.truncate(1);
-            states.recent.push_front(host_state);
+            states.pending = Some((run, host_state));
         }
     }
 
@@ -1117,7 +1123,7 @@ mod tests {
         );
     }
 
-    fn test_resources() -> Arc<AcpResources> {
+    pub(super) fn test_resources() -> Arc<AcpResources> {
         let (_, publication) = tokio::sync::watch::channel(Some(Ok(())));
         AcpResources::new(
             "status-workspace".into(),
@@ -1148,6 +1154,10 @@ mod tests {
                 workflow_revision: None,
                 run_sequence: None,
             }))(run);
+            resources.host_context_observer()(HostContextEvent::Responded {
+                run,
+                received: true,
+            });
             if seq == 1 {
                 assert!(resources.latest_turn_host_state(0).is_none());
             }

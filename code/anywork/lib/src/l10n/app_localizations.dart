@@ -16134,7 +16134,7 @@ abstract class AppLocalizations {
   /// No description provided for @agentInfoInstructionsPending.
   ///
   /// In en, this message translates to:
-  /// **'Pending first turn'**
+  /// **'Pending delivery'**
   String get agentInfoInstructionsPending;
 
   /// No description provided for @agentInfoRetry.

@@ -4514,7 +4514,24 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let mut harness = Harness::new(Open::New, fallback_instruction_scenario());
+        let deliveries = Arc::new(Mutex::new(Vec::new()));
+        let delivered = deliveries.clone();
+        let mut scenario = fallback_instruction_scenario();
+        scenario.prepare = Some(Arc::new(move |_| {
+            let delivered = delivered.clone();
+            Box::pin(async move {
+                Ok(OpenSetup {
+                    instructions: Some("Host instructions".into()),
+                    on_host_context: Some(Box::new(move |event| {
+                        if let HostContextEvent::Responded { received, .. } = event {
+                            delivered.lock().unwrap().push(received);
+                        }
+                    })),
+                    ..OpenSetup::default()
+                })
+            })
+        }));
+        let mut harness = Harness::new(Open::New, scenario);
         harness.ready().await;
         let mut changes = harness.session.completion_changes();
         // Inject only the failing transport handle at the real session/SDK
@@ -4527,7 +4544,7 @@ mod tests {
                 &mut owner,
                 PromptContent {
                     user: input("not enqueued"),
-                    host: Vec::new(),
+                    host: input("unpublished host state"),
                     client_input_id: None,
                 },
                 PromptOrigin::User(None),
@@ -4543,6 +4560,11 @@ mod tests {
         );
         assert!(!snapshot.host_instructions.unwrap().sent);
         assert!(peer_lock(&harness.state).prompt_requests.is_empty());
+        assert_eq!(
+            *deliveries.lock().unwrap(),
+            [false],
+            "SDK publication failure must not confirm business-owned context"
+        );
         harness
             .session
             .submit(input("retry after enqueue failure"))
@@ -4556,6 +4578,7 @@ mod tests {
         harness.complete(StopReason::EndTurn).await;
         completion_changed(&mut changes).await.unwrap();
         assert!(harness.session.host_instructions().unwrap().sent);
+        assert_eq!(*deliveries.lock().unwrap(), [false, true]);
         harness.finish().await;
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(5), sdk)
