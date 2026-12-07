@@ -74,6 +74,7 @@ ChatItemPresentation _historyToolCard({
   int? outputExitCode,
   bool includeArtifact = true,
   bool deferResult = false,
+  bool deferArguments = false,
 }) {
   final encodedArtifacts = jsonEncode([
     {'toolData': toolData},
@@ -110,7 +111,17 @@ ChatItemPresentation _historyToolCard({
       ChatBodyPresentation(
         key: 'tool.arguments',
         byteLength: argumentBytes.length,
-        inline: Uint8List.fromList(argumentBytes),
+        inline: deferArguments ? null : Uint8List.fromList(argumentBytes),
+        feedReference: deferArguments
+            ? BodyRef(
+                databaseId: 'history-db',
+                ownerEventId: id,
+                bodyKey: 'tool.arguments',
+                bodyId: '$id:tool.arguments',
+                role: 'input',
+                byteLength: argumentBytes.length,
+              )
+            : null,
       ),
       ChatBodyPresentation(
         key: 'tool.result',
@@ -294,6 +305,64 @@ class _ScopeIconAdapter extends TimelineToolItemAdapter {
 }
 
 void main() {
+  testWidgets('deferred Lua source first reads on row expansion', (
+    tester,
+  ) async {
+    const source = '  return 42  ';
+    final item = _historyToolCard(
+      id: 'deferred-lua',
+      name: 'run_code',
+      contract: 'builtin.run_code@3',
+      status: 'succeeded',
+      arguments: source,
+      result: '42',
+      toolData: null,
+      includeArtifact: false,
+      deferArguments: true,
+    );
+    final reads = <String>[];
+    await tester.pumpWidget(
+      _host(
+        TimelineFeedContent(
+          identity: item,
+          isActive: () => true,
+          readBodyWindow: (ref, {required offset, required maxBytes}) async {
+            reads.add(ref.bodyKey);
+            return _fullWindow(source);
+          },
+          child: ChatItemView(item: item),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(reads, isEmpty);
+    expect(find.text(source), findsNothing);
+    await tester.tap(find.byType(TimelineActivityRow));
+    await tester.pumpAndSettle();
+    expect(reads, ['tool.arguments']);
+    expect(find.text(source), findsOneWidget);
+    expect(find.text('42'), findsOneWidget);
+  });
+
+  testWidgets(
+    'long Lua is visible on first expansion and full text opens on demand',
+    (tester) async {
+      final source = List.generate(21, (line) => '  print($line)').join('\n');
+      final item = _tool('builtin.run_code@3', source, '');
+      await tester.pumpWidget(_host(TimelineToolItemView(item: item)));
+      expect(find.text('lua'), findsNothing);
+      await tester.tap(find.byType(TimelineActivityRow));
+      await tester.pumpAndSettle();
+      expect(find.text('lua'), findsOneWidget);
+      expect(find.textContaining('  print(0)'), findsOneWidget);
+      expect(find.textContaining('  print(20)'), findsNothing);
+      await tester.tap(find.text(_zh.timelineOutcomeShowMore));
+      await tester.pumpAndSettle();
+      expect(find.text(source), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'terminal commands preserve whitespace and report zero exit code',
     (tester) async {
@@ -1935,7 +2004,7 @@ return [=[雪\n"quoted"]=]''';
       statusString: 'succeeded',
       arguments:
           'local out = proc.wait(tools.exec{command="ls"})\nreturn out.stdout',
-      output: jsonEncode({'output': 'notes.txt\n', 'error': null}),
+      output: 'notes.txt\n',
     );
     expect(
       timelineToolItemRegistry
@@ -1979,13 +2048,12 @@ return [=[雪\n"quoted"]=]''';
     final acpCodeHistory = TimelineToolPresentation(
       id: 'acp-run-code-history',
       toolCallId: 'call-acp-lua',
-      name: 'mcp_anywork_anywork_run_code',
+      name: 'anywork_run_code',
+      acpHostToolName: 'anywork_run_code',
       presentationContract: 'acp.tool.execute',
       statusString: 'succeeded',
-      arguments: jsonEncode({
-        'code': 'return "from-acp-lua"',
-        'args': {'env': 'prod'},
-      }),
+      arguments: 'return "from-acp-lua"',
+      acpProgram: (ownerObservation: true, source: 'return "from-acp-lua"'),
       output: jsonEncode({'output': 'from-acp-lua', 'error': null}),
     );
     final acpLegacyRemoved = TimelineToolPresentation(
@@ -2023,12 +2091,11 @@ return [=[雪\n"quoted"]=]''';
     await tester.pumpAndSettle();
 
     expect(find.text('lua'), findsNWidgets(2));
-    expect(find.text('args'), findsOneWidget);
     expect(find.textContaining('notes.txt'), findsOneWidget);
     expect(find.textContaining('from-acp-lua'), findsWidgets);
     expect(find.textContaining('nestedCallIds'), findsNothing);
     expect(find.textContaining('modelOutputBytes'), findsNothing);
-    expect(find.textContaining('"error":null'), findsNothing);
+    expect(find.text(acpCodeHistory.output), findsOneWidget);
   });
 
   testWidgets(

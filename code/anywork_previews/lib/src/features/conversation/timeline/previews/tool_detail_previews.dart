@@ -1,11 +1,14 @@
 import 'dart:async';
 
+import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/domain/timeline_file_download.dart';
+import 'package:anywork/src/features/conversation/acp/acp_views.dart';
+import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_file_download.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_media_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
@@ -112,6 +115,52 @@ Widget toolDetailPreviewMediaSlot(TimelineToolPresentation item) {
 
 @Preview(name: '工具展开 / run_code', group: '工具详情', size: Size(960, 640))
 Widget runCodeToolDetailPreview() => _tool('builtin.run_code@3');
+@Preview(name: '执行项 / 普通会话与 ACP', group: '工具详情', size: Size(740, 700))
+Widget executionItemsComparisonPreview() {
+  const id = AcpToolCallId('preview-acp-run-code');
+  final fields = AcpToolCallUpdateFieldsView(
+    name: 'anywork_run_code',
+    kind: AcpToolKindView.execute,
+    status: AcpToolCallStatusView.completed,
+    rawInput: const AcpJsonString('local count = 3\nreturn count * 2'),
+    rawOutput: AcpJsonString('6'),
+  );
+  final acpTool = AcpTimelineToolCallItem(
+    id: id.value,
+    toolCallId: id.value,
+    tool: mapAcpToolPresentation(id, fields, isHostExecution: true),
+    status: mapAcpToolStatus(fields.status),
+    kindLabel: fields.kind?.name,
+  );
+  return _toolHost(
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 18,
+      children: [
+        CompletionRunView(
+          id: 'preview-native-execution',
+          timing: TimelinePreviewFixtures.workTiming(),
+          location: WorkDisplayLocation.history,
+          initiallyExpanded: true,
+          childBuilder: (_) => TimelineToolItemView(
+            item: _fixture('builtin.run_code@3')
+                .toPresentation('preview-native-run-code'),
+            workGroupMember: true,
+            initiallyExpanded: true,
+          ),
+        ),
+        AcpTimelineProcessGroupView(
+          row: AcpTimelineProcessRow(
+            id: 'preview-acp-execution',
+            items: [acpTool],
+          ),
+          initiallyExpanded: true,
+        ),
+      ],
+    ),
+  );
+}
+
 @Preview(name: '工具展开 / exec', group: '工具详情', size: Size(960, 640))
 Widget execToolDetailPreview() => _tool('builtin.exec@2');
 @Preview(name: '工具展开 / exec 失败与退出码', group: '工具详情', size: Size(960, 640))

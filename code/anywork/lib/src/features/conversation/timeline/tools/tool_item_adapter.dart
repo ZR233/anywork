@@ -336,6 +336,10 @@ class TimelineToolBodyPolicy {
   /// Whether large `tool.arguments` bodies should open a window reader.
   final bool readsArgumentsWindow;
 
+  /// A raw, window-readable body doesn't need to be parsed to build its row.
+  bool get acceptsArgumentFragments =>
+      readsArgumentsWindow && !requiresJsonObjectArguments;
+
   /// Whether succeeded calls with no rejection omit the `tool.result` window.
   final bool omitSuccessOutput;
 
@@ -610,6 +614,8 @@ class TimelineToolItemContext {
 /// Single-file interface defining a timeline tool item's matching, icon,
 /// collapsed single-line label, and expanded body presentation.
 abstract class TimelineToolItemAdapter {
+  bool get prioritizesError => false;
+
   const TimelineToolItemAdapter();
 
   /// Unique stable identifier for this adapter (typically the contract name).

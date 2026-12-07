@@ -74,6 +74,19 @@ Widget _host(Widget child, {double scale = 1}) => MaterialApp(
 );
 
 void main() {
+  testWidgets('execution comparison preview mounts both production entries', (
+    tester,
+  ) async {
+    await tester.pumpWidget(executionItemsComparisonPreview());
+    await tester.pumpAndSettle();
+    expect(find.textContaining('return res.stdout'), findsOneWidget);
+    await tester.tap(find.text('运行代码'));
+    await tester.pumpAndSettle();
+    expect(find.text('local count = 3\nreturn count * 2'), findsOneWidget);
+    expect(find.text('6'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('暗色工具代码与面板维持可读对比度', (tester) async {
     await tester.pumpWidget(darkToolDetailPreview());
     await tester.pumpAndSettle();

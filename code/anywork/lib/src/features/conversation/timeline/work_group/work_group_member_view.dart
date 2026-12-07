@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../connectors/timeline_feed_body_connector.dart';
 import '../state/chat_item_presentation.dart';
+import 'items/tool_member_item.dart';
 import 'work_group_member_adapter.dart';
 import 'work_group_member_registry.dart';
 
@@ -52,36 +53,40 @@ class WorkGroupMemberView extends StatelessWidget {
         isLive && match.presentsFiles && TimelineFeedContent.of(context) == null
         ? null
         : attachmentBuilder;
+    WorkGroupMemberContext memberContext(
+      WorkGroupMember value, {
+      bool detailsOnly = false,
+      WidgetBuilder? additionalContent,
+    }) => WorkGroupMemberContext(
+      buildContext: context,
+      member: value,
+      isLive: isLive,
+      now: now,
+      bodyBuilder: bodyBuilder,
+      attachmentBuilder: detailsOnly ? attachmentBuilder : attachments,
+      isDisplayActive: isDisplayActive,
+      monotonicMicros: monotonicMicros,
+      onContentLayout: onContentLayout,
+      initiallyExpanded: !detailsOnly && initiallyExpanded,
+      detailsOnly: detailsOnly,
+      onExpansionChanged: detailsOnly ? null : onExpansionChanged,
+      additionalContentBuilder: additionalContent,
+    );
+
     return adapter.build(
-      WorkGroupMemberContext(
-        buildContext: context,
-        member: member,
-        isLive: isLive,
-        now: now,
-        bodyBuilder: bodyBuilder,
-        attachmentBuilder: attachments,
-        isDisplayActive: isDisplayActive,
-        monotonicMicros: monotonicMicros,
-        onContentLayout: onContentLayout,
-        initiallyExpanded: initiallyExpanded,
-        onExpansionChanged: onExpansionChanged,
-        additionalContentBuilder: forwardedCalls.isEmpty
+      memberContext(
+        member,
+        additionalContent: forwardedCalls.isEmpty
             ? null
             : (_) => Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   for (final parent in forwardedCalls)
-                    WorkGroupMemberView(
+                    KeyedSubtree(
                       key: ValueKey(parent.id),
-                      member: parent,
-                      initiallyExpanded: true,
-                      isLive: isLive,
-                      now: now,
-                      bodyBuilder: bodyBuilder,
-                      attachmentBuilder: attachmentBuilder,
-                      isDisplayActive: isDisplayActive,
-                      monotonicMicros: monotonicMicros,
-                      onContentLayout: onContentLayout,
+                      child: const ToolMemberItem().build(
+                        memberContext(parent, detailsOnly: true),
+                      ),
                     ),
                 ],
               ),

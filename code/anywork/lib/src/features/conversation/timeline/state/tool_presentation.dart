@@ -14,6 +14,7 @@ final class TimelineToolPresentation {
     required this.arguments,
     required this.output,
     this.acpHostToolName,
+    this.acpProgram,
     this.createdAt,
     this.completedAt,
     this.error,
@@ -39,6 +40,10 @@ final class TimelineToolPresentation {
   /// Presentation-only Host MCP identity. Never changes the ACP contract,
   /// execution routing, result decoding or acceptance policy.
   final String? acpHostToolName;
+
+  /// Lua source and observation provenance for the identified ACP host Program.
+  /// The peer call may complete with a receipt; only the owner observes the Program.
+  final ({bool ownerObservation, String? source})? acpProgram;
   final String presentationContract;
   final String statusString;
   final String arguments;

@@ -971,11 +971,7 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
                     ),
             ),
           if (task.kind == AgentBackgroundTaskKind.program)
-            RunCodeDetailBody(
-              arguments: arguments,
-              rawSource: true,
-              output: output,
-            )
+            RunCodeDetailBody(arguments: arguments, output: output)
           else ...[
             if (arguments.isNotEmpty)
               StudioCodeBlock(

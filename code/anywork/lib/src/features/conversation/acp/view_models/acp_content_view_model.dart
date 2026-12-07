@@ -237,21 +237,39 @@ TimelineToolPresentation mapAcpToolPresentation(
   AcpToolCallId id,
   AcpToolCallUpdateFieldsView fields, {
   AcpJsonObject? meta,
+  bool isHostExecution = false,
 }) {
   final identity = acpToolDisplayIdentity(
     name: fields.name,
     title: fields.title,
     meta: meta,
   );
+  // The owner path carries bounded source text directly. The provider's
+  // identified Host MCP call carries its published `input` parameter.
+  final hostName = isHostExecution && fields.name == 'anywork_run_code'
+      ? fields.name
+      : identity.hostToolName;
+  final source = switch (fields.rawInput) {
+    AcpJsonString(:final value) when isHostExecution => value,
+    AcpJsonObject(:final values) when !isHostExecution =>
+      switch (values['input']) {
+        AcpJsonString(:final value) => value,
+        _ => null,
+      },
+    _ => null,
+  };
   return TimelineToolPresentation(
     id: id.value,
     toolCallId: id.value,
     name:
-        identity.hostToolName ??
+        hostName ??
         identity.literalTitle ??
         _firstNonBlank(fields.title, fields.name) ??
         id.value,
-    acpHostToolName: identity.hostToolName,
+    acpHostToolName: hostName,
+    acpProgram: hostName == 'anywork_run_code'
+        ? (ownerObservation: isHostExecution, source: source)
+        : null,
     presentationContract: fields.kind != null
         ? 'acp.tool.${fields.kind!.name}'
         : 'acp.tool.other',
@@ -565,7 +583,12 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
       itemId,
       isLastAndRunning,
     ),
-    AcpConversationToolItem(:final toolCallId, :final fields, :final meta) =>
+    AcpConversationToolItem(
+      :final toolCallId,
+      :final fields,
+      :final meta,
+      :final isHostExecution,
+    ) =>
       () {
         final locations = <String>[
           for (final loc
@@ -594,7 +617,12 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
         return AcpTimelineItemPresentation.toolCall(
           id: itemId,
           toolCallId: toolCallId.value,
-          tool: mapAcpToolPresentation(toolCallId, fields, meta: meta),
+          tool: mapAcpToolPresentation(
+            toolCallId,
+            fields,
+            meta: meta,
+            isHostExecution: isHostExecution,
+          ),
           status: mapAcpToolStatus(fields.status),
           kindLabel: fields.kind?.name,
           rawName: fields.name,

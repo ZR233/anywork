@@ -98,7 +98,8 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
       final target = rowTarget(context.l10n, item);
       return TimelineToolRowSummary(
         icon: base.icon,
-        label: [context.l10n.promptAccepted, ?target].join(' · '),
+        label: target ?? context.l10n.timelineToolNameExec,
+        meta: context.l10n.promptAccepted,
         active: base.active,
         isIssue: base.isIssue,
         isStopped: base.isStopped,
@@ -142,14 +143,28 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
   }
 
   @override
-  List<ToolDetailValue> input(AppLocalizations l10n, String text) => toolField(
-    l10n,
-    toolArguments(l10n, text),
-    'command',
-    l10n.timelineToolDetailProgram,
-    code: true,
-    required: true,
-  );
+  List<ToolDetailValue> input(AppLocalizations l10n, String text) {
+    final values = commandValues(l10n, text);
+    return values.isEmpty
+        ? toolField(
+            l10n,
+            toolArguments(l10n, text),
+            'command',
+            l10n.timelineToolDetailProgram,
+            code: true,
+            required: true,
+          )
+        : values;
+  }
+
+  List<ToolDetailValue> commandValues(AppLocalizations l10n, String text) {
+    final arguments = decodeJsonObject(text);
+    final command =
+        arguments['command'] ?? jsonObject(arguments['args'])['command'];
+    return command is! String || command.trim().isEmpty
+        ? const []
+        : [ToolDetailText(l10n.timelineToolDetailProgram, command, code: true)];
+  }
 
   @override
   List<ToolDetailValue> output(AppLocalizations l10n, Object? result) {
@@ -238,24 +253,31 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
         .whereType<ToolDetailText>()
         .map((v) => v.text.trim())
         .toSet();
-    final exitCode = item.exitCode;
     final children = <Widget>[
-      ?buildInlineBody(context),
-      if (values.isNotEmpty) TerminalDetailBody(values: values),
-      ...?slots.declaredContents,
-      if (data is ToolDataArtifactPending)
-        Text(context.l10n.timelineToolReadReading),
-      if (exitCode != null && !texts.contains('$exitCode'))
-        Text(context.l10n.timelineToolExitCode(exitCode)),
-      if (item.timedOut &&
-          !texts.contains(context.l10n.timelineToolStatusTimedOut))
-        Text(context.l10n.timelineToolTimedOut),
       if (item.error case final error?
           when error.trim().isNotEmpty &&
               !texts.contains(error.trim()) &&
               !(readsOutput(item.statusString, toolData: data) &&
-                  item.output.contains(error)))
-        Text(error),
+                  item.output == error))
+        Text(
+          error,
+          style: TextStyle(
+            color: Theme.of(context.buildContext).colorScheme.error,
+          ),
+        ),
+      if (item.timedOut &&
+          !texts.contains(context.l10n.timelineToolStatusTimedOut))
+        Text(context.l10n.timelineToolTimedOut),
+      ?buildInlineBody(context),
+      if (values.isNotEmpty) TerminalDetailBody(values: values),
+      if (item.exitCode case final exitCode?
+          when !values.whereType<ToolDetailText>().any(
+            (value) => value.title == context.l10n.timelineToolDetailExitCode,
+          ))
+        Text(context.l10n.timelineToolExitCode(exitCode)),
+      ...?slots.declaredContents,
+      if (data is ToolDataArtifactPending)
+        Text(context.l10n.timelineToolReadReading),
       if (context.additionalContentBuilder case final builder?)
         Builder(builder: builder),
     ];

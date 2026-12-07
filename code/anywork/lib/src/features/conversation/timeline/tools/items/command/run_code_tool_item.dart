@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
@@ -29,6 +27,9 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     requiresJsonObjectArguments: false,
     readsArgumentsWindow: true,
   );
+
+  @override
+  bool get prioritizesError => true;
 
   @override
   bool get showsElapsedDuration => true;
@@ -61,7 +62,8 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     final target = rowTarget(context.l10n, context.item);
     return TimelineToolRowSummary(
       icon: base.icon,
-      label: [context.l10n.promptAccepted, ?target].join(' · '),
+      label: target ?? context.l10n.timelineToolNameRunCode,
+      meta: context.l10n.promptAccepted,
       active: base.active,
       isIssue: base.isIssue,
       isStopped: base.isStopped,
@@ -82,7 +84,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     if (text.trim().isEmpty) {
       return const [];
     }
-    return [ToolDetailText('lua', text, code: true)];
+    return runCodeSourceValues(text);
   }
 
   @override
@@ -111,21 +113,15 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     final data = context.controller.toolData;
     final hasAuthoredData =
         data is ToolDataArtifactPresent || data is ToolDataArtifactInvalid;
-    final hasCode = item.arguments.trim().isNotEmpty;
-    final decodedOutput = decodeRunCodeOutput(item.output);
-    final hasOut =
-        !hasAuthoredData &&
-        (decodedOutput.output.isNotEmpty ||
-            (decodedOutput.error?.isNotEmpty ?? false));
-    if (!hasCode && !hasOut) return null;
+    final hasCode =
+        item.argumentsReference == null && item.arguments.trim().isNotEmpty;
+    final output = hasAuthoredData || item.output == item.error
+        ? ''
+        : item.output;
+    if (!hasCode && output.isEmpty) return null;
     return RunCodeDetailBody(
-      arguments: item.arguments,
-      rawSource: true,
-      output: item.output,
-      showOutput: !hasAuthoredData,
-      includeError:
-          decodedOutput.error != null &&
-          decodedOutput.error!.trim() != (item.error ?? '').trim(),
+      arguments: hasCode ? item.arguments : '',
+      output: output,
     );
   }
 
@@ -138,7 +134,11 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     if (data case ToolDataArtifactPresent(:final value)) {
       // Only the explicit producer value is a program result. A receipt keeps
       // its id/status here; it must not be interpreted as program completion.
-      return RunCodeDetailBody(output: jsonEncode(value), showCode: false);
+      final decoded = decodeRunCodeOutputValue(value);
+      return RunCodeDetailBody(
+        output: decoded.output,
+        error: decoded.error == context.item.error ? null : decoded.error,
+      );
     }
     return super.buildToolDataBody(context, acceptance: acceptance);
   }
@@ -155,10 +155,6 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     ToolAcceptanceProjection? acceptance,
   }) => RunCodeDetailBody(
     arguments: isInput ? windowText : '',
-    rawSource: true,
     output: isInput ? '' : windowText,
-    showCode: isInput,
-    showOutput: !isInput,
-    includeError: !isInput,
   );
 }

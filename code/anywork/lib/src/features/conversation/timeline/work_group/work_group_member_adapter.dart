@@ -161,6 +161,7 @@ class WorkGroupMemberContext {
     this.monotonicMicros,
     this.onContentLayout,
     this.initiallyExpanded = false,
+    this.detailsOnly = false,
     this.onExpansionChanged,
     this.additionalContentBuilder,
   });
@@ -176,6 +177,7 @@ class WorkGroupMemberContext {
   final void Function(String itemId, int layoutCompletedMicros)?
   onContentLayout;
   final bool initiallyExpanded;
+  final bool detailsOnly;
   final ValueChanged<bool>? onExpansionChanged;
   final WidgetBuilder? additionalContentBuilder;
 

@@ -14,6 +14,8 @@ AcpTimelineToolCallItem _card({
   String? name,
   String? title,
   AcpJsonValue? output,
+  AcpJsonValue? input,
+  AcpToolKindView kind = AcpToolKindView.other,
   AcpJsonObject? meta,
   AcpToolCallStatusView status = AcpToolCallStatusView.completed,
 }) {
@@ -23,8 +25,9 @@ AcpTimelineToolCallItem _card({
     AcpToolCallUpdateFieldsView(
       name: name,
       title: title,
-      kind: AcpToolKindView.other,
+      kind: kind,
       status: status,
+      rawInput: input,
       rawOutput: output,
     ),
     meta: meta,
@@ -34,7 +37,7 @@ AcpTimelineToolCallItem _card({
     toolCallId: id.value,
     tool: tool,
     status: mapAcpToolStatus(status),
-    kindLabel: 'other',
+    kindLabel: kind.name,
     rawName: name,
   ) as AcpTimelineToolCallItem;
 }
@@ -52,6 +55,107 @@ void main() {
       isNull,
     );
   });
+
+  testWidgets(
+    'ACP provider receipt and owner terminal program show their own facts',
+    (tester) async {
+      const providerId = AcpToolCallId('provider-receipt');
+      const ownerId = AcpToolCallId('owner-program');
+      const source = '  return 42  ';
+      final harness = await AcpComponentHarness.create(
+        entries: [
+          AcpToolEntryChangeView(
+            index: 0,
+            call: AcpToolCallView(
+              toolCallId: providerId,
+              title: "Peer program receipt",
+              name: 'mcp_anywork_anywork_run_code',
+              kind: AcpToolKindView.execute,
+              status: AcpToolCallStatusView.completed,
+              rawInput: AcpJsonObject({'input': const AcpJsonString(source)}),
+              rawOutput: const AcpJsonString(
+                '{"id":"owner-program","status":"queued"}',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(() => harness.close(tester));
+      harness.emit(
+        AcpHostToolsUpdatedEventView([
+          AcpToolCallView(
+            toolCallId: ownerId,
+            title: "anywork_run_code",
+            name: 'anywork_run_code',
+            kind: AcpToolKindView.execute,
+            status: AcpToolCallStatusView.completed,
+            rawInput: const AcpJsonString(source),
+            rawOutput: const AcpJsonString('42'),
+          ),
+        ]),
+      );
+      await pumpClientUntil(
+        tester,
+        () => harness.owner.state.content.length == 2,
+        'provider and owner execution records',
+      );
+
+      for (final (id, status, value) in [
+        (providerId, '已受理', '{"id":"owner-program","status":"queued"}'),
+        (ownerId, '已完成', '42'),
+      ]) {
+        final entry = harness.owner.state.content
+            .whereType<AcpConversationToolItem>()
+            .singleWhere((tool) => tool.toolCallId == id);
+        final view = mapAcpTimelineItem(
+          threadId: 'thread',
+          index: 0,
+          item: entry,
+          isLastAndRunning: false,
+        ) as AcpTimelineToolCallItem;
+        await tester.pumpWidget(
+          acpTestApp(
+            AcpToolCard(key: ValueKey(id), item: view, initiallyExpanded: true),
+          ),
+        );
+        final row = tester.widget<TimelineActivityRow>(
+          find.byType(TimelineActivityRow),
+        );
+        expect(row.label, '运行代码');
+        expect(row.meta, status);
+        expect(find.text('lua'), findsOneWidget);
+        expect(find.text(source), findsOneWidget);
+        expect(find.text(value), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
+    'peer execute does not infer Lua, cwd or exit status from input or title',
+    (tester) async {
+      final card = _card(
+        title: 'Run mcp_anywork_anywork_run_code',
+        kind: AcpToolKindView.execute,
+        input: AcpJsonObject({'code': const AcpJsonString('  preview only  ')}),
+        output: const AcpJsonString(
+          '{"exitCode":17,"cwd":"/peer","output":"literal"}',
+        ),
+      );
+      await tester.pumpWidget(acpTestApp(AcpToolCard(item: card)));
+      await tester.tap(find.byType(TimelineActivityRow));
+      await tester.pumpAndSettle();
+      final row = tester.widget<TimelineActivityRow>(
+        find.byType(TimelineActivityRow),
+      );
+      expect(row.isIssue, isFalse);
+      expect(row.meta, '已完成');
+      expect(find.text('lua'), findsNothing);
+      expect(find.text('  preview only  '), findsNothing);
+      expect(find.text(card.tool.arguments), findsOneWidget);
+      expect(find.text(card.tool.output), findsOneWidget);
+      expect(find.text('退出码 17'), findsNothing);
+    },
+  );
 
   testWidgets(
     'host MCP rows reuse semantic names and icons without Native output',

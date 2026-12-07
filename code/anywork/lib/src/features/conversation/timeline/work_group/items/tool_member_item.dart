@@ -111,6 +111,10 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
         when argumentsOverride == null &&
             member.execution == null &&
             item.data['execution'] == null &&
+            !timelineToolItemRegistry
+                .resolveForChatItem(item)
+                .bodyPolicy
+                .acceptsArgumentFragments &&
             argumentBody!.hasInline == false &&
             reference.byteLength <= timelineBodyWindowMaxBytes) {
       return TimelineFeedBodyConnector(
@@ -232,6 +236,7 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
       workGroupMember: true,
       now: context.now,
       initiallyExpanded: context.initiallyExpanded,
+      detailsOnly: context.detailsOnly,
       onExpansionChanged: context.onExpansionChanged,
       markdownBuilder: context.bodyBuilder,
       additionalContentBuilder: additionalBuilder,

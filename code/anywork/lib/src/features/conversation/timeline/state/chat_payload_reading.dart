@@ -151,7 +151,9 @@ ToolCardReading readToolCard(
         arguments == null && argumentsBody?.hasInline == false
         ? argumentsBody?.feedReference
         : null;
-    if (argumentsReference != null && execution == null) {
+    if (argumentsReference != null &&
+        execution == null &&
+        !adapter.bodyPolicy.acceptsArgumentFragments) {
       return const UnavailableToolCard(
         '参数按需读取，尚未取得完整业务内容',
         kind: ToolCardUnavailableKind.deferred,

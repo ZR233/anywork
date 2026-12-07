@@ -407,7 +407,10 @@ void main() {
       await tester.tap(target.hitTestable());
       await tester.pump(const Duration(milliseconds: 300));
       expect(
-        find.descendant(of: scope, matching: find.text('exec · Completed')),
+        find.descendant(
+          of: scope,
+          matching: find.text('return inspect_project()'),
+        ),
         findsOneWidget,
       );
       expect(
@@ -418,7 +421,7 @@ void main() {
         findsOneWidget,
       );
     }
-    expect(find.text('exec · Completed'), findsNWidgets(2));
+    expect(find.text('exec · Completed'), findsNothing);
     expect(find.text('Original child result'), findsNWidgets(2));
     expect(lease.controller.messages, originalMessages);
     expect(members, [parent, first, second]);

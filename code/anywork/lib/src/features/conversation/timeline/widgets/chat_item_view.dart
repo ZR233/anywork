@@ -407,6 +407,10 @@ class _ChatItemViewState extends State<ChatItemView> {
     if (argumentBody?.feedReference case final reference?
         when arguments == null &&
             item.data['execution'] == null &&
+            !timelineToolItemRegistry
+                .resolveForChatItem(item)
+                .bodyPolicy
+                .acceptsArgumentFragments &&
             argumentBody!.hasInline == false &&
             reference.byteLength <= 64 * 1024) {
       return TimelineFeedBodyConnector(

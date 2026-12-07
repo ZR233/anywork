@@ -10,8 +10,11 @@ import '../../../widgets/timeline_patch_diff_view.dart';
 import '../../../widgets/timeline_copy_path_button.dart';
 import '../../support/run_code_detail_body.dart';
 import '../../support/structured_tool_adapter.dart';
+import '../../support/terminal_detail_body.dart';
 import '../../support/tool_detail_values.dart';
 import '../../tool_item_adapter.dart';
+import '../command/exec_tool_item.dart';
+import '../command/run_code_tool_item.dart';
 import 'acp_tool_details_scope.dart';
 
 /// Mapping from ACP protocol `ToolKind` strings to uniform icons and
@@ -92,6 +95,9 @@ class AcpToolItem extends TimelineToolItemAdapter {
         : hostStyleLookup?.call(name.substring('anywork_'.length));
   }
 
+  bool _isExecution(String? kind, TimelineToolItemAdapter? host) =>
+      kind == 'execute' || host is ExecToolItem || host is RunCodeToolItem;
+
   @override
   String displayName(AppLocalizations l10n, TimelineToolPresentation item) {
     final style = _hostStyle(item);
@@ -120,8 +126,22 @@ class AcpToolItem extends TimelineToolItemAdapter {
         item.statusString == 'inProgress';
     final isIssue = item.statusString == 'failed';
 
+    final execution = _isExecution(kind, style);
+    final state = execution
+        ? switch (item.statusString) {
+            'pending' => l10n.timelineToolStateQueued,
+            'running' || 'inProgress' => l10n.timelineToolStateRunning,
+            'succeeded' when item.acpProgram?.ownerObservation == false =>
+              l10n.promptAccepted,
+            'succeeded' => l10n.timelineToolStateCompleted,
+            'failed' => l10n.toolStatusFailed,
+            _ => null,
+          }
+        : null;
     final String? meta;
-    if (isIssue) {
+    if (execution) {
+      meta = state;
+    } else if (isIssue) {
       meta = kindLabel == null
           ? l10n.toolStatusFailed
           : '$kindLabel · ${l10n.toolStatusFailed}';
@@ -158,11 +178,7 @@ class AcpToolItem extends TimelineToolItemAdapter {
     // failure. Borrow only the specialized glyph, never its Native body policy.
     if (shared is TimelineToolIconWidget) return shared;
     return TimelineToolIcon.data(
-      shared is TimelineToolIconData
-          ? shared.icon
-          : hasCodeExecutionPayload(context.item.arguments)
-          ? Icons.code
-          : acpToolKindIcon(kind),
+      shared is TimelineToolIconData ? shared.icon : acpToolKindIcon(kind),
       activeIndicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
       preserveWhenIssue: true,
     );
@@ -189,14 +205,43 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final contentBlocks =
         scope?.contentBlocksBuilder?.call(buildContext) ?? const <Widget>[];
     final hasArguments = item.arguments.trim().isNotEmpty;
-    final isCodePayload = hasCodeExecutionPayload(item.arguments);
-    final decodedOutput = isCodePayload
-        ? decodeRunCodeOutput(item.output)
+    final hasOutput = item.output.trim().isNotEmpty;
+    final host = _hostStyle(item);
+    final execution = _isExecution(_resolveKind(scope, item), host);
+    final programSource = item.acpProgram?.source;
+    final arguments = switch (host) {
+      RunCodeToolItem() when programSource != null => runCodeSourceValues(
+        programSource,
+      ),
+      ExecToolItem() when hasArguments => host.commandValues(
+        l10n,
+        item.arguments,
+      ),
+      _ => const <ToolDetailValue>[],
+    };
+    final result = hasOutput
+        ? ToolDetailText(
+            item.statusString == 'failed'
+                ? l10n.timelineToolDetailError
+                : l10n.timelineToolOutput,
+            item.output,
+            code: true,
+          )
         : null;
-    final hasOutput = isCodePayload
-        ? (decodedOutput!.output.isNotEmpty ||
-              (decodedOutput.error?.isNotEmpty ?? false))
-        : item.output.trim().isNotEmpty;
+    final isFailure = item.statusString == 'failed';
+    final executionValues = <ToolDetailValue>[
+      if (isFailure) ?result,
+      if (hasArguments)
+        if (arguments.isNotEmpty)
+          ...arguments
+        else
+          ToolDetailText(
+            l10n.timelineToolArguments,
+            item.arguments,
+            code: true,
+          ),
+      if (!isFailure) ?result,
+    ];
 
     if (locations.isEmpty &&
         terminals.isEmpty &&
@@ -217,7 +262,13 @@ class AcpToolItem extends TimelineToolItemAdapter {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
+      spacing: 8,
       children: [
+        if (execution && executionValues.isNotEmpty)
+          TerminalDetailBody(
+            values: executionValues,
+            wrap: host is RunCodeToolItem,
+          ),
         if (locations.isNotEmpty || terminals.isNotEmpty)
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -238,69 +289,29 @@ class AcpToolItem extends TimelineToolItemAdapter {
                 ),
             ],
           ),
-        for (var i = 0; i < diffs.length; i++) ...[
-          if (i > 0 || locations.isNotEmpty || terminals.isNotEmpty)
-            const SizedBox(height: 8),
+        for (final diff in diffs)
           TimelinePatchDiffView(
-            document: diffs[i],
+            document: diff,
             softWrap: true,
             margin: EdgeInsets.zero,
             backgroundColor: nestedCardColor,
             border: nestedBorder,
           ),
-        ],
-        for (var i = 0; i < contentBlocks.length; i++) ...[
-          if (i > 0 ||
-              locations.isNotEmpty ||
-              terminals.isNotEmpty ||
-              diffs.isNotEmpty)
-            const SizedBox(height: 8),
-          contentBlocks[i],
-        ],
-        if (hasArguments) ...[
-          if (locations.isNotEmpty ||
-              terminals.isNotEmpty ||
-              diffs.isNotEmpty ||
-              contentBlocks.isNotEmpty)
-            const SizedBox(height: 8),
-          if (isCodePayload)
-            RunCodeDetailBody(
-              arguments: item.arguments,
-              showOutput: false,
-              includeError: false,
-              codeBackgroundColor: nestedCardColor,
-              outputBackgroundColor: nestedCardColor,
-            )
-          else
-            StudioCodeBlock(
-              text: item.arguments,
-              language: l10n.timelineToolArguments,
-              horizontalScroll: false,
-              backgroundColor: nestedCardColor,
-            ),
-        ],
-        if (hasOutput) ...[
-          if (locations.isNotEmpty ||
-              terminals.isNotEmpty ||
-              diffs.isNotEmpty ||
-              contentBlocks.isNotEmpty ||
-              hasArguments)
-            const SizedBox(height: 8),
-          if (isCodePayload)
-            RunCodeDetailBody(
-              output: item.output,
-              showCode: false,
-              codeBackgroundColor: nestedCardColor,
-              outputBackgroundColor: nestedCardColor,
-            )
-          else
-            StudioCodeBlock(
-              text: item.output,
-              language: l10n.timelineToolOutput,
-              horizontalScroll: false,
-              backgroundColor: nestedCardColor,
-            ),
-        ],
+        ...contentBlocks,
+        if (!execution && hasArguments)
+          StudioCodeBlock(
+            text: item.arguments,
+            language: l10n.timelineToolArguments,
+            horizontalScroll: false,
+            backgroundColor: nestedCardColor,
+          ),
+        if (!execution && hasOutput)
+          StudioCodeBlock(
+            text: item.output,
+            language: l10n.timelineToolOutput,
+            horizontalScroll: false,
+            backgroundColor: nestedCardColor,
+          ),
       ],
     );
   }

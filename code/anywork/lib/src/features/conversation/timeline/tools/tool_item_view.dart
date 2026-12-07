@@ -106,14 +106,17 @@ Widget timelineToolWindowBody(
   ToolAcceptanceProjection? acceptance,
   TimelineToolItemRegistry? registry,
 }) {
+  final activeRegistry = registry ?? timelineToolItemRegistry;
+  final adapter = activeRegistry.resolveForPresentation(item);
+  final policy = adapter.bodyPolicy;
   if (item.argumentsReference case final reference?
       when input &&
+          (policy.requiresJsonObjectArguments ||
+              !policy.readsArgumentsWindow) &&
           (reference.byteLength > timelineBodyWindowMaxBytes ||
               utf8.encode(windowText).length != reference.byteLength)) {
     return Text(context.l10n.timelineToolArgumentsIncompleteDetail);
   }
-  final activeRegistry = registry ?? timelineToolItemRegistry;
-  final adapter = activeRegistry.resolveForPresentation(item);
   final controller = adapter.createController(item);
   try {
     final toolContext = TimelineToolItemContext(
@@ -144,6 +147,7 @@ class TimelineToolItemView extends StatefulWidget {
     this.initiallyExpanded = false,
     this.staticObservation,
     this.workGroupMember = false,
+    this.detailsOnly = false,
     this.now,
     this.onExpansionChanged,
     this.markdownBuilder,
@@ -160,6 +164,9 @@ class TimelineToolItemView extends StatefulWidget {
   final bool initiallyExpanded;
   final bool? staticObservation;
   final bool workGroupMember;
+
+  /// An already-disclosed forwarding source has no independent title row.
+  final bool detailsOnly;
   final DateTime Function()? now;
   final ValueChanged<bool>? onExpansionChanged;
   final TimelineToolMarkdownBuilder? markdownBuilder;
@@ -326,7 +333,27 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             acceptance: acceptance,
           );
 
+          final failure = switch (item.error) {
+            final error?
+                when error.trim().isNotEmpty &&
+                    (error.trim() != item.output.trim() ||
+                        outputUnavailable ||
+                        _adapter.prioritizesError ||
+                        !_adapter.readsOutput(
+                          item.statusString,
+                          output: item.output,
+                          toolData: _controller.toolData,
+                        )) =>
+              Text(
+                error,
+                style: context.text.bodySmall?.copyWith(
+                  color: toolDiagnosticColor(context, item),
+                ),
+              ),
+            _ => null,
+          };
           final panelChildren = <Widget>[
+            if (_adapter.prioritizesError) ?failure,
             ?inlineBody,
             ?toolDataBody,
             ...?declaredContents,
@@ -339,21 +366,7 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
                   color: context.colors.onSurfaceVariant,
                 ),
               ),
-            if (item.error case final error?
-                when error.trim().isNotEmpty &&
-                    (error.trim() != item.output.trim() ||
-                        outputUnavailable ||
-                        !_adapter.readsOutput(
-                          item.statusString,
-                          output: item.output,
-                          toolData: _controller.toolData,
-                        )))
-              Text(
-                error,
-                style: context.text.bodySmall?.copyWith(
-                  color: toolDiagnosticColor(context, item),
-                ),
-              ),
+            if (!_adapter.prioritizesError) ?failure,
             if (widget.additionalContentBuilder != null)
               Builder(builder: widget.additionalContentBuilder!),
           ];
@@ -385,6 +398,12 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             if (item.execution?.cwd case final cwd?)
               SelectableText(cwd, style: context.text.bodySmall),
           ];
+          if (widget.detailsOnly) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: expandedChildren,
+            );
+          }
           final expandable = expandedChildren.isNotEmpty;
 
           Widget body = TimelineActivityTileTheme(
