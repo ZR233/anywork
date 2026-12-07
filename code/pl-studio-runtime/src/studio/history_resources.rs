@@ -1,23 +1,55 @@
 //! Exact archived-resource ownership over the History entity index.
 use crate::history::{
-    HistoryBodyRole, HistoryDemand, HistoryEvent, HistoryEventKind, HistoryEventRecord,
-    HistoryEventsQuery, HistoryReader, HistoryTimelineRole, PendingBody,
-    body::BusinessFactEnvelope, pack_bodies, read_event_body_bytes,
+    BusinessFactEnvelope, HistoryDemand, HistoryEvent, HistoryEventKind, HistoryEventRecord,
+    HistoryEventsQuery, HistoryReader, HistoryTimelineRole,
 };
+use crate::resource_store::FileResourceStore;
+use crate::studio::storage::thread_writer::batch::events::store_json;
 use any_agent::{
     context::{OpaquePayload, ResourceReader, ResourceReference},
     thread::cold::{ProcessCaptureRepair, ProcessCaptureStream},
 };
 use anyhow::{Context, Result, ensure};
+use serde_json::Value;
 
-pub(crate) fn observed_event(
+/// Reads a named immutable value inside a trusted producer record. This is not a public
+/// resource admission check. Migration and current producers share these field names.
+pub(crate) async fn read_material(
+    resources: &FileResourceStore,
+    value: &Value,
+    max_bytes: Option<usize>,
+) -> Result<Option<Vec<u8>>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    if let Some(text) = value.as_str() {
+        ensure!(
+            max_bytes.is_none_or(|max| text.len() <= max),
+            "history material exceeds byte budget"
+        );
+        return Ok(Some(text.as_bytes().to_vec()));
+    }
+    let reference: ResourceReference = serde_json::from_value(value.clone())?;
+    ensure!(
+        max_bytes.is_none_or(|max| reference.byte_len() <= max as u64),
+        "history resource exceeds byte budget"
+    );
+    Ok(Some(
+        resources
+            .read(reference, tokio_util::sync::CancellationToken::new())
+            .await?
+            .to_vec(),
+    ))
+}
+
+pub(crate) async fn observed_event(
     (reference, captures): (&ResourceReference, &[&ProcessCaptureRepair]),
     thread_run: &str,
     call: &str,
     turn: Option<&str>,
     effect: u64,
     at: i64,
-    database_id: &str,
+    resources: &FileResourceStore,
 ) -> Result<HistoryEvent> {
     let mut event = HistoryEvent::new(
         format!(
@@ -38,39 +70,34 @@ pub(crate) fn observed_event(
         1,
         serde_json::to_string(reference)?,
     )?;
-    let mut bodies = vec![PendingBody::new(
-        "resource",
-        HistoryBodyRole::CanonicalPayload,
-        Some("application/json".into()),
-        serde_json::to_vec(&payload)?,
-    )];
+    let mut fields = serde_json::Map::new();
+    fields.insert(
+        "resource".into(),
+        serde_json::to_value(store_json(resources, serde_json::to_vec(&payload)?).await?)?,
+    );
     if !captures.is_empty() {
-        bodies.push(PendingBody::new(
-            "native.process-capture-repair.v1",
-            HistoryBodyRole::Other {
-                name: "native_process_capture_repair".into(),
-            },
-            Some("application/json".into()),
-            serde_json::to_vec(captures)?,
-        ));
+        fields.insert(
+            "captureRepair".into(),
+            serde_json::to_value(store_json(resources, serde_json::to_vec(captures)?).await?)?,
+        );
     }
-    let manifest = pack_bodies(&mut event, bodies, database_id)?;
     event.payload_schema = "anywork.business/1".into();
     event.payload_json = serde_json::to_string(&BusinessFactEnvelope {
         fact_type: "retained_resource".into(),
         data: None,
-        bodies: manifest,
+        fields,
     })?;
     Ok(event)
 }
 
 async fn read_reference(
-    reader: &HistoryReader,
+    resources: &FileResourceStore,
     event: &HistoryEventRecord,
 ) -> Result<ResourceReference> {
-    let bytes = read_event_body_bytes(reader, event, "resource", None)
+    let payload: Value = serde_json::from_str(&event.payload_json)?;
+    let bytes = read_material(resources, &payload["resource"], Some(64 * 1024))
         .await?
-        .context("resource fact has no body")?;
+        .context("resource fact has no material")?;
     let payload: OpaquePayload = serde_json::from_slice(&bytes)?;
     ensure!(
         payload.format() == "pl.studio.retained-tool-resource" && payload.version() == 1,
@@ -86,6 +113,7 @@ async fn read_reference(
 
 pub(crate) async fn read_capture_repair(
     reader: &HistoryReader,
+    resources: &FileResourceStore,
     call_id: &str,
     stream: ProcessCaptureStream,
 ) -> Result<Option<ProcessCaptureRepair>> {
@@ -110,46 +138,37 @@ pub(crate) async fn read_capture_repair(
             if event.kind != HistoryEventKind::RetainedResourceRecorded {
                 continue;
             }
-            let Some(bytes) = read_event_body_bytes(
-                reader,
-                &event,
-                "native.process-capture-repair.v1",
-                Some(64 * 1024),
-            )
-            .await?
+            let payload: Value = serde_json::from_str(&event.payload_json)?;
+            let Some(bytes) =
+                read_material(resources, &payload["captureRepair"], Some(64 * 1024)).await?
             else {
                 continue;
             };
-            let envelope: BusinessFactEnvelope = serde_json::from_str(&event.payload_json)?;
             ensure!(
                 event.payload_schema == "anywork.business/1"
-                    && envelope.fact_type == "retained_resource",
+                    && payload["type"] == "retained_resource",
                 "capture proof is not on a retained resource fact"
             );
-            for key in ["resource", "native.process-capture-repair.v1"] {
-                let mut entries = envelope.bodies.iter().filter(|entry| entry.key == key);
-                let entry = entries.next().context("capture fact is missing a body")?;
-                ensure!(
-                    entries.next().is_none()
-                        && entry.reference.as_ref().is_none_or(|reference| {
-                            reference.owner_event_id == event.event_id && reference.body_key == key
-                        }),
-                    "capture fact has duplicate or foreign bodies"
-                );
-            }
-            let reference = read_reference(reader, &event).await?;
+            let reference = read_reference(resources, &event).await?;
             for repair in serde_json::from_slice::<Vec<ProcessCaptureRepair>>(&bytes)? {
                 ensure!(
                     event.call_id.as_deref() == Some(call_id)
                         && repair.call_id == call_id
-                        && repair.reference == reference,
+                        && repair.reference.same_material(&reference),
                     "capture proof differs from its retained resource fact"
                 );
                 if repair.stream != stream {
                     continue;
                 }
                 ensure!(
-                    found.as_ref().is_none_or(|previous| previous == &repair),
+                    found
+                        .as_ref()
+                        .is_none_or(|previous: &ProcessCaptureRepair| {
+                            previous.pid == repair.pid
+                                && previous.domain == repair.domain
+                                && previous.confirmed_bytes == repair.confirmed_bytes
+                                && previous.reference.same_material(&repair.reference)
+                        }),
                     "committed process capture proofs disagree for call {call_id:?}, fd {}",
                     stream.fd()
                 );
@@ -163,13 +182,13 @@ pub(crate) async fn read_capture_repair(
     }
 }
 
-pub(crate) async fn read(
+pub(crate) async fn find_retained(
     reader: &HistoryReader,
     resources: &crate::resource_store::FileResourceStore,
     id: &str,
-) -> Result<Vec<u8>> {
+) -> Result<Option<ResourceReference>> {
     let mut cursor = None;
-    let mut reference = None;
+    let mut reference: Option<ResourceReference> = None;
     loop {
         let page = reader
             .events_page(
@@ -185,10 +204,16 @@ pub(crate) async fn read(
             )
             .await?;
         for event in page.entries {
-            let value = read_reference(reader, &event).await?;
+            if event.kind != HistoryEventKind::RetainedResourceRecorded {
+                continue;
+            }
+            let value = read_reference(resources, &event).await?;
             ensure!(value.id() == id, "resource fact identity differs");
             if let Some(old) = &reference {
-                ensure!(old == &value, "resource ownership facts conflict");
+                ensure!(
+                    old.same_material(&value),
+                    "resource ownership facts conflict"
+                );
             } else {
                 reference = Some(value);
             }
@@ -198,9 +223,5 @@ pub(crate) async fn read(
         };
         cursor = Some(next);
     }
-    let reference = reference.context("Thread has no original proof for this archived resource")?;
-    Ok(resources
-        .read(reference, tokio_util::sync::CancellationToken::new())
-        .await?
-        .to_vec())
+    Ok(reference)
 }

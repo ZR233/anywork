@@ -40,13 +40,14 @@ pub(crate) fn prepare_plan_current(
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AuxiliaryBillingReceipt {
-    billing: crate::InferenceBillingRecord,
+    #[serde(rename = "billing")]
+    _billing: crate::InferenceBillingRecord,
     #[serde(rename = "succeeded")]
     _succeeded: bool,
 }
 
 impl AuxiliaryBillingReceipt {
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 6;
 }
 
 // Open producer envelopes retain unknown fields and exact numeric tokens. Serde owns JSON parsing;
@@ -279,12 +280,11 @@ fn migrate_auxiliary(version: u32, content: &str) -> Result<String> {
     if version < 4 {
         edit(&mut object, "billing", migrate_timing)?;
     }
+    edit(&mut object, "billing", |billing| {
+        migrate_billing_accounting(version, billing)
+    })?;
     let encoded = serde_json::to_string(&object)?;
-    let receipt: AuxiliaryBillingReceipt = serde_json::from_str(&encoded)?;
-    ensure!(
-        version >= 3 || receipt.billing.accounting.pricing != crate::PricingOutcome::NoCharge,
-        "no-charge accounting requires auxiliary billing version 3"
-    );
+    let _ = serde_json::from_str::<AuxiliaryBillingReceipt>(&encoded)?;
     Ok(encoded)
 }
 
@@ -306,13 +306,38 @@ fn migrate_compaction(version: u32, content: &str) -> Result<String> {
         );
     }
     object.remove("settlementRelayed");
+    migrate_billing_accounting(version, &mut object)?;
     let encoded = serde_json::to_string(&object)?;
-    let receipt: CompactionReceipt = serde_json::from_str(&encoded)?;
-    ensure!(
-        version >= 3 || receipt.accounting.pricing != crate::PricingOutcome::NoCharge,
-        "no-charge accounting requires compaction receipt version 3"
-    );
+    let _ = serde_json::from_str::<CompactionReceipt>(&encoded)?;
     Ok(encoded)
+}
+
+fn migrate_billing_accounting(version: u32, owner: &mut RawObject) -> Result<()> {
+    use pl_model::completion::legacy_billing::{
+        LegacyInferenceAccountingV1, LegacyPricingOutcomeV1,
+    };
+    let content = field(owner, "accounting")?.get();
+    if serde_json::from_str::<crate::InferenceAccounting>(content).is_ok() {
+        return Ok(());
+    }
+    let original: LegacyInferenceAccountingV1 = serde_json::from_str(content)?;
+    ensure!(
+        version >= 3 || !matches!(original.pricing, LegacyPricingOutcomeV1::NoCharge),
+        "no-charge accounting requires historical receipt version 3",
+    );
+    let current = crate::InferenceAccounting {
+        usage: original.usage.clone(),
+        costs: crate::studio::thread_projection::legacy_receipt_costs(&original.pricing),
+        request_started_at: original.request_started_at,
+    };
+    ensure!(
+        !owner.contains_key("legacyAccounting"),
+        "conflicting persisted legacy accounting"
+    );
+    let raw = owner.remove("accounting").expect("read above");
+    owner.insert("legacyAccounting".into(), raw);
+    owner.insert("accounting".into(), to_raw_value(&current)?);
+    Ok(())
 }
 
 fn migrate_timing(object: &mut RawObject) -> Result<()> {

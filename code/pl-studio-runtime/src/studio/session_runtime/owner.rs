@@ -30,7 +30,6 @@ pub(crate) struct StudioSessionOwner {
     pub(crate) config: crate::config::ConfigRuntime,
     pub(crate) store: crate::studio::StudioStore,
     pub(crate) events: crate::studio::ProductEventBus,
-    pub(crate) performance: crate::studio::GlobalStatisticsProjection,
     /// 唯一的统计服务：Native 成员执行装配在此绑定写端与 Live 转发。
     pub(crate) statistics: crate::studio::runtime::StatisticsService,
     pub(crate) recovery: crate::studio::StudioRecoveryRegistry,
@@ -151,7 +150,7 @@ impl StudioSessionOwner {
         super::delegation_models::DelegationModels {
             config: self.config.clone(),
             store: self.store.clone(),
-            performance: self.performance.clone(),
+            statistics: self.statistics.clone(),
         }
     }
 
@@ -178,13 +177,21 @@ impl StudioSessionOwner {
                         member.parent_agent_id.as_deref(),
                         &directory_snapshot(status),
                     )?;
-                    row["frozenModel"] = serde_json::to_value(config.route)?;
+                    if let Some(route) = config.route {
+                        row["frozenModel"] = serde_json::to_value(route)?;
+                    }
                     row
                 }
-                crate::AgentBackend::Acp { .. } => serde_json::json!({
-                    "id":member.agent_id, "parentId":member.parent_agent_id,
-                    "backend":"acp", "lifecycle":{"kind":if closed {"closed"} else {"cold"}},
-                }),
+                crate::AgentBackend::Acp { .. } => {
+                    let mut row = serde_json::json!({
+                        "id":member.agent_id,
+                        "backend":"acp", "lifecycle":{"kind":if closed {"closed"} else {"cold"}},
+                    });
+                    if let Some(parent_id) = member.parent_agent_id {
+                        row["parentId"] = serde_json::json!(parent_id);
+                    }
+                    row
+                }
             };
             row["delegationMode"] = serde_json::to_value(member.delegation_mode)?;
             row["delegationPreference"] = serde_json::to_value(member.delegation_preference)?;
@@ -273,38 +280,23 @@ impl StudioSessionOwner {
         Ok(path)
     }
 }
-/// 模型调用的两级核算 owner，装配时成对传递：性能样本投影与唯一统计服务。
-#[derive(Clone)]
-pub(crate) struct CallStatistics {
-    pub(crate) performance: crate::studio::GlobalStatisticsProjection,
-    pub(crate) statistics: crate::studio::runtime::StatisticsService,
-}
-
 impl crate::thread_assembler::SessionAssignment {
     pub(crate) fn services(
         config: crate::config::ConfigRuntime,
         store: crate::studio::StudioStore,
         events: crate::studio::ProductEventBus,
         factory: crate::studio::StudioThreadFactory,
-        accounting: CallStatistics,
+        statistics: crate::studio::runtime::StatisticsService,
         recovery: crate::studio::StudioRecoveryRegistry,
         acp_business: crate::studio::runtime::acp_business::AcpBusinessOwner,
     ) -> Self {
-        let CallStatistics {
-            performance,
-            statistics,
-        } = accounting;
-        let child_factory = children::ChildFactory::new(children::ConfiguredChildFactory::new(
-            config.clone(),
-            factory.clone(),
-        ));
+        let child_factory = children::ChildFactory::new(factory.clone());
         Self(AssignmentKind::Installation {
             services: Some(Arc::new(StudioSessionOwner {
                 factory,
                 config,
                 store,
                 events,
-                performance,
                 statistics,
                 recovery,
 
@@ -324,13 +316,9 @@ impl SessionRuntime {
         store: crate::studio::StudioStore,
         events: crate::studio::ProductEventBus,
         factory: crate::studio::StudioThreadFactory,
-        accounting: CallStatistics,
+        statistics: crate::studio::runtime::StatisticsService,
         recovery: crate::studio::StudioRecoveryRegistry,
     ) -> Result<(), ThreadAssemblyError> {
-        let CallStatistics {
-            performance,
-            statistics,
-        } = accounting;
         let mut state = self.0.state();
         if state.close.closing
             || !state.members.entries.is_empty()
@@ -344,7 +332,6 @@ impl SessionRuntime {
             config,
             store,
             events,
-            performance,
             statistics,
             recovery,
 

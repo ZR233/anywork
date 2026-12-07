@@ -178,14 +178,37 @@ fn ensure_completed(prompt: &str, turn: &pl_studio_runtime::Turn) -> Result<()> 
     Ok(())
 }
 
+pub async fn pending_interaction(
+    feed: &pl_studio_runtime::timeline::ConversationFeed,
+    input: &str,
+) -> Result<(
+    pl_studio_runtime::Turn,
+    pl_studio_runtime::InteractionRequest,
+)> {
+    loop {
+        let meta = feed.session_meta_snapshot();
+        if let Some(interaction) = meta.interactions.into_iter().find(|interaction| {
+            interaction.status() == pl_studio_runtime::InteractionStatus::Pending
+        }) && let Some(turn) = meta.active_turn
+            && turn.id == interaction.scope.turn_id
+            && turn.input_id.as_deref() == Some(input)
+            && matches!(turn.state, pl_studio_runtime::TurnState::Running(_))
+        {
+            return Ok((turn, interaction));
+        }
+        ensure!(
+            feed.next_event().await.is_some(),
+            "ConversationFeed ended before the original Turn suspended: {input}"
+        );
+    }
+}
+
 pub async fn terminal(
     runtime: &StudioRuntime,
     id: &str,
     input: Option<&str>,
 ) -> Result<pl_studio_runtime::Turn> {
-    use pl_studio_runtime::history::{
-        HistoryBusinessRowHead, HistoryDemand, HistoryTurnState, read_event_body_bytes,
-    };
+    use pl_studio_runtime::history::{HistoryBusinessRowHead, HistoryDemand, HistoryTurnState};
     let reader = runtime
         .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
         .await?;
@@ -216,14 +239,10 @@ pub async fn terminal(
                     {
                         continue;
                     }
-                    let event = head.detail_event_id.context("terminal Turn detail event")?;
-                    let detail = reader.read_event(event, demand).await?;
-                    let bytes = read_event_body_bytes(&reader, &detail, "turn_detail", None)
-                        .await?
-                        .context("immutable Turn detail body")?;
-                    let turn: pl_studio_runtime::Turn = serde_json::from_slice(&bytes)?;
+                    let turn_id = head.turn_id.clone();
+                    let turn = runtime.read_history_turn(id, head).await?;
                     ensure!(
-                        turn.id == head.turn_id
+                        turn.id == turn_id
                             && turn.thread_id == id
                             && turn.state.is_terminal()
                             && input.is_none_or(|input| turn.input_id.as_deref() == Some(input)),
@@ -517,4 +536,49 @@ pub fn find_saved(home: &Path, id: &str) -> Result<Option<Saved>> {
         }
     }
     Ok(None)
+}
+
+/// Reads a producer-owned event field through the same public authority as a conversation feed.
+#[allow(dead_code)]
+pub async fn public_event_material(
+    runtime: &pl_studio_runtime::StudioRuntime,
+    thread: &str,
+    field: &serde_json::Value,
+) -> Result<Option<Vec<u8>>> {
+    if field.is_null() {
+        return Ok(None);
+    }
+    if let Some(text) = field.as_str() {
+        return Ok(Some(text.as_bytes().to_vec()));
+    }
+    use base64::Engine as _;
+    let reference: pl_studio_runtime::resource_store::ResourceReference =
+        serde_json::from_value(field.clone())?;
+    let mut bytes = Vec::new();
+    loop {
+        let offset = bytes.len() as u64;
+        let window = runtime
+            .read_resource_window(thread, reference.id(), offset, 64 * 1024)
+            .await?;
+        ensure!(
+            window.offset == offset && window.total_bytes == reference.byte_len(),
+            "resource window identity changed"
+        );
+        let chunk = if let Some(text) = window.text {
+            text.into_bytes()
+        } else {
+            base64::engine::general_purpose::STANDARD
+                .decode(window.bytes_base64.context("missing binary bytes")?)?
+        };
+        ensure!(
+            !chunk.is_empty() || window.eof,
+            "resource read made no progress"
+        );
+        bytes.extend(chunk);
+        ensure!(bytes.len() as u64 <= reference.byte_len());
+        if window.eof {
+            ensure!(bytes.len() as u64 == reference.byte_len());
+            return Ok(Some(bytes));
+        }
+    }
 }

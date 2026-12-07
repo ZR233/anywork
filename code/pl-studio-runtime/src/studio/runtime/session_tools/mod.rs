@@ -1,5 +1,8 @@
 //! Thread-owned product tools. Queries share the desktop's directory and content owners.
+mod acp;
 mod content;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
 
 use std::collections::HashMap;
 
@@ -100,16 +103,16 @@ pub(crate) fn connector_registrations(
     ]
     .into_iter().map(|operation| {
         let (description, input_schema) = match operation {
-            Operation::List => ("List anywork sessions across projects with status and pagination. Use returned session IDs, never guess IDs.", pl_agent_tool::typed::input_schema_for::<ListInput>()),
-            Operation::Get => ("Read a session's current state, model and pending interactions without running it.", pl_agent_tool::typed::input_schema_for::<GetInput>()),
-            Operation::Search => ("Search complete visible message text (including Chinese) across anywork sessions. Continue with the returned cursor until complete; a partial page is not an exhaustive search.", pl_agent_tool::typed::input_schema_for::<content::SearchInput>()),
-            Operation::Read => ("Read current session metadata/body and immutable history originals through unified ConversationFeed and History ports. Retain readScope with continuations. BodyRef reads require range; itemId lists immutable history bodies for one event; scope plus before pages canonical history originals. readBusinessRefs reads the Plan/interactions snapshot. closeReadScope releases the readers. Unknown or retired scopes cannot resume.", content::read_schema()),
-            Operation::Send => ("Send the user's requested message to an existing anywork session. This starts or steers execution like a desktop user message. Attachments must be IDs already attached to your own bot session. Acceptance is not task completion; use get_session/read_session_messages for the result.", pl_agent_tool::typed::input_schema_for::<SendInput>()),
-            Operation::ReadInteraction => ("Read one pending interaction of an anywork session in full: the complete plan document of a plan confirmation, every question with its options, or the tool approval request. Read it before resolving an interaction ID reported by get_session.", pl_agent_tool::typed::input_schema_for::<InteractionInput>()),
-            Operation::ApprovePlan => ("Approve the pending implementation plan of an anywork session so work proceeds, acting on the user's explicit instruction. Use the pending plan confirmation interaction ID from get_session; read_session_interaction shows the full plan first.", pl_agent_tool::typed::input_schema_for::<InteractionInput>()),
-            Operation::RevisePlan => ("Request changes to the pending implementation plan of an anywork session, acting on the user's explicit instruction. Required feedback states what to change; the session returns to drafting a revised plan.", pl_agent_tool::typed::input_schema_for::<RevisePlanInput>()),
-            Operation::Answer => ("Answer the pending questions of an anywork session on the user's behalf. Each answer selects option labels and/or free text as the user actually said; a free-text entry is a custom reply.", pl_agent_tool::typed::input_schema_for::<AnswerInput>()),
-            Operation::DecideApproval => ("Approve or deny a pending tool approval of an anywork session as explicitly instructed by the user; read_session_interaction shows what is being approved.", pl_agent_tool::typed::input_schema_for::<ApprovalInput>()),
+            Operation::List => (const { pl_agent_tool::checked_tool_description("List anywork sessions across projects with status and pagination.") }, pl_agent_tool::typed::input_schema_for::<ListInput>()),
+            Operation::Get => (const { pl_agent_tool::checked_tool_description("Read a session's current state, model and pending interactions without running it.") }, pl_agent_tool::typed::input_schema_for::<GetInput>()),
+            Operation::Search => (const { pl_agent_tool::checked_tool_description("Search visible message text across anywork sessions.\n\nFollow the cursor until complete, then check coverageComplete before reporting an exhaustive search.") }, pl_agent_tool::typed::input_schema_for::<content::SearchInput>()),
+            Operation::Read => (const { pl_agent_tool::checked_tool_description("Read a session's current and historical messages.\n\nRetain readScope with continuations. For Native history, resourceId plus range reads an authorized resource window and itemId returns one event. ACP transcript entries use itemId with an optional range while the provider session is resident. scope plus before pages history originals. readBusinessRefs reads the Plan/interactions snapshot. closeReadScope releases the readers. Unknown or retired scopes cannot resume.") }, content::read_schema()),
+            Operation::Send => (const { pl_agent_tool::checked_tool_description("Send the user's requested message to start or steer an anywork session.\n\nAcceptance and task completion are separate. Read the session or its messages for the result.") }, pl_agent_tool::typed::input_schema_for::<SendInput>()),
+            Operation::ReadInteraction => (const { pl_agent_tool::checked_tool_description("Read the full pending plan, questions or tool approval request for an anywork session.") }, pl_agent_tool::typed::input_schema_for::<InteractionInput>()),
+            Operation::ApprovePlan => (const { pl_agent_tool::checked_tool_description("Approve an anywork session's pending implementation plan on the user's instruction.\n\nRead the pending plan before approving it so work can proceed.") }, pl_agent_tool::typed::input_schema_for::<InteractionInput>()),
+            Operation::RevisePlan => (const { pl_agent_tool::checked_tool_description("Request changes to an anywork session's pending implementation plan on the user's instruction.\n\nThe session returns to drafting a revised plan.") }, pl_agent_tool::typed::input_schema_for::<RevisePlanInput>()),
+            Operation::Answer => (const { pl_agent_tool::checked_tool_description("Answer an anywork session's pending questions on the user's behalf.") }, pl_agent_tool::typed::input_schema_for::<AnswerInput>()),
+            Operation::DecideApproval => (const { pl_agent_tool::checked_tool_description("Approve or deny an anywork session's pending tool request on the user's instruction.\n\nRead the pending request before deciding.") }, pl_agent_tool::typed::input_schema_for::<ApprovalInput>()),
         };
         let definition = ToolDefinition::json(operation.name(), description, input_schema)?;
         let prepared = prepare_registration(operation.name(), &definition, ToolCallPolicy::DirectOnly)?;
@@ -150,10 +153,7 @@ impl Tool for SessionTool {
 
 impl SessionTool {
     async fn run(&self, input: OpaquePayload, context: CallContext) -> Result<ToolOutput> {
-        ensure!(
-            input.format() == "application/json" && input.version() == 1,
-            "unsupported session tool encoding"
-        );
+        any_agent::binding::json_input_text(&input).map_err(ToolError::new)?;
         ensure!(
             context.thread_id == self.source_thread_id,
             "session tool belongs to another Thread"
@@ -168,6 +168,16 @@ impl SessionTool {
             .bots
             .studio_host()
             .context("Studio runtime is closed")?;
+        self.run_admitted(&runtime, &bot.id, input, context).await
+    }
+
+    async fn run_admitted(
+        &self,
+        runtime: &StudioRuntime,
+        bot_id: &str,
+        input: OpaquePayload,
+        context: CallContext,
+    ) -> Result<ToolOutput> {
         match self.operation {
             Operation::List => {
                 let args: ListInput =
@@ -176,22 +186,33 @@ impl SessionTool {
                     (1..=100).contains(&args.limit),
                     "limit must be between 1 and 100"
                 );
-                output(
-                    &runtime
-                        .agent_facility
-                        .product_events
-                        .query_threads(&args.query(), args.cursor.as_deref(), args.limit as usize)
-                        .await?,
-                )
+                let page = runtime
+                    .agent_facility
+                    .product_events
+                    .query_threads(&args.query(), args.cursor.as_deref(), args.limit as usize)
+                    .await?;
+                output(&DirectoryToolPage {
+                    state: page.state.map(|page| DirectoryToolPageData {
+                        rows: page
+                            .rows
+                            .into_iter()
+                            .map(|row| DirectoryToolRow {
+                                status: row.projected_status(),
+                                row,
+                            })
+                            .collect(),
+                        next_cursor: page.next_cursor,
+                    }),
+                })
             }
             Operation::Get => {
                 let args: GetInput =
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-                content::get(&runtime, &self.reads, &args.session_id).await
+                content::get(runtime, &self.reads, &args.session_id).await
             }
             Operation::Read => {
                 content::read(
-                    &runtime,
+                    runtime,
                     &self.reads,
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?,
                 )
@@ -199,7 +220,7 @@ impl SessionTool {
             }
             Operation::Search => {
                 content::search(
-                    &runtime,
+                    runtime,
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?,
                     &context.cancellation,
                 )
@@ -210,7 +231,7 @@ impl SessionTool {
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
                 runtime
                     .send_from_bot(
-                        &bot.id,
+                        bot_id,
                         &self.source_thread_id,
                         &self.connector,
                         &context,
@@ -235,7 +256,7 @@ impl SessionTool {
                         &self.source_thread_id,
                         &context,
                         args,
-                        approve_plan_resolution(),
+                        InteractionDecision::ApprovePlan,
                     )
                     .await
             }
@@ -258,7 +279,7 @@ impl SessionTool {
                             session_id: args.session_id,
                             interaction_id: args.interaction_id,
                         },
-                        revise_plan_resolution(args.feedback),
+                        InteractionDecision::RevisePlan(args.feedback),
                     )
                     .await
             }
@@ -273,7 +294,7 @@ impl SessionTool {
                             session_id: args.session_id,
                             interaction_id: args.interaction_id,
                         },
-                        answer_resolution(args.answers),
+                        InteractionDecision::Answer(args.answers),
                     )
                     .await
             }
@@ -288,9 +309,35 @@ impl SessionTool {
                             session_id: args.session_id,
                             interaction_id: args.interaction_id,
                         },
-                        approval_resolution(args.approve, args.reason),
+                        InteractionDecision::ToolApproval {
+                            approve: args.approve,
+                            reason: args.reason,
+                        },
                     )
                     .await
+            }
+        }
+    }
+}
+
+enum InteractionDecision {
+    ApprovePlan,
+    RevisePlan(String),
+    Answer(HashMap<String, Vec<String>>),
+    ToolApproval {
+        approve: bool,
+        reason: Option<String>,
+    },
+}
+
+impl InteractionDecision {
+    fn native(self, interaction: &InteractionRequest) -> Result<InteractionResolution> {
+        match self {
+            Self::ApprovePlan => approve_plan_resolution()(interaction),
+            Self::RevisePlan(feedback) => revise_plan_resolution(feedback)(interaction),
+            Self::Answer(answers) => answer_resolution(answers)(interaction),
+            Self::ToolApproval { approve, reason } => {
+                approval_resolution(approve, reason)(interaction)
             }
         }
     }
@@ -389,14 +436,7 @@ fn approval_resolution(
         let InteractionContent::ToolApproval(_) = &interaction.content else {
             anyhow::bail!("interaction is not a tool approval");
         };
-        if !approve {
-            ensure!(
-                reason
-                    .as_deref()
-                    .is_some_and(|value| !value.trim().is_empty()),
-                "denials require a reason"
-            );
-        }
+        validate_approval_reason(approve, reason.as_deref())?;
         Ok(InteractionResolution::ToolApproval(
             ToolApprovalResolutionPayload {
                 decision: if approve {
@@ -410,27 +450,50 @@ fn approval_resolution(
     }
 }
 
+fn validate_approval_reason(approve: bool, reason: Option<&str>) -> Result<()> {
+    ensure!(
+        approve || reason.is_some_and(|value| !value.trim().is_empty()),
+        "denials require a reason"
+    );
+    Ok(())
+}
+
 fn interaction_summary(content: &InteractionContent) -> serde_json::Value {
     match content {
-        InteractionContent::UserInput(request) => serde_json::json!(
-            request
-                .questions()
-                .iter()
-                .map(|question| serde_json::json!({
-                    "id": question.id,
-                    "header": question.header,
-                    "options": question.options.as_ref().map(|options| options
-                        .iter()
-                        .map(|option| &option.label)
-                        .collect::<Vec<_>>())
-                        .unwrap_or_default(),
-                }))
-                .collect::<Vec<_>>()
-        ),
+        InteractionContent::UserInput(request) => question_summary(request.questions()),
         InteractionContent::ToolApproval(request) => serde_json::json!({
             "tool": request.request().name,
         }),
     }
+}
+
+fn question_summary(questions: &[crate::UserQuestion]) -> serde_json::Value {
+    serde_json::json!(
+        questions
+            .iter()
+            .map(|question| serde_json::json!({
+                "id": question.id,
+                "header": question.header,
+                "options": question.options.iter().flatten()
+                    .map(|option| &option.label).collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn pending_summary(interaction: &InteractionRequest) -> serde_json::Value {
+    let kind = match &interaction.content {
+        InteractionContent::UserInput(_) => "userInput",
+        InteractionContent::ToolApproval(_) => "toolApproval",
+    };
+    serde_json::json!({
+        "interactionId": interaction.interaction_id,
+        "revision": interaction.revision,
+        "status": InteractionStatus::Pending.as_str(),
+        "kind": kind,
+        "purpose": interaction.scope.purpose,
+        "summary": interaction_summary(&interaction.content),
+    })
 }
 
 fn default_limit() -> u32 {
@@ -449,6 +512,25 @@ struct ListInput {
     cursor: Option<String>,
     #[serde(default = "default_limit")]
     limit: u32,
+}
+
+#[derive(Serialize)]
+struct DirectoryToolPage {
+    state: crate::ObservedResource<DirectoryToolPageData>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectoryToolPageData {
+    rows: Vec<DirectoryToolRow>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DirectoryToolRow {
+    #[serde(flatten)]
+    row: crate::SessionDirectoryRow,
+    status: Option<crate::ThreadStatus>,
 }
 
 #[derive(Default, Deserialize, schemars::JsonSchema)]
@@ -487,6 +569,7 @@ struct GetInput {
 struct SendInput {
     session_id: String,
     text: String,
+    /// Resources already attached to the calling bot's session.
     #[serde(default)]
     attachment_ids: Vec<String>,
 }
@@ -503,6 +586,7 @@ struct InteractionInput {
 struct RevisePlanInput {
     session_id: String,
     interaction_id: String,
+    /// What the user wants changed in the proposed plan.
     feedback: String,
 }
 
@@ -585,8 +669,13 @@ impl StudioRuntime {
                 return output(&receipt(true));
             }
         }
-        let target = self.read_thread(&args.session_id).await?;
-        ensure!(!target.archived, "target session is archived");
+        let directory = acp::directory_row(self, &args.session_id)?;
+        let external = directory.as_ref().filter(|row| acp::is_acp(row));
+        let archived = match &directory {
+            Some(row) => row.archived,
+            None => self.read_thread(&args.session_id).await?.archived,
+        };
+        ensure!(!archived, "target session is archived");
         // New arrivals carry their platform filename. Older selections resolve through the
         // same frozen-context capability and committed archive facts as show_files.
         let mut attachments = Vec::new();
@@ -608,26 +697,36 @@ impl StudioRuntime {
                 filename,
             });
         }
-        let submitted = if context.cancellation.is_cancelled() {
-            Err(anyhow::anyhow!(
-                "session message cancelled before submission"
-            ))
-        } else {
-            self.submit_prompt_cancellable(
-                super::super::StudioSubmitPromptRequest {
-                    thread_id: args.session_id.clone(),
-                    input: crate::StudioPromptInput {
-                        input_id: input_id.clone(),
-                        text: format!("[机器人代发 · {bot_id} · 来源会话 {source}]\n{}", args.text),
-                        attachments,
-                    },
-                    options: Default::default(),
-                },
+        let text = format!("[机器人代发 · {bot_id} · 来源会话 {source}]\n{}", args.text);
+        ensure!(
+            !context.cancellation.is_cancelled(),
+            "session message cancelled before submission"
+        );
+        if let Some(row) = external {
+            let duplicate = acp::send(
+                self,
+                row,
                 &context.cancellation,
+                &input_id,
+                text,
+                attachments,
             )
-            .await
-        };
-        submitted?;
+            .await?;
+            return output(&receipt(duplicate));
+        }
+        self.submit_prompt_cancellable(
+            super::super::StudioSubmitPromptRequest {
+                thread_id: args.session_id.clone(),
+                input: crate::StudioPromptInput {
+                    input_id: input_id.clone(),
+                    text,
+                    attachments,
+                },
+                options: Default::default(),
+            },
+            &context.cancellation,
+        )
+        .await?;
         output(&receipt(false))
     }
 
@@ -638,32 +737,28 @@ impl StudioRuntime {
         source: &str,
         args: &InteractionInput,
     ) -> Result<serde_json::Value> {
-        self.pending_interaction_from_bot(source, &args.session_id, &args.interaction_id)
-            .await
-            .map(|interaction| {
-                let kind = match &interaction.content {
-                    InteractionContent::UserInput(_) => "userInput",
-                    InteractionContent::ToolApproval(_) => "toolApproval",
-                };
-                let detail = match &interaction.content {
-                    InteractionContent::UserInput(content) => serde_json::json!({
-                        "questions": content.questions(),
-                    }),
-                    InteractionContent::ToolApproval(content) => {
-                        serde_json::json!({"request": content.request()})
-                    }
-                };
-                serde_json::json!({
-                    "sessionId": args.session_id,
-                    "interactionId": interaction.interaction_id,
-                    "revision": interaction.revision,
-                    "status": InteractionStatus::Pending.as_str(),
-                    "kind": kind,
-                    "purpose": interaction.scope.purpose,
-                    "summary": interaction_summary(&interaction.content),
-                    "detail": detail,
-                })
-            })
+        if let Some(row) = self.interaction_target(source, args).await? {
+            return acp::read_interaction(self, &row, args).await;
+        }
+        let interaction = self
+            .thread_snapshot(&args.session_id)
+            .await?
+            .interactions
+            .into_iter()
+            .find(|interaction| interaction.interaction_id == args.interaction_id)
+            .with_context(|| format!("interaction `{}` is not pending", args.interaction_id))?;
+        let detail = match &interaction.content {
+            InteractionContent::UserInput(content) => {
+                serde_json::json!({"questions": content.questions()})
+            }
+            InteractionContent::ToolApproval(content) => {
+                serde_json::json!({"request": content.request()})
+            }
+        };
+        let mut summary = pending_summary(&interaction);
+        summary["sessionId"] = serde_json::json!(args.session_id);
+        summary["detail"] = detail;
+        Ok(summary)
     }
 
     /// Resolves another session's interaction through the desktop's canonical boundary.
@@ -674,14 +769,20 @@ impl StudioRuntime {
         source: &str,
         context: &CallContext,
         args: InteractionInput,
-        build_resolution: impl FnOnce(&InteractionRequest) -> Result<InteractionResolution>,
+        decision: InteractionDecision,
     ) -> Result<ToolOutput> {
-        self.ensure_interaction_target_from_bot(source, &args.session_id, &args.interaction_id)
-            .await?;
+        if let Some(row) = self.interaction_target(source, &args).await? {
+            let status = acp::resolve(self, &row, &args, decision, &context.cancellation).await?;
+            return output(&ResolutionReceipt {
+                session_id: args.session_id,
+                interaction_id: args.interaction_id,
+                status: status.as_str(),
+            });
+        }
         let current = self
             .current_interaction(&args.interaction_id)?
             .with_context(|| format!("interaction `{}` not found", args.interaction_id))?;
-        let resolution = build_resolution(&current)?;
+        let resolution = decision.native(&current)?;
         ensure!(
             !context.cancellation.is_cancelled(),
             "session tool cancelled before resolution"
@@ -713,43 +814,36 @@ impl StudioRuntime {
         })
     }
 
-    /// Loads a still-pending interaction of another session, enforcing the shared bot tool
-    /// guards: never the source session itself, never an archived target.
-    async fn pending_interaction_from_bot(
+    /// Applies the common target guards before either reads or terminal resolution replays.
+    /// An ACP row selects its owner without attempting to open Native state.
+    async fn interaction_target(
         &self,
         source: &str,
-        session_id: &str,
-        interaction_id: &str,
-    ) -> Result<InteractionRequest> {
-        self.ensure_interaction_target_from_bot(source, session_id, interaction_id)
-            .await?;
-        let snapshot = self.thread_snapshot(session_id).await?;
-        snapshot
-            .interactions
-            .into_iter()
-            .find(|interaction| interaction.interaction_id == interaction_id)
-            .with_context(|| format!("interaction `{interaction_id}` is not pending"))
-    }
-
-    /// Validates the requested target before either pending reads or terminal resolution replays.
-    async fn ensure_interaction_target_from_bot(
-        &self,
-        source: &str,
-        session_id: &str,
-        interaction_id: &str,
-    ) -> Result<()> {
+        args: &InteractionInput,
+    ) -> Result<Option<crate::SessionDirectoryRow>> {
+        let session_id = &args.session_id;
         ensure!(
             session_id != source,
             "cannot resolve interactions of the source session itself"
         );
-        let (owner, _) = crate::thread_assembler::decode_interaction_key(interaction_id)?;
+        if let Some(row) = acp::directory_row(self, session_id)? {
+            ensure!(!row.archived, "target session is archived");
+            if acp::is_acp(&row) {
+                acp::check_read(self, &row)?;
+                return Ok(Some(row));
+            }
+        } else {
+            ensure!(
+                !self.read_thread(session_id).await?.archived,
+                "target session is archived"
+            );
+        }
+        let (owner, _) = crate::thread_assembler::decode_interaction_key(&args.interaction_id)?;
         ensure!(
             owner == session_id,
             "interaction belongs to another session"
         );
-        let target = self.read_thread(session_id).await?;
-        ensure!(!target.archived, "target session is archived");
-        Ok(())
+        Ok(None)
     }
 }
 

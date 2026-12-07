@@ -17,7 +17,7 @@ impl StudioStore {
         request: &EvaluateAgentRequest,
         mut candidate: AgentEvaluation,
     ) -> Result<EvaluateAgentReceipt> {
-        request.validate()?;
+        request.evaluation.validate()?;
         let tx = self.db.begin().await?;
         let staged: Result<EvaluateAgentReceipt> = async {
         let previous = read(&tx, &request.target).await?;
@@ -25,19 +25,16 @@ impl StudioStore {
             ensure!(previous.parent_agent_id == candidate.parent_agent_id && previous.model == candidate.model
                 && previous.profile_id == candidate.profile_id && previous.mode == candidate.mode
                 && previous.preference == candidate.preference, "evaluation frozen identity conflict");
-            if previous.turn_id == request.expected_turn_id {
-                ensure!(same_content(&previous, request), "evaluation content conflicts with the same final Turn");
-                ensure!(request.expected_revision == previous.revision || request.expected_revision.checked_add(1) == Some(previous.revision),
-                    "evaluation revision conflict: expected {}, actual {}", request.expected_revision, previous.revision);
-                return Ok(receipt(previous, AgentEvaluationWrite::Unchanged));
+            if previous.turn_id == request.evaluation.expected_turn_id {
+                return replay_receipt(previous, request);
             }
-            ensure!(request.expected_revision == previous.revision,
-                "evaluation revision conflict: expected {}, actual {}", request.expected_revision, previous.revision);
+            ensure!(request.evaluation.expected_revision == previous.revision,
+                "evaluation revision conflict: expected {}, actual {}", request.evaluation.expected_revision, previous.revision);
             candidate.revision = previous.revision.checked_add(1).ok_or_else(|| anyhow::anyhow!("evaluation revision overflow"))?;
             candidate.created_at = previous.created_at;
             AgentEvaluationWrite::Updated
         } else {
-            ensure!(request.expected_revision == 0, "initial evaluation requires expectedRevision 0");
+            ensure!(request.evaluation.expected_revision == 0, "initial evaluation requires expectedRevision 0");
             candidate.revision = 1;
             AgentEvaluationWrite::Created
         };
@@ -69,6 +66,22 @@ impl StudioStore {
                 Err(error)
             }
         }
+    }
+
+    /// Replays an exact committed evaluation after child closure. Never writes a new rating.
+    pub(crate) async fn replay_agent_evaluation(
+        &self,
+        caller: &str,
+        request: &EvaluateAgentRequest,
+    ) -> Result<EvaluateAgentReceipt> {
+        let saved = read(&self.db, &request.target)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("closed child has no committed evaluation to replay"))?;
+        ensure!(
+            saved.parent_agent_id == caller,
+            "evaluation caller differs from the original parent"
+        );
+        replay_receipt(saved, request)
     }
 
     pub(crate) async fn recent_agent_evaluations(
@@ -126,8 +139,7 @@ fn decode(row: QueryResult) -> Result<AgentEvaluation> {
         created_at: row.try_get("", "created_at")?,
         updated_at: row.try_get("", "updated_at")?,
     };
-    EvaluateAgentRequest {
-        target: evaluation.agent_id.clone(),
+    crate::AgentEvaluationInput {
         expected_turn_id: evaluation.turn_id.clone(),
         expected_revision: evaluation.revision,
         task_category: evaluation.task_category,
@@ -140,13 +152,30 @@ fn decode(row: QueryResult) -> Result<AgentEvaluation> {
     Ok(evaluation)
 }
 
+fn replay_receipt(
+    saved: AgentEvaluation,
+    request: &EvaluateAgentRequest,
+) -> Result<EvaluateAgentReceipt> {
+    ensure!(
+        same_content(&saved, request),
+        "evaluation content conflicts with the final Turn"
+    );
+    let revision = request.evaluation.expected_revision;
+    ensure!(
+        revision == saved.revision || revision.checked_add(1) == Some(saved.revision),
+        "evaluation revision conflict: expected {revision}, actual {}",
+        saved.revision
+    );
+    Ok(receipt(saved, AgentEvaluationWrite::Unchanged))
+}
+
 pub(crate) fn same_content(previous: &AgentEvaluation, request: &EvaluateAgentRequest) -> bool {
-    previous.turn_id == request.expected_turn_id
-        && previous.task_category == request.task_category
-        && previous.outcome == request.outcome
-        && previous.quality == request.quality
-        && previous.instruction_following == request.instruction_following
-        && previous.comment == request.comment
+    previous.turn_id == request.evaluation.expected_turn_id
+        && previous.task_category == request.evaluation.task_category
+        && previous.outcome == request.evaluation.outcome
+        && previous.quality == request.evaluation.quality
+        && previous.instruction_following == request.evaluation.instruction_following
+        && previous.comment == request.evaluation.comment
 }
 
 fn receipt(evaluation: AgentEvaluation, write: AgentEvaluationWrite) -> EvaluateAgentReceipt {

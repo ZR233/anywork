@@ -174,7 +174,7 @@ fn current_schema_is_complete_inline_and_excludes_legacy_fences() {
     current.model_call = Some(model_call);
     let encoded = serde_json::to_vec(&current).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
-    assert_eq!(json["schemaVersion"], 3);
+    assert_eq!(json["schemaVersion"], 4);
     assert_eq!(
         json["modelCall"]["tools"][0],
         serde_json::json!({
@@ -271,7 +271,7 @@ fn current_schema_is_complete_inline_and_excludes_legacy_fences() {
         ThreadCurrent::from_json(&encoded, "other"),
         Err(CurrentError::ThreadIdentity(_))
     ));
-    for version in [2, 4] {
+    for version in [2, 5] {
         let mut unknown = json.clone();
         unknown["schemaVersion"] = version.into();
         assert!(matches!(
@@ -2028,7 +2028,6 @@ async fn recovery_contents_cover_all_locations_and_core_validates_only_direct_re
             ContextContent::Resource {
                 reference: any_agent::context::ResourceReference::new(
                     id.into(),
-                    any_agent::context::content_hash(b"x"),
                     1,
                     "text/plain".into(),
                 )

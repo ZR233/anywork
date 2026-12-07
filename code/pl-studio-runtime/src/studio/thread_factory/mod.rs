@@ -1,7 +1,5 @@
 //! Product configuration and shared service leases used to construct core Threads.
 mod acp_child;
-mod acp_lsp;
-pub(in crate::studio) use acp_lsp::PreparedAcpLsp;
 mod acp_workspace;
 pub(in crate::studio) use acp_workspace::{AcpWorkspaceRequest, PreparedAcpWorkspace};
 mod child_resources;
@@ -11,9 +9,12 @@ pub(in crate::studio) use errors::is_workspace_preparation_failure;
 mod execution_admission;
 mod execution_cleanup;
 mod lsp_binding;
+pub(in crate::studio) use lsp_binding::{LspHostBinding, PreparedAcpLsp};
+pub(crate) mod acp_mcp;
 pub(crate) mod mcp;
-mod mcp_reconnect_tool;
-mod mcp_refresh_tool;
+pub(crate) mod mcp_index;
+pub(crate) mod mcp_reconnect_tool;
+pub(crate) mod mcp_refresh_tool;
 mod native_assembly;
 pub(crate) mod recovery;
 mod restore_child;
@@ -42,8 +43,7 @@ use std::sync::Arc;
 pub(crate) struct LspProjectionBinding<'a> {
     pub incarnation: &'a Arc<()>,
     pub binding_id: Option<&'a str>,
-    pub endpoint: Option<&'a str>,
-    pub root: Option<&'a std::path::Path>,
+    pub lease: Option<&'a pl_lsp::runtime::LspWorkspaceLease>,
 }
 
 /// Existing service owners, shared by lease; no mutable Thread/session state lives here.
@@ -74,6 +74,9 @@ pub(crate) struct StudioThreadFactory {
     #[cfg(test)]
     pub(crate) model_preparation_pause: Arc<super::io_pause::IoPause>,
     lsp_binding_updates: Arc<tokio::sync::Notify>,
+    native_admissions: Arc<NativeToolAdmissions>,
+    /// Logical `threadId` → current physical MCP owner, shared by Native and ACP instances.
+    mcp_index: Arc<mcp_index::ThreadMcpIndex>,
     scopes: Arc<
         std::sync::Mutex<
             std::collections::BTreeMap<String, std::sync::Weak<crate::session::NativeResources>>,
@@ -87,6 +90,13 @@ pub(crate) struct StudioThreadFactory {
         >,
     >,
 }
+
+#[derive(Default)]
+struct NativeToolAdmissions {
+    pending: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    changed: tokio::sync::Notify,
+}
+
 impl StudioThreadFactory {
     pub(in crate::studio) fn local_executor(&self) -> pl_remote_helper::Executor {
         self.services.local_executor.clone()
@@ -173,8 +183,7 @@ impl StudioThreadFactory {
             let LspProjectionBinding {
                 incarnation,
                 binding_id,
-                endpoint,
-                root,
+                lease: captured_lease,
             } = captured?;
             if !Arc::ptr_eq(&binding.incarnation, incarnation)
                 || binding.lsp_binding_id.as_deref() != binding_id
@@ -187,14 +196,9 @@ impl StudioThreadFactory {
                 && !binding.lifetime.target_invalidated()
                 && binding.authorization.is_active()
                 && !binding.lifetime.cancellation.is_cancelled()
-                && lease.is_some_and(|lease| {
-                    !lease.is_closed()
-                        && Some(lease.workspace_root()) == root
-                        && crate::studio::runtime::lsp::execution_endpoint(
-                            binding.project.ssh_alias.as_deref(),
-                        )
-                        .as_str()
-                            == endpoint.unwrap_or_default()
+                && binding.lsp_transport_active()
+                && lease.zip(captured_lease).is_some_and(|(lease, captured)| {
+                    !lease.is_closed() && lease.is_same_lease(captured)
                 });
             Some(commit(valid))
         })
@@ -245,9 +249,33 @@ impl StudioThreadFactory {
             #[cfg(test)]
             model_preparation_pause: Default::default(),
             lsp_binding_updates: Arc::new(tokio::sync::Notify::new()),
+            native_admissions: Default::default(),
+            mcp_index: Default::default(),
             scopes: Default::default(),
             initial_routes: Default::default(),
         }
+    }
+
+    pub(crate) fn publish_native_tool_admission(&self, thread_id: &str) {
+        self.native_admissions
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(thread_id.to_owned());
+        self.native_admissions.changed.notify_one();
+    }
+
+    pub(in crate::studio) async fn next_native_tool_admissions(
+        &self,
+    ) -> std::collections::BTreeSet<String> {
+        self.native_admissions.changed.notified().await;
+        std::mem::take(
+            &mut *self
+                .native_admissions
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     pub(crate) fn lsp_binding_updates(&self) -> Arc<tokio::sync::Notify> {

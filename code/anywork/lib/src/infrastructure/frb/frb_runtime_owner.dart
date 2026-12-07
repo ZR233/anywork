@@ -4,9 +4,10 @@ part of 'studio_api.dart';
 ///
 /// The injected startup scope retains native creation and cleanup responsibility.
 final class FrbRuntimeOwner {
-  FrbRuntimeOwner({required this.startupScope});
+  FrbRuntimeOwner({required this.startupScope, this._bridgeHandler});
 
   final ClientScope startupScope;
+  final BaseHandler? _bridgeHandler;
   final startupProgress = ValueNotifier(StudioStartupPhase.loadingBridge);
   final startupRecovery = ValueNotifier<StartupRecoveryReport?>(null);
 
@@ -113,6 +114,7 @@ final class FrbRuntimeOwner {
                   )
                   .toFilePath();
               await RustLib.init(
+                handler: _bridgeHandler,
                 // FRB exposes custom loading through its generated entrypoint.
                 // ignore: invalid_use_of_internal_member
                 externalLibrary: ExternalLibrary.open(libraryPath),

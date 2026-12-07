@@ -1,3 +1,11 @@
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show PlatformInt64Util;
+
+import '../../domain/models/cost_ledger.dart';
+import 'statistics/frb_agent_statistics_converters.dart'
+    show agentKeyFromFrb, healthFromFrb;
+import 'statistics/frb_billing_converters.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -11,6 +19,25 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
 import '../../domain/models/studio_models.dart';
 
 import 'package:anywork_client/studio_ports.dart';
+import 'package:anywork_client/drafts_ports.dart'
+    show
+        SessionDraftTransport,
+        SavedSessionDraft,
+        SavedDraftAttachment,
+        SessionDraftEdit,
+        NativeSessionDraftBackend,
+        AcpSessionDraftBackend,
+        DraftAcpConfiguration,
+        DraftAcpCacheState,
+        DraftAcpCachePhase,
+        SessionDraftStartResult,
+        SessionDraftStartRequest,
+        SessionDraftStartPending,
+        SessionDraftBackendRejected,
+        SessionDraftStartPhase,
+        SessionDraftNativeSubmitted,
+        SessionDraftAcpSubmitted,
+        SessionDraftNeedsInput;
 import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/conversation_ports.dart';
 
@@ -21,8 +48,9 @@ import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/acp_ports.dart';
 import 'package:anywork_client/acp_sessions.dart' as acp_business;
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
-    show PanicException, AnyhowException;
+    show BaseHandler, PanicException, AnyhowException;
 
+import '../../rust/api/studio/session_draft.dart' as frb_draft;
 import '../../rust/api/studio/handlers/acp_business.dart' as frb_acp_business;
 import '../../rust/api/studio/handlers/acp_business/feed.dart' as frb_acp_feed;
 import '../../rust/api/studio/types/acp_business.dart' as frb_acp_types;
@@ -68,6 +96,7 @@ import '../../rust/api/studio/types/bots.dart' as frb_bots_types;
 import '../../rust/frb_generated.dart';
 part 'studio_thread_stream.dart';
 part 'studio_thread_preparation.dart';
+part 'studio_session_draft.dart';
 part 'studio_timeline.dart';
 part 'studio_presentation_converters.dart';
 part 'studio_api_contract.dart';

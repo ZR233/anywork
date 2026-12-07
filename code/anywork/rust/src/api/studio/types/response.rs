@@ -1,4 +1,4 @@
-use super::mcp::BridgeMcpCatalogSnapshot;
+use super::cost::BridgeCostSummary;
 use super::runtime::{
     BridgeAgentDirectoryEntryDto, BridgeDegradedResource, BridgeFailedResource,
     BridgeLoadingResource, BridgeLspHealthDto, BridgeReadyResource, BridgeRefreshingResource,
@@ -6,8 +6,7 @@ use super::runtime::{
     BridgeUninitializedResource, RuntimeSnapshot,
 };
 use super::settings::{BridgeModelCatalogAccountDto, BridgeStudioSettingsDto};
-use super::thread_stream::{BridgeRuntimeCostAmount, BridgeThread};
-use super::updater::BridgeUpdaterStateSnapshot;
+use super::thread_stream::BridgeThread;
 use serde::{Deserialize, Serialize};
 // ── Response types ──
 
@@ -19,19 +18,9 @@ pub struct BridgeStudioStateSnapshot {
     pub project_directory: BridgeProjectDirectoryState,
     /// Thread directory page snapshot carried by the Studio response model.
     pub thread_directory: BridgeThreadDirectoryPage,
-    pub agent_directory: BridgeAgentDirectoryState,
     pub settings_config: BridgeSettingsConfigStateSnapshot,
-    pub model_catalog: BridgeModelCatalogStateSnapshot,
     pub recovery: BridgeRecoveryStateSnapshot,
-    pub host_mcp_catalog: BridgeMcpCatalogSnapshot,
-    pub lsp: BridgeLspStateSnapshot,
-    pub skills_by_project: Vec<BridgeSkillsStateSnapshot>,
-    pub thread_mode_catalog: BridgeThreadModeCatalogSnapshot,
-    pub session_costs: Vec<BridgeSessionCostsState>,
-    pub updater: BridgeUpdaterStateSnapshot,
     pub persistence: BridgePersistenceStateSnapshot,
-    pub persistence_queue: BridgePersistenceQueueStateSnapshot,
-    pub agent_profiles: BridgeAgentProfilesStateSnapshot,
 }
 
 /// 一个根会话的作用域费用事实；`cost == null` 是显式清除，不是零费用。
@@ -45,6 +34,20 @@ pub struct BridgeSessionCostsState {
     pub statistics_gap: bool,
     pub read_failed: bool,
     pub cost: Option<BridgeSessionCostSnapshot>,
+    pub source: Option<BridgeSessionCostsSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeSessionCostsSource {
+    pub owner_epoch: String,
+    pub session_id: Option<String>,
+    pub archived: bool,
+    pub ledger_revision: u64,
+    pub directory_revision: u64,
+    pub admitted_ticket: u64,
+    pub processed_ticket: u64,
+    pub writer_status_revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -52,19 +55,14 @@ pub struct BridgeSessionCostsState {
 pub struct BridgeSessionCostSnapshot {
     pub root_thread_id: String,
     pub purpose_costs: Vec<BridgePurposeCostSnapshot>,
-    pub estimated_costs: Vec<BridgeRuntimeCostAmount>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub known_attributed_costs: Vec<BridgeRuntimeCostAmount>,
-    pub has_unpriced_usage: bool,
-    pub has_incomplete_usage: bool,
+    pub costs: BridgeCostSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgePurposeCostSnapshot {
     pub purpose: Option<String>,
-    pub estimated_costs: Vec<BridgeRuntimeCostAmount>,
-    pub has_unpriced_usage: bool,
+    pub costs: BridgeCostSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -72,6 +70,8 @@ pub struct BridgePurposeCostSnapshot {
 pub struct BridgePersistenceStateSnapshot {
     pub revision: u64,
     pub state: BridgePersistenceState,
+    pub pressure_paused: bool,
+    pub history_fault: bool,
 }
 
 /// 持久化队列的 typed 快照：发布 revision + 时间基线 + 协调器真实观测。

@@ -1,11 +1,61 @@
 //! HistoryStore SQLite invariants. These tests open the store directly and do not
 //! start a Studio runtime, model provider, or ACP process.
 use any_agent::thread::current::RuntimeEpoch;
-use anyhow::Result;
+use anyhow::{Context, Result};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use pl_studio_runtime::history::*;
+use pl_studio_runtime::resource_store::{
+    FileResourceStore, ResourceReference, spill_oversized_json_leaves,
+};
 use pl_studio_runtime::{ChatActiveStatus, ChatTerminalOutcome};
 use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement};
-use std::{path::Path, sync::Arc};
+use serde_json::{Map, Value, json};
+use std::path::Path;
+
+fn publish_fixture(
+    event: &mut HistoryEvent,
+    resources: &FileResourceStore,
+    envelope: EventPayloadEnvelope,
+) -> Result<()> {
+    let mut payload = serde_json::to_value(envelope)?;
+    spill_oversized_json_leaves(&mut payload, resources)?;
+    event.payload_schema = EVENT_SCHEMA.into();
+    event.payload_json = serde_json::to_string(&payload)?;
+    Ok(())
+}
+
+fn reference(value: &Value) -> Result<ResourceReference> {
+    Ok(serde_json::from_value(value.clone())?)
+}
+
+async fn resource_bytes(
+    resources: &FileResourceStore,
+    resource: &ResourceReference,
+) -> Result<Vec<u8>> {
+    use any_agent::context::ResourceReader as _;
+    Ok(resources
+        .read(resource.clone(), tokio_util::sync::CancellationToken::new())
+        .await?
+        .to_vec())
+}
+
+async fn field_bytes(resources: &FileResourceStore, value: &Value) -> Result<Vec<u8>> {
+    if let Some(text) = value.as_str() {
+        return Ok(text.as_bytes().to_vec());
+    }
+    resource_bytes(resources, &reference(value)?).await
+}
+
+async fn binary_window(
+    resources: &FileResourceStore,
+    resource: &ResourceReference,
+    offset: u64,
+    max: usize,
+) -> Result<Vec<u8>> {
+    let window = resources.read_range(resource, offset, max).await?;
+    assert_eq!(window.offset, offset);
+    Ok(STANDARD.decode(window.bytes_base64.context("binary resource")?)?)
+}
 
 fn demand() -> HistoryDemand {
     HistoryDemand::default()
@@ -38,7 +88,7 @@ fn event_meta(id: &str, active: bool) -> HistoryEventMeta {
     }
 }
 
-fn single(id: &str, run: RuntimeEpoch, database_id: &str, body: &[u8]) -> HistoryEvent {
+fn single(id: &str, run: RuntimeEpoch, resources: &FileResourceStore, body: &[u8]) -> HistoryEvent {
     let mut event = HistoryEvent::new(
         id,
         HistoryEventKind::TextCompleted,
@@ -60,29 +110,29 @@ fn single(id: &str, run: RuntimeEpoch, database_id: &str, body: &[u8]) -> Histor
         original_kind: meta.entity_kind,
         tool_name: None,
     });
-    let manifest = pack_bodies(
-        &mut event,
-        vec![PendingBody::new(
-            "body",
-            HistoryBodyRole::Body,
-            Some("text/plain".into()),
-            body.to_vec(),
-        )],
-        database_id,
-    )
-    .expect("pack test body");
+    let text = if let Ok(text) = std::str::from_utf8(body) {
+        json!(text)
+    } else {
+        json!(
+            resources
+                .store_bytes_if_non_empty(body, "application/octet-stream")
+                .expect("publish binary fixture")
+                .expect("nonempty fixture")
+        )
+    };
     let envelope = EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
+        head: None,
+        contract: EVENT_SCHEMA.into(),
         item_type: "text".into(),
         meta,
         data: serde_json::json!({ "channel": "final" }),
-        bodies: manifest,
+        fields: Map::from_iter([("text".into(), text)]),
+        receipt_ref: None,
         source_order: None,
         turn_id: Some("turn-a".into()),
         captured_at: None,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope).expect("encode test envelope");
+    publish_fixture(&mut event, resources, envelope).expect("prepare test envelope");
     event
 }
 
@@ -98,8 +148,8 @@ fn work_tool_event(
     entity_id: &str,
     meta: HistoryEventMeta,
     data: serde_json::Value,
-    pending_bodies: Vec<PendingBody>,
-    database_id: &str,
+    fields: Map<String, Value>,
+    resources: &FileResourceStore,
 ) -> Result<HistoryEvent> {
     let mut event = HistoryEvent::new(event_id, kind, HistoryTimelineRole::Work, recorded_at);
     event.occurred_at = Some(recorded_at);
@@ -111,19 +161,26 @@ fn work_tool_event(
     event.source = turn_id.map(|turn| HistorySource::ForegroundTurn {
         turn_id: turn.to_owned(),
     });
-    let manifest = pack_bodies(&mut event, pending_bodies, database_id)?;
     let envelope = EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
+        head: Some(pl_studio_runtime::history::EventDisplayHead {
+            status: data
+                .pointer("/state/kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("running")
+                .into(),
+            preview: None,
+        }),
+        contract: EVENT_SCHEMA.into(),
         item_type: "tool".into(),
         meta,
         data,
-        bodies: manifest,
+        fields,
+        receipt_ref: None,
         source_order: None,
         turn_id: turn_id.map(str::to_owned),
         captured_at: None,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    publish_fixture(&mut event, resources, envelope)?;
     Ok(event)
 }
 async fn raw(path: &Path) -> Result<DatabaseConnection> {
@@ -141,6 +198,7 @@ async fn raw(path: &Path) -> Result<DatabaseConnection> {
 #[tokio::test]
 async fn committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<()> {
     let temp = tempfile::tempdir()?;
+    let resources = FileResourceStore::new(temp.path().join("resources"));
     std::fs::write(temp.path().join("current.json"), b"not current JSON")?;
     let store = HistoryStore::open(
         temp.path().join("history.sqlite"),
@@ -151,36 +209,30 @@ async fn committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<
     let reader = store.reader();
     let run = RuntimeEpoch::new();
     let bytes: Vec<_> = (0..150_002).map(|index| (index % 251) as u8).collect();
-    let first = single("first", run, store.database_id(), &bytes);
+    let first = single("first", run, &resources, &bytes);
     store.accept_batch(std::slice::from_ref(&first)).await?;
     let cut = reader.capture().await?;
     let before = reader
         .timeline_page(Some(cut.clone()), None, demand())
         .await?;
     assert_eq!(before.entries.len(), 1);
-    let body_page = reader.list_bodies("first".into(), None, demand()).await?;
-    let body = body_page
-        .entries
-        .iter()
-        .find(|body| body.body_key == "body")
-        .unwrap()
-        .reference
-        .clone();
+    let body = reference(&decode_event_envelope(&first.to_record())?.fields["text"])?;
     assert_eq!(
-        reader.read_body(body.clone(), 65_530, 40).await?.bytes,
+        reader.timeline_resource(body.id()).await?,
+        Some(body.clone())
+    );
+    assert_eq!(
+        binary_window(&resources, &body, 65_530, 40).await?,
         bytes[65_530..65_570]
     );
-    assert!(matches!(
-        reader.read_body(body.clone(), 0, 65_537).await,
-        Err(HistoryError::InvalidDemand(_))
-    ));
-    reader.verify_body(body.clone()).await?;
-    let mut invalid = body.clone();
-    invalid.owner_event_id = "someone-else".into();
-    assert!(matches!(
-        reader.read_body(invalid, 0, 1).await,
-        Err(HistoryError::InvalidCursor)
-    ));
+    assert_eq!(
+        binary_window(&resources, &body, 0, 65_537).await?.len(),
+        65_536
+    );
+    let other = resources
+        .store_bytes_if_non_empty(b"unreferenced bytes", "text/plain")?
+        .context("unreferenced resource")?;
+    assert!(reader.timeline_resource(other.id()).await?.is_none());
     let changed = HistoryEvent::new(
         "first-status",
         HistoryEventKind::TurnChanged,
@@ -188,7 +240,7 @@ async fn committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<
         50,
     );
     store
-        .accept_batch(&[changed, single("second", run, store.database_id(), b"next")])
+        .accept_batch(&[changed, single("second", run, &resources, b"next")])
         .await?;
     assert_eq!(
         reader
@@ -202,7 +254,7 @@ async fn committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<
         before
     );
     assert_eq!(
-        reader.read_body(body, 149_990, 64).await?.bytes,
+        binary_window(&resources, &body, 149_990, 64).await?,
         bytes[149_990..]
     );
     let original = reader
@@ -219,8 +271,8 @@ async fn committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<
     let detail = reader.read_event("first".into(), demand()).await?;
     assert_eq!(decode_event_envelope(&detail)?.item_type, "text");
     assert_eq!(
-        read_event_body_bytes(&reader, &detail, "body", None).await?,
-        Some(bytes)
+        field_bytes(&resources, &decode_event_envelope(&detail)?.fields["text"]).await?,
+        bytes
     );
     reader.close().await;
     store.close().await?;
@@ -230,6 +282,7 @@ async fn committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<
 #[tokio::test]
 async fn fixed_main_member_and_turn_pages_survive_terminal_changes_and_rollback() -> Result<()> {
     let directory = tempfile::tempdir()?;
+    let resources = FileResourceStore::new(directory.path().join("resources"));
     let store = HistoryStore::open(
         directory.path().join("history.sqlite"),
         "fixed-pages",
@@ -259,8 +312,8 @@ async fn fixed_main_member_and_turn_pages_survive_terminal_changes_and_rollback(
             "invocation": { "toolCallId": "call", "name": "lookup" },
             "state": { "kind": "running" }
         }),
-        Vec::new(),
-        store.database_id(),
+        Map::new(),
+        &resources,
     )?;
     let mut turn = HistoryTurnHead {
         turn_id: "turn-a".into(),
@@ -327,8 +380,8 @@ async fn fixed_main_member_and_turn_pages_survive_terminal_changes_and_rollback(
             "invocation": { "toolCallId": "call", "name": "lookup" },
             "state": { "kind": "succeeded" }
         }),
-        Vec::new(),
-        store.database_id(),
+        Map::new(),
+        &resources,
     )?;
     turn.state = HistoryTurnState::Completed;
     turn.finished_at = Some(30);
@@ -383,21 +436,19 @@ async fn fixed_main_member_and_turn_pages_survive_terminal_changes_and_rollback(
 #[tokio::test]
 async fn event_retries_are_exact_and_sql_enforces_immutable_facts() -> Result<()> {
     let temp = tempfile::tempdir()?;
+    let resources = FileResourceStore::new(temp.path().join("resources"));
     let path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&path, "immutability", HistoryLimits::default()).await?;
-    let event = single(
-        "idempotent",
-        RuntimeEpoch::new(),
-        store.database_id(),
-        b"retained",
-    );
+    let event = single("idempotent", RuntimeEpoch::new(), &resources, b"retained");
     let first = store.accept_batch(std::slice::from_ref(&event)).await?;
     assert_eq!(
         store.accept_batch(std::slice::from_ref(&event)).await?,
         first
     );
     let mut inline_conflict = event.clone();
-    inline_conflict.payload_json = "{}".into();
+    let mut original: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+    original["text"] = "changed!".into();
+    inline_conflict.payload_json = original.to_string();
     assert!(matches!(
         store.accept_batch(&[inline_conflict.clone()]).await,
         Err(HistoryError::Conflict(_))
@@ -405,12 +456,17 @@ async fn event_retries_are_exact_and_sql_enforces_immutable_facts() -> Result<()
     let big_event = single(
         "idempotent-big",
         RuntimeEpoch::new(),
-        store.database_id(),
-        &vec![b'x'; 20_000],
+        &resources,
+        &vec![b'x'; 40_000],
     );
     let big_seq = store.accept_batch(std::slice::from_ref(&big_event)).await?;
     let mut big_conflict = big_event.clone();
-    big_conflict.bodies[0].bytes = Arc::from(vec![b'y'; 20_000]);
+    let different = resources
+        .store_bytes_if_non_empty(&vec![b'y'; 40_000], "text/plain")?
+        .context("different text")?;
+    let mut envelope = decode_event_envelope(&big_conflict.to_record())?;
+    envelope.fields.insert("text".into(), json!(different));
+    big_conflict.payload_json = serde_json::to_string(&envelope)?;
     assert!(matches!(
         store.accept_batch(&[big_conflict.clone()]).await,
         Err(HistoryError::Conflict(_))
@@ -432,8 +488,6 @@ async fn event_retries_are_exact_and_sql_enforces_immutable_facts() -> Result<()
         "DELETE FROM history_events",
         "UPDATE history_bodies SET byte_length=0",
         "DELETE FROM history_bodies",
-        "UPDATE history_body_chunks SET data=X'00'",
-        "DELETE FROM history_body_chunks",
     ] {
         assert!(db.execute_unprepared(sql).await.is_err(), "{sql}");
     }
@@ -443,8 +497,9 @@ async fn event_retries_are_exact_and_sql_enforces_immutable_facts() -> Result<()
 }
 
 #[tokio::test]
-async fn failed_transaction_rolls_back_and_corrupt_chunks_are_not_eof() -> Result<()> {
+async fn failed_transaction_rolls_back_and_corrupt_resources_are_not_eof() -> Result<()> {
     let temp = tempfile::tempdir()?;
+    let resources = FileResourceStore::new(temp.path().join("resources"));
     let path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&path, "failure", HistoryLimits::default()).await?;
     let reader = store.reader();
@@ -453,8 +508,8 @@ async fn failed_transaction_rolls_back_and_corrupt_chunks_are_not_eof() -> Resul
     let event = single(
         "retained",
         RuntimeEpoch::new(),
-        store.database_id(),
-        &b"original".repeat(3000),
+        &resources,
+        &b"original".repeat(5000),
     );
     let first = HistoryEvent::new(
         "prefix",
@@ -462,37 +517,31 @@ async fn failed_transaction_rolls_back_and_corrupt_chunks_are_not_eof() -> Resul
         HistoryTimelineRole::Hidden,
         1,
     );
+    let body = reference(&decode_event_envelope(&event.to_record())?.fields["text"])?;
     let batch = [first, event];
     assert!(store.accept_batch(&batch).await.is_err());
+    assert!(reader.timeline_resource(body.id()).await?.is_none());
     assert_eq!(reader.head().await?, 0);
     db.execute_unprepared("DROP TRIGGER reject_test_write")
         .await?;
     assert_eq!(store.accept_batch(&batch).await?, [1, 2]);
     assert_eq!(reader.head().await?, 2);
-    let body = reader
-        .list_bodies("retained".into(), None, demand())
-        .await?
-        .entries
-        .into_iter()
-        .find(|entry| entry.body_key == "body")
-        .unwrap()
-        .reference;
-    db.execute_unprepared("DROP TRIGGER history_body_chunks_no_update")
-        .await?;
-    db.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Sqlite,
-        "UPDATE history_body_chunks SET data=? WHERE body_id=?",
-        vec![b"modified".to_vec().into(), body.body_id.clone().into()],
-    ))
-    .await?;
-    assert!(matches!(
-        reader.read_body(body.clone(), 0, 64).await,
-        Err(HistoryError::Integrity(_))
-    ));
-    assert!(matches!(
-        reader.verify_body(body).await,
-        Err(HistoryError::Integrity(_))
-    ));
+    assert_eq!(
+        reader.timeline_resource(body.id()).await?,
+        Some(body.clone())
+    );
+    let hash = body
+        .id()
+        .strip_prefix(pl_studio_runtime::resource_store::RESOURCE_ID_PREFIX)
+        .context("resource key")?;
+    let path = temp.path().join("resources").join(hash);
+    let first = resources.read_range(&body, 0, 64).await?;
+    assert_eq!(first.text, Some("original".repeat(8)));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)?
+        .set_len(body.byte_len() - 1)?;
+    assert!(resources.read_range(&body, 0, 64).await.is_err());
     db.close().await?;
     reader.close().await;
     store.close().await?;
@@ -503,6 +552,7 @@ async fn failed_transaction_rolls_back_and_corrupt_chunks_are_not_eof() -> Resul
 async fn large_wait_targets_are_preserved_in_a_deferred_body_and_dividers_split_work_ranges()
 -> Result<()> {
     let temp = tempfile::tempdir()?;
+    let resources = FileResourceStore::new(temp.path().join("resources"));
     let store = HistoryStore::open(
         temp.path().join("h.sqlite"),
         "wait",
@@ -530,13 +580,24 @@ async fn large_wait_targets_are_preserved_in_a_deferred_body_and_dividers_split_
         None,
     );
     let expected = serde_json::to_vec(&presentation)?;
-    assert!(expected.len() > INLINE_BODY_MAX_BYTES);
+    assert!(expected.len() > 32 * 1024);
     let mut head = event_meta("wait", true);
     head.entity_kind = HistoryEntityKind::ToolCall;
     head.text_channel = None;
     head.tool = Some(HistoryToolIdentity {
         call_id: "wait-call".into(),
         name: "wait_events".into(),
+    });
+    head.wait = Some(HistoryWaitHead::Deferred {
+        intent: HistoryWaitIntentHead::Events {
+            target_count: 2_000,
+            timeout_ms: 20_000,
+        },
+        state: pl_studio_runtime::ThreadWaitState::Waiting,
+        messages_ready: None,
+        presentation: resources
+            .store_bytes_if_non_empty(&expected, "application/json")?
+            .context("large wait")?,
     });
     let wait_start = work_tool_event(
         "wait-start",
@@ -552,15 +613,10 @@ async fn large_wait_targets_are_preserved_in_a_deferred_body_and_dividers_split_
             "invocation": { "toolCallId": "wait-call", "name": "wait_events" },
             "state": { "kind": "running" }
         }),
-        vec![PendingBody::new(
-            "wait_presentation",
-            HistoryBodyRole::WaitPresentation,
-            Some("application/json".into()),
-            expected.clone(),
-        )],
-        store.database_id(),
+        Map::new(),
+        &resources,
     )?;
-    let separator = single("separator", run, store.database_id(), b"divider");
+    let separator = single("separator", run, &resources, b"divider");
     store.accept_batch(&[wait_start, separator]).await?;
 
     let page = reader.timeline_page(None, None, demand()).await?;
@@ -577,9 +633,15 @@ async fn large_wait_targets_are_preserved_in_a_deferred_body_and_dividers_split_
         )
         .await?;
     assert_eq!(work.events.len(), 1);
-    let actual = read_event_body_bytes(&reader, &work.events[0], "wait_presentation", None)
-        .await?
-        .expect("deferred wait body present");
+    let observed = decode_event_envelope(&work.events[0])?;
+    let HistoryWaitHead::Deferred {
+        presentation: reference,
+        ..
+    } = observed.meta.wait.context("deferred wait")?
+    else {
+        anyhow::bail!("large wait was not externalized");
+    };
+    let actual = resource_bytes(&resources, &reference).await?;
     assert_eq!(actual, expected);
 
     let invalid = HistoryEvent::new(
@@ -600,6 +662,7 @@ async fn large_wait_targets_are_preserved_in_a_deferred_body_and_dividers_split_
 #[tokio::test]
 async fn budgets_and_authenticated_cursors_preserve_the_unreturned_candidate() -> Result<()> {
     let temp = tempfile::tempdir()?;
+    let resources = FileResourceStore::new(temp.path().join("resources"));
     let store = HistoryStore::open(
         temp.path().join("h.sqlite"),
         "pages",
@@ -611,7 +674,7 @@ async fn budgets_and_authenticated_cursors_preserve_the_unreturned_candidate() -
     store
         .accept_batch(
             &(0..5)
-                .map(|index| single(&format!("row-{index}"), run, store.database_id(), b"body"))
+                .map(|index| single(&format!("row-{index}"), run, &resources, b"body"))
                 .collect::<Vec<_>>(),
         )
         .await?;
@@ -752,6 +815,7 @@ async fn atomic_tool_stages_across_divider_keep_call_id_and_work_ranges() -> Res
         ),
     ] {
         let temp = tempfile::tempdir()?;
+        let resources = FileResourceStore::new(temp.path().join("resources"));
         let store = HistoryStore::open(
             temp.path().join("h.sqlite"),
             "groups",
@@ -781,8 +845,8 @@ async fn atomic_tool_stages_across_divider_keep_call_id_and_work_ranges() -> Res
                 "invocation": { "toolCallId": "attempt-scoped-call", "name": "terminal" },
                 "state": { "kind": "running" }
             }),
-            Vec::new(),
-            store.database_id(),
+            Map::new(),
+            &resources,
         )?;
         store.accept_batch(&[start]).await?;
         assert_eq!(
@@ -801,7 +865,7 @@ async fn atomic_tool_stages_across_divider_keep_call_id_and_work_ranges() -> Res
             "tool-start"
         );
 
-        let divider = single("text", run, store.database_id(), b"visible text");
+        let divider = single("text", run, &resources, b"visible text");
         store.accept_batch(&[divider]).await?;
         let old_cut = reader.capture().await?;
 
@@ -821,13 +885,11 @@ async fn atomic_tool_stages_across_divider_keep_call_id_and_work_ranges() -> Res
                 "invocation": { "toolCallId": "attempt-scoped-call", "name": "terminal" },
                 "state": { "kind": if outcome == ChatTerminalOutcome::Completed { "succeeded" } else { "cancelled" } }
             }),
-            vec![PendingBody::new(
-                "observed-output",
-                HistoryBodyRole::ToolOutput,
-                Some("text/plain".into()),
-                observed_output.to_vec(),
-            )],
-            store.database_id(),
+            Map::from_iter([(
+                "result".into(),
+                json!(std::str::from_utf8(observed_output)?),
+            )]),
+            &resources,
         )?;
         store.accept_batch(&[end]).await?;
         store.flush().await?;
@@ -863,7 +925,13 @@ async fn atomic_tool_stages_across_divider_keep_call_id_and_work_ranges() -> Res
         assert_eq!(new_work.events.len(), 1);
         assert_eq!(new_work.events[0].event_id, "tool-end");
         assert_eq!(
-            read_event_body_bytes(&reader, &new_work.events[0], "observed-output", None).await?,
+            Some(
+                field_bytes(
+                    &resources,
+                    &decode_event_envelope(&new_work.events[0])?.fields["result"]
+                )
+                .await?
+            ),
             Some(observed_output.to_vec())
         );
 
@@ -903,6 +971,7 @@ async fn atomic_tool_stages_across_divider_keep_call_id_and_work_ranges() -> Res
 #[tokio::test]
 async fn source_composite_identity_and_close_do_not_share_query_consumption() -> Result<()> {
     let temp = tempfile::tempdir()?;
+    let resources = FileResourceStore::new(temp.path().join("resources"));
     let path = temp.path().join("h.sqlite");
     let store = HistoryStore::open(&path, "queries", HistoryLimits::default()).await?;
     let reader = store.reader();
@@ -912,7 +981,7 @@ async fn source_composite_identity_and_close_do_not_share_query_consumption() ->
     let run = RuntimeEpoch::new();
     let mut events = Vec::new();
     for source in ["a", "b"] {
-        let mut event = single(source, run, store.database_id(), b"data");
+        let mut event = single(source, run, &resources, b"data");
         let source = HistorySource::InboxMessage {
             source_id: source.into(),
             message_id: "same-message".into(),
@@ -981,6 +1050,7 @@ async fn schema25_upgrade_preserves_backup_and_large_body_bytes_without_copying_
     use sha2::Digest;
 
     let temp = tempfile::tempdir()?;
+    let resources = FileResourceStore::new(temp.path().join("resources"));
     let source_path = temp.path().join("v25.sqlite");
     let source_db = raw(&source_path).await?;
     source_db
@@ -1014,7 +1084,7 @@ async fn schema25_upgrade_preserves_backup_and_large_body_bytes_without_copying_
         ],
     ))
     .await?;
-    for (chunk_no, chunk) in payload.chunks(BODY_CHUNK_BYTES).enumerate() {
+    for (chunk_no, chunk) in payload.chunks(64 * 1024).enumerate() {
         tx.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             "INSERT INTO history_body_chunks(body_id,chunk_no,data) VALUES(?,?,?)",
@@ -1081,26 +1151,9 @@ async fn schema25_upgrade_preserves_backup_and_large_body_bytes_without_copying_
     let reopened = HistoryStore::open(&source_path, "import", HistoryLimits::default()).await?;
     let reader = reopened.reader();
     let event = reader.read_event("original".into(), demand()).await?;
-    let bodies = reader
-        .list_bodies("original".into(), None, demand())
-        .await?;
-    let reference = bodies
-        .entries
-        .into_iter()
-        .find(|entry| entry.role == HistoryBodyRole::Body)
-        .expect("migrated large body")
-        .reference;
-    assert_eq!(reference.body_id, body_id);
-    reader.verify_body(reference.clone()).await?;
-    let mut actual = Vec::new();
-    while actual.len() < payload.len() {
-        actual.extend(
-            reader
-                .read_body(reference.clone(), actual.len() as u64, 65_536)
-                .await?
-                .bytes,
-        );
-    }
+    let document: Value = serde_json::from_str(&event.payload_json)?;
+    let reference = reference(&document["text"])?;
+    let actual = resource_bytes(&resources, &reference).await?;
     assert_eq!(actual, payload);
     assert_eq!(event.event_id, "original");
     reader.close().await;
@@ -1119,10 +1172,11 @@ async fn schema26_index_derived_timeline_and_work_range_ascending_pagination() -
     .await?;
     let reader = store.reader();
     let run = RuntimeEpoch::new();
-    let db_id = store.database_id().to_owned();
+    let resources = FileResourceStore::new(dir.path().join("resources"));
 
     let make_work = |id: &str, ts: i64, call_id: &str| -> Result<HistoryEvent> {
-        let mut meta = event_meta(id, false);
+        let entity_id = format!("tool:{call_id}");
+        let mut meta = event_meta(&entity_id, false);
         meta.entity_kind = HistoryEntityKind::ToolCall;
         meta.text_channel = None;
         meta.tool = Some(HistoryToolIdentity {
@@ -1137,14 +1191,14 @@ async fn schema26_index_derived_timeline_and_work_range_ascending_pagination() -
             Some("turn-1"),
             call_id,
             "exec",
-            &format!("tool:{call_id}"),
+            &entity_id,
             meta,
             serde_json::json!({
                 "invocation": { "toolCallId": call_id, "name": "exec" },
                 "state": { "kind": "running" }
             }),
-            Vec::new(),
-            &db_id,
+            Map::new(),
+            &resources,
         )
     };
 
@@ -1152,10 +1206,10 @@ async fn schema26_index_derived_timeline_and_work_range_ascending_pagination() -
         .accept_batch(&[
             make_work("w1", 10, "c1")?,
             make_work("w2", 20, "c2")?,
-            single("d1", run, &db_id, b"divider 1"),
+            single("d1", run, &resources, b"divider 1"),
             make_work("w3", 30, "c3")?,
             make_work("w4", 40, "c4")?,
-            single("d2", run, &db_id, b"divider 2"),
+            single("d2", run, &resources, b"divider 2"),
             make_work("w5", 50, "c5")?,
         ])
         .await?;
@@ -1210,144 +1264,103 @@ async fn schema26_index_derived_timeline_and_work_range_ascending_pagination() -
 }
 
 #[tokio::test]
-async fn schema26_hybrid_16k_inline_vs_blob_and_attachment_boundaries() -> Result<()> {
+async fn product_envelope_spills_large_fields_and_preserves_original_bytes() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("hybrid16k.sqlite");
-    let store = HistoryStore::open(&path, "hybrid16k", HistoryLimits::default()).await?;
+    let resources = FileResourceStore::new(dir.path().join("resources"));
+    let store = HistoryStore::open(
+        dir.path().join("history.sqlite"),
+        "spill",
+        HistoryLimits::default(),
+    )
+    .await?;
     let reader = store.reader();
     let run = RuntimeEpoch::new();
-    let db_id = store.database_id().to_owned();
+    let exact = "a".repeat(32 * 1024);
+    let above = "b".repeat(32 * 1024 + 1);
+    let events = [
+        single("inline", run, &resources, exact.as_bytes()),
+        single("spilled", run, &resources, above.as_bytes()),
+        single("binary", run, &resources, &[0xff, 0xfe, 0, 0x80]),
+    ];
+    store.accept_batch(&events).await?;
+    for (id, expected, inline) in [
+        ("inline", exact.as_bytes(), true),
+        ("spilled", above.as_bytes(), false),
+        ("binary", &[0xff, 0xfe, 0, 0x80], false),
+    ] {
+        let event = decode_event_envelope(&reader.read_event(id.into(), demand()).await?)?;
+        let field = &event.fields["text"];
+        assert_eq!(field.is_string(), inline);
+        if !inline {
+            let reference = reference(field)?;
+            assert_eq!(
+                reader.timeline_resource(reference.id()).await?,
+                Some(reference)
+            );
+        }
+        assert_eq!(field_bytes(&resources, field).await?, expected);
+    }
+    let large = "x".repeat(30_000);
+    let other = "y".repeat(25_000);
+    let third = "z".repeat(15_000);
+    let mut value = json!({"content": {"large": large, "other": other, "third": third}});
+    let spills = spill_oversized_json_leaves(&mut value, &resources)?;
+    assert_eq!(spills.len(), 1);
+    assert_eq!(reference(&value["content"]["large"])?, spills[0]);
+    assert_eq!(
+        field_bytes(&resources, &value["content"]["large"]).await?,
+        large.as_bytes()
+    );
+    assert_eq!(value["content"]["other"], other);
+    assert_eq!(value["content"]["third"], third);
 
-    // 1. Exact 16_384 UTF-8 bytes -> inlined with 0 history_bodies rows
-    let exact_16k = vec![b'a'; INLINE_BODY_MAX_BYTES];
-    let ev_inline = single("inline-16k", run, &db_id, &exact_16k);
-    assert!(ev_inline.bodies.is_empty());
-
-    // 2. 16_385 UTF-8 bytes -> spilled to history_bodies
-    let over_16k = vec![b'b'; INLINE_BODY_MAX_BYTES + 1];
-    let ev_blob = single("blob-16k-plus-1", run, &db_id, &over_16k);
-    assert_eq!(ev_blob.bodies.len(), 1);
-
-    // 3. Per-event inline sum overflow: two 10_000-byte UTF-8 bodies -> 1st inline, 2nd BLOB
-    let mut ev_overflow = HistoryEvent::new(
-        "overflow-event",
+    let mut meta = event_meta("declaration", false);
+    meta.entity_kind = HistoryEntityKind::ToolCall;
+    meta.text_channel = None;
+    let tool = work_tool_event(
+        "declaration",
         HistoryEventKind::ToolCompleted,
-        HistoryTimelineRole::Work,
-        30,
-    );
-    let part1 = vec![b'1'; 10_000];
-    let part2 = vec![b'2'; 10_000];
-    let manifest_overflow = pack_bodies(
-        &mut ev_overflow,
-        vec![
-            PendingBody::new("part1", HistoryBodyRole::ToolArguments, None, part1.clone()),
-            PendingBody::new("part2", HistoryBodyRole::ToolOutput, None, part2.clone()),
-        ],
-        &db_id,
+        10,
+        &run.to_string(),
+        Some("turn"),
+        "discover",
+        "discover_tools",
+        "declaration",
+        meta,
+        json!({}),
+        Map::new(),
+        &resources,
     )?;
-    assert_eq!(ev_overflow.bodies.len(), 1);
-    assert!(manifest_overflow[0].inline_text.is_some());
-    assert!(manifest_overflow[0].reference.is_none());
-    assert!(manifest_overflow[1].inline_text.is_none());
-    assert!(manifest_overflow[1].reference.is_some());
-    ev_overflow.payload_schema = "anywork.event/1".into();
-    ev_overflow.payload_json = serde_json::to_string(&EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
-        item_type: "tool".into(),
-        meta: event_meta("overflow-tool", false),
-        data: serde_json::json!({}),
-        bodies: manifest_overflow,
-        source_order: None,
-        turn_id: None,
-        captured_at: None,
-    })?;
-
-    // 4. Attachment & non-UTF-8 binary under 16 KiB -> NEVER inlined
-    let mut ev_binary = HistoryEvent::new(
-        "binary-attach",
-        HistoryEventKind::ItemRecorded,
-        HistoryTimelineRole::Work,
-        40,
-    );
-    let attach_bytes = b"small attachment".to_vec();
-    let non_utf8 = vec![0xff, 0xfe, 0x00, 0x80];
-    let manifest_bin = pack_bodies(
-        &mut ev_binary,
-        vec![
-            PendingBody::new(
-                "att",
-                HistoryBodyRole::Attachment,
-                None,
-                attach_bytes.clone(),
-            ),
-            PendingBody::new("bin", HistoryBodyRole::ToolOutput, None, non_utf8.clone()),
-        ],
-        &db_id,
-    )?;
-    assert_eq!(ev_binary.bodies.len(), 2);
-    assert!(
-        manifest_bin
-            .iter()
-            .all(|b| b.inline_text.is_none() && b.reference.is_some())
-    );
-    ev_binary.payload_schema = "anywork.event/1".into();
-    ev_binary.payload_json = serde_json::to_string(&EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
-        item_type: "tool".into(),
-        meta: event_meta("binary-tool", false),
-        data: serde_json::json!({}),
-        bodies: manifest_bin,
-        source_order: None,
-        turn_id: None,
-        captured_at: None,
-    })?;
-
-    store
-        .accept_batch(&[ev_inline, ev_blob, ev_overflow, ev_binary])
-        .await?;
-    store.flush().await?;
-
-    let rec_inline = reader.read_event("inline-16k".into(), demand()).await?;
-    assert_eq!(
-        read_event_body_bytes(&reader, &rec_inline, "body", None).await?,
-        Some(exact_16k)
-    );
-    assert!(
-        reader
-            .list_bodies("inline-16k".into(), None, demand())
-            .await?
-            .entries
-            .is_empty()
-    );
-
-    let rec_blob = reader
-        .read_event("blob-16k-plus-1".into(), demand())
-        .await?;
-    assert_eq!(
-        read_event_body_bytes(&reader, &rec_blob, "body", None).await?,
-        Some(over_16k)
-    );
-
-    let rec_overflow = reader.read_event("overflow-event".into(), demand()).await?;
-    assert_eq!(
-        read_event_body_bytes(&reader, &rec_overflow, "part1", None).await?,
-        Some(part1)
-    );
-    assert_eq!(
-        read_event_body_bytes(&reader, &rec_overflow, "part2", None).await?,
-        Some(part2)
-    );
-
-    let rec_bin = reader.read_event("binary-attach".into(), demand()).await?;
-    assert_eq!(
-        read_event_body_bytes(&reader, &rec_bin, "att", None).await?,
-        Some(attach_bytes)
-    );
-    assert_eq!(
-        read_event_body_bytes(&reader, &rec_bin, "bin", None).await?,
-        Some(non_utf8)
-    );
-
+    let mut payload: Value = serde_json::from_str(&tool.payload_json)?;
+    let declaration = json!({"properties": {
+        "resourceId": {"type": "string"},
+        "bytes": true,
+        "mediaType": {"type": "string"}
+    }});
+    let ungranted = resources
+        .store_bytes_if_non_empty(b"never granted by this event", "text/plain")?
+        .expect("non-empty material");
+    let lookalike = json!({"resourceId": "provider-file", "bytes": 5, "mediaType": "text/plain"});
+    payload["toolData"] = json!({"tools": [{"outputSchema": declaration}]});
+    payload["data"]["arguments"] = json!({"nested": [lookalike, ungranted]});
+    let mut invalid = tool.clone();
+    payload["stdoutRef"] = lookalike;
+    invalid.payload_json = payload.to_string();
+    let head = reader.head().await?;
+    assert!(matches!(
+        store.accept_batch(&[invalid]).await,
+        Err(HistoryError::InvalidEvent(reason)) if reason.contains("invalid resource reference")
+    ));
+    assert_eq!(reader.head().await?, head);
+    payload.as_object_mut().unwrap().remove("stdoutRef");
+    let mut tool = tool;
+    tool.payload_json = payload.to_string();
+    store.accept_batch(&[tool]).await?;
+    let saved = reader.read_event("declaration".into(), demand()).await?;
+    let saved: Value = serde_json::from_str(&saved.payload_json)?;
+    assert_eq!(saved["toolData"]["tools"][0]["outputSchema"], declaration);
+    assert_eq!(saved["data"]["arguments"], payload["data"]["arguments"]);
+    assert!(reader.timeline_resource(ungranted.id()).await?.is_none());
     reader.close().await;
     store.close().await?;
     Ok(())

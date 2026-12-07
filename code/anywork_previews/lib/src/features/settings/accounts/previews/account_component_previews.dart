@@ -1,3 +1,4 @@
+import 'package:anywork_client/models.dart' show BillingPolicy, OveragePolicy;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/widget_previews.dart';
 
@@ -599,30 +600,16 @@ Widget accountModelSpecificationsAllFactsEmptyPreview() => accountPreviewHost(
 );
 
 @Preview(
-  name: 'Pricing / currency + missing cache tier values',
+  name: 'Pricing / official and account rates',
   group: components,
   size: Size(960, 520),
 )
 Widget accountModelPricingPreview() => accountPreviewHost(
-  (_) => Padding(
+  (_) => SingleChildScrollView(
     padding: const EdgeInsets.all(20),
-    child: AccountModelPricing(
-      value: AccountPreviewFixtures.model.copyWith(
-        priceTiers: const [
-          AccountModelPriceTier(label: '≤ 128K', input: 2.4, output: 9.6),
-          AccountModelPriceTier(
-            label: '> 128K · 未知缓存价格',
-            input: 4.8,
-            output: 9.6,
-          ),
-        ],
-        currency: null,
-        priceSource: null,
-        priceVerifiedLabel: null,
-      ),
-    ),
+    child: AccountModelPricing(value: AccountPreviewFixtures.model),
   ),
-  scenarioIdentity: 'model-pricing-unknown',
+  scenarioIdentity: 'model-pricing-comparison',
 );
 
 @Preview(
@@ -635,10 +622,8 @@ Widget accountModelPricingMissingPreview() => accountPreviewHost(
     padding: const EdgeInsets.all(12),
     child: AccountModelPricing(
       value: AccountPreviewFixtures.model.copyWith(
-        priceTiers: const [],
-        currency: null,
-        priceSource: null,
-        priceVerifiedLabel: null,
+        standardPricing: null,
+        accountPricing: null,
       ),
     ),
   ),
@@ -654,7 +639,11 @@ Widget accountModelPriceRowPreview() => accountPreviewHost(
   (_) => const Padding(
     padding: EdgeInsets.all(12),
     child: AccountModelPriceRow(
-      value: AccountModelPriceTier(label: '合成档位 · 缓存字段未知', input: 2, output: 3),
+      value: AccountModelPriceTier(
+        label: '合成档位 · 缓存字段未知',
+        input: '2',
+        output: '3',
+      ),
       currency: null,
     ),
   ),
@@ -670,10 +659,13 @@ Widget accountModelPriceRowLongTitlePreview() => accountPreviewHost(
   (_) => SingleChildScrollView(
     padding: const EdgeInsets.all(20),
     child: AccountModelPriceRow(
-      value: AccountPreviewFixtures.model.priceTiers.first.copyWith(
+      value: const AccountModelPriceTier(
+        input: '2',
+        output: '3',
+        cacheRead: '0.2',
         label: 'Synthetic extended-context tier title for layout wrapping demonstration; no additional pricing claim',
       ),
-      currency: AccountPreviewFixtures.model.currency,
+      currency: AccountPreviewFixtures.model.standardPricing?.currency,
     ),
   ),
   scenarioIdentity: 'price-row-long-tier-title-narrow',
@@ -1077,9 +1069,12 @@ Widget accountBillingControlPreview() => accountPreviewHost(
     padding: const EdgeInsets.all(20),
     child: AccountBillingControl(
       value: AccountPreviewFixtures.billing.copyWith(
-        billingKindOverride: AccountBilling.subscription,
+        effective: const BillingPolicy.subscription(OveragePolicy.unknown()),
+        billingPolicyOverride: const BillingPolicy.subscription(
+          OveragePolicy.unknown(),
+        ),
       ),
-      onChanged: (billing) => record('billing intent: ${billing.name}'),
+      onChanged: (billing) => record('billing intent: ${billing.kind.name}'),
       onReset: () => record('restore automatic intent'),
     ),
   ),
@@ -1422,8 +1417,7 @@ Widget accountEditorScaffoldPreview() => accountPreviewHost(
           onChanged: (field, raw) => record('${field.name}: $raw'),
           billingControl: AccountBillingControl(
             value: AccountPreviewFixtures.billing,
-            layout: AccountBillingControlLayout.field,
-            onChanged: (billing) => record('billing: ${billing.name}'),
+            onChanged: (billing) => record('billing: ${billing.kind.name}'),
             onReset: () => record('restore automatic'),
           ),
         ),
@@ -1449,10 +1443,12 @@ Widget accountBillingControlFieldPreview() => accountPreviewHost(
     padding: const EdgeInsets.all(16),
     child: AccountBillingControl(
       value: AccountPreviewFixtures.billing.copyWith(
-        billingKindOverride: AccountBilling.subscription,
+        effective: const BillingPolicy.subscription(OveragePolicy.unknown()),
+        billingPolicyOverride: const BillingPolicy.subscription(
+          OveragePolicy.unknown(),
+        ),
       ),
-      layout: AccountBillingControlLayout.field,
-      onChanged: (billing) => record('billing intent: ${billing.name}'),
+      onChanged: (billing) => record('billing intent: ${billing.kind.name}'),
       onReset: () => record('restore automatic intent'),
     ),
   ),

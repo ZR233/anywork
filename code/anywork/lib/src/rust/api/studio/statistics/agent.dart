@@ -4,6 +4,8 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../../../frb_generated.dart';
+import '../types/billing.dart';
+import '../types/cost.dart';
 import '../types/error.dart';
 import '../types/thread_stream.dart';
 
@@ -26,11 +28,10 @@ Future<BridgeAgentStatisticsSnapshot> queryAgentStatistics({
 );
 
 /// 只读已保存的费用事实，按币种分组；不访问供应商、不按当前价目表重算。
-Future<BridgeAgentCostSummary> queryAgentCost({
-  required BridgeAgentKey agent,
-}) => RustLib.instance.api.crateApiStudioStatisticsAgentQueryAgentCost(
-  agent: agent,
-);
+Future<BridgeCostSummary> queryAgentCost({required BridgeAgentKey agent}) =>
+    RustLib.instance.api.crateApiStudioStatisticsAgentQueryAgentCost(
+      agent: agent,
+    );
 
 /// 按 Agent 的 keyset 历史页：最新在前，`cursor` 为上一页最后一条，`limit` 默认 64、上限 128。
 Future<BridgeAgentStatisticsPage> queryAgentStatisticsHistory({

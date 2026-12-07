@@ -116,6 +116,7 @@ impl ComposedAgentSession {
         }?
         .host()
         .clone();
+        thread.register_owned_resource(commands.clone())?;
         // 独立宿主没有桌面目录：按其持久化 id 显式构造三种类型身份（session/agent/thread
         // 字节互不相同），经唯一统计服务绑定；订阅先于任何模型调用建立。
         let execution = statistics.isolated_execution(&id)?;
@@ -138,6 +139,7 @@ impl ComposedAgentSession {
         let completion = Arc::new(ConnectorCompletion::default());
         let channel = match ThreadStorageSink::attach_isolated(
             history.clone(),
+            resources.clone(),
             &thread,
             history_budget,
             files,
@@ -333,26 +335,34 @@ impl ComposedAgentSession {
         if let Some(outcome) = &self.history_close {
             return outcome.clone().context("close isolated history store");
         }
-        self.channel.drain_isolated_for_close(self.id()).await?;
-        // Let the Core retry its own close before stopping Current. Otherwise a failed Core
-        // handoff would leave Current with no final snapshot to retry.
-        self.current
-            .wait_with_confirmed_current(self.thread.runtime_epoch(), async {
-                match self.thread.close().await {
-                    Ok(()) => Ok(()),
-                    Err(ThreadError::Closed)
-                        if self.thread.snapshot().lifecycle == ThreadLifecycle::Closed =>
-                    {
-                        self.thread.flush().await
+        self.thread.begin_owned_resource_shutdown();
+        // Core close writes new lifecycle/continuation facts. Keep the original actor open
+        // until the existing History cut is durable, so a failed retry cannot expand it.
+        let core = async {
+            self.channel.drain_isolated_for_close(self.id()).await?;
+            self.current
+                .wait_with_confirmed_current(self.thread.runtime_epoch(), async {
+                    match self.thread.close().await {
+                        Err(ThreadError::Closed)
+                            if self.thread.snapshot().lifecycle == ThreadLifecycle::Closed =>
+                        {
+                            self.thread.flush().await
+                        }
+                        result => result,
                     }
-                    Err(error) => Err(error),
-                }
-            })
-            .await?
-            .context("close isolated Core owner")?;
+                })
+                .await?
+                .context("close isolated Core owner")
+        }
+        .await;
+        if let Err(error) = core {
+            // History or Current can fail before Core's JoinTasks. Still await physical
+            // shutdown, but keep the capture and the original writer for the next retry.
+            self.thread.stop_and_join_owned_resources().await;
+            return Err(error);
+        }
         // Core 已关闭：停止本执行的 Live 转发并结束租约，之后不再受理该实例的任何输入。
         self.statistics.end_native_execution(&self.execution).await;
-        self.commands.stop_and_join().await;
         self.current
             .close(self.thread.runtime_epoch(), ClosePurpose::Preserve)
             .await?;
@@ -360,7 +370,7 @@ impl ComposedAgentSession {
         // Detect a checkpoint fault while the store is still open and can retry it.
         self.history.flush().await?;
         self.channel.stop_and_join().await?;
-        self.commands.close().await;
+        self.thread.release_owned_resources().await;
         // HistoryStore marks itself closed before the final physical close. Cache its actual
         // outcome, since a subsequent Ok would not settle a failed checkpoint or lease release.
         let outcome = self.history.close().await.map_err(Arc::new);
@@ -467,6 +477,115 @@ mod tests {
         async fn close(&mut self) -> Result<(), ModelError> {
             Ok(())
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn connector_joins_owned_command_when_history_drain_fails() -> Result<()> {
+        use pl_tool::command::{
+            CommandProcessManager, CommandStartRequest, ExecutorCommandBackend, ProcessReadOptions,
+        };
+
+        let directory = tempfile::tempdir()?;
+        let store =
+            crate::studio::StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
+        let statistics = crate::studio::runtime::StatisticsService::open(
+            store.clone(),
+            "connector-history-fault-test".into(),
+        );
+        let (files, _display) = tokio::sync::mpsc::unbounded_channel();
+        let commands = Arc::new(CommandProcessManager::new(Arc::new(
+            ExecutorCommandBackend::local(directory.path())?,
+        )));
+        let id = "connector-fault";
+        let mut session = ComposedAgentSession::open(
+            id.into(),
+            directory.path().to_owned(),
+            Arc::default(),
+            &statistics,
+            FileResourceStore::new(directory.path().join("resources")),
+            files,
+            commands.clone(),
+        )
+        .await?;
+        let running = tokio::spawn({
+            let commands = commands.clone();
+            async move {
+                commands
+                    .run_task(
+                        "pid:connector-close",
+                        CommandStartRequest {
+                            command: "printf original; echo $$ > connector.pid; exec sleep 60"
+                                .into(),
+                            interactive: false,
+                            cwd: None,
+                            timeout: None,
+                            max_output_bytes: 4096,
+                            session_id: id.into(),
+                            tool_id: "exec".into(),
+                            call_id: "connector-close".into(),
+                            cancellation_token: None,
+                            output_observer: None,
+                        },
+                    )
+                    .await
+            }
+        });
+        let deadline = Duration::from_secs(10);
+        let exercise = async {
+            let os_pid = tokio::time::timeout(deadline, async {
+                let path = directory.path().join("connector.pid");
+                loop {
+                    if let Ok(pid) = tokio::fs::read_to_string(&path).await
+                        && let Ok(pid) = pid.trim().parse::<u32>()
+                    {
+                        break PathBuf::from(format!("/proc/{pid}"));
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await?;
+            ensure!(os_pid.exists(), "physical command did not start");
+            // Keep the production History channel and stop its writer, so its normal retry
+            // cannot clear the injected projection failure.
+            session.channel.stop_and_join_for_deletion().await?;
+            session
+                .channel
+                .fail_projection(1, "fixture History fault".into());
+            let error = tokio::time::timeout(deadline, session.close())
+                .await?
+                .unwrap_err();
+            ensure!(error.to_string().contains("history"), "{error:#}");
+            assert_eq!(session.thread.snapshot().lifecycle, ThreadLifecycle::Open);
+            ensure!(
+                !os_pid.exists(),
+                "failing Connector close left {os_pid:?} alive"
+            );
+            let output = commands
+                .read("pid:connector-close", 1, ProcessReadOptions::default())
+                .await?;
+            assert!(
+                output.eof,
+                "command capture must finish before close returns"
+            );
+            assert_eq!(output.data, "original");
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        // Clean up even after a failed assertion; inspect the OS before this fallback.
+        let _ = session.thread.close_for_deletion().await;
+        let stopped = tokio::time::timeout(deadline, running).await;
+        session
+            .current
+            .close(session.thread.runtime_epoch(), ClosePurpose::Delete)
+            .await?;
+        statistics.end_native_execution(&session.execution).await;
+        session.history.close().await?;
+        statistics.close().await?;
+        store.close().await?;
+        exercise?;
+        stopped???;
+        Ok(())
     }
 
     #[tokio::test]

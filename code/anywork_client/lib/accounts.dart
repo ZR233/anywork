@@ -16,4 +16,10 @@ export 'src/models/studio_commands.dart'
         AccountModelCommand,
         AccountModelConnectionCommand,
         AccountModelAutoCompactCommand;
-export 'src/models/delegation_models.dart' show BillingKind;
+export 'src/statistics/agent/domain/agent_statistics_models.dart'
+    show
+        BillingKind,
+        BillingPolicy,
+        AccountTariff,
+        AccountTariffDefinition,
+        OveragePolicy;

@@ -5,17 +5,15 @@
 mod support;
 
 use anyhow::{Context, Result, ensure};
+use futures::FutureExt;
 use pl_provider_fixture::{Protocol, ReplyStage, Step, WebSocketAction};
 use pl_studio_runtime::{
-    ChatScope, ThreadStatus, ThreadWorkspaceMode,
-    history::{
-        HistoryDemand, HistoryEventRecord, HistoryEventsQuery, HistoryReader,
-        decode_event_envelope, read_event_body_bytes,
-    },
+    ChatScope, StudioError, StudioErrorCode, ThreadStatus, ThreadWorkspaceMode, TurnState,
+    history::{HistoryDemand, HistoryEventsQuery, HistoryReader, decode_event_envelope},
     timeline::{ConversationEvent, LiveStatusPhase, TimelineItem, TimelinePatch},
 };
 use std::collections::HashSet;
-use support::{Environment, prompt_step, reached};
+use support::{Environment, prompt_step};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -74,19 +72,29 @@ async fn closing_a_thread_waiting_for_input_drains_history_and_saves_current() -
 }
 
 async fn original_bodies(
-    reader: &HistoryReader,
-    event: &HistoryEventRecord,
+    runtime: &pl_studio_runtime::StudioRuntime,
+    thread: &str,
     envelope: &pl_studio_runtime::history::EventPayloadEnvelope,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let mut bodies = Vec::new();
-    for entry in &envelope.bodies {
-        if entry.role == "canonical_payload" || entry.role == "canonical_metadata" {
-            continue;
-        }
-        let bytes = read_event_body_bytes(reader, event, &entry.key, None)
+    let fields = envelope
+        .fields
+        .get("content")
+        .and_then(serde_json::Value::as_object);
+    for (key, material) in envelope
+        .fields
+        .get("text")
+        .map(|text| ("text", text))
+        .into_iter()
+        .chain(fields.into_iter().flatten().filter_map(|(key, value)| {
+            (key.starts_with("part.") && (value.is_string() || value.get("resourceId").is_some()))
+                .then_some((key.as_str(), value))
+        }))
+    {
+        let bytes = support::public_event_material(runtime, thread, material)
             .await?
-            .with_context(|| format!("missing body {} for {}", entry.key, event.event_id))?;
-        bodies.push((entry.key.clone(), bytes));
+            .context("output material")?;
+        bodies.push((key.to_owned(), bytes));
     }
     Ok(bodies)
 }
@@ -136,7 +144,11 @@ async fn connection_boundaries(reader: &HistoryReader) -> Result<Vec<(String, se
     Ok(events)
 }
 
-async fn public_history(reader: &HistoryReader) -> Result<PublicHistory> {
+async fn public_history(
+    runtime: &pl_studio_runtime::StudioRuntime,
+    thread: &str,
+    reader: &HistoryReader,
+) -> Result<PublicHistory> {
     let demand = HistoryDemand {
         max_rows: 128,
         max_bytes: 1024 * 1024,
@@ -160,11 +172,11 @@ async fn public_history(reader: &HistoryReader) -> Result<PublicHistory> {
                 identities.insert(event.event_id.clone()),
                 "History repeated an original identity"
             );
-            if event.payload_schema != "anywork.event/1" {
+            if event.payload_schema != pl_studio_runtime::history::EVENT_SCHEMA {
                 continue;
             }
             let envelope = decode_event_envelope(&event)?;
-            ensure!(envelope.contract == "anywork.event/1");
+            ensure!(envelope.contract == pl_studio_runtime::history::EVENT_SCHEMA);
             let payload = event.payload_json.as_bytes().to_vec();
             let output = envelope.item_type == "thinking"
                 || (envelope.item_type == "text"
@@ -175,7 +187,7 @@ async fn public_history(reader: &HistoryReader) -> Result<PublicHistory> {
             if !output {
                 continue;
             }
-            let bodies = original_bodies(reader, &event, &envelope).await?;
+            let bodies = original_bodies(runtime, thread, &envelope).await?;
             ensure!(
                 !bodies.is_empty(),
                 "public output omitted its original body"
@@ -229,86 +241,172 @@ fn output_shape(history: &PublicHistory) -> (usize, u64) {
 }
 
 #[tokio::test]
-async fn closing_current_joins_metadata_and_body_watches_then_reopens_the_live_owner() -> Result<()>
-{
-    let stage = ReplyStage::new();
-    let mut frames =
-        pl_provider_fixture::responses_text("close-retry response", "close-retry", support::MODEL);
-    let delta = frames
+async fn closing_and_reopening_a_feed_preserves_the_streaming_turn() -> Result<()> {
+    let deadline = support::integration_test_deadline()?;
+    let before_text = ReplyStage::new();
+    let before_completion = ReplyStage::new();
+    let response_chunks = ["close-retry ", "response"];
+    let response_text = response_chunks.concat();
+    let mut prefix =
+        pl_provider_fixture::responses_text_chunks(&response_chunks, "close-retry", support::MODEL);
+    let first_delta = prefix
         .iter()
         .position(|frame| frame["type"] == "response.output_text.delta")
-        .context("fixture text delta")?;
-    let after = frames.split_off(delta + 1);
+        .context("fixture first text delta")?;
+    let last_delta = prefix
+        .iter()
+        .rposition(|frame| frame["type"] == "response.output_text.delta")
+        .context("fixture last text delta")?;
+    let suffix = prefix.split_off(last_delta + 1);
+    let text = prefix.split_off(first_delta);
     let env = Environment::new(
-        vec![prompt_step("close-retry", 0, stage.gated(frames, after))],
+        vec![prompt_step(
+            "close-retry",
+            0,
+            ReplyStage::staged(
+                vec![prefix, text, suffix],
+                &[&before_text, &before_completion],
+            ),
+        )],
         vec![],
     )
     .await?;
-    let result = async {
+    let mut observed_feed = None;
+    let mut waiting_for = "starting the worktree thread";
+    let result = tokio::time::timeout(deadline, async {
         let thread = env
             .start(ThreadWorkspaceMode::Worktree, "close-retry")
             .await?;
         let id = &thread.thread.id;
-        let feed = env.runtime.open_conversation_feed(id, 64).await?;
+        waiting_for = "opening the initial ConversationFeed";
+        let feed = observed_feed.insert(env.runtime.open_conversation_feed(id, 64).await?);
+        waiting_for = "receiving the initial timeline reset";
         ensure!(matches!(
             feed.next_event().await,
             Some(ConversationEvent::Timeline(TimelinePatch::Reset { .. }))
         ));
-        reached(&stage).await?;
-        let mut streamed_text = String::new();
-        while streamed_text.is_empty() {
+        // The observer has its initial cut before the provider can send any text.
+        waiting_for = "reaching the provider gate before text";
+        before_text.wait_reached().await;
+        before_text.release();
+        waiting_for = "reaching the provider gate before completion";
+        before_completion.wait_reached().await;
+        waiting_for = "observing StreamingText and its running Turn before provider completion";
+        // Reopening is checked against current state, not a historical status update.
+        let (owner, turn_id) = loop {
+            if matches!(
+                feed.live_status_snapshot().phase,
+                LiveStatusPhase::StreamingText { text, .. } if text == response_text
+            ) {
+                let meta = feed.session_meta_snapshot();
+                if let Some(turn) = meta.active_turn
+                    && matches!(turn.state, TurnState::Running(_))
+                {
+                    break (meta.owner_epoch, turn.id);
+                }
+            }
             match feed.next_event().await {
-                Some(ConversationEvent::LiveStatus(ls)) => {
-                    if let LiveStatusPhase::StreamingText { text, .. } = ls.phase
-                        && !text.is_empty()
-                    {
-                        streamed_text = text;
-                    }
+                Some(ConversationEvent::ResyncRequired { reason }) => {
+                    anyhow::bail!(
+                        "ConversationFeed required resync before StreamingText: {reason}"
+                    );
                 }
                 Some(_) => {}
                 None => anyhow::bail!("ConversationFeed ended before the response stream appeared"),
             }
-        }
-        let owner = feed.session_meta_snapshot().owner_epoch;
+        };
         ensure!(!owner.is_empty());
 
+        waiting_for = "closing the initial ConversationFeed";
         feed.close().await;
+        waiting_for = "checking the closed ConversationFeed";
         ensure!(
             feed.next_event().await.is_none(),
             "event stream survived ConversationFeed close"
         );
+        let rejection = match feed.load_older("0".into(), 16).await {
+            Ok(_) => anyhow::bail!("closed ConversationFeed remained readable"),
+            Err(error) => error,
+        };
         ensure!(
-            feed.load_older("0".into(), 16).await.is_err(),
-            "closed ConversationFeed remained readable"
+            rejection
+                .downcast_ref::<StudioError>()
+                .is_some_and(|error| error.code == StudioErrorCode::StaleRevision),
+            "closed ConversationFeed returned an unexpected error: {rejection:#}"
         );
 
-        let reopened = env.runtime.open_conversation_feed(id, 64).await?;
+        waiting_for = "reopening the live ConversationFeed";
+        let reopened = observed_feed.insert(env.runtime.open_conversation_feed(id, 64).await?);
         let meta = reopened.session_meta_snapshot();
         ensure!(
-            meta.owner_epoch == owner && meta.execution_present,
-            "reopening replaced the live owner or execution"
+            meta.owner_epoch == owner
+                && meta.execution_present
+                && meta.active_turn.is_some_and(|turn| {
+                    turn.id == turn_id && matches!(turn.state, TurnState::Running(_))
+                }),
+            "reopening did not preserve the live owner and running Turn {turn_id}"
         );
         ensure!(
             matches!(
                 reopened.live_status_snapshot().phase,
-                LiveStatusPhase::StreamingText { ref text, .. } if !text.is_empty()
+                LiveStatusPhase::StreamingText { text, .. } if text == response_text
             ),
-            "reopened ConversationFeed lost live StreamingText status"
+            "reopened ConversationFeed did not retain the original streaming text"
         );
 
-        stage.release();
+        before_completion.release();
+        waiting_for = "observing the terminal turn after releasing the provider";
         let terminal = support::completed_prompt(&env.runtime, id, "close-retry").await?;
-        ensure!(terminal.thread_id.as_str() == id);
+        ensure!(
+            terminal.thread_id.as_str() == id
+                && terminal.id == turn_id
+                && matches!(terminal.state, TurnState::Completed(_)),
+            "original streaming Turn {turn_id} did not complete: {terminal:?}"
+        );
+        waiting_for = "closing the reopened ConversationFeed";
         reopened.close().await;
         ensure!(
             env.root_provider.recorded().len() == 1,
-            "Current close/retry made another provider request"
+            "closing and reopening the feed made another provider request"
         );
         Ok(())
-    }
-    .await;
-    stage.release();
-    env.finish(result).await
+    })
+    .await
+    .with_context(|| {
+        let feed = observed_feed.as_ref().map(|feed| {
+            let meta = feed.session_meta_snapshot();
+            (
+                feed.live_status_snapshot().phase,
+                meta.status,
+                meta.owner_epoch,
+                meta.execution_present,
+            )
+        });
+        let requests = env.root_provider.live_status();
+        format!(
+            "timed out while {waiting_for}; before cleanup: \
+             text gate (reached={}, released={}), completion gate (reached={}, released={}), \
+             feed (phase, status, owner, execution present)={feed:?}, \
+             provider requests (accepted={}, rejected={})",
+            before_text.wait_reached().now_or_never().is_some(),
+            before_text.is_released(),
+            before_completion.wait_reached().now_or_never().is_some(),
+            before_completion.is_released(),
+            requests.accepted,
+            requests.rejected,
+        )
+    })
+    .and_then(|result| result);
+    before_text.release();
+    before_completion.release();
+    drop(observed_feed);
+    let failure = result.as_ref().err().map(|error| format!("{error:#}"));
+    tokio::time::timeout(deadline, env.finish(result))
+        .await
+        .with_context(|| match failure {
+            Some(failure) => format!("fixture cleanup timed out after test failure: {failure}"),
+            None => "fixture cleanup timed out".into(),
+        })?
 }
 
 #[tokio::test]
@@ -416,7 +514,7 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
             "websocket reconnect did not complete: {terminal:?}"
         );
         ensure!(terminal.id == live.active_turn.context("live Turn")?.id);
-        let published = public_history(&history).await?;
+        let published = public_history(&env.runtime, id, &history).await?;
         let conn_events = connection_boundaries(&history).await?;
         ensure!(
             published.recoveries.len() == 2
@@ -500,7 +598,7 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
             .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
             .await?;
         ensure!(
-            public_history(&restored_history).await? == published
+            public_history(&env.runtime, id, &restored_history).await? == published
                 && connection_boundaries(&restored_history).await? == conn_events,
             "restart changed websocket output identities, order, connection boundaries or bytes"
         );
@@ -553,7 +651,7 @@ async fn current_and_history_2000_item_scale() -> Result<()> {
             terminal.state,
             pl_studio_runtime::TurnState::Completed(_)
         ));
-        let published = public_history(&history).await?;
+        let published = public_history(&env.runtime, id, &history).await?;
         let conn_events = connection_boundaries(&history).await?;
         ensure!(
             output_shape(&published) == (ITEMS, OUTPUT_BYTES)
@@ -572,7 +670,7 @@ async fn current_and_history_2000_item_scale() -> Result<()> {
             .open_history_reader(id, pl_studio_runtime::history::HISTORY_PROTOCOL_VERSION)
             .await?;
         ensure!(
-            public_history(&restored).await? == published,
+            public_history(&env.runtime, id, &restored).await? == published,
             "cold History changed scale identities, order or bytes"
         );
         restored.close().await;

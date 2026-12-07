@@ -145,56 +145,51 @@ impl AcpMeasurementFact {
     }
 }
 
-/// 调用方对远端会话来源的判定；决定首个报告是否作为 baseline。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AcpCostSessionOrigin {
-    /// 已确认新建的远端会话：全部对端报告归本 Agent。
-    Fresh,
-    /// 加载/接管的已存在远端会话：首个报告作 baseline，之前的费用不归本 Agent。
-    Adopted,
-}
+pub(crate) use pl_studio_statistics::AcpCostSessionOrigin;
 
-/// 对端报告的累计费用快照；按 account、远端会话与币种分组。
 #[derive(Debug, Clone)]
 pub(crate) struct AcpCostFact {
     pub(crate) agent: CallAgentKey,
-    pub(crate) instance_id: String,
-    pub(crate) account_id: String,
-    pub(crate) external_session_id: String,
-    pub(crate) currency: String,
-    pub(crate) reported_amount: f64,
-    pub(crate) source_sequence: i64,
-    pub(crate) observed_at: i64,
-    pub(crate) session_origin: AcpCostSessionOrigin,
+    pub(crate) thread_id: String,
+    pub(crate) observation: pl_studio_statistics::AcpCostObservation,
 }
 
 impl AcpCostFact {
     pub(crate) fn validate(&self) -> Result<()> {
         self.agent.validate()?;
         ensure!(
-            !self.instance_id.is_empty()
-                && !self.account_id.is_empty()
-                && !self.external_session_id.is_empty()
-                && !self.currency.is_empty(),
-            "ACP cost report is missing its account, remote session or currency"
+            !self.thread_id.is_empty(),
+            "ACP cost report is missing its thread"
         );
-        ensure!(
-            self.reported_amount.is_finite() && self.reported_amount >= 0.0,
-            "ACP cost report for remote session {} is not a finite non-negative amount",
-            self.external_session_id
-        );
+        self.observation.validate()?;
+        i64::try_from(self.observation.source_sequence)?;
         Ok(())
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
+        let report = &self.observation;
         std::mem::size_of::<Self>()
             + self.agent.session_id.len()
             + self.agent.agent_id.len()
-            + self.instance_id.len()
-            + self.account_id.len()
-            + self.external_session_id.len()
-            + self.currency.len()
+            + self.thread_id.len()
+            + report.instance_id.len()
+            + report.session.account_id.len()
+            + report.session.external_session_id.len()
+            + report.currency.as_str().len()
+            + report.classification.source.len()
+            + report.classification.basis.as_ref().map_or(0, String::len)
     }
+}
+
+pub(super) fn terminal_cost_account(
+    terminal: &pl_studio_statistics::TerminalObservation,
+) -> Option<String> {
+    terminal.account_id.clone().or_else(|| {
+        terminal
+            .acp_cost_scope
+            .as_ref()
+            .map(|scope| scope.session.account_id.clone())
+    })
 }
 
 /// 写入一个 ACP 终态；同一事实重放为 no-op，不同事实冲突且不覆盖已结算账本。
@@ -204,13 +199,26 @@ pub(super) async fn apply_terminal(
 ) -> Result<MaterialChanges> {
     fact.validate()?;
     ensure_thread_owner(db, &fact.thread_id, &fact.agent).await?;
+    let terminal: pl_studio_statistics::TerminalObservation =
+        serde_json::from_str(&fact.observation_json)?;
+    terminal.validate()?;
+    ensure!(
+        terminal.unit == pl_studio_statistics::ObservationUnit::AcpPrompt
+            && terminal.record_id == fact.record_id
+            && terminal.completed_at == fact.completed_at
+            && terminal.correlation.run_id == fact.run_id,
+        "ACP terminal differs from its durable identity"
+    );
+    if let Some(scope) = &terminal.acp_cost_scope {
+        bind_cost_owner(db, &scope.session, &fact.agent).await?;
+    }
     let hash = any_agent::context::content_hash(fact.observation_json.as_bytes());
     let inserted = db
         .execute_raw(statement(
             "INSERT INTO api_call_ledger(
                 kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,billing_json,
-                session_id,agent_id,instance_id,observation_json)
-             VALUES('acp',?,?,?,?,?,?,NULL,?,?,?,?)
+                session_id,agent_id,instance_id,observation_json,effective_cost_account,effective_cost_at)
+             VALUES('acp',?,?,?,?,?,?,NULL,?,?,?,?,?,?)
              ON CONFLICT(kind,inference_id) DO NOTHING",
             vec![
                 fact.record_id.clone().into(),
@@ -223,6 +231,8 @@ pub(super) async fn apply_terminal(
                 fact.agent.agent_id.clone().into(),
                 fact.instance_id.clone().into(),
                 fact.observation_json.clone().into(),
+                terminal_cost_account(&terminal).into(),
+                terminal.completed_at.into(),
             ],
         ))
         .await?;
@@ -254,28 +264,22 @@ pub(super) async fn apply_terminal(
         // 重放不得把已被 AGY 实测替换的样本降回估算。
         return Ok(MaterialChanges::default());
     }
-    // Only the first prompt without a report changes the session cost
-    // projection from absent to incomplete. Subsequent prompts affect agent
-    // history but do not invalidate all published session costs.
-    let costs = db
-        .query_one_raw(statement(
-            "SELECT NOT EXISTS (SELECT 1 FROM acp_cost_state WHERE session_id=?1 AND agent_id=?2)
-            AND NOT EXISTS (SELECT 1 FROM api_call_ledger WHERE kind='acp'
-                 AND session_id=?1 AND agent_id=?2 AND inference_id<>?3) AS changed",
-            vec![
-                fact.agent.session_id.clone().into(),
-                fact.agent.agent_id.clone().into(),
-                fact.record_id.clone().into(),
-            ],
-        ))
-        .await?
-        .context("missing ACP cost projection change flag")?
-        .try_get::<i64>("", "changed")?
-        != 0;
+    ensure!(
+        terminal.record_id == fact.record_id,
+        "ACP terminal observation identity differs"
+    );
+    dual_costs::record(db, "acp", &fact.record_id, 0, &terminal.costs).await?;
+    let usage = Some(usage::UsageChange::terminal(None, &terminal)?);
+    let acp_cost = Some(cost_material::AcpCostChange::Prompt {
+        before: None,
+        after: Box::new(terminal),
+    });
     let Some(estimate) = &fact.estimate else {
         return Ok(MaterialChanges {
             agent_ledger: true,
-            costs,
+            costs: true,
+            usage,
+            acp_cost,
             ..Default::default()
         });
     };
@@ -311,7 +315,9 @@ pub(super) async fn apply_terminal(
     .await?;
     Ok(MaterialChanges {
         performance: true,
-        costs,
+        costs: true,
+        usage,
+        acp_cost,
         ..Default::default()
     })
 }
@@ -327,7 +333,8 @@ pub(super) async fn apply_measurement(
     ensure_thread_owner(db, &fact.thread_id, &fact.agent).await?;
     let existing = db
         .query_one_raw(statement(
-            "SELECT recorded_at,run_id,session_id,agent_id,observation_json,
+            "SELECT recorded_at,run_id,session_id,agent_id,
+                    COALESCE(effective_observation_json,observation_json) AS observation_json,
                     agy_conversation_id,agy_prompt_index,agy_account_id
              FROM api_call_ledger WHERE kind='acp' AND inference_id=?",
             vec![fact.record_id.clone().into()],
@@ -397,22 +404,67 @@ pub(super) async fn apply_measurement(
         "ACP terminal {} already carries a different AGY evidence",
         fact.record_id
     );
+    let previous: pl_studio_statistics::TerminalObservation =
+        serde_json::from_str(&existing.try_get::<String>("", "observation_json")?)?;
+    let effective: pl_studio_statistics::TerminalObservation =
+        serde_json::from_str(&fact.observation_json)?;
+    ensure!(
+        previous.record_id == fact.record_id && effective.record_id == fact.record_id,
+        "ACP measurement observation identity differs from its original terminal"
+    );
+    effective.validate()?;
+    ensure!(
+        effective.unit == pl_studio_statistics::ObservationUnit::AcpPrompt
+            && effective.correlation.run_id == fact.run_id
+            && effective
+                .account_id
+                .as_deref()
+                .is_none_or(|account| account == fact.account_id),
+        "ACP measurement differs from its durable account, run or unit"
+    );
+    if let Some(scope) = &effective.acp_cost_scope {
+        ensure!(
+            scope.session.account_id == fact.account_id,
+            "ACP measurement scope differs from its durable account"
+        );
+        bind_cost_owner(db, &scope.session, &fact.agent).await?;
+    }
+    if previous.costs != effective.costs {
+        dual_costs::record(db, "acp", &fact.record_id, 1, &effective.costs).await?;
+    }
+    let costs_changed = previous.costs != effective.costs
+        || previous.account_id != effective.account_id
+        || previous.reported_model != effective.reported_model
+        || previous.purpose != effective.purpose
+        || previous.completed_at != effective.completed_at
+        || previous.unit != effective.unit
+        || previous.acp_cost_scope != effective.acp_cost_scope;
     db.execute_raw(statement(
         "UPDATE api_call_ledger
-         SET observation_json=?,agy_conversation_id=?,agy_prompt_index=?,agy_account_id=?
+         SET effective_observation_json=?,agy_conversation_id=?,agy_prompt_index=?,agy_account_id=?,effective_cost_account=?,effective_cost_at=?
          WHERE kind='acp' AND inference_id=?",
         vec![
             fact.observation_json.clone().into(),
             fact.conversation_id.clone().into(),
             fact.prompt_index.into(),
             fact.account_id.clone().into(),
+            terminal_cost_account(&effective).into(),
+            effective.completed_at.into(),
             fact.record_id.clone().into(),
         ],
     ))
     .await?;
+    let usage = Some(usage::UsageChange::terminal(Some(&previous), &effective)?);
+    let acp_cost = costs_changed.then(|| cost_material::AcpCostChange::Prompt {
+        before: Some(Box::new(previous)),
+        after: Box::new(effective),
+    });
     let Some(sample) = &fact.sample else {
         return Ok(MaterialChanges {
             agent_ledger: true,
+            costs: costs_changed,
+            usage,
+            acp_cost,
             ..Default::default()
         });
     };
@@ -436,166 +488,359 @@ pub(super) async fn apply_measurement(
     .await?;
     Ok(MaterialChanges {
         performance: true,
+        costs: costs_changed,
+        usage,
+        acp_cost,
         ..Default::default()
     })
 }
 
-/// 记录对端累计费用的最新状态；重复/省略不增加，倒退保留上次有效并标记不完整。
+/// A remote cumulative stream belongs to one local Agent, independently of
+/// dimension, currency, or execution epoch.
+async fn bind_cost_owner(
+    db: &impl ConnectionTrait,
+    remote: &pl_studio_statistics::AcpRemoteSession,
+    agent: &CallAgentKey,
+) -> Result<()> {
+    let remote_key = || {
+        vec![
+            remote.account_id.clone().into(),
+            remote.external_session_id.clone().into(),
+        ]
+    };
+    let owner = || {
+        vec![
+            agent.session_id.clone().into(),
+            agent.agent_id.clone().into(),
+        ]
+    };
+    ensure!(
+        db.query_one_raw(statement(
+            "SELECT 1 FROM legacy_acp_cost_state WHERE account_id=? AND external_session_id=?
+             AND (session_id<>? OR agent_id<>?) LIMIT 1",
+            [remote_key(), owner()].concat(),
+        ))
+        .await?
+        .is_none(),
+        "ACP remote session already belongs to another agent"
+    );
+    db.execute_raw(statement(
+        "INSERT INTO acp_cost_owners(account_id,external_session_id,session_id,agent_id) VALUES(?,?,?,?)
+         ON CONFLICT(account_id,external_session_id) DO NOTHING",
+        [remote_key(), owner()].concat(),
+    )).await?;
+    ensure!(
+        db.query_one_raw(statement(
+            "SELECT 1 FROM acp_cost_owners WHERE account_id=? AND external_session_id=?
+             AND session_id=? AND agent_id=?",
+            [remote_key(), owner()].concat(),
+        ))
+        .await?
+        .is_some(),
+        "ACP remote session already belongs to another agent"
+    );
+    Ok(())
+}
+
+pub(super) async fn replay_cost_reports(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+    state: &mut agent_read::AgentCostState,
+) -> Result<()> {
+    for row in db
+        .query_all_raw(statement(
+            "SELECT thread_id,body,rejection FROM acp_cost_reports
+         WHERE session_id=? AND agent_id=? ORDER BY arrival",
+            vec![
+                agent.session_id.clone().into(),
+                agent.agent_id.clone().into(),
+            ],
+        ))
+        .await?
+    {
+        let observed = serde_json::from_str(&row.try_get::<String>("", "body")?)?;
+        let thread_id = pl_protocol::ThreadId::new(row.try_get::<String>("", "thread_id")?)?;
+        let rejected: Option<String> = row.try_get("", "rejection")?;
+        let result = state.apply_report(thread_id, observed);
+        ensure!(
+            result.is_err() == rejected.is_some(),
+            "ACP report replay disagrees with its recorded disposition: {result:?}"
+        );
+    }
+    Ok(())
+}
+
+pub(super) async fn replay_remote_reports(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+    remote: &pl_studio_statistics::AcpRemoteSession,
+    state: &mut agent_read::AgentCostState,
+) -> Result<()> {
+    for row in db.query_all_raw(statement(
+        "SELECT thread_id,body,rejection,lease_current FROM acp_cost_reports
+         WHERE account_id=? AND external_session_id=? AND session_id=? AND agent_id=? ORDER BY arrival",
+        vec![remote.account_id.clone().into(), remote.external_session_id.clone().into(),
+            agent.session_id.clone().into(), agent.agent_id.clone().into()],
+    )).await? {
+        let report = serde_json::from_str(&row.try_get::<String>("", "body")?)?;
+        let thread_id = pl_protocol::ThreadId::new(row.try_get::<String>("", "thread_id")?)?;
+        let active = row.try_get::<i64>("", "lease_current")? != 0;
+        let rejected: Option<String> = row.try_get("", "rejection")?;
+        let result = state.apply_scoped_report(thread_id, report, active);
+        ensure!(result.is_err() == rejected.is_some(),
+            "ACP scoped report replay disagrees with its recorded disposition: {result:?}");
+    }
+    Ok(())
+}
+
+pub(super) async fn write_remote_head(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+    remote: &pl_studio_statistics::AcpRemoteSession,
+    head: &pl_studio_statistics::AcpReportHead,
+) -> Result<()> {
+    let updated = db
+        .execute_raw(statement(
+            "UPDATE acp_cost_owners SET report_head_json=? WHERE session_id=? AND agent_id=?
+         AND account_id=? AND external_session_id=?",
+            vec![
+                serde_json::to_string(head)?.into(),
+                agent.session_id.clone().into(),
+                agent.agent_id.clone().into(),
+                remote.account_id.clone().into(),
+                remote.external_session_id.clone().into(),
+            ],
+        ))
+        .await?;
+    ensure!(
+        updated.rows_affected() == 1,
+        "ACP report head has no durable owner"
+    );
+    Ok(())
+}
+
+async fn is_cost_report_lease_current(
+    db: &impl ConnectionTrait,
+    fact: &AcpCostFact,
+) -> Result<bool> {
+    let values = || agent_read::agent_values(&fact.agent);
+    let active = db
+        .query_one_raw(statement(
+            "SELECT thread_id,instance_id FROM acp_cost_reports
+         WHERE session_id=? AND agent_id=? AND lease_current=1 ORDER BY arrival DESC LIMIT 1",
+            values(),
+        ))
+        .await?;
+    let Some(active) = active else {
+        return Ok(true);
+    };
+    if active.try_get::<String>("", "instance_id")? == fact.observation.instance_id {
+        return Ok(active.try_get::<String>("", "thread_id")? == fact.thread_id);
+    }
+    let mut values = values();
+    values.push(fact.observation.instance_id.clone().into());
+    Ok(db.query_one_raw(statement(
+        "SELECT 1 FROM acp_cost_reports WHERE session_id=? AND agent_id=? AND instance_id=? LIMIT 1",
+        values,
+    )).await?.is_none())
+}
+
+pub(super) async fn migrate_report_leases(db: &impl ConnectionTrait) -> Result<()> {
+    db.execute_unprepared(
+        "ALTER TABLE acp_cost_reports ADD COLUMN lease_current INTEGER NOT NULL DEFAULT 1
+            CHECK(lease_current IN (0,1));
+         WITH first_report AS (
+             SELECT MIN(arrival) AS arrival
+             FROM acp_cost_reports GROUP BY session_id,agent_id,instance_id
+         ), active_at_report AS (
+             SELECT r.arrival, MAX(f.arrival) OVER (
+                 PARTITION BY r.session_id,r.agent_id ORDER BY r.arrival
+                 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+             ) AS active
+             FROM acp_cost_reports r LEFT JOIN first_report f ON r.arrival=f.arrival
+         )
+         UPDATE acp_cost_reports AS r SET lease_current=(
+             SELECT r.thread_id=lease.thread_id AND r.instance_id=lease.instance_id
+             FROM active_at_report a JOIN acp_cost_reports lease ON a.active=lease.arrival
+             WHERE a.arrival=r.arrival
+         );
+         CREATE INDEX acp_cost_reports_current ON acp_cost_reports(session_id,agent_id,arrival)
+            WHERE lease_current=1;
+         CREATE INDEX acp_cost_reports_by_lease ON acp_cost_reports(session_id,agent_id,instance_id)",
+    ).await?;
+    db.execute_unprepared(
+        "ALTER TABLE api_call_ledger ADD COLUMN acp_remote_account TEXT
+             GENERATED ALWAYS AS (CASE WHEN kind='acp' THEN json_extract(
+                 COALESCE(effective_observation_json,observation_json),'$.acpCostScope.session.accountId'
+             ) END) VIRTUAL;
+         ALTER TABLE api_call_ledger ADD COLUMN acp_remote_id TEXT
+             GENERATED ALWAYS AS (CASE WHEN kind='acp' THEN json_extract(
+                 COALESCE(effective_observation_json,observation_json),'$.acpCostScope.session.externalSessionId'
+             ) END) VIRTUAL;
+         ALTER TABLE api_call_ledger ADD COLUMN acp_prompt_account TEXT
+             GENERATED ALWAYS AS (CASE WHEN kind='acp' THEN json_extract(
+                 COALESCE(effective_observation_json,observation_json),'$.accountId'
+             ) END) VIRTUAL;
+         ALTER TABLE api_call_ledger ADD COLUMN acp_prompt_start INTEGER
+             GENERATED ALWAYS AS (CASE WHEN kind='acp' THEN json_extract(
+                 COALESCE(effective_observation_json,observation_json),'$.acpCostScope.interval.start'
+             ) END) VIRTUAL;
+         CREATE INDEX acp_ledger_by_remote
+             ON api_call_ledger(session_id,agent_id,acp_remote_account,acp_remote_id,acp_prompt_start)
+             WHERE kind='acp' AND acp_remote_id IS NOT NULL;
+         CREATE INDEX acp_ledger_unbound_by_account
+             ON api_call_ledger(session_id,agent_id,acp_prompt_account)
+             WHERE kind='acp' AND acp_remote_id IS NULL;
+         CREATE INDEX acp_cost_owners_by_account
+             ON acp_cost_owners(session_id,agent_id,account_id,external_session_id);
+         CREATE TABLE acp_cost_selections (
+             session_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+             account_id TEXT NOT NULL, external_session_id TEXT NOT NULL,
+             selection_json TEXT NOT NULL,
+             has_coverage INTEGER NOT NULL,
+             has_reports INTEGER NOT NULL,
+             PRIMARY KEY(session_id,agent_id,account_id,external_session_id)
+         );
+         CREATE INDEX acp_cost_selections_coverage ON acp_cost_selections(session_id,agent_id,account_id)
+             WHERE has_coverage=1;
+         CREATE INDEX acp_cost_selections_details ON acp_cost_selections(session_id,agent_id)
+             WHERE has_reports=1",
+    ).await?;
+    db.execute_unprepared(
+        "ALTER TABLE acp_cost_owners ADD COLUMN report_head_json TEXT NOT NULL DEFAULT '{}'",
+    )
+    .await?;
+    for row in db.query_all_raw(statement(
+        "SELECT DISTINCT session_id,agent_id,account_id,external_session_id FROM acp_cost_reports",
+        vec![],
+    )).await? {
+        let agent = CallAgentKey::new(row.try_get::<String>("", "session_id")?, row.try_get::<String>("", "agent_id")?)?;
+        let remote = pl_studio_statistics::AcpRemoteSession {
+            account_id: row.try_get("", "account_id")?,
+            external_session_id: row.try_get("", "external_session_id")?,
+        };
+        agent_read::AgentCostState::migrate_remote_head(db, &agent, &remote).await?;
+    }
+    Ok(())
+}
+
+/// Persist the accepted order even when published totals do not change.
 pub(super) async fn apply_cost(
     db: &DatabaseTransaction,
     fact: &AcpCostFact,
+    staged: &mut Option<agent_read::AgentCostState>,
 ) -> Result<MaterialChanges> {
     fact.validate()?;
-    let owner = db
-        .query_one_raw(statement(
-            "SELECT session_id,agent_id FROM acp_cost_state
-             WHERE account_id=? AND external_session_id=?
-               AND (session_id<>? OR agent_id<>?)",
-            vec![
-                fact.account_id.clone().into(),
-                fact.external_session_id.clone().into(),
-                fact.agent.session_id.clone().into(),
-                fact.agent.agent_id.clone().into(),
-            ],
-        ))
-        .await?;
-    ensure!(
-        owner.is_none(),
-        "ACP remote session {} is already attributed to another agent",
-        fact.external_session_id
-    );
-    let existing = db
-        .query_one_raw(statement(
-            "SELECT baseline_amount,reported_amount,incomplete,instance_id,source_sequence,observed_at
-             FROM acp_cost_state
-             WHERE session_id=? AND agent_id=? AND account_id=? AND external_session_id=? AND currency=?",
-            vec![
-                fact.agent.session_id.clone().into(),
-                fact.agent.agent_id.clone().into(),
-                fact.account_id.clone().into(),
-                fact.external_session_id.clone().into(),
-                fact.currency.clone().into(),
-            ],
-        ))
-        .await?;
-    let Some(existing) = existing else {
-        let (baseline_amount, incomplete) = match fact.session_origin {
-            AcpCostSessionOrigin::Fresh => (0.0, 0),
-            AcpCostSessionOrigin::Adopted => (fact.reported_amount, 1),
-        };
-        // 另一币种的累计无法判断是否与本次重叠：独立记录并显式标记不完整，绝不相加。
-        let currency_switched = db.execute_raw(statement(
-            "UPDATE acp_cost_state SET incomplete=1
-             WHERE session_id=? AND agent_id=? AND account_id=? AND external_session_id=? AND currency<>?",
-            vec![
-                fact.agent.session_id.clone().into(),
-                fact.agent.agent_id.clone().into(),
-                fact.account_id.clone().into(),
-                fact.external_session_id.clone().into(),
-                fact.currency.clone().into(),
-            ],
-        )).await?.rows_affected() > 0;
-        db.execute_raw(statement(
-            "INSERT INTO acp_cost_state(
-                session_id,agent_id,account_id,external_session_id,currency,baseline_amount,
-                reported_amount,attributed_amount,incomplete,instance_id,source_sequence,observed_at)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            vec![
-                fact.agent.session_id.clone().into(),
-                fact.agent.agent_id.clone().into(),
-                fact.account_id.clone().into(),
-                fact.external_session_id.clone().into(),
-                fact.currency.clone().into(),
-                baseline_amount.into(),
-                fact.reported_amount.into(),
-                (fact.reported_amount - baseline_amount).into(),
-                ((incomplete == 1) || currency_switched).into(),
-                fact.instance_id.clone().into(),
-                fact.source_sequence.into(),
-                fact.observed_at.into(),
-            ],
-        ))
-        .await?;
-        return Ok(MaterialChanges {
-            costs: true,
-            ..Default::default()
-        });
+    ensure_thread_owner(db, &fact.thread_id, &fact.agent).await?;
+    let report = &fact.observation;
+    let session = &report.session;
+    let kind = match report.kind {
+        pl_studio_statistics::ReportedCostKind::Standard => "standard",
+        pl_studio_statistics::ReportedCostKind::Actual => "actual",
+        pl_studio_statistics::ReportedCostKind::Unclassified => "unclassified",
     };
-    let stored_sequence: i64 = existing.try_get("", "source_sequence")?;
-    let stored_observed_at: i64 = existing.try_get("", "observed_at")?;
-    let same_instance = existing.try_get::<String>("", "instance_id")? == fact.instance_id;
-    ensure!(
-        fact.observed_at >= stored_observed_at
-            && (!same_instance || fact.source_sequence >= stored_sequence),
-        "ACP cost report for remote session {} arrived out of order",
-        fact.external_session_id
-    );
-    let stored_reported: f64 = existing.try_get("", "reported_amount")?;
-    let stored_incomplete: i64 = existing.try_get("", "incomplete")?;
-    if fact.reported_amount < stored_reported {
-        // 对端金额倒退不猜测重置：保留上次有效归属，标记此后无法判断完整费用。
-        if stored_incomplete != 0 {
-            return Ok(MaterialChanges::default());
-        }
-        db.execute_raw(statement(
-            "UPDATE acp_cost_state SET incomplete=1
-             WHERE session_id=? AND agent_id=? AND account_id=? AND external_session_id=? AND currency=?",
+    let currency = report.currency.as_str();
+    let sequence = i64::try_from(report.source_sequence)?;
+    bind_cost_owner(db, session, &fact.agent).await?;
+    let body = serde_json::to_string(report)?;
+    if db
+        .query_one_raw(statement(
+            "SELECT 1 FROM acp_cost_reports WHERE account_id=? AND external_session_id=?
+         AND cost_kind=? AND currency=? AND instance_id=? AND source_sequence=? AND body=?",
             vec![
-                fact.agent.session_id.clone().into(),
-                fact.agent.agent_id.clone().into(),
-                fact.account_id.clone().into(),
-                fact.external_session_id.clone().into(),
-                fact.currency.clone().into(),
+                session.account_id.clone().into(),
+                session.external_session_id.clone().into(),
+                kind.into(),
+                currency.into(),
+                report.instance_id.clone().into(),
+                sequence.into(),
+                body.clone().into(),
             ],
         ))
-        .await?;
-        return Ok(MaterialChanges {
-            costs: true,
-            ..Default::default()
-        });
-    }
-    if fact.reported_amount == stored_reported {
-        // 重复/省略不增加费用；只推进 owner 元数据，供后续迟到报告判定。
-        db.execute_raw(statement(
-            "UPDATE acp_cost_state SET instance_id=?,source_sequence=?,observed_at=?
-             WHERE session_id=? AND agent_id=? AND account_id=? AND external_session_id=? AND currency=?",
-            vec![
-                fact.instance_id.clone().into(),
-                fact.source_sequence.into(),
-                fact.observed_at.into(),
-                fact.agent.session_id.clone().into(),
-                fact.agent.agent_id.clone().into(),
-                fact.account_id.clone().into(),
-                fact.external_session_id.clone().into(),
-                fact.currency.clone().into(),
-            ],
-        ))
-        .await?;
+        .await?
+        .is_some()
+    {
         return Ok(MaterialChanges::default());
     }
-    let baseline: f64 = existing
-        .try_get::<Option<f64>>("", "baseline_amount")?
-        .context("ACP cost state is missing its baseline")?;
-    db.execute_raw(statement(
-        "UPDATE acp_cost_state
-         SET reported_amount=?,attributed_amount=?,instance_id=?,source_sequence=?,observed_at=?
-         WHERE session_id=? AND agent_id=? AND account_id=? AND external_session_id=? AND currency=?",
-        vec![
-            fact.reported_amount.into(),
-            (fact.reported_amount - baseline).into(),
-            fact.instance_id.clone().into(),
-            fact.source_sequence.into(),
-            fact.observed_at.into(),
-            fact.agent.session_id.clone().into(),
-            fact.agent.agent_id.clone().into(),
-            fact.account_id.clone().into(),
-            fact.external_session_id.clone().into(),
-            fact.currency.clone().into(),
-        ],
-    ))
+    if staged.is_none() {
+        *staged =
+            Some(agent_read::AgentCostState::load_remote_reports(db, &fact.agent, session).await?);
+    }
+    let state = staged.as_mut().expect("cost report has a staged reducer");
+    let previous = state.reducer.report_mutation(report);
+    let previous_count = previous.as_ref().map_or(0, |stream| stream.total_movements);
+    let previous_in_batch = previous
+        .as_ref()
+        .map_or(0, |stream| stream.new_movements.len());
+    let unchanged_unspecified_coverage = previous.as_ref().is_some_and(|prior| {
+        use pl_studio_statistics::AcpCostCoverageScope::Unspecified;
+        prior.report.coverage_scope == Unspecified
+            && report.coverage_scope == Unspecified
+            && prior.report.classification == report.classification
+            && (!prior.adopted
+                || prior.report.reported_amount != prior.baseline
+                || report.reported_amount == prior.baseline)
+    });
+    let before = state.reducer.revision();
+    let lease_current = is_cost_report_lease_current(db, fact).await?;
+    let result = state.apply_scoped_report(
+        pl_protocol::ThreadId::new(&fact.thread_id)?,
+        report.clone(),
+        lease_current,
+    );
+    let rejection = result.as_ref().err().map(ToString::to_string);
+    let arrival = db.query_one_raw(statement(
+        "INSERT INTO acp_cost_reports(session_id,agent_id,thread_id,account_id,external_session_id,
+                    instance_id,cost_kind,currency,source_sequence,body,rejection,lease_current)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING arrival",
+        vec![fact.agent.session_id.clone().into(),fact.agent.agent_id.clone().into(),
+             fact.thread_id.clone().into(),session.account_id.clone().into(),session.external_session_id.clone().into(),
+             report.instance_id.clone().into(),kind.into(),currency.into(),sequence.into(),body.into(),rejection.clone().into(),i64::from(lease_current).into()],
+    )).await?.context("missing ACP report arrival")?.try_get::<i64>("","arrival")?;
+    write_remote_head(
+        db,
+        &fact.agent,
+        session,
+        &state.reducer.report_head(&state.key, session),
+    )
     .await?;
+    if rejection.is_some() {
+        let costs = state.reducer.revision() != before;
+        return Ok(MaterialChanges {
+            costs,
+            acp_cost: costs.then(|| cost_material::AcpCostChange::Report(session.clone())),
+            rejection,
+            ..Default::default()
+        });
+    }
+    let changed = result?;
+    let snapshot = state
+        .reducer
+        .report_mutation(report)
+        .context("accepted ACP cost report has no stream")?;
+    for (offset, delta) in snapshot
+        .new_movements
+        .iter()
+        .skip(previous_in_batch)
+        .enumerate()
+    {
+        let ordinal = previous_count
+            .checked_add(u64::try_from(offset)?)
+            .context("ACP movement ordinal overflow")?;
+        db.execute_raw(statement(
+            "INSERT INTO acp_cost_deltas(arrival,ordinal,observed_at,amount_decimal) VALUES(?,?,?,?)",
+            vec![arrival.into(),i64::try_from(ordinal)?.into(),delta.observed_at.into(),delta.amount.normalize().to_string().into()],
+        )).await?;
+    }
     Ok(MaterialChanges {
-        costs: true,
+        costs: changed,
+        acp_cost: changed.then(|| {
+            if unchanged_unspecified_coverage {
+                cost_material::AcpCostChange::Stamp
+            } else {
+                cost_material::AcpCostChange::Report(session.clone())
+            }
+        }),
         ..Default::default()
     })
 }
@@ -604,16 +849,27 @@ pub(super) async fn apply_cost(
 pub(super) async fn delete_cost_state(
     db: &DatabaseTransaction,
     agents: &[CallAgentKey],
-) -> Result<()> {
+) -> Result<BTreeSet<String>> {
+    let mut changed_sessions = BTreeSet::new();
     for agent in agents {
-        db.execute_raw(statement(
-            "DELETE FROM acp_cost_state WHERE session_id=? AND agent_id=?",
-            vec![
-                agent.session_id.clone().into(),
-                agent.agent_id.clone().into(),
-            ],
-        ))
-        .await?;
+        for table in [
+            "legacy_acp_cost_state",
+            "acp_cost_reports",
+            "acp_cost_owners",
+        ] {
+            let removed = db
+                .execute_raw(statement(
+                    &format!("DELETE FROM {table} WHERE session_id=? AND agent_id=?"),
+                    vec![
+                        agent.session_id.clone().into(),
+                        agent.agent_id.clone().into(),
+                    ],
+                ))
+                .await?;
+            if removed.rows_affected() != 0 && table != "acp_cost_owners" {
+                changed_sessions.insert(agent.session_id.clone());
+            }
+        }
     }
-    Ok(())
+    Ok(changed_sessions)
 }

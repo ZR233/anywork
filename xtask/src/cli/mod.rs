@@ -33,6 +33,16 @@ pub(crate) enum Command {
     VerifyGui,
     /// Check the Dart Client boundary and run SDK-only Client tests.
     VerifyClient,
+    /// Report a deterministic JSON baseline of the repository's Runtime sources.
+    #[command(after_help = "See xtask/runtime-source-baseline.md for the measurement contract.")]
+    RuntimeSourceBaseline {
+        /// Git commit, tag or branch to measure (defaults to HEAD).
+        #[arg(long, value_name = "REV", conflicts_with = "worktree")]
+        rev: Option<String>,
+        /// Measure tracked and non-ignored untracked files on disk instead of a commit.
+        #[arg(long)]
+        worktree: bool,
+    },
     /// Run desktop integration_test or native lifecycle project suites.
     TestProject(TestProjectOptions),
     /// Build and run the isolated GUI acceptance tool (arguments forwarded).

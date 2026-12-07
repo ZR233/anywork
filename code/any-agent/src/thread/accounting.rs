@@ -77,6 +77,7 @@ pub(super) fn fold_model_generations(
         );
         return None;
     }
+    summary.pricing.add_costs(&last.accounting.costs);
     for record in records {
         fold_settlement_usage(summary, effect, Some(attempt.turn_id.clone()), record);
     }
@@ -127,5 +128,5 @@ fn fold_settlement_usage(
         None,
         Some(settlement.usage_is_terminal),
     );
-    summary.pricing.incomplete = true;
+    summary.pricing.add_costs(&record.accounting.costs);
 }

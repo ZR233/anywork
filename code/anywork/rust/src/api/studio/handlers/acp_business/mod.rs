@@ -22,18 +22,6 @@ pub async fn open_acp_session(
     ))
 }
 
-pub async fn commit_acp_draft(
-    target: BridgeAcpSessionTarget,
-    first_prompt_text: String,
-) -> Result<(), BridgeAcpBusinessError> {
-    let bridge = active_bridge().await?;
-    bridge
-        .studio
-        .commit_acp_draft(target.into(), &first_prompt_text)
-        .await
-        .map_err(convert::business_error)
-}
-
 pub async fn prompt_acp_session(
     request: BridgeAcpPromptRequest,
 ) -> Result<BridgeAcpRunId, BridgeAcpBusinessError> {
@@ -85,9 +73,29 @@ impl BridgeAcpPreparedComposer {
     pub async fn cancel(&self) -> bool {
         self.prepared.cancel()
     }
+
+    pub async fn submit_with_expected_run(
+        &self,
+        text: String,
+        attachments: Vec<BridgeComposerAttachmentSource>,
+        expected_active_run: Option<BridgeAcpRunId>,
+    ) -> Result<BridgeAcpComposerReceipt, BridgeAcpBusinessError> {
+        let receipt = self
+            .prepared
+            .submit_with_expected_run(
+                text,
+                attachments.into_iter().map(Into::into).collect(),
+                expected_active_run.map(Into::into),
+            )
+            .await
+            .map_err(convert::business_error)?;
+        Ok(composer_receipt(receipt))
+    }
 }
 
-fn composer_receipt(receipt: pl_studio_runtime::AcpComposerReceipt) -> BridgeAcpComposerReceipt {
+pub(crate) fn composer_receipt(
+    receipt: pl_studio_runtime::AcpComposerReceipt,
+) -> BridgeAcpComposerReceipt {
     use pl_studio_runtime::{AcpAttachmentDelivery, AcpAttachmentFallbackReason};
     BridgeAcpComposerReceipt {
         operation_id: receipt.operation_id,

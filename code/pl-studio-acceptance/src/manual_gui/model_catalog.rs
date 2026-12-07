@@ -289,7 +289,7 @@ cargo xtask manual-gui --preset gui --model-catalog-inventory reject-all
 
 ## 4. 计费不丢失
 
-发现实例已挂 `/{{suffix}}/responses` 与 `/{{suffix}}/chat/completions`，剥前缀后委托既有严格脚本 `handle`（不复制推理实现）。已知在线 model_id（`gpt-6-astra`）应显示内置价格行；未知在线 model_id（`mimo-v2.6-pro`、`fixture-model-old`）显示未计价/空行。对已知 model_id 发调用应产生 `estimated_costs`；对未知 model_id 发调用应 `has_unpriced_usage=true`。历史会话费用在重启前后不变。
+发现实例已挂 `/{{suffix}}/responses` 与 `/{{suffix}}/chat/completions`，剥前缀后委托既有严格脚本 `handle`（不复制推理实现）。已知在线 model_id（`gpt-6-astra`）应显示内置价格行；未知在线 model_id（`mimo-v2.6-pro`、`fixture-model-old`）显示未计价/空行。对已知 model_id 发调用应产生 Standard 估算；未知 model_id 的 Standard 保持 Unknown。Actual 独立按账号计费政策核对。历史会话费用在重启前后不变。
 
 ## 5. 路由不可用
 

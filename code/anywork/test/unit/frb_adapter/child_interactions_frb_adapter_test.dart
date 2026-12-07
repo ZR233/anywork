@@ -43,7 +43,7 @@ void main() {
                       id: 'question',
                       header: 'Credential',
                       question: 'Provide the test credential',
-                      isSecret: true,
+
                       options: null,
                     ),
                   ],
@@ -133,7 +133,6 @@ void main() {
         .single;
     expect(question.id, 'question');
     expect(question.question, 'Provide the test credential');
-    expect(question.isSecret, isTrue);
 
     final cleared =
         productTopicFrameFromEnvelope(

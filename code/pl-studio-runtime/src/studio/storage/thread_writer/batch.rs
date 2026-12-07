@@ -10,27 +10,19 @@ use std::collections::BTreeSet;
 
 pub(crate) mod events;
 
-use events::{millis, run_event};
-
-/// Local acknowledgement of one durable append-only history cut.
-pub(in crate::studio) struct CommittedBatch {
-    database_id: String,
-}
-
-impl CommittedBatch {
-    pub(in crate::studio) fn database_id(&self) -> &str {
-        &self.database_id
-    }
-}
+use events::{EffectPreparationContext, millis, run_event};
 
 const WINDOW: Duration = Duration::from_millis(20);
 const MAX_EFFECTS: usize = 64;
 const MAX_BYTES: u64 = 1024 * 1024;
 
+// In transaction order: storage-generated events and slices shared with observation.
+type EventSegments = Arc<[Arc<[HistoryEvent]>]>;
+
 #[derive(Debug)]
 pub(super) struct FrozenBatch {
     count: usize,
-    events: Option<Arc<[HistoryEvent]>>,
+    events: Option<EventSegments>,
 }
 
 pub(super) struct Effect {
@@ -130,7 +122,7 @@ async fn freeze_batch(
     inner: &Inner,
     history: &HistoryStore,
     effects: &[Effect],
-) -> Result<Arc<[HistoryEvent]>> {
+) -> Result<EventSegments> {
     let previous = lock_progress(inner)
         .in_flight
         .as_ref()
@@ -144,24 +136,37 @@ async fn freeze_batch(
     let mut runs = BTreeSet::new();
     let mut anchors = BTreeSet::new();
     for (index, effect) in effects.iter().enumerate() {
-        validate_capture_repairs(history, effect, &effects[..=index]).await?;
         let run = effect.prepared.run_id.to_string();
         let recorded_at = millis(effect.prepared.committed_at)?;
         if runs.insert(run.clone()) {
-            events.push(run_event(&run, recorded_at)?);
+            events.push(Arc::from([run_event(&run, recorded_at)?]));
         }
         let effect_events = events::prepare_effect_events(
-            history,
+            EffectPreparationContext {
+                history,
+                resources: &inner.resources,
+                local_anchors: &mut anchors,
+                prior_events: &events,
+            },
             &effect.prepared,
             &effect.write.effect,
             recorded_at,
             &run,
-            &mut anchors,
+        )
+        .await?;
+        if !effect_events.is_empty() {
+            events.push(Arc::from(effect_events));
+        }
+        validate_capture_repairs(
+            history,
+            &inner.resources,
+            effect,
+            &effects[..=index],
             &events,
         )
         .await?;
-        events.extend(effect_events);
         if inner.retain_inbox_originals {
+            let mut originals = Vec::new();
             for record in effect
                 .write
                 .effect
@@ -169,16 +174,23 @@ async fn freeze_batch(
                 .iter()
                 .filter(|record| !record.is_program_tick() && !record.is_task_completion())
             {
-                events.push(crate::studio::history_delivery::inbox_event(
-                    history,
-                    effect.prepared.run_id,
-                    record,
-                    recorded_at,
-                )?);
+                originals.push(
+                    crate::studio::history_delivery::inbox_event(
+                        history,
+                        &inner.resources,
+                        effect.prepared.run_id,
+                        record,
+                        recorded_at,
+                    )
+                    .await?,
+                );
+            }
+            if !originals.is_empty() {
+                events.push(Arc::from(originals));
             }
         }
     }
-    let events: Arc<[HistoryEvent]> = events.into();
+    let events: EventSegments = events.into();
     lock_progress(inner)
         .in_flight
         .as_mut()
@@ -190,8 +202,10 @@ async fn freeze_batch(
 /// Check the true frozen original, including originals earlier in this SQLite prefix.
 async fn validate_capture_repairs(
     history: &HistoryStore,
+    resources: &crate::resource_store::FileResourceStore,
     effect: &Effect,
     prefix: &[Effect],
+    frozen: &[Arc<[HistoryEvent]>],
 ) -> Result<()> {
     let repairs = &effect.write.effect.process_capture_repairs;
     if repairs.is_empty() {
@@ -208,10 +222,11 @@ async fn validate_capture_repairs(
                     .iter()
                     .any(|supplement| {
                         supplement.call_id == repair.call_id
-                            && supplement.reference == repair.reference
+                            && supplement.reference.same_material(&repair.reference)
                     })
                     && effect.prepared.retained_resources.iter().any(|fact| {
-                        fact.call_id == repair.call_id && fact.reference == repair.reference
+                        fact.call_id == repair.call_id
+                            && fact.reference.same_material(&repair.reference)
                     }),
                 "process capture supplement has no matching retained resource fact"
             );
@@ -225,21 +240,23 @@ async fn validate_capture_repairs(
                 "conflicting process capture repairs in one History transaction"
             );
             let original_id = crate::studio::thread_projection::order::tool_id(&repair.call_id);
-            let frozen_original = prefix
+            let frozen_original = frozen
                 .iter()
-                .flat_map(|item| item.prepared.history_events.iter())
+                .flat_map(|segment| segment.iter())
                 .find(|event| event.event_id == original_id);
             let original = match frozen_original {
                 Some(event) => {
-                    super::super::tool_task::read_frozen_original(event, &repair.call_id)?
+                    super::super::tool_task::read_frozen_original(event, resources, &repair.call_id)
+                        .await?
                 }
-                None => super::super::tool_task::read_by_call(&reader, &repair.call_id)
+                None => super::super::tool_task::read_by_call(&reader, resources, &repair.call_id)
                     .await?
                     .context("process capture repair lacks its committed original")?,
             };
             repair.validate_saved(&original)?;
             let previous = crate::studio::history_resources::read_capture_repair(
                 &reader,
+                resources,
                 &repair.call_id,
                 repair.stream,
             )
@@ -256,7 +273,7 @@ async fn validate_capture_repairs(
     validated
 }
 
-pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<HistoryStore> {
+pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<()> {
     ensure!(!effects.is_empty(), "cannot persist an empty history batch");
     let started = Instant::now();
     ensure!(
@@ -273,12 +290,11 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
     }
 
     let history = inner.history.clone();
-    let database_id = history.database_id().to_owned();
     let database_started = Instant::now();
     lock_progress(inner).enter_stage(Some(HistoryStage::SqlCommit), database_started);
     let committed: Result<()> = async {
         let events = freeze_batch(inner, &history, effects).await?;
-        history.accept_batch(&events).await?;
+        history.accept_segments(&events).await?;
         Ok(())
     }
     .await;
@@ -310,19 +326,6 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
         return Err(error);
     }
 
-    let confirmation_started = Instant::now();
-    if let Some(desktop) = &inner.desktop {
-        desktop
-            .conversation
-            .confirm_committed(&CommittedBatch { database_id })?;
-    }
-    inner
-        .channel
-        .order_index
-        .confirm_saved(effects.last().expect("nonempty batch").sequence);
-    let mut progress = lock_progress(inner);
-    progress.in_flight_bytes = 0;
-    report(inner, &progress);
     tracing::debug!(
         target: "conversation_work",
         thread_id = inner.thread_id,
@@ -331,9 +334,8 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
         last_effect = effects.last().expect("nonempty batch").sequence,
         prepared_elapsed_us = database_started.duration_since(started).as_micros() as u64,
         database_elapsed_us,
-        confirmation_elapsed_us = confirmation_started.elapsed().as_micros() as u64,
         success = true,
         "append-only history batch"
     );
-    Ok(history)
+    Ok(())
 }

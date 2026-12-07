@@ -34,7 +34,9 @@ Future<TimelineFilesPresentation?> acpFileDisplay(
       .read(anyworkClientProvider)
       .readAcpFileDisplay(threadId, displayId);
   if (raw == null || raw.isEmpty) return null;
-  return TimelineFilesPresentation.fromReceipt(raw);
+  return TimelineFilesPresentation.fromPayload(
+    jsonDecode(raw) as Map<String, Object?>,
+  );
 }
 
 const int _maxSafeExternalUrlBytes = 8 * 1024;
@@ -243,12 +245,11 @@ TimelineToolPresentation mapAcpToolPresentation(
     name: fields.name,
     title: fields.title,
     meta: meta,
+    isHostExecution: isHostExecution,
   );
   // The owner path carries bounded source text directly. The provider's
   // identified Host MCP call carries its published `input` parameter.
-  final hostName = isHostExecution && fields.name == 'anywork_run_code'
-      ? fields.name
-      : identity.hostToolName;
+  final hostName = identity.hostToolName;
   final source = switch (fields.rawInput) {
     AcpJsonString(:final value) when isHostExecution => value,
     AcpJsonObject(:final values) when !isHostExecution =>
@@ -626,7 +627,11 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
           status: mapAcpToolStatus(fields.status),
           kindLabel: fields.kind?.name,
           rawName: fields.name,
-          fileDisplayId: extractAcpFileDisplayId(fields, meta: meta),
+          fileDisplayId: extractAcpFileDisplayId(
+            fields,
+            meta: meta,
+            isHostExecution: isHostExecution,
+          ),
           locations: locations,
           terminals: terminals,
           diffs: diffs,

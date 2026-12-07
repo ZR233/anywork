@@ -1,3 +1,5 @@
+import 'frb_billing_converters.dart';
+
 import 'package:anywork_client/statistics.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
@@ -40,6 +42,7 @@ AgentStatisticsSnapshot agentSnapshotFromFrb(
   agent: agentKeyFromFrb(value.agent),
   ownerEpoch: value.ownerEpoch,
   revision: value.revision.toInt(),
+  committedRevision: value.committedRevision.toInt(),
   updatedAt: value.updatedAt.toInt(),
   active: value.active == null ? null : activeStatisticsFromFrb(value.active!),
   context: switch (value.context) {
@@ -57,17 +60,9 @@ AgentStatisticsSnapshot agentSnapshotFromFrb(
       ? null
       : completedStatisticsFromFrb(value.lastCompleted!),
   totals: usageTotalsFromFrb(value.totals),
-  cost: costSummaryFromFrb(value.cost),
+  costs: costSummaryFromFrb(value.costs),
   health: healthFromFrb(value.health),
 );
-
-AgentCostSummary costSummaryFromFrb(frb.BridgeAgentCostSummary value) =>
-    AgentCostSummary(
-      currencies: [
-        for (final entry in value.currencies) currencyCostFromFrb(entry),
-      ],
-      observationsWithoutCost: value.observationsWithoutCost.toInt(),
-    );
 
 AgentStatisticsPage agentPageFromFrb(frb.BridgeAgentStatisticsPage value) =>
     AgentStatisticsPage(
@@ -147,6 +142,13 @@ AgentUsageTotals usageTotalsFromFrb(frb.BridgeAgentUsageTotals value) =>
       measured: tokenCountersFromFrb(value.measured),
       estimated: tokenCountersFromFrb(value.estimated),
       nativeApiAttempts: outcomeCountsFromFrb(value.nativeApiAttempts),
+      nativeInferenceCalls: knownCounterFromFrb(value.nativeInferenceCalls),
+      nativeCacheUsage: NativeCacheUsage(
+        sampleCount: value.nativeCacheUsage.sampleCount.toInt(),
+        inputTokens: value.nativeCacheUsage.inputTokens.toInt(),
+        readTokens: value.nativeCacheUsage.readTokens.toInt(),
+        incomplete: value.nativeCacheUsage.incomplete,
+      ),
       acpPrompts: outcomeCountsFromFrb(value.acpPrompts),
       knownInternalApiCalls: knownCounterFromFrb(value.knownInternalApiCalls),
     );
@@ -159,15 +161,6 @@ StatisticsHealth healthFromFrb(frb.BridgeStatisticsHealth value) =>
       readFailed: value.readFailed,
       measurementUnavailable: value.measurementUnavailable,
     );
-
-CurrencyCost currencyCostFromFrb(frb.BridgeCurrencyCost value) => CurrencyCost(
-  currency: value.currency,
-  nativeEstimated: value.nativeEstimated,
-  reportedAcpAttributed: value.reportedAcpAttributed,
-  reportedAcpLifetime: value.reportedAcpLifetime,
-  knownAttributedTotal: value.knownAttributedTotal,
-  completeness: completenessFromFrb(value.completeness),
-);
 
 TerminalObservation terminalObservationFromFrb(
   frb.BridgeTerminalObservation value,
@@ -199,21 +192,8 @@ TerminalObservation terminalObservationFromFrb(
   ),
   usageStatus: usageReportStatusFromFrb(value.usageStatus),
   evidence: evidenceFromFrb(value.evidence),
-  cost: value.cost == null
-      ? null
-      : CostObservation(
-          amount: value.cost!.amount,
-          currency: value.cost!.currency,
-          source: switch (value.cost!.source) {
-            frb.BridgeStatisticsCostSource.priceEstimate =>
-              CostSource.priceEstimate,
-            frb.BridgeStatisticsCostSource.noCharge => CostSource.noCharge,
-            frb.BridgeStatisticsCostSource.unpriced => CostSource.unpriced,
-            frb.BridgeStatisticsCostSource.disabled => CostSource.disabled,
-            frb.BridgeStatisticsCostSource.legacyUnknown =>
-              CostSource.legacyUnknown,
-          },
-        ),
+  costs: usageCostsFromFrb(value.costs),
+  acpCostScope: acpPromptCostScopeFromFrb(value.acpCostScope),
 );
 
 TokenCounters tokenCountersFromFrb(frb.BridgeTokenCounters value) =>

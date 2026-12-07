@@ -476,7 +476,7 @@ async fn count_head(
         .main_items
         .checked_add(1)
         .context("Main count overflow")?;
-    if record.payload_schema == "anywork.event/1" {
+    if record.payload_schema == pl_studio_runtime::history::EVENT_SCHEMA {
         let envelope = decode_event_envelope(record)?;
         count_entity(record, &envelope.meta, inventory);
     }
@@ -527,7 +527,7 @@ async fn count_folded_window(
             )
             .await?;
         for event in &page.events {
-            if event.payload_schema == "anywork.event/1" {
+            if event.payload_schema == pl_studio_runtime::history::EVENT_SCHEMA {
                 let envelope = decode_event_envelope(event)?;
                 count_entity(event, &envelope.meta, inventory);
             }

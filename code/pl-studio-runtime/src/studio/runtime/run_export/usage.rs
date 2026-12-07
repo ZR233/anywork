@@ -1,15 +1,15 @@
-//! Canonical `UsageExportV3` builder and raw-receipt reconciliation against authoritative `UsageSummary`.
+//! Canonical `UsageExportV4` builder and raw-receipt reconciliation against authoritative `UsageSummary`.
 
 use std::collections::BTreeMap;
 
-use crate::{InferenceBillingRecord, PricingOutcome};
+use crate::InferenceBillingRecord;
 use any_agent::model::ModelUsage;
-use any_agent::thread::UsageSummary;
+use any_agent::thread::{UsagePricingSummary, UsageSummary};
 use any_agent::usage::{UsageAnalysis, UsageField, analyze_usage};
 
 use super::types::{
-    ModelUsageExportV3, ThreadUsageExportV3, UsageCoverage, UsageExportV3, UsageKnownTotalsV3,
-    UsageMetricKey, UsageTotalsV3,
+    ModelUsageExportV4, ThreadUsageExportV4, UsageCoverage, UsageExportV4, UsageKnownTotalsV4,
+    UsageMetricKey, UsageTotalsV4,
 };
 
 #[derive(Debug, Default)]
@@ -28,11 +28,9 @@ struct MetricGroupAcc {
     known_reasoning_tokens: u64,
     total_tokens: Option<u64>,
     known_total_tokens: u64,
-    estimated_cost_usd: Option<f64>,
-    known_estimated_cost_usd: f64,
+    costs: UsagePricingSummary,
     any_incomplete_analysis: bool,
     any_overflow: bool,
-    cost_overflow: bool,
 }
 
 impl MetricGroupAcc {
@@ -52,11 +50,9 @@ impl MetricGroupAcc {
             known_reasoning_tokens: 0,
             total_tokens: Some(0),
             known_total_tokens: 0,
-            estimated_cost_usd: Some(0.0),
-            known_estimated_cost_usd: 0.0,
+            costs: UsagePricingSummary::default(),
             any_incomplete_analysis: false,
             any_overflow: false,
-            cost_overflow: false,
         }
     }
 
@@ -133,21 +129,24 @@ impl MetricGroupAcc {
             &mut self.any_overflow,
         );
 
-        let usd_contrib = frozen_usd_cost(&record.accounting.pricing);
-        add_usd_metric(
-            &mut self.estimated_cost_usd,
-            &mut self.known_estimated_cost_usd,
-            usd_contrib,
-            &mut self.cost_overflow,
-        );
+        self.costs.add_costs(&record.accounting.costs);
+    }
+
+    fn cost_summary(&self, coverage: UsageCoverage) -> UsagePricingSummary {
+        let mut costs = self.costs.clone();
+        if coverage == UsageCoverage::Partial {
+            costs.standard.incomplete = true;
+            costs.actual.incomplete = true;
+        }
+        costs
     }
 
     fn finish(
         &self,
         coverage: UsageCoverage,
-    ) -> (UsageTotalsV3, UsageKnownTotalsV3, Vec<UsageMetricKey>) {
+    ) -> (UsageTotalsV4, UsageKnownTotalsV4, Vec<UsageMetricKey>) {
         let complete = coverage == UsageCoverage::Complete;
-        let totals = UsageTotalsV3 {
+        let totals = UsageTotalsV4 {
             inference_count: complete.then_some(self.inference_count).flatten(),
             input_tokens: complete.then_some(self.input_tokens).flatten(),
             output_tokens: complete.then_some(self.output_tokens).flatten(),
@@ -155,9 +154,8 @@ impl MetricGroupAcc {
             cache_write_tokens: complete.then_some(self.cache_write_tokens).flatten(),
             reasoning_tokens: complete.then_some(self.reasoning_tokens).flatten(),
             total_tokens: complete.then_some(self.total_tokens).flatten(),
-            estimated_cost_usd: complete.then_some(self.estimated_cost_usd).flatten(),
         };
-        let known_totals = UsageKnownTotalsV3 {
+        let known_totals = UsageKnownTotalsV4 {
             inference_count: self.known_inference_count,
             input_tokens: self.known_input_tokens,
             output_tokens: self.known_output_tokens,
@@ -165,7 +163,6 @@ impl MetricGroupAcc {
             cache_write_tokens: self.known_cache_write_tokens,
             reasoning_tokens: self.known_reasoning_tokens,
             total_tokens: self.known_total_tokens,
-            estimated_cost_usd: self.known_estimated_cost_usd,
         };
         let unknown_fields = collect_unknown_fields(&totals);
         (totals, known_totals, unknown_fields)
@@ -222,51 +219,7 @@ fn add_u64_metric(
     }
 }
 
-fn add_usd_metric(
-    total: &mut Option<f64>,
-    known: &mut f64,
-    contribution: Option<f64>,
-    any_overflow: &mut bool,
-) {
-    let Some(value) = contribution else {
-        *total = None;
-        return;
-    };
-    let next_known = *known + value;
-    if next_known.is_finite() {
-        *known = next_known;
-    } else {
-        *any_overflow = true;
-        *total = None;
-    }
-    if let Some(current_total) = *total {
-        let next_total = current_total + value;
-        if next_total.is_finite() {
-            *total = Some(next_total);
-        } else {
-            *any_overflow = true;
-            *total = None;
-        }
-    }
-}
-
-fn frozen_usd_cost(pricing: &PricingOutcome) -> Option<f64> {
-    match pricing {
-        PricingOutcome::NoCharge => Some(0.0),
-        PricingOutcome::Estimated { cost, .. }
-            if cost.currency.eq_ignore_ascii_case("USD")
-                && cost.amount.is_finite()
-                && cost.amount >= 0.0 =>
-        {
-            Some(cost.amount)
-        }
-        PricingOutcome::Estimated { .. }
-        | PricingOutcome::Disabled
-        | PricingOutcome::Unpriced { .. } => None,
-    }
-}
-
-fn collect_unknown_fields(totals: &UsageTotalsV3) -> Vec<UsageMetricKey> {
+fn collect_unknown_fields(totals: &UsageTotalsV4) -> Vec<UsageMetricKey> {
     let mut missing = Vec::new();
     if totals.inference_count.is_none() {
         missing.push(UsageMetricKey::InferenceCount);
@@ -289,9 +242,6 @@ fn collect_unknown_fields(totals: &UsageTotalsV3) -> Vec<UsageMetricKey> {
     if totals.total_tokens.is_none() {
         missing.push(UsageMetricKey::TotalTokens);
     }
-    if totals.estimated_cost_usd.is_none() {
-        missing.push(UsageMetricKey::EstimatedCostUsd);
-    }
     missing
 }
 
@@ -304,7 +254,7 @@ pub struct ThreadUsageInput<'a> {
 
 /// Output of full run usage aggregation + raw-receipt reconciliation.
 pub struct BuiltUsageExport {
-    pub export: UsageExportV3,
+    pub export: UsageExportV4,
     pub usage_complete: bool,
     pub cost_complete: bool,
     pub reconciled: bool,
@@ -361,7 +311,7 @@ impl UsageAccumulator {
         for thread in threads {
             any_thread_counts_overflowed |= thread.summary.diagnostics.counts_overflowed
                 || thread.summary.diagnostics.overflow_calls != 0;
-            by_thread.push(ThreadUsageExportV3 {
+            by_thread.push(ThreadUsageExportV4 {
                 thread_id: thread.thread_id.to_string(),
                 through_effect_seq: thread.through_effect_seq,
                 summary: thread.summary.clone(),
@@ -373,9 +323,12 @@ impl UsageAccumulator {
         let mut any_model_unknown = false;
         for ((account_id, model_id), acc) in &self.by_model {
             let (m_totals, m_known, m_unknown) = acc.finish(coverage);
-            let has_unknown_values = coverage != UsageCoverage::Complete || !m_unknown.is_empty();
+            let costs = acc.cost_summary(coverage);
+            let has_unknown_values =
+                costs.standard.incomplete || costs.actual.incomplete || !m_unknown.is_empty();
             any_model_unknown |= has_unknown_values;
-            by_model.push(ModelUsageExportV3 {
+            by_model.push(ModelUsageExportV4 {
+                costs,
                 account_id: account_id.clone(),
                 model_id: model_id.clone(),
                 coverage,
@@ -386,19 +339,18 @@ impl UsageAccumulator {
             });
         }
 
-        let has_unknown_values = coverage != UsageCoverage::Complete
-            || !run_unknown_fields.is_empty()
-            || any_model_unknown;
+        let costs = run_acc.cost_summary(coverage);
+        let cost_complete = !costs.standard.incomplete && !costs.actual.incomplete;
+        let has_unknown_values =
+            !cost_complete || !run_unknown_fields.is_empty() || any_model_unknown;
         let usage_complete = coverage == UsageCoverage::Complete
             && !run_acc.any_incomplete_analysis
             && !run_acc.any_overflow
             && !any_thread_counts_overflowed;
-        let cost_complete = coverage == UsageCoverage::Complete
-            && totals.estimated_cost_usd.is_some()
-            && !run_acc.cost_overflow;
 
         BuiltUsageExport {
-            export: UsageExportV3 {
+            export: UsageExportV4 {
+                costs,
                 coverage,
                 has_unknown_values,
                 totals,

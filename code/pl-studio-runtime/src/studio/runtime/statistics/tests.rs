@@ -8,20 +8,20 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use pl_protocol::{AgentId, FirstOutputSource, SessionId, ThreadId};
 use pl_studio_statistics::{
-    AcpCostObservation, AcpMeasurement, AgentExecutionKey, AgentKey, AgentStatisticsSnapshot,
-    AgentUsageTotals, Completeness, Evidence, HistoryQuery, LiveIgnoredReason, LiveObservation,
-    LiveSampleOutcome, MeasurementWindow, ObservationUnit, Outcome, RunCorrelation, Source,
-    StatisticsAdmissionError, StatisticsError, StatisticsGapKind, StatisticsInput, StatisticsPhase,
-    TerminalObservation, TimingObservation, UsageCounters, UsageReportStatus,
+    AcpCostClassification, AcpCostCoverageScope, AcpCostInterval, AcpCostObservation,
+    AcpCostSessionOrigin, AcpMeasurement, AcpRemoteSession, AgentExecutionKey, AgentKey,
+    AgentStatisticsSnapshot, AgentUsageTotals, Completeness, CostCompleteness, CostEvidence,
+    Currency, Decimal, Evidence, HistoryQuery, LiveIgnoredReason, LiveObservation,
+    LiveSampleOutcome, MeasurementWindow, ObservationUnit, Outcome, ReportedCostKind,
+    RunCorrelation, Source, StatisticsAdmissionError, StatisticsError, StatisticsGapKind,
+    StatisticsInput, StatisticsPhase, TerminalObservation, TimingObservation, UsageCosts,
+    UsageCounters, UsageReportStatus,
 };
 
 use super::*;
 use crate::studio::storage::calls::CallAgentKey;
 use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
-use crate::{
-    InferenceAccounting, InferenceBillingRecord, InferenceTiming, PricingOutcome,
-    RuntimeCostAmount, UsageReport,
-};
+use crate::{InferenceAccounting, InferenceBillingRecord, InferenceTiming, UsageReport};
 
 /// 目录 owner 的确定性替身：按 thread 解析成员身份，不激活任何资源。
 #[derive(Default)]
@@ -149,6 +149,421 @@ impl Fixture {
     }
 }
 
+#[tokio::test]
+async fn failed_thread_statistics_reads_keep_the_scope_and_retry_while_idle() -> Result<()> {
+    use crate::studio::storage::calls::{CallIdentity, native_call_fixture};
+    use any_agent::thread::ApiCallEventSink;
+
+    let target = member("stats-session", "stats-agent", "stats-thread", "stats-root");
+    let other = member("other-session", "other-agent", "other-thread", "other-root");
+    let fixture = fixture(&[target.clone(), other.clone()]).await?;
+    let thread = target.thread_id.as_str();
+    let projection = &fixture.service.inner.projection;
+    let mut unrelated = fixture
+        .service
+        .observe_thread(other.thread_id.as_str())?
+        .context("known unrelated thread")?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while unrelated
+            .next()
+            .await
+            .context("unrelated observation closed")?
+            .usage
+            .is_none()
+        {}
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    let mut observation = {
+        fixture
+            .service
+            .set_thread_read_control(thread, CallReadControl::Fail);
+        fixture
+            .service
+            .observe_thread(thread)?
+            .context("known target")?
+    };
+    let observed = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut failures = 0;
+        loop {
+            let frame = observation
+                .next()
+                .await
+                .context("statistics observation ended")?;
+            if frame.statistics.health.read_failed {
+                assert!(
+                    frame.usage.is_none(),
+                    "a failed baseline must not present zero"
+                );
+                failures += 1;
+            }
+            if let Some(usage) = frame.usage {
+                assert_eq!(usage.totals.inference_count, 0);
+                assert!(failures > 0, "baseline failure must be observable");
+                break;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?;
+    observed?;
+    let reads_after_baseline = projection.reads();
+    let calls = fixture.store.calls();
+    let sink = calls.native_call_sink_for_agent(
+        target.root_thread_id.as_str(),
+        thread,
+        None,
+        Some(CallIdentity::new(
+            target.storage_key(),
+            "stats-test-instance",
+        )?),
+    );
+    fixture
+        .service
+        .set_thread_read_control(thread, CallReadControl::Fail);
+    sink.publish(native_call_fixture("after-baseline", 10, 0.25)?);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut saw_failure = false;
+        loop {
+            let frame = observation
+                .next()
+                .await
+                .context("statistics observation ended")?;
+            if frame.statistics.health.read_failed {
+                let usage = frame.usage.as_ref().context("last successful value")?;
+                assert_eq!(usage.totals.inference_count, 0);
+                assert_eq!(frame.statistics.committed_revision, 0);
+                saw_failure = true;
+            }
+            if frame
+                .usage
+                .as_ref()
+                .is_some_and(|usage| usage.totals.inference_count == 1)
+            {
+                assert!(!frame.statistics.health.read_failed);
+                assert!(saw_failure, "the committed read failure must be observable");
+                break;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(projection.reads() - reads_after_baseline, 2);
+    drop(observation);
+    drop(unrelated);
+    fixture.close().await
+}
+
+#[tokio::test]
+async fn paused_thread_read_does_not_hold_back_another_agents_ledger_or_live_rate() -> Result<()> {
+    use crate::studio::storage::calls::{CallIdentity, native_call_fixture};
+    use any_agent::thread::ApiCallEventSink;
+
+    let a = member("session-a", "agent-a", "thread-a", "root-a");
+    let b = member("session-b", "agent-b", "thread-b", "root-b");
+    let fixture = fixture(&[a.clone(), b.clone()]).await?;
+    let live = fixture.service.bind(b.execution("live-b"));
+    let mut b_observer = fixture.service.subscribe_agent(b.agent.clone()).await?;
+    let entered = CancellationToken::new();
+    let resume = CancellationToken::new();
+    let release = resume.clone().drop_guard();
+    fixture.service.set_thread_read_control(
+        a.thread_id.as_str(),
+        CallReadControl::Pause {
+            entered: entered.clone(),
+            resume: resume.clone(),
+        },
+    );
+    let mut a_observer = fixture
+        .service
+        .observe_thread(a.thread_id.as_str())?
+        .context("A observer")?;
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        entered.cancelled().await;
+        let calls = fixture.store.calls().native_call_sink_for_agent(
+            b.root_thread_id.as_str(),
+            b.thread_id.as_str(),
+            None,
+            Some(CallIdentity::new(b.storage_key(), "ledger-b")?),
+        );
+        calls.publish(native_call_fixture("b-while-a-paused", 10, 0.25)?);
+        live.try_submit(StatisticsInput::Live(live_at("live-b", 1, 1_000, 10, 1)))?;
+        wait_for(&mut b_observer, |frame| {
+            frame.committed_revision > 0
+                && frame
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.source_sequence == 1)
+        })
+        .await?;
+        live.try_submit(StatisticsInput::Live(live_at("live-b", 2, 2_000, 26, 1)))?;
+        wait_for(&mut b_observer, |frame| {
+            frame
+                .active
+                .as_ref()
+                .is_some_and(|active| rate_is(active, 16, 1_000))
+        })
+        .await?;
+        assert!(!resume.is_cancelled());
+        resume.cancel();
+        while a_observer
+            .next()
+            .await
+            .context("A observer closed")?
+            .usage
+            .is_none()
+        {}
+        assert_eq!(fixture.service.inner.projection.native_reads(), 1);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    drop(release);
+    drop(a_observer);
+    drop(b_observer);
+    let shutdown = fixture.close().await;
+    result.context("B did not advance independently of the held A read")??;
+    shutdown
+}
+
+#[tokio::test]
+async fn ledger_commits_while_statistics_read_connections_are_occupied() -> Result<()> {
+    use crate::studio::storage::calls::{CallIdentity, native_call_fixture};
+    use any_agent::thread::ApiCallEventSink;
+
+    let a = member("read-session-a", "agent-a", "read-thread-a", "root-a");
+    let b = member("read-session-b", "agent-b", "read-thread-b", "root-b");
+    let fixture = fixture(&[a.clone(), b.clone()]).await?;
+    let resume = CancellationToken::new();
+    let release = resume.clone().drop_guard();
+    let mut entered = Vec::new();
+    let mut observers = Vec::new();
+    for member in [&a, &b] {
+        let read_started = CancellationToken::new();
+        fixture.service.set_thread_read_control(
+            member.thread_id.as_str(),
+            CallReadControl::Pause {
+                entered: read_started.clone(),
+                resume: resume.clone(),
+            },
+        );
+        entered.push(read_started);
+        observers.push(
+            fixture
+                .service
+                .observe_thread(member.thread_id.as_str())?
+                .context("Thread statistics observer")?,
+        );
+    }
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        for started in &entered {
+            started.cancelled().await;
+        }
+        let calls = fixture.store.calls();
+        let before = calls.admitted_ticket();
+        let sink = calls.native_call_sink_for_agent(
+            a.root_thread_id.as_str(),
+            a.thread_id.as_str(),
+            None,
+            Some(CallIdentity::new(a.storage_key(), "writer-during-read")?),
+        );
+        sink.publish(native_call_fixture("durable-while-reads-held", 18, 0.5)?);
+        settle_native(&fixture.store, before, 1).await?;
+        let committed = calls.agent_progress(&a.storage_key()).committed_revision;
+        assert!(committed > 0);
+        assert!(!resume.is_cancelled());
+        resume.cancel();
+        loop {
+            let frame = observers[0].next().await.context("A observer closed")?;
+            if frame.statistics.committed_revision == committed {
+                assert_eq!(
+                    frame
+                        .usage
+                        .context("A committed usage")?
+                        .totals
+                        .inference_count,
+                    1
+                );
+                break;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    drop(release);
+    drop(observers);
+    let shutdown = fixture.close().await;
+    result.context("ledger or statistics did not settle across held read transactions")??;
+    shutdown
+}
+
+#[tokio::test]
+async fn foreground_history_and_background_statistics_preserve_the_writers_connections()
+-> Result<()> {
+    use crate::studio::storage::calls::{CallIdentity, native_call_fixture};
+    use any_agent::thread::ApiCallEventSink;
+
+    let background = member("bg-session", "bg-agent", "bg-thread", "bg-root");
+    let foreground = member("fg-session", "fg-agent", "fg-thread", "fg-root");
+    let fixture = fixture(&[background.clone(), foreground.clone()]).await?;
+    let calls = fixture.store.calls();
+    let resume = CancellationToken::new();
+    let release = resume.clone().drop_guard();
+    let background_entered = CancellationToken::new();
+    let foreground_entered = CancellationToken::new();
+    fixture.service.set_thread_read_control(
+        background.thread_id.as_str(),
+        CallReadControl::Pause {
+            entered: background_entered.clone(),
+            resume: resume.clone(),
+        },
+    );
+    calls.set_history_read_control(
+        foreground.storage_key(),
+        CallReadControl::Pause {
+            entered: foreground_entered.clone(),
+            resume: resume.clone(),
+        },
+    );
+    let mut observer = fixture
+        .service
+        .observe_thread(background.thread_id.as_str())?
+        .context("background observer")?;
+    let query = || HistoryQuery {
+        limit: 10,
+        cursor: None,
+    };
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        background_entered.cancelled().await;
+        let read = fixture.service.query_history(foreground.agent.clone(), query());
+        tokio::pin!(read);
+        tokio::select! {
+            result = &mut read => anyhow::bail!("foreground read finished before its SQL barrier: {}", result.is_ok()),
+            () = foreground_entered.cancelled() => {}
+        }
+        let admitted_before = calls.admitted_ticket();
+        for member in [&background, &foreground] {
+            let sink = calls.native_call_sink_for_agent(
+                member.root_thread_id.as_str(),
+                member.thread_id.as_str(),
+                None,
+                Some(CallIdentity::new(member.storage_key(), "write-with-readers")?),
+            );
+            sink.publish(native_call_fixture(member.thread_id.as_str(), 10, 0.25)?);
+        }
+        settle_native(&fixture.store, admitted_before, 2).await?;
+        let committed = calls.agent_progress(&background.storage_key()).committed_revision;
+        assert!(committed > 0);
+        assert!(calls.agent_progress(&foreground.storage_key()).committed_revision > 0);
+        assert!(!resume.is_cancelled());
+        resume.cancel();
+        assert!(read.await?.items.is_empty(), "the held foreground cut stays unchanged");
+        assert_eq!(fixture.service.query_history(foreground.agent.clone(), query()).await?.items.len(), 1);
+        loop {
+            let frame = observer.next().await.context("background observation closed")?;
+            if frame.statistics.committed_revision == committed {
+                assert_eq!(frame.usage.context("committed background usage")?.totals.inference_count, 1);
+                break;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await;
+    drop(release);
+    drop(observer);
+    let shutdown = fixture.close().await;
+    result.context("foreground history, background statistics, and writer did not settle")??;
+    shutdown
+}
+
+#[tokio::test]
+async fn thread_usage_demand_ends_with_its_last_handle_and_rejects_retired_read() -> Result<()> {
+    use crate::studio::storage::calls::{CallIdentity, native_call_fixture};
+    use any_agent::thread::ApiCallEventSink;
+
+    let target = member("scope-session", "scope-agent", "scope-thread", "scope-root");
+    let fixture = fixture(std::slice::from_ref(&target)).await?;
+    let id = target.thread_id.as_str();
+    let projection = &fixture.service.inner.projection;
+    let mut ordinary = fixture
+        .service
+        .subscribe_agent(target.agent.clone())
+        .await?;
+    let entered = CancellationToken::new();
+    let resume = CancellationToken::new();
+    let release = resume.clone().drop_guard();
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        let mut first = fixture
+            .service
+            .observe_thread(id)?
+            .context("initial Thread observer")?;
+        while first
+            .next()
+            .await
+            .context("initial Thread observer closed")?
+            .usage
+            .is_none()
+        {}
+        drop(first);
+        let reads_before = projection.native_reads();
+        let calls = fixture.store.calls().native_call_sink_for_agent(
+            target.root_thread_id.as_str(),
+            id,
+            None,
+            Some(CallIdentity::new(target.storage_key(), "scope-demand")?),
+        );
+        calls.publish(native_call_fixture("ordinary-only", 10, 0.25)?);
+        let ordinary_frame = wait_for(&mut ordinary, |frame| frame.committed_revision > 0).await?;
+        assert_eq!(projection.native_reads(), reads_before);
+        fixture.service.set_thread_read_control(
+            id,
+            CallReadControl::Pause {
+                entered: entered.clone(),
+                resume: resume.clone(),
+            },
+        );
+        let old = fixture
+            .service
+            .observe_thread(id)?
+            .context("retiring Thread observer")?;
+        entered.cancelled().await;
+        drop(old);
+        let mut reopened = fixture
+            .service
+            .observe_thread(id)?
+            .context("reopened Thread observer")?;
+        assert!(
+            reopened
+                .next()
+                .await
+                .context("reopened Thread baseline")?
+                .usage
+                .is_none()
+        );
+        resume.cancel();
+        loop {
+            let frame = reopened
+                .next()
+                .await
+                .context("reopened Thread observer closed")?;
+            if let Some(usage) = frame.usage {
+                assert_eq!(usage.totals.inference_count, 1);
+                assert_eq!(
+                    frame.statistics.committed_revision,
+                    ordinary_frame.committed_revision
+                );
+                break;
+            }
+        }
+        assert_eq!(projection.native_reads(), reads_before + 2);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    drop(release);
+    drop(ordinary);
+    let shutdown = fixture.close().await;
+    result.context("Thread statistics demand lifecycle did not settle")??;
+    shutdown
+}
+
 /// 等唯一 writer 处理到已受理水位；受理入口同步分配 ticket。
 async fn settle(store: &StudioStore) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -250,7 +665,8 @@ fn terminal(record: &str, output_tokens: u64, response_millis: u64) -> TerminalO
         },
         usage_status: UsageReportStatus::Partial,
         evidence: Evidence::Estimated,
-        cost: None,
+        costs: UsageCosts::default(),
+        acp_cost_scope: None,
     }
 }
 
@@ -278,13 +694,25 @@ fn live_at(
     }
 }
 
-fn cost(instance: &str, sequence: u64, amount: f64, first_report: bool) -> AcpCostObservation {
+fn cost(instance: &str, sequence: u64, amount: &str, first_report: bool) -> AcpCostObservation {
     AcpCostObservation {
-        account_id: "agy".into(),
-        external_session_id: "remote-1".into(),
-        currency: "USD".into(),
-        reported_amount: amount,
-        first_report,
+        session: AcpRemoteSession {
+            account_id: "agy".into(),
+            external_session_id: "remote-1".into(),
+        },
+        currency: Currency::new("USD").unwrap(),
+        reported_amount: Decimal::from_str_exact(amount).unwrap(),
+        kind: ReportedCostKind::Actual,
+        classification: AcpCostClassification {
+            source: "verified fixture billing report".into(),
+            basis: Some("account usage statement".into()),
+            evidence: CostEvidence::ProviderConfirmed,
+        },
+        coverage_scope: AcpCostCoverageScope::LocalInterval(AcpCostInterval {
+            start: 1,
+            end: if first_report { 1 } else { 2 },
+        }),
+        origin: AcpCostSessionOrigin::Adopted,
         instance_id: instance.into(),
         source_sequence: sequence,
         observed_at: 1_700_000_000 + i64::try_from(sequence).unwrap(),
@@ -303,10 +731,14 @@ fn measurement(agent: &AgentKey, record: &str, output_tokens: u64) -> AcpMeasure
         account_id: "agy".into(),
         conversation_id: "conversation-1".into(),
         prompt_index: 1,
-        output_tokens,
+        usage: UsageCounters {
+            output_tokens: Some(output_tokens),
+            ..UsageCounters::default()
+        },
         response_millis: 1_000,
         calls: 3,
         reported_model: Some("gemini-4-neon".into()),
+        costs: None,
     }
 }
 
@@ -675,16 +1107,20 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         empty.totals.estimated.output_tokens.completeness,
         Completeness::Unknown
     );
-    assert!(empty.cost.currencies.is_empty());
-    assert_eq!(empty.cost.observations_without_cost, 0);
+    assert!(empty.costs.actual.amounts.is_empty());
+    assert_eq!(empty.costs.actual.coverage.unknown_records, 0);
     assert!(empty.last_completed.is_none());
 
     // 受理只入队：提交由唯一 writer 完成，读端在提交后看到材料。
-    sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
-        "acp:gen:1",
-        80,
-        2_000,
-    ))))?;
+    let mut settled_prompt = terminal("acp:gen:1", 80, 2_000);
+    settled_prompt.acp_cost_scope = Some(pl_studio_statistics::AcpPromptCostScope {
+        session: AcpRemoteSession {
+            account_id: "agy".into(),
+            external_session_id: "remote-1".into(),
+        },
+        interval: Some(AcpCostInterval { start: 1, end: 2 }),
+    });
+    sink.try_submit(StatisticsInput::Terminal(Box::new(settled_prompt.clone())))?;
     settle(&fixture.store).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(!snapshot.health.statistics_pending);
@@ -705,10 +1141,10 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         Completeness::Unknown
     );
     assert_eq!(
-        snapshot.cost.observations_without_cost, 1,
+        snapshot.costs.actual.coverage.unknown_records, 1,
         "an ACP prompt without a session report has no cost"
     );
-    assert!(snapshot.cost.currencies.is_empty());
+    assert!(snapshot.costs.actual.amounts.is_empty());
     let completed = snapshot.last_completed.as_ref().expect("last completed");
     assert_eq!(completed.record_id, "acp:gen:1");
     assert_eq!(completed.response_millis, Some(2_000));
@@ -717,43 +1153,56 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
     let committed_revision = snapshot.revision;
 
     // 对端累计费用：接管会话的首个报告是 baseline，之后的报告按累计差归属。
-    sink.try_submit(StatisticsInput::AcpCost(cost("instance-1", 1, 1.5, true)))?;
+    sink.try_submit(StatisticsInput::AcpCost(cost("instance-1", 1, "1.5", true)))?;
     settle(&fixture.store).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(
         snapshot.revision > committed_revision,
         "committed cost advances the revision"
     );
-    assert_eq!(snapshot.cost.currencies.len(), 1);
-    let usd = &snapshot.cost.currencies[0];
-    assert_eq!(usd.currency, "USD");
-    assert_eq!(usd.reported_acp_attributed, Some(0.0));
-    assert_eq!(usd.reported_acp_lifetime, Some(1.5));
-    assert_eq!(usd.completeness, Completeness::Partial);
+    assert!(snapshot.costs.standard.amounts.is_empty());
+    let actual = &snapshot.costs.actual;
+    assert!(
+        actual
+            .amounts
+            .iter()
+            .all(|amount| amount.known_amount.is_zero())
+    );
+    assert!(actual.coverage.has_unresolved_reports);
     assert_eq!(
         fixture.service.query_cost(member.agent.clone()).await?,
-        snapshot.cost
+        snapshot.costs
     );
-    sink.try_submit(StatisticsInput::AcpCost(cost("instance-1", 2, 2.5, false)))?;
+    sink.try_submit(StatisticsInput::AcpCost(cost(
+        "instance-1",
+        2,
+        "2.5",
+        false,
+    )))?;
     settle(&fixture.store).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
-    let usd = &snapshot.cost.currencies[0];
-    assert_eq!(usd.reported_acp_attributed, Some(1.0));
-    assert_eq!(usd.reported_acp_lifetime, Some(2.5));
-    assert_eq!(usd.known_attributed_total, Some(1.0));
+    let usd = &snapshot.costs.actual.amounts[0];
+    assert_eq!(usd.currency.as_str(), "USD");
+    assert_eq!(usd.confirmed_amount, Some(Decimal::ONE));
+    assert_eq!(usd.known_amount, Decimal::ONE);
+    assert_eq!(
+        snapshot.costs.actual.completeness,
+        CostCompleteness::Partial
+    );
     let before_replay = snapshot.clone();
 
     // 同一事实重放：金额与材料不变，revision 只随可见状态（pending 往返）前进。
-    sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
-        "acp:gen:1",
-        80,
-        2_000,
-    ))))?;
-    sink.try_submit(StatisticsInput::AcpCost(cost("instance-1", 3, 2.5, false)))?;
+    sink.try_submit(StatisticsInput::Terminal(Box::new(settled_prompt)))?;
+    sink.try_submit(StatisticsInput::AcpCost(cost(
+        "instance-1",
+        3,
+        "2.5",
+        false,
+    )))?;
     settle(&fixture.store).await?;
     let replayed = fixture.service.query_agent(member.agent.clone()).await?;
     assert_eq!(replayed.totals, before_replay.totals);
-    assert_eq!(replayed.cost, before_replay.cost);
+    assert_eq!(replayed.costs, before_replay.costs);
     assert_eq!(replayed.last_completed, before_replay.last_completed);
     assert_eq!(replayed.health, before_replay.health);
     assert!(replayed.revision > before_replay.revision);
@@ -967,6 +1416,25 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
     assert_eq!(sample.reported_model.as_deref(), Some("gemini-4-neon"));
     assert_eq!(sample.model_id, None);
     assert_eq!(sample.sent_model, None);
+    let [summary] = global.summaries.as_slice() else {
+        panic!("expected measured AGY summary, got {:?}", global.summaries);
+    };
+    assert_eq!(
+        (&*summary.account_id, &*summary.model_id),
+        ("agy", "gemini-4-neon")
+    );
+    assert_eq!(summary.sample_count, 1);
+    assert_eq!(summary.completion_tokens, 120);
+    assert_eq!(summary.total_response_millis, 1_000);
+    assert_eq!(summary.tokens_per_second, 120.0);
+    assert!(
+        fixture
+            .service
+            .global()
+            .model_summary("agy", "gemini-4-neon")
+            .await
+            .is_none()
+    );
     assert_eq!(
         page.items[0].observation.usage_status,
         UsageReportStatus::Partial
@@ -1007,7 +1475,12 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
         Err(StatisticsAdmissionError::Invalid { .. })
     ));
     assert!(matches!(
-        sink.try_submit(StatisticsInput::AcpCost(cost("instance-2", 9, 1.0, false))),
+        sink.try_submit(StatisticsInput::AcpCost(cost(
+            "instance-2",
+            9,
+            "1.0",
+            false
+        ))),
         Err(StatisticsAdmissionError::Invalid { .. })
     ));
     // Native 终态不能伪装成 ACP prompt 行。
@@ -1017,6 +1490,24 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
         sink.try_submit(StatisticsInput::Terminal(Box::new(native))),
         Err(StatisticsAdmissionError::Invalid { .. })
     ));
+    // A cancelled prompt is not retained for measurement and never becomes a speed sample.
+    let mut cancelled = terminal("acp:cancelled", 90, 2_000);
+    cancelled.outcome = Outcome::Cancelled;
+    sink.try_submit(StatisticsInput::Terminal(Box::new(cancelled)))?;
+    settle(&fixture.store).await?;
+    let mut cancelled_measurement = measurement(&member.agent, "acp:cancelled", 500);
+    cancelled_measurement.prompt_index = 2;
+    assert!(matches!(
+        sink.try_submit(StatisticsInput::AcpMeasurement(cancelled_measurement)),
+        Err(StatisticsAdmissionError::Conflict { .. })
+    ));
+    settle(&fixture.store).await?;
+    fixture.service.global().initialize_projection().await;
+    let after_cancel = fixture.service.global().snapshot().await;
+    assert_eq!(after_cancel.history.len(), 1);
+    assert_eq!(after_cancel.summaries[0].sample_count, 1);
+    assert_eq!(after_cancel.summaries[0].completion_tokens, 120);
+
     drop(sink);
     drop(other);
     drop(invalid);
@@ -1234,12 +1725,12 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
         .await?;
     settle(&fixture.store).await?;
     let admitted = fixture.store.calls().admitted_ticket();
-    native.publish(native_event("attempt-late", 5, 0.5)?);
+    native.publish(native_event("attempt-late", 5, "0.5")?);
     assert_eq!(fixture.store.calls().admitted_ticket(), admitted);
     for input in [
         StatisticsInput::Terminal(Box::new(terminal("acp:gen:2", 1, 1))),
         StatisticsInput::Live(live_at("instance-1", 1, 1, 1, 1)),
-        StatisticsInput::AcpCost(cost("instance-1", 1, 1.0, false)),
+        StatisticsInput::AcpCost(cost("instance-1", 1, "1.0", false)),
     ] {
         assert_eq!(
             sink.try_submit(input),
@@ -1450,6 +1941,39 @@ async fn writes_without_observers_never_read_the_database() -> Result<()> {
     );
     assert_eq!(reads(), 4, "only the changed Agent's material is read");
 
+    let other_baseline = fixture.service.query_agent(unwatched.agent.clone()).await?;
+    let mut current = updated;
+    let mut output = 30;
+    // Keep both receivers registered while publishing separately committed updates.
+    // Vary the values deterministically, including a reported zero.
+    for index in 0..100 {
+        let tokens = (index * 31 + 25) % 121;
+        output += tokens;
+        watched_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+            &format!("acp:watched:{index}"),
+            tokens,
+            1_000,
+        ))))?;
+        let next = wait_for(&mut subscription, |snapshot| {
+            snapshot.totals.acp_prompts.succeeded == index + 3
+                && !snapshot.health.statistics_pending
+        })
+        .await?;
+        assert!(next.committed_revision > current.committed_revision);
+        assert_eq!(next.totals.estimated.output_tokens.known, output);
+        current = next;
+    }
+    assert_eq!(
+        reads(),
+        104,
+        "each relevant commit used one existing observation"
+    );
+    assert_eq!(
+        fixture.service.query_agent(unwatched.agent.clone()).await?,
+        other_baseline,
+        "unrelated consumers keep exactly the same material and revision"
+    );
+
     drop((watched_sink, unwatched_sink));
     fixture.close().await
 }
@@ -1530,7 +2054,11 @@ async fn subscribers_register_before_the_baseline_and_merge_live_samples() -> Re
 }
 
 /// 与存储层测试相同的原生回执：`OpaquePayload` 信封内是一条成功子尝试的结算。
-fn native_event(attempt: &str, output: u64, amount: f64) -> Result<any_agent::model::ApiCallEvent> {
+fn native_event(
+    attempt: &str,
+    output: u64,
+    amount: &str,
+) -> Result<any_agent::model::ApiCallEvent> {
     native_generation_event(attempt, 0, output, amount)
 }
 
@@ -1539,7 +2067,7 @@ fn native_generation_event(
     attempt: &str,
     generation: u32,
     output: u64,
-    amount: f64,
+    amount: &str,
 ) -> Result<any_agent::model::ApiCallEvent> {
     use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
     let receipt = pl_model::runtime::ModelSubAttemptReceipt {
@@ -1568,6 +2096,8 @@ fn native_generation_event(
             effort: None,
             requested_service_tier: None,
             context_window: None,
+            billing_context: None,
+            legacy_accounting: None,
             accounting: InferenceAccounting {
                 usage: UsageReport {
                     input_tokens: Some(2),
@@ -1577,13 +2107,7 @@ fn native_generation_event(
                     reasoning_tokens: Some(0),
                     total_tokens: Some(output + 2),
                 },
-                pricing: PricingOutcome::Estimated {
-                    cost: RuntimeCostAmount {
-                        currency: "USD".into(),
-                        amount,
-                    },
-                    cache_savings: None,
-                },
+                costs: crate::test_support::estimated_usd(amount),
                 ..Default::default()
             },
             prompt_generation: None,
@@ -1605,7 +2129,7 @@ fn native_generation_event(
         generation,
         payload: any_agent::context::OpaquePayload::new(
             "pl.model.sub-attempt-settlement",
-            2,
+            pl_model::runtime::SETTLEMENT_VERSION,
             serde_json::to_string(&receipt)?,
         )?,
     })
@@ -1623,7 +2147,7 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
     assert_eq!(sink.execution(), &execution);
     let native = sink.native_call_sink(Some("run-1".into()))?;
     let admitted_before = fixture.store.calls().admitted_ticket();
-    native.publish(native_event("attempt-1", 40, 0.4)?);
+    native.publish(native_event("attempt-1", 40, "0.4")?);
     tokio::time::timeout(Duration::from_secs(60), async {
         while fixture.store.calls().admitted_ticket() <= admitted_before {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1659,12 +2183,15 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
     );
     assert_eq!(samples[0].session_id.as_deref(), Some("session-a"));
     assert_eq!(samples[0].agent_id.as_deref(), Some("agent-1"));
-    let usd = &snapshot.cost.currencies[0];
-    assert_eq!(usd.currency, "USD");
-    assert_eq!(usd.native_estimated, Some(0.4));
-    assert_eq!(usd.known_attributed_total, Some(0.4));
-    assert_eq!(usd.completeness, Completeness::Complete);
-    assert_eq!(snapshot.cost.observations_without_cost, 0);
+    let usd = &snapshot.costs.standard.amounts[0];
+    assert_eq!(usd.currency.as_str(), "USD");
+    assert_eq!(usd.estimated_amount, Some(Decimal::from_str_exact("0.4")?));
+    assert_eq!(usd.known_amount, Decimal::from_str_exact("0.4")?);
+    assert_eq!(
+        snapshot.costs.standard.completeness,
+        CostCompleteness::Complete
+    );
+    assert_eq!(snapshot.costs.standard.coverage.unknown_records, 0);
     assert!(!snapshot.health.statistics_pending);
     let page = fixture
         .service
@@ -1676,12 +2203,8 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
         pl_studio_statistics::StatisticsRecordKind::Native
     );
     assert_eq!(
-        page.items[0]
-            .observation
-            .cost
-            .as_ref()
-            .map(|cost| cost.amount),
-        Some(Some(0.4))
+        page.items[0].observation.costs.standard,
+        crate::test_support::estimated_usd("0.4").standard
     );
     assert_eq!(
         page.items[0].observation.correlation.run_id.as_deref(),
@@ -1710,12 +2233,12 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     let sink = fixture.service.bind(member.execution("instance-1"));
     let native = sink.native_call_sink(Some("run-1".into()))?;
     let admitted = fixture.store.calls().admitted_ticket();
-    native.publish(native_generation_event("attempt-1", 0, 40, 0.4)?);
-    native.publish(native_generation_event("attempt-1", 1, 48, 0.5)?);
+    native.publish(native_generation_event("attempt-1", 0, 40, "0.4")?);
+    native.publish(native_generation_event("attempt-1", 1, 48, "0.5")?);
     for _ in 0..100 {
-        native.publish(native_generation_event("attempt-1", 0, 40, 0.4)?);
+        native.publish(native_generation_event("attempt-1", 0, 40, "0.4")?);
     }
-    native.publish(native_generation_event("attempt-1", 1, 48, 9.9)?);
+    native.publish(native_generation_event("attempt-1", 1, 48, "9.9")?);
     settle_native(&fixture.store, admitted, 103).await?;
     assert_eq!(
         fixture.store.calls().admitted_ticket(),
@@ -1730,10 +2253,13 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
         snapshot.totals.measured.output_tokens.completeness,
         Completeness::Complete
     );
-    let usd = &snapshot.cost.currencies[0];
-    assert_eq!(usd.native_estimated, Some(0.9));
-    assert_eq!(usd.known_attributed_total, Some(0.9));
-    assert_eq!(usd.completeness, Completeness::Complete);
+    let usd = &snapshot.costs.standard.amounts[0];
+    assert_eq!(usd.estimated_amount, Some(Decimal::from_str_exact("0.9")?));
+    assert_eq!(usd.known_amount, Decimal::from_str_exact("0.9")?);
+    assert_eq!(
+        snapshot.costs.standard.completeness,
+        CostCompleteness::Complete
+    );
     // 账本级缺口也归属发生冲突的 Agent，并保留原先结算的金额。
     assert!(
         fixture.store.calls().statistics_gap(),
@@ -1986,19 +2512,16 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
     assert_eq!(collected.context_used_tokens, Some(116));
 
     // 目录是 thread → Agent 的权威解析：按 thread 订阅得到同一前台状态；未知 thread 不伪造订阅。
-    assert!(
-        fixture
-            .service
-            .subscribe_thread("thread-unknown")
-            .await?
-            .is_none()
-    );
+    assert!(fixture.service.observe_thread("thread-unknown")?.is_none());
     let mut subscription = fixture
         .service
-        .subscribe_thread(member.thread_id.as_str())
-        .await?
+        .observe_thread(member.thread_id.as_str())?
         .expect("directory member");
-    let observed = next_snapshot(&mut subscription).await?;
+    let observed = subscription
+        .next()
+        .await
+        .context("thread baseline")?
+        .statistics;
     let active = observed.active.as_ref().expect("foreground state");
     assert!(rate_is(active, 8, 100));
     assert_eq!(active.context_used_tokens, Some(116));
@@ -2018,7 +2541,18 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
     fixture.service.end_native_execution(&execution).await;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(snapshot.active.is_none());
-    let cleared = wait_for(&mut subscription, |snapshot| snapshot.active.is_none()).await?;
+    let cleared = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = subscription
+                .next()
+                .await
+                .context("thread statistics ended")?;
+            if frame.statistics.active.is_none() {
+                break Ok::<_, anyhow::Error>(frame.statistics);
+            }
+        }
+    })
+    .await??;
     assert!(cleared.active.is_none());
     assert!(!cleared.health.live_gap);
     assert!(
@@ -2291,9 +2825,9 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
         .bind(second.clone())
         .native_call_sink(Some("run-b".into()))?;
     let admitted = fixture.store.calls().admitted_ticket();
-    native_first.publish(native_event("attempt-a", 10, 0.1)?);
-    native_second.publish(native_event("attempt-b-1", 20, 0.2)?);
-    native_second.publish(native_event("attempt-b-2", 30, 0.3)?);
+    native_first.publish(native_event("attempt-a", 10, "0.1")?);
+    native_second.publish(native_event("attempt-b-1", 20, "0.2")?);
+    native_second.publish(native_event("attempt-b-2", 30, "0.3")?);
     settle_native(&fixture.store, admitted, 3).await?;
 
     let first_key = CallAgentKey::new(
@@ -2307,11 +2841,17 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
     let snapshot = fixture.service.query_agent(first.agent.clone()).await?;
     assert_eq!(snapshot.totals.native_api_attempts.succeeded, 1);
     assert_eq!(snapshot.totals.measured.output_tokens.known, 10);
-    assert_eq!(snapshot.cost.currencies[0].native_estimated, Some(0.1));
+    assert_eq!(
+        snapshot.costs.standard.amounts[0].estimated_amount,
+        Some(Decimal::from_str_exact("0.1")?)
+    );
     let snapshot = fixture.service.query_agent(second.agent.clone()).await?;
     assert_eq!(snapshot.totals.native_api_attempts.succeeded, 2);
     assert_eq!(snapshot.totals.measured.output_tokens.known, 50);
-    assert_eq!(snapshot.cost.currencies[0].native_estimated, Some(0.5));
+    assert_eq!(
+        snapshot.costs.standard.amounts[0].estimated_amount,
+        Some(Decimal::from_str_exact("0.5")?)
+    );
     let calls = fixture.store.calls();
     assert_eq!(
         calls

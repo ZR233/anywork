@@ -1,19 +1,27 @@
 import 'dart:async';
 
+import 'package:anywork_client/models.dart' show ThreadMcpServerState;
+import 'package:anywork_client/studio_client.dart'
+    show DomainSyncPhase, ThreadMcpTopic;
 import 'package:anywork_client/statistics.dart' show StatisticsEvidence;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../status/connectors/context_technical_summary_connector.dart';
 import '../../../../presentation/providers/agent_statistics_providers.dart';
+import '../../../../presentation/providers/client_provider.dart';
+import '../../../../presentation/providers/mcp_store.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../status/connectors/workflow_status_readout.dart';
 import '../../../status/started_items_panel.dart';
+import '../../../status/started_mcp_section.dart';
 import '../../../status/status_bar_item.dart';
 import '../../workspace/conversation_workspace.dart';
 import '../state/acp_view_state.dart';
 import '../view_models/acp_external_history_view_model.dart';
+import '../view_models/acp_mcp_menu_view_model.dart';
 import '../view_models/acp_plan_card_view_model.dart';
 import '../view_models/acp_session_view_model.dart';
 import '../view_models/acp_status_bar_view_model.dart';
@@ -83,7 +91,7 @@ class AcpStatusBarConnector extends StatelessWidget {
       onTap: onToggleSteps,
     ),
     startedItemsEntry: StartedItemsMenu(
-      panelBuilder: (_) => _AcpActiveSkillsConnector(threadId: threadId),
+      panelBuilder: (_) => _AcpStartedItemsConnector(threadId: threadId),
     ),
     contextUsage: AcpContextUsageConnector(threadId: threadId),
     cost: AcpCostConnector(threadId: threadId),
@@ -120,8 +128,13 @@ class _AcpPlanStatusPill extends StatelessWidget {
   }
 }
 
-class _AcpActiveSkillsConnector extends ConsumerWidget {
-  const _AcpActiveSkillsConnector({required this.threadId});
+/// ACP 的“已启动项目”菜单：技能在前，MCP 在后。
+///
+/// ACP 没有 LSP 契约，也不读取 Native 会话源；MCP 行来自同一 Client 的 Thread
+/// MCP 镜像。会话未打开、已断开或已结束时不把冷态快照说成“0 个服务”，也不
+/// 提供无从执行的重连入口。
+class _AcpStartedItemsConnector extends ConsumerWidget {
+  const _AcpStartedItemsConnector({required this.threadId});
 
   final String threadId;
 
@@ -131,11 +144,51 @@ class _AcpActiveSkillsConnector extends ConsumerWidget {
       acpConversationStateProvider(threadId)
           .select((value) => value.value?.activeSkills),
     );
-    return StartedSkillsSection(
-      skills: skills ?? const [],
-      total: skills?.length ?? 0,
-      showDivider: false,
-      showEmpty: true,
+    final mcp = ref.watch(threadMcpProvider(threadId));
+    final commands = ref.watch(acpMcpMenuViewModelProvider(threadId));
+    final reconnect = ref
+        .read(acpMcpMenuViewModelProvider(threadId).notifier)
+        .reconnect;
+    final services = [
+      for (final server in mcp.value?.servers ?? const <ThreadMcpServerState>[])
+        startedMcpService(server),
+    ];
+    // 活跃态只取权威 owner 事实：会话阶段与空列表都无法区分“已启动且没有配置服务”
+    // 与“没有 owner（能力关闭、只读、受限或尚未就绪）”。
+    final active = mcp.value?.active ?? false;
+    // 没有观察到事实时保留失败原因与重新取得的入口；它不冒充 MCP 重连命令。
+    final retrySync = mcp.sync.phase == DomainSyncPhase.failed
+        ? () => ref
+              .read(anyworkClientProvider)
+              .retryResource(ThreadMcpTopic(threadId: threadId))
+        : null;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        StartedSkillsSection(
+          skills: skills ?? const [],
+          total: skills?.length ?? 0,
+          showDivider: true,
+          showEmpty: true,
+        ),
+        StartedMcpSection(
+          services: services,
+          total: active ? services.length : null,
+          sync: mcp.sync,
+          emptyLabel: active
+              ? context.l10n.settingsMcpEmptyTitle
+              : context.l10n.statusMcpInactive,
+          pending: commands.pending,
+          errors: commands.errors,
+          onRetrySync: retrySync,
+          onReconnect: active
+              ? (serverId) => unawaited(reconnect(serverId))
+              : null,
+          onReconnectAll: active ? () => unawaited(reconnect()) : null,
+          showDivider: false,
+        ),
+      ],
     );
   }
 }
@@ -323,6 +376,7 @@ class _AcpContextDetailConnector extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) => AcpContextDetailView(
     state: ref.watch(acpContextDetailViewModelProvider(threadId)),
+    summary: ContextTechnicalSummaryConnector(threadId: threadId),
   );
 }
 

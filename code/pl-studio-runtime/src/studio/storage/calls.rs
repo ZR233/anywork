@@ -6,7 +6,7 @@
 //! 不会无限膨胀。段尾半条记录（进程在写入中途退出）在打开时回退到最后一个换行。
 //!
 //! `calls.sqlite` 通过调用账本（`api_call_ledger`）的唯一主键，与累计费用摘要
-//! （`call_usage_summary`）和有界性能样本（`performance_samples`）一起提交。
+//! （`agent_statistics`、`session_cost_rollups`）和有界性能样本（`performance_samples`）一起提交。
 //! 滚动日志索引（`call_log_index`）由独立诊断任务维护。
 //!
 //! 统计写入器在提交后尽力交付诊断正文，诊断文件错误独立记录。统计队列满或写入失败
@@ -28,7 +28,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::{InferenceBillingRecord, RuntimeCostAmount};
+use crate::studio::product_event_bus::{TopicLease, TopicMap};
+use crate::{InferenceBillingRecord, LegacyCostAmount};
 #[cfg(test)]
 use any_agent::model::ModelUsage;
 use any_agent::thread::journal::AttemptUpdate;
@@ -44,8 +45,6 @@ use sea_orm::{
 use tokio::sync::{Notify, watch};
 use tracing::Instrument;
 
-use crate::studio::thread_projection::merge_runtime_costs as merge_costs;
-
 mod acp;
 mod agent_read;
 mod event;
@@ -59,13 +58,19 @@ mod performance;
 pub(crate) use performance::ACP_TEXT_ESTIMATE;
 mod schema;
 mod summary;
+mod usage;
 
 // 这些合同由运行时统计服务在受理时构造；存储层测试同样直接构造它们。
 pub(crate) use acp::{
     AcpCostFact, AcpCostSessionOrigin, AcpEstimateSample, AcpMeasuredIdentity, AcpMeasurementFact,
     AcpTerminalFact,
 };
-pub(crate) use agent_read::{AgentCostMaterial, AgentHistoryRow, AgentMaterial, AgentTotalsRow};
+pub(crate) use agent_read::{AgentHistoryRow, AgentMaterial};
+#[cfg(test)]
+pub(super) async fn seed_version_for_test(path: &Path, version: i64, sql: &str) -> Result<()> {
+    schema::seed_version_for_test(path, version, sql).await
+}
+
 use identity::ensure_thread_owner;
 pub(crate) use identity::{CallAgentKey, CallIdentity, ThreadAgentMapping};
 pub(crate) use performance::PERFORMANCE_SAMPLE_LIMIT;
@@ -74,7 +79,8 @@ pub(crate) use summary::{PurposeUsageProjection, SessionUsageProjection};
 use event::CallLogRecord;
 use log::{CallLog, LOG_CLEANUP_INTERVAL};
 
-pub(crate) const CALLS_SCHEMA_VERSION: i64 = 13;
+pub(crate) const CALLS_SCHEMA_VERSION: i64 = 14;
+pub(crate) const CALLS_READ_CONNECTIONS: usize = 2;
 /// `calls` 目录下日志段所在子目录名。
 const CALL_LOG_DIR_NAME: &str = "logs";
 /// 一天对应的秒数；日志轮转/保留期以 UTC 自然日为准。
@@ -146,22 +152,18 @@ impl CallRetention {
 }
 
 /// 单个 root 会话的费用聚合投影（由调用库摘要聚合得到）。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SessionCostRollup {
-    pub(crate) root_thread_id: String,
-    pub(crate) estimated_costs: Vec<RuntimeCostAmount>,
-    pub(crate) known_attributed_costs: Vec<RuntimeCostAmount>,
+    #[serde(rename = "root_thread_id")]
+    pub(crate) session_id: String,
+    pub(crate) costs: pl_studio_statistics::CostSummary,
     pub(crate) purpose_costs: Vec<PurposeCostRollup>,
-    pub(crate) has_unpriced_usage: bool,
-    pub(crate) has_incomplete_usage: bool,
 }
 
-/// 单个 purpose 的费用聚合投影。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PurposeCostRollup {
     pub(crate) purpose: Option<String>,
-    pub(crate) estimated_costs: Vec<RuntimeCostAmount>,
-    pub(crate) has_unpriced_usage: bool,
+    pub(crate) costs: pl_studio_statistics::CostSummary,
 }
 
 /// 一条成功调用；未测得的时延不能伪装成零时延。
@@ -193,12 +195,10 @@ pub(crate) struct PerformanceSampleRow {
     pub(crate) unit: Option<ObservationUnit>,
     /// 一个 ACP prompt 内已验证的内部模型调用数。
     pub(crate) call_count: Option<u64>,
+    pub(crate) usage: Option<pl_studio_statistics::UsageCounters>,
 }
 
-/// 按（账号、冻结的目录配置模型、推理强度、请求档位）的数据库聚合分组。
-///
-/// 顶层统计身份是 (account_id, model_id)；推理强度与请求档位是组内二级细分。发送/返回模型
-/// 只是冻结诊断，不参与归组。
+/// 按账号、模型、推理强度及请求档位聚合；AGY 展示模型使用实测报告的模型名。
 #[derive(Debug, Clone)]
 pub(crate) struct PerformanceSummaryRow {
     pub(crate) account_id: String,
@@ -238,24 +238,26 @@ pub(crate) struct CallsMaterialProgress {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CallAgentProgress {
     pub(crate) admitted: u64,
-    pub(crate) committed: u64,
+    pub(crate) committed_revision: u64,
     pub(crate) gap: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct StatisticsReadRequest {
-    pub(crate) costs: bool,
-    pub(crate) performance: bool,
+/// Performance materials captured in one short SQLite read transaction.
+pub(crate) struct PerformanceStatisticsRead {
+    pub(crate) history: Vec<PerformanceSampleRow>,
+    pub(crate) summary: Vec<PerformanceSummaryRow>,
+    pub(crate) native_summary: Vec<PerformanceSummaryRow>,
 }
 
-/// Requested materials come from one short SQLite read transaction, not the JSONL writer lock.
-pub(crate) struct CallsStatisticsRead {
-    pub(crate) costs: Option<Vec<SessionCostRollup>>,
-    pub(crate) history: Option<Vec<PerformanceSampleRow>>,
-    pub(crate) summary: Option<Vec<PerformanceSummaryRow>>,
+pub(crate) struct SessionCostRollupRead {
+    pub(crate) ledger_clock: u64,
+    pub(crate) scope_revision: u64,
+    pub(crate) rollup: Option<SessionCostRollup>,
 }
 
 mod batch;
+mod cost_material;
+mod dual_costs;
 mod queue;
 mod worker;
 
@@ -275,6 +277,9 @@ struct CallsWriter {
     admitted_ticket: AtomicU64,
     processed_ticket: watch::Sender<u64>,
     materials: watch::Sender<CallsMaterialProgress>,
+    writer_health: watch::Sender<()>,
+    queue_revision: watch::Sender<(u64, i64)>,
+    session_cost_signals: Mutex<TopicMap<watch::Sender<()>, String>>,
     /// Encoded bytes of the batch currently being written; a read-only pressure observation.
     in_flight_bytes: AtomicU64,
     stopping: AtomicBool,
@@ -289,16 +294,104 @@ struct CallsWriter {
 #[derive(Clone)]
 pub(crate) struct CallsStore {
     writer: Arc<CallsWriter>,
+    reads: DatabaseConnection,
+    #[cfg(test)]
+    read_controls: Arc<Mutex<BTreeMap<ReadControlScope, CallReadControl>>>,
     task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
+#[cfg(test)]
+pub(crate) enum CallReadControl {
+    Fail,
+    Pause {
+        entered: tokio_util::sync::CancellationToken,
+        resume: tokio_util::sync::CancellationToken,
+    },
+}
+
+#[cfg(test)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ReadControlScope {
+    Thread(String),
+    History(CallAgentKey),
+}
+
+pub(crate) struct SessionCostSignal {
+    receiver: Option<watch::Receiver<()>>,
+    writer: std::sync::Weak<CallsWriter>,
+    registration: TopicLease<String>,
+}
+
+impl SessionCostSignal {
+    pub(crate) fn receiver(&mut self) -> &mut watch::Receiver<()> {
+        self.receiver
+            .as_mut()
+            .expect("live session costs registration")
+    }
+}
+
+impl Drop for SessionCostSignal {
+    fn drop(&mut self) {
+        self.receiver.take();
+        if let Some(writer) = self.writer.upgrade() {
+            writer.session_cost_signals().reclaim(&self.registration);
+        }
+    }
+}
+
+/// Read cut of the single call writer's diagnostic queue.
+pub(super) struct CallsQueueProgress {
+    pub(super) revision: u64,
+    pub(super) updated_at: i64,
+    pub(super) pending_operations: u64,
+    pub(super) pending_bytes: u64,
+    pub(super) in_flight_bytes: u64,
+    pub(super) oldest_pending_at: Option<i64>,
+    pub(super) last_error: Option<String>,
+    pub(super) statistics_gap: bool,
+}
+
 impl CallsWriter {
+    fn queue_changed(&self) {
+        self.queue_revision.send_modify(|(revision, updated_at)| {
+            *revision = revision.saturating_add(1);
+            *updated_at = crate::studio::unix_seconds().saturating_mul(1000);
+        });
+    }
+
+    fn session_cost_signals(
+        &self,
+    ) -> std::sync::MutexGuard<'_, TopicMap<watch::Sender<()>, String>> {
+        self.session_cost_signals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn wake_cost_sessions<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
+        let mut signals = self.session_cost_signals();
+        for id in ids {
+            signals.wake(id);
+        }
+    }
+
     fn agent_progress(
         &self,
     ) -> std::sync::MutexGuard<'_, BTreeMap<CallAgentKey, CallAgentProgress>> {
         self.agent_progress
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn update_agent_commits<'a>(
+        &self,
+        agents: impl IntoIterator<Item = &'a CallAgentKey>,
+        revision: u64,
+    ) {
+        let mut progress = self.agent_progress();
+        for agent in agents {
+            let entry = progress.entry(agent.clone()).or_default();
+            entry.committed_revision = entry.committed_revision.max(revision);
+        }
     }
 
     fn admit_mutation(&self, mutation: CallMutation) -> Result<u64> {
@@ -335,6 +428,7 @@ impl CallsWriter {
             });
         }
         let ticket = self.admitted_ticket.fetch_add(1, Ordering::AcqRel) + 1;
+        let cost_session = mutation.cost_session();
         let attributed = if let Some(agent) = mutation.agent() {
             self.agent_progress()
                 .entry(agent.clone())
@@ -342,18 +436,27 @@ impl CallsWriter {
                 .admitted = ticket;
             true
         } else {
+            if let Some(session) = cost_session {
+                self.agent_progress()
+                    .entry(CallAgentKey::unbound(session))
+                    .or_default()
+                    .admitted = ticket;
+            }
             false
         };
+        self.wake_cost_sessions(cost_session);
         queue.push_back(QueuedCallMutation {
             ticket,
             accepted_at: tokio::time::Instant::now(),
+            accepted_at_millis: crate::studio::unix_seconds().saturating_mul(1000),
             bytes,
             mutation,
         });
         #[cfg(feature = "benchmarks")]
         self.observation.queue(queue.len(), queue.bytes);
+        self.queue_changed();
         drop(queue);
-        if attributed {
+        if attributed || ticket.saturating_sub(1) <= *self.processed_ticket.borrow() {
             self.materials.send_modify(|_| {});
         }
         self.work_notify.notify_one();
@@ -362,22 +465,29 @@ impl CallsWriter {
 }
 
 impl CallsStore {
-    pub(crate) fn metrics(&self) -> super::coordinator::CallsQueueMetrics {
-        let queue = queue_pressure(&self.writer);
-        super::coordinator::CallsQueueMetrics {
-            admitted_ticket: self.admitted_ticket(),
-            processed_ticket: self.processed_ticket(),
-            pending_operations: u64::try_from(queue.mutations).unwrap_or(u64::MAX),
-            pending_bytes: u64::try_from(queue.bytes).unwrap_or(u64::MAX),
-            in_flight_bytes: u64::try_from(self.in_flight_bytes()).unwrap_or(u64::MAX),
-            oldest_pending_age_millis: queue
-                .oldest_accepted_at
-                .map(|accepted| u64::try_from(accepted.elapsed().as_millis()).unwrap_or(u64::MAX)),
-            last_error: self.last_error(),
-            pressure_paused: queue.mutations >= MAX_QUEUE_MUTATIONS
-                || queue.bytes >= MAX_QUEUE_BYTES,
-            statistics_gap: self.statistics_gap(),
+    pub(super) fn queue_progress(&self) -> CallsQueueProgress {
+        let queue = self
+            .writer
+            .queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (revision, updated_at) = *self.writer.queue_revision.borrow();
+        let progress = self.writer.materials.borrow();
+        let in_flight = self.writer.in_flight_bytes.load(Ordering::Acquire);
+        CallsQueueProgress {
+            revision,
+            updated_at,
+            pending_operations: queue.len() as u64,
+            pending_bytes: queue.bytes as u64,
+            in_flight_bytes: in_flight,
+            oldest_pending_at: queue.front().map(|entry| entry.accepted_at_millis),
+            last_error: progress.last_error.clone(),
+            statistics_gap: progress.statistics_gap,
         }
+    }
+
+    pub(in crate::studio) fn subscribe_queue(&self) -> watch::Receiver<(u64, i64)> {
+        self.writer.queue_revision.subscribe()
     }
 
     pub(crate) fn statistics_gap(&self) -> bool {
@@ -437,6 +547,19 @@ impl CallsStore {
         if let Err(error) = maintenance(&db, &mut log).await {
             tracing::warn!(%error, "调用日志启动清理失败，稍后重试");
         }
+        // Agent projections must not consume connections needed to commit the ledger.
+        let mut read_options = crate::studio::paths::sqlite_file_options(
+            path,
+            crate::studio::paths::SqliteFileMode::ReadOnly,
+            |options| options.busy_timeout(Duration::from_secs(5)),
+        )
+        .await?;
+        read_options
+            .max_connections(CALLS_READ_CONNECTIONS as u32)
+            .connect_timeout(Duration::from_secs(8))
+            .acquire_timeout(Duration::from_secs(8))
+            .sqlx_logging(false);
+        let reads = Database::connect(read_options).await?;
         let (processed_ticket, _) = watch::channel(0u64);
         let writer = Arc::new(CallsWriter {
             db,
@@ -451,6 +574,9 @@ impl CallsStore {
             admitted_ticket: AtomicU64::new(0),
             processed_ticket,
             materials: watch::channel(CallsMaterialProgress::default()).0,
+            writer_health: watch::channel(()).0,
+            queue_revision: watch::channel((0, 0)).0,
+            session_cost_signals: Mutex::default(),
             in_flight_bytes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             deleted_threads: Mutex::new(BTreeSet::new()),
@@ -460,6 +586,9 @@ impl CallsStore {
         });
         Ok(Self {
             writer,
+            reads,
+            #[cfg(test)]
+            read_controls: Default::default(),
             task: Arc::new(tokio::sync::Mutex::new(None)),
         })
     }
@@ -498,6 +627,7 @@ impl CallsStore {
             return completion;
         }
         log.close();
+        let reads = self.reads.close_by_ref().await;
         let checkpoint = self
             .writer
             .db
@@ -505,6 +635,7 @@ impl CallsStore {
             .await;
         let database = self.writer.db.close_by_ref().await;
         completion?;
+        reads?;
         checkpoint?;
         database?;
         Ok(())
@@ -579,11 +710,40 @@ impl CallsStore {
                 let mut log = writer.log.lock().await;
                 log.delete_threads(&writer.db, &ids).await?;
                 let tx = writer.db.begin().await?;
-                for id in &thread_ids {
+                let mut affected_agents = BTreeSet::new();
+                let mut affected_roots = BTreeSet::new();
+                let mut cost_batch = cost_material::CostBatch::default();
+                for id in &ids {
+                    for (owner, prompt) in cost_batch.agents.remove_thread(&tx, id).await? {
+                        cost_batch.remove_prompt(&tx, &owner, &prompt).await?;
+                    }
+                    for (owner, terminal) in
+                        agent_read::read_native_thread_costs(&tx, id, false).await?
+                    {
+                        cost_batch
+                            .apply_uncovered(&tx, &owner, &terminal, true)
+                            .await?;
+                    }
+                    for row in tx.query_all_raw(statement(
+                        "SELECT DISTINCT root_thread_id,session_id,agent_id FROM api_call_ledger
+                         WHERE thread_id=?",
+                        vec![id.clone().into()],
+                    )).await? {
+                        match (row.try_get::<Option<String>>("", "session_id")?,
+                               row.try_get::<Option<String>>("", "agent_id")?) {
+                            (Some(session), Some(agent)) => {
+                                affected_agents.insert(CallAgentKey::new(session, agent)?);
+                            }
+                            (None, None) => {
+                                affected_roots.insert(row.try_get::<String>("", "root_thread_id")?);
+                            }
+                            _ => bail!("partially attributed call ledger row"),
+                        }
+                    }
                     for table in [
                         "call_log_index",
                         "api_call_ledger",
-                        "call_usage_summary",
+                        "legacy_call_usage_summary",
                         "call_usage_totals",
                         "performance_samples",
                         "legacy_call_fences",
@@ -596,8 +756,45 @@ impl CallsStore {
                         .await?;
                     }
                 }
-                acp::delete_cost_state(&tx, &agents).await?;
+                for agent in &affected_agents {
+                    cost_batch.agents.touch(&tx, agent).await?;
+                }
+                for agent in &agents {
+                    cost_batch.remove_reports(&tx, agent).await?;
+                }
+                let mut changed_sessions = acp::delete_cost_state(&tx, &agents).await?;
+                changed_sessions
+                    .extend(affected_agents.iter().map(|agent| agent.session_id.clone()));
+                changed_sessions.extend(affected_roots.iter().cloned());
+                changed_sessions.extend(
+                    cost_batch
+                        .agents
+                        .agents()
+                        .map(|agent| agent.session_id.clone()),
+                );
+                for session in &changed_sessions {
+                    cost_batch.touch_session(&tx, session).await?;
+                }
+                let revision = if changed_sessions.is_empty() {
+                    summary::projection_revision(&tx).await?
+                } else {
+                    summary::advance_projection_revision(&tx).await?
+                };
+                let affected_usage = cost_batch.agents.agents().cloned().collect::<Vec<_>>();
+                cost_batch.write(&tx, revision).await?;
                 tx.commit().await?;
+                writer.update_agent_commits(
+                    affected_usage
+                        .iter()
+                        .filter(|agent| !agent.agent_id.is_empty() && !agents.contains(agent)),
+                    u64::try_from(revision)?,
+                );
+                if !changed_sessions.is_empty() {
+                    writer.wake_cost_sessions(changed_sessions.iter().map(String::as_str));
+                    writer
+                        .materials
+                        .send_modify(|progress| progress.versions.costs += 1);
+                }
                 let mut progress = writer.agent_progress();
                 for agent in &agents {
                     progress.remove(agent);
@@ -611,13 +808,18 @@ impl CallsStore {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "benchmarks"))]
+    #[cfg(test)]
     pub(crate) fn seed_fixture_usage(&self, fixture: SessionUsageProjection) -> Result<()> {
-        let usage_status = if fixture.has_incomplete_usage {
-            any_agent::usage::UsageStatus::Partial
-        } else {
-            any_agent::usage::UsageStatus::Reported
+        use any_agent::model::ApiCallEvent;
+        use any_agent::thread::ApiCallEventSink;
+        use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
+        use pl_model::model::{
+            CostAssessment, CostEvidence, CostValue, Currency, Money, UsageCosts, UsageReport,
+            ZeroCostReason, parse_decimal,
         };
+        use pl_model::runtime::{ModelSubAttemptReceipt, SETTLEMENT_VERSION, model_sub_attempt_id};
+
+        let sink = self.native_call_sink(&fixture.root_thread_id, &fixture.thread_id, None);
         let mut purposes = fixture.purpose_costs;
         if purposes.is_empty() {
             purposes.push(PurposeUsageProjection {
@@ -632,24 +834,98 @@ impl CallsStore {
                 purpose.estimated_costs.into_iter().map(Some).collect()
             };
             for (cost_index, cost) in costs.into_iter().enumerate() {
-                let call_id = format!(
+                let attempt = format!(
                     "fixture:{}:{}:{}:{purpose_index}:{cost_index}",
                     fixture.root_thread_id, fixture.thread_id, fixture.revision
                 );
-                self.admit_billing_record(CallLogRecord {
-                    version: event::CALL_LOG_RECORD_VERSION,
-                    kind: event::CALL_LOG_KIND_BILLING.into(),
-                    thread_id: fixture.thread_id.clone(),
-                    root_thread_id: Some(fixture.root_thread_id.clone()),
-                    call_id,
-                    status: CallStatus::Failed.as_str().into(),
-                    terminal: true,
-                    purpose: purpose.purpose.clone(),
-                    cost,
-                    usage_status: Some(usage_status),
-                    has_unpriced_usage: fixture.has_unpriced_usage,
-                    ..CallLogRecord::default()
-                })?;
+                let mut costs = UsageCosts::default();
+                if let Some(cost) = cost {
+                    let currency = Currency::new(cost.currency)?;
+                    let amount = parse_decimal(&cost.amount.to_string())?;
+                    costs.standard = CostAssessment {
+                        value: if amount.is_zero() {
+                            CostValue::Zero {
+                                currency: Some(currency),
+                                reason: ZeroCostReason::ZeroRate,
+                                evidence: CostEvidence::OfficialTariff,
+                            }
+                        } else {
+                            CostValue::Known {
+                                amount: Money { currency, amount },
+                                evidence: CostEvidence::OfficialTariff,
+                            }
+                        },
+                        tariff_snapshot: None,
+                        breakdown: None,
+                    };
+                }
+                let receipt = ModelSubAttemptReceipt {
+                    turn_id: None,
+                    attempt_id: attempt.clone(),
+                    logical_request_id: attempt.clone(),
+                    generation: 0,
+                    retry: 0,
+                    provider_failure: None,
+                    message: None,
+                    billing: InferenceBillingRecord {
+                        billing_context: None,
+                        legacy_accounting: None,
+                        inference_id: model_sub_attempt_id(&attempt, 0),
+                        attempt: Some(InferenceAttemptMetadata {
+                            logical_request_id: attempt.clone(),
+                            core_attempt_id: attempt.clone(),
+                            generation: 0,
+                            stage: pl_protocol::ProviderFailureStage::Stream,
+                            outcome: InferenceAttemptOutcome::Succeeded,
+                            usage_is_terminal: true,
+                        }),
+                        purpose: purpose.purpose.clone(),
+                        account_id: "fixture".into(),
+                        account_display_name: None,
+                        model_id: Some("fixture".into()),
+                        model_observation: None,
+                        effort: None,
+                        requested_service_tier: None,
+                        context_window: None,
+                        accounting: crate::InferenceAccounting {
+                            costs,
+                            request_started_at: None,
+                            usage: if fixture.has_incomplete_usage {
+                                UsageReport::default()
+                            } else {
+                                UsageReport {
+                                    input_tokens: Some(1),
+                                    output_tokens: Some(1),
+                                    cache_read_tokens: Some(0),
+                                    cache_write_tokens: Some(0),
+                                    reasoning_tokens: Some(0),
+                                    total_tokens: Some(2),
+                                }
+                            },
+                        },
+                        prompt_generation: None,
+                        prompt_cache_policy: None,
+                        prefix_changed_reason: None,
+                        orchestration: Default::default(),
+                        timing: None,
+                        recorded_at: crate::studio::unix_seconds(),
+                    },
+                };
+                let admitted_before = self.admitted_ticket();
+                sink.publish(ApiCallEvent {
+                    turn_id: None,
+                    attempt_id: attempt,
+                    generation: 0,
+                    payload: any_agent::context::OpaquePayload::new(
+                        "pl.model.sub-attempt-settlement",
+                        SETTLEMENT_VERSION,
+                        serde_json::to_string(&receipt)?,
+                    )?,
+                });
+                ensure!(
+                    self.admitted_ticket() > admitted_before,
+                    "synthetic call was not admitted"
+                );
             }
         }
         Ok(())
@@ -669,11 +945,6 @@ impl CallsStore {
             .clone()
     }
 
-    /// 正在写入的一批 mutation 的编码字节数；只读观测，不参与写路径。
-    pub(crate) fn in_flight_bytes(&self) -> usize {
-        usize::try_from(self.writer.in_flight_bytes.load(Ordering::Acquire)).unwrap_or(usize::MAX)
-    }
-
     /// 当前已处理的最高 ticket；提交或显式拒绝均会推进，不证明成功物化。
     pub(crate) fn processed_ticket(&self) -> u64 {
         *self.writer.processed_ticket.borrow()
@@ -684,12 +955,44 @@ impl CallsStore {
         self.writer.processed_ticket.subscribe()
     }
 
-    pub(crate) fn usage_version(&self) -> u64 {
-        self.writer.materials.borrow().versions.costs
-    }
-
     pub(crate) fn subscribe_materials(&self) -> watch::Receiver<CallsMaterialProgress> {
         self.writer.materials.subscribe()
+    }
+
+    pub(crate) fn subscribe_writer_health(&self) -> watch::Receiver<()> {
+        self.writer.writer_health.subscribe()
+    }
+
+    pub(crate) fn subscribe_session_costs(
+        &self,
+        session_id: &pl_protocol::SessionId,
+    ) -> SessionCostSignal {
+        let (receiver, registration) = self
+            .writer
+            .session_cost_signals()
+            .subscribe(session_id.to_string());
+        SessionCostSignal {
+            receiver: Some(receiver),
+            writer: Arc::downgrade(&self.writer),
+            registration,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_cost_registration_count(&self) -> usize {
+        self.writer.session_cost_signals().len()
+    }
+
+    pub(crate) fn session_costs_pending(
+        &self,
+        session_id: &pl_protocol::SessionId,
+        processed: u64,
+    ) -> bool {
+        self.writer
+            .agent_progress()
+            .range(CallAgentKey::unbound(session_id.as_str())..)
+            .take_while(|(key, _)| key.session_id == session_id.as_str())
+            .any(|(_, progress)| progress.admitted > processed)
     }
 
     /// Best-effort call statistics. Full task identities and deliveries belong to history.sqlite.
@@ -790,7 +1093,17 @@ impl CallsStore {
         &self,
         mappings: &[ThreadAgentMapping],
     ) -> Result<usize> {
-        identity::backfill(&self.writer.db, mappings).await
+        let backfill = identity::backfill(&self.writer.db, mappings).await?;
+        self.writer
+            .update_agent_commits(&backfill.agents, backfill.revision);
+        self.writer
+            .wake_cost_sessions(backfill.sessions.iter().map(String::as_str));
+        if !backfill.sessions.is_empty() {
+            self.writer
+                .materials
+                .send_modify(|progress| progress.versions.costs += 1);
+        }
+        Ok(backfill.updated)
     }
 
     /// 写入器是否已封闭准入；受理失败后据此区分"关闭"与"队列满"。
@@ -809,24 +1122,79 @@ impl CallsStore {
     /// 四项在同一个读事务内得到，快照的金额与 revision 因此来自同一次提交切面；
     /// 身份不存在的 Agent 返回 `exists == false`，由服务层区分 NotFound 与空快照。
     pub(crate) async fn read_agent_material(&self, agent: &CallAgentKey) -> Result<AgentMaterial> {
-        let tx = self.writer.db.begin().await?;
+        self.read_agent_material_for_thread(agent, None).await
+    }
+
+    pub(crate) async fn read_agent_material_for_thread(
+        &self,
+        agent: &CallAgentKey,
+        thread_id: Option<&str>,
+    ) -> Result<AgentMaterial> {
+        let tx = self.reads.begin().await?;
         let exists = agent_read::exists(&tx, agent).await?;
-        let (totals, cost, completed) = if exists {
-            (
-                agent_read::read_agent_totals(&tx, agent).await?,
-                agent_read::read_agent_cost_rollups(&tx, agent).await?,
-                agent_read::read_agent_completed_sample(&tx, agent).await?,
-            )
+        #[cfg(test)]
+        if let Some(thread) = thread_id
+            && let Some(control) =
+                self.take_read_control(ReadControlScope::Thread(thread.to_owned()))
+        {
+            Self::apply_read_control(control).await?;
+        }
+        let (totals, cost, committed_revision, cost_source_gap) =
+            cost_material::read_agent_aggregate(&tx, agent).await?;
+        let completed = if exists {
+            agent_read::read_agent_completed_sample(&tx, agent).await?
         } else {
-            Default::default()
+            None
+        };
+        let native_thread_usage = match thread_id {
+            Some(thread) => Some(Arc::new(native::read_thread_usage(&tx, thread).await?)),
+            None => None,
         };
         tx.commit().await?;
+        let (totals, usage_overflow) = totals.snapshot();
         Ok(AgentMaterial {
             exists,
             totals,
+            usage_overflow,
+            cost_source_gap,
+            committed_revision,
+            native_thread_usage,
             cost,
             completed,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_thread_read_control(&self, thread: &str, control: CallReadControl) {
+        self.read_controls
+            .lock()
+            .unwrap()
+            .insert(ReadControlScope::Thread(thread.to_owned()), control);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_history_read_control(&self, agent: CallAgentKey, control: CallReadControl) {
+        self.read_controls
+            .lock()
+            .unwrap()
+            .insert(ReadControlScope::History(agent), control);
+    }
+
+    #[cfg(test)]
+    fn take_read_control(&self, scope: ReadControlScope) -> Option<CallReadControl> {
+        self.read_controls.lock().unwrap().remove(&scope)
+    }
+
+    #[cfg(test)]
+    async fn apply_read_control(control: CallReadControl) -> Result<()> {
+        match control {
+            CallReadControl::Fail => bail!("injected call statistics read failure"),
+            CallReadControl::Pause { entered, resume } => {
+                entered.cancel();
+                resume.cancelled().await;
+            }
+        }
+        Ok(())
     }
 
     /// Keyset 历史页；同一读事务内归并账本与遗留估算。
@@ -836,7 +1204,12 @@ impl CallsStore {
         cursor: Option<&pl_studio_statistics::HistoryCursor>,
         limit: u32,
     ) -> Result<Vec<AgentHistoryRow>> {
-        let tx = self.writer.db.begin().await?;
+        let tx = self.reads.begin().await?;
+        #[cfg(test)]
+        if let Some(control) = self.take_read_control(ReadControlScope::History(agent.clone())) {
+            agent_read::exists(&tx, agent).await?;
+            Self::apply_read_control(control).await?;
+        }
         let rows = agent_read::read_agent_history(&tx, agent, cursor, limit).await?;
         tx.commit().await?;
         Ok(rows)
@@ -910,8 +1283,7 @@ impl CallsStore {
         thread_id: &str,
     ) -> Result<any_agent::thread::UsageSummary> {
         match self
-            .writer
-            .db
+            .reads
             .query_one_raw(statement(
                 "SELECT payload FROM legacy_auxiliary_usage WHERE thread_id=?",
                 vec![thread_id.into()],
@@ -946,15 +1318,15 @@ impl CallsStore {
                 "legacy call watermark is ahead of checkpoint"
             );
         }
-        let rows = self.writer.db.query_all_raw(statement("SELECT purpose,cost_currency,amount FROM call_usage_summary WHERE thread_id=? AND legacy_import_eligible=1 AND cost_currency<>''", vec![thread_id.into()])).await?;
+        let rows = self.writer.db.query_all_raw(statement("SELECT purpose,cost_currency,amount FROM legacy_call_usage_summary WHERE thread_id=? AND legacy_import_eligible=1 AND cost_currency<>''", vec![thread_id.into()])).await?;
         let mut purposes =
-            std::collections::BTreeMap::<Option<String>, Vec<RuntimeCostAmount>>::new();
+            std::collections::BTreeMap::<Option<String>, Vec<LegacyCostAmount>>::new();
         for row in rows {
             let purpose: String = row.try_get("", "purpose")?;
             purposes
                 .entry((!purpose.is_empty()).then_some(purpose))
                 .or_default()
-                .push(RuntimeCostAmount {
+                .push(LegacyCostAmount {
                     currency: row.try_get("", "cost_currency")?,
                     amount: row.try_get("", "amount")?,
                 });
@@ -971,8 +1343,7 @@ impl CallsStore {
     #[cfg(any(test, feature = "benchmarks"))]
     pub(crate) async fn session_cost_rollups(&self) -> Result<Vec<SessionCostRollup>> {
         summary::read_rollups(
-            &self.writer.db,
-            &[],
+            &self.reads,
             #[cfg(feature = "benchmarks")]
             &self.writer.observation,
         )
@@ -992,51 +1363,66 @@ impl CallsStore {
                 .observation
                 .increment(observation::Metric::RecentIndexSql);
         }
-        performance::read_history(&self.writer.db, limit).await
+        performance::read_history(&self.reads, limit).await
     }
 
-    pub(crate) async fn read_statistics(
+    pub(crate) async fn read_cost_query(
         &self,
-        request: StatisticsReadRequest,
-        acp_members: &[CallAgentKey],
-    ) -> Result<CallsStatisticsRead> {
-        let tx = self.writer.db.begin().await?;
-        let costs = if request.costs {
-            Some(
-                summary::read_rollups(
-                    &tx,
-                    acp_members,
-                    #[cfg(feature = "benchmarks")]
-                    &self.writer.observation,
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
-        let (history, summary) = if request.performance {
-            #[cfg(feature = "benchmarks")]
-            {
-                self.writer.observation.recent_read_started();
-                self.writer
-                    .observation
-                    .increment(observation::Metric::RecentIndexSql);
-                self.writer
-                    .observation
-                    .increment(observation::Metric::PerformanceSummarySql);
-            }
-            (
-                Some(performance::read_history(&tx, PERFORMANCE_SAMPLE_LIMIT as u32).await?),
-                Some(performance::read_summary(&tx).await?),
-            )
-        } else {
-            (None, None)
-        };
+        query: &pl_studio_statistics::CostQuery<'_>,
+    ) -> Result<pl_studio_statistics::CostProjection> {
+        let tx = self.reads.begin().await?;
+        let mut projection = summary::query_costs(&tx, query).await?;
         tx.commit().await?;
-        Ok(CallsStatisticsRead {
-            costs,
+        projection.health.statistics_gap |= self.statistics_gap();
+        projection.health.statistics_pending = self.admitted_ticket() > self.processed_ticket();
+        Ok(projection)
+    }
+
+    pub(crate) async fn read_session_cost_rollup(
+        &self,
+        session_id: Option<&pl_protocol::SessionId>,
+    ) -> Result<SessionCostRollupRead> {
+        summary::read_session_rollup(
+            &self.reads,
+            session_id.map(pl_protocol::SessionId::as_str),
+            #[cfg(feature = "benchmarks")]
+            &self.writer.observation,
+        )
+        .await
+    }
+
+    pub(crate) async fn read_session_cost_rollups(
+        &self,
+        sessions: &[&pl_protocol::SessionId],
+    ) -> Result<BTreeMap<String, Result<SessionCostRollupRead>>> {
+        summary::read_session_rollups_for(
+            &self.reads,
+            sessions,
+            #[cfg(feature = "benchmarks")]
+            &self.writer.observation,
+        )
+        .await
+    }
+
+    pub(crate) async fn read_performance_statistics(&self) -> Result<PerformanceStatisticsRead> {
+        let tx = self.reads.begin().await?;
+        #[cfg(feature = "benchmarks")]
+        {
+            self.writer.observation.recent_read_started();
+            self.writer
+                .observation
+                .increment(observation::Metric::RecentIndexSql);
+            self.writer
+                .observation
+                .increment(observation::Metric::PerformanceSummarySql);
+        }
+        let history = performance::read_history(&tx, PERFORMANCE_SAMPLE_LIMIT as u32).await?;
+        let (summary, native_summary) = performance::read_summary(&tx).await?;
+        tx.commit().await?;
+        Ok(PerformanceStatisticsRead {
             history,
             summary,
+            native_summary,
         })
     }
 }
@@ -1105,5 +1491,7 @@ fn integer(value: u64) -> Result<i64> {
 
 #[cfg(test)]
 mod agent_tests;
+#[cfg(test)]
+pub(crate) use agent_tests::native_event as native_call_fixture;
 #[cfg(test)]
 mod storage_fault_tests;

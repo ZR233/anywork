@@ -14,9 +14,21 @@ impl AcpResources {
 
     pub(crate) async fn close_with_purpose(&self, purpose: ClosePurpose) -> AcpCloseOutcome {
         self.cancel();
+        // A replacement releases the member operation gate while waiting for the
+        // SDK. Do not retire storage before its attachment publication settles.
+        let Ok(_publication) =
+            tokio::time::timeout_at(self.cleanup.deadline(), self.composer_publication.lock())
+                .await
+        else {
+            tracing::warn!("ACP Composer publication remains pending during member close");
+            let mut outcome = self.outcome().await;
+            outcome.local_complete = false;
+            outcome
+                .driver_error
+                .get_or_insert_with(|| "ACP Composer publication remains pending".into());
+            return outcome;
+        };
         let _gate = self.association_gate.lock().await;
-        // Releases only the original observation; SDK cancellation settles pending permissions.
-        self.retained_observation.lock().await.take();
         let mut owned = self.owned.lock().await;
         self.close_unpublished_and_projections(&mut owned).await;
         let mut host_mcp = self.host_mcp.lock().await;
@@ -29,38 +41,60 @@ impl AcpResources {
         let host_calls_complete = host_mcp.as_ref().is_none_or(HostMcp::protocol_closed);
         let persistence_complete =
             host_calls_complete && self.close_workflow_persistence(&mut owned).await;
-        let program_complete = match host_mcp.as_ref() {
+        // The catalog installer must be gone before its Program closes: it builds and registers
+        // the whole catalog and holds this member's workspace tools. A pending join keeps the
+        // handle (and with it the close responsibility) for the next attempt and stops the close
+        // here, so nothing below can be reported complete or released early.
+        let installer_complete = match host_mcp.as_mut() {
             None => true,
             Some(service) => {
-                match tokio::time::timeout_at(
-                    self.cleanup.deadline(),
-                    service.close_program(purpose),
-                )
-                .await
+                match service
+                    .join_catalog_installer(self.cleanup.deadline())
+                    .await
                 {
-                    Ok(Ok(())) => true,
-                    Ok(Err(error)) => {
+                    Ok(()) => true,
+                    Err(error) => {
                         owned.driver_error.get_or_insert_with(|| error.to_string());
-                        false
-                    }
-                    Err(_) => {
-                        owned.driver_error.get_or_insert_with(|| {
-                            "ACP Program owner shutdown remains pending".into()
-                        });
                         false
                     }
                 }
             }
         };
+        let program_complete = installer_complete
+            && match host_mcp.as_ref() {
+                None => true,
+                Some(service) => {
+                    match tokio::time::timeout_at(
+                        self.cleanup.deadline(),
+                        service.close_program(purpose),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => true,
+                        Ok(Err(error)) => {
+                            owned.driver_error.get_or_insert_with(|| error.to_string());
+                            false
+                        }
+                        Err(_) => {
+                            owned.driver_error.get_or_insert_with(|| {
+                                "ACP Program owner shutdown remains pending".into()
+                            });
+                            false
+                        }
+                    }
+                }
+            };
         if program_complete {
             self.start_workspace_close(&owned).await;
         }
         let workspace_complete = program_complete && self.join_workspace_close(&mut owned).await;
+        // The member's own MCP owner joins on the same budget. A pending join keeps the owner,
+        // its usage lease and its SSH/account references for the next attempt.
+        let mcp_complete = self.join_mcp_close(&mut owned).await;
         if workspace_complete && host_calls_complete {
             self.close_host_tools(&mut owned, &mut host_mcp).await;
         }
         let local_complete = owned.join.is_none()
-            && owned.draft_worktree.is_none()
             && owned.association.is_none()
             && owned.activity_join.is_none()
             && owned.title_join.is_none()
@@ -69,7 +103,27 @@ impl AcpResources {
             && statistics_complete
             && persistence_complete
             && host_mcp.is_none()
-            && workspace_complete;
+            && workspace_complete
+            && mcp_complete;
+        if !local_complete {
+            tracing::warn!(
+                driver_pending = owned.join.is_some(),
+                association_pending = owned.association.is_some(),
+                projection_pending = owned.activity_join.is_some()
+                    || owned.title_join.is_some()
+                    || owned.report_join.is_some()
+                    || owned.measurement_join.is_some(),
+                statistics_complete,
+                persistence_complete,
+                host_transport_complete = host_calls_complete,
+                host_tools_retained = host_mcp.is_some(),
+                installer_complete,
+                program_complete,
+                workspace_complete,
+                mcp_complete,
+                "ACP member retained resources after its close attempt"
+            );
+        }
         let closed_account = if local_complete {
             self.mcp_frontend
                 .lock()
@@ -214,15 +268,6 @@ impl AcpResources {
                 owned.driver_error = Some(format!("ACP title projection failed: {error}"));
             }
         }
-        if owned.draft {
-            owned.association = None;
-            if let Some((factory, id)) = &owned.draft_worktree {
-                match factory.preserve_acp_draft_worktree(id).await {
-                    Ok(()) => owned.draft_worktree = None,
-                    Err(error) => owned.driver_error = Some(error.to_string()),
-                }
-            }
-        }
         // No driver was launched: dropping it settles SDK opened() waiters.
         drop(owned.driver.take());
     }
@@ -342,6 +387,43 @@ impl AcpResources {
                 Ok(Ok(())) => *host_mcp = None,
                 Ok(Err(error)) => owned.driver_error = Some(error.to_string()),
                 Err(_) => owned.driver_error = Some("ACP Host tool close remains pending".into()),
+            }
+        }
+    }
+
+    /// Joins this member's MCP owner after the shared cancellation already closed admission.
+    ///
+    /// The owner's own close sequences `runtime.shutdown` before `finish_preparation`, so a
+    /// producer waiter can never wait for the worker it is itself awaiting. Nothing here holds
+    /// `owned` or `host_mcp` across the wait, so a waiting watcher cannot re-enter those locks.
+    async fn join_mcp_close(&self, owned: &mut Owned) -> bool {
+        let Some(owner) = self.mcp.current() else {
+            return true;
+        };
+        let Some(factory) = self.mcp_factory.get() else {
+            owned
+                .driver_error
+                .get_or_insert_with(|| "ACP member MCP owner has no closing authority".into());
+            return false;
+        };
+        let result =
+            tokio::time::timeout_at(self.cleanup.deadline(), factory.close_mcp_owner(&owner)).await;
+        match result {
+            Ok(Ok(())) => {
+                self.mcp.remove(&owner);
+                true
+            }
+            Ok(Err(error)) => {
+                owned
+                    .driver_error
+                    .get_or_insert_with(|| format!("ACP member MCP shutdown failed: {error:#}"));
+                false
+            }
+            Err(_) => {
+                owned
+                    .driver_error
+                    .get_or_insert_with(|| "ACP member MCP shutdown remains pending".into());
+                false
             }
         }
     }

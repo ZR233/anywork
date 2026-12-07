@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::super::acp_ops::{RetainedJoin, RetainedTask};
+use super::super::acp_ops::AcpTaskSlot;
 
 use super::admission::AcpAccountRuntime;
 use super::mapping::AcpFailure;
@@ -28,6 +28,7 @@ pub(crate) struct PreparedConnection {
     pub(crate) protocol: pl_acp::connection::Connection,
     pub(crate) probe_dir: PathBuf,
     pub(crate) expected_version: Option<String>,
+    pub(super) installation_id: Option<String>,
     pub(in crate::studio::runtime) throughput_source: Option<AcpThroughputSource>,
 }
 
@@ -42,7 +43,7 @@ pub(crate) struct AccountConnection {
     // Even after a member closes, the official process can retain its helper image.
     mcp_source: crate::host_mcp_assets::HostMcpSource,
     frontend: tokio::sync::Mutex<Frontend>,
-    join: RetainedTask<()>,
+    join: AcpTaskSlot,
     pub(super) settled: AtomicBool,
     pub(super) supervisor_finished: AtomicBool,
     pub(super) failure: Mutex<Option<AcpFailure>>,
@@ -226,7 +227,10 @@ impl AccountConnection {
 
     /// Borrow the original join; cancelling a waiter never detaches its supervisor.
     pub(super) async fn wait(&self) -> Result<()> {
-        self.observe_join(self.join.join().await)
+        let task = self.join.completion().ok_or_else(|| {
+            anyhow::anyhow!("ACP connection supervisor did not confirm resource cleanup")
+        })?;
+        self.observe_join(task.join().await)
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -237,26 +241,25 @@ impl AccountConnection {
     /// Cancel and join through one shared deadline. Timeout drops only this waiter.
     pub(super) async fn close_until(&self, deadline: tokio::time::Instant) -> Result<()> {
         self.signal_cancel();
-        match self.join.join_until(deadline).await {
-            RetainedJoin::TimedOut => {
-                tracing::warn!(
-                    owner = "acpAccountConnection",
-                    connection_revision = self.revision,
-                    "ACP connection supervisor remains pending"
-                );
-                Err(anyhow::anyhow!("ACP connection supervisor remains pending"))
-            }
-            joined => self.observe_join(joined),
-        }
+        let task = self.join.completion().ok_or_else(|| {
+            anyhow::anyhow!("ACP connection supervisor did not confirm resource cleanup")
+        })?;
+        let Some(joined) = task.join_until(deadline).await else {
+            tracing::warn!(
+                owner = "acpAccountConnection",
+                connection_revision = self.revision,
+                "ACP connection supervisor remains pending"
+            );
+            return Err(anyhow::anyhow!("ACP connection supervisor remains pending"));
+        };
+        self.observe_join(joined)
     }
 
-    fn observe_join(&self, joined: RetainedJoin<()>) -> Result<()> {
-        if let RetainedJoin::Observed(Err(error)) = &joined {
-            *self.issue.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
-        }
-        if matches!(joined, RetainedJoin::Observed(_)) {
+    fn observe_join(&self, joined: Result<Arc<()>, Arc<tokio::task::JoinError>>) -> Result<()> {
+        if self.join.claim_observation() {
             self.retirement_wake.notify_one();
         }
+        joined?;
         if let Some(issue) = self
             .issue
             .lock()
@@ -265,11 +268,8 @@ impl AccountConnection {
         {
             anyhow::bail!(issue);
         }
-        if let RetainedJoin::Settled(Err(error)) = joined {
-            anyhow::bail!(error);
-        }
         ensure!(
-            !matches!(joined, RetainedJoin::Absent) && self.settled.load(Ordering::Acquire),
+            self.settled.load(Ordering::Acquire),
             "ACP connection supervisor did not confirm resource cleanup"
         );
         Ok(())
@@ -330,6 +330,7 @@ impl AcpAccountRuntime {
                 let mut emit_snapshot = None;
                 if wake_backoff {
                     slot.lifecycle.retry_at = None;
+                    slot.connection_requested = true;
                 }
                 let start_at = if wake_backoff {
                     None
@@ -395,7 +396,7 @@ impl AcpAccountRuntime {
                     members: Mutex::new(Vec::new()),
                     mcp_source: inner.mcp_source.clone(),
                     frontend: tokio::sync::Mutex::new(Frontend::default()),
-                    join: RetainedTask::empty(),
+                    join: AcpTaskSlot::default(),
                     settled: AtomicBool::new(false),
                     supervisor_finished: AtomicBool::new(false),
                     failure: Mutex::new(None),
@@ -493,25 +494,32 @@ async fn supervise(
     }
     inner.connection_state(&account, AcpConnectionState::Starting);
     let launched = spawn_process(&inner, &account.account_id, &definition, &account.cancel).await;
-    let (mut worker, probe_dir, expected_version, throughput_source) = match launched {
-        Ok((worker, probe_dir, expected_version, throughput_source)) => {
-            *account
-                .installed_version
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = expected_version.clone();
-            (worker, probe_dir, expected_version, throughput_source)
-        }
-        Err(error) => {
-            *account
-                .failure
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
-            publish.send_replace(Some(Err(error)));
-            account.cancel.cancel();
-            account.settled.store(true, Ordering::Release);
-            return;
-        }
-    };
+    let (mut worker, probe_dir, expected_version, installation_id, throughput_source) =
+        match launched {
+            Ok((worker, probe_dir, expected_version, installation_id, throughput_source)) => {
+                *account
+                    .installed_version
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = expected_version.clone();
+                (
+                    worker,
+                    probe_dir,
+                    expected_version,
+                    installation_id,
+                    throughput_source,
+                )
+            }
+            Err(error) => {
+                *account
+                    .failure
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
+                publish.send_replace(Some(Err(error)));
+                account.cancel.cancel();
+                account.settled.store(true, Ordering::Release);
+                return;
+            }
+        };
     let streams = worker.take_streams();
     if let Some((writer, reader)) = streams {
         let (protocol, driver) =
@@ -530,6 +538,7 @@ async fn supervise(
             protocol: protocol.clone(),
             probe_dir,
             expected_version,
+            installation_id,
             throughput_source,
         })));
         let mut initialized = false;
@@ -703,6 +712,7 @@ pub(super) async fn spawn_process(
         AcpWorker,
         PathBuf,
         Option<String>,
+        Option<String>,
         Option<AcpThroughputSource>,
     ),
     AcpFailure,
@@ -760,6 +770,7 @@ pub(super) async fn spawn_process(
             worker,
             probe_dir,
             resolved.expected_server_version,
+            resolved.installation_id,
             throughput_source,
         )),
         Err(error) => Err(spawn_failure(error)),

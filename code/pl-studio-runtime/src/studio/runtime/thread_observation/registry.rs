@@ -85,8 +85,6 @@ impl Observation {
 #[derive(Clone)]
 pub(in crate::studio::runtime) struct ObservationServices {
     pub(in crate::studio::runtime) config: crate::config::ConfigRuntime,
-    pub(in crate::studio::runtime) settings_updates:
-        watch::Receiver<crate::config::ConfigRuntimeSnapshot>,
     pub(in crate::studio::runtime) recovery: crate::studio::StudioRecoveryRegistry,
     /// 唯一统计服务：线程实时用量只从它的 Agent 快照映射，GUI 侧不再有第二个 reducer。
     pub(in crate::studio::runtime) statistics: crate::studio::runtime::StatisticsService,
@@ -170,6 +168,7 @@ impl ThreadObservations {
         id: &str,
         bus: &mut watch::Receiver<Option<crate::timeline::MetaEventBus>>,
     ) -> Result<Option<crate::timeline::MetaEventBus>> {
+        let mut display_requested = None;
         loop {
             anyhow::ensure!(
                 !self.0.delivery_closed.is_cancelled(),
@@ -234,11 +233,33 @@ impl ThreadObservations {
             if current.finished {
                 return Ok(None);
             }
+            let epoch = observation.thread.runtime_epoch();
+            if display_requested
+                .as_ref()
+                .is_none_or(|(requested, _, _)| *requested != epoch)
+            {
+                let failed = observation.state.display_failure.subscribe();
+                let mut attempt = 0;
+                observation.state.display_request.send_modify(|requested| {
+                    *requested = requested.saturating_add(1);
+                    attempt = *requested;
+                });
+                display_requested = Some((epoch, attempt, failed));
+            }
+            let (_, attempt, failed) = display_requested
+                .as_mut()
+                .expect("display attempt registered");
+            if let Some((through, error)) = failed.borrow_and_update().as_ref()
+                && *through >= *attempt
+            {
+                bail!("Thread {id} display baseline failed: {error:#}");
+            }
             tokio::select! {
                 biased;
                 () = self.0.delivery_closed.cancelled() => bail!("Thread observation delivery closed"),
                 () = observation.state.deletion.cancelled() => bail!("Thread observation deleted"),
                 changed = bus.changed() => changed.context("Thread observation source closed")?,
+                changed = failed.changed() => changed.context("Thread display attempts closed")?,
                 changed = progress.changed() => changed.context("Thread observation progress closed")?,
                 joined = observation.join() => joined?,
             }
@@ -437,7 +458,7 @@ impl ThreadObservations {
         thread: AgentHost,
         resources: Arc<crate::session::NativeResources>,
     ) {
-        let observed = thread.snapshot();
+        let observed = thread.snapshot_shared();
         let recovered_through = observed.commit_sequence;
         // Bootstrap facts/extensions can already have commits. The monotonic execution/call
         // ledgers, not a zero commit fence, prove that no prior model Turn needs reconciliation.
@@ -466,19 +487,28 @@ impl ThreadObservations {
             .thread_persistence()
             .history_channel(&id);
         let state = Arc::new(WorkerState {
+            #[cfg(test)]
+            projection_passes: Default::default(),
+            #[cfg(test)]
+            display_passes: Default::default(),
+            #[cfg(test)]
+            fail_terminal_display: Default::default(),
+            #[cfg(test)]
+            terminal_display_failures: Default::default(),
             native_directory: self.0.projector.events.begin_native_observation(&id),
             deletion: Default::default(),
             join_failure: Default::default(),
             terminal_transfer: Default::default(),
             progress,
             retry: Notify::new(),
+            display_request: watch::channel(0).0,
+            display_failure: watch::channel(None).0,
             channel,
             reconciliation_through: Arc::new(std::sync::atomic::AtomicU64::new(recovered_through)),
             observed_before_execution,
             bus: std::sync::Mutex::new(None),
         });
         let slot = self.observation_slot(&id);
-        let catalogs = self.0.projector.config.subscribe_model_catalogs();
         let worker_state = state.clone();
         let projector = self.0.projector.clone();
         let worker_thread = thread.clone();
@@ -502,7 +532,6 @@ impl ThreadObservations {
                 worker_state,
                 recovered_through,
                 slot,
-                catalogs,
                 ) => {},
             }
         });

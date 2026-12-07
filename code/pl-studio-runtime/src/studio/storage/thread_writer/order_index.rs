@@ -772,8 +772,13 @@ impl RuntimeOrderIndex {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn confirm_saved(&self, effect: u64) {
-        let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state();
+        self.confirm_saved_locked(&mut state, effect);
+    }
+
+    pub(super) fn confirm_saved_locked(&self, state: &mut OrderIndexState, effect: u64) {
         state.durable = state.durable.max(effect);
         let mut confirmed = Vec::new();
         let mut pending_bytes = 0_u64;
@@ -786,9 +791,8 @@ impl RuntimeOrderIndex {
             pending_bytes = pending_bytes.saturating_add(pending_key_bytes(&id));
             confirmed.push(id);
         }
-        let released = self.prune(&mut state, confirmed);
+        let released = self.prune(state, confirmed);
         self.release_charge(pending_bytes);
-        drop(state);
         if released > 0 || pending_bytes > 0 {
             self.notify_capacity();
         }

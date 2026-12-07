@@ -72,3 +72,23 @@ pub(crate) mod history_resources;
 
 #[cfg(test)]
 pub(crate) mod io_pause;
+
+#[cfg(test)]
+pub(crate) async fn registered_test_store(
+    thread: &str,
+    workspace_path: &std::path::Path,
+) -> anyhow::Result<StudioStore> {
+    use store::directory::{DirectoryDelta, SessionDirectoryUpsert};
+    let store = StudioStore::open_memory().await?;
+    let (delta, _, _) = DirectoryDelta::register_session(SessionDirectoryUpsert {
+        session_id: thread.into(),
+        workspace_id: "timeline-test-workspace",
+        title: "Timeline test",
+        mode: crate::mode::ThreadModeId::auto(),
+        workspace_mode: crate::ThreadWorkspaceMode::Local,
+        workspace_path: workspace_path.to_string_lossy().into_owned(),
+        role: crate::config::ROOT_AGENT_ROUTE_KEY,
+    });
+    store.persist_directory_summaries(&delta).await?;
+    Ok(store)
+}

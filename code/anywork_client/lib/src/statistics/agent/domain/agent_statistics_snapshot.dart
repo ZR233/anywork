@@ -20,9 +20,10 @@ final class AgentStatisticsSnapshot {
     required this.agent,
     required this.ownerEpoch,
     required this.revision,
+    this.committedRevision = 0,
     required this.updatedAt,
     required this.totals,
-    required this.cost,
+    required this.costs,
     required this.health,
     this.active,
     this.context,
@@ -41,7 +42,7 @@ final class AgentStatisticsSnapshot {
     revision: 0,
     updatedAt: updatedAt,
     totals: const AgentUsageTotals(),
-    cost: AgentCostSummary.empty,
+    costs: CostSummary.empty,
     health: const StatisticsHealth(),
   );
 
@@ -57,6 +58,7 @@ final class AgentStatisticsSnapshot {
         agent: reader.object('agent', AgentKey._read),
         ownerEpoch: reader.nonBlankString('ownerEpoch'),
         revision: reader.unsigned('revision'),
+        committedRevision: reader.optionalUnsigned('committedRevision') ?? 0,
         updatedAt: reader.integer('updatedAt'),
         active: reader.optionalObject('active', ActiveStatistics._read),
         context: reader.optionalObject(
@@ -75,7 +77,7 @@ final class AgentStatisticsSnapshot {
           CompletedStatistics._read,
         ),
         totals: reader.object('totals', AgentUsageTotals._read),
-        cost: reader.object('cost', AgentCostSummary._read),
+        costs: reader.object('costs', CostSummary._read),
         health: reader.object('health', StatisticsHealth._read),
       );
 
@@ -88,6 +90,9 @@ final class AgentStatisticsSnapshot {
   /// Monotonic within [ownerEpoch]; equal revisions carry equal material.
   final int revision;
 
+  /// Durable material revision for this agent.
+  final int committedRevision;
+
   /// Publication time in UTC seconds.
   final int updatedAt;
 
@@ -95,13 +100,14 @@ final class AgentStatisticsSnapshot {
   final AgentContextStatistics? context;
   final CompletedStatistics? lastCompleted;
   final AgentUsageTotals totals;
-  final AgentCostSummary cost;
+  final CostSummary costs;
   final StatisticsHealth health;
 
   Map<String, Object?> toJson() => {
     'agent': agent.toJson(),
     'ownerEpoch': ownerEpoch,
     'revision': revision,
+    'committedRevision': committedRevision,
     'updatedAt': updatedAt,
     'active': active?.toJson(),
     'context': switch (context) {
@@ -115,7 +121,7 @@ final class AgentStatisticsSnapshot {
     },
     'lastCompleted': lastCompleted?.toJson(),
     'totals': totals.toJson(),
-    'cost': cost.toJson(),
+    'costs': costs.toJson(),
     'health': health.toJson(),
   };
 
@@ -126,12 +132,13 @@ final class AgentStatisticsSnapshot {
           agent == other.agent &&
           ownerEpoch == other.ownerEpoch &&
           revision == other.revision &&
+          committedRevision == other.committedRevision &&
           updatedAt == other.updatedAt &&
           active == other.active &&
           context == other.context &&
           lastCompleted == other.lastCompleted &&
           totals == other.totals &&
-          cost == other.cost &&
+          costs == other.costs &&
           health == other.health;
 
   @override
@@ -139,162 +146,15 @@ final class AgentStatisticsSnapshot {
     agent,
     ownerEpoch,
     revision,
+    committedRevision,
     updatedAt,
     active,
     context,
     lastCompleted,
     totals,
-    cost,
+    costs,
     health,
   );
-}
-
-/// Cost known in one currency.
-///
-/// Amounts are never summed across currencies and never converted.
-final class CurrencyCost {
-  CurrencyCost({
-    required this.currency,
-    required this.completeness,
-    this.nativeEstimated,
-    this.reportedAcpAttributed,
-    this.reportedAcpLifetime,
-    this.knownAttributedTotal,
-  });
-
-  factory CurrencyCost.fromJson(Object? json) {
-    final reader = _JsonReader(json);
-    final value = _read(reader);
-    reader.finish();
-    return value;
-  }
-
-  static CurrencyCost _read(_JsonReader reader) => CurrencyCost(
-    currency: reader.nonBlankString('currency'),
-    nativeEstimated: reader.optionalNonNegativeReal('nativeEstimated'),
-    reportedAcpAttributed: reader.optionalNonNegativeReal(
-      'reportedAcpAttributed',
-    ),
-    reportedAcpLifetime: reader.optionalNonNegativeReal('reportedAcpLifetime'),
-    knownAttributedTotal: reader.optionalNonNegativeReal(
-      'knownAttributedTotal',
-    ),
-    completeness: reader.enumeration(
-      'completeness',
-      StatisticsCompleteness.values,
-    ),
-  );
-
-  final String currency;
-
-  /// Native price estimates plus declared no-charge zeros; `null` when no
-  /// Native call reported either.
-  final double? nativeEstimated;
-
-  /// ACP peer-reported cost attributed to this agent (reported minus baseline).
-  final double? reportedAcpAttributed;
-
-  /// ACP peer-reported lifetime cost of the remote sessions; display only,
-  /// never added.
-  final double? reportedAcpLifetime;
-
-  /// `nativeEstimated + reportedAcpAttributed` over the known parts; `null`
-  /// when neither is known.
-  final double? knownAttributedTotal;
-
-  /// [StatisticsCompleteness.partial] as soon as one observation of this
-  /// currency carried no amount.
-  final StatisticsCompleteness completeness;
-
-  Map<String, Object?> toJson() => {
-    'currency': currency,
-    'nativeEstimated': nativeEstimated,
-    'reportedAcpAttributed': reportedAcpAttributed,
-    'reportedAcpLifetime': reportedAcpLifetime,
-    'knownAttributedTotal': knownAttributedTotal,
-    'completeness': completeness.name,
-  };
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is CurrencyCost &&
-          currency == other.currency &&
-          nativeEstimated == other.nativeEstimated &&
-          reportedAcpAttributed == other.reportedAcpAttributed &&
-          reportedAcpLifetime == other.reportedAcpLifetime &&
-          knownAttributedTotal == other.knownAttributedTotal &&
-          completeness == other.completeness;
-
-  @override
-  int get hashCode => Object.hash(
-    currency,
-    nativeEstimated,
-    reportedAcpAttributed,
-    reportedAcpLifetime,
-    knownAttributedTotal,
-    completeness,
-  );
-}
-
-/// Known cost of one agent, grouped by currency.
-final class AgentCostSummary {
-  AgentCostSummary({
-    required Iterable<CurrencyCost> currencies,
-    this.observationsWithoutCost = 0,
-  }) : currencies = List.unmodifiable(currencies);
-
-  /// The summary of an agent that exists but has no cost facts.
-  static final AgentCostSummary empty = AgentCostSummary(currencies: const []);
-
-  factory AgentCostSummary.fromJson(Object? json) {
-    final reader = _JsonReader(json);
-    final summary = _read(reader);
-    reader.finish();
-    return summary;
-  }
-
-  static AgentCostSummary _read(_JsonReader reader) {
-    final currencies = reader.objectList('currencies', CurrencyCost._read);
-    final summary = AgentCostSummary(
-      currencies: currencies,
-      observationsWithoutCost: reader.unsigned('observationsWithoutCost'),
-    );
-    final seen = <String>{};
-    for (final entry in currencies) {
-      // Two rows for one currency would be displayed as two totals.
-      if (!seen.add(entry.currency)) {
-        throw StatisticsFormatException(
-          'lists currency "${entry.currency}" more than once',
-          path: reader.at('currencies'),
-        );
-      }
-    }
-    return summary;
-  }
-
-  /// One entry per currency, ordered by currency code; amounts are never
-  /// summed across currencies.
-  final List<CurrencyCost> currencies;
-
-  /// Terminals without any cost information (currency included); every
-  /// displayed total is therefore a known part while this is non-zero.
-  final int observationsWithoutCost;
-  Map<String, Object?> toJson() => {
-    'currencies': [for (final entry in currencies) entry.toJson()],
-    'observationsWithoutCost': observationsWithoutCost,
-  };
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is AgentCostSummary &&
-          listEquals(currencies, other.currencies) &&
-          observationsWithoutCost == other.observationsWithoutCost;
-
-  @override
-  int get hashCode =>
-      Object.hash(Object.hashAll(currencies), observationsWithoutCost);
 }
 
 /// Independent health flags of one agent.

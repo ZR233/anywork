@@ -20,6 +20,7 @@ Message timelineFeedMessage(
       :final channel,
       :final text,
       :final attachments,
+      :final contentRef,
       :final occurredAtMs,
     ) =>
       _item(
@@ -32,13 +33,19 @@ Message timelineFeedMessage(
           _ => 'unknown',
         },
         data: {'attachments': attachments},
-        bodies: [_text('body', text)],
+        bodies: [
+          if (contentRef != null)
+            _resource(contentRef, key: 'body')
+          else
+            _text('body', text),
+        ],
       ),
     TimelineAssistantText(
       :final text,
-      :final bodyRef,
+      :final contentRef,
       :final outcome,
       :final modelRecovery,
+      :final modelRecoveryFailureRef,
       :final isFinalTurnDelivery,
       :final occurredAtMs,
     ) =>
@@ -53,10 +60,12 @@ Message timelineFeedMessage(
         modelRecovery: modelRecovery,
         finalTurnDelivery: isFinalTurnDelivery,
         bodies: [
-          if (bodyRef != null)
-            _body(bodyRef, key: 'body')
+          if (contentRef != null)
+            _resource(contentRef, key: 'body')
           else
             _text('body', text),
+          if (modelRecoveryFailureRef != null)
+            _resource(modelRecoveryFailureRef, key: 'modelRecoveryFailure'),
         ],
       ),
     final TimelineWorkGroup group => _workGroup(group, expansion),
@@ -75,6 +84,7 @@ Message timelineFeedMessage(
       :final document,
       :final documentRef,
       :final feedback,
+      :final feedbackRef,
       :final occurredAtMs,
     ) =>
       _item(
@@ -84,10 +94,13 @@ Message timelineFeedMessage(
         data: {'decision': decision},
         bodies: [
           if (documentRef != null)
-            _body(documentRef, key: 'plan.document')
+            _resource(documentRef, key: 'plan.document')
           else if (document != null)
             _text('plan.document', document),
-          if (feedback != null) _text('plan.feedback', feedback),
+          if (feedbackRef != null)
+            _resource(feedbackRef, key: 'plan.feedback')
+          else if (feedback != null)
+            _text('plan.feedback', feedback),
         ],
       ),
     TimelineConnectionNotice(
@@ -99,6 +112,7 @@ Message timelineFeedMessage(
       :final maxAttempts,
       :final recoverable,
       :final reason,
+      :final reasonRef,
       :final durationMs,
       :final occurredAtMs,
     ) =>
@@ -117,10 +131,12 @@ Message timelineFeedMessage(
           'reason': reason,
           'durationMs': durationMs,
         },
+        bodies: [if (reasonRef != null) _resource(reasonRef, key: 'reason')],
       ),
     TimelineTurnOutcome(
       :final outcome,
       :final message,
+      :final messageRef,
       :final turnFailure,
       :final occurredAtMs,
     ) =>
@@ -137,21 +153,24 @@ Message timelineFeedMessage(
             },
           },
         },
+        bodies: [if (messageRef != null) _resource(messageRef, key: 'message')],
       ),
     TimelineStandaloneTool(
       :final callId,
+      :final toolName,
+      :final state,
       :final payloadJson,
       :final presentationContract,
-      :final bodies,
       :final occurredAtMs,
     ) =>
       _payload(
         item.id,
         payloadJson,
         occurredAtMs,
-        refs: bodies,
         contract: presentationContract,
         callId: callId,
+        publicToolName: toolName,
+        publicStatus: state,
       ),
     TimelineFallback(:final reason, :final rawPreview, :final occurredAtMs) =>
       _fallback(item.id, reason, rawPreview, occurredAtMs),
@@ -174,32 +193,30 @@ ChatItemPresentation timelineFeedMember(WorkGroupMember member) =>
         :final id,
         :final text,
         :final summary,
-        :final bodyRef,
+        :final contentRef,
+        :final payloadJson,
         :final outcome,
         :final finishedAtMs,
         :final startedAtMs,
       ) =>
-        _item(
+        _reasoning(
           id,
-          'thinking',
-          finishedAtMs ?? startedAtMs,
-          data: {
-            'outcome': {'kind': outcome},
-            'startedAt': startedAtMs == null ? null : startedAtMs ~/ 1000,
-            'finishedAt': finishedAtMs == null ? null : finishedAtMs ~/ 1000,
-          },
-          bodies: [
-            if (summary.isNotEmpty) _text('part.summaryText.0', summary),
-            if (bodyRef != null) _body(bodyRef) else _text('body', text),
-          ],
+          text,
+          summary,
+          contentRef,
+          payloadJson,
+          outcome,
+          startedAtMs,
+          finishedAtMs,
         ),
       WorkGroupToolCall(
         :final id,
         :final callId,
+        :final toolName,
+        :final status,
         :final turnId,
         :final waitJson,
         :final payloadJson,
-        :final bodies,
         :final presentationContract,
         :final arguments,
         :final resultPreview,
@@ -210,12 +227,16 @@ ChatItemPresentation timelineFeedMember(WorkGroupMember member) =>
           id,
           payloadJson,
           finishedAtMs ?? startedAtMs,
-          refs: bodies,
           contract: presentationContract,
           callId: callId,
+          publicToolName: toolName,
+          publicStatus: status,
           turnId: turnId,
           waitJson: waitJson,
-          inline: {'tool.arguments': ?arguments, 'tool.result': ?resultPreview},
+          previews: {
+            'tool.arguments': ?arguments,
+            'tool.result': ?resultPreview,
+          },
         ),
       WorkGroupAgent(
         :final id,
@@ -224,13 +245,8 @@ ChatItemPresentation timelineFeedMember(WorkGroupMember member) =>
         :final startedAtMs,
       ) =>
         _payload(id, payloadJson, finishedAtMs ?? startedAtMs),
-      WorkGroupFileChange(
-        :final id,
-        :final payloadJson,
-        :final bodies,
-        :final occurredAtMs,
-      ) =>
-        _payload(id, payloadJson, occurredAtMs, refs: bodies),
+      WorkGroupFileChange(:final id, :final payloadJson, :final occurredAtMs) =>
+        _payload(id, payloadJson, occurredAtMs),
       WorkGroupSkill(:final id, :final payloadJson, :final occurredAtMs) =>
         _payload(id, payloadJson, occurredAtMs),
       WorkGroupFallback(:final id, :final reason, :final occurredAtMs) =>
@@ -276,12 +292,13 @@ ChatItemPresentation _payload(
   String id,
   String raw,
   int? time, {
-  List<BodyRef> refs = const [],
   String? contract,
   String? callId,
   String? turnId,
   String? waitJson,
-  Map<String, String> inline = const {},
+  String? publicStatus,
+  String? publicToolName,
+  Map<String, String> previews = const {},
 }) {
   final decoded = ChatItemPresentation.decodePayloadJson(id, raw);
   if (decoded.compatibility != ChatItemCompatibility.current) return decoded;
@@ -294,24 +311,8 @@ ChatItemPresentation _payload(
     return _fallback(id, error.message, raw, time);
   }
   final bodies = {for (final body in decoded.bodies) body.key: body};
-  final stored = {for (final ref in refs) (ref.bodyId, ref.bodyKey): ref};
-  final bound = <BodyRef>{};
-  for (final body in decoded.bodies) {
-    // Migrated history may store a different physical key for the same field.
-    // Keep the manifest key for presentation and the typed ref for reads.
-    if (stored[body.storedBodyIdentity] case final ref?) {
-      bodies[body.key] = _body(ref, key: body.key);
-      bound.add(ref);
-    }
-  }
-  for (final ref in refs) {
-    if (!bound.contains(ref)) bodies[ref.bodyKey] = _body(ref);
-  }
-  for (final entry in inline.entries) {
-    if (bodies[entry.key]?.hasInline != true &&
-        bodies[entry.key]?.hasReference != true) {
-      bodies[entry.key] = _text(entry.key, entry.value);
-    }
+  for (final entry in previews.entries) {
+    bodies.putIfAbsent(entry.key, () => _text(entry.key, entry.value));
   }
   return ChatItemPresentation(
     id: id,
@@ -323,7 +324,10 @@ ChatItemPresentation _payload(
     authorId: decoded.authorId,
     createdAt: _date(time) ?? decoded.createdAt,
     presentationContract: contract ?? decoded.presentationContract,
-    toolCallId: callId,
+    toolCallId: callId ?? decoded.toolCallId,
+    payload: decoded.payload,
+    publicToolName: publicToolName ?? decoded.publicToolName,
+    publicStatus: publicStatus ?? decoded.publicStatus,
     turnId: turnId,
   );
 }
@@ -369,16 +373,44 @@ DateTime? _date(int? ms) => ms != null && ms.abs() <= 8640000000000000
     ? DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true)
     : null;
 
-ChatBodyPresentation _text(String key, String text) => ChatBodyPresentation(
-  key: key,
-  byteLength: utf8.encode(text).length,
-  inlineText: text,
-);
+ChatBodyPresentation _text(String key, String text) =>
+    ChatBodyPresentation(key, text: text);
 
-ChatBodyPresentation _body(BodyRef ref, {String? key}) => ChatBodyPresentation(
-  key: key ?? ref.bodyKey,
-  byteLength: ref.byteLength,
-  mediaType: ref.mediaType,
-  inlineText: ref.inlineText,
-  feedReference: ref,
-);
+ChatBodyPresentation _resource(ResourceContentRef ref, {required String key}) =>
+    ChatBodyPresentation(key, resource: ref);
+
+ChatItemPresentation _reasoning(
+  String id,
+  String text,
+  String summary,
+  ResourceContentRef? resource,
+  String payload,
+  String outcome,
+  int? started,
+  int? finished,
+) {
+  final decoded = ChatItemPresentation.decodePayloadJson(id, payload);
+  final fields = {for (final body in decoded.bodies) body.key: body};
+  if (fields.keys.every((key) => !key.startsWith('part.summaryText.')) &&
+      summary.isNotEmpty) {
+    fields['part.summaryText.0'] = _text('part.summaryText.0', summary);
+  }
+  if (!fields.containsKey('body') &&
+      fields.keys.every((key) => !key.startsWith('part.reasoningText.'))) {
+    fields['body'] = resource == null
+        ? _text('body', text)
+        : _resource(resource, key: 'body');
+  }
+  return _item(
+    id,
+    'thinking',
+    finished ?? started,
+    data: {
+      ...decoded.data,
+      'outcome': {'kind': outcome},
+      'startedAt': started == null ? null : started ~/ 1000,
+      'finishedAt': finished == null ? null : finished ~/ 1000,
+    },
+    bodies: fields.values.toList(),
+  );
+}

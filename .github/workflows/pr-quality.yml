@@ -842,6 +842,9 @@ jobs:
           cache-key: rust-checks-${{ runner.os }}
       - name: Check the Agent SDK without default features
         run: cargo check --locked -p any-agent --no-default-features --all-targets
+      - name: Exercise first-input handoff and deletion on Windows
+        if: matrix.platform == 'Windows'
+        run: cargo test --locked -p pl-studio-runtime --lib session_draft::start::tests
       - name: Check workspace Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 

@@ -1,9 +1,7 @@
-import '../../../../shared/typed_json.dart';
-
-/// `builtin.apply_patch@1` 的纯展示解析结果（design/26 §26.9.1）。
+/// Native 补丁与 ACP 结构化文件差异的展示模型。
 ///
 /// 只消费请求里的修改片段事实，不读取工作区文件、不计算第二份差异、
-/// 不推断原文件行号；解析失败由调用方呈现明确的不可用提示。
+/// 不推断原文件行号；解析失败由调用方保留可读原文。
 enum TimelinePatchLineKind { addition, deletion, context }
 
 enum TimelinePatchFileOp { add, update, delete }
@@ -82,13 +80,6 @@ final class TimelinePatchDocument {
   bool get hasChanges => additions > 0 || deletions > 0;
 }
 
-/// 从 apply_patch 参数中提取补丁正文：仅接受 freeform 正文或当前契约的
-/// JSON `{"input": "..."}` 信封，不对其他 JSON 字段做回退猜测。
-String timelineApplyPatchSource(String arguments) {
-  final input = jsonStringValue(decodeJsonObject(arguments)['input']);
-  return input ?? arguments;
-}
-
 const _beginPatch = '*** Begin Patch';
 const _endPatch = '*** End Patch';
 const _addFile = '*** Add File: ';
@@ -103,7 +94,7 @@ const _eofMarker = '*** End of File';
 /// 补丁块可以使用工具支持的 EOF heredoc 外壳。块首尾必须是
 /// `*** Begin Patch` 和 `*** End Patch`；控制标记一律顶格，缩进的标记行按源码内容
 /// 处理，不做全局扫描或吞掉块外文本。结构不完整或含不支持语法时返回
-/// null，由调用方提示不可用，不回退原始文本。
+/// null，由调用方保留可读原文。
 TimelinePatchDocument? parseTimelinePatch(String raw) {
   final text = raw.trim();
   if (text.isEmpty) return null;
@@ -275,4 +266,115 @@ TimelinePatchDocument? parseTimelinePatch(String raw) {
   }
   if (lines.isEmpty) return null;
   return (TimelinePatchChunk(context: context, lines: lines), index - start);
+}
+
+// Only the last verified file identity crosses a page boundary. No prior
+// resource bytes are retained by this projection.
+typedef TimelinePatchContinuation = ({
+  TimelinePatchFileOp op,
+  String path,
+  String? moveTo,
+  bool splitLine,
+});
+
+typedef TimelinePatchPage = ({
+  String leading,
+  TimelinePatchDocument? document,
+  String trailing,
+  TimelinePatchContinuation? continuation,
+});
+
+/// Projects intact lines from a bounded, contiguous patch page. Framing is
+/// parser-only: it is never displayed or substituted for the copied bytes.
+TimelinePatchPage projectTimelinePatchPage(
+  String text, {
+  required bool first,
+  required bool eof,
+  TimelinePatchContinuation? previous,
+}) {
+  TimelinePatchPage raw({TimelinePatchContinuation? continuation}) =>
+      (leading: text, document: null, trailing: '', continuation: continuation);
+
+  if (first && eof) {
+    final document = parseTimelinePatch(text);
+    return document == null
+        ? raw()
+        : (leading: '', document: document, trailing: '', continuation: null);
+  }
+  if (first) {
+    // A wrapped patch is only interpreted when its closing wrapper is loaded.
+    if (!text.startsWith('$_beginPatch\n') &&
+        !text.startsWith('$_beginPatch\r\n')) {
+      return raw();
+    }
+  } else if (previous == null) {
+    // An arbitrary byte offset cannot establish either a file or a line start.
+    return raw();
+  }
+
+  var start = 0;
+  if (previous?.splitLine == true) {
+    final newline = text.indexOf('\n');
+    if (newline < 0) return raw(continuation: eof ? null : previous);
+    start = newline + 1;
+  }
+  final end = eof ? text.length : text.lastIndexOf('\n') + 1;
+  if (start >= end) return raw();
+  final complete = text.substring(start, end);
+  final trailing = text.substring(end);
+  final containsEnd =
+      complete.trimRight().endsWith('\n$_endPatch') ||
+      complete.trimRight() == _endPatch;
+
+  final prefix = first ? '' : _patchPagePrefix(previous!, complete);
+  final document = parseTimelinePatch(
+    '$prefix$complete${!eof && !containsEnd ? _endPatch : ''}',
+  );
+  if (document == null) return raw();
+
+  final file = document.files.last;
+  final knownTail =
+      trailing.isEmpty ||
+      switch (file.op) {
+        TimelinePatchFileOp.add => trailing.startsWith('+'),
+        TimelinePatchFileOp.update =>
+          trailing.startsWith('+') ||
+              trailing.startsWith('-') ||
+              trailing.startsWith(' '),
+        TimelinePatchFileOp.delete => false,
+      };
+  final continuation =
+      !eof &&
+          !containsEnd &&
+          knownTail &&
+          !complete.trimRight().endsWith('\n$_eofMarker')
+      ? (
+          op: file.op,
+          path: file.path,
+          moveTo: file.moveTo,
+          splitLine: trailing.isNotEmpty,
+        )
+      : null;
+  return (
+    leading: text.substring(0, start),
+    document: document,
+    trailing: trailing,
+    continuation: continuation,
+  );
+}
+
+String _patchPagePrefix(TimelinePatchContinuation previous, String complete) {
+  if (complete.startsWith(_addFile) ||
+      complete.startsWith(_updateFile) ||
+      complete.startsWith(_deleteFile)) {
+    return '$_beginPatch\n';
+  }
+  final header = switch (previous.op) {
+    TimelinePatchFileOp.add => _addFile,
+    TimelinePatchFileOp.update => _updateFile,
+    TimelinePatchFileOp.delete => _deleteFile,
+  };
+  final move = previous.moveTo;
+  return '$_beginPatch\n$header${previous.path}\n'
+      '${move == null ? '' : '$_moveTo$move\n'}';
 }

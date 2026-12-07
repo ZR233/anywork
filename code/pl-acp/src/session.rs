@@ -32,7 +32,10 @@ use schema::*;
 
 mod entries;
 mod observe;
-pub use entries::{EntryChange, EntryKind};
+pub use entries::{
+    EntryChange, EntryKind, HistoryCut, HistoryEntry, HistoryHead, HistoryKind, HistoryPage,
+    HistoryText,
+};
 pub use observe::{Event, Gap, Observer};
 
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
@@ -86,6 +89,19 @@ pub enum ObservedToolCall<'a> {
 pub type ProjectObservedToolCall =
     Box<dyn FnMut(Option<RunId>, ObservedToolCall<'_>) -> bool + Send>;
 
+/// Receives the identity of a pending permission retired without an accepted
+/// manual answer. Runs under the session lock and must not reenter the session.
+pub type OnPermissionCancelled = Box<dyn Fn(PermissionId) + Send>;
+
+/// The protocol response accepted for a manual permission. A host that uses
+/// cancellation to express a rejection retains that intent separately.
+pub enum AcceptedPermission {
+    Selected(PermissionOptionKind),
+    Cancelled,
+}
+
+type OnPermissionAnswered = Box<dyn FnOnce(AcceptedPermission) + Send>;
+
 /// Values prepared by the host for this connection; bearer headers must never be logged.
 #[derive(Default)]
 pub struct OpenSetup {
@@ -93,6 +109,7 @@ pub struct OpenSetup {
     pub instructions: Option<String>,
     pub allow_once_for_tool: Option<AllowOnceForTool>,
     pub project_observed_tool_call: Option<ProjectObservedToolCall>,
+    pub on_permission_cancelled: Option<OnPermissionCancelled>,
 }
 
 #[derive(Clone)]
@@ -163,6 +180,15 @@ pub struct PermissionId {
     pub sequence: u64,
 }
 
+/// An unresolved manual permission request. `request` retains the projected tool
+/// identity/title/kind/status, every original option and input if it fits in the
+/// permission budget. Output is never retained in the responder table.
+#[derive(Debug, Clone)]
+pub struct PendingPermission {
+    pub id: PermissionId,
+    pub request: Arc<RequestPermissionRequest>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Error {
     Busy,
@@ -177,6 +203,26 @@ pub enum Error {
     ServerVersionMismatch,
     InvalidOption,
     Rpc(agent_client_protocol::Error),
+}
+
+/// What is known about the peer's session-open side effect.
+#[derive(Debug, Clone)]
+pub enum OpenOutcome {
+    NotDispatched(Error),
+    ExplicitlyRejected(Error),
+    Unknown(Error),
+    Opened(Arc<NewSessionResponse>),
+}
+
+impl OpenOutcome {
+    fn error(&self) -> Option<&Error> {
+        match self {
+            Self::NotDispatched(error) | Self::ExplicitlyRejected(error) | Self::Unknown(error) => {
+                Some(error)
+            }
+            Self::Opened(_) => None,
+        }
+    }
 }
 
 impl fmt::Display for Error {
@@ -580,13 +626,42 @@ impl PromptCommand {
     }
 }
 
+type ReplacementCleanup =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send>>;
+
+/// Metadata and host cleanup for a replacement user prompt.
+#[derive(Default)]
+pub struct ReplaceOptions {
+    pub client_input_id: Option<String>,
+    pub admission: Option<UserPromptAdmission>,
+    /// Polled outside the session lock only if the observed run is still active
+    /// and cancellation was accepted. It must succeed before the new prompt starts.
+    pub cancel_cleanup: Option<ReplacementCleanup>,
+}
+
+struct Replacement {
+    prompt: PromptCommand,
+    admission: Option<UserPromptAdmission>,
+}
+
+impl Replacement {
+    fn reject(self, error: Error) {
+        self.prompt.reject(error);
+    }
+}
+
 enum Command {
     Submit(PromptOrigin, PromptCommand),
-    Replace(RunId, PromptCommand),
+    Replace(RunId, Replacement, Option<ReplacementCleanup>),
     Interrupt(RunId, Reply<()>),
     Config(SessionConfigId, SessionConfigOptionValue, Reply<()>),
     Mode(SessionModeId, Reply<()>),
-    Permission(PermissionId, Option<PermissionOptionId>, Reply<()>),
+    Permission(
+        PermissionId,
+        Option<PermissionOptionId>,
+        Option<OnPermissionAnswered>,
+        Reply<()>,
+    ),
     List(ListSessionsRequest, Reply<ListSessionsResponse>),
     Close(Reply<()>),
 }
@@ -621,7 +696,11 @@ impl UserPromptAdmission {
         true
     }
 
-    fn send(&self, send: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
+    fn while_pending(
+        &self,
+        commit_send: bool,
+        action: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let mut sent = self.sent.lock().expect("ACP user prompt admission");
         if self.cancellation.is_cancelled() {
             return Err(Error::Cancelled);
@@ -629,8 +708,8 @@ impl UserPromptAdmission {
         if *sent {
             return Err(Error::Stale);
         }
-        send()?;
-        *sent = true;
+        action()?;
+        *sent = commit_send;
         Ok(())
     }
 }
@@ -640,7 +719,7 @@ impl UserPromptAdmission {
 pub struct Session {
     state: Shared,
     commands: mpsc::Sender<Command>,
-    opened: watch::Receiver<Option<Result<SessionId, Error>>>,
+    opened: watch::Receiver<Option<OpenOutcome>>,
     completion_changes: watch::Receiver<u64>,
     title_changes: watch::Receiver<Option<SessionTitleUpdate>>,
     activity_changes: watch::Receiver<Option<PromptActivity>>,
@@ -724,12 +803,25 @@ impl Session {
     /// 等待本次 open 的真实 ID 或失败，可重复调用；取消等待不撤销 open。
     /// 观察缺口不影响结算；成功不证明产品发布或宿主资源已回收。
     pub async fn opened(&self) -> Result<SessionId, Error> {
+        match self.open_outcome().await {
+            OpenOutcome::Opened(response) => Ok(response.session_id.clone()),
+            OpenOutcome::NotDispatched(error)
+            | OpenOutcome::ExplicitlyRejected(error)
+            | OpenOutcome::Unknown(error) => Err(error),
+        }
+    }
+
+    /// Waits for the open settlement, preserving the distinction between an
+    /// actual wire rejection and a local error after publication.
+    pub async fn open_outcome(&self) -> OpenOutcome {
         let mut opened = self.opened.clone();
         loop {
             if let Some(result) = opened.borrow_and_update().clone() {
                 return result;
             }
-            opened.changed().await.map_err(|_| Error::Closed)?;
+            if opened.changed().await.is_err() {
+                return OpenOutcome::Unknown(Error::Closed);
+            }
         }
     }
 
@@ -838,31 +930,44 @@ impl Session {
         content: Vec<ContentBlock>,
         host_context: Vec<ContentBlock>,
     ) -> Result<RunId, Error> {
-        self.replace_with_admission(run, content, host_context, |_| {})
-            .await
+        self.replace_with_admission(
+            run,
+            content,
+            host_context,
+            ReplaceOptions::default(),
+            |_| {},
+        )
+        .await
     }
 
-    /// Records host metadata when the replacement itself starts, after the old prompt ends.
+    /// Cancels the observed run and waits for its real completion and host cleanup.
+    /// If it is already the latest completed run and the session is idle, submits directly.
+    /// The admission token may prevent the new prompt without undoing cancellation of the old run.
     /// The callback follows the same rules as [`Self::submit_with_admission`].
     pub async fn replace_with_admission(
         &self,
         run: RunId,
         content: Vec<ContentBlock>,
         host_context: Vec<ContentBlock>,
+        options: ReplaceOptions,
         admitted: impl FnOnce(RunId) + Send + 'static,
     ) -> Result<RunId, Error> {
         self.call(|reply| {
             Command::Replace(
                 run,
-                PromptCommand {
-                    content: PromptContent {
-                        user: content,
-                        host: host_context,
-                        client_input_id: None,
+                Replacement {
+                    admission: options.admission,
+                    prompt: PromptCommand {
+                        content: PromptContent {
+                            user: content,
+                            host: host_context,
+                            client_input_id: options.client_input_id.map(Arc::from),
+                        },
+                        admitted: Box::new(admitted),
+                        reply,
                     },
-                    admitted: Box::new(admitted),
-                    reply,
                 },
+                options.cancel_cleanup,
             )
         })
         .await
@@ -891,8 +996,24 @@ impl Session {
         permission: PermissionId,
         option: Option<PermissionOptionId>,
     ) -> Result<(), Error> {
-        self.call(|reply| Command::Permission(permission, option, reply))
+        self.call(|reply| Command::Permission(permission, option, None, reply))
             .await
+    }
+
+    /// Like [`Self::answer_permission`], with a callback for committing a host
+    /// receipt after the answer is accepted.
+    /// The callback runs under the session lock before the command completes,
+    /// even if the caller stopped waiting; it must not reenter the session.
+    pub async fn answer_permission_with_receipt(
+        &self,
+        permission: PermissionId,
+        option: Option<PermissionOptionId>,
+        on_answered: impl FnOnce(AcceptedPermission) + Send + 'static,
+    ) -> Result<(), Error> {
+        self.call(|reply| {
+            Command::Permission(permission, option, Some(Box::new(on_answered)), reply)
+        })
+        .await
     }
 
     pub async fn list(&self, request: ListSessionsRequest) -> Result<ListSessionsResponse, Error> {
@@ -904,6 +1025,64 @@ impl Session {
         Ok(lock(&self.state).snapshot())
     }
 
+    /// Bounded newest-first read of resident entries without touching observation.
+    /// Reuse the cut and returned `before` to read older entries. Entry positions,
+    /// message chunks and previews are frozen at the cut; live tool detail is not.
+    pub fn history_page(
+        &self,
+        cut: Option<HistoryCut>,
+        before: Option<usize>,
+        limit: usize,
+    ) -> Result<HistoryPage, Error> {
+        if !(1..=100).contains(&limit) || (cut.is_none() && before.is_some()) {
+            return Err(Error::InvalidOption);
+        }
+        let state = lock(&self.state);
+        state.ready()?;
+        state
+            .events
+            .history_page(state.instance, cut, before, limit)
+    }
+
+    /// Read a complete resident entry without advancing any cursor.
+    pub fn history_entry(&self, cut: HistoryCut, index: usize) -> Result<HistoryEntry, Error> {
+        let state = lock(&self.state);
+        state.ready()?;
+        state.events.history_entry(cut, state.instance, index)
+    }
+
+    /// Bounded user/assistant text read, excluding thoughts and tool payloads.
+    /// `offset` is zero or a previous result's `next` at this cut.
+    pub fn history_text(
+        &self,
+        cut: HistoryCut,
+        index: usize,
+        offset: usize,
+        max_bytes: usize,
+    ) -> Result<HistoryText, Error> {
+        if !(4..=32 * 1024).contains(&max_bytes) {
+            return Err(Error::InvalidOption);
+        }
+        let state = lock(&self.state);
+        state.ready()?;
+        state
+            .events
+            .history_text(cut, state.instance, index, offset, max_bytes)
+    }
+
+    /// Read the live responder table without consuming its observation event.
+    pub fn pending_permissions(&self) -> Vec<PendingPermission> {
+        let state = lock(&self.state);
+        if state.events.gap().is_some() {
+            return Vec::new();
+        }
+        state
+            .permissions
+            .iter()
+            .map(|entry| entry.pending.clone())
+            .collect()
+    }
+
     /// Reads the SDK snapshot and related host metadata at the same admission cut.
     /// The reader runs under the SDK state lock and must be short and never reenter this Session.
     pub fn snapshot_with<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> (Snapshot, T) {
@@ -913,25 +1092,35 @@ impl Session {
         (snapshot, related)
     }
 
-    /// Whether the original observation can still receive events.
+    /// Whether a consumer owns the delivery window.
     pub fn has_observation(&self) -> bool {
         let state = lock(&self.state);
-        !state.finished && state.events.gap().is_none()
+        !state.finished && !state.events.is_parked() && state.events.gap().is_none()
     }
 
-    /// Reattach only after observation loss. Replacement content and the latest
-    /// completion at the snapshot cut precede Ready and subsequent live events.
+    /// Attach the original headless session (but do not recover a lost observer).
+    pub fn attach_parked(&self) -> Result<Option<(Observer, Snapshot)>, Error> {
+        self.attach_observation(false)
+    }
+
+    /// Reattach to a parked session or after observation loss. The history and
+    /// latest completion at the snapshot cut precede Ready and ordered live events.
     pub fn reobserve(&self) -> Result<Option<(Observer, Snapshot)>, Error> {
+        self.attach_observation(true)
+    }
+
+    fn attach_observation(
+        &self,
+        recover_loss: bool,
+    ) -> Result<Option<(Observer, Snapshot)>, Error> {
         let mut state = lock(&self.state);
         let id = state.ready()?;
-        if state.events.gap().is_none() {
+        let lost = state.events.gap().is_some();
+        if !(state.events.is_parked() || recover_loss && lost) {
             return Ok(None);
         }
-        state.lose_observation();
-        state.observation_lost = false;
-        if let Some(active) = state.active.as_mut().filter(|active| !active.cancelling) {
-            // New interactions may use this window. Claims from the old window stay cancelled.
-            active.input_lifetime = CancellationToken::new();
+        if lost {
+            state.renew_input_after_observation_loss();
         }
         let initialized = Event::Initialized {
             capabilities: Box::new(state.capabilities.clone()),
@@ -943,10 +1132,30 @@ impl Session {
         // A released observation may have lost the submit reply or the terminal
         // frame. The owner's last_completed is the same fact used by the snapshot.
         let completed = state.last_completed.clone();
-        let observer = state.events.reobserve(initialized, completed, response);
+        let active_host_run = state
+            .active
+            .as_ref()
+            .filter(|run| run.host_prompt)
+            .map(|run| run.id);
+        let observer = state
+            .events
+            .reobserve(initialized, completed, response, active_host_run);
         let snapshot = state.snapshot();
         state.wake.notify_one();
         Ok(Some((observer, snapshot)))
+    }
+
+    /// Keep accepting new host input without an observer. An existing live
+    /// consumer is untouched; losing one still cancels its outstanding input.
+    pub fn allow_headless_input(&self) -> Result<(), Error> {
+        let mut state = lock(&self.state);
+        state.ready()?;
+        if state.events.gap().is_some() {
+            state.renew_input_after_observation_loss();
+            state.events.park_after_loss();
+            state.wake.notify_one();
+        }
+        Ok(())
     }
 
     /// Wait for the original driver to finish without closing or cancelling it.
@@ -1074,14 +1283,21 @@ pub fn channel(request: OpenRequest) -> (Session, Observer, Driver) {
     make_channel(request, observe::channel())
 }
 
+/// Open a session without a delivery cursor. Use `Session::attach_parked` once
+/// a consumer owns it; host input, history and current state stay available.
+pub fn headless_channel(request: OpenRequest) -> (Session, Driver) {
+    let (session, (), driver) = make_channel(request, (observe::parked(), ()));
+    (session, driver)
+}
+
 pub(crate) fn probe_channel(request: OpenRequest) -> (Session, Observer, Driver) {
     make_channel(request, observe::probe_channel())
 }
 
-fn make_channel(
+fn make_channel<O>(
     request: OpenRequest,
-    (events, observer): (observe::Sender, Observer),
-) -> (Session, Observer, Driver) {
+    (events, observer): (observe::Sender, O),
+) -> (Session, O, Driver) {
     let (tx, commands) = mpsc::channel(16);
     let (opened, open_result) = watch::channel(None);
     let (completion_changes, completion_receiver) = watch::channel(0);
@@ -1100,6 +1316,8 @@ fn make_channel(
         resumed_without_history: false,
         finished: false,
         opened,
+        open_request: None,
+        open_rejection: None,
         initialized: None,
         capabilities: AgentCapabilities::default(),
         config_options: None,
@@ -1116,6 +1334,7 @@ fn make_channel(
         next_run: 0,
         allow_once_for_tool: None,
         project_observed_tool_call: None,
+        on_permission_cancelled: None,
         permission_sequence: 0,
         permissions: Vec::new(),
         permission_bytes: Arc::new(Semaphore::new(PERMISSION_BYTES)),
@@ -1168,6 +1387,7 @@ pub(crate) fn lock(state: &Shared) -> MutexGuard<'_, State> {
 
 struct Active {
     id: RunId,
+    host_prompt: bool,
     input_lifetime: CancellationToken,
     waiting_for_host_input: bool,
     summary: String,
@@ -1249,9 +1469,8 @@ impl Active {
 }
 
 struct Permission {
-    id: PermissionId,
+    pending: PendingPermission,
     run: RunId,
-    options: Vec<PermissionOptionId>,
     responder: Responder<RequestPermissionResponse>,
     position: usize,
     _bytes: OwnedSemaphorePermit,
@@ -1266,7 +1485,9 @@ pub(crate) struct State {
     pub(crate) finished: bool,
     // DriverLifetime settles pending open and closes completion/title/events even when
     // Session retains this original State after the driver exits or is cancelled.
-    opened: watch::Sender<Option<Result<SessionId, Error>>>,
+    opened: watch::Sender<Option<OpenOutcome>>,
+    open_request: Option<agent_client_protocol::RawJsonRpcId>,
+    open_rejection: Option<agent_client_protocol::Error>,
     initialized: Option<Result<InitializeResponse, agent_client_protocol::Error>>,
     capabilities: AgentCapabilities,
     config_options: Option<Vec<SessionConfigOption>>,
@@ -1285,10 +1506,11 @@ pub(crate) struct State {
     next_run: u64,
     allow_once_for_tool: Option<AllowOnceForTool>,
     project_observed_tool_call: Option<ProjectObservedToolCall>,
+    on_permission_cancelled: Option<OnPermissionCancelled>,
     permission_sequence: u64,
     permissions: Vec<Permission>,
     permission_bytes: Arc<Semaphore>,
-    replacement: Option<PromptCommand>,
+    replacement: Option<Replacement>,
     config_pending: bool,
     config_reply: Option<ReplySlot<()>>,
     list_reply: Option<ReplySlot<ListSessionsResponse>>,
@@ -1363,10 +1585,12 @@ impl State {
             return None;
         }
         self.settle_open(Err(Error::Closed));
-        let failure = match self.opened.borrow().as_ref() {
-            Some(Err(error)) => Some(error.clone()),
-            _ => None,
-        };
+        let failure = self
+            .opened
+            .borrow()
+            .as_ref()
+            .and_then(OpenOutcome::error)
+            .cloned();
         if let Some(error) = failure {
             self.emit(Event::Failed(error));
         }
@@ -1421,14 +1645,41 @@ impl State {
         }
     }
 
-    fn settle_open(&self, result: Result<SessionId, Error>) {
+    fn settle_open(&self, result: Result<Arc<NewSessionResponse>, Error>) {
+        let result = match (result, &self.open_rejection) {
+            (Ok(response), _) => OpenOutcome::Opened(response),
+            (Err(_), Some(error)) => OpenOutcome::ExplicitlyRejected(error.clone().into()),
+            (Err(error), None) if self.open_request.is_some() => OpenOutcome::Unknown(error),
+            (Err(error), None) => OpenOutcome::NotDispatched(error),
+        };
         self.opened.send_if_modified(|current| {
-            if current.is_some() {
-                return false;
-            }
+            match (&*current, &result) {
+                (None, _)
+                | (
+                    Some(OpenOutcome::Unknown(_)),
+                    OpenOutcome::Opened(_) | OpenOutcome::ExplicitlyRejected(_),
+                ) => {}
+                _ => return false,
+            };
             *current = Some(result);
             true
         });
+    }
+
+    pub(crate) fn observe_open_rejection(
+        &mut self,
+        id: &agent_client_protocol::RawJsonRpcId,
+        error: &agent_client_protocol::Error,
+    ) {
+        if self.open_request.as_ref() == Some(id) {
+            self.open_rejection = Some(error.clone());
+        }
+    }
+
+    pub(crate) fn observe_late_open(&self, response: &NewSessionResponse) {
+        if self.open_request.is_some() {
+            self.settle_open(Ok(Arc::new(response.clone())));
+        }
     }
 
     /// Builds the hook invocation for a fact observed under the lock and
@@ -1665,12 +1916,11 @@ impl State {
                     instructions.sent = true;
                 }
                 self.updated_at = Some(unix_seconds());
+                self.settle_open(Ok(Arc::new(response.clone())));
                 if self.closing {
-                    self.settle_open(Err(Error::Closed));
                     self.wake.notify_one();
                     return;
                 }
-                self.settle_open(Ok(response.session_id.clone()));
                 self.emit(Event::Ready(response));
             }
             Err(error) => self.fail_open(error.into()),
@@ -1692,6 +1942,9 @@ impl State {
     fn cancel_permissions(&mut self) {
         for permission in self.permissions.drain(..) {
             self.events.retire_permission(permission.position);
+            if let Some(on_cancelled) = &self.on_permission_cancelled {
+                on_cancelled(permission.pending.id);
+            }
             if let Err(error) = permission.responder.respond(RequestPermissionResponse::new(
                 RequestPermissionOutcome::Cancelled,
             )) {
@@ -1711,6 +1964,15 @@ impl State {
         }
     }
 
+    fn renew_input_after_observation_loss(&mut self) {
+        self.lose_observation();
+        self.observation_lost = false;
+        if let Some(active) = self.active.as_mut().filter(|active| !active.cancelling) {
+            // Old interaction claims remain cancelled; a new window can admit input.
+            active.input_lifetime = CancellationToken::new();
+        }
+    }
+
     fn emit(&mut self, event: Event) {
         if self.events.send(event, None).is_none() {
             self.lose_observation();
@@ -1725,6 +1987,17 @@ impl State {
         if let Err(error) = responder.respond(RequestPermissionResponse::new(outcome)) {
             self.close_error.get_or_insert(error.into());
         }
+    }
+
+    fn cancel_manual_permission(
+        &mut self,
+        id: PermissionId,
+        responder: Responder<RequestPermissionResponse>,
+    ) {
+        if let Some(on_cancelled) = &self.on_permission_cancelled {
+            on_cancelled(id);
+        }
+        self.reply_permission(responder, RequestPermissionOutcome::Cancelled);
     }
 
     fn automatic_permission_option(
@@ -1809,67 +2082,97 @@ impl State {
             );
             return;
         }
-        if self.permissions.len() >= PERMISSIONS {
-            self.reply_permission(responder, RequestPermissionOutcome::Cancelled);
-            return;
-        }
-
-        // The responder holds the option IDs until an answer. The same budget also
-        // covers the rest of the request for as long as it is queued for observation.
-        let options: Vec<_> = request
-            .options
-            .iter()
-            .map(|option| option.option_id.clone())
-            .collect();
-        let identity_bytes = match responder.raw_id() {
-            agent_client_protocol::RawJsonRpcId::Str(id) => id.len(),
-            _ => 0,
-        };
-        let option_bytes = options
-            .iter()
-            .fold(0usize, |bytes, option| bytes.saturating_add(option.0.len()));
-        let retained = std::mem::size_of::<Permission>()
-            .saturating_add(
-                options
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<PermissionOptionId>()),
-            )
-            .saturating_add(responder.method().len())
-            .saturating_add(identity_bytes)
-            .saturating_add(option_bytes);
-        let permits = message_size(&request).ok().and_then(|size| {
-            let queued = size
-                .saturating_sub(option_bytes)
-                .saturating_add(std::mem::size_of::<Event>());
-            let total = retained.saturating_add(queued);
-            if total > PERMISSION_BYTES {
-                return None;
-            }
-            let mut permit = self
-                .permission_bytes
-                .clone()
-                .try_acquire_many_owned(total as u32)
-                .ok()?;
-            let delivery = permit.split(queued).expect("queued permission budget");
-            Some((permit, delivery))
-        });
-        let Some((permit, delivery)) = permits else {
-            self.reply_permission(responder, RequestPermissionOutcome::Cancelled);
-            return;
-        };
         self.permission_sequence += 1;
         let id = PermissionId {
             instance: self.instance,
             sequence: self.permission_sequence,
         };
+        if self.permissions.len() >= PERMISSIONS {
+            self.cancel_manual_permission(id, responder);
+            return;
+        }
+
+        // The responder projection and the queued observation have separate
+        // charges. Preserve the input only if both copies fit; otherwise keep
+        // the original summary admission policy so a decision is still possible.
+        let fields = &request.tool_call.fields;
+        let mut summary = ToolCallUpdateFields::new();
+        summary.name = fields.name.clone();
+        summary.title = fields.title.clone();
+        summary.kind = fields.kind;
+        summary.status = fields.status;
+        let mut pending_request = RequestPermissionRequest::new(
+            request.session_id.clone(),
+            ToolCallUpdate::new(request.tool_call.tool_call_id.clone(), summary),
+            request.options.clone(),
+        );
+        let identity_bytes = match responder.raw_id() {
+            agent_client_protocol::RawJsonRpcId::Str(id) => id.len(),
+            _ => 0,
+        };
+        let option_id_bytes = request.options.iter().fold(0usize, |bytes, option| {
+            bytes.saturating_add(option.option_id.0.len())
+        });
+        let permits = message_size(&pending_request)
+            .ok()
+            .zip(message_size(&request).ok())
+            .and_then(|(retained, size)| {
+                let retained = retained
+                    .saturating_add(std::mem::size_of::<Permission>())
+                    .saturating_add(
+                        pending_request
+                            .options
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<PermissionOption>()),
+                    )
+                    .saturating_add(responder.method().len())
+                    .saturating_add(identity_bytes);
+                // Option IDs share their underlying storage with the summary.
+                let queued = size
+                    .saturating_sub(option_id_bytes)
+                    .saturating_add(std::mem::size_of::<Event>());
+                let total = retained.saturating_add(queued);
+                if total > PERMISSION_BYTES {
+                    return None;
+                }
+                let mut permit = self
+                    .permission_bytes
+                    .clone()
+                    .try_acquire_many_owned(total as u32)
+                    .ok()?;
+                let delivery = permit.split(queued).expect("queued permission budget");
+                Some((permit, delivery))
+            });
+        let Some((mut permit, delivery)) = permits else {
+            self.cancel_manual_permission(id, responder);
+            return;
+        };
+        if let Some(raw_input) = &fields.raw_input {
+            // Added field in the already nonempty serialized toolCall object.
+            let bytes = raw_input
+                .to_string()
+                .len()
+                .saturating_add(r#","rawInput":"#.len());
+            if bytes <= self.permission_bytes.available_permits()
+                && let Ok(input_permit) = self
+                    .permission_bytes
+                    .clone()
+                    .try_acquire_many_owned(bytes as u32)
+            {
+                permit.merge(input_permit);
+                pending_request.tool_call.fields.raw_input = Some(raw_input.clone());
+            }
+        }
         if let Some(position) = self
             .events
             .send(Event::Permission { id, request }, Some(delivery))
         {
             self.permissions.push(Permission {
-                id,
+                pending: PendingPermission {
+                    id,
+                    request: Arc::new(pending_request),
+                },
                 run,
-                options,
                 responder,
                 position,
                 _bytes: permit,
@@ -1877,7 +2180,7 @@ impl State {
             self.publish_activity();
         } else {
             self.lose_observation();
-            self.reply_permission(responder, RequestPermissionOutcome::Cancelled);
+            self.cancel_manual_permission(id, responder);
         }
     }
 }
@@ -1976,9 +2279,11 @@ impl Driver {
         let state = self.state.clone();
         let wake = lock(&state).wake.clone();
         let mut preparing: Option<OpenSetupFuture> = None;
+        let mut cleaning_replacement: Option<ReplacementCleanup> = None;
         loop {
             let mut prepare_capabilities = None;
             let observation_lost;
+            let mut replacement_cancellation = None;
             let mut pending_statistics = Vec::new();
             {
                 let mut owner = lock(&state);
@@ -2039,16 +2344,23 @@ impl Driver {
                     if owner.close_done && owner.active.is_none() {
                         break;
                     }
-                } else if owner.active.is_none()
-                    && let Some(replacement) = owner.replacement.take()
-                {
-                    replacement.start(
-                        &connection,
-                        &state,
-                        &mut owner,
-                        PromptOrigin::User(None),
-                        &mut pending_statistics,
-                    );
+                } else if cleaning_replacement.is_none() && owner.replacement.is_some() {
+                    if owner.active.is_none() {
+                        let replacement = owner.replacement.take().expect("pending replacement");
+                        replacement.prompt.start(
+                            &connection,
+                            &state,
+                            &mut owner,
+                            PromptOrigin::User(replacement.admission),
+                            &mut pending_statistics,
+                        );
+                    } else {
+                        replacement_cancellation = owner
+                            .replacement
+                            .as_ref()
+                            .and_then(|pending| pending.admission.as_ref())
+                            .map(|admission| admission.cancellation.clone());
+                    }
                 }
                 if owner.events.gap().is_some() {
                     owner.lose_observation();
@@ -2065,7 +2377,23 @@ impl Driver {
                 });
             }
             let watch_observation = observation_lost.is_some();
+            let watch_replacement_cancellation = replacement_cancellation.is_some();
             tokio::select! {
+                result = async { cleaning_replacement.as_mut().expect("guarded cleanup").await },
+                    if cleaning_replacement.is_some() => {
+                    cleaning_replacement = None;
+                    if let Err(error) = result
+                        && let Some(replacement) = lock(&state).replacement.take()
+                    {
+                        replacement.reject(error);
+                    }
+                }
+                () = async { replacement_cancellation.expect("guarded cancellation").cancelled().await },
+                    if watch_replacement_cancellation => {
+                    if let Some(replacement) = lock(&state).replacement.take() {
+                        replacement.reject(Error::Cancelled);
+                    }
+                }
                 result = async { preparing.as_mut().expect("guarded preparation").await },
                     if preparing.is_some() => {
                     preparing = None;
@@ -2093,7 +2421,10 @@ impl Driver {
                     {
                         let mut owner = lock(&state);
                         if let Some(command) = command {
-                            self.command(&connection, &mut owner, command, &mut pending_statistics);
+                            self.command(
+                                &connection, &mut owner, command, &mut pending_statistics,
+                                &mut cleaning_replacement,
+                            );
                         } else {
                             begin_close(&connection, &mut owner);
                         }
@@ -2104,10 +2435,28 @@ impl Driver {
                 }
             }
         }
+        if let Some(cleanup) = cleaning_replacement {
+            // Once we cancelled the old run, settle its host cleanup even if
+            // the peer shuts down before replying. The driver's normal cleanup
+            // deadline still bounds the wait, and no replacement can start here.
+            closing.send_if_modified(|deadline| {
+                if deadline.is_some() {
+                    return false;
+                }
+                *deadline = Some(self.request.cleanup.deadline());
+                true
+            });
+            if let Err(error) = cleanup.await {
+                lock(&state).close_error.get_or_insert(error);
+            }
+        }
         Ok(())
     }
 
     fn open(&self, connection: &ConnectionTo<Agent>, owner: &mut State, setup: OpenSetup) {
+        if owner.closing {
+            return;
+        }
         if !owner.capabilities.mcp_capabilities.http
             && setup
                 .mcp_servers
@@ -2119,6 +2468,7 @@ impl Driver {
         }
         owner.allow_once_for_tool = setup.allow_once_for_tool;
         owner.project_observed_tool_call = setup.project_observed_tool_call;
+        owner.on_permission_cancelled = setup.on_permission_cancelled;
         let append = owner
             .capabilities
             .session_capabilities
@@ -2151,16 +2501,23 @@ impl Driver {
         let account = self.connection.clone().expect("registered connection");
         let cwd = &self.request.cwd;
         let result = match &self.request.intent {
-            Open::New => connection
-                .prepare_request(
+            Open::New => {
+                let request = connection.prepare_request(
                     NewSessionRequest::new(cwd)
                         .mcp_servers(setup.mcp_servers)
                         .system_prompt(system_prompt),
-                )
-                .on_receiving_result(async move |result| {
+                );
+                owner.open_request = Some(request.raw_id().clone());
+                let result = request.on_receiving_result(async move |result| {
                     account.setup(&state, result);
                     Ok(())
-                }),
+                });
+                if result.is_err() {
+                    // The SDK guarantees failure to register the callback does not publish.
+                    owner.open_request = None;
+                }
+                result
+            }
             Open::Load(id) | Open::Recover(id) if owner.capabilities.load_session => {
                 let id = id.clone();
                 connection
@@ -2250,6 +2607,7 @@ impl Driver {
         owner: &mut State,
         command: Command,
         pending_statistics: &mut Vec<PendingStatistics>,
+        cleaning_replacement: &mut Option<ReplacementCleanup>,
     ) {
         match command {
             Command::Close(reply) => {
@@ -2266,27 +2624,57 @@ impl Driver {
             Command::Interrupt(run, reply) => {
                 let _ = reply.send(cancel(connection, owner, run));
             }
-            Command::Replace(run, prompt) => {
+            Command::Replace(run, pending, cleanup) => {
                 let result = owner.ready().and_then(|_| {
                     if owner.replacement.is_some() {
                         return Err(Error::Busy);
                     }
-                    prompt
-                        .content
-                        .validate(&owner.capabilities.prompt_capabilities)?;
-                    cancel(connection, owner, run)
+                    let needs_cancel = match owner.active.as_ref() {
+                        Some(active) if active.id == run => true,
+                        None if owner
+                            .last_completed
+                            .as_ref()
+                            .is_some_and(|done| done.run == run)
+                            && owner.next_run == run.sequence =>
+                        {
+                            false
+                        }
+                        _ => return Err(Error::Stale),
+                    };
+                    if needs_cancel {
+                        pending
+                            .prompt
+                            .content
+                            .validate(&owner.capabilities.prompt_capabilities)?;
+                        let mut cancel_old = || cancel_owned_run(connection, owner, run);
+                        match &pending.admission {
+                            Some(admission) => admission.while_pending(false, cancel_old)?,
+                            None => cancel_old()?,
+                        }
+                    }
+                    Ok(needs_cancel)
                 });
                 match result {
-                    Ok(()) => owner.replacement = Some(prompt),
-                    Err(error) => prompt.reject(error),
+                    Ok(true) => {
+                        *cleaning_replacement = cleanup;
+                        owner.replacement = Some(pending);
+                    }
+                    Ok(false) => pending.prompt.start(
+                        connection,
+                        &self.state,
+                        owner,
+                        PromptOrigin::User(pending.admission),
+                        pending_statistics,
+                    ),
+                    Err(error) => pending.reject(error),
                 }
             }
             Command::Config(id, value, reply) => {
                 self.configure(connection, owner, id, value, reply);
             }
             Command::Mode(id, reply) => self.mode(connection, owner, id, reply),
-            Command::Permission(id, option, reply) => {
-                let result = answer_permission(owner, id, option);
+            Command::Permission(id, option, on_answered, reply) => {
+                let result = answer_permission(owner, id, option, on_answered);
                 let _ = reply.send(result);
             }
             Command::List(request, reply) => {
@@ -2409,6 +2797,7 @@ fn start_prompt(
     let prompt_text = PromptTextFingerprints::from_content(&content);
     owner.active = Some(Active {
         id,
+        host_prompt: matches!(origin, PromptOrigin::Host(_)),
         input_lifetime: CancellationToken::new(),
         waiting_for_host_input: false,
         summary: String::new(),
@@ -2528,7 +2917,7 @@ fn start_prompt(
     let result = owner
         .events
         .publish_prompt(user, client_input_id, || match &origin {
-            PromptOrigin::User(Some(admission)) => admission.send(send),
+            PromptOrigin::User(Some(admission)) => admission.while_pending(true, send),
             _ => send(),
         });
     if let Err(error) = result {
@@ -2608,6 +2997,7 @@ fn answer_permission(
     owner: &mut State,
     id: PermissionId,
     option: Option<PermissionOptionId>,
+    on_answered: Option<OnPermissionAnswered>,
 ) -> Result<(), Error> {
     if owner.events.gap().is_some() {
         owner.cancel_permissions();
@@ -2616,29 +3006,44 @@ fn answer_permission(
     let index = owner
         .permissions
         .iter()
-        .position(|permission| permission.id == id)
+        .position(|permission| permission.pending.id == id)
         .ok_or(Error::Stale)?;
     let permission = &owner.permissions[index];
     if owner.active.as_ref().map(|run| run.id) != Some(permission.run) {
         return Err(Error::Stale);
     }
-    if let Some(option) = &option
-        && !permission.options.contains(option)
-    {
-        return Err(Error::InvalidOption);
-    }
+    let kind = option
+        .as_ref()
+        .map(|option| {
+            permission
+                .pending
+                .request
+                .options
+                .iter()
+                .find(|allowed| &allowed.option_id == option)
+                .map(|allowed| allowed.kind)
+                .ok_or(Error::InvalidOption)
+        })
+        .transpose()?;
     let permission = owner.permissions.remove(index);
     owner.events.retire_permission(permission.position);
-    owner.publish_activity();
-    permission
+    let result = permission
         .responder
         .respond(RequestPermissionResponse::new(match option {
             Some(option) => {
                 RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option))
             }
             None => RequestPermissionOutcome::Cancelled,
-        }))?;
-    Ok(())
+        }));
+    if result.is_ok() {
+        if let Some(on_answered) = on_answered {
+            on_answered(kind.map_or(AcceptedPermission::Cancelled, AcceptedPermission::Selected));
+        }
+    } else if let Some(on_cancelled) = &owner.on_permission_cancelled {
+        on_cancelled(id);
+    }
+    owner.publish_activity();
+    result.map_err(Error::from)
 }
 
 impl Driver {
@@ -2780,13 +3185,14 @@ impl Driver {
 
 fn reject_unready(command: Command) {
     match command {
-        Command::Submit(_, prompt) | Command::Replace(_, prompt) => {
+        Command::Submit(_, prompt) => {
             prompt.reject(Error::NotReady);
         }
+        Command::Replace(_, replacement, _) => replacement.reject(Error::NotReady),
         Command::Interrupt(_, reply)
         | Command::Config(_, _, reply)
         | Command::Mode(_, reply)
-        | Command::Permission(_, _, reply)
+        | Command::Permission(_, _, _, reply)
         | Command::Close(reply) => {
             let _ = reply.send(Err(Error::NotReady));
         }
@@ -5274,6 +5680,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_and_pending_reads_leave_the_original_observer_and_permission_intact() {
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        let remote = harness.ready().await.session_id;
+        harness.session.submit(input("user text")).await.unwrap();
+        harness.wait(|state| state.prompts.len() == 1).await;
+        let notify = |text| {
+            SessionNotification::new(
+                remote.clone(),
+                SessionUpdate::AgentMessageChunk(chunk(text)),
+            )
+        };
+        harness.updates(vec![notify("before")]).await;
+        harness.control.send(PeerCommand::Permission).await.unwrap();
+        harness
+            .session
+            .activity_changes()
+            .wait_for(|status| *status == Some(PromptActivity::WaitingInteraction))
+            .await
+            .unwrap();
+        let pending = harness.session.pending_permissions();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].request.tool_call.tool_call_id, "tool-1".into());
+        assert!(!pending[0].request.options.is_empty());
+        let page = harness.session.history_page(None, None, 1).unwrap();
+        assert_eq!(page.entries[0].preview, "before");
+        let index = page.entries[0].index;
+        harness.updates(vec![notify(" after")]).await;
+
+        assert_eq!(
+            harness
+                .session
+                .history_page(Some(page.cut), page.before, 1)
+                .unwrap()
+                .entries[0]
+                .preview,
+            "user text"
+        );
+        let HistoryEntry::Message(chunks) = harness.session.history_entry(page.cut, index).unwrap()
+        else {
+            panic!("expected a message entry");
+        };
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].1.content, chunk("before").content);
+
+        assert!(matches!(harness.event().await, Event::Update(update, _)
+            if update.update == SessionUpdate::AgentMessageChunk(chunk("before"))));
+        assert!(
+            matches!(harness.event().await, Event::Permission { id, .. } if id == pending[0].id)
+        );
+        assert!(matches!(harness.event().await, Event::Update(update, _)
+            if update.update == SessionUpdate::AgentMessageChunk(chunk(" after"))));
+        assert_eq!(harness.session.pending_permissions()[0].id, pending[0].id);
+        harness
+            .session
+            .answer_permission(pending[0].id, Some("allow".into()))
+            .await
+            .unwrap();
+        harness
+            .wait(|state| state.permission_results.len() == 1)
+            .await;
+        assert!(matches!(&peer_lock(&harness.state).permission_results[0],
+            RequestPermissionOutcome::Selected(choice) if choice.option_id == "allow".into()));
+        assert!(harness.session.pending_permissions().is_empty());
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(_)));
+        harness.finish().await;
+    }
+
+    #[tokio::test]
     async fn prompt_busy_permissions_cancel_tail_replacement_and_stale_interrupt() {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
@@ -5355,11 +5830,25 @@ mod tests {
         assert!(matches!(harness.event().await, Event::Permission { .. }));
         let session = harness.session.clone();
         let (admission, mut admitted) = oneshot::channel();
+        let (release_cleanup, wait_for_cleanup) = oneshot::channel();
         let replacement = tokio::spawn(async move {
             session
-                .replace_with_admission(first, input("replacement"), Vec::new(), move |run| {
-                    let _ = admission.send(run);
-                })
+                .replace_with_admission(
+                    first,
+                    input("replacement"),
+                    Vec::new(),
+                    ReplaceOptions {
+                        client_input_id: Some("replacement-id".into()),
+                        cancel_cleanup: Some(Box::pin(async {
+                            wait_for_cleanup.await.expect("test releases host cleanup");
+                            Ok(())
+                        })),
+                        ..ReplaceOptions::default()
+                    },
+                    move |run| {
+                        let _ = admission.send(run);
+                    },
+                )
                 .await
         });
         harness
@@ -5402,6 +5891,18 @@ mod tests {
         assert!(matches!(harness.event().await, Event::Update(..)));
         harness.complete(StopReason::Cancelled).await;
         assert!(matches!(harness.event().await, Event::Completed(_)));
+        assert!(matches!(
+            harness
+                .session
+                .replace(first, input("blocked by cleanup"))
+                .await,
+            Err(Error::Busy)
+        ));
+        assert!(matches!(
+            admitted.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        release_cleanup.send(()).unwrap();
         let second = tokio::time::timeout(Duration::from_secs(5), admitted)
             .await
             .expect("accepted replacement admission")
@@ -5433,6 +5934,156 @@ mod tests {
         );
         let exit = harness.finish().await;
         assert_eq!(exit.last_completed.unwrap().run, second);
+    }
+
+    #[tokio::test]
+    async fn replace_after_completion_only_accepts_the_latest_run_of_this_instance() {
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        harness.ready().await;
+        let first = harness.session.submit(input("first")).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(done) if done.run == first));
+
+        let foreign = RunId {
+            instance: first.instance + 1,
+            ..first
+        };
+        assert!(matches!(
+            harness.session.replace(foreign, input("foreign")).await,
+            Err(Error::Stale)
+        ));
+        let second = harness.session.replace(first, input("next")).await.unwrap();
+        assert_eq!(second.sequence, first.sequence + 1);
+        assert!(matches!(
+            harness.session.replace(first, input("too late")).await,
+            Err(Error::Stale)
+        ));
+        harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(done) if done.run == second));
+        assert!(matches!(
+            harness
+                .session
+                .replace(first, input("still too late"))
+                .await,
+            Err(Error::Stale)
+        ));
+        assert_eq!(peer_lock(&harness.state).cancels, 0);
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[1].prompt,
+            input("next")
+        );
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_replacement_does_not_publish_a_user_entry_or_hold_the_slot() {
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        harness.ready().await;
+        let first = harness.session.submit(input("first")).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        let admission = UserPromptAdmission::new(CancellationToken::new());
+        let session = harness.session.clone();
+        let replace = session.replace_with_admission(
+            first,
+            input("discarded"),
+            Vec::new(),
+            ReplaceOptions {
+                client_input_id: Some("discarded-id".into()),
+                admission: Some(admission.clone()),
+                ..ReplaceOptions::default()
+            },
+            |_| panic!("cancelled replacement must not be admitted"),
+        );
+        let cancel = async {
+            harness.wait(|peer| peer.cancels == 1).await;
+            assert!(admission.cancel());
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(replace, cancel)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert_eq!(
+            harness.session.snapshot().await.unwrap().active_run,
+            Some(first)
+        );
+        let entries = entry_page(&mut harness.observer).await;
+        assert!(matches!(
+            &entries[..],
+            [EntryChange::Message {
+                client_input_id: None,
+                ..
+            }]
+        ));
+        harness.complete(StopReason::Cancelled).await;
+        assert!(matches!(harness.event().await, Event::Completed(done) if done.run == first));
+        let second = harness
+            .session
+            .replace(first, input("retry"))
+            .await
+            .unwrap();
+        assert_eq!(second.sequence, first.sequence + 1);
+        harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[1].prompt,
+            input("retry")
+        );
+        harness.complete(StopReason::EndTurn).await;
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn replace_settles_host_cleanup_when_the_peer_disconnects_after_cancel() {
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        harness.ready().await;
+        let first = harness.session.submit(input("first")).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        let (release, cleanup) = oneshot::channel();
+        let session = harness.session.clone();
+        let replacement = tokio::spawn(async move {
+            session
+                .replace_with_admission(
+                    first,
+                    input("never sent"),
+                    Vec::new(),
+                    ReplaceOptions {
+                        cancel_cleanup: Some(Box::pin(async {
+                            cleanup.await.expect("test settles cleanup");
+                            Ok(())
+                        })),
+                        ..ReplaceOptions::default()
+                    },
+                    |_| panic!("replacement cannot be admitted on a dead connection"),
+                )
+                .await
+        });
+        harness.wait(|peer| peer.cancels == 1).await;
+        harness.control.send(PeerCommand::Eof).await.unwrap();
+        // Synchronize with the driver's decision to begin its terminal cleanup,
+        // not just with the peer closing its end of the transport.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(
+                    lock(&harness.session.state).reason,
+                    Some(ExitReason::IncomingClosed)
+                ) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        release
+            .send(())
+            .expect("admitted host cleanup must survive EOF");
+        let exit = harness.join().await;
+        assert!(matches!(exit.reason, ExitReason::IncomingClosed));
+        assert!(!exit.cleanup_timed_out);
+        assert!(matches!(replacement.await.unwrap(), Err(Error::Closed)));
     }
 
     #[tokio::test]
@@ -5683,7 +6334,27 @@ mod tests {
 
     #[tokio::test]
     async fn permission_pending_bytes_are_bounded_after_consumption_and_released_on_answer() {
-        let mut harness = Harness::new(Open::New, Scenario::default());
+        let cancelled = Arc::new(Mutex::new(Vec::new()));
+        let mut harness = Harness::new(
+            Open::New,
+            Scenario {
+                prepare: Some(Arc::new({
+                    let cancelled = cancelled.clone();
+                    move |_| {
+                        let cancelled = cancelled.clone();
+                        Box::pin(async move {
+                            Ok(OpenSetup {
+                                on_permission_cancelled: Some(Box::new(move |id| {
+                                    cancelled.lock().unwrap().push(id);
+                                })),
+                                ..OpenSetup::default()
+                            })
+                        })
+                    }
+                })),
+                ..Scenario::default()
+            },
+        );
         harness.ready().await;
         let run = harness
             .session
@@ -5727,6 +6398,14 @@ mod tests {
             peer_lock(&harness.state).permission_results[0],
             RequestPermissionOutcome::Cancelled
         ));
+        assert_eq!(
+            *cancelled.lock().unwrap(),
+            [PermissionId {
+                sequence: ids[1].sequence + 1,
+                ..ids[1]
+            }],
+            "the over-budget manual permission has a cancelled terminal receipt"
+        );
         harness
             .session
             .answer_permission(ids[0], None)
@@ -5764,24 +6443,59 @@ mod tests {
     async fn reading_permissions_releases_payload_bytes_and_keeps_responders_answerable() {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
-        harness.session.submit(input("large labels")).await.unwrap();
+        harness
+            .session
+            .submit(input("large raw inputs"))
+            .await
+            .unwrap();
         harness.wait(|state| !state.prompts.is_empty()).await;
         let label = "x".repeat(3 * 1024 * 1024);
         let mut pending = Vec::new();
-        for _ in 0..3 {
+        for index in 0..3 {
             harness
                 .control
-                .send(PeerCommand::PermissionOptions(vec![PermissionOption::new(
-                    "allow",
-                    label.clone(),
-                    PermissionOptionKind::AllowOnce,
-                )]))
+                .send(PeerCommand::PermissionToolCall(
+                    Box::new(ToolCallUpdate::new(
+                        "tool",
+                        ToolCallUpdateFields::new().raw_input(label.clone()),
+                    )),
+                    vec![PermissionOption::new(
+                        "allow",
+                        "Allow",
+                        PermissionOptionKind::AllowOnce,
+                    )],
+                ))
                 .await
                 .unwrap();
             let Event::Permission { id, request } = harness.event().await else {
-                panic!("a previous delivered label must not use the remaining payload budget");
+                panic!("a previous delivered raw input must not use the remaining payload budget");
             };
-            assert!(request.options[0].name == label);
+            assert_eq!(
+                request
+                    .tool_call
+                    .fields
+                    .raw_input
+                    .as_ref()
+                    .and_then(|value| value.as_str()),
+                Some(label.as_str())
+            );
+            let projected = harness
+                .session
+                .pending_permissions()
+                .into_iter()
+                .find(|permission| permission.id == id)
+                .unwrap();
+            assert_eq!(
+                projected
+                    .request
+                    .tool_call
+                    .fields
+                    .raw_input
+                    .as_ref()
+                    .and_then(|value| value.as_str()),
+                (index == 0).then_some(label.as_str()),
+                "only the first input fits in the responder table while its observation is queued"
+            );
             pending.push(id);
         }
         for id in pending {
@@ -7868,6 +8582,7 @@ mod tests {
     #[test]
     fn active_tool_name_cache_bounds_entries_and_bytes() {
         let mut active = Active {
+            host_prompt: false,
             id: RunId {
                 instance: 1,
                 sequence: 1,

@@ -6,7 +6,7 @@ use pl_tool_media_support::{
 use std::{error::Error, future::Future, sync::Arc};
 
 pub const NAME: &str = "generate_image";
-pub const DESCRIPTION: &str = "Generate one image from a text prompt with the account's image service. The generated image is archived as a thread attachment; describe the result in text instead of embedding or repeating the image inline.";
+pub const DESCRIPTION: &str = "Generate a new image from a text prompt.\n\nThe generated image is archived as a thread attachment; describe the result in text instead of embedding or repeating the image inline.";
 pub const ARCHIVED_NOTE: &str = "The generated image is archived as a thread attachment. Do not embed or restate the image in your reply.";
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]

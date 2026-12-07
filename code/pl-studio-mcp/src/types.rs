@@ -1,6 +1,6 @@
 use std::fmt;
 
-use pl_agent_tool::ToolResult;
+use pl_agent_tool::{ToolDiagnostic, ToolResult};
 use rmcp::model::{CallToolResult, ContentBlock, MetaObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -68,6 +68,8 @@ impl fmt::Debug for HostContent {
 pub struct HostResult {
     pub result: ToolResult<HostContent>,
     pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<ToolDiagnostic>,
     /// Session-bound identity supplied by the owner after registering an interaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_id: Option<String>,
@@ -80,6 +82,7 @@ impl HostResult {
         Self {
             result: ToolResult::from_data(value, content),
             is_error,
+            diagnostic: None,
             interaction_id: None,
         }
     }
@@ -104,13 +107,17 @@ impl HostResult {
             CallToolResult::success(content)
         };
         // ToolProjection applies the output schema for this transport field.
-        response.structured_content = self
-            .result
-            .data()
-            .map(|value| serde_json::json!({"result": value}));
+        response.structured_content = self.result.data().map(|value| match value {
+            Value::Object(_) => value.clone(),
+            _ => serde_json::json!({"result": value}),
+        });
         let mut meta = call_metadata(call_id);
         if let Some(details) = self.result.details() {
             meta.0.insert("io.anywork/details".into(), details.clone());
+        }
+        if let Some(diagnostic) = self.diagnostic {
+            meta.0
+                .insert("io.anywork/error".into(), serde_json::json!(diagnostic));
         }
         response.meta = (!meta.0.is_empty()).then_some(meta);
         response
@@ -136,7 +143,7 @@ impl fmt::Debug for HostResult {
 }
 
 /// Safe adapter diagnostics. Business failures are returned as `HostResult`.
-#[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub enum HostError {
     #[error("host service is closed")]
@@ -147,6 +154,8 @@ pub enum HostError {
     Unauthorized,
     #[error("invalid host request")]
     InvalidRequest,
+    #[error("{0}")]
+    InvalidToolInput(ToolDiagnostic),
     #[error("host message exceeds the size limit")]
     TooLarge,
     #[error("the original host result is no longer available")]
@@ -207,8 +216,7 @@ pub enum HostCallState {
     Failed(HostError),
     ExecutionFailed {
         status: String,
-        code: String,
-        message: String,
+        diagnostic: Box<ToolDiagnostic>,
         original: HostResult,
     },
     Cancelled {

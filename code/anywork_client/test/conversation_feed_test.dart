@@ -9,13 +9,9 @@ import 'package:test/test.dart';
 
 import 'support/timeline_transport.dart';
 
-const body = BodyRef(
-  databaseId: 'db',
-  bodyId: 'body',
-  ownerEventId: 'event',
-  bodyKey: 'output',
-  role: 'toolOutput',
-  byteLength: 140,
+const body = ResourceContentRef(
+  resourceId: 'resource-id',
+  bytes: 140,
   mediaType: 'text/plain',
 );
 
@@ -26,25 +22,46 @@ final class _QueryFeed extends TestConversationFeed {
     hasMoreOlder: true,
     olderCursor: 'opaque-next',
   );
-  final members = <WorkGroupMember>[
-    const WorkGroupReasoning(
+  final members = const [
+    WorkMemberHead(
+      reference: 'reasoning-ref',
+      id: 'reasoning:1',
+      firstSeq: 3,
+      kind: ReasoningMemberHead(outcome: 'completed', preview: 'summary'),
+    ),
+  ];
+  final detail = const WorkMemberDetail(
+    WorkGroupReasoning(
       id: 'reasoning:1',
       seq: 3,
       text: 'reason',
       summary: 'summary',
-      bodyRef: body,
+      contentRef: body,
+      payloadJson: '{}',
       outcome: 'completed',
     ),
-  ];
-  final window = const BodyWindow(
+  );
+  (String, String?)? detailArgs;
+
+  @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) async {
+    detailArgs = (reference, cursor);
+    return detail;
+  }
+
+  final window = const ResourceWindow(
     offset: 4,
     bytesBase64: 'AQI=',
     totalBytes: 140,
     eof: false,
   );
   (String, int)? olderArgs;
-  (int?, int?)? memberArgs;
-  (BodyRef, int, int)? bodyArgs;
+  (int?, int?, String?, int)? memberArgs;
+  (String, String, int, int)? bodyArgs;
+  Completer<ResourceWindow>? resourceGate;
   @override
   Future<TimelinePatch> loadOlder({
     required String cursor,
@@ -55,21 +72,26 @@ final class _QueryFeed extends TestConversationFeed {
   }
 
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
+    String? cursor,
+    int limit = 32,
   }) async {
-    memberArgs = (afterSeq, beforeSeq);
-    return members;
+    memberArgs = (afterSeq, beforeSeq, cursor, limit);
+    return WorkGroupMemberPage(members: members, next: cursor);
   }
 
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
   }) async {
-    bodyArgs = (reference, offset, maxBytes);
+    bodyArgs = (threadId, resourceId, offset, maxBytes);
+    final gate = resourceGate;
+    if (gate != null) return gate.future;
     return window;
   }
 }
@@ -125,7 +147,6 @@ void main() {
           status: 'running',
           summary: 'pwd',
           payloadJson: '{}',
-          bodies: const [],
           execution: execution,
         );
 
@@ -359,7 +380,6 @@ void main() {
           status: 'completed',
           summary: 'cargo test',
           payloadJson: '{}',
-          bodies: const [],
           startedAtMs: 10,
           finishedAtMs: 25,
         ).finishedAtMs,
@@ -412,17 +432,50 @@ void main() {
       same(raw.older),
     );
     expect(
-      await handle.loadWorkGroupMembers(afterSeq: 3, beforeSeq: 20),
-      same(raw.members),
+      (await handle.loadWorkGroupMembers(
+        afterSeq: 3,
+        beforeSeq: 20,
+        cursor: "member-cursor",
+        limit: 4,
+      )).members,
+      raw.members,
     );
     expect(
-      await handle.readBodyWindow(reference: body, offset: 4, maxBytes: 2),
+      await handle.readResourceWindow(
+        threadId: 'thread',
+        resourceId: body.resourceId,
+        offset: 4,
+        maxBytes: 2,
+      ),
       same(raw.window),
     );
+    expect(
+      await handle.readWorkMemberDetail(reference: 'reasoning-ref'),
+      same(raw.detail),
+    );
+    expect(raw.detailArgs, ('reasoning-ref', null));
     expect(raw.olderArgs, ('opaque-before', 9));
-    expect(raw.memberArgs, (3, 20));
-    expect(raw.bodyArgs, (body, 4, 2));
+    expect(raw.memberArgs, (3, 20, 'member-cursor', 4));
+    expect(raw.bodyArgs, ('thread', body.resourceId, 4, 2));
     expect(fixture.repository.sessionState('thread')!.meta, same(before));
+  });
+
+  test('thread resource reads survive feed close admission', () async {
+    final fixture = _Fixture();
+    final raw = _QueryFeed();
+    final gate = raw.resourceGate = Completer<ResourceWindow>();
+    fixture.transport.feedFactory = (_, _) => raw;
+    final handle = await fixture.repository.openConversationFeed('thread');
+    final pending = handle.readResourceWindow(
+      threadId: 'thread',
+      resourceId: body.resourceId,
+      offset: 4,
+      maxBytes: 2,
+    );
+    handle.requestClose();
+    gate.complete(raw.window);
+    expect(await pending, same(raw.window));
+    expect(raw.bodyArgs, ('thread', body.resourceId, 4, 2));
   });
 
   test('session details stay on the same feed, propagate failures and reject retirement', () async {

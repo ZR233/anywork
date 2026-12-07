@@ -249,6 +249,9 @@ AcpAccountSettingsView _acpAccountFromFrb(frb.BridgeAcpAccountSettings value) =>
       command: value.command,
       args: List.unmodifiable(value.args),
       env: Map.unmodifiable(value.env),
+      billingPolicy: value.billingPolicy == null
+          ? null
+          : billingPolicyFromFrb(value.billingPolicy!),
       documentRevision: value.documentRevision,
       connectionRevision: value.connectionRevision.toInt(),
     );
@@ -264,6 +267,13 @@ frb.BridgeAcpAccountUpdate _acpAccountUpdateToFrb(AcpAccountUpdateView value) =>
       args: value.args,
       env: value.env,
       enabled: value.enabled,
+      billingPolicy: switch (value.billingPolicy) {
+        null => null,
+        (value: null) => const frb.BridgeAcpBillingPolicyUpdate.clear(),
+        (value: final policy?) => frb.BridgeAcpBillingPolicyUpdate.set_(
+          policy: billingPolicyToFrb(policy),
+        ),
+      },
     );
 
 AcpAuthAccountView _acpAuthAccountFromFrb(frb.BridgeAcpAuthAccount value) =>

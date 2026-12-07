@@ -238,7 +238,7 @@ pub(super) fn run(
                 "restoring the moved child changed its actual files/HEAD/registration/ref",
             )?;
             let retry_label = format!("{label}-terminal-retry");
-            let arguments = json!({"target":child.spawn.agent_id});
+            let arguments = json!({"target":child.spawn.agent_id,"skipEvaluation":true});
             // Flow alone resolves background completion. Its expected failure is
             // accepted only after independently verifying the exact Failed task,
             // complete typed outcome and the specific terminal replacement cause.
@@ -449,7 +449,11 @@ fn successful_text(flow: &Flow<'_>, label: &str, id: &str) -> Result<String> {
     let call_id = format!("{}-{label}", flow.prefix);
     let (index, output) = flow
         .request
-        .tool_call_output(&call_id, "close_agent", &json!({"target":id}))?
+        .tool_call_output(
+            &call_id,
+            "close_agent",
+            &json!({"target":id,"skipEvaluation":true}),
+        )?
         .context("NotPresent close lost actual call output")?;
     match output {
         ToolCallOutput::Immediate(text) => Ok(text),

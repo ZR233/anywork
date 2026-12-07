@@ -1,18 +1,21 @@
 part of 'studio_api.dart';
 
-frb_attachment_types.BridgeStudioPromptInput _bridgePromptInput(
+Future<frb_attachment_types.BridgeStudioPromptInput> _bridgePromptInput(
   StudioPromptInput input,
-) {
+) async {
   return frb_attachment_types.BridgeStudioPromptInput(
     inputId: input.inputId,
     text: input.text,
-    attachments: input.attachments.map(_bridgeAttachment).toList(),
+    attachments: await Future.wait(input.attachments.map(_bridgeAttachment)),
   );
 }
 
-frb_attachment_types.BridgeComposerAttachmentSource _bridgeAttachment(
+Future<frb_attachment_types.BridgeComposerAttachmentSource> _bridgeAttachment(
   AttachmentRef ref,
-) => switch (ref.source) {
+) => _bridgeAttachmentSource(ref.source);
+
+Future<frb_attachment_types.BridgeComposerAttachmentSource>
+_bridgeAttachmentSource(AttachmentSource source) async => switch (source) {
   LocalFileAttachmentSource(:final path, :final securityBookmark) =>
     frb_attachment_types.BridgeComposerAttachmentSource.localFile(
       path: path,
@@ -22,6 +25,11 @@ frb_attachment_types.BridgeComposerAttachmentSource _bridgeAttachment(
     frb_attachment_types.BridgeComposerAttachmentSource.bytes(
       filename: filename,
       bytes: bytes,
+    ),
+  SavedDraftAttachmentSource(:final filename, :final read) =>
+    frb_attachment_types.BridgeComposerAttachmentSource.bytes(
+      filename: filename,
+      bytes: await read(),
     ),
   RemoteUrlAttachmentSource(:final url, :final filename) =>
     frb_attachment_types.BridgeComposerAttachmentSource.remoteUrl(
@@ -50,7 +58,8 @@ abstract class _FrbRawResource implements ClientResource {
   Future<void> closeChildren() async {}
   Future<void> closeDart() async {}
 
-  /// Native reads are admitted only while open, before and after the await.
+  /// Handle-scoped operations are admitted only while open, before and after
+  /// the await. Thread-scoped FRB operations do not use this guard.
   void _checkOpen() {
     if (stopping) throw _conversationClosedFailure;
   }
@@ -363,13 +372,15 @@ final class _FrbAccountDomainObservation
 
 /// Adapts native ports with independently injected content and progress owners.
 class FrbStudioTransport
+    with _FrbSessionDraftTransport
     implements
         StudioTransport,
         AccountFeedPort,
         AccountConfigurationPort,
         AccountModelsPort,
         AccountUsagePort,
-        AcpPort {
+        AcpPort,
+        CostLedgerPort {
   FrbStudioTransport({
     required this.runtime,
     required this.contentScope,
@@ -379,6 +390,56 @@ class FrbStudioTransport
   final FrbRuntimeOwner runtime;
   final ClientScope contentScope;
   final ClientScope progressScope;
+
+  @override
+  Future<CostLedgerProjection> readCostLedger(CostLedgerQuery query) async {
+    await _ensureReady();
+    final projection = await _bridgeCall(
+      () => frb.queryUsageCosts(
+        scope: switch (query.sessionId) {
+          final id? => frb.BridgeCostScope.session(sessionId: id),
+          null => const frb.BridgeCostScope.global(),
+        },
+        timeRange: query.startUtc == null
+            ? null
+            : frb.BridgeCostTimeRange(
+                startUtc: PlatformInt64Util.from(query.startUtc!),
+                endUtc: PlatformInt64Util.from(query.endUtc!),
+              ),
+        groupBy: frb.BridgeCostGroupBy.values.byName(query.groupBy.name),
+      ),
+    );
+    return (
+      revision: projection.revision,
+      costs: costSummaryFromFrb(projection.costs),
+      health: healthFromFrb(projection.health),
+      groups: [
+        for (final group in projection.groups)
+          (
+            id: switch (group.key) {
+              frb.BridgeCostGroupKey_Agent(:final agent) =>
+                '${agent.sessionId} / ${agent.agentId}',
+              frb.BridgeCostGroupKey_Account(:final accountId) => accountId,
+              frb.BridgeCostGroupKey_Model(:final modelId) => modelId,
+              frb.BridgeCostGroupKey_Purpose(:final purpose) => purpose,
+              frb.BridgeCostGroupKey_Day() ||
+              frb.BridgeCostGroupKey_Unattributed() => null,
+            },
+            utcDay: switch (group.key) {
+              frb.BridgeCostGroupKey_Day(:final utcDay) => utcDay.toInt(),
+              _ => null,
+            },
+            agent: switch (group.key) {
+              frb.BridgeCostGroupKey_Agent(:final agent) => agentKeyFromFrb(
+                agent,
+              ),
+              _ => null,
+            },
+            costs: costSummaryFromFrb(group.costs),
+          ),
+      ],
+    );
+  }
 
   @override
   Future<RecoveryStateSnapshot> retryRecovery() async {
@@ -631,6 +692,7 @@ class FrbStudioTransport
     (catalog) => catalog.isUsable,
   );
 
+  @override
   Future<void> _ensureReady() async {
     await runtime.ensureReady();
     if (runtime._closing) throw const ClientResourceClosed();
@@ -972,6 +1034,8 @@ class FrbStudioTransport
           },
           threadIds: query.threadIds,
           excludedThreadIds: query.excludedThreadIds,
+          groupByWorkspace: query.groupByWorkspace,
+          pinnedWorkspaceIds: query.pinnedWorkspaceIds,
         ),
         window: frb_directory_types.BridgeThreadDirectoryWindow(
           before: window.before,
@@ -1197,7 +1261,7 @@ class FrbStudioTransport
       await for (final event in frb.startNewThread(
         request: frb.BridgeStartNewThreadRequest(
           workspaceId: workspaceId,
-          input: _bridgePromptInput(input),
+          input: await _bridgePromptInput(input),
           mode: mode.id,
           accountId: route.accountId,
           modelId: route.modelId,
@@ -1760,7 +1824,7 @@ class FrbStudioTransport
     );
     return _publishRaw(entry, (raw) {
       raw.bind(entry);
-      return FrbConversationFeedHandle._(entry, raw);
+      return FrbConversationFeedHandle._(entry, raw, _ensureReady);
     });
   }
 
@@ -1772,9 +1836,9 @@ class FrbStudioTransport
   }) async {
     await _ensureReady();
     final response = await _bridgeCall(
-      () => frb.submitPrompt(
+      () async => frb.submitPrompt(
         threadId: threadId,
-        input: _bridgePromptInput(input),
+        input: await _bridgePromptInput(input),
         expectedModelRouteRevision: BigInt.from(expectedModelRouteRevision),
       ),
     );
@@ -1912,9 +1976,9 @@ class FrbStudioTransport
               name: command.name,
               baseUrl: command.baseUrl,
               secret: _secretInput(command.secret),
-              initialBillingKind: command.initialBillingKind == null
+              initialBillingPolicy: command.initialBillingPolicy == null
                   ? null
-                  : _billingKindToFrb(command.initialBillingKind!),
+                  : billingPolicyToFrb(command.initialBillingPolicy!),
               customModels: command.customModels
                   .map(_manualModelInput)
                   .toList(),
@@ -1998,20 +2062,20 @@ class FrbStudioTransport
   }
 
   @override
-  Future<SettingsCommandReply> setAccountBillingKind(
+  Future<SettingsCommandReply> setAccountBillingPolicy(
     String accountId,
-    BillingKind? billingKind, {
+    BillingPolicy? billingPolicy, {
     required OperationId operationId,
   }) async {
     await _ensureReady();
     return _settingsCommandReplyFromFrb(
       await _bridgeCall(
-        () => frb.setAccountBillingKind(
+        () => frb.setAccountBillingPolicy(
           operationId: operationId.value,
           accountId: accountId,
-          billingKind: billingKind == null
+          billingPolicy: billingPolicy == null
               ? null
-              : _billingKindToFrb(billingKind),
+              : billingPolicyToFrb(billingPolicy),
         ),
       ),
     );

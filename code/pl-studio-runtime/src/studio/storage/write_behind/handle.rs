@@ -105,7 +105,15 @@ impl ThreadWriteBehindWriter {
     }
 
     pub(in crate::studio) fn state_snapshot(&self) -> PersistenceStateSnapshot {
-        self.shared.state.borrow().clone()
+        self.with_state_snapshot(Clone::clone)
+    }
+
+    /// Keep the directory writer's publication stable while capturing dependent health facts.
+    pub(in crate::studio) fn with_state_snapshot<T>(
+        &self,
+        read: impl FnOnce(&PersistenceStateSnapshot) -> T,
+    ) -> T {
+        read(&self.shared.state.borrow())
     }
 
     pub(in crate::studio) fn subscribe_state(&self) -> watch::Receiver<PersistenceStateSnapshot> {

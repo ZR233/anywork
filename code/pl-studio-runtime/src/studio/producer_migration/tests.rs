@@ -36,7 +36,7 @@ fn auxiliary_billing_v1_converts_account_identity_and_keeps_frozen_facts() {
             .unwrap();
     let payload = normalize(&payload).unwrap().unwrap();
     let receipt: AuxiliaryBillingReceipt = serde_json::from_str(payload.content()).unwrap();
-    let record = &receipt.billing;
+    let record = &receipt._billing;
     assert_eq!(record.account_id, "deepseek");
     assert_eq!(record.account_display_name.as_deref(), Some("DeepSeek"));
     // 配置模型只来自冻结观察；旧 `model`（发送模型）不得冒充。
@@ -50,13 +50,15 @@ fn auxiliary_billing_v1_converts_account_identity_and_keeps_frozen_facts() {
         Some(crate::PromptPrefixChangedReason::AccountChanged)
     );
     assert_eq!(record.accounting.usage.output_tokens, Some(20));
-    let cost = record
-        .accounting
-        .estimated_costs()
-        .into_iter()
-        .next()
-        .unwrap();
-    assert_eq!(cost.amount, 1.5);
+    assert!(record.legacy_accounting.is_some());
+    assert!(matches!(
+        record.accounting.costs.standard.value,
+        pl_model::model::CostValue::Unknown { .. }
+    ));
+    assert!(matches!(
+        record.accounting.costs.actual.value,
+        pl_model::model::CostValue::Unknown { .. }
+    ));
 }
 
 #[test]
@@ -78,7 +80,7 @@ fn auxiliary_billing_v1_without_observation_keeps_configured_model_unknown() {
         any_agent::context::OpaquePayload::new("pl.studio.auxiliary-billing", 1, legacy).unwrap();
     let payload = normalize(&payload).unwrap().unwrap();
     let receipt: AuxiliaryBillingReceipt = serde_json::from_str(payload.content()).unwrap();
-    let record = &receipt.billing;
+    let record = &receipt._billing;
     assert!(
         record.model_id.is_none(),
         "sent model never becomes configured"
@@ -129,7 +131,14 @@ fn compaction_receipt_v1_converts_legacy_binding_into_current_account_semantics(
     assert_eq!(receipt.requested_service_tier, None);
     assert_eq!(receipt.context_window, Some(128_000));
     assert_eq!(receipt.accounting.usage.output_tokens, Some(2));
-    assert_eq!(receipt.accounting.estimated_costs()[0].amount, 0.25);
+    assert!(matches!(
+        receipt.accounting.costs.standard.value,
+        pl_model::model::CostValue::Unknown { .. }
+    ));
+    assert!(matches!(
+        receipt.accounting.costs.actual.value,
+        pl_model::model::CostValue::Unknown { .. }
+    ));
 }
 
 #[test]

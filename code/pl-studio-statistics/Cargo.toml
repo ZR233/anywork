@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+num-bigint = { workspace = true }
+pl-model-types = { workspace = true }
 pl-protocol = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }

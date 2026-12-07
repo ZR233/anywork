@@ -1,4 +1,4 @@
-import 'dart:ui' show CheckedState;
+import 'dart:ui' show CheckedState, PointerDeviceKind;
 
 import 'package:anywork/src/features/conversation/interactions/state/interaction_payload.dart';
 import 'package:anywork/src/features/conversation/interactions/views/user_input_view.dart';
@@ -13,6 +13,7 @@ void main() {
   testWidgets('custom answers survive navigation and submit with choices', (
     tester,
   ) async {
+    final clipboard = _recordClipboard();
     UserInputResolutionCommand? submitted;
     await tester.pumpWidget(
       MaterialApp(
@@ -30,22 +31,26 @@ void main() {
                 UserQuestionView(
                   id: 'choices',
                   header: 'Choose',
-                  question: '',
-                  isSecret: false,
+                  question: '**Which choice?**\n\nPublic details',
+
                   options: [
-                    UserQuestionOptionView(label: 'Alpha', description: ''),
+                    UserQuestionOptionView(
+                      label: 'Alpha',
+                      description: 'First choice',
+                    ),
                   ],
                 ),
                 UserQuestionView(
-                  id: 'secret',
-                  header: 'Enter a secret',
+                  id: 'label',
+                  header: 'Release label',
                   question: '',
-                  isSecret: true,
+
                   options: [],
                 ),
               ],
             ),
             enabled: true,
+            error: 'Submission failed',
             onSubmit: (value) => submitted = value,
           ),
         ),
@@ -53,33 +58,69 @@ void main() {
     );
 
     final custom = find.byKey(StudioDriverKeys.userInputFirstText);
-    final secret = find.byKey(StudioDriverKeys.userInputText('secret'));
+    final label = find.byKey(StudioDriverKeys.userInputText('label'));
     final next = find.byKey(StudioDriverKeys.userInputSubmit);
     expect(custom, findsOneWidget);
     await tester.tap(find.text('Alpha'));
+    expect(find.text('Which choice?', findRichText: true), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Public details', findRichText: true)).dy,
+      greaterThan(
+        tester.getTopLeft(find.text('Which choice?', findRichText: true)).dy,
+      ),
+    );
+    final selection = tester.state<SelectableRegionState>(
+      find.byType(SelectableRegion),
+    );
+    selection.selectAll(SelectionChangedCause.keyboard);
+    await tester.pump();
+    selection.contextMenuButtonItems
+        .firstWhere((item) => item.type == ContextMenuButtonType.copy)
+        .onPressed!();
+    await tester.pump();
+    expect(clipboard.single, contains('Choose'));
+    expect(clipboard.single, contains('Which choice?'));
+    expect(clipboard.single, contains('Public details'));
+    expect(clipboard.single, contains('First choice'));
+    expect(clipboard.single, contains('Submission failed'));
     await tester.enterText(custom, '  Another answer  ');
+    await tester.tap(find.byTooltip('Copy question'));
+    await tester.pump();
+    expect(
+      clipboard.last,
+      'Choose\n**Which choice?**\n\nPublic details\n- Alpha — First choice',
+    );
+    expect(find.byTooltip('Copied'), findsOneWidget);
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1500));
+    expect(find.byTooltip('Copy question'), findsOneWidget);
     await tester.tap(next);
     await tester.pump();
-    expect(tester.widget<TextField>(secret).obscureText, isTrue);
-    await tester.enterText(secret, 'secret value');
+    expect(tester.widget<TextField>(label).obscureText, isFalse);
+    await tester.enterText(label, 'release label');
+    await tester.tap(find.byTooltip('Copy question'));
+    await tester.pump();
+    expect(clipboard.last, 'Release label');
     await tester.tap(find.widgetWithIcon(TextButton, Icons.chevron_left));
     await tester.pump();
     expect(find.text('  Another answer  '), findsOneWidget);
     await tester.tap(next);
     await tester.pump();
     await tester.tap(next);
+    await tester.pump();
 
     expect(submitted!.answers.map((answer) => answer.questionId), [
       'choices',
-      'secret',
+      'label',
     ]);
     expect(submitted!.answers[0].answers, ['Alpha', 'Another answer']);
-    expect(submitted!.answers[1].answers, ['secret value']);
+    expect(submitted!.answers[1].answers, ['release label']);
   });
 
   testWidgets(
     'question choices support multiple answers and keyboard toggling',
     (tester) async {
+      final clipboard = _recordClipboard();
       // testWidgets enables semantics and owns the handle's full lifetime.
       UserInputResolutionCommand? submitted;
       await tester.pumpWidget(
@@ -99,7 +140,7 @@ void main() {
                     id: 'choices',
                     header: 'Choose',
                     question: '',
-                    isSecret: false,
+
                     options: [
                       UserQuestionOptionView(label: 'Alpha', description: ''),
                       UserQuestionOptionView(label: 'Beta', description: ''),
@@ -117,8 +158,7 @@ void main() {
       await tester.tap(find.text('Beta'));
       await tester.pump();
       expect(
-        // CheckboxListTile exposes one merged node. Read its effective data,
-        // including the child Checkbox's checked state, not its own flags.
+        // The text and checked state must be exposed by one merged node.
         tester
             .getSemantics(find.text('Alpha'))
             .getSemanticsData()
@@ -129,6 +169,31 @@ void main() {
       await tester.tap(find.byKey(StudioDriverKeys.userInputSubmit));
       expect(submitted!.answers.single.questionId, 'choices');
       expect(submitted!.answers.single.answers, ['Alpha', 'Beta']);
+
+      final alpha = tester.getRect(find.text('Alpha'));
+      final mouse = await tester.startGesture(
+        alpha.centerLeft + const Offset(1, 0),
+        kind: PointerDeviceKind.mouse,
+      );
+      await mouse.moveTo(alpha.centerRight - const Offset(1, 0));
+      await mouse.up();
+      await tester.pump();
+      final selection = tester.state<SelectableRegionState>(
+        find.byType(SelectableRegion),
+      );
+      selection.contextMenuButtonItems
+          .firstWhere((item) => item.type == ContextMenuButtonType.copy)
+          .onPressed!();
+      await tester.pump();
+      expect(clipboard.single, 'Alpha');
+      expect(
+        tester
+            .getSemantics(find.text('Alpha'))
+            .getSemanticsData()
+            .flagsCollection
+            .isChecked,
+        CheckedState.isTrue,
+      );
 
       Focus.of(tester.element(find.text('Alpha'))).requestFocus();
       await tester.pump();
@@ -158,6 +223,7 @@ void main() {
   testWidgets(
     'fallback answer freezes while unavailable and retains its draft',
     (tester) async {
+      final clipboard = _recordClipboard();
       UserInputResolutionCommand? submitted;
       Widget host({required bool enabled}) => MaterialApp(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -165,7 +231,7 @@ void main() {
         home: Scaffold(
           body: UserInputView(
             payload: const InteractionPayloadSnapshot(
-              rawBody: 'Provide a value',
+              rawBody: '  Provide a value  ',
               summary: '',
               toolName: '',
               formattedArguments: '',
@@ -173,6 +239,7 @@ void main() {
               questions: [],
             ),
             enabled: enabled,
+            error: 'Try again',
             onSubmit: (value) => submitted = value,
           ),
         ),
@@ -181,7 +248,20 @@ void main() {
       final input = find.byKey(StudioDriverKeys.fallbackUserInput);
       final submit = find.byKey(StudioDriverKeys.fallbackUserInputSubmit);
       await tester.pumpWidget(host(enabled: true));
+      final selection = tester.state<SelectableRegionState>(
+        find.byType(SelectableRegion),
+      );
+      selection.selectAll(SelectionChangedCause.keyboard);
+      await tester.pump();
+      selection.contextMenuButtonItems
+          .firstWhere((item) => item.type == ContextMenuButtonType.copy)
+          .onPressed!();
+      await tester.pump();
+      expect(clipboard.single, contains('Try again'));
       await tester.enterText(input, 'retained answer');
+      await tester.tap(find.byTooltip('Copy question'));
+      await tester.pump();
+      expect(clipboard.last, 'Provide a value');
       await tester.pumpWidget(host(enabled: false));
       expect(tester.widget<TextField>(input).enabled, isFalse);
       expect(
@@ -197,4 +277,20 @@ void main() {
       expect(submitted!.answers.single.answers, ['retained answer']);
     },
   );
+}
+
+List<String> _recordClipboard() {
+  final writes = <String>[];
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'Clipboard.setData') {
+      writes.add((call.arguments as Map)['text'] as String);
+    }
+    return null;
+  });
+  addTearDown(
+    () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+  );
+  return writes;
 }

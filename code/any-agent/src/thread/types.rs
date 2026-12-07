@@ -527,13 +527,6 @@ pub struct ThreadSnapshot {
 }
 
 /// One frozen monetary contribution in a [`UsageSummary`].
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UsageCost {
-    pub currency: String,
-    pub amount: f64,
-}
-
 /// Constant-size, idempotently-updated cumulative model accounting for one Thread.
 ///
 /// Every field is an absolute total, never a delta, and `applied_sequence` records the highest
@@ -555,13 +548,69 @@ pub struct UsageSummary {
     pub pricing: UsagePricingSummary,
 }
 
-/// Products may enrich the common token reducer with frozen monetary contributions.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Independent exact monetary projections. Values from different dimensions are never added.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsagePricingSummary {
+    /// Old single-dimensional summary bytes; never folded into either dimension.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_unclassified: Option<String>,
+    pub standard: UsageCostSummary,
+    pub actual: UsageCostSummary,
+}
+
+/// Known contributions remain available even when some calls have unknown costs.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCostSummary {
     pub incomplete: bool,
-    pub estimated_costs: Vec<UsageCost>,
-    pub estimated_cache_savings: Vec<UsageCost>,
+    pub known_calls: u64,
+    pub unknown_calls: u64,
+    pub zero_calls: u64,
+    pub estimated_costs: Vec<pl_model_types::model::Money>,
+    pub confirmed_costs: Vec<pl_model_types::model::Money>,
+    pub cache_savings: Vec<pl_model_types::model::Money>,
+}
+
+impl<'de> serde::Deserialize<'de> for UsagePricingSummary {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Current {
+            standard: UsageCostSummary,
+            actual: UsageCostSummary,
+            #[serde(default)]
+            legacy_unclassified: Option<String>,
+        }
+        if let Ok(current) = serde_json::from_str::<Current>(raw.get()) {
+            return Ok(Self {
+                standard: current.standard,
+                actual: current.actual,
+                legacy_unclassified: current.legacy_unclassified,
+            });
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Legacy {
+            incomplete: bool,
+            estimated_costs: Vec<serde_json::Value>,
+            estimated_cache_savings: Vec<serde_json::Value>,
+        }
+        let legacy: Legacy = serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
+        let mut summary = Self {
+            legacy_unclassified: Some(raw.get().to_owned()),
+            ..Self::default()
+        };
+        if legacy.incomplete
+            || !legacy.estimated_costs.is_empty()
+            || !legacy.estimated_cache_savings.is_empty()
+        {
+            summary.standard.incomplete = true;
+            summary.actual.incomplete = true;
+        }
+        Ok(summary)
+    }
 }
 
 impl ThreadSnapshot {
@@ -1352,6 +1401,19 @@ pub enum ToolOutcome {
     Failed(Arc<crate::tool::opaque::ToolError>),
 }
 
+impl ToolOutcome {
+    pub fn diagnostic(&self) -> Option<pl_agent_tool::ToolDiagnostic> {
+        let error = match self {
+            Self::Succeeded => return None,
+            Self::Failed(error) => return Some(error.diagnostic()),
+            Self::Cancelled => ThreadError::Cancelled,
+            Self::TimedOut => ThreadError::TaskTimedOut,
+            Self::Interrupted => ThreadError::TaskInterrupted,
+        };
+        Some(error.tool_diagnostic())
+    }
+}
+
 /// One execution's terminal fact after the Thread owner committed its delivery.
 #[derive(Debug)]
 pub struct ToolCompletion {
@@ -1447,10 +1509,10 @@ pub enum TurnState {
 #[serde(rename_all = "camelCase")]
 pub struct TurnRecord {
     /// Measured execution time; interrupted recovery may have no final duration.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<u64>,
     /// Input whose execution opened this Turn, including attempts that fail before model admission.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_id: Option<String>,
     pub turn_id: String,
     pub state: TurnState,
@@ -1665,7 +1727,7 @@ pub enum ThreadError {
 
 impl ThreadError {
     /// Stable model-facing error code for Native controls and process capabilities.
-    pub fn control_error_code(&self) -> &'static str {
+    pub fn control_error_code(&self) -> &str {
         match self {
             Self::TaskNotFound { .. } => "not_found",
             Self::TaskAccessDenied | Self::TaskAccessExpired | Self::ToolPermissionRevoked => {
@@ -1694,6 +1756,13 @@ impl ThreadError {
             Self::StoragePressure => "capacity_unavailable",
             Self::Tool(error) => error.control_error_code(),
             _ => "execution_failed",
+        }
+    }
+
+    pub fn tool_diagnostic(&self) -> pl_agent_tool::ToolDiagnostic {
+        match self {
+            Self::Tool(error) => error.diagnostic(),
+            _ => pl_agent_tool::ToolDiagnostic::new(self.control_error_code(), self.to_string()),
         }
     }
 

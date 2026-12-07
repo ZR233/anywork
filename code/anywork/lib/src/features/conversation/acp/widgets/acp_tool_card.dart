@@ -11,6 +11,7 @@ class AcpToolCard extends StatelessWidget {
     super.key,
     required this.item,
     this.initiallyExpanded = false,
+    this.workGroupMember = false,
     this.isSafeLink,
     this.onOpenLink,
     this.imageBuilder,
@@ -19,6 +20,7 @@ class AcpToolCard extends StatelessWidget {
 
   final AcpTimelineToolCallItem item;
   final bool initiallyExpanded;
+  final bool workGroupMember;
   final bool Function(String url)? isSafeLink;
   final ValueChanged<String>? onOpenLink;
   final AcpImageWidgetBuilder? imageBuilder;
@@ -50,6 +52,7 @@ class AcpToolCard extends StatelessWidget {
             ],
       child: TimelineToolItemView(
         item: item.tool,
+        workGroupMember: workGroupMember,
         initiallyExpanded: initiallyExpanded || item.diffs.isNotEmpty,
       ),
     );

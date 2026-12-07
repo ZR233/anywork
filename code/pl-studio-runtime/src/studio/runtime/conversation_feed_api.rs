@@ -14,6 +14,62 @@ use crate::timeline::{ConversationFeed, SessionMetaLayer, SessionMetaSnapshot};
 mod tests;
 
 impl StudioRuntime {
+    /// Read a committed visible resource or an owned attachment without opening a feed.
+    pub async fn read_resource_window(
+        &self,
+        thread_id: &str,
+        resource_id: &str,
+        offset: u64,
+        max_bytes: u32,
+    ) -> std::result::Result<crate::resource_store::ResourceWindow, crate::StudioError> {
+        use crate::{StudioError, StudioErrorCode};
+        fn public_error(error: anyhow::Error) -> StudioError {
+            error.downcast::<StudioError>().unwrap_or_else(|_| {
+                StudioError::new(
+                    StudioErrorCode::Internal,
+                    "Could not read thread resource",
+                    false,
+                )
+            })
+        }
+        let thread = self
+            .read_protocol_thread(thread_id)
+            .await
+            .map_err(public_error)?;
+        self.check_thread_read_access(&thread)
+            .map_err(public_error)?;
+        let reader = match self.store.open_committed_history_reader(thread_id).await {
+            Ok(reader) => Some(reader),
+            Err(error)
+                if error
+                    .downcast_ref::<StudioError>()
+                    .is_some_and(|error| error.code == StudioErrorCode::NotFound) =>
+            {
+                None
+            }
+            Err(error) => return Err(public_error(error)),
+        };
+        let resolved = crate::timeline::TimelineDataLayer::resolve_resource(
+            &self.store,
+            &self.sessions.downgrade(),
+            reader.as_ref(),
+            thread_id,
+            resource_id,
+        )
+        .await;
+        let result = match resolved {
+            Ok((resources, reference)) => resources
+                .read_range(&reference, offset, max_bytes as usize)
+                .await
+                .map_err(crate::timeline::resource_read_error),
+            Err(error) => Err(error),
+        };
+        if let Some(reader) = reader {
+            reader.close().await;
+        }
+        result
+    }
+
     /// Opens a product conversation and first runs storage maintenance for saved history when
     /// needed. This can upgrade an existing database without starting Thread execution.
     pub async fn open_conversation_feed_with_maintenance(
@@ -71,11 +127,13 @@ impl StudioRuntime {
             }
         };
         let feed = ConversationFeed::open(
+            self.store.clone(),
             thread_id,
             reader,
             bus_rx,
             initial_meta,
             initial_limit.max(1),
+            self.sessions.downgrade(),
         )
         .await?;
         slot.register_feed(feed.close_handle());
@@ -202,7 +260,12 @@ impl StudioRuntime {
             if let Some(entry) = turns_page.entries.first()
                 && let HistoryBusinessRowHead::Turn(head) = &entry.head
                 && head.detail_event_id.is_some()
-                && let Ok(turn) = crate::studio::runtime::history_turn(reader, head.clone()).await
+                && let Ok(turn) = crate::studio::runtime::history_turn(
+                    reader,
+                    &self.store.session_resources(&thread.id)?,
+                    head.clone(),
+                )
+                .await
             {
                 meta.last_turn = Some(turn);
             }

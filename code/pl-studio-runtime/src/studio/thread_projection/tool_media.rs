@@ -10,15 +10,12 @@
 //! 图片，因此没有图片输入能力的 prepared 模型同样能在时间线上展示该图片
 //! （见 design/06 §6.13）。
 use super::ProjectionError;
-use crate::resource_store::FileResourceStore;
 use crate::{AttachmentModality, ThreadAttachment};
 use any_agent::{
-    context::{ContextContent, ResourceReader, ResourceReference},
+    context::{ContextContent, ResourceReference},
     thread::ToolDelivery,
     tool::opaque::ToolError,
 };
-use anyhow::Context;
-use tokio_util::sync::CancellationToken;
 
 /// One archived media variant referenced by a persisted tool delivery.
 #[derive(Debug, Clone)]
@@ -32,6 +29,7 @@ impl ArchivedToolMedia {
     fn into_attachment(self) -> ThreadAttachment {
         ThreadAttachment {
             id: self.reference.id().to_owned(),
+            resource_ref: Some(self.reference.clone()),
             modality: self.modality,
             media_type: self.reference.media_type().to_owned(),
             filename: self.filename,
@@ -66,10 +64,15 @@ pub(crate) fn resource_references(
             ContextContent::Text { .. } | ContextContent::Opaque { .. } => {}
         }
     }
-    references.extend(
-        pl_tool::exec::saved_command_resources(delivery.output.details())
-            .map_err(ProjectionError::ToolMedia)?,
-    );
+    if matches!(
+        delivery.tool_id.as_str(),
+        pl_tool::exec::TOOL_EXEC | "exec_command"
+    ) {
+        references.extend(
+            pl_tool::exec::saved_command_resources(delivery.output.details())
+                .map_err(ProjectionError::ToolMedia)?,
+        );
+    }
     Ok(references)
 }
 
@@ -91,9 +94,10 @@ fn rejected(message: &str) -> ProjectionError {
 /// an already delivered attachment is not duplicated; one that names the same identity with a
 /// different reference or modality contradicts the delivered fact and is rejected.
 fn archived_media(delivery: &ToolDelivery) -> Result<Vec<ArchivedToolMedia>, ProjectionError> {
-    if let Some(receipt) =
-        pl_tool::file_display::saved_file_display_receipt(delivery.output.details())
-            .map_err(ProjectionError::ToolMedia)?
+    if delivery.tool_id == pl_tool::file_display::TOOL_SHOW_FILES
+        && let Some(receipt) =
+            pl_tool::file_display::saved_file_display_receipt(delivery.output.details())
+                .map_err(ProjectionError::ToolMedia)?
     {
         // Preserve every selected entry, even when several entries share one resource.
         return Ok(receipt
@@ -193,68 +197,39 @@ pub(crate) fn delivery_attachments(
 /// Returns the archived reference this Thread persisted for `attachment_id`.
 ///
 /// Only a reference recorded inside the Thread's own committed delivery context authorizes a
-/// read: a resource id prefix, a digest, or Thread accessibility alone never does. Every
-/// delivery is scanned so an id reused with a different reference or modality is rejected
+/// read: a resource id prefix or Thread accessibility alone never does. Every
+/// delivery is scanned so an id reused with a different byte count is rejected
 /// instead of resolving to whichever fact appeared first.
 ///
 /// # Errors
 /// Rejects a corrupt persisted media projection or a contradictory archived fact for one id.
-fn persisted_reference(
+pub(crate) fn persisted_reference(
     deliveries: &[ToolDelivery],
     attachment_id: &str,
 ) -> Result<Option<ResourceReference>, ProjectionError> {
-    let mut resolved: Option<(ResourceReference, AttachmentModality)> = None;
-    let mut modality_conflict = false;
+    let mut resolved: Option<ResourceReference> = None;
     for delivery in deliveries {
         for media in archived_media(delivery)? {
             if media.reference.id() != attachment_id {
                 continue;
             }
             match &resolved {
-                None => resolved = Some((media.reference, media.modality)),
-                Some((reference, modality)) => {
-                    if reference != &media.reference {
+                None => resolved = Some(media.reference),
+                Some(reference) => {
+                    if !reference.same_material(&media.reference) {
                         return Err(rejected("archived resource facts conflict"));
                     }
-                    modality_conflict |= modality != &media.modality;
                 }
             }
         }
     }
-    if modality_conflict {
-        return Err(rejected(
-            "conflicting archived tool media share one attachment id",
-        ));
-    }
-    Ok(resolved.map(|(reference, _)| reference))
-}
-
-/// Reads archived bytes only after proving this Thread itself persisted the reference.
-///
-/// A resource id prefix, digest, or Thread accessibility never authorizes a read; an unknown,
-/// unreferenced, corrupt, or missing resource fails instead of re-reading a workspace path.
-///
-/// # Errors
-/// Returns `None` without resident proof. Rejects corrupt media facts and unavailable or
-/// integrity-failing bytes.
-pub(crate) async fn read_persisted_media(
-    store: &FileResourceStore,
-    deliveries: &[ToolDelivery],
-    attachment_id: &str,
-) -> anyhow::Result<Option<Vec<u8>>> {
-    let Some(reference) = persisted_reference(deliveries, attachment_id)? else {
-        return Ok(None);
-    };
-    let bytes = store
-        .read(reference, CancellationToken::new())
-        .await
-        .with_context(|| format!("archived tool media {attachment_id} is unavailable"))?;
-    Ok(Some(bytes.to_vec()))
+    Ok(resolved)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resource_store::FileResourceStore;
     use any_agent::{thread::ToolOutcome, tool::ToolOutput};
     use std::{io::Cursor, sync::Arc};
 

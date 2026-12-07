@@ -86,8 +86,7 @@ impl HistoryStore {
             return Err(HistoryError::NotFound(path.display().to_string()));
         }
         let reader = schema::connect(path, true, false).await?;
-        let (database_id, head) = schema::identity(&reader, thread_id).await?;
-        upgrade::tool_results::require_current(&reader).await?;
+        let (database_id, head) = schema::require_current(&reader, thread_id).await?;
         let store = Self {
             inner: Arc::new(Inner {
                 thread_id: thread_id.to_owned(),
@@ -145,17 +144,13 @@ impl HistoryStore {
                 return Err(error);
             }
         }
-        let (database_id, head) = match schema::identity(&writer, thread_id).await {
+        let (database_id, head) = match schema::require_current(&writer, thread_id).await {
             Ok(identity) => identity,
             Err(error) => {
                 let _ = writer.close().await;
                 return Err(error);
             }
         };
-        if let Err(error) = upgrade::tool_results::require_current(&writer).await {
-            let _ = writer.close().await;
-            return Err(error);
-        }
         let reader = match schema::connect(path, true, false).await {
             Ok(reader) => reader,
             Err(error) => {
@@ -215,11 +210,22 @@ impl HistoryStore {
     }
 
     pub async fn accept_batch(&self, events: &[HistoryEvent]) -> Result<Vec<u64>> {
+        self.accept_segments(&[events]).await
+    }
+
+    pub(crate) async fn accept_segments(
+        &self,
+        segments: &[impl AsRef<[HistoryEvent]> + Sync],
+    ) -> Result<Vec<u64>> {
+        let count = segments
+            .iter()
+            .map(|segment| segment.as_ref().len())
+            .sum::<usize>();
         let _write = self.inner.write.lock().await;
         if self.inner.read_only || self.is_closing() {
             return Err(HistoryError::Closed);
         }
-        if events.is_empty() {
+        if count == 0 {
             return Ok(Vec::new());
         }
         let tx = self
@@ -233,10 +239,10 @@ impl HistoryStore {
         let mut head = self.durable_head();
         let mut identities = BTreeSet::new();
         let mut inserted = Vec::new();
-        let mut records = Vec::with_capacity(events.len());
+        let mut records = Vec::with_capacity(count);
         let mut bytes = 0usize;
 
-        for event in events {
+        for event in segments.iter().flat_map(|segment| segment.as_ref()) {
             if !identities.insert(event.event_id.as_str()) {
                 return Err(HistoryError::Conflict(format!(
                     "duplicate event_id {} in batch",
@@ -251,22 +257,21 @@ impl HistoryStore {
                 {
                     return Err(HistoryError::Capacity);
                 }
-                db::insert_bodies(&tx, event).await?;
                 inserted.push(event);
                 seq
             } else {
                 let existing = db::event(&tx, &event.event_id).await?.ok_or_else(|| {
                     HistoryError::Integrity(format!("event {} was not inserted", event.event_id))
                 })?;
-                ensure_same_event(&tx, &existing, event).await?;
+                ensure_same_event(&existing, event)?;
                 existing.record.seq
             };
             head = head.max(seq);
             records.push(seq);
         }
-        // A fact can point to a later event or body in the same batch.
+        // A fact can point to a later event in the same batch.
         for event in &inserted {
-            check_references(&tx, event, &self.inner.database_id).await?;
+            check_references(&tx, event).await?;
         }
         tx.commit().await?;
         if head > self.durable_head() {
@@ -338,11 +343,7 @@ impl Drop for Inner {
     }
 }
 
-async fn ensure_same_event(
-    db: &impl sea_orm::ConnectionTrait,
-    existing: &Record,
-    candidate: &HistoryEvent,
-) -> Result<()> {
+fn ensure_same_event(existing: &Record, candidate: &HistoryEvent) -> Result<()> {
     let mut expected = candidate.to_record();
     expected.seq = existing.record.seq;
     expected.recorded_at = existing.record.recorded_at;
@@ -352,62 +353,16 @@ async fn ensure_same_event(
             candidate.event_id
         )));
     }
-    let existing_bodies: Vec<_> =
-        db::bodies(db, &existing.record.event_id, None, i64::MAX as usize)
-            .await?
-            .into_iter()
-            .map(|b| (b.id, b.key, b.role, b.length, b.media_type, b.digest))
-            .collect();
-    let candidate_bodies: Vec<_> = candidate
-        .bodies
-        .iter()
-        .map(|b| {
-            (
-                b.body_id.clone(),
-                b.body_key.clone(),
-                b.role.clone(),
-                b.bytes.len() as u64,
-                b.media_type.clone(),
-                b.digest(),
-            )
-        })
-        .collect();
-    if existing_bodies != candidate_bodies {
-        return Err(HistoryError::Conflict(format!(
-            "event_id {} body set conflicts with existing event",
-            candidate.event_id
-        )));
-    }
     Ok(())
 }
 
-async fn check_references(
-    tx: &impl ConnectionTrait,
-    event: &HistoryEvent,
-    database_id: &str,
-) -> Result<()> {
-    let (event_refs, body_refs) = validate::references(event);
+async fn check_references(tx: &impl ConnectionTrait, event: &HistoryEvent) -> Result<()> {
+    let event_refs = validate::event_references(event);
     for event_id in event_refs {
         if !db::event_exists(tx, &event_id).await? {
             return Err(HistoryError::InvalidEvent(format!(
                 "event {} references unknown event {event_id}",
                 event.event_id
-            )));
-        }
-    }
-    for reference in body_refs {
-        let body = db::body(tx, &reference.body_id).await?;
-        if reference.database_id != database_id
-            || reference.byte_start != 0
-            || !body.is_some_and(|body| {
-                body.owner == reference.owner_event_id
-                    && body.key == reference.body_key
-                    && reference.byte_length <= body.length
-            })
-        {
-            return Err(HistoryError::InvalidEvent(format!(
-                "event {} has invalid body reference {}",
-                event.event_id, reference.body_id
             )));
         }
     }

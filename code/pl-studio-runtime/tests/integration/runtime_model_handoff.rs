@@ -58,7 +58,6 @@ fn verify_program_cancellation(input: &[Value], task_id: &str) -> Result<()> {
     ensure!(terminals.next().is_none(), "source Program settled twice");
     ensure!(
         terminal["kind"] == "program"
-            && terminal["resultRef"] == task_id
             && matches!(terminal["status"].as_str(), Some("failed" | "cancelled")),
         "unexpected source Program terminal event: {terminal}"
     );

@@ -223,7 +223,6 @@ impl ConnectorManager {
             }
         }
         self.publish().await;
-        self.request_publish();
         Ok(())
     }
 
@@ -372,8 +371,13 @@ impl ConnectorManager {
             .as_ref()
             .map(Self::registration_snapshot);
         let pending_credential_operations = self.pending_projections().await;
-        let updated_at = unix_seconds();
         let mut canonical = self.inner.publication.canonical.lock().await;
+        if bots == canonical.bots
+            && registration == canonical.registration
+            && pending_credential_operations == canonical.pending_credential_operations
+        {
+            return;
+        }
         let Some(revision) = canonical.revision.checked_add(1) else {
             // 水位耗尽：保留最后合法 canonical，不发射复用 revision 的新 frame。
             if !self
@@ -388,18 +392,18 @@ impl ConnectorManager {
             }
             return;
         };
-        let snapshot = BotsStateSnapshot {
+        *canonical = BotsStateSnapshot {
             revision,
-            updated_at,
+            updated_at: unix_seconds(),
             bots,
             registration,
             pending_credential_operations,
         };
-        *canonical = snapshot.clone();
-        drop(canonical);
         self.inner
             .events
-            .emit(crate::StudioProductEventKind::BotsStateChanged(snapshot));
+            .emit_observed(&crate::StudioProductTopic::Bots, || {
+                crate::StudioProductEventKind::BotsStateChanged(canonical.clone())
+            });
     }
 
     pub(crate) async fn list_snapshots(&self, previous: &BotsStateSnapshot) -> Vec<BotSnapshot> {

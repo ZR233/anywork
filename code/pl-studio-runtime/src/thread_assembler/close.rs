@@ -482,6 +482,32 @@ impl SessionRuntime {
         Ok(())
     }
 
+    /// Join producers without holding the gate they may need for storage repair, then
+    /// revalidate the original Native owner under the reacquired identity permit.
+    /// Absence is not a replacement: retained resources still need their retirement.
+    async fn rejoin_native_close_operation(
+        &self,
+        id: &str,
+        operation: tokio::sync::OwnedMutexGuard<()>,
+        incarnation: &Arc<()>,
+        context: &'static str,
+    ) -> Result<(tokio::sync::OwnedMutexGuard<()>, bool), ThreadAssemblyError> {
+        drop(operation);
+        self.join_root_operations(id)
+            .await
+            .map_err(|source| ThreadAssemblyError::Resource {
+                operation: context,
+                source: source.into(),
+            })?;
+        let operation = self.agent_operation(id).await;
+        let replaced = self.0.state().members.entries.get(id).is_some_and(|entry| {
+            entry
+                .native()
+                .is_ok_and(|native| !Arc::ptr_eq(&native.incarnation, incarnation))
+        });
+        Ok((operation, replaced))
+    }
+
     pub(crate) async fn close_thread_for_purpose(
         &self,
         id: &str,
@@ -548,19 +574,15 @@ impl SessionRuntime {
         if purpose == ClosePurpose::Preserve && self.0.state().observation.is_some() {
             self.synchronize_observation(id).await?;
         }
-        drop(operation);
-        self.join_root_operations(id)
-            .await
-            .map_err(|source| ThreadAssemblyError::Resource {
-                operation: "join review producers before core shutdown",
-                source: source.into(),
-            })?;
-        let operation = self.agent_operation(id).await;
-        if self.0.state().members.entries.get(id).is_some_and(|entry| {
-            entry
-                .native()
-                .is_ok_and(|native| !Arc::ptr_eq(&native.incarnation, &incarnation))
-        }) {
+        let (operation, replaced) = self
+            .rejoin_native_close_operation(
+                id,
+                operation,
+                &incarnation,
+                "join review producers before core shutdown",
+            )
+            .await?;
+        if replaced {
             return Box::pin(self.close_thread_for_purpose(id, operation, purpose)).await;
         }
         self.close_native_core(id, &thread, purpose).await?;
@@ -569,23 +591,19 @@ impl SessionRuntime {
         }
         // Core shutdown can itself publish a terminal. Its producer is registered before the
         // projection ACK. Join outside this gate: storage-only repair may need that same gate.
-        drop(operation);
-        self.join_root_operations(id)
-            .await
-            .map_err(|source| ThreadAssemblyError::Resource {
-                operation: "join terminal review delivery",
-                source: source.into(),
-            })?;
-        let operation = self.agent_operation(id).await;
-        if self.0.state().members.entries.get(id).is_some_and(|entry| {
-            entry
-                .native()
-                .is_ok_and(|native| !Arc::ptr_eq(&native.incarnation, &incarnation))
-        }) {
+        let (operation, replaced) = self
+            .rejoin_native_close_operation(
+                id,
+                operation,
+                &incarnation,
+                "join terminal review delivery",
+            )
+            .await?;
+        if replaced {
             return Box::pin(self.close_thread_for_purpose(id, operation, purpose)).await;
         }
         let resources = self.native_resources(&thread)?;
-        self.finish_native_retirement(id, &resources, &incarnation, purpose)
+        self.finish_native_retirement(id, &thread, &resources, &incarnation, purpose)
             .await?;
         let removed = {
             let mut state = self.0.state();

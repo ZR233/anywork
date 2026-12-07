@@ -8,9 +8,11 @@ use crate::{
 };
 use crate::{ExecutionItem, ExecutionShape};
 mod history;
-use crate::chat::{
-    ChatContent, ChatContentKey, ChatContents, ChatDraft, ChatKey, ContentData, ContentDescriptor,
-};
+#[cfg(test)]
+pub(crate) use history::prepare_product_history;
+pub(crate) use resource_payload::publish_event_resources;
+mod resource_payload;
+use crate::chat::{ChatContent, ChatContentKey, ChatKey, ContentData, ContentDescriptor};
 use any_agent::model::{ContentBlock, presentation::PresentationPart};
 use anyhow::{Result, ensure};
 pub(crate) use history::{
@@ -58,6 +60,7 @@ pub(crate) const TOOL_RESULT_FIELD: &str = "tool.result";
 pub(crate) const TOOL_OUTPUT_ARTIFACTS_FIELD: &str = "tool.output-artifacts";
 pub(crate) const TOOL_USER_INPUT_FIELD: &str = "tool.user-input.";
 pub(crate) const RAW_PAYLOAD_FIELD: &str = "raw.payload.";
+#[cfg(test)]
 const INLINE_BODY_BYTES: usize = 4096;
 
 /// Only canonical member body roles belong to the small provenance header. Structured details
@@ -98,21 +101,6 @@ pub(in crate::studio) fn atom_contents<'a>(
     })
 }
 
-pub(crate) fn atom_content_role_by_key(key: &str) -> Option<crate::ChatContentRole> {
-    let parsed = if key == "body" {
-        BodyKey::Body
-    } else if key.starts_with("part.outputText.") {
-        BodyKey::Part(PresentationPart::OutputText(0))
-    } else if key.starts_with("part.reasoningText.") {
-        BodyKey::Part(PresentationPart::ReasoningText(0))
-    } else if key.starts_with("part.summaryText.") {
-        BodyKey::Part(PresentationPart::SummaryText(0))
-    } else {
-        BodyKey::Host(key.to_owned())
-    };
-    atom_content_role(&parsed)
-}
-
 /// Freezes one terminal canonical item together with an optional original producer body.
 ///
 /// `original_body` supplies a real partial body only when the terminal typed state cannot carry it
@@ -124,7 +112,7 @@ pub(crate) fn completion_draft(
     source_effect_seq: u64,
     database_id: &str,
     original_body: Option<(BodyKey, Arc<ContentBlock>)>,
-) -> Result<ChatDraft> {
+) -> Result<CompletionDraft> {
     ensure!(
         item.is_terminal(),
         "cannot publish a nonterminal timeline item"
@@ -176,7 +164,7 @@ pub(crate) fn background_started_draft(
     source_effect_seq: u64,
     started_at: i64,
     database_id: &str,
-) -> Result<ChatDraft> {
+) -> Result<CompletionDraft> {
     let ExecutionShape::Tool(tool) = item.state() else {
         anyhow::bail!("background acknowledgement has no tool invocation");
     };
@@ -223,16 +211,56 @@ struct CompletionStamp<'a> {
     sealed_at: i64,
 }
 
+/// In-memory completion before the History envelope is written.
+#[derive(Debug)]
+pub(crate) struct CompletionDraft {
+    pub(crate) item_id: String,
+    pub(crate) query_class: String,
+    pub(crate) parent_id: Option<ChatKey>,
+    pub(crate) atom: crate::ChatAtom,
+    pub(crate) payload: serde_json::Value,
+    pub(crate) contents: Vec<ChatContent>,
+}
+
+#[cfg(test)]
+impl CompletionDraft {
+    pub(crate) fn to_legacy_draft(&self, database: &str) -> Result<crate::chat::ChatDraft> {
+        let owner = ContentOwner::Item {
+            item_id: self.item_id.clone(),
+        };
+        let mut payload = self.payload.clone();
+        payload["bodies"] = self
+            .contents
+            .iter()
+            .map(|content| body_envelope(content, database, &owner))
+            .collect::<Result<Vec<_>>>()?
+            .into();
+        Ok(crate::chat::ChatDraft {
+            item_id: self.item_id.clone(),
+            query_class: self.query_class.clone(),
+            parent_id: self.parent_id.clone(),
+            metadata: serde_json::to_vec(&self.atom)?.into(),
+            payload: serde_json::to_vec(&payload)?.into(),
+            contents: Arc::new(
+                self.contents
+                    .iter()
+                    .map(|content| (content.descriptor.key.clone(), Arc::new(content.clone())))
+                    .collect(),
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
 fn body_envelope(
     content: &ChatContent,
     database_id: &str,
     owner: &ContentOwner,
-    allow_inline: bool,
 ) -> Result<serde_json::Value> {
     let mut body = serde_json::json!({
         "key":content.descriptor.key.key, "byteLength":content.descriptor.byte_length
     });
-    if allow_inline && content.data.len() <= INLINE_BODY_BYTES {
+    if content.data.len() <= INLINE_BODY_BYTES {
         body["inline"] =
             serde_json::to_value(content.data.range(0, content.data.len())?.as_bytes())?;
     } else {
@@ -282,7 +310,7 @@ fn freeze(
     descriptor: serde_json::Value,
     bodies: &mut BTreeMap<BodyKey, Arc<ContentBlock>>,
     metadata: Option<crate::ChatAtom>,
-) -> Result<ChatDraft> {
+) -> Result<CompletionDraft> {
     let CompletionStamp {
         id,
         source_effect_seq,
@@ -299,31 +327,22 @@ fn freeze(
         item_id: id.to_owned(),
     };
     let owner_key = crate::studio::content_owner_key(&owner)?;
-    let mut contents = ChatContents::new();
-    let mut body_envelopes = Vec::with_capacity(bodies.len());
-    for (position, block) in bodies.iter() {
-        let key = position.as_key();
-        let byte_length = block.len() as u64;
-        // Index once at ownership handoff. Large bodies never flatten to encode the envelope.
-        let content_key = ChatContentKey {
-            owner: owner_key.clone(),
-            key: key.clone(),
-        };
-        let content = Arc::new(ChatContent {
+    let contents = bodies
+        .iter()
+        .map(|(position, block)| ChatContent {
             descriptor: ContentDescriptor {
-                key: content_key,
-                byte_length,
+                key: ChatContentKey {
+                    owner: owner_key.clone(),
+                    key: position.as_key(),
+                },
+                byte_length: block.len() as u64,
                 generation: 1,
                 media_type: Some("text/plain; charset=utf-8".into()),
             },
             data: ContentData::text(block.clone()),
-        });
-        let body = body_envelope(&content, database_id, &owner, true)?;
-        contents.insert(content.descriptor.key.clone(), content);
-        body_envelopes.push(body);
-    }
-    let mut envelope =
-        payload_envelope(item.state(), descriptor, body_envelopes, source_effect_seq)?;
+        })
+        .collect();
+    let mut envelope = payload_envelope(item.state(), descriptor, Vec::new(), source_effect_seq)?;
     envelope["sealedAt"] = sealed_at.into();
     if !item.turn_id.is_empty() {
         envelope["turnId"] = item.turn_id.clone().into();
@@ -356,7 +375,7 @@ fn freeze(
         };
     }
     atom.contents = atom_contents(database_id, &owner, bodies.keys()).collect();
-    Ok(ChatDraft {
+    Ok(CompletionDraft {
         item_id: id.into(),
         query_class: if atom.kind == crate::ChatAtomKind::Inference {
             "execution"
@@ -365,9 +384,9 @@ fn freeze(
         }
         .into(),
         parent_id,
-        metadata: serde_json::to_vec(&atom)?.into(),
-        payload: Arc::from(serde_json::to_vec(&envelope)?),
-        contents: Arc::new(contents),
+        atom,
+        payload: envelope,
+        contents,
     })
 }
 
@@ -436,14 +455,7 @@ pub(crate) fn content_fields(
                     }
                 }
                 for answer in user_input.answers() {
-                    // validate_counts 已验证关联；正文始终来自公开投影，不回读私有值。
-                    if answer.is_redacted()
-                        || user_input.questions().iter().any(|question| {
-                            question.id == answer.question_id() && question.is_secret
-                        })
-                    {
-                        continue;
-                    }
+                    // validate_counts 已验证答案与原问题的关联。
                     let position =
                         question_position(user_input, answer.question_id()).ok_or_else(|| {
                             anyhow::anyhow!("validated timeline answer lost its question")
@@ -631,14 +643,10 @@ fn clear_user_input(user_input: &ThreadToolUserInput) -> ThreadToolUserInput {
                         .answers()
                         .iter()
                         .map(|answer| {
-                            if answer.is_redacted() {
-                                ThreadToolUserInputAnswer::redacted(answer.question_id().to_owned())
-                            } else {
-                                ThreadToolUserInputAnswer::new(
-                                    answer.question_id().to_owned(),
-                                    vec![String::new(); answer.answers().len()],
-                                )
-                            }
+                            ThreadToolUserInputAnswer::new(
+                                answer.question_id().to_owned(),
+                                vec![String::new(); answer.answers().len()],
+                            )
                         })
                         .collect(),
                 ))
@@ -882,7 +890,8 @@ mod tests {
         );
         assert!(atom(&text("not-a-tool", String::new())).wait.is_none());
 
-        let handoff = background_started_draft(&active, "task", "accepted", 3, 12, "database")?;
+        let handoff = background_started_draft(&active, "task", "accepted", 3, 12, "database")?
+            .to_legacy_draft("database")?;
         let handoff_atom: ChatAtom = serde_json::from_slice(&handoff.metadata)?;
         assert!(handoff_atom.wait.is_none());
         assert!(
@@ -904,7 +913,8 @@ mod tests {
             Some(ready.clone()),
         );
         assert!(atom(&terminal).wait.is_none());
-        let draft = completion_draft(&terminal, 4, "database", None)?;
+        let draft =
+            completion_draft(&terminal, 4, "database", None)?.to_legacy_draft("database")?;
         let metadata: serde_json::Value = serde_json::from_slice(&draft.metadata)?;
         assert!(metadata.get("wait").is_none());
         let decoded: ChatAtom = serde_json::from_value(metadata)?;
@@ -914,6 +924,130 @@ mod tests {
         );
         let payload: serde_json::Value = serde_json::from_slice(&draft.payload)?;
         assert_eq!(payload["data"]["wait"], serde_json::to_value(ready)?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn show_files_producer_keeps_real_receipts_with_out_of_line_data() -> Result<()> {
+        use crate::history::{
+            HistoryDemand, HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore,
+            HistoryTimelineRole, decode_event_envelope,
+        };
+        use crate::protocol::{
+            FailedThreadTool, SucceededThreadTool, ThreadToolFailure, ThreadToolFailureKind,
+            ThreadToolOutput,
+        };
+        use crate::timeline::{MemberHeadKind, TimelineDataLayer, WorkGroupMember};
+        use anyhow::Context as _;
+
+        let temp = tempfile::tempdir()?;
+        let store = HistoryStore::open(
+            &temp.path().join("history.sqlite"),
+            "thread",
+            HistoryLimits::default(),
+        )
+        .await?;
+        let resources =
+            crate::resource_store::FileResourceStore::new(temp.path().join("resources"));
+        let artifact = serde_json::json!({
+            "fileDisplay": {"caption": "Published files", "files": [{
+                "status":"failed", "filename":"missing.pdf", "message":"file missing"
+            }]},
+            "displayHead": {"originalAuthorData": "x".repeat(40 * 1024)},
+        });
+        for (call, failed) in [("succeeded", false), ("failed", true)] {
+            let output =
+                ThreadToolOutput::new("published".into(), Vec::new(), vec![artifact.clone()], None);
+            let state = if failed {
+                ThreadToolState::Failed(FailedThreadTool::new(
+                    12,
+                    ThreadToolFailure::new(ThreadToolFailureKind::Execution, "failed".into()),
+                    Some(output),
+                ))
+            } else {
+                ThreadToolState::Succeeded(SucceededThreadTool::new(12, output))
+            };
+            let tool = ThreadToolItem::new(
+                ThreadToolInvocation::new(call.into(), "show_files".into(), "{}".into())
+                    .with_presentation_contract(Some("builtin.show_files@1".into())),
+                state,
+            );
+            let item = ExecutionItem::new(
+                format!("tool:{call}"),
+                crate::ItemStamp {
+                    thread_id: std::borrow::Cow::Borrowed("thread"),
+                    turn_id: std::borrow::Cow::Borrowed("turn"),
+                    ordinal: 7,
+                    revision: 1,
+                    created_at: 10,
+                    updated_at: 11,
+                },
+                ExecutionShape::Tool(tool),
+            );
+            let draft = completion_draft(&item, 8, store.database_id(), None)?;
+            let mut event = HistoryEvent::new(
+                call,
+                HistoryEventKind::ToolCompleted,
+                HistoryTimelineRole::Work,
+                11,
+            );
+            build_event_from_draft(&mut event, &draft.atom, &draft)?;
+            let mut document = serde_json::from_str(&event.payload_json)?;
+            publish_event_resources(&resources, "show_files", &mut document, None)?;
+            event.payload_json = serde_json::to_string(&document)?;
+            store.accept_batch(&[event]).await?;
+        }
+
+        let reader = store.reader();
+        let list =
+            TimelineDataLayer::load_work_group_members(&reader, None, None, None, 32).await?;
+        assert_eq!(list.members.len(), 2);
+        for head in list.members {
+            let MemberHeadKind::ToolCall {
+                call_id,
+                status,
+                presentation_contract,
+                ..
+            } = head.kind
+            else {
+                anyhow::bail!("show_files lacks a tool summary")
+            };
+            assert_eq!(status, call_id);
+            assert_eq!(
+                presentation_contract.as_deref(),
+                Some("builtin.show_files@1")
+            );
+            let detail =
+                TimelineDataLayer::read_work_member_detail(&reader, head.reference, None).await?;
+            let stage = detail.latest.context("show_files lacks a terminal stage")?;
+            assert_eq!(stage.event_id, call_id);
+            let Some(WorkGroupMember::ToolCall { status, .. }) = detail.member.as_deref() else {
+                anyhow::bail!("show_files lacks a detail");
+            };
+            assert_eq!(status, &call_id);
+            let event = reader.read_event(call_id, HistoryDemand::default()).await?;
+            let envelope = decode_event_envelope(&event)?;
+            assert_eq!(envelope.fields["files"], artifact["fileDisplay"]["files"]);
+            assert_eq!(
+                envelope.fields["caption"],
+                artifact["fileDisplay"]["caption"]
+            );
+            let author_data =
+                &envelope.data["state"]["output"]["displayHead"]["originalAuthorData"];
+            let actual =
+                crate::studio::history_resources::read_material(&resources, author_data, None)
+                    .await?
+                    .context("original display head data")?;
+            assert_eq!(
+                actual,
+                artifact["displayHead"]["originalAuthorData"]
+                    .as_str()
+                    .unwrap()
+                    .as_bytes()
+            );
+        }
+        reader.close().await;
+        store.close().await?;
         Ok(())
     }
 
@@ -938,7 +1072,6 @@ mod tests {
                         id: question_id.into(),
                         header: "Confirmation".into(),
                         question: "Continue with this proposal?".into(),
-                        is_secret: false,
                         options: None,
                     }],
                     state,
@@ -1014,7 +1147,9 @@ mod tests {
                 ] {
                     let projected_atom = if expected_outcome.is_some() {
                         serde_json::from_slice::<ChatAtom>(
-                            &completion_draft(&item, 4, "database", None)?.metadata,
+                            &completion_draft(&item, 4, "database", None)?
+                                .to_legacy_draft("database")?
+                                .metadata,
                         )?
                     } else {
                         atom(&item)
@@ -1068,7 +1203,7 @@ mod tests {
     -> Result<()> {
         let body = "汉📖".repeat(4000);
         let item = text("text", body.clone());
-        let draft = completion_draft(&item, 7, "database", None)?;
+        let draft = completion_draft(&item, 7, "database", None)?.to_legacy_draft("database")?;
         let envelope: serde_json::Value = serde_json::from_slice(&draft.payload)?;
         assert_eq!(envelope["contract"], "anywork.chat/1");
         assert_eq!(envelope["type"], "text");
@@ -1124,7 +1259,10 @@ mod tests {
             content.data.range((body.len() - 7) as u64, 7)?.as_bytes(),
             "汉📖".as_bytes()
         );
-        assert_eq!(completion_draft(&item, 7, "database", None)?, draft);
+        assert_eq!(
+            completion_draft(&item, 7, "database", None)?.to_legacy_draft("database")?,
+            draft
+        );
         Ok(())
     }
 
@@ -1146,7 +1284,8 @@ mod tests {
                 ThreadToolState::Running(crate::RunningThreadTool::new(String::new())),
             )),
         );
-        let draft = background_started_draft(&item, "task", "accepted", 3, 12, "database")?;
+        let draft = background_started_draft(&item, "task", "accepted", 3, 12, "database")?
+            .to_legacy_draft("database")?;
         let atom: crate::ChatAtom = serde_json::from_slice(&draft.metadata)?;
         assert_eq!(atom.id, item.id);
         assert_ne!(draft.item_id, atom.id);
@@ -1180,7 +1319,8 @@ mod tests {
     #[test]
     fn short_body_boundary_is_exact_and_retains_the_manifest() -> Result<()> {
         for len in [0, 4096, 4097] {
-            let draft = completion_draft(&text("short", "x".repeat(len)), 3, "database", None)?;
+            let draft = completion_draft(&text("short", "x".repeat(len)), 3, "database", None)?
+                .to_legacy_draft("database")?;
             let envelope: serde_json::Value = serde_json::from_slice(&draft.payload)?;
             let body = &envelope["bodies"][0];
             assert_eq!(body.get("inline").is_some(), len <= 4096);
@@ -1221,7 +1361,8 @@ mod tests {
                     )),
                 )),
             );
-            let draft = completion_draft(&item, 3, "database", None)?;
+            let draft =
+                completion_draft(&item, 3, "database", None)?.to_legacy_draft("database")?;
             assert_eq!(draft.query_class, "conversation");
             let envelope: serde_json::Value = serde_json::from_slice(&draft.payload)?;
             assert_eq!(
@@ -1262,7 +1403,8 @@ mod tests {
                 serde_json::to_value(descriptor::item_descriptor(&shell)?)?,
                 &mut blocks,
                 None,
-            )?;
+            )?
+            .to_legacy_draft("database")?;
             let metadata: ChatAtom = serde_json::from_slice(&draft.metadata)?;
             assert_eq!(metadata.content_present, Some(expected));
         }
@@ -1275,6 +1417,7 @@ mod tests {
             height: None,
             byte_size: Some(1),
             storage: crate::AttachmentPresentationStorage::Snapshot,
+            resource_ref: None,
         };
         let item = text("image-only", String::new()).with_state(ExecutionShape::Text(
             ThreadTextItem::new(
@@ -1284,8 +1427,7 @@ mod tests {
                 ThreadContentLifecycle::completed(11),
             ),
         ));
-        let metadata: ChatAtom =
-            serde_json::from_slice(&completion_draft(&item, 1, "database", None)?.metadata)?;
+        let metadata = completion_draft(&item, 1, "database", None)?.atom;
         assert_eq!(metadata.content_present, Some(true));
         Ok(())
     }

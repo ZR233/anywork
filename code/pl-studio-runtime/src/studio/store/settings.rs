@@ -151,7 +151,6 @@ async fn load_current(path: &Path, content: &str) -> Result<SettingsDocument> {
             migrated: true,
         }
     } else {
-        migration::preflight(path, &table, target)?;
         toml_schema::load_table::<migration::SettingsV1, SettingsDocument>(
             path,
             table,
@@ -223,6 +222,36 @@ mod tests {
     fn read_table(path: &Path) -> toml::Table {
         let content = std::fs::read_to_string(path).expect("settings file is readable");
         toml::from_str(&content).expect("settings file is valid TOML")
+    }
+
+    #[tokio::test]
+    async fn loads_v2_account_usage_with_float_quotas_without_rewriting() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("settings.toml");
+        let content = r#"schemaVersion = 2
+revision = 7
+
+[[entries]]
+key = "observed:accountUsage:v2"
+updatedAt = 76
+value = '''
+{"revision":5,"updatedAt":76,"accounts":[{"queryIdentity":"identity-a","observation":{"accountId":"acct-1","queryRevision":2,"revision":3,"phase":"succeeded","checkedAt":76,"lastGood":{"checkedAt":76,"value":{"kind":"subscription","level":"Plus","quotas":[{"window":{"kind":"fiveHour"},"percentage":12.5,"used":0.5,"total":4.0,"remaining":3.5,"details":[{"name":"requests","percentage":12.5}]}]}}}}]}
+'''
+"#;
+        std::fs::write(&path, content)?;
+
+        let store = SettingsStore::load(path.clone()).await?;
+        let saved = store.get(payload::KEY).context("account usage survives")?;
+        let parsed = payload::parse_current(&saved)?;
+        let last_good = parsed.accounts[0].observation.last_good.as_ref().unwrap();
+        let crate::AccountUsageValue::Subscription { quotas, .. } = &last_good.value else {
+            panic!("expected a subscription quota");
+        };
+        assert_eq!(quotas[0].percentage, 12.5);
+        assert_eq!(quotas[0].remaining, Some(3.5));
+        assert_eq!(quotas[0].details[0].percentage, Some(12.5));
+        assert_eq!(std::fs::read_to_string(path)?, content);
+        Ok(())
     }
 
     #[tokio::test]

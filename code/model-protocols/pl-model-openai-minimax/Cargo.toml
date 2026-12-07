@@ -1,0 +1,16 @@
+[package]
+name = "pl-model-openai-minimax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pl-model-openai-wire = { workspace = true }
+pl-model-wire = { workspace = true }
+pl-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true, features = ["multipart"] }
+
+[dev-dependencies]
+tokio = { workspace = true }

@@ -11,6 +11,17 @@ use crate::{
 use any_agent::thread::ThreadSnapshot;
 use pl_tool::workspace::ToolWorkspace;
 
+pub(crate) struct SshExecutorCut {
+    current: tokio::sync::watch::Receiver<Option<pl_remote_helper::ExecutorId>>,
+    expected: Option<pl_remote_helper::ExecutorId>,
+}
+
+impl SshExecutorCut {
+    pub(crate) fn is_current(&self) -> bool {
+        *self.current.borrow() == self.expected
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ToolBinding {
     pub assignment: Option<crate::AgentWorkspaceAssignmentSnapshot>,
@@ -36,6 +47,12 @@ pub(crate) struct ToolBinding {
 }
 
 impl ToolBinding {
+    pub(in crate::studio) fn lsp_transport_active(&self) -> bool {
+        self.remote
+            .as_ref()
+            .is_none_or(|remote| !remote.execution.executor().is_closed())
+    }
+
     pub(crate) fn guard_registration(
         &self,
         registration: any_agent::tool::opaque::Registration,
@@ -64,6 +81,7 @@ pub(crate) struct ThreadToolLifetime {
     qualification_gate: std::sync::Mutex<()>,
     target_invalidated: std::sync::atomic::AtomicBool,
     lsp_binding_updates: std::sync::Arc<tokio::sync::Notify>,
+    pub(in crate::studio) refresh_updates: tokio::sync::watch::Sender<u64>,
 }
 
 impl ThreadToolLifetime {
@@ -75,6 +93,7 @@ impl ThreadToolLifetime {
             qualification_gate: std::sync::Mutex::new(()),
             target_invalidated: std::sync::atomic::AtomicBool::new(false),
             lsp_binding_updates,
+            refresh_updates: tokio::sync::watch::Sender::new(0),
         }
     }
 
@@ -87,6 +106,10 @@ impl ThreadToolLifetime {
         self.lsp_binding_updates.notify_one();
     }
 
+    pub(in crate::studio) fn request_tool_refresh(&self) {
+        self.refresh_updates.send_modify(|revision| *revision += 1);
+    }
+
     pub(crate) fn target_invalidated(&self) -> bool {
         self.target_invalidated
             .load(std::sync::atomic::Ordering::Acquire)
@@ -96,6 +119,7 @@ impl ThreadToolLifetime {
         self.target_invalidated
             .store(true, std::sync::atomic::Ordering::Release);
         self.lsp_binding_updates.notify_one();
+        self.request_tool_refresh();
     }
 
     pub(crate) fn qualification_guard(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -113,6 +137,12 @@ impl Default for ThreadToolLifetime {
 }
 
 impl StudioThreadFactory {
+    pub(in crate::studio) fn retry_tool_refresh(&self, id: &str) {
+        if let Some(binding) = self.binding_snapshot(id) {
+            binding.lifetime.request_tool_refresh();
+        }
+    }
+
     pub(crate) fn binding_snapshots(&self) -> std::collections::BTreeMap<String, ToolBinding> {
         let scopes = self
             .scopes
@@ -249,9 +279,6 @@ impl StudioThreadFactory {
             Some(lifetime) => Some(lifetime.gate.lock().await),
             None => None,
         };
-        if let Some(lifetime) = &lifetime {
-            lifetime.commands.close().await;
-        }
         let lsp_lease =
             scope.with_binding(|binding| binding.and_then(|binding| binding.lsp_lease.clone()));
         let (mcp_result, lsp_result) = tokio::join!(self.shutdown_scope_mcp(scope), async {
@@ -329,14 +356,7 @@ impl StudioThreadFactory {
         route: &pl_model::config::ResolvedModelRoute,
         bot_tools_enabled: Option<bool>,
         cancellation: tokio_util::sync::CancellationToken,
-    ) -> Result<
-        (
-            StudioThreadTools,
-            crate::thread_assembler::AgentControlExposure,
-            ToolBinding,
-        ),
-        ThreadAssemblyError,
-    > {
+    ) -> Result<(StudioThreadTools, Option<SshExecutorCut>, ToolBinding), ThreadAssemblyError> {
         let binding = self.binding_snapshot(id).ok_or_else(|| {
             ThreadAssemblyError::Identity(
                 "Thread tool binding is unavailable; reactivate this Thread".into(),
@@ -416,13 +436,14 @@ impl StudioThreadFactory {
                 ));
             }
         }
-        let resources = crate::resource_store::FileResourceStore::new(
+        let resources = self.services.store.resources_at(
             self.services
                 .store
                 .session_resources_dir_for(&thread.workspace_id, &thread.id)
                 .map_err(|error| resource_error("resolve refreshed session resources", error))?,
         );
         let mut workspace_unavailable = None;
+        let mut ssh_executor = None;
         let remote = match &project.ssh_alias {
             Some(server) => {
                 // 身份比较在同一 POSIX 表示上进行：`canonical_path` 由远端 helper 返回
@@ -435,14 +456,24 @@ impl StudioThreadFactory {
                 let previous = binding.remote.as_ref().ok_or_else(|| {
                     ThreadAssemblyError::Identity("missing frozen SSH workspace".into())
                 })?;
-                let state = self.services.ssh_manager.subscribe_state(server).await;
-                let offline = previous.execution.executor().is_closed()
-                    && !matches!(
-                        &*state.borrow(),
-                        pl_tool::remote::SshConnectionState::Ready { .. }
-                    );
+                let current = self.services.ssh_manager.subscribe_executor(server).await;
+                let expected = *current.borrow();
+                ssh_executor = Some(SshExecutorCut { current, expected });
                 let invalidated = binding.lifetime.target_invalidated();
-                let host = if offline || invalidated {
+                let host = if let Some(executor) = expected.filter(|_| !invalidated) {
+                    let opening = self
+                        .services
+                        .ssh_manager
+                        .active_workspace_binding_for_executor(server, requested.clone(), executor);
+                    tokio::select! {
+                        biased;
+                        _ = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
+                        result = opening => match result {
+                            Err(pl_tool::remote::SshError::Disconnected) => return Err(any_agent::thread::ThreadError::StaleRuntimeBundle.into()),
+                            result => result.map_err(|error| resource_error("reopen Thread remote workspace", error))?,
+                        },
+                    }
+                } else {
                     let reason = if invalidated {
                         "SSH target or credentials changed; reactivate this Thread"
                     } else {
@@ -450,16 +481,6 @@ impl StudioThreadFactory {
                     };
                     workspace_unavailable = Some(reason.to_owned());
                     previous.clone()
-                } else {
-                    let opening = self
-                        .services
-                        .ssh_manager
-                        .open_workspace_binding(server, requested.clone());
-                    tokio::select! {
-                        biased;
-                        _ = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
-                        result = opening => result.map_err(|error| resource_error("reopen Thread remote workspace", error))?,
-                    }
                 };
                 if host.files().canonical_path() != requested.as_str() {
                     self.revoke_tool_binding(id, &binding);
@@ -544,9 +565,7 @@ impl StudioThreadFactory {
                 Self::configure_review_finish(&mut prepared.tools, id, &profile, assignment)?;
             }
         }
-        let exposure = if child {
-            crate::thread_assembler::AgentControlExposure::Disabled
-        } else {
+        if !child {
             crate::mode::saved_registered_mode(snapshot)
                 .map_err(|error| resource_error("read Mode snapshot for tool refresh", error))?
                 .ok_or_else(|| {
@@ -558,47 +577,20 @@ impl StudioThreadFactory {
                     .with_tools(crate::workflow_tool::workflow_registrations(
                         crate::mode::workflow_binding_from_snapshot,
                     )?);
-            crate::thread_assembler::AgentControlExposure::Enabled
-        };
-        let next_lsp_lease = prepared.lsp_lease.clone();
-        let next_lsp_binding_id = next_lsp_lease
-            .as_ref()
-            .filter(|lease| !lease.is_closed())
-            .map(|lease| {
-                let same_lease = binding.lsp_lease.as_ref().is_some_and(|previous| {
-                    !previous.is_closed()
-                        && previous.workspace_root() == lease.workspace_root()
-                        && binding.project.ssh_alias == project.ssh_alias
-                });
-                if same_lease {
-                    binding
-                        .lsp_binding_id
-                        .clone()
-                        .unwrap_or_else(|| crate::studio::ids::new_id("lsp-binding"))
-                } else {
-                    crate::studio::ids::new_id("lsp-binding")
-                }
-            });
-        let candidate = ToolBinding {
-            lsp_lease: next_lsp_lease,
-            lsp_binding_id: next_lsp_binding_id,
+        }
+        let candidate = prepared.prepare_binding(ToolBinding {
             incarnation: std::sync::Arc::new(()),
             authorization: if binding.authorization.is_active() {
                 binding.authorization.clone()
             } else {
                 any_agent::tool::opaque::ToolAuthorization::unique()
             },
-            execution_facts: prepared.tools.execution_facts.clone(),
-            workspace: prepared.workspace.clone(),
             workspace_unavailable: workspace_unavailable.is_some(),
             workspace_authorization,
-            remote: prepared.remote.clone(),
-            catalog: prepared.catalog.clone(),
             policy_key: super::thread_tools::approval_policy_key(config, route),
-            policies: prepared.tools.approval_policies.clone(),
             ..binding
-        };
-        Ok((prepared.tools, exposure, candidate))
+        });
+        Ok((prepared.tools, ssh_executor, candidate))
     }
 }
 

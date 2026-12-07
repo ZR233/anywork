@@ -402,7 +402,7 @@ fn billing_kind_follows_template_and_canonical_endpoint() {
 
     let coding_plan = template("zhipu-coding-plan");
     // 模板身份只参与推导，不把类别写死进配置。
-    assert_eq!(coding_plan.billing_kind, None);
+    assert_eq!(coding_plan.billing_policy, None);
     assert_eq!(
         coding_plan.billing_kind().unwrap(),
         BillingKind::Subscription
@@ -430,7 +430,7 @@ fn billing_kind_follows_template_and_canonical_endpoint() {
         Vec::new(),
     )
     .with_template(pl_model::config::AccountTemplateId::new("zhipu-coding-plan").unwrap());
-    assert_eq!(proxied.billing_kind, None);
+    assert_eq!(proxied.billing_policy, None);
     assert_eq!(proxied.billing_kind().unwrap(), BillingKind::Unknown);
     assert_eq!(
         proxied.inferred_billing_kind().unwrap(),
@@ -439,24 +439,26 @@ fn billing_kind_follows_template_and_canonical_endpoint() {
 
     // 用户显式选择独立保留，即使与推导结果不同。
     let mut explicit = coding_plan.clone();
-    explicit.billing_kind = Some(BillingKind::Metered);
+    explicit.billing_policy = Some(pl_model::model::BillingPolicy::Metered {
+        tariff: pl_model::model::AccountTariff::Unknown,
+    });
     assert_eq!(explicit.billing_kind().unwrap(), BillingKind::Metered);
     assert_eq!(
         explicit.inferred_billing_kind().unwrap(),
         BillingKind::Subscription
     );
-    explicit.billing_kind = Some(BillingKind::NoCharge);
+    explicit.billing_policy = Some(pl_model::model::BillingPolicy::NoCharge);
     explicit.base_url = "https://example.test/no-charge".into();
     assert_eq!(explicit.billing_kind().unwrap(), BillingKind::NoCharge);
     assert_eq!(
         explicit.inferred_billing_kind().unwrap(),
         BillingKind::Unknown
     );
-    explicit.billing_kind = None;
+    explicit.billing_policy = None;
     assert_eq!(explicit.billing_kind().unwrap(), BillingKind::Unknown);
 
     let custom = openai_account();
-    assert_eq!(custom.billing_kind, None);
+    assert_eq!(custom.billing_policy, None);
     assert_eq!(custom.billing_kind().unwrap(), BillingKind::Unknown);
     assert_eq!(
         custom.inferred_billing_kind().unwrap(),
@@ -467,42 +469,22 @@ fn billing_kind_follows_template_and_canonical_endpoint() {
 /// 计费意图只改变请求冻结策略，不改写参考价或历史账单。
 #[test]
 fn billing_kind_freezes_accounting_without_erasing_reference_prices() {
-    use pl_model::model::{InferenceAccounting, PricingOutcome, UsageReport};
-    use pl_model::model::{ModelPricing, TokenPriceTier};
-
-    let mut model = ModelDefinition::compatible("priced-model");
-    model.base.context_window = Some(64_000);
-    model.base.max_context_window = Some(64_000);
-    model.extra.pricing = ModelPricing::published_at(
-        "USD",
-        vec![TokenPriceTier::flat(2.0, 8.0, Some(0.5), Some(3.0))],
-        "https://example.test/prices",
-        1,
-    );
-    let reference = model.extra.pricing.catalog_pricing();
-    let mut account = AccountConfig::from_explicit_models(
-        pl_model::protocol::providers::openai::compatible_endpoint(
-            "Synthetic",
-            "https://example.test/v1",
-        ),
-        vec![model],
-    );
-    account.billing_kind = Some(BillingKind::NoCharge);
+    use pl_model::model::{
+        AccountTariff, BillingPolicy, ChargeEvidence, CostValue, UsageReport, account_usage,
+    };
+    let mut account = openai_account();
+    account.billing_policy = Some(BillingPolicy::NoCharge);
     let account_id = AccountId::new("billing").unwrap();
     let role = AgentRoleId::new("executor").unwrap();
     let selector = ModelRouteConfig {
         account_id: account_id.clone(),
-        model_id: "priced-model".into(),
+        model_id: "gpt-6-luna".into(),
         effort: None,
     };
     let mut config = AgentModelConfig {
         accounts: [(account_id.clone(), account)].into(),
         routes: [(role.clone(), selector.clone())].into(),
     };
-    assert_eq!(
-        model_descriptor(&member(&config.accounts[&account_id], "priced-model")).pricing,
-        reference
-    );
     let frozen = config.resolve_route(role.clone(), &selector).unwrap();
     let usage = UsageReport {
         input_tokens: Some(1_000),
@@ -512,69 +494,70 @@ fn billing_kind_freezes_accounting_without_erasing_reference_prices() {
         reasoning_tokens: Some(50),
         total_tokens: Some(1_100),
     };
-    for kind in [
-        BillingKind::Subscription,
-        BillingKind::Metered,
-        BillingKind::Unknown,
+    let original = account_usage(
+        usage.clone(),
+        &frozen.billing_context,
+        &ChargeEvidence::None,
+    );
+    assert!(matches!(
+        original.costs.standard.value,
+        CostValue::Known { .. }
+    ));
+    assert!(matches!(
+        original.costs.actual.value,
+        CostValue::Zero {
+            reason: pl_model::model::ZeroCostReason::NoCharge,
+            ..
+        }
+    ));
+    for policy in [
+        BillingPolicy::Subscription {
+            overage: pl_model::model::OveragePolicy::Unknown,
+        },
+        BillingPolicy::Metered {
+            tariff: AccountTariff::Standard,
+        },
+        BillingPolicy::Unknown,
     ] {
-        config.accounts.get_mut(&account_id).unwrap().billing_kind = Some(kind);
+        config.accounts.get_mut(&account_id).unwrap().billing_policy = Some(policy.clone());
         let current = config.resolve_route(role.clone(), &selector).unwrap();
-        let estimated =
-            current
-                .model
-                .extra
-                .pricing
-                .account(usage.clone(), current.pricing_mode, 100);
-        assert!(matches!(
-            estimated.pricing,
-            PricingOutcome::Estimated { .. }
-        ));
-        assert!(estimated.estimated_costs()[0].amount > 0.0);
-        assert!(estimated.price_snapshot.is_some());
+        let changed = account_usage(
+            usage.clone(),
+            &current.billing_context,
+            &ChargeEvidence::None,
+        );
+        assert_eq!(changed.costs.standard, original.costs.standard);
+        assert_ne!(changed.costs.actual, original.costs.actual);
+        assert_eq!(current.billing_context.billing_policy, policy);
         assert_eq!(
-            model_descriptor(&member(&config.accounts[&account_id], "priced-model")).pricing,
-            reference
+            account_usage(
+                usage.clone(),
+                &frozen.billing_context,
+                &ChargeEvidence::None
+            ),
+            original
         );
     }
-    let no_charge = frozen
-        .model
-        .extra
-        .pricing
-        .account(usage.clone(), frozen.pricing_mode, 100);
+    let mut detached_catalog = frozen.model.clone();
+    detached_catalog.extra.standard_tariff = None;
     assert_eq!(
-        no_charge,
-        InferenceAccounting {
-            usage,
-            pricing: PricingOutcome::NoCharge,
-            price_snapshot: None,
-            request_started_at: Some(100),
-        }
+        account_usage(
+            usage.clone(),
+            &frozen.billing_context,
+            &ChargeEvidence::None
+        ),
+        original
     );
-    assert!(no_charge.estimated_costs().is_empty());
-    assert!(no_charge.estimated_cache_savings().is_empty());
-    assert!(!no_charge.has_unpriced_usage());
-    let zero_estimate = ModelPricing::published_at(
-        "USD",
-        vec![TokenPriceTier::flat(0.0, 0.0, Some(0.0), Some(0.0))],
-        "https://example.test/zero-prices",
-        1,
-    )
-    .account(
-        no_charge.usage.clone(),
-        BillingKind::Subscription.into(),
-        100,
+    let missing = account_usage(
+        UsageReport::default(),
+        &frozen.billing_context,
+        &ChargeEvidence::None,
     );
-    assert!(
-        matches!(&zero_estimate.pricing, PricingOutcome::Estimated { cost, .. }
-        if cost.amount == 0.0 && cost.currency == "USD")
-    );
-    assert_ne!(zero_estimate.pricing, no_charge.pricing);
-    assert_eq!(
-        ModelPricing::Unknown
-            .account(UsageReport::default(), frozen.pricing_mode, 100)
-            .pricing,
-        PricingOutcome::NoCharge
-    );
+    assert!(matches!(
+        missing.costs.standard.value,
+        CostValue::Unknown { .. }
+    ));
+    assert_eq!(missing.costs.actual.value, original.costs.actual.value);
 }
 
 /// 选模资料不能跨目录补写，共享目录显式指向同一份资料。
@@ -771,5 +754,168 @@ fn selection_guide_projection_keeps_measurement_conditions() {
                 },
             ],
         }
+    );
+}
+
+#[test]
+fn luna_catalog_quotes_preserve_decimal_rate_precision() {
+    let account = openai_account();
+    for (model, output, cache) in [
+        ("gpt-6-luna", ["0.5", "0.75"], ["0.01", "0.02"]),
+        ("gpt-5.6-luna", ["1.2", "1.8"], ["0.02", "0.04"]),
+    ] {
+        let descriptor = model_descriptor(&member(&account, model));
+        let price = serde_json::to_value(descriptor.standard_pricing.unwrap()).unwrap();
+        assert_eq!(price["tiers"].as_array().unwrap().len(), 2);
+        for index in 0..2 {
+            assert_eq!(price["tiers"][index]["outputPerMtok"], output[index]);
+            assert_eq!(price["tiers"][index]["cacheReadPerMtok"], cache[index]);
+        }
+    }
+}
+
+#[test]
+fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed() {
+    use pl_model::model::*;
+    let mut account = openai_account();
+    let expected = member(&account, "gpt-6-luna")
+        .model
+        .extra
+        .standard_tariff
+        .unwrap();
+    let mut discovered = ModelDefinition::compatible("gpt-6-luna");
+    discovered
+        .extra
+        .binding
+        .set_transport(account.discovery_profile().unwrap().unwrap().transport);
+    discovered.extra.pricing = ModelPricing::rates(
+        Currency::new("USD").unwrap(),
+        vec![TokenPriceTier::flat(
+            Decimal::ZERO,
+            Decimal::ONE,
+            None,
+            None,
+        )],
+    );
+    discovered.extra.account_pricing_source = Some(TariffSource {
+        kind: TariffSourceKind::ProviderDiscovery,
+        reference: "https://reseller.test/models".into(),
+        verified_at: 10,
+        service_tier: None,
+        version: None,
+    });
+    let mut alias = discovered.clone();
+    alias.base.slug = "gpt-6-luna-alias".into();
+    account
+        .set_model_catalog_overlay(vec![discovered.clone(), alias])
+        .unwrap();
+    let known = member(&account, "gpt-6-luna");
+    assert_eq!(known.model.extra.standard_tariff.as_ref(), Some(&expected));
+    let view = model_descriptor(&known);
+    assert_eq!(
+        view.standard_pricing.unwrap().source,
+        expected.source.reference
+    );
+    assert_eq!(
+        view.account_pricing.unwrap().source,
+        "https://reseller.test/models"
+    );
+    assert!(
+        member(&account, "gpt-6-luna-alias")
+            .model
+            .extra
+            .standard_tariff
+            .is_none()
+    );
+
+    let mut other_vendor = AccountConfig::from_bundled_catalog(
+        pl_model::protocol::providers::deepseek::endpoint(None),
+        ModelCatalogId::new("deepseek").unwrap(),
+        Vec::new(),
+    );
+    discovered
+        .extra
+        .binding
+        .set_transport(other_vendor.discovery_profile().unwrap().unwrap().transport);
+    other_vendor
+        .set_model_catalog_overlay(vec![discovered])
+        .unwrap();
+    assert!(
+        member(&other_vendor, "gpt-6-luna")
+            .model
+            .extra
+            .standard_tariff
+            .is_none()
+    );
+
+    // Explicit Unknown is not overridden by a discovery candidate.
+    account.billing_policy = Some(BillingPolicy::Unknown);
+    assert_eq!(
+        account.model_billing_policy(&known.model).unwrap(),
+        BillingPolicy::Unknown
+    );
+    account.billing_policy = Some(BillingPolicy::Metered {
+        tariff: AccountTariff::Unknown,
+    });
+    assert!(matches!(
+        account.model_billing_policy(&known.model).unwrap(),
+        BillingPolicy::Metered {
+            tariff: AccountTariff::Custom(_)
+        }
+    ));
+    account.billing_policy = Some(BillingPolicy::Metered {
+        tariff: AccountTariff::Standard,
+    });
+    assert_eq!(
+        account.model_billing_policy(&known.model).unwrap(),
+        BillingPolicy::Metered {
+            tariff: AccountTariff::Standard
+        }
+    );
+
+    let mut encoded = serde_json::to_value(&account).unwrap();
+    encoded["billing_kind"] = serde_json::json!("noCharge");
+    assert!(serde_json::from_value::<AccountConfig>(encoded).is_err());
+}
+
+#[test]
+fn official_catalogs_keep_vendor_identity_sources_and_exact_rates_separate() {
+    let catalog = builtin_account_catalog().unwrap();
+    let mut providers = std::collections::BTreeSet::new();
+    let mut tariffs = 0;
+    for template in catalog.templates {
+        let account = template.account;
+        for entry in account.effective_catalog(None).unwrap() {
+            let model = entry.model;
+            if let Some(tariff) = model.extra.standard_tariff {
+                tariffs += 1;
+                providers.insert(tariff.model_identity.provider_id().to_owned());
+                assert_eq!(tariff.model_identity.model_id(), model.base.slug);
+                assert_eq!(
+                    tariff.source.kind,
+                    pl_model::model::TariffSourceKind::Official
+                );
+                assert!(tariff.source.reference.starts_with("https://"));
+                assert!(tariff.source.verified_at > 0);
+                tariff.pricing.validate().unwrap();
+                let encoded = serde_json::to_value(&tariff.pricing).unwrap();
+                for tier in encoded["tiers"].as_array().unwrap() {
+                    assert!(tier["inputPerMtok"].is_string());
+                    assert!(tier["outputPerMtok"].is_string());
+                }
+            }
+            assert_eq!(model.extra.pricing, pl_model::model::ModelPricing::Unknown);
+            assert!(model.extra.account_pricing_source.is_none());
+        }
+    }
+    assert!(tariffs > 0);
+    assert_eq!(
+        providers,
+        [
+            "openai", "google", "deepseek", "xai", "zhipu", "xiaomi", "minimax"
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
     );
 }

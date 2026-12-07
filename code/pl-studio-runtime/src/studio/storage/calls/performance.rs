@@ -283,7 +283,14 @@ pub(super) async fn read_history(
     limit: u32,
 ) -> Result<Vec<PerformanceSampleRow>> {
     let rows = db.query_all_raw(statement(
-        "SELECT * FROM performance_samples ORDER BY completed_at DESC,thread_id DESC,call_id DESC LIMIT ?",
+        "SELECT sample.*, json_extract(ledger.effective_observation_json, '$.usage') AS agy_usage
+         FROM performance_samples AS sample
+         LEFT JOIN api_call_ledger AS ledger
+           ON sample.source = 'agyLog' AND sample.evidence = 'measured'
+          AND ledger.kind = 'acp' AND ledger.inference_id = sample.call_id
+          AND ledger.thread_id = sample.thread_id
+         ORDER BY sample.completed_at DESC, sample.thread_id DESC, sample.call_id DESC
+         LIMIT ?",
         vec![i64::from(limit.min(PERFORMANCE_SAMPLE_LIMIT as u32)).into()]
     )).await?;
     rows.iter()
@@ -291,6 +298,23 @@ pub(super) async fn read_history(
             let purpose: Option<String> = row.try_get("", "purpose")?;
             let requested_service_tier =
                 row.try_get::<Option<String>>("", "requested_service_tier")?;
+            let usage = row
+                .try_get::<Option<String>>("", "agy_usage")?
+                .as_deref()
+                .map(serde_json::from_str::<pl_studio_statistics::UsageCounters>)
+                .transpose()?
+                .filter(|usage| {
+                    // An older measurement with only output adds nothing to the row.
+                    [
+                        usage.input_tokens,
+                        usage.cache_read_tokens,
+                        usage.cache_write_tokens,
+                        usage.reasoning_tokens,
+                        usage.total_tokens,
+                    ]
+                    .into_iter()
+                    .any(|counter| counter.is_some())
+                });
             let optional = |name| -> Result<Option<u64>> {
                 row.try_get::<Option<i64>>("", name)?
                     .map(u64::try_from)
@@ -339,33 +363,59 @@ pub(super) async fn read_history(
                     label => Some(serde_json::from_value(label.into())?),
                 },
                 call_count: optional("call_count")?,
+                usage,
             })
         })
         .collect()
 }
 
-pub(super) async fn read_summary(db: &impl ConnectionTrait) -> Result<Vec<PerformanceSummaryRow>> {
+pub(super) async fn read_summary(
+    db: &impl ConnectionTrait,
+) -> Result<(Vec<PerformanceSummaryRow>, Vec<PerformanceSummaryRow>)> {
     let rows = db
         .query_all_raw(statement(
-            "SELECT account_id,COALESCE(MAX(account_display_name),'') AS account_display_name,
-                model_id,effort,requested_service_tier,COUNT(*) AS sample_count,
+            "WITH eligible AS (
+                SELECT *, CASE WHEN source='agyLog' AND evidence='measured'
+                    AND unit='acpPrompt' AND reported_model IS NOT NULL
+                    AND TRIM(reported_model)<>'' THEN reported_model END AS agy_model
+                FROM performance_samples
+                WHERE account_id IS NOT NULL AND account_id<>''
+                  AND throughput_valid=1 AND output_tokens>0 AND response_millis>0
+                  AND usage_status NOT IN ('invalid','legacyUnknown') AND evidence<>?
+            ), scoped AS (
+                SELECT 0 AS scope, *, model_id AS summary_model FROM eligible
+                WHERE source IN ('nativeApi','legacyUnknown')
+                  AND model_id IS NOT NULL AND model_id<>''
+                UNION ALL
+                SELECT 1 AS scope, *, CASE WHEN source='agyLog' THEN agy_model ELSE model_id END
+                FROM eligible
+                WHERE (source='agyLog' AND agy_model IS NOT NULL)
+                   OR (source<>'agyLog' AND model_id IS NOT NULL AND model_id<>'')
+            )
+            SELECT scope,account_id,COALESCE(MAX(account_display_name),'') AS account_display_name,
+                summary_model AS model_id,effort,requested_service_tier,COUNT(*) AS sample_count,
                 SUM(output_tokens) AS completion_tokens,
                 COALESCE(SUM(ttft_millis),0) AS total_ttft_millis,
                 COUNT(ttft_millis) AS ttft_sample_count,
                 SUM(response_millis) AS total_response_millis
-         FROM performance_samples
-         WHERE account_id IS NOT NULL AND account_id<>'' AND model_id IS NOT NULL AND model_id<>''
-           AND throughput_valid=1 AND output_tokens>0 AND response_millis>0
-           AND usage_status NOT IN ('invalid','legacyUnknown')
-           AND evidence<>?
-         GROUP BY account_id,model_id,effort,requested_service_tier
-         ORDER BY account_id,model_id,effort IS NOT NULL,effort,
-                  requested_service_tier IS NOT NULL,requested_service_tier",
-            // 估算不是测量；来源无法判定的旧样本保持升级前的统计口径。
+            FROM scoped
+            GROUP BY scope,account_id,summary_model,effort,requested_service_tier
+            ORDER BY scope,account_id,summary_model,effort IS NOT NULL,effort,
+                     requested_service_tier IS NOT NULL,requested_service_tier",
             vec![EVIDENCE_ESTIMATED.into()],
         ))
         .await?;
-    rows.iter().map(performance_summary_row).collect()
+    let mut native = Vec::new();
+    let mut display = Vec::new();
+    for row in &rows {
+        let scope: i64 = row.try_get("", "scope")?;
+        if scope == 0 {
+            native.push(performance_summary_row(row)?);
+        } else {
+            display.push(performance_summary_row(row)?);
+        }
+    }
+    Ok((display, native))
 }
 
 /// 裁剪到固定上限；调用方与其它统计共用一个批次事务提交。
@@ -383,6 +433,130 @@ pub(super) async fn trim(db: &impl ConnectionTrait) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn agy_summary_requires_measured_reported_model_and_preserves_native_scope() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
+        let tx = store.writer.db.begin().await?;
+        let base = PerformanceSample {
+            thread_id: "thread".into(),
+            call_id: "native".into(),
+            purpose: None,
+            usage_status: any_agent::usage::UsageStatus::Partial,
+            first_output_source: crate::FirstOutputSource::Unobserved,
+            throughput_valid: true,
+            completed_at: 1,
+            account_id: Some("agy".into()),
+            account_display_name: Some("AGY".into()),
+            model_id: Some("gemini-4-neon".into()),
+            sent_model: None,
+            reported_model: None,
+            effort: None,
+            requested_service_tier: None,
+            output_tokens: Some(100),
+            ttft_millis: None,
+            decode_millis: None,
+            response_millis: Some(2_000),
+            session_id: None,
+            agent_id: None,
+            source: SOURCE_NATIVE_API,
+            evidence: EVIDENCE_MEASURED,
+            unit: UNIT_API_ATTEMPT,
+            call_count: None,
+        };
+        record(&tx, &base).await?;
+        let mut agy = base.clone();
+        agy.call_id = "agy".into();
+        agy.model_id = None;
+        agy.reported_model = Some("gemini-4-neon".into());
+        agy.source = SOURCE_AGY_LOG;
+        agy.unit = UNIT_ACP_PROMPT;
+        agy.output_tokens = Some(120);
+        agy.response_millis = Some(1_000);
+        agy.call_count = Some(3);
+        record(&tx, &agy).await?;
+        // Historical ACP rows may have a configured model with the same identity as Native.
+        let mut configured_agy = agy.clone();
+        configured_agy.call_id = "configured-agy".into();
+        configured_agy.model_id = Some("gemini-4-neon".into());
+        record(&tx, &configured_agy).await?;
+        let mut legacy = base.clone();
+        legacy.call_id = "legacy".into();
+        legacy.account_id = Some("legacy-account".into());
+        legacy.source = SOURCE_LEGACY_UNKNOWN;
+        record(&tx, &legacy).await?;
+        let mut acp = base.clone();
+        acp.call_id = "configured-acp".into();
+        acp.source = SOURCE_ACP_TEXT_ESTIMATE;
+        acp.unit = UNIT_ACP_PROMPT;
+        record(&tx, &acp).await?;
+        for (id, model, evidence, unit, valid) in [
+            ("missing", None, EVIDENCE_MEASURED, UNIT_ACP_PROMPT, true),
+            (
+                "blank",
+                Some("  "),
+                EVIDENCE_MEASURED,
+                UNIT_ACP_PROMPT,
+                true,
+            ),
+            (
+                "estimated",
+                Some("gemini-4-neon"),
+                EVIDENCE_ESTIMATED,
+                UNIT_ACP_PROMPT,
+                true,
+            ),
+            (
+                "wrong-unit",
+                Some("gemini-4-neon"),
+                EVIDENCE_MEASURED,
+                UNIT_API_ATTEMPT,
+                true,
+            ),
+            (
+                "invalid",
+                Some("gemini-4-neon"),
+                EVIDENCE_MEASURED,
+                UNIT_ACP_PROMPT,
+                false,
+            ),
+        ] {
+            let mut row = agy.clone();
+            row.call_id = id.into();
+            row.reported_model = model.map(str::to_owned);
+            row.evidence = evidence;
+            row.unit = unit;
+            row.throughput_valid = valid;
+            record(&tx, &row).await?;
+        }
+        tx.commit().await?;
+        let read = store.read_performance_statistics().await?;
+        let display = read.summary;
+        let agy_display = display.iter().find(|row| row.account_id == "agy").unwrap();
+        // ACP estimate with a configured model retains the pre-existing display rule.
+        assert_eq!(agy_display.sample_count, 4);
+        assert_eq!(agy_display.completion_tokens, 440);
+        assert_eq!(agy_display.total_response_millis, 6_000);
+        let native = read.native_summary;
+        let agy_native = native.iter().find(|row| row.account_id == "agy").unwrap();
+        assert_eq!(agy_native.sample_count, 1);
+        assert_eq!(agy_native.completion_tokens, 100);
+        assert_eq!(agy_native.total_response_millis, 2_000);
+        let legacy_native = native
+            .iter()
+            .find(|row| row.account_id == "legacy-account")
+            .unwrap();
+        assert_eq!(legacy_native.sample_count, 1);
+        assert_eq!(legacy_native.completion_tokens, 100);
+        let history = read.history;
+        let measured = history.iter().find(|row| row.call_id == "agy").unwrap();
+        assert_eq!(measured.model_id, None);
+        assert_eq!(measured.call_count, Some(3));
+        store.stop_best_effort();
+        Ok(())
+    }
 
     const LEGACY_V6_SAMPLES: &str = "
 CREATE TABLE performance_samples (
@@ -477,16 +651,9 @@ INSERT INTO performance_samples VALUES
         assert_eq!(known.completion_tokens, Some(100));
         assert!(
             store
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
+                .read_performance_statistics()
                 .await?
                 .summary
-                .expect("performance summary requested")
                 .is_empty()
         );
         store.close().await?;
@@ -494,16 +661,9 @@ INSERT INTO performance_samples VALUES
         assert_eq!(reopened.recent_performance_samples(100).await?.len(), 6);
         assert!(
             reopened
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
+                .read_performance_statistics()
                 .await?
                 .summary
-                .expect("performance summary requested")
                 .is_empty()
         );
         reopened.close().await?;
@@ -518,16 +678,9 @@ INSERT INTO performance_samples VALUES
         let store = CallsStore::open(&path).await?;
         assert!(
             store
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
+                .read_performance_statistics()
                 .await?
                 .summary
-                .expect("performance summary requested")
                 .is_empty(),
             "the previous statistics epoch is dropped, never converted"
         );
@@ -575,17 +728,7 @@ INSERT INTO performance_samples VALUES
              WHERE call_id IN ('a','b','c','d');",
             )
             .await?;
-        let summary = store
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },
-                &[],
-            )
-            .await?
-            .summary
-            .expect("performance summary requested");
+        let summary = store.read_performance_statistics().await?.summary;
         let flashes: Vec<_> = summary
             .iter()
             .filter(|row| row.account_id == "deepseek" && row.model_id == "deepseek-flash")
@@ -790,16 +933,9 @@ INSERT INTO performance_samples VALUES
         );
         assert!(
             upgraded
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
+                .read_performance_statistics()
                 .await?
                 .summary
-                .expect("performance summary requested")
                 .is_empty(),
             "previous-epoch log records never refill the bounded performance projection"
         );
@@ -834,7 +970,16 @@ INSERT INTO performance_samples VALUES
             "the raw call log is preserved across the statistics epoch change"
         );
         let costs = upgraded.session_cost_rollups().await?;
-        assert_eq!(costs[0].estimated_costs[0].amount, 3005.0);
+        assert!(
+            costs
+                .iter()
+                .all(|rollup| rollup.costs.standard.amounts.is_empty()
+                    && rollup.costs.actual.amounts.is_empty())
+        );
+        let row = upgraded.writer.db.query_one_raw(statement(
+            "SELECT amount FROM legacy_call_usage_summary WHERE thread_id='thread' AND cost_currency='USD'", vec![],
+        )).await?.context("retained historical spend")?;
+        assert_eq!(row.try_get::<f64>("", "amount")?, 3005.0);
 
         // 新口径样本从空集合开始建立，且只由新写入的计费事件产生。
         let tx = upgraded.writer.db.begin().await?;
@@ -870,17 +1015,7 @@ INSERT INTO performance_samples VALUES
         .await?;
         trim(&tx).await?;
         tx.commit().await?;
-        let summary = upgraded
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },
-                &[],
-            )
-            .await?
-            .summary
-            .expect("performance summary requested");
+        let summary = upgraded.read_performance_statistics().await?.summary;
         assert_eq!(summary.len(), 1, "new epoch samples are usable");
         assert_eq!(summary[0].completion_tokens, 200);
         assert_eq!(summary[0].total_response_millis, 1_000);

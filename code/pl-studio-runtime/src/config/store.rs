@@ -210,19 +210,23 @@ impl ConfigStore {
     }
 
     pub fn load_or_default(&self) -> Result<StudioConfig> {
+        self.load_current(!self.require_existing)
+    }
+
+    /// Ordinary reads share credential recovery, strict decoding and binding observation.
+    /// Startup has a separate coordinator because interrupted migrations must finish first.
+    fn load_current(&self, allow_missing: bool) -> Result<StudioConfig> {
         if let Some(config) = &self.transient {
             return Ok((**config).clone());
         }
         self.recover_credentials()?;
-        if !self.require_existing && self.config_absent()? {
-            let mut config = StudioConfig::default_config()?;
-            self.hydrate_credentials(&mut config)?;
-            return Ok(config);
-        }
-        let content = fs::read_to_string(self.paths.config_file())
-            .map_err(|error| self.config_path_error(error.into()))?;
-        let mut config =
-            parse_current_config(&content).map_err(|error| self.config_path_error(error))?;
+        let mut config = if allow_missing && self.config_absent()? {
+            StudioConfig::default_config()?
+        } else {
+            let content = fs::read_to_string(self.paths.config_file())
+                .map_err(|error| self.config_path_error(error.into()))?;
+            parse_current_config(&content).map_err(|error| self.config_path_error(error))?
+        };
         self.hydrate_credentials(&mut config)?;
         Ok(config)
     }
@@ -319,16 +323,7 @@ impl ConfigStore {
     }
 
     pub fn load(&self) -> Result<StudioConfig> {
-        if let Some(config) = &self.transient {
-            return Ok((**config).clone());
-        }
-        self.recover_credentials()?;
-        let content = fs::read_to_string(self.paths.config_file())
-            .map_err(|error| self.config_path_error(error.into()))?;
-        let mut config =
-            parse_current_config(&content).map_err(|error| self.config_path_error(error))?;
-        self.hydrate_credentials(&mut config)?;
-        Ok(config)
+        self.load_current(false)
     }
 
     /// Saves against the binding last observed by this store. Existing unobserved files
@@ -359,13 +354,7 @@ impl ConfigStore {
                 ));
             }
         };
-        self.commit_credentials(
-            &baseline,
-            config,
-            &super::credential_commit::CredentialIntents::default(),
-            &replace,
-        )?;
-        self.remember_bindings(config)
+        self.commit_against(&baseline, config, &Default::default(), &replace)
     }
 
     pub(super) fn commit_config(
@@ -387,16 +376,26 @@ impl ConfigStore {
         replace: &impl Fn(&Path, &[u8]) -> Result<()>,
     ) -> Result<()> {
         let baseline = super::credential_commit::Baseline::from_config(baseline)?;
-        self.commit_credentials(&baseline, candidate, intents, replace)?;
-        self.remember_bindings(candidate)
+        self.commit_against(&baseline, candidate, intents, replace)
     }
 
-    fn remember_bindings(&self, config: &StudioConfig) -> Result<()> {
+    fn commit_against(
+        &self,
+        baseline: &super::credential_commit::Baseline,
+        candidate: &StudioConfig,
+        intents: &super::credential_commit::CredentialIntents,
+        replace: &impl Fn(&Path, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let committed = super::credential_commit::Baseline::from_config(candidate)?;
+        self.commit_credentials(baseline, candidate, intents, replace)?;
+        self.remember_bindings(committed)
+    }
+
+    fn remember_bindings(&self, bindings: super::credential_commit::Baseline) -> Result<()> {
         *self
             .observed
             .lock()
-            .map_err(|_| super::credential_commit::recovery_required())? =
-            Some(super::credential_commit::Baseline::from_config(config)?);
+            .map_err(|_| super::credential_commit::recovery_required())? = Some(bindings);
         Ok(())
     }
 
@@ -441,13 +440,13 @@ impl ConfigStore {
                 account.bearer_token = secret;
             }
         }
-        self.remember_bindings(config)
+        self.remember_bindings(super::credential_commit::Baseline::from_config(config)?)
     }
 }
 
 pub(super) fn parse_current_config(content: &str) -> Result<StudioConfig> {
     let document =
-        super::document_migration::load_current_main(Path::new(STUDIO_CONFIG_FILE_NAME), content)
+        super::current_document::decode_main(Path::new(STUDIO_CONFIG_FILE_NAME), content)
             .map_err(|error| PureError::ConfigError(error.to_string()))?;
     document
         .into_config()
@@ -519,7 +518,7 @@ fn config_backup_path(config_path: &Path, kind: &str, stamp: u128, collision: u3
 pub(super) fn serialize_persisted_config(config: &StudioConfig) -> Result<String> {
     let mut persisted = config.clone();
     clear_inline_credentials(&mut persisted);
-    super::document_migration::MainV35::from_config(&persisted)
+    super::current_document::MainDocument::from_config(&persisted)
         .and_then(|document| document.encode())
         .map_err(|error| {
             PureError::ConfigError(format!("failed to serialize Studio config: {error}"))
@@ -562,12 +561,55 @@ mod tests {
         let store = ConfigStore::transient(paths.clone(), config.clone()).require_existing();
         assert_eq!(store.load_for_startup()?, config);
         assert_eq!(store.load()?, config);
+        assert_eq!(store.load_or_default()?, config);
         assert!(store.save(&config).is_err());
         assert_eq!(
             std::fs::read_to_string(paths.config_file())?,
             "invalid user config"
         );
         assert!(!directory.path().join("data").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_loads_default_only_for_an_optional_absent_main() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = ConfigPaths::from_config_dir(directory.path());
+        let store = ConfigStore::new(paths.clone());
+        let expected = StudioConfig::default_config()?;
+        assert_eq!(store.load_or_default()?, expected);
+        assert!(!paths.config_file().exists(), "default is in memory only");
+        for strict in [store.clone(), store.clone().require_existing()] {
+            assert!(
+                matches!(strict.load(), Err(PureError::Io(error)) if error.kind() == ErrorKind::NotFound)
+            );
+        }
+        assert!(matches!(
+            store.clone().require_existing().load_or_default(),
+            Err(PureError::Io(error)) if error.kind() == ErrorKind::NotFound
+        ));
+
+        fs::create_dir(paths.config_file())?;
+        assert!(
+            store.load_or_default().is_err(),
+            "an existing non-file is not absent"
+        );
+        fs::remove_dir(paths.config_file())?;
+        fs::write(paths.config_file(), "invalid current input")?;
+        for error in [
+            store.load().unwrap_err(),
+            store.load_or_default().unwrap_err(),
+        ] {
+            assert!(
+                error
+                    .to_string()
+                    .contains(&paths.config_file().display().to_string())
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(paths.config_file())?,
+            "invalid current input"
+        );
         Ok(())
     }
 
@@ -604,7 +646,7 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        account.billing_kind = Some(crate::BillingKind::NoCharge);
+        account.billing_policy = Some(crate::BillingPolicy::NoCharge);
         store.save(&expected).unwrap();
         let mut historical: toml::Value =
             toml::from_str(&std::fs::read_to_string(store.paths.config_file()).unwrap()).unwrap();
@@ -616,6 +658,11 @@ mod tests {
         {
             account.as_table_mut().unwrap().remove("authentication");
         }
+        let legacy_account = historical["models"]["accounts"][&id]
+            .as_table_mut()
+            .unwrap();
+        assert!(legacy_account.remove("billing_policy").is_some());
+        legacy_account.insert("billing_kind".into(), "noCharge".into());
         let original = toml::to_string(&historical).unwrap();
         std::fs::write(store.paths.config_file(), &original).unwrap();
         let migrated = store.load_for_startup().unwrap();
@@ -996,7 +1043,7 @@ mod tests {
                 .accounts
                 .values()
                 .all(|account| account.model_enabled_overrides().is_empty()
-                    && account.billing_kind.is_none())
+                    && account.billing_policy.is_none())
         );
         assert_eq!(
             store.credentials.load("deepseek").unwrap().as_deref(),
@@ -1543,6 +1590,51 @@ mod tests {
     }
 
     #[test]
+    fn schema_35_upgrades_explicit_subscription_without_inventing_inclusion() {
+        let (_directory, store) = isolated_store();
+        let config = StudioConfig::default_config().unwrap();
+        store.save(&config).unwrap();
+        let path = store.paths.config_file();
+        let mut old = read_table(path);
+        old.insert("schema_version".into(), 35.into());
+        let accounts = old["models"]["accounts"].as_table_mut().unwrap();
+        let mut explicit = accounts["deepseek"].clone();
+        explicit
+            .as_table_mut()
+            .unwrap()
+            .insert("billing_kind".into(), "subscription".into());
+        accounts.insert("explicit".into(), explicit);
+        write_table(path, &old);
+        let original = fs::read(path).unwrap();
+
+        let upgraded = store.load_for_startup().unwrap();
+        assert_eq!(upgraded.schema_version, 36);
+        let account = |id| &upgraded.models.accounts[&AccountId::new(id).unwrap()];
+        assert_eq!(
+            account("explicit").billing_policy,
+            Some(crate::BillingPolicy::Subscription {
+                overage: crate::OveragePolicy::Unknown,
+            })
+        );
+        assert_eq!(account("deepseek").billing_policy, None);
+        assert_eq!(
+            account("deepseek").billing_policy().unwrap(),
+            crate::BillingPolicy::Metered {
+                tariff: crate::AccountTariff::Standard,
+            },
+        );
+        let persisted = fs::read_to_string(path).unwrap();
+        assert!(persisted.contains("schema_version = 36"));
+        assert!(persisted.contains("billing_policy.overage"));
+        assert!(!persisted.contains("billing_kind"));
+        let backups = migrated_backups(path);
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0]).unwrap(), original);
+        assert_eq!(store.load_for_startup().unwrap(), upgraded);
+        assert_eq!(migrated_backups(path), backups);
+    }
+
+    #[test]
     fn unknown_future_schema_fails_closed_without_rewrite() {
         let (_directory, store) = isolated_store();
         let config = StudioConfig::default_config().expect("bundled defaults");
@@ -1618,7 +1710,7 @@ mod tests {
     #[test]
     fn user_loader_accepts_gemini_protocol_account_in_current_schema() {
         let directory = tempfile::tempdir().unwrap();
-        let toml = r#"schema_version = 35
+        let toml = r#"schema_version = 36
 
 [models.accounts.vertex]
 template = "vertex-ai"
@@ -1645,7 +1737,7 @@ effort = "high"
         fs::write(cli.paths.config_file(), toml).unwrap();
         let loaded = cli
             .load_for_startup()
-            .expect("schema 35 gemini config loads");
+            .expect("schema 36 gemini config loads");
         assert_eq!(
             loaded.models.accounts[&AccountId::new("vertex").unwrap()]
                 .protocol

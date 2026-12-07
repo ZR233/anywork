@@ -122,7 +122,7 @@ pub(crate) fn select_missing(body: &Value, names: &[&str], scope: &str) -> Resul
             crate::observed_tool_output(body, &id).is_none(),
             "exact selection did not make requested tools callable: {missing:?}"
         );
-        let arguments = json!({"ids":missing}).to_string();
+        let arguments = json!({"op":"details","ids":missing}).to_string();
         let events = responses_tool_calls(
             &id,
             "fixture-model",
@@ -268,7 +268,7 @@ mod tests {
                 json!({"type":"function","name":"run_code","parameters":{"type":"object","properties":{"input":{"type":"string"}}}})
             };
             let body = json!({"tools":[declaration,{"name":"discover_tools"},{"name":"task"}],"input":[
-                {"type":"function_call","name":"discover_tools","call_id":"select","arguments":"{\"ids\":[\"lsp_query\"]}"},
+                {"type":"function_call","name":"discover_tools","call_id":"select","arguments":"{\"op\":\"details\",\"ids\":[\"lsp_query\"]}"},
                 {"type":"function_call_output","call_id":"select","output":"{\"tools\":[{\"id\":\"lsp_query\",\"name\":\"lsp_query\",\"call\":\"tools.lsp_query(args)\"}],\"unavailableIds\":[]}"}
             ]});
             let mut business = reply("lsp_query", input.clone());
@@ -312,7 +312,7 @@ mod tests {
         assert_eq!(calls[0]["name"], "discover_tools");
         assert_eq!(
             serde_json::from_str::<Value>(calls[0]["arguments"].as_str().unwrap())?,
-            json!({"ids":["lsp_query"]})
+            json!({"op":"details","ids":["lsp_query"]})
         );
         Ok(())
     }
@@ -380,7 +380,7 @@ mod tests {
             ensure!(first.contains("discover_tools") && !first.contains("tools["));
             let id = "fixture-select-0-lsp_query";
             body["input"].as_array_mut().unwrap().extend([
-                json!({"type":"function_call","name":"discover_tools","call_id":id,"arguments":json!({"ids":["lsp_query"]}).to_string()}),
+                json!({"type":"function_call","name":"discover_tools","call_id":id,"arguments":json!({"op":"details","ids":["lsp_query"]}).to_string()}),
                 json!({"type":"function_call_output","call_id":id,"output":json!({"tools":[{"id":"lsp_query","name":"lsp_query","call":"tools.lsp_query(args)"}],"unavailableIds":[]}).to_string()}),
             ]);
             let second = send(body.clone()).await?.error_for_status()?.text().await?;

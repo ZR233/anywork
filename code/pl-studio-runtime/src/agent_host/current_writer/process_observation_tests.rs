@@ -135,8 +135,11 @@ async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Resul
     )
     .await?;
     let (files, _file_changes) = tokio::sync::mpsc::unbounded_channel();
+    let resources =
+        crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
     let history_writer = crate::studio::storage::thread_writer::ThreadStorageSink::attach_isolated(
         history.clone(),
+        resources.clone(),
         &thread,
         Arc::default(),
         files,
@@ -154,7 +157,7 @@ async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Resul
     if installed {
         assert_eq!(original["receivedBy"]["program"], program);
         assert!(original["receivedBy"]["wait"].as_u64().unwrap() > 0);
-        let saved = crate::studio::storage::tool_task::read(&reader, pid)
+        let saved = crate::studio::storage::tool_task::read(&reader, &resources, pid)
             .await?
             .context("original already on disk at consumption")?;
         assert_eq!(
@@ -181,12 +184,12 @@ async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Resul
     run.await??;
     writer.close(epoch, ClosePurpose::Preserve).await?;
     history_writer.drain_isolated_for_close(id).await?;
-    let program = crate::studio::storage::tool_task::read(&reader, program)
+    let program = crate::studio::storage::tool_task::read(&reader, &resources, program)
         .await?
         .context("original Program")?;
     let delivery = program.delivery.context("cancelled Lua delivery")?;
     let data = delivery.output.data().context("cancelled Lua output")?;
-    let process = crate::studio::storage::tool_task::read(&reader, pid)
+    let process = crate::studio::storage::tool_task::read(&reader, &resources, pid)
         .await?
         .context("original Process")?;
     let delivery = process.delivery.context("original Process delivery")?;
@@ -200,7 +203,10 @@ async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Resul
                 .and_then(|text| text.strip_prefix("entered wait\ncontinued\n"))
                 .context("Lua resumed with the installed return")?,
         )?;
-        assert_eq!(&returned, delivery.output.data().unwrap());
+        let mut expected = delivery.output.data().unwrap().clone();
+        assert!(expected["signal"].is_null());
+        expected.as_object_mut().unwrap().remove("signal");
+        assert_eq!(returned, expected);
     }
     let refs = saved_command_resources(delivery.output.details())?;
     assert_eq!(refs.len(), 2);

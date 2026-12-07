@@ -19,9 +19,15 @@ impl StudioRuntime {
                 thread.retry_tool_cleanup().await?;
             }
         }
-        // A diagnostic scan cannot repair a failed catalog. Advance the refresh
-        // generation even when configuration fingerprints have not changed.
-        self.tool_catalog_updates.notify_one();
+        if let Some(issues) = self.recovery.state().value() {
+            for issue in issues {
+                if issue.category == crate::StudioRecoveryIssueCategory::ToolCatalog
+                    && let Some(id) = &issue.thread_id
+                {
+                    self.thread_factory.retry_tool_refresh(id);
+                }
+            }
+        }
         Ok(self.read_recovery_state())
     }
 
@@ -37,7 +43,6 @@ impl StudioRuntime {
             return;
         }
         self.recovery.begin();
-        self.publish_recovery();
         let runtime = self.clone();
         *slot = Some(BackgroundTask::new(tokio::spawn(async move {
             let mut issues = Vec::new();
@@ -84,20 +89,13 @@ impl StudioRuntime {
                     });
                 }
             }
-            runtime.publish_recovery();
         })));
-    }
-    fn publish_recovery(&self) {
-        self.agent_facility
-            .product_events
-            .emit_recovery_state(self.recovery.state());
     }
     pub(in crate::studio::runtime) async fn stop_recovery_scan(&self) -> Result<()> {
         background_task::stop(&self.recovery_task)
             .await
             .map_err(|error| anyhow::anyhow!("recovery task failed: {error}"))?;
         self.recovery.stop();
-        self.publish_recovery();
         Ok(())
     }
 }

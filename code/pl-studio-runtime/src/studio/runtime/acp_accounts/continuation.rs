@@ -150,7 +150,7 @@ impl AcpAccountRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::acp_ops::RetainedTask;
+    use super::super::super::acp_ops::AcpTaskSlot;
     use super::super::registry::Operation;
     use super::*;
     use crate::config::{
@@ -191,6 +191,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         })
         .await?;
         let definition = crate::config::AcpServiceDefinition {
+            billing_policy: None,
             id: "generic".into(),
             display_name: "Generic".into(),
             enabled: true,
@@ -210,6 +211,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
             operation_id: "save-generic".into(),
             expected_document_revision: None,
             account: crate::AcpAccountUpdate {
+                billing_policy: None,
                 account_id: definition.id,
                 name: definition.display_name,
                 template: None,
@@ -221,6 +223,10 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         })?;
         let saved = runtime.config_runtime.read()?;
         let revision = saved.acp.definitions["generic"].connection_revision;
+        assert!(!requests.exists(), "saving the account must remain idle");
+        runtime
+            .read_acp_initial_configuration("generic", revision, false)
+            .await?;
         let error = runtime
             .acp_accounts
             .start(crate::StartAcpAuthRequest {
@@ -235,8 +241,8 @@ with open(sys.argv[1], 'a', buffering=1) as log:
             crate::error_mapping::studio_error_from_anyhow(error).code,
             StudioErrorCode::InvalidArgument
         );
-        // Saving an enabled generic account already admitted the original background check.
-        // Unsupported usage must not add a second check, login or prompt.
+        // The configuration read owns the one probe. Unsupported usage must
+        // leave that operation and its protocol calls alone.
         let joined = tokio::time::timeout(std::time::Duration::from_secs(15), async {
             loop {
                 let state = runtime.acp_accounts.read_state();
@@ -320,7 +326,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
                 cancel: CancellationToken::new(),
                 cancel_requested: false.into(),
                 authentication: sender,
-                join: RetainedTask::empty(),
+                join: AcpTaskSlot::default(),
             });
             slot.operation = Some(operation.clone());
             slot.state = AcpAuthState::Required {
@@ -401,6 +407,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
                 server: None,
             },
             None,
+            None,
         );
         assert!(matches!(
             runtime.acp_accounts.inner.lock().slots["account"].state,
@@ -460,7 +467,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
                 cancel: CancellationToken::new(),
                 cancel_requested: false.into(),
                 authentication: sender,
-                join: RetainedTask::empty(),
+                join: AcpTaskSlot::default(),
             });
             slot.operation = Some(operation.clone());
             operation
@@ -482,10 +489,13 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         // Model the outer shutdown coordinator exhausting its budget. Cancelling
         // the wait must retain ownership, so a later shutdown can still join it.
         drop(first_wait);
-        assert_eq!(operation.join.running_handle_retained(), Some(true));
+        assert!(!operation.join.completion().unwrap().is_finished());
         finish.send(()).expect("owned task is still waiting");
         runtime.acp_accounts.cancel_and_join().await?;
-        assert!(operation.join.slot_is_empty().await);
+        assert!(matches!(
+            operation.join.completion().unwrap().try_join(),
+            Some(Ok(_))
+        ));
         runtime.acp_accounts.inner.complete_operation(
             "account",
             1,
@@ -494,6 +504,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
                 checked_at: 1,
                 server: None,
             },
+            None,
             None,
         );
         assert!(matches!(

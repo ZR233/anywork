@@ -266,13 +266,17 @@ void main() {
     );
 
     testWidgets(
-      'pending plan defaults to expanded with confirmation bar below, and compresses confirmation left in split',
+      'explicitly expanded plan keeps confirmation bar below and compresses confirmation left in split',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final state = ConversationSidebarState<String>()
-          ..observePlan(identity: 'interaction:1', pending: true);
+          ..observePlan(
+            identity: 'interaction:1',
+            pending: true,
+            pendingDefaultMode: ConversationSidebarLayoutMode.expanded,
+          );
 
         await tester.pumpWidget(
           _zhApp(
@@ -513,15 +517,12 @@ void main() {
         const old = '# Previous approval\n\nEarlier approved body.';
         const revised = '# Requested revision\n\nFrozen revision body.';
         final oldBytes = utf8.encode(old).length;
-        final oldRef = BodyRef(
-          databaseId: 'history',
-          ownerEventId: 'event-old-plan',
-          bodyKey: 'plan.document',
-          bodyId: 'old-plan-document',
-          role: 'body',
-          byteLength: oldBytes,
+        final oldRef = ResourceContentRef(
+          resourceId: '01930bd0-6100-7000-8000-000000000006',
+          bytes: oldBytes,
+          mediaType: 'text/markdown',
         );
-        final oldRead = Completer<BodyWindow>();
+        final oldRead = Completer<ResourceWindow>();
         final transport = RecordingDemoTransport()
           ..onFeedOpened = (feed) {
             feed.mapReset = (reset) => TimelineReset(
@@ -558,7 +559,7 @@ void main() {
               hasMoreOlder: false,
               revision: reset.revision,
             );
-            feed.onReadBody = (_, _, _) => oldRead.future;
+            feed.onReadResource = (_, _, _, _) => oldRead.future;
           };
         final graph = testAppGraph(
           transport: transport,
@@ -593,7 +594,7 @@ void main() {
                       id: agentSessionPlanConfirmationQuestionId,
                       header: 'Current implementation',
                       question: pending,
-                      isSecret: false,
+
                       options: [],
                     ),
                   ],
@@ -644,38 +645,44 @@ void main() {
         );
         final feed = transport.feedFor(threadId);
         expect(displayedPlan(), pending);
-        expect(divider, findsNothing);
+        expect(divider, findsOneWidget);
         expect(
-          tester.getRect(sidebar).bottom,
-          lessThan(tester.getRect(approve).top),
+          tester.getRect(feedbackInput).right,
+          lessThan(tester.getRect(sidebar).left),
         );
         expect(historyTab, findsNothing);
-        expect(feed.bodyRequests, isEmpty);
+        expect(feed.resourceRequests, isEmpty);
 
         await tester.enterText(feedbackInput, 'Current draft feedback');
         final approvalElement = tester.element(approve);
-        await tester.tap(find.byKey(StudioDriverKeys.rightSidebarExpandMode));
         await pumpClientUntil(
           tester,
           () => oldCard.hitTestable().evaluate().isNotEmpty,
-          'history card visible after splitting the current Plan',
+          'history card remains visible beside the current Plan',
         );
-        expect(feed.bodyRequests, isEmpty);
+        expect(feed.resourceRequests, isEmpty);
         await tester.tap(oldCard);
         await pumpClientUntil(
           tester,
-          () => feed.bodyRequests.isNotEmpty,
+          () => feed.resourceRequests.isNotEmpty,
           'opening the old receipt requests its frozen body',
         );
-        expect(feed.bodyRequests.single, (
-          reference: oldRef,
-          offset: 0,
-          maxBytes: 64 * 1024,
-        ));
+        final request = feed.resourceRequests.single;
+        expect(request.threadId, threadId);
+        expect(request.resourceId, oldRef.resourceId);
+        expect(request.offset, 0);
+        expect(request.maxBytes, inInclusiveRange(1, 65536));
         expect(historyTab.hitTestable(), findsOneWidget);
         expect(currentTab, findsOneWidget);
         expect(divider, findsOneWidget);
-        expect(body, findsNothing);
+        expect(displayedPlan(), isEmpty);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        expect(
+          find.byWidgetPredicate(
+            (widget) => widget is StudioMarkdown && widget.text == pending,
+          ),
+          findsNothing,
+        );
         expect(find.descendant(of: sidebar, matching: approve), findsNothing);
 
         await tester.tap(revisedCard);
@@ -683,11 +690,11 @@ void main() {
         expect(displayedPlan(), revised);
         expect(find.text('Keep the earlier notes'), findsOneWidget);
         oldRead.complete(
-          BodyWindow(offset: 0, text: old, totalBytes: oldBytes, eof: true),
+          ResourceWindow(offset: 0, text: old, totalBytes: oldBytes, eof: true),
         );
         await tester.pump();
         expect(displayedPlan(), revised);
-        expect(feed.bodyRequests, hasLength(1));
+        expect(feed.resourceRequests, hasLength(1));
 
         await tester.binding.setSurfaceSize(const Size(640, 900));
         await tester.pump();
@@ -718,9 +725,9 @@ void main() {
           () => body.evaluate().isNotEmpty && displayedPlan() == old,
           'reopening the earlier receipt reads its own body',
         );
-        expect(feed.bodyRequests.map((read) => read.reference), [
-          oldRef,
-          oldRef,
+        expect(feed.resourceRequests.map((read) => read.resourceId), [
+          oldRef.resourceId,
+          oldRef.resourceId,
         ]);
         expect(find.text('Keep the earlier notes'), findsNothing);
         await tester.tap(revisedCard);
@@ -897,8 +904,6 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        await tester.tap(find.byKey(StudioDriverKeys.rightSidebarExpandMode));
-        await tester.pumpAndSettle();
         expectSplitPlan();
         await remountFirst();
         expectSplitPlan();
@@ -1009,10 +1014,9 @@ void main() {
 
         publishPlan(1, 'first');
         await tester.pumpAndSettle();
-        expect(tester.getSize(sidebar).width, wide.width);
         expect(
-          tester.getRect(sidebar).bottom,
-          lessThan(tester.getRect(feedback).top),
+          tester.getRect(feedback).right,
+          lessThan(tester.getRect(sidebar).left),
         );
         expect(find.byType(PlanDetailView), findsOneWidget);
         expect(composer, findsNothing);
@@ -1021,9 +1025,11 @@ void main() {
         await tester.tap(layout);
         await tester.pumpAndSettle();
         expect(
-          tester.getRect(feedback).right,
-          lessThan(tester.getRect(sidebar).left),
+          tester.getRect(sidebar).bottom,
+          lessThan(tester.getRect(feedback).top),
         );
+        await tester.tap(layout);
+        await tester.pumpAndSettle();
 
         final attempt = Completer<void>();
         harness.port.hostInteractionAnswerResult = attempt;
@@ -1091,7 +1097,10 @@ void main() {
 
         publishPlan(3, 'second');
         await tester.pumpAndSettle();
-        expect(tester.getSize(sidebar).width, wide.width);
+        expect(
+          tester.getRect(feedback).right,
+          lessThan(tester.getRect(sidebar).left),
+        );
         expect(tester.widget<TextField>(feedback).controller!.text, isEmpty);
         expect(error, findsNothing);
         harness.port.hostInteractionAnswerResult = null;

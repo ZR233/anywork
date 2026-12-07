@@ -1,19 +1,20 @@
 import 'dart:async';
 
+import 'package:anywork_client/models.dart' show ThreadRuntimeView;
 import 'package:anywork_client/statistics.dart';
 import 'package:anywork_client/statistics_ports.dart';
 
 /// Deterministic in-process per-agent statistics source for the Demo
 /// AppGraph. It answers the same port as the FRB adapter: a known demo agent
 /// publishes one saved Native terminal, every other identity is NotFound, and
-/// a read never activates anything. Usage and cost stay unknown because the
-/// demo owns no ledger behind them.
+/// a read never activates anything. Cumulative usage reuses the demo fixture.
 final class DemoAgentStatisticsPort implements AgentStatisticsPort {
-  DemoAgentStatisticsPort({DateTime? now})
+  DemoAgentStatisticsPort({required this.readRuntime, DateTime? now})
     : _now = (now ?? DateTime.now()).toUtc(),
       _ownerEpoch =
           'demo-agent-statistics:${DateTime.now().microsecondsSinceEpoch}';
 
+  final ThreadRuntimeView? Function(String) readRuntime;
   final DateTime _now;
   final String _ownerEpoch;
 
@@ -30,10 +31,13 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
         ? _tokensPerSecond[agent.agentId]
         : null;
     if (tokensPerSecond == null) return null;
+    final runtime = readRuntime(agent.agentId);
+    if (runtime == null) return null;
     return AgentStatisticsSnapshot(
       agent: agent,
       ownerEpoch: _ownerEpoch,
       revision: 1,
+      committedRevision: 1,
       updatedAt: _now.millisecondsSinceEpoch ~/ 1000,
       lastCompleted: CompletedStatistics(
         recordId: 'demo:${agent.encoded}',
@@ -46,11 +50,31 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
         usageStatus: UsageReportStatus.reported,
         evidence: StatisticsEvidence.measured,
       ),
-      totals: const AgentUsageTotals(),
-      cost: AgentCostSummary.empty,
+      totals: AgentUsageTotals(
+        measured: runtime.hasUsage
+            ? TokenCounters(
+                inputTokens: _reported(runtime.promptTokens),
+                outputTokens: _reported(runtime.completionTokens),
+                reasoningTokens: _reported(runtime.reasoningTokens),
+              )
+            : const TokenCounters(),
+        nativeInferenceCalls: runtime.hasUsage
+            ? _reported(runtime.inferenceCount)
+            : const KnownCounter(),
+        nativeCacheUsage: NativeCacheUsage(
+          sampleCount: runtime.cacheUsage.sampleCount,
+          inputTokens: runtime.cacheUsage.inputTokens,
+          readTokens: runtime.cacheUsage.cacheReadTokens,
+          incomplete: runtime.cacheUsage.hasIncompleteUsage,
+        ),
+      ),
+      costs: runtime.costs,
       health: const StatisticsHealth(),
     );
   }
+
+  KnownCounter _reported(int value) =>
+      KnownCounter(known: value, completeness: StatisticsCompleteness.complete);
 
   @override
   Future<AgentStatisticsQueryResult<AgentStatisticsFeed>> openFeed(
@@ -71,11 +95,12 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
   }
 
   @override
-  Future<AgentStatisticsQueryResult<AgentCostSummary>> readCost(
+  Future<AgentStatisticsQueryResult<CostSummary>> readCost(
     AgentKey agent,
   ) async {
-    if (_snapshotOf(agent) == null) return AgentStatisticsNotFound(agent);
-    return AgentStatisticsFound(AgentCostSummary.empty);
+    final snapshot = _snapshotOf(agent);
+    if (snapshot == null) return AgentStatisticsNotFound(agent);
+    return AgentStatisticsFound(snapshot.costs);
   }
 
   @override

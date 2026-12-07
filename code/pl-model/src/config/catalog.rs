@@ -4,6 +4,10 @@ use pl_model_openai_glm::models::{
     zhipu_responses_default_model_ids,
 };
 use pl_model_openai_mimo::models::{mimo_default_model_ids, models as mimo_models};
+use pl_model_openai_minimax::{
+    endpoint::{AccountKind as MiniMaxAccountKind, Region as MiniMaxRegion},
+    models as minimax,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{
@@ -99,6 +103,16 @@ impl AccountCatalogRegistry {
             model_catalog("zhipu", zhipu_models(), zhipu_default_model_ids())?,
             zhipu_responses_catalog(),
             mimo_catalog()?,
+            model_catalog(
+                MiniMaxRegion::Global.catalog_id(),
+                minimax::models(MiniMaxRegion::Global),
+                minimax::MODEL_IDS,
+            )?,
+            model_catalog(
+                MiniMaxRegion::China.catalog_id(),
+                minimax::models(MiniMaxRegion::China),
+                minimax::MODEL_IDS,
+            )?,
             model_catalog("openai-compatible", Vec::new(), &[])?,
         ]
         .into_iter()
@@ -173,6 +187,51 @@ impl AccountCatalogRegistry {
                 "mimo",
             ),
         ];
+
+        for (region, kind, display_name, credential_env, description) in [
+            (
+                MiniMaxRegion::Global,
+                MiniMaxAccountKind::Api,
+                "MiniMax API",
+                "MINIMAX_API_KEY",
+                "MiniMax global pay-as-you-go API.",
+            ),
+            (
+                MiniMaxRegion::China,
+                MiniMaxAccountKind::Api,
+                "MiniMax China API",
+                "MINIMAX_CN_API_KEY",
+                "MiniMax China pay-as-you-go API.",
+            ),
+            (
+                MiniMaxRegion::Global,
+                MiniMaxAccountKind::MPlan,
+                "MiniMax M Plan",
+                "MINIMAX_M_PLAN_API_KEY",
+                "MiniMax global M Plan subscription.",
+            ),
+            (
+                MiniMaxRegion::China,
+                MiniMaxAccountKind::MPlan,
+                "MiniMax China M Plan",
+                "MINIMAX_CN_M_PLAN_API_KEY",
+                "MiniMax China M Plan subscription.",
+            ),
+        ] {
+            let mut endpoint = region.endpoint();
+            endpoint.name = display_name.into();
+            let mut preset = template(
+                region.template_id(kind),
+                endpoint,
+                minimax::RECOMMENDED_MODEL,
+                region.catalog_id(),
+                credential_env,
+                description,
+                "",
+            );
+            preset.icon_key = None;
+            templates.push(preset);
+        }
 
         let mut vertex_ai = template(
             "vertex-ai",
@@ -481,6 +540,7 @@ fn account_template_descriptor(
         model_catalog_id: template.model_catalog.to_string(),
         protocol: template.account.protocol.as_str().to_string(),
         default_billing_kind: template.account.billing_kind()?,
+        default_billing_policy: template.account.billing_policy()?,
         supports_model_discovery: catalog.discovery.is_some(),
         supports_usage_query: None,
         suggested_model_id: template.suggested_model_id.clone(),
@@ -540,7 +600,18 @@ pub fn model_descriptor(entry: &AccountModelEntry) -> ModelDescriptor {
             default: parameter.default_candidate(None),
             candidates: parameter.candidates.clone(),
         });
-    let pricing = model.extra.pricing.catalog_pricing();
+    let standard_pricing = model.extra.standard_tariff.as_ref().and_then(|tariff| {
+        tariff
+            .pricing
+            .catalog_pricing(&tariff.source)
+            .ok()
+            .flatten()
+    });
+    let account_pricing = model
+        .extra
+        .account_pricing_source
+        .as_ref()
+        .and_then(|source| model.extra.pricing.catalog_pricing(source).ok().flatten());
     ModelDescriptor {
         model_id: model.base.slug.clone(),
         type_support: vec![entry.type_support(crate::model::ModelType::Text)],
@@ -622,7 +693,10 @@ pub fn model_descriptor(entry: &AccountModelEntry) -> ModelDescriptor {
                     })
                     .collect(),
             }),
-        pricing,
+        billing_policy: entry.billing_policy.clone(),
+        billing_policy_explicit: entry.billing_policy_explicit,
+        standard_pricing,
+        account_pricing,
     }
 }
 

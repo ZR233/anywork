@@ -4,12 +4,14 @@ import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/statistics.dart' show AgentKey;
 import 'package:anywork_client/studio_client.dart';
+import 'package:anywork_client/drafts_ports.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../anywork_client/test/support/acp_business_port.dart';
 import '../../../anywork_client/test/support/agent_statistics_fake_port.dart';
+import '../../../anywork_client/test/support/session_draft_fixture.dart';
 import '../../../anywork_client/test/support/timeline_transport.dart'
     show TestConversationTransport;
 import '../support/pump_client_future.dart';
@@ -70,6 +72,16 @@ AcpMessageEntryChangeView acpTextEntry(
   chunks: [AcpContentChunkView(content: AcpTextContentView(text: text))],
 );
 
+final class _AcpComponentTransport extends TestConversationTransport
+    with MemorySessionDraftFixture {
+  @override
+  Future<SessionDraftStartResult> startDraftAtHost(
+    SavedSessionDraft draft,
+    SessionDraftStartRequest request,
+    void Function(ThreadPreparationProgress) onProgress,
+  ) async => throw StateError('This fixture observes formal conversations');
+}
+
 final class AcpComponentHarness {
   AcpComponentHarness(
     this.graph,
@@ -86,6 +98,40 @@ final class AcpComponentHarness {
   final AcpConversationSession owner;
   final FakeAgentStatisticsPort agentStatistics;
   final TestConversationTransport _transport;
+  final Set<String> _mcpBaselines = {};
+  int _mcpSequence = 0;
+
+  String get threadId => owner.state.target!.threadId;
+
+  /// 让 Claude 页面提交可见线程的 MCP 需求，从而取得真实线程 MCP 拥有者。
+  void showThreadMcpPage() => client.setVisibleMcpThread(threadId);
+
+  /// 发布一帧线程 MCP 事实：首帧是基线，之后是事件。
+  Future<void> emitThreadMcp(ThreadMcpStateSnapshot snapshot) async {
+    final topic = ThreadMcpTopic(threadId: snapshot.threadId);
+    await _transport.productTopicOpened(topic);
+    if (_mcpBaselines.add(snapshot.threadId)) {
+      _transport.emitProductTopicFrame(
+        ProductTopicBaselineFrame(
+          topic: topic,
+          revision: snapshot.generation,
+          state: ThreadMcpBaseline(snapshot),
+        ),
+      );
+      return;
+    }
+    _transport.emitProductTopicFrame(
+      ProductTopicDataFrame(
+        topic: topic,
+        event: ProductTopicEventEnvelope(
+          eventId: 'thread-mcp-${++_mcpSequence}',
+          sequence: BigInt.from(_mcpSequence),
+          createdAt: DateTime.utc(2025),
+          payload: ThreadMcpStateChangedPayload(snapshot),
+        ),
+      ),
+    );
+  }
 
   static Future<AcpComponentHarness> create({
     String threadId = 'thread',
@@ -128,7 +174,7 @@ final class AcpComponentHarness {
     ]);
     final port = ControlledAcpBusinessPort()..sources.add(source);
     final agentStatistics = FakeAgentStatisticsPort();
-    transport ??= TestConversationTransport();
+    transport ??= _AcpComponentTransport();
     transport.seedThread(
       SessionDirectoryRow(
         sessionId: 'session',

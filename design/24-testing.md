@@ -25,8 +25,10 @@ Windows 更新相关变更在 PR 质量门禁中运行隔离安装场景。测�
 
 Linux 的工程工具与 helper 分开准备：`linux-inputs` 只构建并共享同次运行的 xtask，`gui-generated` 在工具就绪后即可执行；`remote-helpers` 恢复该工具并构建两个 Linux musl 架构的 helper，与生成检查并行。桌面与原生集成同时等待工具、helper 和 `linux-test-inputs` 的共享测试输入。各作业继续校验构件的来源及适用环境，最终门禁要求路径计划选中的 helper 作业成功；仅生成相关变更不触发 helper。Rust、Flutter 与规模检查不等待 helper。
 
-桌面集成测试通过动态发现与确定性分片执行，各分片无重叠且完整覆盖同一待测集合，不另行维护第二份场景清单。桌面 `smoke` 子集保留基础跨层等待场景；`full` 子集覆盖全部受控桌面集成场景；需要真实外部账号与网络的场景（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`）仅在提供对应环境变量与授权条件时显式启用，不依赖运行期跳过伪装通过。
+桌面集成测试通过动态发现与确定性分片执行，各分片无重叠且完整覆盖同一待测集合，不另行维护第二份场景清单。桌面 `smoke` 子集保留基础跨层等待场景；`full` 子集覆盖全部受控桌面集成场景；需要真实外部账号与网络的场景（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`、`session_draft_native_live`）仅在提供对应环境变量与授权条件时显式启用，不依赖运行期跳过伪装通过。
 `test-project --list` 与执行只使用 `code/anywork/integration_test` 当前发现的 case；请求不存在的 case 会直接以 `unknown desktop case` 失败，不回退到其他场景或空成功。
+
+新会话草稿的 Rust 测试从公开命令驱动草稿、首次提交和恢复，核对目录及租约、对端的 `session/new` 与 `session/prompt` 次数、同一目录提升和附件内容。客户端与桌面测试覆盖切换项目和服务时保留同一份草稿、冻结操作回执、较新的导航，以及配置选项展示。真实 ACP 验收另外记录账号配置探测、选择工作树时的草稿身份、首次提交后的会话和实际工作目录；真实 Native 验收使用指定账号的 GPT-6 Luna 在隔离项目的工作树发送首次输入，并保存原生界面截图。两种真实验收通过各自的显式环境变量启用，沿用官方登录或已配置的环境引用。
 
 首次输入受理、正常消息交接、冷读分页、停止后继续及正常 LSP 绑定隔离已有桌面自动断言，重复的 Rust 场景由桌面套件承接。Rust 测试保留独有的协议变体、计费、存储迁移与损坏、事务回滚、游标边界、错误传播和并发交错；混合测例只移除重复部分，保留独有判定所需的准备与断言。
 
@@ -70,11 +72,14 @@ Waiting 桌面集成场景（`wait_events`）通过隔离主目录与本地回�
 普通桌面功能集成采用 Flutter 官方 `integration_test`，保留真实桥接、应用状态图、持久化与隔离配置，不通过私有协议注入业务状态或替代用户路径：
 
 - **冷读与持久化查询（`conversation_read_work`）**：从已关闭的预置 SQLite 数据库冷启动加载会话并切换线程，验证按需读取与跨层记录。
-- **问答回执与草稿保留（`question_history`）**：覆盖真实提问交互、草稿保留与继续执行，以及敏感字段脱敏后写入并展开时间线持久化回执的端到端流程（细节展开交互由前端 UI 测试覆盖）。
+- **问答回执与草稿保留（`question_history`）**：覆盖真实提问交互、草稿保留与继续执行，以及把真实回答写入持久化回执并在时间线展开的端到端流程（细节展开交互由前端 UI 测试覆盖）。
 - **消息提交与中断续行（`message_submission`）**：覆盖运行中提交排队、屏障推进、权威历史交接以及取消后继续执行；展示截图仅在显式开启 `ANYWORK_PRESENTATION_SCREENSHOTS` 时采集与校图。
 - **侧栏项目与会话管理（`sidebar`）**：覆盖项目与会话的增删改查、归档/恢复、后端状态过滤与退出清理结果；纯布局对齐、搜索过滤、二级菜单、对话框取消与侧栏宽度持久化已由 UI/单元测试覆盖。
 - **会话语言服务（`thread_lsp_status`）**：在隔离多项目环境中验证语言服务状态往返、重载绑定与关闭后系统进程清理。
-- **真实供应商 opt-in 集成（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`）**：仅在明确提供实时环境与外部账号条件时执行真实登录、配额检查与真实 ACP 对话流程。本地 AGY CLI 用例打开生产统计页核对同一智能体的调用记录。需要核对私有日志实测时设置 `ANYWORK_AGY_REQUIRE_MEASUREMENT=1`，要求智能体快照和设置历史都显示 AGY 实测及实际内部调用。设置 `ANYWORK_AGY_STATISTICS_ONLY=1` 可在首轮统计与关闭验证结束后停止，工作区应为临时 Git 仓库根目录。
+- **真实供应商 opt-in 集成（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`、`session_draft_native_live`）**：仅在明确提供实时环境与外部账号条件时执行真实登录、配额检查与真实 ACP 对话流程，以及 Native 草稿首次发送。本地 AGY CLI 用例打开生产统计页核对同一智能体的调用记录。需要核对私有日志实测时设置 `ANYWORK_AGY_REQUIRE_MEASUREMENT=1`，要求智能体快照和设置历史都显示 AGY 实测及实际内部调用。设置 `ANYWORK_AGY_STATISTICS_ONLY=1` 可在首轮统计与关闭验证结束后停止，工作区应为临时 Git 仓库根目录。
+- **首次发送工况**：`ANYWORK_AGY_DRAFT_ONLY=1` 运行已有登录的本地 agy，验证账号配置、同一草稿身份、发送时创建工作树以及首轮真实回复。Native 用例由 `ANYWORK_DRAFT_NATIVE_LIVE=1` 开启，验证首次发送与回复画面。
+
+History 分级读的扩展性以只存在于测试中的自定义契约证明。覆盖开放式预览及嵌套数据、数组和 null，改变契约版本后继续读第一版事实。复用迁移及工作组夹具验证旧信封的逻辑等价和大 Data 的实际可读范围。2,000 与 50,001 成员以 32 项分页，用 4 KiB 至合法最大值的 Data 比较结果和 SQL 返回行、字节、延迟及峰值。L3 分开度量 1、8、32 MiB 的结构化值及跨事件内容目录，累计查询以真实所读条目/窗口规模增长。通过运行时日志与界面实际布局分别核对三层触发次数，最后在隔离原生环境打开、续跑旧会话并核对 CI。旧 head 成功记录只描述对应版本。
 
 ### 24.1.4 官方无头工具与界面设计对齐
 
@@ -136,6 +141,45 @@ cargo bench --locked -p pl-studio-runtime --features benchmarks --bench statisti
 `timeline-history-20k` 复用隔离环境与模拟供应商，通过正常对话轮次累计生成 20,000 条独立文本历史记录并确认落盘，冷重启后在同一基准上执行多次进程冷加载、会话切换与分页滚动采样，并在高历史基数下继续并发追加轮次以观测首内容加载耗时（参考 p95 目标 500 ms）、分位数帧耗时与进程存储 I/O，不通过直接写库或关闭持久同步来制造通过。
 
 `manual-gui --preset conversation-read-work --profile-read-samples` 使用同一原生 Profile 场景采集 20 次首开和 20 次切换。重复验证当前实现时，可用 `--profile-read-seed <上次输出目录>` 复制已关闭的合成数据，省去重新执行 400 个输入 Turn；仍由当前 Runtime 公开接口重新核对两个会话各 200 个输入 Turn、20000 条模型文本。采样报告保留数据来源、当前源码与全部原生／Dart／bridge 构件身份，计时口径和 500 ms 门槛不变。工程工具按调用目录定位当前工作区，不使用编译缓存中旧 checkout 的物理路径。
+
+#### 侧栏原生 Profile 取样
+
+准备入口通过生产目录写入路径生成 10、100、1000 或 5000 个会话。每个规模在同一隔离数据根内包含一个大项目、多个小项目、非项目会话、置顶和归档。每生成 250 个会话，下一批开始前正常关闭运行时，等待写入完成，然后在同一数据根重新打开。生成的清单由生产目录查询回读后核对，造数及其关闭不计入启动样本。以下示例在仓库根目录执行，输出目录须尚未存在。
+
+```sh
+profile_dir="$PWD/target/manual-gui/sidebar-profile-1000"
+profile_xdg="${profile_dir}-xdg"
+mkdir -p "$profile_xdg"
+printf 'XDG_DOCUMENTS_DIR="%s"\n' "$profile_dir/documents" > "$profile_xdg/user-dirs.dirs"
+XDG_CONFIG_HOME="$profile_xdg" cargo xtask manual-gui \
+  --preset sidebar-profile-seed --sidebar-profile-sessions 1000 --output "$profile_dir"
+```
+
+每次测量复制已关闭的 `studio-home`，保留清单中的项目和非项目工作区位置。修改前后使用同一份清单、同一窗口尺寸、字体、主题、电源模式及采样口径。由官方入口运行真实 Profile 桌面，另一个终端传入启动日志中记录的原生进程 PID。无桌面环境时在相同尺寸的 Xvfb 下运行两版。
+
+```sh
+cp -a "$profile_dir/studio-home" "$profile_dir/sample-expanded-home"
+ANYWORK_HOME="$profile_dir/sample-expanded-home" XDG_CONFIG_HOME="$profile_xdg" \
+  cargo xtask run-gui --native-launch --profile \
+  --native-launch-target tool/profile_sidebar_main.dart \
+  --native-exit-report "$profile_dir/native-exit.json" > "$profile_dir/gui.log" 2>&1
+
+cargo dart --packages=.dart_tool/package_config.json tool/profile_sidebar_probe.dart \
+  "$profile_dir/gui.log" "$profile_dir/inventory.json" "$profile_dir/expanded.json" \
+  "$native_pid" 60 3 expanded
+```
+
+采样器支持 `folded`、`expanded`、`search`、`search-sparse`、`search-empty` 和 `archived`，每次使用新的运行目录与进程。采样前核对当前查询及分组顺序、当前挂载项目及非项目区的会话窗口、零命中或单命中的实际行数，并等待旧需求退役。搜索和归档还核对全部分组页及上一页。报告保留有序身份、已加载与可见行、主题引用计数、逐秒 CPU 和内存、滚动帧耗时。空闲取样前清除输入框焦点，避免光标动画把渲染成本计入目录空转。采样结束请求产品退出，验收同时检查原生退出报告及所属后代回收。
+
+只测冷启动时使用 `startup` 模式，不执行侧栏操作。空启动不提供恢复参数。恢复取样向原生 Profile 入口提供 `ANYWORK_PROFILE_STARTUP_WORKSPACE` 和 `ANYWORK_PROFILE_STARTUP_THREAD`，并向采样器提供同一个 Thread ID。入口调用客户端已有的启动选择恢复方法。进程内使用同一时钟记录导航控件首次完成布局的帧，以及指定会话已可见且工作区就绪之后目标时间线首次完成布局的帧。外部采样器读取这两个里程碑以及此时的主题引用数、CPU、线程数、内存峰值与进程读取计数。Profile 同时沿用生成器提供的解码逻辑，记录启动响应送达 Dart 时的实际 FRB 字节数和解码后的目录行数。普通产品继续使用 FRB 默认处理器。
+
+`startupPhaseMarks` 使用同一进程时钟记录启动响应解码完成、指定会话元数据首次可从现有订阅借用的帧、会话工作区首次就绪的帧。时间线布局帧沿用 `restoredThreadFrameUs`。没有观察到的阶段保留为空。
+
+同一进程中重复开关会话时，在采样命令末尾改用 `lifecycle 100`。探针先分别打开两个可见会话，确认每次离开后只新增 Client 持有的会话元数据镜像。随后交替打开和离开这两个会话 100 次。每轮在真实侧栏选中后等工作区、时间线和成员订阅就绪，再返回新会话页并核对可见时间线、命令观察者、主题与所有 Client 生命周期资源回到预热后的基线。单次进程退出仍由原生报告核对。
+
+为 `expanded` 模式再传入 `100`，可在静态取样后连续执行滚动、搜索和清除、折叠和展开、切换会话、悬浮详情打开和离开。每轮回到同一项目，并等待已挂载与可见行、目录窗口、主题引用、命令观察数和 Client 资源回到起点，并记录进程内存与 Dart 堆。悬浮以实际行元数据中的会话 ID 核对费用主题。相邻的 `.lifecycle.ndjson` 记录资源标识、所有者作用域、真实所有者与代理的注册、获取、请求释放及完成或失败。探针使用正式 Widget 树与 Client 所有权，采集器只在专用 Profile 入口启用。
+
+活动智能体单独采样。用同一版造数工具准备隔离数据，再启动 `cargo run --locked -p pl-provider-fixture -- --scenario sidebar-profile-load --bind-port 19332 --ready-file <就绪文件> --status-file <请求状态文件>`。原生进程设置 `ANYWORK_SIDEBAR_PROFILE_TOKEN=fixture`，采样参数使用 `60 3 expanded 0 1` 或 `60 3 expanded 0 5`，各用新进程和干净的数据副本。探针从实际会话输入框发出请求，并在每轮前后核对同一批会话的运行状态和身份。另起进程用 `RUST_LOG=warn,studio_directory_profile=trace,pl_studio_runtime::studio::product_event_bus::thread_directory=trace` 记录目录通知扇出、读取、去重后的交付、访问项目数、扫描根会话数、实际投影行数和目录锁的等待与持有时间。日志取样独立于稳定期 CPU 和帧测量。
 
 ## 24.9 按需打开、交付与保存的证据口径
 

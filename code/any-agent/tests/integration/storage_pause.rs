@@ -2061,7 +2061,6 @@ async fn a_healthy_history_write_cannot_stand_in_for_a_failed_archive() {
 fn repaired_reference() -> ResourceReference {
     ResourceReference::new(
         "pl.test.resource:repaired-output".to_owned(),
-        format!("sha256:{}", "ab".repeat(32)),
         128,
         "application/octet-stream".to_owned(),
     )

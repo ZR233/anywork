@@ -5,7 +5,8 @@ use super::reports;
 use super::slot::ObservationSlot;
 use super::worker::WorkerState;
 use crate::studio::storage::thread_writer::{
-    HistoryChannel, PendingProjectionRetention, ProjectionRetention, ProjectionTransfer,
+    HistoryChannel, HistoryStatus, PendingProjectionRetention, ProjectionRetention,
+    ProjectionTransfer,
 };
 use crate::studio::thread_projection::{
     LiveProjection, project_activity, project_interactions, storage_state,
@@ -59,22 +60,32 @@ pub(super) struct LiveOwner {
     terminal_floor: u64,
     pub(super) first_send: bool,
     config: crate::config::ConfigRuntime,
+    model_updates: Option<tokio::sync::watch::Receiver<u64>>,
     qualification_revision: u64,
     pub(super) retained: ProjectionLease,
     pub(super) binding: Arc<crate::studio::ThreadStorageBinding>,
     activity_published: Option<crate::ThreadActivity>,
     runtime_published: Option<crate::ThreadRuntimeSnapshot>,
-    calls: crate::studio::storage::calls::CallsStore,
-    committed_usage: UsageSummary,
-    usage_version: u64,
+    committed_usage: Option<Arc<UsageSummary>>,
+    incomplete_usage: bool,
     model_route_published: Option<crate::ThreadModelRouteSnapshot>,
     storage_published: Option<crate::ThreadStorageState>,
-    last_turn_published: Option<crate::Turn>,
+    display_readiness: DisplayReadiness,
+    displayed_owner_revision: Option<u64>,
+    terminal_display_dirty: bool,
+    state: Arc<WorkerState>,
     meta_revision: u64,
     pub(super) channel: Arc<HistoryChannel>,
     thread: crate::Thread,
     pub(super) bus: MetaEventBus,
     slot: Arc<ObservationSlot>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DisplayReadiness {
+    Pending,
+    Ready,
+    Revoked,
 }
 
 /// Which path a retained handoff batch came from; a retry never re-decides it.
@@ -88,6 +99,13 @@ pub(super) enum HandoffMode {
     Behind,
 }
 
+pub(super) struct DisplayInputs<'a> {
+    pub(super) history: &'a HistoryStatus,
+    pub(super) committed_usage: Option<&'a Arc<UsageSummary>>,
+    pub(super) incomplete_usage: bool,
+    pub(super) live_usage: Option<&'a crate::ThreadRuntimeLiveUsage>,
+}
+
 /// One committed batch this projection owner prepared but has not handed to the writer yet.
 pub(in crate::studio) struct PendingHandoff {
     pub(in crate::studio) write: Arc<HistoryExport>,
@@ -97,37 +115,17 @@ pub(in crate::studio) struct PendingHandoff {
     pub(super) mode: HandoffMode,
 }
 
-impl PendingHandoff {
-    pub(in crate::studio) fn extra_retained_bytes(&self) -> u64 {
-        0
-    }
-
-    fn hand_over(
-        &self,
-        channel: &HistoryChannel,
-        slot: &ObservationSlot,
-    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
-        let sequence = self.prepared.sequence;
-        if !self.admitted && !channel.prepare(Arc::clone(&self.prepared)) {
-            anyhow::bail!("reliable channel refused the handoff of live Thread commit {sequence}");
-        }
-        if let Some(turn) = crate::studio::thread_projection::prepared_terminal_turn(&self.prepared)
-        {
-            slot.set_last_turn(Arc::new(turn));
-        }
-        Ok(self.prepared.parent_report.clone())
-    }
-}
-
 impl LiveOwner {
+    pub(super) fn terminal_display_is_dirty(&self) -> bool {
+        self.terminal_display_dirty
+    }
+
     pub(super) async fn open(
         projector: &ObservationServices,
         handle: &AgentHost,
-        snapshot: &ThreadSnapshot,
         thread: crate::Thread,
         slot: Arc<ObservationSlot>,
         state: Arc<WorkerState>,
-        persistence: Option<&crate::ThreadPersistenceSnapshot>,
     ) -> Result<Self> {
         let channel = state.channel.clone();
         let id = thread.id.clone();
@@ -138,8 +136,13 @@ impl LiveOwner {
             .transpose()?
             .flatten()
             .context("execution has no storage binding")?;
-        conversation.attach_execution(&binding).await?;
         let history = projector.store.history(&id).await?;
+        conversation.validate_history(&history)?;
+        anyhow::ensure!(
+            Arc::ptr_eq(&channel, &binding.channel),
+            "observer has a stale History channel"
+        );
+        conversation.attach_execution(&binding)?;
         let history_reader = history.reader();
         let runtime_epoch = handle.runtime_epoch();
         let bus = MetaEventBus::open(history.clone(), runtime_epoch);
@@ -174,37 +177,7 @@ impl LiveOwner {
                 }))
                 .await?;
             let retained = ProjectionLease::claim(conversation.clone())?;
-            let storage_published = persistence.map(|detail| storage_state(snapshot, detail));
-            let calls = projector.store.calls().clone();
-            let usage_version = calls.usage_version();
-            let committed_usage = match calls.thread_usage(&id).await {
-                Ok(summary) => summary,
-                Err(error) => {
-                    tracing::warn!(thread_id = id, %error, "could not read committed call usage");
-                    UsageSummary::default()
-                }
-            };
-            let usage = crate::studio::thread_projection::conversation_usage(
-                &committed_usage,
-                &snapshot.usage_summary,
-            );
-            let runtime = crate::studio::thread_projection::project_runtime(
-                &id,
-                snapshot,
-                thread.updated_at,
-                &usage,
-            )?;
-            let mut model_route = crate::studio::model_route::projected(snapshot)?;
-            let (config, catalog) = projector.config.read_with_catalog()?;
-            crate::studio::model_route::annotate_availability(
-                model_route.as_mut(),
-                &thread,
-                &config.config,
-            )?;
-            let runtime_published = Some(runtime);
-            let model_route_published = model_route;
-            let last_turn_published = slot.last_turn().map(|turn| (*turn).clone());
-            let mut owner = Self {
+            let owner = Self {
                 history_reader,
                 native_directory: state.native_directory.clone(),
                 terminal_transfer: state.terminal_transfer.clone(),
@@ -212,17 +185,20 @@ impl LiveOwner {
                 terminal_floor: state.progress.borrow().applied,
                 first_send: state.observed_before_execution,
                 config: projector.config.clone(),
-                qualification_revision: catalog.revision,
+                model_updates: None,
+                qualification_revision: 0,
                 retained,
                 binding,
                 activity_published: None,
-                runtime_published,
-                calls,
-                committed_usage,
-                usage_version,
-                model_route_published,
-                storage_published,
-                last_turn_published,
+                runtime_published: None,
+                committed_usage: None,
+                incomplete_usage: true,
+                model_route_published: None,
+                storage_published: None,
+                display_readiness: DisplayReadiness::Pending,
+                displayed_owner_revision: None,
+                terminal_display_dirty: false,
+                state: state.clone(),
                 meta_revision: 1,
                 channel,
                 thread,
@@ -230,10 +206,6 @@ impl LiveOwner {
                 slot,
             };
             owner.publish_retained()?;
-            owner.publish_session_meta(snapshot)?;
-            // Subscribers only see a source whose history and first metadata are ready. The attached
-            // sink already retains events produced while this owner was being initialized.
-            owner.slot.install_bus(owner.bus.clone());
             Ok(owner)
         }
         .await;
@@ -261,23 +233,17 @@ impl LiveOwner {
     /// model/tool admission at a safe gap, so it has to see this number; nothing here waits for a
     /// GUI, because the owner publishes whether or not anyone is subscribed.
     fn retention(&self) -> ProjectionRetention {
-        // The activity summary and its bounded resident detail are resident facts of the same owner,
-        // so they belong to the same Thread budget instead of living outside it.
-        let mut bytes = self.retained.projection.retained_bytes();
-        // The pending handoff batch is real resident product content this owner still holds. It is
-        // charged here — under the same Thread budget — until the reliable channel takes it over;
-        // the queue's own `ThreadWrite` Arc is the very object admission already charged, so only
-        // the prepared content is added and no body is counted twice in steady state.
-        let pending = self.retained.pending.as_ref().and_then(|pending| {
-            bytes = bytes.saturating_add(pending.extra_retained_bytes());
-            (!pending.admitted).then(|| PendingProjectionRetention {
-                sequence: pending.prepared.sequence,
-                prepared_bytes: pending.prepared.retained_bytes(),
-            })
-        });
         ProjectionRetention {
-            resident_bytes: bytes,
-            pending,
+            resident_bytes: self.retained.projection.retained_bytes(),
+            pending: self
+                .retained
+                .pending
+                .as_ref()
+                .filter(|pending| !pending.admitted)
+                .map(|pending| PendingProjectionRetention {
+                    sequence: pending.prepared.sequence,
+                    prepared_bytes: pending.prepared.retained_bytes(),
+                }),
         }
     }
 
@@ -285,30 +251,14 @@ impl LiveOwner {
         self.channel.set_projection_retention(self.retention())
     }
 
-    /// Projects one admitted write into the session, broadcasts its live changes and hands the very
-    /// same immutable batch to the Thread's reliable save channel.
-    ///
-    /// The batch is published before it is handed over, so the writer can only ever confirm a body
-    /// the shared window already holds: there is no save-before-publish interleaving to lose.
-    ///
-    /// The producer cut and retained RAM material supply every projection fact. No History lookup
-    /// supplements a released body, and the writer never re-projects an execution effect.
+    /// Projects the original cut once. Retry resumes the retained handoff.
     pub(super) async fn advance(
         &mut self,
         services: &ObservationServices,
         write: &Arc<HistoryExport>,
         snapshot: &ThreadSnapshot,
-    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
-        self.project_write(services, write, snapshot).await
-    }
-
-    /// Folds one admitted write into the shared session and the reliable save channel.
-    async fn project_write(
-        &mut self,
-        services: &ObservationServices,
-        write: &Arc<HistoryExport>,
-        snapshot: &ThreadSnapshot,
-    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
+        mode: HandoffMode,
+    ) -> Result<()> {
         let effect = &write.effect;
         anyhow::ensure!(
             self.retained.pending.is_none(),
@@ -334,9 +284,8 @@ impl LiveOwner {
             write: Arc::clone(write),
             prepared,
             terminal: None,
-            mode: HandoffMode::Live,
+            mode,
         });
-        self.publish_retained()?;
         let result = self.finish_pending(services, snapshot).await;
         tracing::debug!(
             target: "conversation_work",
@@ -352,7 +301,7 @@ impl LiveOwner {
         &mut self,
         services: &ObservationServices,
         snapshot: &ThreadSnapshot,
-    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
+    ) -> Result<()> {
         self.publish_retained()?;
         self.prepare_parent_report()?;
         self.prepare_terminal_delivery(services)?;
@@ -362,11 +311,9 @@ impl LiveOwner {
             .pending
             .as_ref()
             .is_some_and(|pending| !pending.admitted);
-        self.binding.conversation.admit_prepared(
-            &self.binding,
-            &self.channel,
-            &mut self.retained,
-        )?;
+        self.binding
+            .conversation
+            .admit_prepared(&self.binding, &mut self.retained)?;
         if newly_admitted && let Some(pending) = &self.retained.pending {
             self.bus.observe_effect(
                 pending.write.effect.turn.as_ref(),
@@ -374,7 +321,6 @@ impl LiveOwner {
                 crate::history::milliseconds_from_seconds(pending.prepared.committed_at)?,
             );
         }
-        self.publish_retained()?;
         if let (Some(exporter), Some(pending)) = (&services.run_export, &self.retained.pending)
             && (pending.mode == HandoffMode::Live
                 || exporter.should_admit_behind_effect(&self.thread.id, pending.prepared.sequence))
@@ -395,13 +341,8 @@ impl LiveOwner {
             ))
             .await;
         }
-        let report = self.handover_pending(services)?;
-        let latest_last_turn = self.slot.last_turn().map(|turn| (*turn).clone());
-        if latest_last_turn != self.last_turn_published {
-            self.last_turn_published = latest_last_turn;
-            self.publish_session_meta(snapshot)?;
-        }
-        Ok(report)
+        self.complete_handoff();
+        Ok(())
     }
 
     /// Freezes the managed terminal-delivery authority beside the retained batch.
@@ -496,7 +437,7 @@ impl LiveOwner {
     }
 
     fn prepare_terminal_runtime(
-        &self,
+        &mut self,
         services: &ObservationServices,
         snapshot: &ThreadSnapshot,
         sequence: u64,
@@ -525,13 +466,14 @@ impl LiveOwner {
                 .native_observation_covers(self.native_directory.as_ref(), snapshot)
         {
             // A revoked token or resource is not an accepted cut.
+            self.display_readiness = DisplayReadiness::Revoked;
             self.slot.retire_bus(&self.bus);
         }
         Ok(())
     }
 
     fn prepare_handoff(
-        &self,
+        &mut self,
         services: &ObservationServices,
         snapshot: &ThreadSnapshot,
     ) -> Result<()> {
@@ -543,61 +485,22 @@ impl LiveOwner {
             // Qualify the current live cut before any handoff, never the historical transfer's state.
             // This preserves newer Turns, version/token guards and explicit close; Behind still
             // produces no realtime frames. A failed patch leaves the original batch pending.
-            self.prepare_terminal_runtime(
-                services,
-                snapshot,
-                pending.write.effect.sequence,
-                pending.write.effect.committed_at,
-            )?;
+            let sequence = pending.write.effect.sequence;
+            let committed_at = pending.write.effect.committed_at;
+            self.prepare_terminal_runtime(services, snapshot, sequence, committed_at)?;
         }
         Ok(())
     }
 
-    /// Hands the retained batch to the reliable channel, or keeps it fully retained.
-    ///
-    /// Nothing in here awaits: the channel's decision, the terminal and realtime publications, the
-    /// slot release and the budget update form one boundary, so the batch is either still this
-    /// owner's responsibility with an explicit refusal, or handed over with its facts published
-    /// exactly once. `prepare` accepting is the explicit handoff, not a durability confirmation —
-    /// durability remains the writer's own watermark.
-    fn handover_pending(
-        &mut self,
-        _services: &ObservationServices,
-    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
-        let Some(pending) = self.retained.pending.as_ref() else {
-            return Ok(None);
-        };
-        let sequence = pending.prepared.sequence;
-        let handed_over = pending.hand_over(&self.channel, &self.slot);
-        let report = match handed_over {
-            Ok(report) => report,
-            Err(error) => {
-                // A durable replay has no queue entry to accept. Its stored original remains the
-                // receipt, and the managed delivery may only reconcile from that durable source.
-                if self.channel.delivery_retry_mark().0 < sequence {
-                    return Err(error);
-                }
-                if let Some(terminal) = self
-                    .retained
-                    .pending
-                    .as_mut()
-                    .and_then(|pending| pending.terminal.as_mut())
-                {
-                    let terminal = Arc::make_mut(terminal);
-                    terminal
-                        .revocation
-                        .fetch_max(sequence, std::sync::atomic::Ordering::AcqRel);
-                    terminal.source = ReviewDeliverySource::Reconciliation;
-                    terminal.wake = false;
-                }
-                None
-            }
-        };
-        let terminal = self
-            .retained
-            .pending
-            .as_mut()
-            .and_then(|pending| pending.terminal.take());
+    /// The reliable channel owns the prepared batch. Finish transferring its product obligations.
+    fn complete_handoff(&mut self) {
+        let pending = self.retained.pending.take().expect("admitted handoff");
+        if let Some(turn) =
+            crate::studio::thread_projection::prepared_terminal_turn(&pending.prepared)
+        {
+            self.terminal_display_dirty |= self.slot.set_last_turn(turn);
+        }
+        let terminal = pending.terminal;
         if let Some(terminal) = terminal {
             let mut transfer = self
                 .terminal_transfer
@@ -609,9 +512,6 @@ impl LiveOwner {
             );
             *transfer = Some(terminal);
         }
-        self.retained.pending = None;
-        self.publish_retained()?;
-        Ok(report)
     }
 
     /// Freezes the original terminal report of the retained batch into its prepared content.
@@ -682,89 +582,114 @@ impl LiveOwner {
         Ok(())
     }
 
-    /// Hands one admitted effect this owner installed *behind* to the reliable save channel.
-    ///
-    /// The Thread's initialization commits before the assembler publishes the observation, so those
-    /// effects are already part of the snapshot this projection was seeded from and are never
-    /// replayed as live frames. The history writer still owes them a durable row, so the same single
-    /// projection folds their content into memory here — once, and never the writer projecting the
-    /// effect itself.
-    pub(super) async fn prepare_behind(
+    pub(super) fn publish_display(
         &mut self,
-        services: &ObservationServices,
-        write: &Arc<HistoryExport>,
         snapshot: &ThreadSnapshot,
-    ) -> Result<()> {
-        let projected = self.retained.projection.prepare_committed(
-            (&self.thread).into(),
-            &write.effect,
-            &write.state,
-        );
-        let prepared = match projected {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                self.channel.fail_projection(
-                    write.effect.sequence,
-                    format!("live Thread projection failed: {error}"),
-                );
-                return Err(anyhow::anyhow!("live Thread projection failed: {error}"));
-            }
-        };
-        if let Some(pending) = self.retained.pending.as_ref() {
-            anyhow::bail!(
-                "live projection still owes the handoff of commit {} before taking over commit {}",
-                pending.write.effect.sequence,
-                write.effect.sequence
-            );
+        display: &DisplayInputs<'_>,
+    ) {
+        // A request arriving during this attempt must wait for the next one.
+        let requested = *self.state.display_request.borrow();
+        if self.display_readiness == DisplayReadiness::Revoked {
+            self.state.display_failure.send_replace(Some((
+                requested,
+                Arc::new(anyhow::anyhow!("Thread display source was revoked")),
+            )));
+            return;
         }
-        self.retained.pending = Some(PendingHandoff {
-            admitted: false,
-            write: Arc::clone(write),
-            prepared,
-            terminal: None,
-            mode: HandoffMode::Behind,
-        });
-        self.publish_retained()?;
-        self.finish_pending(services, snapshot).await?;
+        #[cfg(test)]
+        self.state
+            .display_passes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = self.stream(snapshot, display);
+            if result.is_err() && self.display_readiness == DisplayReadiness::Ready {
+                self.publish_storage(snapshot, display.history);
+            }
+            result
+        }))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("Thread display projection panicked")));
+        if let Err(error) = result {
+            tracing::warn!(thread_id = self.thread.id, %error, "could not publish Thread display");
+            self.displayed_owner_revision = None;
+            if self.display_readiness == DisplayReadiness::Pending {
+                self.state
+                    .display_failure
+                    .send_replace(Some((requested, Arc::new(error))));
+            }
+        }
+    }
+
+    fn stream(&mut self, snapshot: &ThreadSnapshot, display: &DisplayInputs<'_>) -> Result<()> {
+        #[cfg(test)]
+        if self.display_readiness == DisplayReadiness::Pending
+            && self
+                .slot
+                .fail_initial_display
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            anyhow::bail!("injected initial metadata projection failure");
+        }
+        let owner_changed = self.displayed_owner_revision != Some(snapshot.observation_revision);
+        let usage_changed = display.committed_usage.is_some()
+            && display.committed_usage != self.committed_usage.as_ref();
+        let incomplete_usage = display.incomplete_usage || display.committed_usage.is_none();
+        let live_usage_changed = self
+            .runtime_published
+            .as_ref()
+            .and_then(|runtime| runtime.live_usage.as_ref())
+            != display.live_usage;
+        let model_changed = self
+            .model_updates
+            .as_ref()
+            .is_some_and(|updates| *updates.borrow() != self.qualification_revision);
+        let runtime_dirty = owner_changed
+            || usage_changed
+            || model_changed
+            || live_usage_changed
+            || incomplete_usage != self.incomplete_usage;
+        if runtime_dirty {
+            if usage_changed {
+                self.committed_usage = display.committed_usage.cloned();
+            }
+            self.incomplete_usage = incomplete_usage;
+            self.observe_runtime(snapshot, display)?;
+        }
+        if owner_changed {
+            self.observe_activity(snapshot);
+        }
+        if self.update_storage(snapshot, display.history)
+            || runtime_dirty
+            || self.terminal_display_dirty
+        {
+            self.publish_session_meta(snapshot)?;
+            self.terminal_display_dirty = false;
+        }
+        self.displayed_owner_revision = Some(snapshot.observation_revision);
         Ok(())
     }
 
-    pub(super) async fn stream(
-        &mut self,
-        snapshot: &ThreadSnapshot,
-        persistence: Option<&crate::ThreadPersistenceSnapshot>,
-        live_usage: Option<&crate::ThreadRuntimeLiveUsage>,
-    ) -> Result<()> {
-        self.observe_runtime(snapshot, live_usage).await?;
-        self.observe_activity(snapshot);
-        self.observe_storage(snapshot, persistence);
-        self.publish_session_meta(snapshot)?;
-        Ok(())
+    pub(super) async fn model_changed(&mut self) {
+        if let Some(updates) = &mut self.model_updates
+            && updates
+                .wait_for(|revision| *revision != self.qualification_revision)
+                .await
+                .is_ok()
+        {
+            return;
+        }
+        std::future::pending::<()>().await;
     }
 
-    async fn observe_runtime(
+    fn observe_runtime(
         &mut self,
         snapshot: &ThreadSnapshot,
-        live_usage: Option<&crate::ThreadRuntimeLiveUsage>,
+        display: &DisplayInputs<'_>,
     ) -> Result<()> {
         let at = self
             .runtime_published
             .as_ref()
             .map_or(self.thread.updated_at, |runtime| runtime.updated_at);
-        let version = self.calls.usage_version();
-        if version != self.usage_version {
-            self.usage_version = version;
-            match self.calls.thread_usage(&self.thread.id).await {
-                Ok(usage) => self.committed_usage = usage,
-                Err(error) => {
-                    tracing::warn!(thread_id = self.thread.id, %error, "could not refresh committed call usage")
-                }
-            }
-        }
-        let usage = crate::studio::thread_projection::conversation_usage(
-            &self.committed_usage,
-            &snapshot.usage_summary,
-        );
+        let usage = usage_for_display(self.committed_usage.as_deref(), snapshot);
         let mut runtime = crate::studio::thread_projection::project_runtime(
             &self.thread.id,
             snapshot,
@@ -772,37 +697,48 @@ impl LiveOwner {
             &usage,
         )?;
         let mut model_route = crate::studio::model_route::projected(snapshot)?;
-        runtime.live_usage = live_usage.cloned();
-        let same_identity = match (self.model_route_published.as_ref(), model_route.as_ref()) {
+        runtime.live_usage = display.live_usage.cloned();
+        runtime.usage.has_incomplete_usage |= self.incomplete_usage;
+        let previous_model = self.model_route_published.as_ref();
+        let same_model = match (previous_model, model_route.as_ref()) {
             (Some(previous), Some(current)) => {
-                previous.account_id == current.account_id
-                    && previous.model_id == current.model_id
-                    && previous.effort == current.effort
-                    && previous.revision == current.revision
+                previous.account_id == current.account_id && previous.model_id == current.model_id
             }
             (None, None) => true,
             _ => false,
         };
-        let qualification_revision = if self.config.model_catalog_revision()?
-            == self.qualification_revision
-            && same_identity
-        {
+        let same_selector = match (previous_model, model_route.as_ref()) {
+            (Some(previous), Some(current)) => {
+                same_model
+                    && previous.revision == current.revision
+                    && previous.effort == current.effort
+                    && previous.service_tier == current.service_tier
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_model {
+            self.model_updates = subscribe_model(&self.config, model_route.as_ref())?;
+        }
+        let qualification_revision = self
+            .model_updates
+            .as_mut()
+            .map_or(0, |updates| *updates.borrow_and_update());
+        if qualification_revision == self.qualification_revision && same_selector {
             if let (Some(previous), Some(current)) =
                 (self.model_route_published.as_ref(), model_route.as_mut())
             {
                 current.available = previous.available;
                 current.unavailable_reason = previous.unavailable_reason.clone();
             }
-            self.qualification_revision
-        } else {
-            let (config, catalog) = self.config.read_with_catalog()?;
+        } else if model_route.is_some() {
+            let config = self.config.read()?;
             crate::studio::model_route::annotate_availability(
                 model_route.as_mut(),
                 &self.thread,
                 &config.config,
             )?;
-            catalog.revision
-        };
+        }
         if self.runtime_published.as_ref() == Some(&runtime)
             && self.model_route_published == model_route
         {
@@ -825,33 +761,41 @@ impl LiveOwner {
         }
     }
 
-    pub(super) fn observe_storage(
-        &mut self,
-        snapshot: &ThreadSnapshot,
-        persistence: Option<&crate::ThreadPersistenceSnapshot>,
-    ) {
-        if let Some(through) = persistence.and_then(|detail| detail.history_durable_sequence) {
-            self.retained.projection.confirm_sources(through);
-        }
-        let storage = persistence.map(|detail| storage_state(snapshot, detail));
-        if storage != self.storage_published {
-            self.storage_published = storage;
+    fn publish_storage(&mut self, snapshot: &ThreadSnapshot, history: &HistoryStatus) {
+        if self.update_storage(snapshot, history) {
             let _ = self.publish_session_meta(snapshot);
         }
     }
 
+    fn update_storage(&mut self, snapshot: &ThreadSnapshot, history: &HistoryStatus) -> bool {
+        let storage = Some(storage_state(snapshot, history));
+        if storage == self.storage_published {
+            return false;
+        }
+        self.storage_published = storage;
+        true
+    }
+
     fn publish_session_meta(&mut self, snapshot: &ThreadSnapshot) -> Result<()> {
+        #[cfg(test)]
+        if self.terminal_display_dirty
+            && self
+                .state
+                .fail_terminal_display
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.state
+                .terminal_display_failures
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            anyhow::bail!("injected post-handoff metadata failure");
+        }
         self.meta_revision = self.meta_revision.saturating_add(1);
         let active_turn = crate::studio::thread_projection::project_active_turn(
             &self.thread.id,
             snapshot,
             crate::studio::unix_seconds(),
         )?;
-        let last_turn = self
-            .slot
-            .last_turn()
-            .map(|turn| (*turn).clone())
-            .or_else(|| self.last_turn_published.clone());
+        let last_turn = self.slot.last_turn().as_deref().cloned();
         let interactions = project_interactions(&self.thread.id, snapshot)?;
         let pending_interaction_count = u32::try_from(interactions.len()).unwrap_or(u32::MAX);
         let plan = self
@@ -877,10 +821,7 @@ impl LiveOwner {
             active_turn,
             last_turn,
             activity: self.activity_published.clone(),
-            usage: crate::studio::thread_projection::conversation_usage(
-                &self.committed_usage,
-                &snapshot.usage_summary,
-            ),
+            usage: usage_for_display(self.committed_usage.as_deref(), snapshot),
             context_metrics,
             model_route: self.model_route_published.clone(),
             runtime: self.runtime_published.clone(),
@@ -892,8 +833,56 @@ impl LiveOwner {
             execution_present: snapshot.execution.is_some(),
         };
         self.bus.update_session_meta(meta);
+        if self.display_readiness == DisplayReadiness::Pending {
+            self.display_readiness = DisplayReadiness::Ready;
+            // Expose the source only after its first real metadata frame is published.
+            self.slot.install_bus(self.bus.clone());
+        }
         Ok(())
     }
+}
+
+fn usage_for_display(committed: Option<&UsageSummary>, snapshot: &ThreadSnapshot) -> UsageSummary {
+    match committed {
+        Some(committed) => {
+            crate::studio::thread_projection::conversation_usage(committed, &snapshot.usage_summary)
+        }
+        None => {
+            let missing = UsageSummary {
+                pricing: any_agent::thread::UsagePricingSummary {
+                    standard: any_agent::thread::UsageCostSummary {
+                        incomplete: true,
+                        ..Default::default()
+                    },
+                    actual: any_agent::thread::UsageCostSummary {
+                        incomplete: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            crate::studio::thread_projection::conversation_usage(&missing, &snapshot.usage_summary)
+        }
+    }
+}
+
+fn subscribe_model(
+    config: &crate::config::ConfigRuntime,
+    route: Option<&crate::ThreadModelRouteSnapshot>,
+) -> Result<Option<tokio::sync::watch::Receiver<u64>>> {
+    route
+        .map(|route| {
+            config.subscribe_native_model(
+                pl_model::config::AccountModelKey {
+                    account_id: route.account_id.clone(),
+                    model_id: route.model_id.clone(),
+                },
+                false,
+            )
+        })
+        .transpose()
+        .map_err(Into::into)
 }
 
 impl Drop for LiveOwner {

@@ -25,7 +25,7 @@ abstract interface class AgentStatisticsPort {
     AgentKey agent,
   );
 
-  Future<AgentStatisticsQueryResult<AgentCostSummary>> readCost(AgentKey agent);
+  Future<AgentStatisticsQueryResult<CostSummary>> readCost(AgentKey agent);
 
   Future<AgentStatisticsQueryResult<AgentStatisticsPage>> readHistory(
     AgentKey agent,

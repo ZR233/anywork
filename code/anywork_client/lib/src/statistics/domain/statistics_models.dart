@@ -4,10 +4,18 @@ import 'dart:collection';
 import '../../models/collection_equality.dart';
 import '../../models/usage_diagnostics.dart';
 import '../agent/domain/agent_statistics_models.dart'
-    show AgentKey, ObservationUnit, StatisticsEvidence, StatisticsSource;
+    show
+        AgentKey,
+        ObservationUnit,
+        StatisticsEvidence,
+        StatisticsSource,
+        UsageCounters;
 
 export '../../models/usage_diagnostics.dart'
     show FirstOutputSource, UsageReportStatus, MetricAvailability;
+
+/// Grouping dimensions for a cost ledger query.
+enum UsageCostGroupBy { agent, account, model, purpose, utcDay }
 
 /// Owns its backing storage. Reusing this value never exposes a caller-owned mutable list.
 final class StatisticsMaterial<T> extends UnmodifiableListView<T> {
@@ -17,7 +25,7 @@ final class StatisticsMaterial<T> extends UnmodifiableListView<T> {
       source is StatisticsMaterial<T> ? source : StatisticsMaterial<T>(source);
 }
 
-/// Account-scoped model identity for configured aggregates or source-reported ACP history.
+/// Account-scoped model identity for statistics summaries and matching history rows.
 /// Display names and sent aliases are not keys.
 final class AccountModelKey {
   const AccountModelKey({required this.accountId, required this.modelId});
@@ -39,7 +47,7 @@ final class AccountModelKey {
   int get hashCode => Object.hash(accountId, modelId);
 }
 
-/// Effort subgroup within one account/configured-model aggregate.
+/// Effort subgroup within one account/model aggregate.
 ///
 /// A null effort is not the explicit string `none`; output throughput is the existing weighted
 /// `sum(output tokens) * 1000 / sum(total response milliseconds)` measure.
@@ -100,7 +108,8 @@ final class StatisticsEffortSummary {
   );
 }
 
-/// One top-level aggregate. Its sole identity is account ID plus configured model ID.
+/// One top-level aggregate keyed by account ID and model ID. Native samples use the
+/// configured model; verified AGY measurements use the model reported in the archive.
 final class StatisticsSummary {
   StatisticsSummary({
     required this.accountId,
@@ -189,6 +198,7 @@ final class StatisticsSample {
     this.evidence = StatisticsEvidence.unknown,
     this.unit,
     this.callCount,
+    this.usage,
     required this.firstOutputSource,
     required this.usageStatus,
     required this.ttftAvailability,
@@ -210,54 +220,54 @@ final class StatisticsSample {
   });
 
   /// Decodes one row of the HTTP model-performance history.
-  factory StatisticsSample.fromJson(Map<String, Object?> json) =>
-      StatisticsSample(
-        threadId: json['threadId'] as String,
-        callId: json['callId'] as String,
-        agent: json['agent'] == null ? null : AgentKey.fromJson(json['agent']),
-        purpose: json['purpose'] as String?,
-        source: StatisticsSource.values.byName(
-          json['source'] as String? ?? 'legacyUnknown',
-        ),
-        evidence: StatisticsEvidence.values.byName(
-          json['evidence'] as String? ?? 'unknown',
-        ),
-        unit: switch (json['unit']) {
-          null => null,
-          final label => ObservationUnit.values.byName(label as String),
-        },
-        callCount: json['callCount'] as int?,
-        firstOutputSource: FirstOutputSource.values.byName(
-          json['firstOutputSource'] as String,
-        ),
-        usageStatus: UsageReportStatus.values.byName(
-          json['usageStatus'] as String,
-        ),
-        ttftAvailability: MetricAvailability.values.byName(
-          json['ttftAvailability'] as String,
-        ),
-        throughputAvailability: MetricAvailability.values.byName(
-          json['throughputAvailability'] as String,
-        ),
-        completedAt: DateTime.fromMillisecondsSinceEpoch(
-          (json['completedAt'] as int) * 1000,
-        ),
-        accountId: json['accountId'] as String,
-        accountDisplayName: json['accountDisplayName'] as String,
-        modelId: json['modelId'] as String?,
-        sentModel: json['sentModel'] as String?,
-        reportedModel: json['reportedModel'] as String?,
-        modelMatchState: StatisticsModelMatchState.values.byName(
-          json['modelMatchState'] as String? ?? 'legacyUnknown',
-        ),
-        effort: json['effort'] as String?,
-        requestedServiceTier: json['requestedServiceTier'] as String?,
-        completionTokens: json['completionTokens'] as int?,
-        ttftMillis: json['ttftMillis'] as int?,
-        decodeMillis: json['decodeMillis'] as int?,
-        totalResponseMillis: json['totalResponseMillis'] as int?,
-        tokensPerSecond: (json['tokensPerSecond'] as num?)?.toDouble(),
-      );
+  factory StatisticsSample.fromJson(
+    Map<String, Object?> json,
+  ) => StatisticsSample(
+    threadId: json['threadId'] as String,
+    callId: json['callId'] as String,
+    agent: json['agent'] == null ? null : AgentKey.fromJson(json['agent']),
+    purpose: json['purpose'] as String?,
+    source: StatisticsSource.values.byName(
+      json['source'] as String? ?? 'legacyUnknown',
+    ),
+    evidence: StatisticsEvidence.values.byName(
+      json['evidence'] as String? ?? 'unknown',
+    ),
+    unit: switch (json['unit']) {
+      null => null,
+      final label => ObservationUnit.values.byName(label as String),
+    },
+    callCount: json['callCount'] as int?,
+    usage: json['usage'] == null ? null : UsageCounters.fromJson(json['usage']),
+    firstOutputSource: FirstOutputSource.values.byName(
+      json['firstOutputSource'] as String,
+    ),
+    usageStatus: UsageReportStatus.values.byName(json['usageStatus'] as String),
+    ttftAvailability: MetricAvailability.values.byName(
+      json['ttftAvailability'] as String,
+    ),
+    throughputAvailability: MetricAvailability.values.byName(
+      json['throughputAvailability'] as String,
+    ),
+    completedAt: DateTime.fromMillisecondsSinceEpoch(
+      (json['completedAt'] as int) * 1000,
+    ),
+    accountId: json['accountId'] as String,
+    accountDisplayName: json['accountDisplayName'] as String,
+    modelId: json['modelId'] as String?,
+    sentModel: json['sentModel'] as String?,
+    reportedModel: json['reportedModel'] as String?,
+    modelMatchState: StatisticsModelMatchState.values.byName(
+      json['modelMatchState'] as String? ?? 'legacyUnknown',
+    ),
+    effort: json['effort'] as String?,
+    requestedServiceTier: json['requestedServiceTier'] as String?,
+    completionTokens: json['completionTokens'] as int?,
+    ttftMillis: json['ttftMillis'] as int?,
+    decodeMillis: json['decodeMillis'] as int?,
+    totalResponseMillis: json['totalResponseMillis'] as int?,
+    tokensPerSecond: (json['tokensPerSecond'] as num?)?.toDouble(),
+  );
 
   Map<String, Object?> toJson() => {
     'threadId': threadId,
@@ -268,6 +278,7 @@ final class StatisticsSample {
     'evidence': evidence.name,
     'unit': unit?.name,
     'callCount': callCount,
+    if (usage != null) 'usage': usage!.toJson(),
     'firstOutputSource': firstOutputSource.name,
     'usageStatus': usageStatus.name,
     'ttftAvailability': ttftAvailability.name,
@@ -297,6 +308,10 @@ final class StatisticsSample {
   final StatisticsEvidence evidence;
   final ObservationUnit? unit;
   final int? callCount;
+
+  /// Verified AGY usage from the call ledger, when detailed counters are available.
+  final UsageCounters? usage;
+
   bool get isAcpTextEstimate => source == StatisticsSource.acpTextEstimate;
 
   final FirstOutputSource firstOutputSource;
@@ -345,6 +360,7 @@ final class StatisticsSample {
           evidence == other.evidence &&
           unit == other.unit &&
           callCount == other.callCount &&
+          usage == other.usage &&
           firstOutputSource == other.firstOutputSource &&
           usageStatus == other.usageStatus &&
           ttftAvailability == other.ttftAvailability &&
@@ -374,6 +390,7 @@ final class StatisticsSample {
     evidence,
     unit,
     callCount,
+    usage,
     firstOutputSource,
     usageStatus,
     ttftAvailability,

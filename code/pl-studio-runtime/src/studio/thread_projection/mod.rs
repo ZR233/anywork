@@ -4,8 +4,7 @@ mod item;
 pub(in crate::studio) use agent_directory::{awaiting_scheduling, native_activity};
 pub(crate) use item::{ExecutionItem, ExecutionShape, ItemStamp};
 mod accounting;
-pub(in crate::studio) use accounting::fold_billing_pricing;
-pub(in crate::studio) use accounting::merge_runtime_costs;
+pub(in crate::studio) use accounting::{fold_billing_pricing, legacy_receipt_costs};
 mod activity;
 pub(in crate::studio) use activity::project_activity;
 mod completions;
@@ -50,7 +49,7 @@ mod snapshot;
 pub(in crate::studio) use snapshot::{saved_mode, status, storage_state};
 pub(crate) mod order;
 mod tool_media;
-pub(crate) use tool_media::{delivery_attachments, read_persisted_media};
+pub(crate) use tool_media::{delivery_attachments, persisted_reference};
 mod inputs;
 mod observation_parts;
 mod responses;
@@ -61,7 +60,8 @@ mod user_input;
 mod user_input_history;
 pub(in crate::studio) use turns::project_active_turn;
 pub(in crate::studio) use user_input::{
-    attach as attach_tool_user_input, project_user_input as project_tool_user_input,
+    attach as attach_tool_user_input, project_question_answers,
+    project_user_input as project_tool_user_input,
 };
 
 /// The canonical terminal Turn transitioned by this reliable effect.

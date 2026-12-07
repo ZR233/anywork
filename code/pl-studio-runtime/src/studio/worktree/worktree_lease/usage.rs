@@ -395,6 +395,32 @@ impl WorktreeLeaseOwner {
     pub(in crate::studio) fn release_stopped_runtime_resources(&self, owner: &str) {
         lock_state(&self.state).workspace.resources.remove(owner);
     }
+    pub(in crate::studio) fn settle_rejected_workspace_resources(
+        &self,
+        owner: &str,
+        identity: Option<&WorkspaceIdentity>,
+        release: bool,
+    ) -> Result<()> {
+        let mut state = lock_state(&self.state);
+        ensure!(
+            !state
+                .workspace
+                .active
+                .values()
+                .any(|usage| usage.owner == owner)
+                && !state.workspace.is_retiring(owner)
+                && !state.workspace.is_removing(owner)
+                && state.workspace.resources.get(owner).is_none_or(|target| {
+                    matches!(target, UsageTarget::Assigned(actual) if Some(actual) == identity)
+                }),
+            "the rejected attempt still has unresolved workspace use"
+        );
+        if release {
+            state.workspace.resources.remove(owner);
+        }
+        Ok(())
+    }
+
     /// Caller has joined the real runtime/failed-preparation owner; retained files are not a use.
     pub(in crate::studio) fn release_workspace_resources(
         &self,

@@ -1,61 +1,22 @@
-import 'dart:convert';
+import '../widgets/timeline_expandable_item.dart';
 
-import 'package:anywork_client/models.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../state/timeline_display_unit.dart';
+import '../state/timeline_resource_handoff.dart';
 import '../state/tool_presentation.dart';
 import 'support/tool_detail_values.dart';
 import '../widgets/timeline_activity_clock.dart';
 import '../widgets/timeline_activity_row.dart';
-import '../widgets/timeline_content_range_view.dart'
-    show TimelineBodyReadQualification, timelineBodyWindowMaxBytes;
+import '../widgets/timeline_resource_reader.dart';
+import '../state/chat_payload_reading.dart';
 import 'support/tool_detail_panel.dart';
 import 'support/tool_status_labels.dart';
 import 'tool_item_adapter.dart';
 import 'tool_item_registry.dart';
-
-typedef TimelineToolDataWindowRead = void Function(
-  String bodyKey,
-  int byteLength,
-  BodyWindow window,
-);
-
-/// Uses the mounted controller, including artifacts admitted after expansion.
-/// Hiding the whole reader also retires an obsolete receipt window request.
-class TimelineToolOutputWindow extends StatelessWidget {
-  const TimelineToolOutputWindow({
-    required this.item,
-    required this.bodyKey,
-    required this.child,
-    super.key,
-  });
-
-  final TimelineToolPresentation item;
-  final String bodyKey;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    if (bodyKey != 'tool.result') return child;
-    final controller = TimelineToolItemScope.of(context);
-    final adapter = timelineToolItemRegistry.resolveForPresentation(item);
-    return adapter.showsOutputWindow(
-          TimelineToolItemContext(
-            buildContext: context,
-            l10n: context.l10n,
-            item: item,
-            controller: controller,
-            staticObservation: item.frozenObservation,
-          ),
-        )
-        ? child
-        : const SizedBox.shrink();
-  }
-}
 
 /// Resolves the canonical localized title for [item].
 String timelineToolTitle(
@@ -96,48 +57,6 @@ Widget? timelineToolInlineBody(
   }
 }
 
-/// Builds body widget for an on-demand declared content window ([windowText]).
-Widget timelineToolWindowBody(
-  BuildContext context,
-  TimelineToolPresentation item,
-  String windowText, {
-  required bool input,
-  TimelineToolMarkdownBuilder? markdownBuilder,
-  ToolAcceptanceProjection? acceptance,
-  TimelineToolItemRegistry? registry,
-}) {
-  final activeRegistry = registry ?? timelineToolItemRegistry;
-  final adapter = activeRegistry.resolveForPresentation(item);
-  final policy = adapter.bodyPolicy;
-  if (item.argumentsReference case final reference?
-      when input &&
-          (policy.requiresJsonObjectArguments ||
-              !policy.readsArgumentsWindow) &&
-          (reference.byteLength > timelineBodyWindowMaxBytes ||
-              utf8.encode(windowText).length != reference.byteLength)) {
-    return Text(context.l10n.timelineToolArgumentsIncompleteDetail);
-  }
-  final controller = adapter.createController(item);
-  try {
-    final toolContext = TimelineToolItemContext(
-      buildContext: context,
-      l10n: context.l10n,
-      item: item,
-      controller: controller,
-      markdownBuilder: markdownBuilder,
-      staticObservation: item.frozenObservation,
-    );
-    return adapter.buildWindowBody(
-      toolContext,
-      windowText,
-      isInput: input,
-      acceptance: acceptance,
-    );
-  } finally {
-    controller.dispose();
-  }
-}
-
 /// Unified interactive timeline row and disclosure view for all tool calls,
 /// including waits, patches, LSP queries, and stateful dynamic-icon tools.
 class TimelineToolItemView extends StatefulWidget {
@@ -148,36 +67,27 @@ class TimelineToolItemView extends StatefulWidget {
     this.staticObservation,
     this.workGroupMember = false,
     this.detailsOnly = false,
+    this.deferredBody,
     this.now,
     this.onExpansionChanged,
     this.markdownBuilder,
     this.additionalContentBuilder,
-    this.declaredContentIdentity,
-    this.declaredContentBuilder,
+    this.contentWitness,
     super.key,
-  }) : assert(
-         declaredContentBuilder == null || declaredContentIdentity != null,
-       );
+  });
 
   final TimelineToolPresentation item;
   final TimelineToolItemRegistry? registry;
   final bool initiallyExpanded;
   final bool? staticObservation;
   final bool workGroupMember;
-
-  /// An already-disclosed forwarding source has no independent title row.
   final bool detailsOnly;
+  final Widget? deferredBody;
   final DateTime Function()? now;
   final ValueChanged<bool>? onExpansionChanged;
   final TimelineToolMarkdownBuilder? markdownBuilder;
   final WidgetBuilder? additionalContentBuilder;
-  final Object? declaredContentIdentity;
-  final List<Widget> Function(
-    ValueChanged<BodyWindow> onOutputRead,
-    TimelineToolDataWindowRead onToolDataRead,
-    ToolAcceptanceProjection? acceptance,
-  )?
-  declaredContentBuilder;
+  final Widget Function(String, Widget)? contentWitness;
 
   @override
   State<TimelineToolItemView> createState() => _TimelineToolItemViewState();
@@ -229,12 +139,7 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
     if (widget.item.id != oldWidget.item.id ||
         widget.item.toolCallId != oldWidget.item.toolCallId ||
         widget.item.presentationContract !=
-            oldWidget.item.presentationContract ||
-        widget.item.statusString != oldWidget.item.statusString ||
-        widget.item.output != oldWidget.item.output ||
-        widget.declaredContentIdentity != oldWidget.declaredContentIdentity ||
-        (widget.declaredContentBuilder == null) !=
-            (oldWidget.declaredContentBuilder == null)) {
+            oldWidget.item.presentationContract) {
       _controller.retireTransientState(notify: false);
     }
   }
@@ -276,7 +181,15 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
         builder: (context, _) {
           final l10n = context.l10n;
           final item = widget.item;
-          final epoch = _controller.callbackEpoch;
+          final handoff = TimelineResourceScope.handoffOf(context);
+          final handoffId = timelineHandoffId(item.id, item.toolCallId);
+          final initiallyExpanded =
+              handoff?.toolExpanded(handoffId) ?? widget.initiallyExpanded;
+          void expansionChanged(bool expanded) {
+            handoff?.setToolExpanded(handoffId, expanded);
+            widget.onExpansionChanged?.call(expanded);
+          }
+
           final acceptance = _controller.acceptance;
           final toolContext = TimelineToolItemContext(
             buildContext: context,
@@ -286,32 +199,67 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             markdownBuilder: widget.markdownBuilder,
             additionalContentBuilder: widget.additionalContentBuilder,
             staticObservation: _isStaticObservation,
+            reader: TimelineResourceScope.of(context),
+            contentWitness: widget.contentWitness,
           );
           final summary = _adapter.buildRowSummary(toolContext);
           final effectiveIcon = _controller.iconOverride ?? summary.icon;
 
-          final declaredContents = widget.declaredContentBuilder?.call(
-            (window) {
-              if (!mounted) return;
-              _controller.notifyOutputWindowRead(epoch, window, group: _group);
-            },
-            (bodyKey, byteLength, window) {
-              if (!mounted) return;
-              _controller.notifyToolDataArtifactWindowRead(
-                epoch,
-                bodyKey,
-                byteLength,
-                window,
-                group: _group,
-              );
-            },
-            acceptance,
-          );
+          if (widget.deferredBody case final body?) {
+            return TimelineExpandableItem(
+              disclosureKey: summary.disclosureKey,
+              initiallyExpanded: initiallyExpanded,
+              onExpansionChanged: expansionChanged,
+              titleBuilder: (context, expanded) => _buildRow(
+                context,
+                summary,
+                effectiveIcon,
+                expanded,
+                expandable: true,
+              ),
+              children: [body],
+            );
+          }
+
+          final outputResource = item.resource('result');
+          final resourceBodies = <Widget>[
+            ..._adapter.buildResourceBodies(toolContext),
+            if (!_adapter.handlesResourcePath('/result') &&
+                (item.livePreview?.isNotEmpty == true ||
+                    (outputResource != null &&
+                        _adapter.showsOutputWindow(toolContext))))
+              toolContext.resourceView(
+                'tool.result',
+                l10n.timelineToolDetailResult,
+                text: item.livePreview,
+                resource: outputResource,
+                disclosed: true,
+              ),
+            if (item.resource('toolDataRef') case final json?
+                when json.mediaType == 'application/json')
+              toolContext.resourceView('toolDataRef', 'JSON', resource: json),
+            for (final leaf in chatResourceLeaves(item.payload))
+              if (leaf.path != '/result' &&
+                  leaf.path != '/toolDataRef' &&
+                  !_adapter.handlesResourcePath(leaf.path))
+                toolContext.resourceView(
+                  leaf.path,
+                  leaf.path == '/arguments'
+                      ? l10n.timelineToolArguments
+                      : leaf.path,
+                  resource: leaf.resource,
+                ),
+          ];
 
           final diagnostics = toolDiagnostics(
             context,
             item,
             includeAttachments: !compactImageResult,
+            includeExitCode:
+                !summary.keepEssentialMetaExpanded ||
+                item.exitCode == null ||
+                summary.essentialMeta !=
+                    l10n.timelineToolExitCode(item.exitCode!),
           );
           final outputUnavailable =
               item.error?.trim().isNotEmpty == true &&
@@ -320,10 +268,6 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
               _adapter
                   .decodeOutputData(l10n, item.output, _controller.toolData)
                   .any((value) => value is ToolDetailUnavailable);
-          final artifactValues = [
-            for (final artifact in item.outputArtifacts)
-              ..._adapter.decodeArtifacts(l10n, artifact),
-          ];
           final inlineBody = _adapter.buildInlineBody(
             toolContext,
             acceptance: acceptance,
@@ -333,9 +277,18 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             acceptance: acceptance,
           );
 
+          final artifactValues = _adapter.decodeOutputArtifacts(
+            l10n,
+            item.payload['outputArtifacts'],
+          );
           final failure = switch (item.error) {
             final error?
                 when error.trim().isNotEmpty &&
+                    (toolDataBody == null ||
+                        !_adapter.duplicatesStructuredDiagnostic(
+                          toolContext,
+                          error,
+                        )) &&
                     (error.trim() != item.output.trim() ||
                         outputUnavailable ||
                         _adapter.prioritizesError ||
@@ -354,11 +307,11 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
           };
           final panelChildren = <Widget>[
             if (_adapter.prioritizesError) ?failure,
-            ?inlineBody,
-            ?toolDataBody,
-            ...?declaredContents,
             if (artifactValues.isNotEmpty)
               TimelineToolSemanticBody(values: artifactValues),
+            ?inlineBody,
+            ?toolDataBody,
+            ...resourceBodies,
             if (diagnostics.isNotEmpty)
               Text(
                 diagnostics.join('\n'),
@@ -373,25 +326,22 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
 
           final standardPanel = panelChildren.isEmpty
               ? null
-              : TimelineBodyReadQualification(
-                  value: epoch,
-                  child: compactImageResult
-                      ? Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            spacing: 8,
-                            children: panelChildren,
-                          ),
-                        )
-                      : TimelineToolDetailPanel(children: panelChildren),
-                );
+              : compactImageResult
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 8,
+                    children: panelChildren,
+                  ),
+                )
+              : TimelineToolDetailPanel(children: panelChildren);
 
           final expandedChildren = <Widget>[
             ..._adapter.buildExpandedChildren(
               toolContext,
               TimelineToolExpandedSlots(
-                declaredContents: declaredContents,
+                resourceBodies: resourceBodies,
                 standardPanel: standardPanel,
               ),
             ),
@@ -406,33 +356,24 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
           }
           final expandable = expandedChildren.isNotEmpty;
 
-          Widget body = TimelineActivityTileTheme(
-            child: Theme(
-              data: Theme.of(context)
-                  .copyWith(dividerColor: Colors.transparent),
-              child: TimelineActivityDisclosure(
-                key: summary.disclosureKey,
-                initiallyExpanded: widget.initiallyExpanded,
-                onExpansionChanged: (expanded) {
-                  if (!expanded) {
-                    _controller.retireTransientState(notify: false);
-                  } else {
-                    // Rebind body callbacks to the epoch retired on collapse.
-                    setState(() {});
-                  }
-                  widget.onExpansionChanged?.call(expanded);
-                },
-                enabled: expandable,
-                titleBuilder: (context, expanded) => _buildRow(
-                  context,
-                  summary,
-                  effectiveIcon,
-                  expanded,
-                  expandable: expandable,
-                ),
-                children: expandedChildren,
-              ),
+          Widget body = TimelineExpandableItem(
+            disclosureKey: summary.disclosureKey,
+            initiallyExpanded: initiallyExpanded,
+            onExpansionChanged: (expanded) {
+              if (!expanded) {
+                _controller.retireTransientState(notify: false);
+              }
+              expansionChanged(expanded);
+            },
+            enabled: expandable,
+            titleBuilder: (context, expanded) => _buildRow(
+              context,
+              summary,
+              effectiveIcon,
+              expanded,
+              expandable: expandable,
             ),
+            children: expandedChildren,
           );
 
           if (summary.cardKey case final key?) {

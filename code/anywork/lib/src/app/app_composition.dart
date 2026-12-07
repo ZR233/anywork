@@ -1,4 +1,5 @@
 import 'package:anywork_client/lifecycle.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show BaseHandler;
 
 import '../infrastructure/demo/statistics/demo_agent_statistics_port.dart';
 import '../infrastructure/demo/statistics/demo_statistics_feed.dart';
@@ -13,9 +14,15 @@ import 'frb_startup_host.dart';
 import 'studio_startup_host.dart';
 
 /// Production composition root. The only module that names FRB adapters.
-AppGraph createProductionAppGraph() {
-  final root = ClientScope(owner: 'application');
-  final runtime = FrbRuntimeOwner(startupScope: root.child('startup'));
+AppGraph createProductionAppGraph({
+  ClientResourceTrace? resourceTrace,
+  BaseHandler? bridgeHandler,
+}) {
+  final root = ClientScope(owner: 'application', resourceTrace: resourceTrace);
+  final runtime = FrbRuntimeOwner(
+    startupScope: root.child('startup'),
+    bridgeHandler: bridgeHandler,
+  );
   final content = root.child('transport-content');
   final progress = root.child('shutdown-progress');
   return AppGraph(
@@ -53,15 +60,18 @@ AppGraph createProductionAppGraph() {
 /// In-process demo composition. Used by the demo entry and adapter tests.
 AppGraph createDemoAppGraph() {
   final root = ClientScope(owner: 'demo-application');
+  final transport = DemoStudioTransport(
+    contentScope: root.child('transport-content'),
+    lspActivityLoop: true,
+  );
   return AppGraph(
     scope: root.child('app'),
     closeLifecycleRoot: (budget) => root.close(budget: budget),
-    transport: DemoStudioTransport(
-      contentScope: root.child('transport-content'),
-      lspActivityLoop: true,
-    ),
+    transport: transport,
     statisticsFeed: DemoStatisticsFeedPort(),
-    agentStatistics: DemoAgentStatisticsPort(),
+    agentStatistics: DemoAgentStatisticsPort(
+      readRuntime: transport.statisticsRuntime,
+    ),
     startupHost: ImmediateStudioStartupHost(),
   );
 }

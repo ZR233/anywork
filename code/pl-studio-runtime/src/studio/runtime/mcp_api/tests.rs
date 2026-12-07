@@ -325,7 +325,11 @@ async fn wait_state(
     server: &str,
     state: Lifecycle,
 ) -> Result<()> {
-    let mut events = runtime.agent_facility.product_events.subscribe_internal();
+    let mut events = runtime.agent_facility.product_events.subscribe_topic(
+        &crate::StudioProductTopic::ThreadMcp {
+            thread_id: id.to_owned(),
+        },
+    );
 
     loop {
         if runtime
@@ -338,7 +342,7 @@ async fn wait_state(
             return Ok(());
         }
         match events.recv().await {
-            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Ok(_) | Err(crate::ProductTopicRecvError::Lagged(_)) => {}
             Err(error) => return Err(error.into()),
         }
     }
@@ -353,11 +357,7 @@ async fn wait_tool(
     id: String,
 ) -> Result<()> {
     let mut snapshots = thread.subscribe();
-    let mut events = env
-        .runtime
-        .agent_facility
-        .product_events
-        .subscribe_internal();
+    let mut recovery = env.runtime.recovery.subscribe();
     let mut checked_revision = None;
 
     loop {
@@ -377,7 +377,7 @@ async fn wait_tool(
         }
         tokio::select! {
             snapshot = snapshots.next() => { snapshot.context("Thread closed before MCP tool refresh")?; }
-            event = events.recv() => { event?; }
+            changed = recovery.changed() => { changed?; }
         }
     }
 }
@@ -497,21 +497,50 @@ async fn check_rejected_required_preparation(failure: &'static str, extra: &str)
             server.gate.release.cancel();
         }
         let env = Environment::new(&[("required", &server, true, extra)]).await?;
+        let draft = env.runtime.get_or_create_session_draft().await?;
+        let request = request(crate::ThreadWorkspaceMode::Local);
         let error = env
-            .create()
+            .runtime
+            .create_thread_command(env.project_id.clone(), request.clone(), None)
             .await
             .expect_err("enabled required failure must reject creation");
         assert!(
             format!("{error:#}").contains("required MCP server"),
             "{error:#}"
         );
+        let mut rows = env
+            .runtime
+            .store
+            .list_threads_for_project(&env.project_id)
+            .await?;
+        let thread = rows
+            .pop()
+            .context("published root after first-input rejection")?;
+        assert!(rows.is_empty());
+        assert_eq!(thread.visibility, crate::studio::ThreadVisibility::Active);
+        let recovered = env
+            .runtime
+            .read_session_retry_input(crate::ThreadId::new(&thread.id)?)
+            .await?
+            .context("direct start retained its original input")?;
+        assert_eq!(recovered.content.text, request.input.text);
+        assert_eq!(
+            env.runtime.get_or_create_session_draft().await?.identity,
+            draft.identity
+        );
         assert!(
+            env.runtime
+                .create_thread_command(env.project_id.clone(), request, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
             env.runtime
                 .store
                 .list_threads_for_project(&env.project_id)
                 .await?
-                .iter()
-                .all(|thread| { thread.visibility != crate::studio::ThreadVisibility::Active })
+                .len(),
+            1
         );
         assert!(env.runtime.sessions.observed_threads().is_empty());
         env.shutdown().await?;
@@ -522,27 +551,105 @@ async fn check_rejected_required_preparation(failure: &'static str, extra: &str)
 }
 
 #[tokio::test]
-async fn required_handshake_failure_compensates() -> Result<()> {
+async fn required_handshake_failure_keeps_explicit_retry() -> Result<()> {
     check_rejected_required_preparation("handshake", "startup_timeout_secs = 2\n").await
 }
 
 #[tokio::test]
-async fn required_tool_list_failure_compensates() -> Result<()> {
+async fn required_tool_list_failure_keeps_explicit_retry() -> Result<()> {
     check_rejected_required_preparation("list", "startup_timeout_secs = 2\n").await
 }
 
 #[tokio::test]
-async fn required_timeout_compensates() -> Result<()> {
+async fn required_timeout_keeps_explicit_retry() -> Result<()> {
     check_rejected_required_preparation("timeout", "startup_timeout_secs = 1\n").await
 }
 
 #[tokio::test]
-async fn required_missing_credential_compensates() -> Result<()> {
+async fn required_missing_credential_keeps_explicit_retry() -> Result<()> {
     check_rejected_required_preparation(
         "credential",
         "bearer_token_env_var = \"ANYWORK_ISOLATED_MCP_MISSING_CREDENTIAL_6802B2ED\"\n",
     )
     .await
+}
+
+#[tokio::test]
+async fn first_draft_mcp_rejection_keeps_the_published_session_and_saved_input() -> Result<()> {
+    let server = Server::new("credential").await?;
+    let env = Environment::new(&[(
+        "required",
+        &server,
+        true,
+        "bearer_token_env_var = \"ANYWORK_ISOLATED_MCP_MISSING_CREDENTIAL_6802B2ED\"\n",
+    )])
+    .await?;
+    let initial = env.runtime.get_or_create_session_draft().await?;
+    let draft = env
+        .runtime
+        .save_session_draft(
+            initial.identity.thread_id,
+            initial.revision,
+            crate::SessionDraftContent {
+                workspace_id: Some(env.project_id.clone()),
+                text: "hello".into(),
+                backend: crate::DraftBackend::Native {
+                    route: Some(request(crate::ThreadWorkspaceMode::Local).route),
+                    service_tier: None,
+                },
+                ..Default::default()
+            },
+        )
+        .await?;
+    let thread_id = &draft.identity.thread_id;
+    let expected = crate::DraftStartRequest {
+        thread_id: thread_id.clone(),
+        expected_revision: draft.revision,
+        operation_id: "first-draft-required-mcp".into(),
+        workspace_id: env.project_id.clone(),
+    };
+    let state = env
+        .runtime
+        .submit_session_draft(expected.clone(), None)
+        .await?;
+    let crate::DraftStartState::NativeNeedsInput { thread, .. } = &state else {
+        anyhow::bail!("the rejected input was not retained: {state:?}");
+    };
+    assert_eq!(thread.id, thread_id.as_str());
+    assert_eq!(thread.visibility, crate::studio::ThreadVisibility::Active);
+    assert_eq!(
+        env.runtime.read_draft_start(expected.clone()).await?,
+        Some(state)
+    );
+    let saved = env
+        .runtime
+        .read_session_retry_input(thread_id.clone())
+        .await?
+        .context("the published composer can recover the frozen input")?;
+    assert_eq!(saved.identity, draft.identity);
+    assert_eq!(saved.content.text, "hello");
+    assert_eq!(saved.active_start.as_ref(), Some(&expected));
+    env.shutdown().await?;
+    let reopened = StudioRuntime::initialize(options(&env.home)).await?;
+    assert!(
+        reopened
+            .read_session_retry_input(thread_id.clone())
+            .await?
+            .is_some()
+    );
+    reopened
+        .discard_session_retry_input(thread_id.clone(), expected.operation_id)
+        .await?;
+    reopened.shutdown_runtime().await?;
+    let reopened = StudioRuntime::initialize(options(&env.home)).await?;
+    assert!(
+        reopened
+            .read_session_retry_input(thread_id.clone())
+            .await?
+            .is_none()
+    );
+    reopened.shutdown_runtime().await?;
+    server.close().await
 }
 
 #[tokio::test]

@@ -92,14 +92,18 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadWorkspaceFileTool<B> {
             .execute_patch(cwd.clone(), &patch, &context.cancellation, Some(&admission))
             .await
         {
-            Ok(report) => patch_output(
-                serde_json::to_value(report.into_output(".".into())),
-                Some(&execution),
-            ),
+            Ok(report) => {
+                let files = patch_file_summary(&patch, &report.changes);
+                let mut data =
+                    serde_json::to_value(report.into_output(".".into())).map_err(ToolError::new)?;
+                data["files"] = files.into();
+                patch_output(Ok(data), Some(&execution))
+            }
             Err(WorkspacePatchError::Target(error)) => Err(reject_domain(error, Some(&execution))),
             Err(WorkspacePatchError::Patch(failure)) => {
                 let mut data = serde_json::to_value(&failure).map_err(ToolError::new)?;
                 data["cwd"] = ".".into();
+                data["files"] = patch_file_summary(&patch, &failure.applied_changes).into();
                 let output = patch_output(Ok(data), Some(&execution))?;
                 let error = if context.cancellation.is_cancelled()
                     && !failure.changes_may_be_incomplete
@@ -113,6 +117,107 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadWorkspaceFileTool<B> {
             }
         }
     }
+}
+
+/// Counts only explicit diff lines in the already parsed patch, and uses the backend report
+/// for actual operation and path. A delete header does not carry the previous file's length.
+fn patch_file_summary(patch: &str, applied: &[pl_patch::PatchChange]) -> Vec<Value> {
+    use pl_patch::PatchChange;
+    let mut hunks = Vec::<(&str, &str, usize, usize)>::new();
+    for line in patch.lines() {
+        let header = line.trim();
+        let path = ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
+            .iter()
+            .find_map(|prefix| header.strip_prefix(prefix));
+        if let Some(path) = path {
+            hunks.push((path, path, 0, 0));
+        } else if let Some((_, target, added, removed)) = hunks.last_mut() {
+            if let Some(destination) = header.strip_prefix("*** Move to: ") {
+                *target = destination;
+            } else if line.starts_with('+') {
+                *added += 1;
+            } else if line.starts_with('-') {
+                *removed += 1;
+            }
+        }
+    }
+    applied
+        .iter()
+        .map(|change| {
+            let (path, op, source) = match change {
+                PatchChange::Add { path } => (path, "add", path),
+                PatchChange::Update { path } => (path, "update", path),
+                PatchChange::Delete { path } => (path, "delete", path),
+                PatchChange::Move { source, target } => (target, "move", source),
+            };
+            let normalize = |path: &str| path.replace('\\', "/");
+            let source = normalize(source);
+            let target = normalize(path);
+            let (added, removed) = hunks
+                .iter()
+                .filter(|(from, to, _, _)| {
+                    normalize(from).trim_start_matches("./") == source.trim_start_matches("./")
+                        && normalize(to).trim_start_matches("./") == target.trim_start_matches("./")
+                })
+                .fold((0, 0), |(a, r), (_, _, added, removed)| {
+                    (a + added, r + removed)
+                });
+            json!({"path":path, "op":op, "addedLines":added, "removedLines":removed})
+        })
+        .collect()
+}
+
+/// Projects the confirmed changes of a saved apply_patch result. Only migration needs to
+/// recover summaries from outcomes authored before the `files` field existed.
+pub fn saved_patch_files(raw_patch: &str, data: Option<&Value>) -> Result<Vec<Value>, ToolError> {
+    let Some(data) = data else {
+        return Ok(Vec::new());
+    };
+    use pl_patch::PatchChange;
+    let changes = if let Some(applied) = data.get("applied_changes") {
+        serde_json::from_value::<Vec<PatchChange>>(applied.clone()).map_err(ToolError::new)?
+    } else {
+        let mut changes = Vec::new();
+        for (key, op) in [
+            ("added", "add"),
+            ("updated", "update"),
+            ("deleted", "delete"),
+        ] {
+            for path in data[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let path = path.to_owned();
+                changes.push(match op {
+                    "add" => PatchChange::Add { path },
+                    "update" => PatchChange::Update { path },
+                    _ => PatchChange::Delete { path },
+                });
+            }
+        }
+        for item in data["moved"].as_array().into_iter().flatten() {
+            let (Some(source), Some(target)) = (item["from"].as_str(), item["to"].as_str()) else {
+                return Err(ToolError::new(std::io::Error::other(
+                    "invalid saved patch move",
+                )));
+            };
+            changes.push(PatchChange::Move {
+                source: source.to_owned(),
+                target: target.to_owned(),
+            });
+        }
+        changes
+    };
+    if changes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if raw_patch.is_empty() {
+        return Ok(patch_file_summary("", &changes));
+    }
+    let (_, patch) = pl_patch::split_patch_domain(raw_patch).map_err(ToolError::new)?;
+    Ok(patch_file_summary(&patch, &changes))
 }
 
 fn reject_patch(error: impl std::error::Error + Send + Sync + 'static) -> ToolError {
@@ -166,4 +271,24 @@ fn patch_output(
         Some(details) => result.with_details(details),
         None => result,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pl_patch::PatchChange;
+
+    #[test]
+    fn structured_files_describe_applied_changes_not_unapplied_hunks() {
+        let patch = "*** Begin Patch\n*** Update File: old.txt\n*** Move to: new.txt\n@@\n-before\n+after\n+extra\n*** Add File: omitted.txt\n+not applied\n*** End Patch";
+        let changes = [PatchChange::Move {
+            source: "old.txt".into(),
+            target: "new.txt".into(),
+        }];
+        let files = patch_file_summary(patch, &changes);
+        assert_eq!(
+            files,
+            [json!({"path":"new.txt","op":"move","addedLines":2,"removedLines":1})]
+        );
+    }
 }

@@ -197,17 +197,13 @@ impl ResolvedThreadToolUserInput {
 
 /// One question's accepted answer.
 ///
-/// `answers` preserves the accepted value list, so a free-form answer keeps its own newlines. A
-/// sensitive question publishes only its answered/withheld disposition: `redacted` is authoritative
-/// and `answers` stays empty, while the private receipt keeps the original values.
+/// Values are kept in their accepted order, including newlines in free-form answers.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadToolUserInputAnswer {
     question_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     answers: Vec<String>,
-    #[serde(default)]
-    redacted: bool,
 }
 
 impl ThreadToolUserInputAnswer {
@@ -215,16 +211,6 @@ impl ThreadToolUserInputAnswer {
         Self {
             question_id,
             answers,
-            redacted: false,
-        }
-    }
-
-    /// Withholds the accepted values from the public projection, keeping only the fact of an answer.
-    pub fn redacted(question_id: String) -> Self {
-        Self {
-            question_id,
-            answers: Vec::new(),
-            redacted: true,
         }
     }
 
@@ -234,10 +220,6 @@ impl ThreadToolUserInputAnswer {
 
     pub fn answers(&self) -> &[String] {
         &self.answers
-    }
-
-    pub fn is_redacted(&self) -> bool {
-        self.redacted
     }
 }
 
@@ -636,6 +618,12 @@ impl ThreadToolOutput {
     pub(crate) fn with_forwarded_call_ids(mut self, call_ids: Vec<String>) -> Self {
         self.forwarded_call_ids = call_ids;
         self
+    }
+
+    pub(crate) fn display_head(&self) -> Option<&serde_json::Value> {
+        self.output_artifacts
+            .iter()
+            .find_map(|artifact| artifact.get("displayHead"))
     }
 }
 

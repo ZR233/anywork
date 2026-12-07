@@ -100,10 +100,14 @@ impl StudioRuntime {
             return saved_file_display_receipt(delivery.output.details()).map_err(Into::into);
         }
         let reader = self.store.open_history_reader(thread_id).await?;
-        let delivery = crate::studio::storage::tool_task::read_by_call(&reader, &call_id)
-            .await?
-            .and_then(|task| task.delivery)
-            .filter(|delivery| delivery.tool_id == TOOL_SHOW_FILES);
+        let delivery = crate::studio::storage::tool_task::read_by_call(
+            &reader,
+            &self.store.session_resources(thread_id)?,
+            &call_id,
+        )
+        .await?
+        .and_then(|task| task.delivery)
+        .filter(|delivery| delivery.tool_id == TOOL_SHOW_FILES);
         match delivery {
             Some(delivery) => Ok(saved_file_display_receipt(delivery.output.details())?),
             None => Ok(None),
@@ -175,9 +179,7 @@ impl StudioRuntime {
         item_id: &str,
         index: usize,
     ) -> Result<DeferredWorkspaceFile> {
-        use crate::studio::{
-            runtime::chat_item::TOOL_OUTPUT_ARTIFACTS_FIELD, thread_projection::order,
-        };
+        use crate::studio::thread_projection::order;
         if let Some(display_id) = item_id.strip_prefix("acp-display:") {
             self.ensure_acp_display_read_access(thread_id)?;
             let receipt = self
@@ -233,15 +235,32 @@ impl StudioRuntime {
                         && event.tool_name.as_deref() == Some(TOOL_SHOW_FILES),
                     "Item is not a completed file display"
                 );
-                let body = history::read_event_body_bytes(
-                    &reader,
-                    &event,
-                    TOOL_OUTPUT_ARTIFACTS_FIELD,
-                    Some(8 * 1024 * 1024),
-                )
-                .await?
-                .context("File display receipt is missing")?;
-                let details = file_display_details(&body)?;
+                let resources = self.store.session_resources(thread_id)?;
+                let details = if let Some(task) =
+                    crate::studio::storage::tool_task::read_by_call(&reader, &resources, call_id)
+                        .await?
+                    && let Some(delivery) = task.delivery
+                {
+                    delivery
+                        .output
+                        .details()
+                        .cloned()
+                        .context("File display receipt is missing")?
+                } else {
+                    let envelope = history::decode_event_envelope(&event)?;
+                    let files = envelope
+                        .fields
+                        .get("files")
+                        .context("File display receipt is missing")?;
+                    // A deferred download carries no resource; only its frozen target is needed.
+                    let file = files
+                        .get(index)
+                        .context("File display item is not available")?;
+                    let target = file
+                        .get("target")
+                        .context("File display item does not have a deferred source")?;
+                    return Ok(serde_json::from_value(target.clone())?);
+                };
                 return deferred_target(Some(&details), index);
             }
             anyhow::bail!("File display is not available")
@@ -310,19 +329,6 @@ impl StudioRuntime {
             _usage: Some(usage),
         })
     }
-}
-
-fn file_display_details(body: &[u8]) -> Result<serde_json::Value> {
-    let parts: Vec<serde_json::Value> = serde_json::from_slice(body)?;
-    let mut receipts = parts
-        .into_iter()
-        .filter(|part| part.get("fileDisplay").is_some());
-    let receipt = receipts.next().context("File display receipt is missing")?;
-    ensure!(
-        receipts.next().is_none(),
-        "File display has duplicate receipts"
-    );
-    Ok(receipt)
 }
 
 fn deferred_target(

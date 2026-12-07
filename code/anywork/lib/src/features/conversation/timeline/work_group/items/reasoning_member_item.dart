@@ -2,9 +2,11 @@ import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../shared/studio_markdown.dart';
-import '../../connectors/timeline_feed_body_connector.dart';
+import '../../state/chat_item_presentation.dart';
+import '../../state/timeline_feed_projection.dart';
 import '../../widgets/content_layout_witness.dart';
 import '../../widgets/timeline_reasoning_view.dart';
+import '../../widgets/timeline_resource_range_view.dart';
 import '../work_group_member_adapter.dart';
 
 /// 渲染工作组内的思考条目，直接复用 [TimelineReasoningView]。
@@ -21,8 +23,14 @@ class ReasoningMemberItem extends WorkGroupMemberAdapter {
   @override
   Widget build(WorkGroupMemberContext context) {
     final member = context.member as WorkGroupReasoning;
-    final trimmedSummary = member.summary.trim();
-    final hasSummary = trimmedSummary.isNotEmpty;
+    final fields = timelineFeedMember(member).bodies
+        .where((body) => body.byteLength > 0);
+    final summaries = fields
+        .where((body) => body.key.startsWith('part.summaryText.'))
+        .toList();
+    final details = fields
+        .where((body) => !body.key.startsWith('part.summaryText.'))
+        .toList();
     final running =
         member.outcome == 'running' ||
         (context.isLive &&
@@ -31,10 +39,40 @@ class ReasoningMemberItem extends WorkGroupMemberAdapter {
             member.outcome != 'failed' &&
             member.outcome != 'cancelled');
 
-    final body = _buildBody(context, member);
+    final body = details.isEmpty
+        ? null
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final field in details) _buildBody(context, member, field),
+            ],
+          );
+    if (context.detailsOnly) {
+      return body ?? const SizedBox(height: 0);
+    }
 
+    final hasSummaryResource = summaries.any((field) => field.hasReference);
     return TimelineReasoningView(
-      summary: hasSummary ? trimmedSummary : null,
+      summary: hasSummaryResource
+          ? null
+          : summaries.map((field) => field.text).join(' ').trim(),
+      summaryBuilder: hasSummaryResource
+          ? (fallback) => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final field in summaries)
+                  Flexible(
+                    child: _buildBody(
+                      context,
+                      member,
+                      field,
+                      summary: true,
+                      fallback: fallback,
+                    ),
+                  ),
+              ],
+            )
+          : null,
       body: body,
       startedAtMs: member.startedAtMs,
       finishedAtMs: member.finishedAtMs,
@@ -46,11 +84,14 @@ class ReasoningMemberItem extends WorkGroupMemberAdapter {
     );
   }
 
-  Widget? _buildBody(
+  Widget _buildBody(
     WorkGroupMemberContext context,
     WorkGroupReasoning member,
-  ) {
-    final bodyId = '${member.id}:body';
+    ChatBodyPresentation field, {
+    bool summary = false,
+    String? fallback,
+  }) {
+    final bodyId = '${member.id}:${field.key}';
     Widget renderText(String text) =>
         context.bodyBuilder?.call(bodyId, text) ??
         StudioPlainText(id: bodyId, text: text);
@@ -70,27 +111,23 @@ class ReasoningMemberItem extends WorkGroupMemberAdapter {
       );
     }
 
-    final ref = member.bodyRef;
-    if (ref != null) {
-      final inline = ref.inlineText;
-      if (inline != null) {
-        if (inline.trim().isEmpty) return null;
-        return witness(inline, renderText(inline));
-      }
-      return TimelineFeedBodyConnector(
-        itemId: member.id,
-        reference: ref,
-        label: context.l10n.timelineReasoningContent,
-        disclosed: true,
-        showCopy: false,
-        bodyBuilder: renderText,
-        witness: witness,
-      );
-    }
-
-    if (member.text.trim().isNotEmpty) {
-      return witness(member.text, renderText(member.text));
-    }
-    return null;
+    return TimelineResourceRangeView(
+      key: ValueKey((member.id, field.key)),
+      itemId: member.id,
+      field: field.key,
+      resource: field.resource,
+      text: field.text,
+      label: context.l10n.timelineReasoningContent,
+      disclosed: true,
+      showCopy: false,
+      summary: summary,
+      bodyBuilder: summary
+          ? (text) => TimelineReasoningSummary(
+              text: text.isEmpty ? fallback ?? '' : text,
+            )
+          : renderText,
+      witness: witness,
+      isDisplayActive: context.isDisplayActive,
+    );
   }
 }

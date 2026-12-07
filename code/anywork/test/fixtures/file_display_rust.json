@@ -11,9 +11,8 @@
             "path": "/tmp/.tmpXWftzJ/first.md"
           },
           "resource": {
-            "byteLen": 28,
-            "contentDigest": "sha256:2ec3176920105199cc82564d5073897d1f69a4f515f051274d66cad8fcd8bdc1",
-            "id": "sha256:2ec3176920105199cc82564d5073897d1f69a4f515f051274d66cad8fcd8bdc1",
+            "bytes": 28,
+            "resourceId": "pl.studio.resource:0196a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6b",
             "mediaType": "text/markdown"
           },
           "status": "ready"

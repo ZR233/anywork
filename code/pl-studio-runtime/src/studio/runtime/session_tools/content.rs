@@ -1,7 +1,7 @@
 //! Thread-tool reads over unified ConversationFeed and immutable History ports.
 
-use super::{StudioRuntime, output};
-use crate::timeline::{BodyRef, ConversationFeed};
+use super::{StudioRuntime, acp, output};
+use crate::timeline::ConversationFeed;
 use crate::{ChatScope, ContentRange, ReadDemand};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
@@ -15,6 +15,8 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore};
 use tokio_util::sync::CancellationToken;
+
+mod acp_history;
 
 const MAX_READ_SCOPES: usize = 16;
 
@@ -226,8 +228,7 @@ pub(super) struct ReadInput {
     demand: Option<ReadDemand>,
     item_id: Option<String>,
     continuation: Option<String>,
-    #[schemars(with = "Option<serde_json::Value>")]
-    body_ref: Option<BodyRef>,
+    resource_id: Option<String>,
     #[schemars(with = "Option<serde_json::Value>")]
     range: Option<ContentRange>,
     #[serde(default)]
@@ -239,9 +240,10 @@ pub(super) struct ReadInput {
 pub(super) fn read_schema() -> serde_json::Value {
     let mut schema = pl_agent_tool::typed::input_schema_for::<ReadInput>();
     schema["properties"]["demand"] = serde_json::json!({"anyOf":[{"type":"object","required":["maxItems","maxBytes"],"additionalProperties":false,"properties":{
-        "maxItems":{"type":"integer","minimum":1,"maximum":crate::CHAT_READ_MAX_ITEMS},
+        "maxItems":{"type":"integer","minimum":1,"maximum":100},
         "maxBytes":{"type":"integer","minimum":1,"maximum":crate::CHAT_BATCH_MAX_BYTES}}},{"type":"null"}]});
-    schema["properties"]["bodyRef"] = serde_json::json!({"anyOf":[{"type":"object","description":"Copy a BodyRef unchanged."},{"type":"null"}]});
+    schema["properties"]["resourceId"]["description"] =
+        serde_json::json!("Copy resourceId from a visible history event.");
     schema["properties"]["scope"]["description"] = serde_json::json!(
         "History original scope for a new read. Existing readScope continues the same immutable cut."
     );
@@ -251,11 +253,11 @@ pub(super) fn read_schema() -> serde_json::Value {
     schema
 }
 
-fn encode(value: &impl Serialize) -> Result<String> {
+pub(super) fn encode(value: &impl Serialize) -> Result<String> {
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(value)?))
 }
 
-fn decode<T: serde::de::DeserializeOwned>(token: &str) -> Result<T> {
+pub(super) fn decode<T: serde::de::DeserializeOwned>(token: &str) -> Result<T> {
     ensure!(token.len() <= 16 * 1024, "tool continuation is too large");
     Ok(serde_json::from_slice(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token)?,
@@ -278,19 +280,115 @@ pub(super) async fn get(
     owners: &ReadOwners,
     session: &str,
 ) -> Result<any_agent::tool::ToolOutput> {
+    if let Some(row) = acp::directory_row(runtime, session)?.filter(acp::is_acp) {
+        acp::check_read(runtime, &row)?;
+        let resident = acp::resident(runtime, &row)?;
+        let snapshot = match &resident {
+            Some(resident) => Some(resident.snapshot(runtime).await?),
+            None => None,
+        };
+        let mut pending = Vec::new();
+        let mut recent = Vec::new();
+        let mut status = row.projected_status();
+        if let (Some(resident), Some(snapshot)) = (&resident, &snapshot) {
+            pending = acp::pending_summary(runtime, resident, snapshot)?;
+            if snapshot.ready && !snapshot.closing {
+                recent = acp_history::recent(runtime, resident)?;
+            }
+            status = Some(resident.status(snapshot, !pending.is_empty())?);
+        }
+        let workflow = snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.workflow_state.as_ref());
+        let model_route = match (&row.backend, snapshot.as_ref()) {
+            (crate::AgentBackend::Acp { reference }, Some(snapshot)) => snapshot
+                .info_snapshot
+                .as_ref()
+                .and_then(|info| {
+                    info.active_config
+                        .iter()
+                        .find(|option| option.category.as_deref() == Some("model"))
+                })
+                .map(|option| {
+                    serde_json::json!({
+                        "accountId": reference.account_id,
+                        "modelId": option.value_id,
+                        "available": snapshot.ready && !snapshot.closing,
+                    })
+                }),
+            _ => None,
+        };
+        return output(&serde_json::json!({
+            "readScope": null,
+            "directory": row,
+            "current": {
+                "threadId": row.thread_id,
+                "status": status,
+                "title": row.title,
+                "mode": workflow.and_then(|workflow| workflow.mode_id.as_ref()).or(row.mode.as_ref()),
+                "workflow": workflow.and_then(|workflow| workflow.run.as_ref()),
+                "plan": workflow.and_then(|workflow| workflow.plan.as_ref()).map(plan_summary),
+                "modelRoute": model_route,
+                "interactions": pending,
+                "pendingInteractionCount": pending.len(),
+                "executionPresent": resident.is_some(),
+            },
+            "pending": pending,
+            "recentMessages": recent,
+            "pendingHasMore": pending.is_empty() && status == Some(crate::ThreadStatus::WaitingInteraction),
+            "availability": resident.is_none().then_some(COLD_HISTORY),
+        }));
+    }
     let (id, resource) = owners.open(runtime, session, demand(16)?).await?;
-    let result = async {
+    let result = (|| {
         let meta = resource.feed.session_meta_snapshot();
+        let pending = meta
+            .interactions
+            .iter()
+            .map(super::pending_summary)
+            .collect::<Vec<_>>();
+        let mut current = serde_json::to_value(&meta)?;
+        current["interactions"] = serde_json::json!(pending);
+        if let Some(plan) = &meta.plan {
+            current["plan"] = plan_summary(plan);
+        }
         output(&serde_json::json!({
             "readScope": id,
-            "current": meta,
-            "pending": meta.interactions,
+            "current": current,
+            "pending": pending,
             "pendingHasMore": false,
         }))
-    }
-    .await;
+    })();
     operation_and_cleanup(result, owners.close(&id).await)
 }
+
+fn plan_summary(plan: &crate::plan_tool::AgentSessionPlanRuntimeSnapshot) -> serde_json::Value {
+    serde_json::json!({
+        "revision": plan.revision,
+        "state": plan.state,
+        "updatedAt": plan.updated_at,
+        "document": plan.document.as_ref().map(|document| serde_json::json!({
+            "version": document.version,
+            "contentHash": document.content_hash,
+        })),
+    })
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryAvailability {
+    code: &'static str,
+    message: &'static str,
+}
+
+const COLD_HISTORY: HistoryAvailability = HistoryAvailability {
+    code: "sessionNotOpen",
+    message: "History is held by the session's external service. Reopen the session to restore available history.",
+};
+const INCOMPLETE_ACP_HISTORY: HistoryAvailability = HistoryAvailability {
+    code: "historyIncomplete",
+    message: "The external service resumed this session without replaying its earlier history.",
+};
 
 pub(super) async fn read(
     runtime: &StudioRuntime,
@@ -301,7 +399,12 @@ pub(super) async fn read(
         let id = args
             .read_scope
             .context("readScope is required with closeReadScope")?;
-        owners.close_target(&id, &args.session_id).await?;
+        if let Some(row) = acp::directory_row(runtime, &args.session_id)?.filter(acp::is_acp) {
+            acp::check_read(runtime, &row)?;
+            acp_history::close_scope(&row.thread_id, &id)?;
+        } else {
+            owners.close_target(&id, &args.session_id).await?;
+        }
         return output(&serde_json::json!({"readScope":id,"closed":true}));
     }
     let page_demand = args.demand.unwrap_or(ReadDemand {
@@ -309,13 +412,45 @@ pub(super) async fn read(
         max_bytes: 64 * 1024,
     });
     page_demand.validate(1)?;
+    ensure!(
+        page_demand.max_items <= 100,
+        "limit must be between 1 and 100"
+    );
+    if let Some(row) = acp::directory_row(runtime, &args.session_id)?.filter(acp::is_acp) {
+        acp::check_read(runtime, &row)?;
+        if let Some(resource_id) = &args.resource_id {
+            let range = args
+                .range
+                .context("range is required for a resource read")?;
+            let window = runtime
+                .read_resource_window(&row.thread_id, resource_id, range.offset, range.max_bytes)
+                .await?;
+            return output(&serde_json::json!({"readScope": args.read_scope, "window": window}));
+        }
+        let Some(resident) = acp::resident(runtime, &row)? else {
+            return output(&serde_json::json!({
+                "readScope": null, "historyPage": null, "availability": COLD_HISTORY,
+            }));
+        };
+        if args.read_business_refs {
+            let snapshot = resident.snapshot(runtime).await?;
+            let pending = acp::pending_summary(runtime, &resident, &snapshot)?;
+            let plan = snapshot.workflow_state.and_then(|workflow| workflow.plan);
+            return output(&serde_json::json!({
+                "readScope": null,
+                "businessRefs": { "plan": plan.as_ref().map(plan_summary), "interactions": pending },
+                "currentRevision": plan.map(|plan| plan.revision),
+            }));
+        }
+        return acp_history::read(runtime, &resident, args, page_demand);
+    }
     let (id, resource, created) = if let Some(id) = args.read_scope.clone() {
         (id.clone(), owners.get(&id, &args.session_id).await?, false)
     } else {
         ensure!(
             args.scope.is_some()
                 || args.read_business_refs
-                || args.body_ref.is_some()
+                || args.resource_id.is_some()
                 || args.item_id.is_some(),
             "scope is required when opening a history read"
         );
@@ -331,27 +466,32 @@ pub(super) async fn read(
                 "currentRevision": meta.revision,
             }));
         }
-        if let Some(body_ref) = args.body_ref {
-            let range = args.range.context("range is required for a bodyRef read")?;
+        if let Some(resource_id) = args.resource_id {
+            let range = args
+                .range
+                .context("range is required for a resource read")?;
             let window = resource
                 .feed
-                .read_body_window(&body_ref, range.offset, range.max_bytes)
+                .read_resource_window(&resource_id, range.offset, range.max_bytes)
                 .await?;
             return output(&serde_json::json!({"readScope": id, "window": window}));
         }
         if let Some(item_id) = args.item_id {
-            let page = resource
+            ensure!(
+                args.continuation.is_none(),
+                "an event has no further content pages"
+            );
+            let event = resource
                 .history
-                .list_bodies(
-                    item_id.clone(),
-                    args.continuation,
+                .read_event(
+                    item_id,
                     crate::history::HistoryDemand {
-                        max_rows: page_demand.max_items,
-                        max_bytes: page_demand.max_bytes,
+                        max_rows: 1,
+                        max_bytes: 1024 * 1024,
                     },
                 )
                 .await?;
-            return output(&serde_json::json!({"readScope":id,"itemId":item_id,"manifest":page}));
+            return output(&serde_json::json!({"readScope": id, "event": event}));
         }
         let scope = args.scope.unwrap_or(ChatScope::conversation(None));
         let page = resource
@@ -394,6 +534,10 @@ struct Cursor {
     directory_done: bool,
     session_id: Option<String>,
     history: Option<SearchHistoryBoundary>,
+    #[serde(default)]
+    acp: Option<AcpSearchBoundary>,
+    #[serde(default)]
+    coverage_incomplete: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -418,6 +562,15 @@ struct SearchPage {
     matches: Vec<Match>,
     cursor: Option<String>,
     complete: bool,
+    coverage_complete: bool,
+    unscanned_sessions: Vec<UnscannedSession>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnscannedSession {
+    session_id: String,
+    availability: HistoryAvailability,
 }
 
 pub(super) async fn search(
@@ -453,6 +606,7 @@ pub(super) async fn search(
     };
     let needle = args.query.to_lowercase();
     let mut matches = Vec::new();
+    let mut unscanned_sessions = Vec::new();
     for _ in 0..32 {
         ensure!(!cancel.is_cancelled(), "search cancelled");
         if cursor.session_id.is_none() {
@@ -487,6 +641,64 @@ pub(super) async fn search(
             .session_id
             .clone()
             .context("search session missing")?;
+        if let Some(row) = acp::directory_row(runtime, &session)?.filter(acp::is_acp) {
+            acp::check_read(runtime, &row)?;
+            ensure!(cursor.history.is_none(), "search history owner changed");
+            let Some(resident) = acp::resident(runtime, &row)? else {
+                unscanned_sessions.push(UnscannedSession {
+                    session_id: session,
+                    availability: COLD_HISTORY,
+                });
+                cursor.coverage_incomplete = true;
+                cursor.session_id = None;
+                cursor.acp = None;
+                continue;
+            };
+            let boundary = match cursor.acp.take() {
+                Some(boundary) => boundary,
+                None => {
+                    let page = runtime
+                        .acp_history_page(&resident.target, None, None, 1)
+                        .map_err(acp::business_error)?;
+                    if runtime
+                        .acp_history_replay_incomplete(&resident.target)
+                        .await
+                        .map_err(acp::business_error)?
+                    {
+                        unscanned_sessions.push(UnscannedSession {
+                            session_id: session.clone(),
+                            availability: INCOMPLETE_ACP_HISTORY,
+                        });
+                        cursor.coverage_incomplete = true;
+                    }
+                    let Some(head) = page.entries.first() else {
+                        cursor.session_id = None;
+                        continue;
+                    };
+                    AcpSearchBoundary {
+                        cut: acp_history::Cut::new(
+                            &resident,
+                            page.cut,
+                            ChatScope::conversation(None),
+                        ),
+                        index: head.index,
+                        offset: 0,
+                        tail: String::new(),
+                    }
+                }
+            };
+            let (next, hit) = boundary.scan(runtime, &resident, &session, &needle)?;
+            cursor.acp = next;
+            matches.extend(hit);
+            if cursor.acp.is_none() {
+                cursor.session_id = None;
+            }
+            if matches.len() >= 10 {
+                break;
+            }
+            continue;
+        }
+        ensure!(cursor.acp.is_none(), "search history owner changed");
         let reader = search_read(
             cancel,
             runtime.open_history_reader(&session, crate::history::HISTORY_PROTOCOL_VERSION),
@@ -516,7 +728,11 @@ pub(super) async fn search(
             .await?;
             let mut next = None;
             if let Some(detail) = rows.pop() {
-                if let Some(text) = search_read(cancel, search_text(&reader, &detail)).await?
+                if let Some(text) = search_read(
+                    cancel,
+                    search_text(&runtime.store.session_resources(&session)?, &detail),
+                )
+                .await?
                     && let Some(snippet) = matched_snippet(&text, &needle)
                 {
                     matches.push(Match {
@@ -551,32 +767,105 @@ pub(super) async fn search(
         matches,
         cursor: token,
         complete,
+        coverage_complete: complete && !cursor.coverage_incomplete,
+        unscanned_sessions,
     })
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcpSearchBoundary {
+    cut: acp_history::Cut,
+    index: usize,
+    offset: usize,
+    tail: String,
+}
+
+impl AcpSearchBoundary {
+    fn scan(
+        mut self,
+        runtime: &StudioRuntime,
+        resident: &acp::Resident,
+        session: &str,
+        needle: &str,
+    ) -> Result<(Option<Self>, Option<Match>)> {
+        self.cut.validate(resident)?;
+        let overlap = needle.chars().count().saturating_sub(1);
+        ensure!(
+            self.tail.chars().count() <= overlap,
+            "invalid search overlap"
+        );
+        let window = runtime
+            .acp_history_text(
+                &resident.target,
+                self.cut.sdk(),
+                self.index,
+                self.offset,
+                32 * 1024,
+            )
+            .map_err(acp::business_error)?;
+        self.tail.push_str(&window.text.to_lowercase());
+        let hit = matched_folded_snippet(&self.tail, needle)
+            .map(|snippet| -> Result<Match> {
+                Ok(Match {
+                    session_id: session.into(),
+                    event_id: acp_history::event_id(resident, self.index)?,
+                    snippet,
+                })
+            })
+            .transpose()?;
+        if hit.is_none()
+            && let Some(offset) = window.next
+        {
+            self.offset = offset;
+            let start = self
+                .tail
+                .char_indices()
+                .rev()
+                .nth(overlap.saturating_sub(1))
+                .map_or(0, |(offset, _)| offset);
+            if overlap == 0 {
+                self.tail.clear();
+            } else {
+                self.tail.drain(..start);
+            }
+            return Ok((Some(self), None));
+        }
+        let Some(previous) = self.index.checked_sub(1) else {
+            return Ok((None, hit));
+        };
+        self.index = previous;
+        self.offset = 0;
+        self.tail.clear();
+        Ok((Some(self), hit))
+    }
+}
+
 async fn search_text(
-    reader: &crate::history::HistoryReader,
+    resources: &crate::resource_store::FileResourceStore,
     detail: &crate::history::HistoryEventRecord,
 ) -> Result<Option<String>> {
-    if detail.payload_schema != "anywork.event/1" {
+    if detail.payload_schema != crate::history::EVENT_SCHEMA {
         return Ok(None);
     }
-    let Ok(envelope) = crate::history::decode_event_envelope(detail) else {
-        return Ok(None);
-    };
+    let envelope = crate::history::decode_event_envelope(detail)?;
     if envelope.item_type != "text" {
         return Ok(None);
     }
-    let Some(bytes) =
-        crate::history::read_event_body_bytes(reader, detail, "body", Some(800_000)).await?
-    else {
+    let Some(value) = envelope.fields.get("text") else {
         return Ok(None);
     };
-    Ok(Some(String::from_utf8(bytes)?))
+    crate::studio::history_resources::read_material(resources, value, Some(800_000))
+        .await?
+        .map(|bytes| String::from_utf8(bytes).map_err(anyhow::Error::from))
+        .transpose()
 }
 
 fn matched_snippet(text: &str, needle: &str) -> Option<String> {
-    let folded = text.to_lowercase();
+    matched_folded_snippet(&text.to_lowercase(), needle)
+}
+
+fn matched_folded_snippet(folded: &str, needle: &str) -> Option<String> {
     let offset = folded.find(needle)?;
     let before = folded[..offset]
         .chars()
@@ -595,9 +884,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn read_schema_uses_body_references() {
+    fn read_schema_exposes_resource_and_business_references() {
         let schema = read_schema();
-        assert!(schema["properties"]["bodyRef"].is_object());
+        assert!(schema["properties"]["resourceId"].is_object());
         assert!(schema["properties"]["readBusinessRefs"].is_object());
     }
 
@@ -613,10 +902,13 @@ mod tests {
                 through: 100,
                 before: 90,
             }),
+            acp: None,
+            coverage_incomplete: true,
         };
         let token = encode(&cursor).unwrap();
         let decoded: Cursor = decode(&token).unwrap();
         assert_eq!(decoded.session_id.as_deref(), Some("s"));
+        assert!(decoded.coverage_incomplete);
         let window = decoded.history.unwrap();
         assert_eq!(window.database_id, "h");
         assert_eq!((window.through, window.before), (100, 90));

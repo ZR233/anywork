@@ -1,12 +1,8 @@
-//! Native root, new-child, and restored-child assembly share one skeleton.
+//! Shared Native workspace, tool-binding and spec-composition steps.
 //!
-//! The eleven steps are admission, resource-scope binding, preparation ownership,
-//! workspace reservation, account/model route, workspace resolution, workspace
-//! assignment, session resources, tool binding, role facts, and spec finish.
-//! Helpers here own the steps that do the same work. Role pipelines keep their own
-//! order for admission, route selection, history migration, registration, and
-//! confirmation so a failure still drops the same workspace use, preparation guard,
-//! and registered-child cleanup owner.
+//! Root activation, new-child preparation and restored-child activation call these helpers
+//! directly. Each entry keeps its own admission, route, registration and confirmation order
+//! so failures retain the same workspace use, preparation guard and cleanup owner.
 
 use super::{
     StudioThreadFactory,
@@ -15,7 +11,7 @@ use super::{
 };
 use crate::{
     resource_store::FileResourceStore,
-    thread_assembler::{StudioThreadSpec, ThreadAssemblyError, ThreadPreparation},
+    thread_assembler::{StudioThreadSpec, ThreadAssemblyError},
 };
 use any_agent::{
     context::{OpaquePayload, ResourceAccess},
@@ -24,68 +20,6 @@ use any_agent::{
 use pl_model::config::ResolvedModelRoute;
 use pl_tool::workspace::ToolWorkspace;
 use std::collections::BTreeMap;
-
-/// Which native assembly pipeline owns the role-specific steps.
-pub(super) enum ThreadAssemblyRole<'a> {
-    Root(ThreadPreparation),
-    NewChild {
-        request: &'a crate::thread_assembler::ChildThreadRequest,
-        profile: &'a crate::config::ResolvedAgentProfile,
-    },
-    RestoredChild(ThreadPreparation),
-}
-
-/// Dispatches one native role without creating a second preparation fact source.
-pub(super) struct NativeThreadAssemblyBuilder<'a> {
-    factory: &'a StudioThreadFactory,
-    role: ThreadAssemblyRole<'a>,
-}
-
-impl<'a> NativeThreadAssemblyBuilder<'a> {
-    pub(super) fn root(factory: &'a StudioThreadFactory, request: ThreadPreparation) -> Self {
-        Self {
-            factory,
-            role: ThreadAssemblyRole::Root(request),
-        }
-    }
-
-    pub(super) fn new_child(
-        factory: &'a StudioThreadFactory,
-        request: &'a crate::thread_assembler::ChildThreadRequest,
-        profile: &'a crate::config::ResolvedAgentProfile,
-    ) -> Self {
-        Self {
-            factory,
-            role: ThreadAssemblyRole::NewChild { request, profile },
-        }
-    }
-
-    pub(super) fn restored_child(
-        factory: &'a StudioThreadFactory,
-        request: ThreadPreparation,
-    ) -> Self {
-        Self {
-            factory,
-            role: ThreadAssemblyRole::RestoredChild(request),
-        }
-    }
-
-    /// Runs the selected role pipeline. Shared steps are the helpers below; each
-    /// pipeline calls them at the point its existing failure cleanup expects.
-    pub(super) async fn assemble(self) -> Result<StudioThreadSpec, ThreadAssemblyError> {
-        match self.role {
-            ThreadAssemblyRole::Root(request) => self.factory.assemble_native_root(request).await,
-            ThreadAssemblyRole::NewChild { request, profile } => {
-                self.factory
-                    .assemble_native_new_child(request, profile)
-                    .await
-            }
-            ThreadAssemblyRole::RestoredChild(request) => {
-                self.factory.assemble_native_restored_child(request).await
-            }
-        }
-    }
-}
 
 /// Tool-binding inputs shared by the three native roles.
 pub(super) struct NativeToolBinding<'a> {
@@ -170,7 +104,7 @@ impl StudioThreadFactory {
         thread_id: &str,
         context: &'static str,
     ) -> Result<FileResourceStore, ThreadAssemblyError> {
-        Ok(FileResourceStore::new(
+        Ok(self.services.store.resources_at(
             self.services
                 .store
                 .session_resources_dir_for(workspace_id, thread_id)
@@ -246,6 +180,10 @@ impl StudioThreadFactory {
                 self.services.ssh_manager.clone(),
                 ssh_alias,
                 history,
+                self.services
+                    .store
+                    .session_resources(&thread_id)
+                    .map_err(|error| resource_error(context, error))?,
                 binding.lifetime.cancellation.clone(),
             )
             .await;

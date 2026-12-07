@@ -65,6 +65,7 @@ class SidebarProjectMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return StudioMenuButton.icon(
+      onOpen: Tooltip.dismissAllToolTips,
       key: menuKey,
       tooltip: context.l10n.sidebarProjects,
       icon: const Icon(Icons.more_horiz, size: 18),
@@ -120,6 +121,8 @@ class SidebarThreadMenu extends StatelessWidget {
     required this.minTarget,
     required this.onAction,
     this.removalPending = false,
+    this.archived = false,
+    this.onDetails,
   });
 
   final SessionDirectoryRow row;
@@ -131,6 +134,8 @@ class SidebarThreadMenu extends StatelessWidget {
   final SidebarHostApps hostApps;
   final double minTarget;
   final bool removalPending;
+  final bool archived;
+  final VoidCallback? onDetails;
   final FutureOr<void> Function(SidebarThreadAction action) onAction;
 
   void _select(SidebarThreadAction action) {
@@ -147,6 +152,7 @@ class SidebarThreadMenu extends StatelessWidget {
     return SizedBox.square(
       dimension: minTarget,
       child: StudioMenuButton.icon(
+        onOpen: Tooltip.dismissAllToolTips,
         key: StudioDriverKeys.threadMenu(row.threadId),
         tooltip: MaterialLocalizations.of(context).showMenuTooltip,
         icon: const Icon(Icons.more_horiz, size: 18),
@@ -156,111 +162,126 @@ class SidebarThreadMenu extends StatelessWidget {
         menuStyle: _sidebarMenuStyle,
         alignmentOffset: const Offset(6, 6),
         menuChildren: [
-          if (canRetryRecovery && recoveryIssueId != null)
+          if (onDetails != null)
             MenuItemButton(
-              key: StudioDriverKeys.retryRecoveryIssue(recoveryIssueId!),
+              onPressed: onDetails,
+              child: Text(context.l10n.sidebarViewSessionDetails),
+            ),
+          if (archived)
+            MenuItemButton(
+              key: ValueKey('thread-archived-workspace-${row.threadId}'),
+              onPressed: () => _select(SidebarThreadAction.originalWorkspace),
+              child: Text(context.l10n.sidebarOriginalWorkspace),
+            )
+          else ...[
+            if (canRetryRecovery && recoveryIssueId != null)
+              MenuItemButton(
+                key: StudioDriverKeys.retryRecoveryIssue(recoveryIssueId!),
+                overflowAxis: Axis.vertical,
+                onPressed: () => _select(SidebarThreadAction.retryRecovery),
+                child: Text(context.l10n.runtimeFatalRetry),
+              ),
+            MenuItemButton(
+              key: StudioDriverKeys.renameThread(row.threadId),
               overflowAxis: Axis.vertical,
-              onPressed: () => _select(SidebarThreadAction.retryRecovery),
-              child: Text(context.l10n.runtimeFatalRetry),
+              onPressed: blocked
+                  ? null
+                  : () => _select(SidebarThreadAction.rename),
+              child: Text(context.l10n.sidebarRenameSession),
             ),
-          MenuItemButton(
-            key: StudioDriverKeys.renameThread(row.threadId),
-            overflowAxis: Axis.vertical,
-            onPressed: blocked
-                ? null
-                : () => _select(SidebarThreadAction.rename),
-            child: Text(context.l10n.sidebarRenameSession),
-          ),
-          MenuItemButton(
-            // 归档不依赖工作区访问状态；物理工作树检查与归档相互独立。
-            key: StudioDriverKeys.archiveThread(row.threadId),
-            overflowAxis: Axis.vertical,
-            onPressed: removalPending
-                ? null
-                : () => _select(SidebarThreadAction.archive),
-            child: Text(context.l10n.sidebarArchiveSession),
-          ),
-          MenuItemButton(
-            key: StudioDriverKeys.deleteThread(row.threadId),
-            style: removalPending
-                ? null
-                : ButtonStyle(
-                    foregroundColor: WidgetStatePropertyAll(
-                      context.colors.error,
+            MenuItemButton(
+              // 归档不依赖工作区访问状态；物理工作树检查与归档相互独立。
+              key: StudioDriverKeys.archiveThread(row.threadId),
+              overflowAxis: Axis.vertical,
+              onPressed: removalPending
+                  ? null
+                  : () => _select(SidebarThreadAction.archive),
+              child: Text(context.l10n.sidebarArchiveSession),
+            ),
+            MenuItemButton(
+              key: StudioDriverKeys.deleteThread(row.threadId),
+              style: removalPending
+                  ? null
+                  : ButtonStyle(
+                      foregroundColor: WidgetStatePropertyAll(
+                        context.colors.error,
+                      ),
                     ),
-                  ),
-            overflowAxis: Axis.vertical,
-            onPressed: removalPending
-                ? null
-                : () => _select(SidebarThreadAction.delete),
-            child: Text(context.l10n.sidebarDeleteSession),
-          ),
-          MenuItemButton(
-            key: StudioDriverKeys.copyThreadWorkspace(row.threadId),
-            overflowAxis: Axis.vertical,
-            onPressed: row.workspacePath.isEmpty
-                ? null
-                : () => _select(SidebarThreadAction.copyWorkspace),
-            child: Text(context.l10n.sidebarCopyPath),
-          ),
-          const Divider(key: ValueKey('thread-menu-workspace'), height: 1),
-          SubmenuButton(
-            key: StudioDriverKeys.openThreadWorkspace(row.threadId),
-            leadingIcon: const Icon(Icons.open_in_new, size: 18),
-            menuChildren: [
-              workspaceOpenMenuItem(
-                key: StudioDriverKeys.openThreadVsCode(row.threadId),
-                icon: HostAppArtwork(
-                  bytes: hostApps.vsCodeIcon,
-                  fallback: Icons.code,
-                ),
-                label: context.l10n.sessionOpenInVsCode,
-                targetDescription: targetDescription,
-                available:
-                    hostApps.vsCode && !blocked && row.workspacePath.isNotEmpty,
-                unavailableReason: blocked
-                    ? blockReason
-                    : context.l10n.sessionVsCodeUnavailable,
-                onActivated: () => _select(SidebarThreadAction.openVsCode),
-              ),
-              workspaceOpenMenuItem(
-                key: StudioDriverKeys.openThreadZed(row.threadId),
-                icon: HostAppArtwork(
-                  bytes: hostApps.zedIcon,
-                  fallback: Icons.code,
-                ),
-                label: context.l10n.sessionOpenInZed,
-                targetDescription: targetDescription,
-                available:
-                    hostApps.zed && !blocked && row.workspacePath.isNotEmpty,
-                unavailableReason: blocked
-                    ? blockReason
-                    : context.l10n.sessionZedUnavailable,
-                onActivated: () => _select(SidebarThreadAction.openZed),
-              ),
-              workspaceOpenMenuItem(
-                key: StudioDriverKeys.openThreadTerminal(row.threadId),
-                icon: HostAppArtwork(
-                  bytes: hostApps.terminalIcon,
-                  fallback: Icons.terminal,
-                ),
-                label: context.l10n.sessionOpenInTerminal,
-                targetDescription: targetDescription,
-                available:
-                    hostApps.terminal &&
-                    !blocked &&
-                    row.workspacePath.isNotEmpty,
-                unavailableReason: blocked
-                    ? blockReason
-                    : hostApps.terminalUnavailableReason,
-                onActivated: () => _select(SidebarThreadAction.openTerminal),
-              ),
-            ],
-            child: Tooltip(
-              message: '${context.l10n.sessionOpenWith}\n$targetDescription',
-              child: Text(context.l10n.sessionOpenWith),
+              overflowAxis: Axis.vertical,
+              onPressed: removalPending
+                  ? null
+                  : () => _select(SidebarThreadAction.delete),
+              child: Text(context.l10n.sidebarDeleteSession),
             ),
-          ),
+            MenuItemButton(
+              key: StudioDriverKeys.copyThreadWorkspace(row.threadId),
+              overflowAxis: Axis.vertical,
+              onPressed: row.workspacePath.isEmpty
+                  ? null
+                  : () => _select(SidebarThreadAction.copyWorkspace),
+              child: Text(context.l10n.sidebarCopyPath),
+            ),
+            const Divider(key: ValueKey('thread-menu-workspace'), height: 1),
+            SubmenuButton(
+              key: StudioDriverKeys.openThreadWorkspace(row.threadId),
+              leadingIcon: const Icon(Icons.open_in_new, size: 18),
+              menuChildren: [
+                workspaceOpenMenuItem(
+                  key: StudioDriverKeys.openThreadVsCode(row.threadId),
+                  icon: HostAppArtwork(
+                    bytes: hostApps.vsCodeIcon,
+                    fallback: Icons.code,
+                  ),
+                  label: context.l10n.sessionOpenInVsCode,
+                  targetDescription: targetDescription,
+                  available:
+                      hostApps.vsCode &&
+                      !blocked &&
+                      row.workspacePath.isNotEmpty,
+                  unavailableReason: blocked
+                      ? blockReason
+                      : context.l10n.sessionVsCodeUnavailable,
+                  onActivated: () => _select(SidebarThreadAction.openVsCode),
+                ),
+                workspaceOpenMenuItem(
+                  key: StudioDriverKeys.openThreadZed(row.threadId),
+                  icon: HostAppArtwork(
+                    bytes: hostApps.zedIcon,
+                    fallback: Icons.code,
+                  ),
+                  label: context.l10n.sessionOpenInZed,
+                  targetDescription: targetDescription,
+                  available:
+                      hostApps.zed && !blocked && row.workspacePath.isNotEmpty,
+                  unavailableReason: blocked
+                      ? blockReason
+                      : context.l10n.sessionZedUnavailable,
+                  onActivated: () => _select(SidebarThreadAction.openZed),
+                ),
+                workspaceOpenMenuItem(
+                  key: StudioDriverKeys.openThreadTerminal(row.threadId),
+                  icon: HostAppArtwork(
+                    bytes: hostApps.terminalIcon,
+                    fallback: Icons.terminal,
+                  ),
+                  label: context.l10n.sessionOpenInTerminal,
+                  targetDescription: targetDescription,
+                  available:
+                      hostApps.terminal &&
+                      !blocked &&
+                      row.workspacePath.isNotEmpty,
+                  unavailableReason: blocked
+                      ? blockReason
+                      : hostApps.terminalUnavailableReason,
+                  onActivated: () => _select(SidebarThreadAction.openTerminal),
+                ),
+              ],
+              child: Tooltip(
+                message: '${context.l10n.sessionOpenWith}\n$targetDescription',
+                child: Text(context.l10n.sessionOpenWith),
+              ),
+            ),
+          ],
         ],
       ),
     );

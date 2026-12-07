@@ -41,7 +41,7 @@ impl<S: SkillReader> SkillView<S> {
 }
 impl<S: SkillReader> TypedTool for SkillView<S> {
     const NAME: &'static str = "skill_view";
-    const DESCRIPTION: &'static str = "Read a skill or a support file. The actual text is retained in history; use it as tool-provided guidance.";
+    const DESCRIPTION: &'static str = "Read a named skill or one of its support files.\nCall tools.skill_view{name=skillName} and use the returned value directly. To read a support file, pass filePath relative to the skill. The text is retained in history.";
     type Args = Args;
     type Context = CancellationToken;
     type Output = Output<S::Summary, S::ResourceBase>;

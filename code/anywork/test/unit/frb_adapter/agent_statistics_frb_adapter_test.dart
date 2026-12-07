@@ -1,3 +1,8 @@
+import 'package:anywork/src/rust/api/studio/types/cost.dart' as frb;
+import 'package:anywork/src/infrastructure/frb/statistics/frb_billing_converters.dart';
+
+import 'bridge_cost_fixtures.dart';
+
 import 'dart:async';
 
 import 'package:anywork/src/infrastructure/frb/statistics/frb_agent_statistics_converters.dart';
@@ -25,6 +30,21 @@ frb.BridgeKnownCounter _counter(
 ]) => frb.BridgeKnownCounter(
   known: BigInt.from(known),
   completeness: c ?? _complete,
+);
+
+const _terminalCosts = frb.BridgeUsageCosts(
+  standard: frb.BridgeCostAssessment(
+    value: frb.BridgeCostValue.known(
+      amount: frb.BridgeMoney(currency: 'USD', amount: '0.000000000000000025'),
+      evidence: frb.BridgeCostEvidence.officialTariff,
+    ),
+  ),
+  actual: frb.BridgeCostAssessment(
+    value: frb.BridgeCostValue.zero(
+      reason: frb.BridgeZeroCostReason.subscriptionIncluded,
+      evidence: frb.BridgeCostEvidence.billingPolicy,
+    ),
+  ),
 );
 
 /// One measured ACP prompt with a complete terminal report.
@@ -57,10 +77,13 @@ final _bridgeTerminal = frb.BridgeTerminalObservation(
   ),
   usageStatus: frb.BridgeUsageReportStatus.reported,
   evidence: frb.BridgeStatisticsEvidence.measured,
-  cost: const frb.BridgeStatisticsCostObservation(
-    amount: 0.25,
-    currency: 'USD',
-    source: frb.BridgeStatisticsCostSource.priceEstimate,
+  costs: _terminalCosts,
+  acpCostScope: frb.BridgeAcpPromptCostScope(
+    session: const frb.BridgeAcpCostRemoteSession(
+      accountId: 'account',
+      externalSessionId: 'external',
+    ),
+    interval: frb.BridgeAcpCostInterval(start: BigInt.one, end: BigInt.from(2)),
   ),
 );
 
@@ -70,6 +93,7 @@ final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
   agent: _bridgeAgent,
   ownerEpoch: 'owner-1',
   revision: BigInt.from(7),
+  committedRevision: BigInt.from(5),
   updatedAt: PlatformInt64Util.from(1700000000),
   active: frb.BridgeActiveStatistics(
     instanceId: 'instance',
@@ -106,8 +130,16 @@ final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
     usage: frb.BridgeUsageCounters(outputTokens: BigInt.from(320)),
     usageStatus: frb.BridgeUsageReportStatus.reported,
     evidence: frb.BridgeStatisticsEvidence.measured,
+    costs: _terminalCosts,
   ),
   totals: frb.BridgeAgentUsageTotals(
+    nativeInferenceCalls: _counter(1),
+    nativeCacheUsage: frb.BridgeNativeCacheUsage(
+      sampleCount: BigInt.one,
+      inputTokens: BigInt.from(100),
+      readTokens: BigInt.from(25),
+      incomplete: false,
+    ),
     measured: frb.BridgeTokenCounters(
       inputTokens: _counter(100),
       outputTokens: _counter(320),
@@ -136,16 +168,20 @@ final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
     ),
     knownInternalApiCalls: _counter(0, _unknown),
   ),
-  cost: frb.BridgeAgentCostSummary(
-    currencies: [
-      frb.BridgeCurrencyCost(
-        currency: 'USD',
-        nativeEstimated: 0.25,
-        knownAttributedTotal: 0.25,
-        completeness: frb.BridgeStatisticsCompleteness.partial,
-      ),
-    ],
-    observationsWithoutCost: BigInt.one,
+  costs: frb.BridgeCostSummary(
+    standard: bridgeTotals(
+      frb.BridgeCostCompleteness.partial,
+      known: 1,
+      unknown: 1,
+      amounts: [
+        const frb.BridgeCurrencyTotal(
+          currency: 'USD',
+          knownAmount: '0.25',
+          estimatedAmount: '0.25',
+        ),
+      ],
+    ),
+    actual: bridgeTotals(frb.BridgeCostCompleteness.completeZero),
   ),
   health: const frb.BridgeStatisticsHealth(
     liveGap: false,
@@ -254,12 +290,10 @@ void main() {
       expect(snapshot.totals.estimated.outputTokens.known, 34);
       expect(snapshot.totals.nativeApiAttempts.succeeded, 1);
       expect(snapshot.totals.knownInternalApiCalls.isKnown, isFalse);
-      expect(snapshot.cost.currencies.single.knownAttributedTotal, 0.25);
-      expect(
-        snapshot.cost.currencies.single.completeness,
-        StatisticsCompleteness.partial,
-      );
-      expect(snapshot.cost.observationsWithoutCost, 1);
+      expect(snapshot.costs.standard.amounts.single.knownAmount, '0.25');
+      expect(snapshot.costs.standard.completeness, CostCompleteness.partial);
+      expect(snapshot.costs.standard.coverage.unknownRecords, 1);
+      expect(snapshot.costs.actual.completeness, CostCompleteness.completeZero);
       expect(snapshot.health.statisticsGap, isTrue);
       expect(snapshot.health.liveGap, isFalse);
     });
@@ -325,29 +359,33 @@ void main() {
       );
       expect(observation.usageStatus, UsageReportStatus.reported);
       expect(observation.evidence, StatisticsEvidence.measured);
-      expect(observation.cost!.amount, 0.25);
-      expect(observation.cost!.source, CostSource.priceEstimate);
+      expect(
+        observation.costs.standard.value.amount!.amount,
+        '0.000000000000000025',
+      );
+      expect(
+        observation.costs.standard.value.evidence,
+        CostEvidence.officialTariff,
+      );
+      expect(observation.acpCostScope!.session.externalSessionId, 'external');
+      expect(observation.acpCostScope!.interval!.end, 2);
       expect(page.nextCursor!.recordId, 'record-1');
     });
 
-    test('cost summary keeps unknown amounts as unknown', () {
+    test('a known zero Actual never fills unknown Standard', () {
       final summary = costSummaryFromFrb(
-        frb.BridgeAgentCostSummary(
-          currencies: [
-            frb.BridgeCurrencyCost(
-              currency: 'CNY',
-              completeness: frb.BridgeStatisticsCompleteness.unknown,
-            ),
-          ],
-          observationsWithoutCost: BigInt.from(3),
+        frb.BridgeCostSummary(
+          standard: bridgeTotals(
+            frb.BridgeCostCompleteness.unknown,
+            unknown: 3,
+          ),
+          actual: bridgeTotals(frb.BridgeCostCompleteness.completeZero),
         ),
       );
-      expect(summary.currencies.single.knownAttributedTotal, isNull);
-      expect(
-        summary.currencies.single.completeness,
-        StatisticsCompleteness.unknown,
-      );
-      expect(summary.observationsWithoutCost, 3);
+      expect(summary.standard.amounts, isEmpty);
+      expect(summary.standard.completeness, CostCompleteness.unknown);
+      expect(summary.standard.coverage.unknownRecords, 3);
+      expect(summary.actual.completeness, CostCompleteness.completeZero);
     });
   });
 
@@ -441,9 +479,10 @@ void main() {
               agent: _bridgeAgent,
               ownerEpoch: 'owner-1',
               revision: BigInt.from(8),
+              committedRevision: BigInt.from(6),
               updatedAt: PlatformInt64Util.from(1700000001),
               totals: _bridgeSnapshot.totals,
-              cost: _bridgeSnapshot.cost,
+              costs: _bridgeSnapshot.costs,
               health: _bridgeSnapshot.health,
             ),
           ),

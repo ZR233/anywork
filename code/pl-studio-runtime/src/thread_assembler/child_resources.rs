@@ -196,6 +196,9 @@ impl super::SessionRuntime {
         }
         entry.native_mut()?.ready = true;
         let unpublished = state.activation.unpublished_children.remove(id);
+        if let Some(services) = &state.agent_services {
+            services.factory.publish_native_tool_admission(id);
+        }
         drop(state);
         drop(unpublished);
         Ok(())

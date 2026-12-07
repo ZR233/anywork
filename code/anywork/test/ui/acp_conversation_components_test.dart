@@ -81,13 +81,12 @@ Future<void> _pasteShortcut(WidgetTester tester) async {
 
 void main() {
   testWidgets(
-    'ACP connector cancels the real frozen operation before a run receipt exists',
+    'ACP disables its primary action while an idle submission awaits its receipt',
     (tester) async {
       final transport = _AttachmentTransport();
       final harness = await AcpComponentHarness.create(transport: transport);
       addTearDown(() => harness.close(tester));
       harness.port.composerResult = Completer<AcpComposerReceipt>();
-      harness.port.onCancelComposer = (_) async => true;
       addTearDown(() {
         if (!harness.port.composerResult!.isCompleted) {
           harness.port.composerResult!.completeError(
@@ -99,7 +98,7 @@ void main() {
         }
       });
       final draft = harness.client.drafts.composer('thread');
-      draft.updateDraft('cancel this preparation');
+      draft.updateDraft('keep the submitted draft on failure');
       await tester.pumpWidget(
         harness.scope(const AcpComposerConnector(threadId: 'thread')),
       );
@@ -113,41 +112,32 @@ void main() {
         harness.port.enteredComposer.future,
         'real composer dispatch',
       );
-      final request =
-          harness.port.calls
-                  .where((call) => call.$1 == 'submitComposer')
-                  .single
-                  .$2
-              as AcpComposerRequest;
       expect(harness.owner.state.activeRun, isNull);
+      expect(_sendButtonWidget(tester, 'thread').onPressed, isNull);
       await tester.tap(action);
-      await pumpClientFuture(
-        tester,
-        harness.port.enteredComposerCancel.future,
-        'frozen cancellation',
+      expect(
+        harness.port.calls.where((call) => call.$1 == 'cancelComposer'),
+        isEmpty,
       );
       expect(
-        harness.port.calls
-            .where((call) => call.$1 == 'cancelComposer')
-            .single
-            .$2,
-        same(request),
+        harness.port.calls.where((call) => call.$1 == 'submitComposer'),
+        hasLength(1),
       );
       expect(transport.cancelledOperations, isEmpty);
       harness.port.composerResult!.completeError(
         AcpBusinessFailureView(
-          kind: AcpBusinessFailureKindView.cancelled,
-          message: 'cancelled',
+          kind: AcpBusinessFailureKindView.busy,
+          message: 'not admitted',
         ),
       );
       await pumpClientUntil(
         tester,
         () => !draft.state.isSubmissionPending,
-        'cancelled submit settled',
+        'rejected submit settled',
       );
       expect(harness.owner.state.activeRun, isNull);
       expect(harness.owner.state.content, isEmpty);
-      expect(draft.state.draft, 'cancel this preparation');
+      expect(draft.state.draft, 'keep the submitted draft on failure');
     },
   );
 
@@ -180,6 +170,96 @@ void main() {
     expect(cancelled, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final viaKeyboard in [true, false]) {
+    testWidgets(viaKeyboard ? 'ACP 运行中按回车提交文本替换' : 'ACP 运行中点击提交仅含附件的替换', (
+      tester,
+    ) async {
+      final h = await AcpComponentHarness.create();
+      addTearDown(() => h.close(tester));
+      final oldRun = AcpRunIdView(
+        instance: BigInt.from(8),
+        sequence: BigInt.one,
+      );
+      final nextRun = AcpRunIdView(
+        instance: oldRun.instance,
+        sequence: BigInt.two,
+      );
+      final result = Completer<AcpComposerReceipt>();
+      h.port.composerResult = result;
+      final draft = h.client.drafts.composer('thread');
+      await tester.pumpWidget(
+        h.scope(const AcpComposerConnector(threadId: 'thread')),
+      );
+      h.emit(AcpHostPromptStartedEventView(oldRun));
+      await tester.pumpAndSettle();
+      final action = find.byKey(
+        ValueKey(AcpViewKeyValues.composerPrimaryAction('thread')),
+      );
+      final input = find.byKey(
+        ValueKey(AcpViewKeyValues.composerInput('thread')),
+      );
+      expect(find.byTooltip('中断'), findsOneWidget);
+      if (viaKeyboard) {
+        await tester.enterText(input, 'new prompt');
+      } else {
+        await pumpClientFuture(
+          tester,
+          draft.addRemoteAttachment('https://example.test/context.pdf'),
+          'add remote attachment to the real draft',
+        );
+      }
+      await tester.pump();
+      expect(find.byTooltip('发送并继续'), findsOneWidget);
+      expect(find.byTooltip('中断'), findsNothing);
+      if (viaKeyboard) {
+        await tester.testTextInput.receiveAction(TextInputAction.send);
+      } else {
+        await tester.tap(action);
+      }
+      await pumpClientFuture(
+        tester,
+        h.port.enteredComposer.future,
+        'replacement dispatch',
+      );
+      final request =
+          h.port.calls.singleWhere((call) => call.$1 == 'submitComposer').$2
+              as AcpComposerRequest;
+      expect(request.expectedActiveRun, oldRun);
+      expect(request.text, viaKeyboard ? 'new prompt' : '');
+      expect(
+        request.attachments.map((ref) => ref.filename),
+        viaKeyboard ? [] : ['context.pdf'],
+      );
+      expect(_sendButtonWidget(tester, 'thread').onPressed, isNull);
+
+      await tester.tap(action);
+      await tester.enterText(input, 'later draft');
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pump();
+      expect(
+        h.port.calls.where((call) => call.$1 == 'submitComposer'),
+        hasLength(1),
+      );
+      expect(h.port.calls.where((call) => call.$1 == 'interrupt'), isEmpty);
+      result.complete(
+        AcpComposerReceipt(
+          operationId: request.operationId,
+          targetInstance: request.target.instance,
+          run: nextRun,
+          submittedPresentation: [],
+        ),
+      );
+      await pumpClientUntil(
+        tester,
+        () => !draft.state.isSubmissionPending,
+        'replacement receipt',
+      );
+      await tester.pumpAndSettle();
+      expect(h.owner.state.activeRun, nextRun);
+      expect(draft.state.draft, 'later draft');
+    });
+  }
 
   testWidgets('ACP 普通发送等待会话条目并原样显示对端块', (tester) async {
     final harness = await AcpComponentHarness.create();
@@ -390,7 +470,7 @@ void main() {
       ),
       findsOne,
     );
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.text('attachment could not be read'), findsOneWidget);
     await tester.tap(primary);
     expect(submissions, 0);
@@ -941,7 +1021,7 @@ void main() {
       await tester.tap(action);
       await tester.pump();
       expect(tester.widget<TextField>(input).enabled, isNot(false));
-      expect(_sendButtonWidget(tester, 'thread').onPressed, isNotNull);
+      expect(_sendButtonWidget(tester, 'thread').onPressed, isNull);
       await tester.enterText(input, '下一条草稿');
       await tester.pump();
       final controller = tester.widget<TextField>(input).controller!;
@@ -958,11 +1038,9 @@ void main() {
       expect(controller.selection.baseOffset, 3);
       expect(tester.getRect(action), originalRect);
       expect(tester.getRect(moreAction), moreRect);
-      await tester.testTextInput.receiveAction(TextInputAction.send);
-      expect(
-        harness.port.calls.where((call) => call.$1 == 'submitComposer'),
-        hasLength(1),
-      );
+      expect(find.byTooltip('发送并继续'), findsOneWidget);
+      await tester.enterText(input, '');
+      await tester.pump();
       await tester.tap(action);
       await tester.pump();
       expect(find.byTooltip('正在中断'), findsWidgets);
@@ -1034,8 +1112,17 @@ void main() {
     harness.emit(AcpHostPromptStartedEventView(run));
     await tester.pumpAndSettle();
     final stop = find.byTooltip('中断');
+    expect(find.byTooltip('发送并继续'), findsOneWidget);
+    expect(stop, findsNothing);
+    final input = find.byKey(
+      ValueKey(AcpViewKeyValues.composerInput('thread')),
+    );
+    await tester.enterText(input, '');
+    await tester.pump();
     expect(stop, findsOneWidget);
     await tester.tap(stop);
+    await tester.pump();
+    await tester.enterText(input, '下一条草稿');
     await tester.pump();
     final request =
         harness.port.calls.singleWhere((call) => call.$1 == 'interrupt').$2
@@ -1159,6 +1246,7 @@ void main() {
     'ACP anywork_show_files promotes completed call and renders file list + image gallery',
     (tester) async {
       final transport = _AttachmentTransport();
+      const imageResourceId = '01930bd0-6100-7000-8000-000000000001';
       transport.acpFileDisplays['disp-acp-1'] = jsonEncode({
         'caption': '生成产物',
         'files': [
@@ -1168,10 +1256,9 @@ void main() {
             'modality': 'image',
             'origin': {'kind': 'archive'},
             'resource': {
-              'id': 'res-acp-img',
+              'resourceId': imageResourceId,
               'mediaType': 'image/png',
-              'byteLen': TimelinePreviewFixtures.imageBytes.length,
-              'contentDigest': 'sha256:acpimg',
+              'bytes': TimelinePreviewFixtures.imageBytes.length,
             },
           },
           {
@@ -1180,10 +1267,9 @@ void main() {
             'modality': 'file',
             'origin': {'kind': 'archive'},
             'resource': {
-              'id': 'res-acp-md',
+              'resourceId': '01930bd0-6100-7000-8000-000000000002',
               'mediaType': 'text/markdown',
-              'byteLen': 42,
-              'contentDigest': 'sha256:acpmd',
+              'bytes': 42,
             },
           },
           {
@@ -1192,10 +1278,9 @@ void main() {
             'modality': 'file',
             'origin': {'kind': 'local', 'path': '/tmp/summary.pdf'},
             'resource': {
-              'id': 'res-acp-pdf',
+              'resourceId': '01930bd0-6100-7000-8000-000000000003',
               'mediaType': 'application/pdf',
-              'byteLen': 1024,
-              'contentDigest': 'sha256:acppdf',
+              'bytes': 1024,
             },
           },
         ],
@@ -1239,7 +1324,7 @@ void main() {
       expect(find.text('report.md'), findsOneWidget);
       expect(find.text('summary.pdf'), findsOneWidget);
       expect(find.text('快照'), findsNothing);
-      expect(transport.previewReads, [('thread', 'res-acp-img')]);
+      expect(transport.previewReads, [('thread', imageResourceId)]);
     },
   );
 }

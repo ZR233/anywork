@@ -21,7 +21,9 @@ use crate::studio::records::{
     AcpDirectoryTitle, AcpPeerTitle, AcpTitleLabel, AgentDirectoryRecord, SessionDirectoryRecord,
     row_projection, thread_projection,
 };
-use crate::studio::store::directory::{DirectoryDelta, ThreadDirectoryCursor};
+use crate::studio::store::directory::{
+    DirectoryDelta, ThreadDirectoryCursor, WorkspaceDirectoryCursor,
+};
 use crate::{
     StudioAgentActivity, StudioAgentDirectoryData, StudioAgentDirectoryEntry,
     StudioAgentDirectoryState, StudioProductEventEnvelope, StudioProductEventKind,
@@ -55,7 +57,24 @@ pub(super) mod tests;
 pub(crate) struct ThreadMetadataSignal {
     receiver: Option<watch::Receiver<()>>,
     index: Weak<Mutex<ThreadDirectoryIndex>>,
-    registration: TopicLease<String>,
+    registration: DirectorySignalRegistration,
+}
+
+enum DirectorySignalRegistration {
+    Thread(TopicLease<String>),
+    SessionCosts(TopicLease<String>),
+    ChildMembership(TopicLease<String>),
+}
+
+impl DirectorySignalRegistration {
+    #[cfg(test)]
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Thread(lease) | Self::SessionCosts(lease) | Self::ChildMembership(lease) => {
+                lease.generation()
+            }
+        }
+    }
 }
 
 impl ThreadMetadataSignal {
@@ -72,7 +91,15 @@ impl Drop for ThreadMetadataSignal {
             let mut index = index
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            index.metadata_signals.reclaim(&self.registration);
+            match &self.registration {
+                DirectorySignalRegistration::Thread(lease) => index.metadata_signals.reclaim(lease),
+                DirectorySignalRegistration::SessionCosts(lease) => {
+                    index.session_cost_signals.reclaim(lease)
+                }
+                DirectorySignalRegistration::ChildMembership(lease) => {
+                    index.child_membership_signals.reclaim(lease)
+                }
+            }
         }
     }
 }
@@ -81,6 +108,12 @@ impl Drop for ThreadMetadataSignal {
 struct DirectoryReadMetrics {
     scanned: usize,
     materialized: usize,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct WorkspaceReadMetrics {
+    visited: usize,
+    scanned: usize,
 }
 
 #[derive(Debug)]
@@ -115,12 +148,30 @@ impl DirectoryRead {
             window: self.window,
             stamp: self.stamp,
             thread_ids: self.rows.into_iter().map(|row| row.thread_id).collect(),
+            workspace_ids: Vec::new(),
             next_cursor: self.next_cursor,
         }
     }
 }
 
 impl ProductEventBus {
+    pub(in crate::studio) fn subscribe_child_membership(
+        &self,
+        session_id: &str,
+    ) -> ThreadMetadataSignal {
+        let (receiver, registration) = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .child_membership_signals
+            .subscribe(session_id.to_owned());
+        ThreadMetadataSignal {
+            receiver: Some(receiver),
+            index: Arc::downgrade(&self.thread_index),
+            registration: DirectorySignalRegistration::ChildMembership(registration),
+        }
+    }
+
     pub(crate) fn subscribe_thread_metadata(&self, thread_id: &str) -> ThreadMetadataSignal {
         let mut index = self
             .thread_index
@@ -130,8 +181,33 @@ impl ProductEventBus {
         ThreadMetadataSignal {
             receiver: Some(receiver),
             index: Arc::downgrade(&self.thread_index),
-            registration,
+            registration: DirectorySignalRegistration::Thread(registration),
         }
+    }
+
+    pub(in crate::studio) fn subscribe_session_cost_directory(
+        &self,
+        session_id: &pl_protocol::SessionId,
+    ) -> ThreadMetadataSignal {
+        let mut index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (receiver, registration) = index.session_cost_signals.subscribe(session_id.to_string());
+        ThreadMetadataSignal {
+            receiver: Some(receiver),
+            index: Arc::downgrade(&self.thread_index),
+            registration: DirectorySignalRegistration::SessionCosts(registration),
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::studio) fn session_cost_directory_registration_count(&self) -> usize {
+        self.thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .session_cost_signals
+            .len()
     }
 
     pub async fn read_thread_directory(&self) -> Result<StudioThreadDirectoryState> {
@@ -155,6 +231,46 @@ impl ProductEventBus {
         window: &ThreadDirectoryWindow,
         owner_epoch: &str,
     ) -> Result<ThreadDirectoryFrame> {
+        if query.group_by_workspace {
+            let query = query.clone().normalized()?;
+            window.validate()?;
+            let cursor = window
+                .before
+                .as_deref()
+                .map(|value| {
+                    WorkspaceDirectoryCursor::decode(value).ok_or_else(|| {
+                        StudioError::invalid_argument("Invalid workspace page boundary")
+                    })
+                })
+                .transpose()?;
+            let lock_wait_started = std::time::Instant::now();
+            let index = self
+                .thread_index
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let lock_acquired = std::time::Instant::now();
+            let (workspace_ids, next_cursor, metrics) =
+                index.matching_workspaces(&query, cursor.as_ref(), window.limit as usize);
+            let frame = ThreadDirectoryFrame {
+                query,
+                window: window.clone(),
+                stamp: self.thread_stamp(owner_epoch),
+                thread_ids: Vec::new(),
+                workspace_ids,
+                next_cursor,
+            };
+            drop(index);
+            tracing::trace!(target: "studio_directory_profile",
+                visited_workspaces = metrics.visited,
+                scanned = metrics.scanned,
+                materialized = 0,
+                matched_workspaces = frame.workspace_ids.len(),
+                lock_wait_micros = lock_acquired.duration_since(lock_wait_started).as_micros() as u64,
+                lock_held_micros = lock_acquired.elapsed().as_micros() as u64,
+                "read workspace directory window");
+            Self::check_frame_size(&frame)?;
+            return Ok(frame);
+        }
         let frame = self
             .read_threads_window_inner(query, window, owner_epoch)?
             .into_frame();
@@ -172,17 +288,16 @@ impl ProductEventBus {
                 .thread_index
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let facts = index.directory_facts(thread_id);
             ThreadMetadataFrame {
                 thread_id: thread_id.to_owned(),
-                stamp: self.thread_stamp(owner_epoch),
-                row: index.directory_facts(thread_id).map(|(session, agent)| {
-                    let mut row = row_projection(session, agent);
-                    row.acp_activity = index
-                        .acp_activity
-                        .get(thread_id)
-                        .and_then(|projection| projection.activity);
-                    row
+                root_thread_id: facts.and_then(|(session, _)| {
+                    index
+                        .root_thread_id(&session.session_id)
+                        .map(ToOwned::to_owned)
                 }),
+                stamp: self.thread_stamp(owner_epoch),
+                row: facts.map(|(session, agent)| index.projected_row(session, agent)),
             }
         };
         Self::check_frame_size(&frame)?;
@@ -216,6 +331,12 @@ impl ProductEventBus {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<StudioThreadDirectoryPage> {
+        if query.group_by_workspace {
+            return Err(StudioError::invalid_argument(
+                "Workspace groups require a directory window",
+            )
+            .into());
+        }
         let limit = limit.clamp(1, ThreadDirectoryWindow::MAX_LIMIT as usize) as u32;
         let read = self.read_threads_window_inner(
             query,
@@ -359,6 +480,22 @@ impl ProductEventBus {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .directory_facts(thread_id)
             .map(|(session, agent)| (session.clone(), agent.clone()))
+    }
+
+    /// Session eligibility and the directory clock, independent of member metadata.
+    pub(in crate::studio) fn session_cost_directory(
+        &self,
+        session_id: &pl_protocol::SessionId,
+    ) -> (u64, Option<(String, bool)>) {
+        let index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (revision, _) = self.revision(&self.revisions.thread);
+        let session = index
+            .get_session(session_id.as_str())
+            .map(|entry| (entry.workspace_id.clone(), entry.archived));
+        (revision, session)
     }
 
     pub(in crate::studio) fn directory_member(

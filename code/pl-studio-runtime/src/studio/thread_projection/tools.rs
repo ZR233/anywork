@@ -340,25 +340,27 @@ fn terminal(delivery: &ToolDelivery, at: i64) -> Result<ThreadToolState, Project
             }
         }
     }
-    if let Some(receipt) =
-        pl_tool::file_display::saved_file_display_receipt(delivery.output.details())
-            .map_err(ProjectionError::ToolMedia)?
+    if delivery.tool_id == pl_tool::file_display::TOOL_SHOW_FILES
+        && let Some(receipt) =
+            pl_tool::file_display::saved_file_display_receipt(delivery.output.details())
+                .map_err(ProjectionError::ToolMedia)?
     {
         // Product metadata stays separate from the model's frozen content.
         resources.push(serde_json::json!({"fileDisplay": receipt}));
     }
-    for reference in pl_tool::exec::saved_command_resources(delivery.output.details())
-        .map_err(ProjectionError::ToolMedia)?
+    if delivery.tool_id != pl_tool::exec::TOOL_EXEC
+        && let Some(data) = delivery.output.data()
     {
-        let artifact = serde_json::to_value(reference)?;
-        if !resources.contains(&artifact) {
-            resources.push(artifact);
-        }
-    }
-    if let Some(data) = delivery.output.data() {
         // Product consumers read the author's value independently of the frozen
         // model presentation, including explicit null and business failures.
         resources.push(serde_json::json!({"toolData": data}));
+    }
+    if let Some(head) = delivery
+        .output
+        .details()
+        .and_then(|details| details.get("displayHead"))
+    {
+        resources.push(serde_json::json!({"displayHead": head}));
     }
     let output = ThreadToolOutput::new(
         text_content(delivery_context(delivery)),
@@ -583,7 +585,7 @@ mod tool_data_tests {
                 HistoryTimelineRole::Work,
                 2000,
             );
-            build_event_from_draft(&mut event, &atom(item), &draft, "database", Vec::new())?;
+            build_event_from_draft(&mut event, &atom(item), &draft)?;
             let members = fold_work_group_members(vec![event.to_record()]);
             let [WorkGroupMember::ToolCall { execution, .. }] = members.as_slice() else {
                 panic!("expected one historical command");
@@ -669,7 +671,7 @@ mod tool_data_tests {
                 HistoryTimelineRole::Work,
                 2000,
             );
-            build_event_from_draft(&mut event, &atom(&item), &draft, "database", Vec::new())?;
+            build_event_from_draft(&mut event, &atom(&item), &draft)?;
             let members = fold_work_group_members(vec![event.to_record()]);
             let [WorkGroupMember::ToolCall { payload_json, .. }] = members.as_slice() else {
                 panic!("expected a terminal work group tool member");
@@ -745,7 +747,8 @@ mod tool_data_tests {
                     >= data["observed"].as_str().unwrap().len() as u64
             );
             let draft =
-                crate::studio::runtime::chat_item::completion_draft(&item, 1, "database", None)?;
+                crate::studio::runtime::chat_item::completion_draft(&item, 1, "database", None)?
+                    .to_legacy_draft("database")?;
             // The product descriptor retains the true state; large values only
             // live in the existing demand-read body, not the metadata or preview.
             assert!(draft.metadata.len() < 4096);
@@ -871,19 +874,20 @@ mod tool_data_tests {
 #[cfg(test)]
 mod file_display_wire_tests {
     use super::*;
-    use crate::history::{
-        HistoryEvent, HistoryEventKind, HistoryTimelineRole, decode_event_envelope,
-    };
+    use crate::history::{HistoryEvent, HistoryEventKind, HistoryTimelineRole};
     use crate::studio::runtime::chat_item::{atom, build_event_from_draft, completion_draft};
     use any_agent::{context::ContextContent, tool::ToolOutput};
     use pl_agent_tool::{ToolData, ToolResult};
     use serde_json::json;
 
-    #[test]
-    fn file_display_delivers_small_receipts_with_the_timeline_row() -> anyhow::Result<()> {
+    #[tokio::test]
+    async fn file_display_delivers_small_receipts_with_the_timeline_row() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let resources =
+            crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
         for (message, inline) in [
             ("unavailable".to_owned(), true),
-            ("长".repeat(crate::history::INLINE_BODY_MAX_BYTES), false),
+            ("长".repeat(32 * 1024), false),
         ] {
             let detail = json!({
                 "fileDisplay": {
@@ -928,27 +932,27 @@ mod file_display_wire_tests {
                 HistoryTimelineRole::Boundary,
                 42000,
             );
-            build_event_from_draft(&mut event, &atom(&item), &draft, "database", Vec::new())?;
-            let envelope = decode_event_envelope(&event.to_record())?;
-            let receipt = envelope
-                .bodies
-                .iter()
-                .find(|body| body.key == "tool.output-artifacts")
-                .expect("the file receipt belongs to the completed event");
-            assert_eq!(receipt.reference.is_none(), inline);
-            let text = if let Some(text) = receipt.inline_text.as_deref() {
-                text
-            } else {
-                let body = event
-                    .bodies
-                    .iter()
-                    .find(|body| body.body_key == "tool.output-artifacts")
-                    .expect("the large receipt is stored as a body");
-                std::str::from_utf8(&body.bytes)?
-            };
+            build_event_from_draft(&mut event, &atom(&item), &draft)?;
+            let mut document = serde_json::from_str(&event.payload_json)?;
+            crate::studio::runtime::chat_item::publish_event_resources(
+                &resources,
+                "show_files",
+                &mut document,
+                None,
+            )?;
+            assert_eq!(document["caption"], detail["fileDisplay"]["caption"]);
+            assert_eq!(document["files"][0]["filename"], "notes.md");
+            let message = &document["files"][0]["message"];
+            assert_eq!(message.is_string(), inline);
+            let bytes = crate::studio::history_resources::read_material(&resources, message, None)
+                .await?
+                .expect("file receipt message");
             assert_eq!(
-                serde_json::from_str::<serde_json::Value>(text)?,
-                json!([detail])
+                &bytes,
+                detail["fileDisplay"]["files"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .as_bytes()
             );
         }
         Ok(())

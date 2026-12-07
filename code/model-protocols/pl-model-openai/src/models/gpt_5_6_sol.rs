@@ -13,8 +13,22 @@ pub(super) const MODEL: Definition = Definition {
     default_effort: None,
     cache_write_tokens: true,
     tiers: context_tiers(
-        TokenPriceTier::flat(4.0, 20.0, Some(0.4), Some(5.0)),
-        TokenPriceTier::flat(8.0, 30.0, Some(0.8), Some(10.0)),
+        TokenPriceTier::flat(
+            pl_model_wire::model::Decimal::from_parts(40, 0, 0, false, 1),
+            pl_model_wire::model::Decimal::from_parts(200, 0, 0, false, 1),
+            Some(pl_model_wire::model::Decimal::from_parts(4, 0, 0, false, 1)),
+            Some(pl_model_wire::model::Decimal::from_parts(
+                50, 0, 0, false, 1,
+            )),
+        ),
+        TokenPriceTier::flat(
+            pl_model_wire::model::Decimal::from_parts(80, 0, 0, false, 1),
+            pl_model_wire::model::Decimal::from_parts(300, 0, 0, false, 1),
+            Some(pl_model_wire::model::Decimal::from_parts(8, 0, 0, false, 1)),
+            Some(pl_model_wire::model::Decimal::from_parts(
+                100, 0, 0, false, 1,
+            )),
+        ),
     ),
     pricing_source: PRICING_SOURCE,
     verified_at: 1_788_566_400,

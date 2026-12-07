@@ -1,6 +1,6 @@
 //! The flat accounting layout is decoded only at an explicit checkpoint migration boundary.
 use any_agent::model::ModelUsageBinding;
-use any_agent::thread::{UsageCost, UsagePricingSummary, UsageSummary};
+use any_agent::thread::{UsagePricingSummary, UsageSummary};
 use any_agent::usage::{
     UsageCacheSummary, UsageContextSummary, UsageDiagnostics, UsageThroughputSummary, UsageTotals,
 };
@@ -26,8 +26,8 @@ pub(crate) struct LegacyUsageSummary {
     has_incomplete_usage: bool,
     has_unpriced_usage: bool,
     cache_incomplete: bool,
-    estimated_costs: Vec<UsageCost>,
-    estimated_cache_savings: Vec<UsageCost>,
+    estimated_costs: Vec<crate::LegacyCostAmount>,
+    estimated_cache_savings: Vec<crate::LegacyCostAmount>,
     turn_completion_tokens: u64,
     // Decode-only timing was published before total-response timing; it cannot supply its sample.
     #[serde(rename = "turnDecodeMillis", skip_serializing)]
@@ -88,9 +88,22 @@ impl From<LegacyUsageSummary> for UsageSummary {
                 ..Default::default()
             },
             pricing: UsagePricingSummary {
-                incomplete: old.has_unpriced_usage,
-                estimated_costs: old.estimated_costs,
-                estimated_cache_savings: old.estimated_cache_savings,
+                legacy_unclassified: Some(
+                    serde_json::json!({
+                        "incomplete": old.has_unpriced_usage,
+                        "estimatedCosts": old.estimated_costs,
+                        "estimatedCacheSavings": old.estimated_cache_savings,
+                    })
+                    .to_string(),
+                ),
+                standard: any_agent::thread::UsageCostSummary {
+                    incomplete: old.has_unpriced_usage || !old.estimated_costs.is_empty(),
+                    ..Default::default()
+                },
+                actual: any_agent::thread::UsageCostSummary {
+                    incomplete: old.has_unpriced_usage || !old.estimated_costs.is_empty(),
+                    ..Default::default()
+                },
             },
         }
     }
@@ -120,10 +133,11 @@ impl From<UsageSummary> for LegacyUsageSummary {
             cache_read_tokens: summary.cache.read_tokens,
             latest_context_tokens: summary.context.tokens,
             has_incomplete_usage,
-            has_unpriced_usage: summary.pricing.incomplete,
+            has_unpriced_usage: summary.pricing.standard.incomplete
+                || summary.pricing.actual.incomplete,
             cache_incomplete: summary.cache.incomplete,
-            estimated_costs: summary.pricing.estimated_costs,
-            estimated_cache_savings: summary.pricing.estimated_cache_savings,
+            estimated_costs: legacy_money(&summary.pricing, "estimatedCosts"),
+            estimated_cache_savings: legacy_money(&summary.pricing, "estimatedCacheSavings"),
             turn_completion_tokens: summary.throughput.completion_tokens,
             _turn_decode_millis: 0,
             turn_response_millis: summary.throughput.response_millis,
@@ -153,4 +167,14 @@ pub(super) fn upgrade(root: &mut serde_json::Value) -> Result<(), serde_json::Er
         serde_json::to_value(UsageSummary::from(summary))?,
     );
     Ok(())
+}
+
+fn legacy_money(pricing: &UsagePricingSummary, field: &str) -> Vec<crate::LegacyCostAmount> {
+    pricing
+        .legacy_unclassified
+        .as_ref()
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+        .and_then(|mut value| value.as_object_mut()?.remove(field))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
 }

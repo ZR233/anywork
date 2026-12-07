@@ -36,9 +36,9 @@ anywk exec --no-user-config --base-url https://example.com/v1 \
 
 ### ACP 命令
 
-`acp-options --account <ACP账号ID>` 打开真实会话，读取服务端声明的配置与能力，然后清洁关闭；不发送 prompt、不登录，也不承诺模型可调用或额度充足。HOME 与目录默认规则同 Native。`exec-acp` 使用同一账号参数，另要求任务文字或 `--prompt-file`，支持重复的 `--config <配置ID=值ID>`、`--no-default-user-skills` 与 `--skill-dir`。配置ID和值均来自对端，不把显示名、Native模型路由或推理强度转换成ACP参数；不存在或不接受的选项明确失败，不静默换模。配置成功后核对当前配置再提交任务。
+`acp-options --account <ACP账号ID>` 读取账号级 ACP 配置快照。未命中时通过独立探测会话读取声明的配置与能力，按服务端支持的能力关闭探测。该命令保留选项、模式和能力字段，不公开探测会话标识。HOME 与目录默认规则同 Native。`exec-acp` 使用同一账号参数，另要求任务文字或 `--prompt-file`，支持重复的 `--config <配置ID=值ID>`、`--no-default-user-skills` 与 `--skill-dir`。配置ID和值均来自对端，不把显示名、Native模型路由或推理强度转换成ACP参数；不存在或不接受的选项明确失败，不静默换模。配置成功后核对当前配置再提交任务。
 
-ACP账号仍从所选Studio home的正式用户定义加载，官方程序自行使用现有登录态；不导入凭据或修改账号默认配置。非打包执行沿原 `HostMcpSource::External` 要求 PATH 中存在与源码匹配的 `pl-studio-mcp`，不新增猜测路径或传输回退。`exec-acp` 不提供 Native 的步数预算、工作模式或 Native 运行导出，不伪造ACP未报告的轮次、用量或持久化数据。
+ACP 账号从所选 Studio home 的正式定义加载，官方程序自行使用现有登录态。Native `exec` 和 `exec-acp` 使用独立操作身份进入各自的正式创建与首次输入流程，桌面活动草稿继续归其原作用域。命令行按参数顺序应用 ACP 配置，并消费该次正式启动保留的原始观察。非打包执行沿用 `HostMcpSource::External`，要求 PATH 中存在与源码匹配的 `pl-studio-mcp`。`exec-acp` 的运行结果来自 ACP 对端实际回执和观察。
 
 ACP执行使用原业务会话的打开、配置、prompt、更新观察、取消和关闭端口；终态关联实际 `AcpRunId`，最终文本来自该次原始助手内容更新。业务会话按 [ACP Host MCP 契约](./28-acp.md#2812-host-mcp-与宿主指令) 筛选并即时答复符合条件的权限请求。CLI 收到待用户确认的权限请求、结构化提问或 Plan 确认时，取消该交互并以退出码 `3` 结束。观察缺口、断连、失败和非正常停止明确失败。SIGINT/SIGTERM与初始化及关闭仍沿同一信号锁存和关闭预算，只有实际清洁关闭且排空后才写成功输出。ACP错误诊断保留类型及服务端原始消息，不以通用成功或空文本替代。
 
@@ -94,14 +94,14 @@ SIGINT/SIGTERM 锁存第一个信号；重复信号不启动第二个关闭所�
 
 ## 29.6 运行轨迹、用量与关闭结果导出
 
-指定 `--output-dir` 后，命令行宿主将运行事实写入独立的 V3 归档目录。`run.json`、`events.jsonl` 与 `result.json` 均声明 schema 3；运行标识为标准 UUID，内容寻址摘要使用 SHA-256。
+指定 `--output-dir` 后，命令行宿主将运行事实写入独立的 Run Export v4 归档目录。`run.json`、`events.jsonl` 各行与 `result.json` 均声明 `schemaVersion: 4`；运行标识为标准 UUID，归档 blob 以 SHA-256 校验和寻址，与会话资源 UUID 无关。
 
 工具原件导出沿用 [09](./09-tool-runtime.md#91-工具身份所有权与历史落盘栅栏) 的作者数据、模型内容与框架真实终态，历史中的实际交付不由当前渲染器重建。运行归档不是完整的线上请求抓包。需要核对生产请求正文时，使用 [06](./06-model.md) 的 `ANYWORK_WIRE_CAPTURE_DIR` 捕获入口并关联对应推理及供应商响应；捕获文件不包含认证头，其格式化文件长度也不是发送正文长度。提交前捕获的正文不能单独证明请求已经到达供应商。
 
 - `run.json` 在运行时初始化及获取运行锁前原子写入，之后保持不变。它记录构建身份、解析后的调用参数、技能搜索策略，以及用户配置模式下初始配置、角色和模式文件的逻辑名称与 SHA-256；临时模式不读取这些文件，`configInputs` 为空，模型来源保留在真实成员与调用事件中。可选的 `redactedSummary` 保持 `null`：配置允许命令参数、网址及扩展字段，按键名删除敏感项不足以保证凭据保密，因此不复制配置正文、凭据存储或环境变量值。
 - `events.jsonl` 由单个写入任务按连续 `eventSeq` 追加。它覆盖运行开始、成员登记、冻结技能来源、调用账单、History 原件、执行生命周期、线程封口与运行封口。`source` 保留可用的 History event/seq、effect、Turn、attempt、tool call 与 Current owner/revision；文件次序不代替跨线程因果关系，未知值继续为空。
-- `Completion` 事实由 `HistoryEventHeader`、`HistoryEntityHead`、canonical payload blob 和 Contents manifest 组成。HistoryReader 按固定 cut 以最多 128 个 canonical events 一页流式枚举；payload、metadata 与正文按最多 64 KiB 范围复制。Contents manifest 是独立的 NDJSON 正文目录内容，不内联到小头，也不把整组或整次运行的正文累计进内存。
-- `contents/<sha256>.bin` 保存本次实际读出的原始载荷和正文；原生工具已截断的事实继续保留。重复内容核对长度与哈希，冲突或符号链接越界明确失败。History 事件逐页处理，不在内存中累计整次运行的原件或所有原始账单。
+- `Completion` 保留 canonical History 事件头、typed atom、原件 blob `payload` 与资源目录 blob `contentsManifest`。HistoryReader 按固定 cut 以最多 128 个 canonical events 一页流式枚举；payload、metadata 与资源字节按最多 64 KiB 范围复制。普通文本正文在 `/text`：短正文可内联，外置正文以 `ResourceReference` 指向资源，并按同一 `jsonPointer` 列入 NDJSON 清单；清单只列外置资源，允许为空，不内联到小头。清单条目使用 `resourceRef` 关联会话资源，材料身份与读取边界见 [17.26](./17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移)。
+- `contents/<sha256>.bin` 保存本次实际读出的原件、清单和资源字节；History 原件身份、来源及原生工具已截断的事实继续保留。重复内容核对长度与哈希，冲突或符号链接越界明确失败。History 事件逐页处理，不在内存中累计整次运行的原件或所有原始账单。
 - `result.json` 在原生关闭返回后原子写入，是唯一最终完成标记。它保留执行终态、最终退出码、最终助手文本、独立的轨迹／用量／费用完整性、事件文件哈希、原生关闭报告和原始执行错误。缺少封口或最终标记的产物不能被判为完整；消费端的坏行、缺失内容及哈希验证由 Harbor 适配器验证。
 
 导出器在新根线程及其所有子线程开始写入前登记成员，并为每个成员保留 HistoryReader cut。子线程提前关闭不会移除其成员资格或重建 History reader。最终补齐从同一固定 cut 读取所有仍是 canonical original 的事件，包括被界面隐藏的执行记录；导出任务真正停止后释放所有读取句柄，再关闭原存储。
@@ -110,11 +110,11 @@ SIGINT/SIGTERM 锁存第一个信号；重复信号不启动第二个关闭所�
 
 关闭顺序为生产者停止确认、原持久化排空、导出补齐／对账／排空／刷盘、原存储关闭、命令行写结果；各阶段共用原有绝对清理期限。导出失败独立记录，不使原本可以安全完成的存储关闭失败。耗时中 `exportFinalizeMs` 是关闭区间的子区间，不能再次加到关闭耗时上。
 
-原对话效果水位保持连续。调用库排空后，导出器按成员和运行编号分页读取已提交账本，并复用原生用量归并器。读账本失败或统计缺口会标记用量和费用不完整。按冻结账号和模型分组，不重复累计父线程收到的子报告。未知值为 `null`，有效贡献的小计单列为 `knownTotals`；明确零值保持零，`NoCharge` 的费用为已知零，未定价、禁用和非 USD 费用保持未知。词元溢出不否定独立已知的费用，内容导出失败也不抹除已完整对账的用量证据。
+原对话效果水位保持连续。调用库排空后，导出器按成员和运行编号分页读取已提交账本，并复用原生用量归并器。读账本失败或统计缺口会标记用量和费用不完整。按冻结账号和模型分组，不重复累计父线程收到的子报告。Run Export 升级至 **v4**，按双维费用契约独立导出 `Standard` 与 `Actual` 精确十进制金额、覆盖状态与币种分组（不将标准与实际混算或互为 fallback）：未知值为 `null`，有效贡献的小计单列为 `knownTotals`；明确零值保持零，`noCharge` 或显式 `subscription(overage=included)` 的实际费用为已知零，未定价、未知策略或跨币种保持独立分组或未知。Harbor 适配器（`report schemaVersion = 2`、配置 v36、调用库 v14）内部使用精确 `Decimal` 汇总并以 `Standard` 作为主评测费用口径、独立报告 `Actual` 费用（仅在写入上游固定 Harbor/ATIF 数值字段边界时做带上下溢保护的 `float` 适配，保留精确字符串为权威值）。词元溢出不否定独立已知的费用，内容导出失败也不抹除已完整对账的用量证据。
 
 轨迹完整而供应商缺少用量或定价时，正常任务仍可退出 `0`。多原因叠加时遵循 `shutdownFailed (13) > exportFailed (12) > 原任务或信号终态`，原始错误与执行结果均保留。强制终止不保证最终产物；不能将模拟供应商、单平台或文件结构检查外推为真实模型和跨平台验收。
 
-当前导出格式为 V3/schema 3；run.json、events.jsonl 与 result.json 使用同一版本声明。原件头不再携带旧 Display V2 的展示字段，只保存真实 History 身份、event seq、typed head、来源和正文引用；旧 V2 消费方必须迁移，运行期不保留旧格式分支。
+归档不包含 UI 展示字段，只保留真实 History 身份、事件序号、typed atom、来源及 canonical 原件和资源。消费者只支持当前格式，运行期不保留旧格式分支。
 
 `ExecutionLifecycle` 与 canonical 原件消费同一个可靠 PreparedEffect 的 History 变化；没有正文的开始、真实恢复中断及前台移交仍可区分，未知时间、位置或引用保持 null。`PreparedEffect` 的 `retained_resources` 只记录本 effect 中真实 delivery／repair 的资源引用，并允许 `turn_id` 缺失，不复制 `latestTask`。只有明确启用导出时才把这些事实写入归档，不新增数据库事件表或 token 日志。事件准入、幂等指纹与队列预算涵盖生命周期和正文交接。运行内账单使用调用库的推理身份。
 
@@ -122,7 +122,7 @@ SIGINT/SIGTERM 锁存第一个信号；重复信号不启动第二个关闭所�
 
 整体目标是通过 Harbor 运行生产智能体，获得可复现的任务结果、耗时、调用用量与费用。运行时拥有执行和原始事实，导出器拥有版本化归档，Harbor 适配器拥有产物校验、ATIF 转换与评测错误分类；适配器不重新执行模型循环，也不以界面摘要、标准输出或滚动调用日志补造完整轨迹。适配器位于 `integrations/harbor`，继承官方 `BaseInstalledAgent`；导出成功本身不代表验证器奖励通过。
 
-转换必须同时读取原生条目类型、来源和内容角色。根用户输入使用 `input`；父智能体发给子智能体的初始任务则是来源为 `inboxMessage`、通道为 `parentAgent` 的 `text`，其正文同样属于子轨迹的输入，不能误当成子模型输出。子轨迹通过登记事件的 `parentAgentId`、`parentThreadId`、`spawnToolCallId` 关联直接父轨迹中的真实工具调用，不能解析不透明标识或按事件文件邻接次序推断关系。
+转换必须同时读取原生条目类型、来源和内容角色。根用户输入使用 `input`；父智能体发给子智能体的初始任务则是来源为 `inboxMessage`、通道为 `parentAgent` 的 `text`，其正文同样属于子轨迹的输入，不能误当成子模型输出。正文从同一原件的内联文本，或由资源清单定位并校验的外置资源读取，不以清单是否有一行推断原件是否有正文。外置条目的 `jsonPointer` 必须指向同一原件中的资源引用，材料按资源 ID 与长度关联，归档文件仍独立验证路径、长度和 SHA-256。子轨迹通过登记事件的 `parentAgentId`、`parentThreadId`、`spawnToolCallId` 关联直接父轨迹中的真实工具调用，不能解析不透明标识或按事件文件邻接次序推断关系。
 
 一个模型调用可产生多条文本、公开推理摘要和工具记录，调用计量仅按 `(threadId, inferenceId)` 附加一次。模型身份保留配置、发送、报告三个原始字段，不由根模型覆盖子调用。工具记录的 `attemptId` 可以为空；程序化工具内部的嵌套调用也不是额外模型推理。关联应依据同线程原生来源、效果位置和生命周期，未知关联继续保留未知，不能以字符串拆分补造调用身份。线程自己的用量只累计一次，父工具结果携带的子报告不再次计费。
 

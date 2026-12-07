@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../../app/theme/studio_tokens.dart';
 import '../../../../../l10n/studio_l10n.dart';
-import '../../../../../shared/markdown/studio_markdown_code_field.dart';
+import '../../../../../shared/markdown/studio_markdown_code_block.dart';
 import '../../../../../shared/studio_code_block.dart';
 import 'tool_detail_panel.dart';
 import 'tool_detail_values.dart';
@@ -18,11 +18,13 @@ class TerminalDetailBody extends StatelessWidget {
   const TerminalDetailBody({
     required this.values,
     this.wrap = false,
+    this.copySource = true,
     super.key,
   });
 
   final List<ToolDetailValue> values;
   final bool wrap;
+  final bool copySource;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -68,21 +70,20 @@ class TerminalDetailBody extends StatelessWidget {
       horizontalScroll: !wrap,
       showHorizontalScrollbar: !wrap,
     );
-    Widget sourceBlock(String content, {bool showCopyButton = true}) =>
-        StudioMarkdownCodeField(
-          name: isLua ? 'lua' : 'text',
-          code: content,
-          showCopyButton: showCopyButton,
-        );
-
+    if (isCommand) {
+      return StudioMarkdownCodeBlock(
+        code: text,
+        language: isLua ? 'lua' : 'plaintext',
+        limitPreview: true,
+        showCopy: copySource,
+      );
+    }
     final preview = _executionPreview(text);
-    if (preview == text) return isCommand ? sourceBlock(text) : block(text);
+    if (preview == text) return block(text);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        isCommand
-            ? sourceBlock('$preview…', showCopyButton: false)
-            : block('$preview…'),
+        block('$preview…'),
         Align(
           alignment: AlignmentDirectional.centerEnd,
           child: TextButton(
@@ -92,20 +93,16 @@ class TerminalDetailBody extends StatelessWidget {
                 title: Text(title),
                 content: SizedBox(
                   width: 720,
-                  child: SingleChildScrollView(
-                    child: isCommand ? sourceBlock(text) : block(text),
-                  ),
+                  child: SingleChildScrollView(child: block(text)),
                 ),
                 actions: [
-                  if (!isCommand)
-                    TextButton(
-                      onPressed: () => unawaited(
-                        Clipboard.setData(ClipboardData(text: text)),
-                      ),
-                      child: Text(
-                        MaterialLocalizations.of(dialogContext).copyButtonLabel,
-                      ),
+                  TextButton(
+                    onPressed: () =>
+                        unawaited(Clipboard.setData(ClipboardData(text: text))),
+                    child: Text(
+                      MaterialLocalizations.of(dialogContext).copyButtonLabel,
                     ),
+                  ),
                   TextButton(
                     onPressed: () => Navigator.of(dialogContext).pop(),
                     child: Text(

@@ -14,6 +14,7 @@ pub(super) struct ResolvedAcpLaunch {
     pub args: Vec<String>,
     pub env: BTreeMap<OsString, OsString>,
     pub expected_server_version: Option<String>,
+    pub installation_id: Option<String>,
     pub template: Option<AcpProvider>,
 }
 
@@ -127,6 +128,7 @@ fn throughput_source_requires_a_known_program_and_explicit_store_layout() {
                 home.as_os_str().to_owned(),
             )]),
             expected_server_version: None,
+            installation_id: None,
             template: None,
         };
         launch
@@ -210,6 +212,7 @@ pub(super) async fn resolve_launch(
                 args: args.clone(),
                 env,
                 expected_server_version: None,
+                installation_id: None,
                 template: None,
             })
         }
@@ -229,6 +232,7 @@ pub(super) async fn resolve_launch(
                 args: verified.args,
                 env,
                 expected_server_version: Some(verified.release.version.clone()),
+                installation_id: Some(verified.installation_id),
                 template: Some(*template),
             })
         }
@@ -276,6 +280,7 @@ wait
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut definition = AcpServiceDefinition {
+            billing_policy: None,
             id: "fixture".into(),
             display_name: "Fixture".into(),
             enabled: true,
@@ -459,6 +464,7 @@ wait
             ))
         ));
         let generic = AcpServiceDefinition {
+            billing_policy: None,
             id: "generic".into(),
             display_name: "Generic".into(),
             enabled: true,

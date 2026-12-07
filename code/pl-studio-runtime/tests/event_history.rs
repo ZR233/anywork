@@ -13,35 +13,10 @@ use pl_studio_runtime::timeline::{
 };
 use pl_studio_runtime::{StudioProductFrame, StudioProductTopic, ThreadWorkspaceMode, TurnState};
 use std::path::Path;
-use support::{Environment, prompt_step, reached};
+use support::{Environment, pending_interaction, prompt_step, reached};
 
 fn demand() -> HistoryDemand {
     HistoryDemand::default()
-}
-
-async fn pending_interaction(
-    feed: &ConversationFeed,
-    input: &str,
-) -> Result<(
-    pl_studio_runtime::Turn,
-    pl_studio_runtime::InteractionRequest,
-)> {
-    loop {
-        let meta = feed.session_meta_snapshot();
-        if let Some(interaction) = meta.interactions.into_iter().find(|interaction| {
-            interaction.status() == pl_studio_runtime::InteractionStatus::Pending
-        }) && let Some(turn) = meta.active_turn
-            && turn.id == interaction.scope.turn_id
-            && turn.input_id.as_deref() == Some(input)
-            && matches!(turn.state, TurnState::Running(_))
-        {
-            return Ok((turn, interaction));
-        }
-        ensure!(
-            feed.next_event().await.is_some(),
-            "ConversationFeed ended before the original Turn suspended: {input}"
-        );
-    }
 }
 
 #[tokio::test]
@@ -185,8 +160,8 @@ async fn cold_recovery_interrupts_a_suspended_plan_without_replaying_its_program
 #[tokio::test]
 async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Result<()> {
     use pl_provider_fixture::{
-        GUI_QUESTION_HISTORY_NOTES_ANSWER, GUI_QUESTION_HISTORY_PROMPT,
-        GUI_QUESTION_HISTORY_STYLE_ANSWER, GUI_QUESTION_HISTORY_TOKEN_ANSWER, RequestMatch,
+        GUI_QUESTION_HISTORY_LABEL_ANSWER, GUI_QUESTION_HISTORY_NOTES_ANSWER,
+        GUI_QUESTION_HISTORY_PROMPT, GUI_QUESTION_HISTORY_STYLE_ANSWER, RequestMatch,
     };
     use pl_studio_runtime::{InteractionResolution, UserInputResolution};
     let continuation = pl_provider_fixture::ReplyStage::new();
@@ -240,11 +215,6 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
         let mut saw_program = false;
         while !saw_question || !saw_program {
             let event = feed.next_event().await.context("feed ended before tool history")?;
-            ensure!(
-                !serde_json::to_string(&event)?.contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
-                "the live conversation feed disclosed the sensitive answer in {:?}",
-                std::mem::discriminant(&event)
-            );
             if let ConversationEvent::Timeline(TimelinePatch::Append { items }) = event {
                 for item in items {
                     match item {
@@ -252,34 +222,25 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
                             if tool_name == "request_user_input" =>
                         {
                             let payload: serde_json::Value = serde_json::from_str(&payload_json)?;
-                            let bodies = payload["bodies"].as_array().context("question bodies")?;
-                            for (position, expected) in [
+                            let answers = [
                                 GUI_QUESTION_HISTORY_STYLE_ANSWER,
                                 GUI_QUESTION_HISTORY_NOTES_ANSWER,
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            {
-                                let field = format!("tool.user-input.answer.{position}.0");
-                                ensure!(
-                                    bodies.iter().any(|body| body["key"] == field
-                                        && body["inlineText"] == expected),
-                                    "the public question receipt lost answer {position}"
-                                );
+                                GUI_QUESTION_HISTORY_LABEL_ANSWER,
+                            ];
+                            for (position, expected) in answers.iter().enumerate() {
+                                let value = &payload["content"][format!("tool.user-input.answer.{position}.0")];
+                                let bytes = support::public_event_material(&env.runtime, &id, value).await?
+                                    .context("named public answer")?;
+                                ensure!(bytes == expected.as_bytes(), "the public question receipt lost an original answer");
                             }
                             saw_question = true;
                         }
                         TimelineItem::WorkGroup { after_boundary_seq, before_boundary_seq, .. } => {
                             let members = feed
-                                .load_work_group_members(after_boundary_seq, before_boundary_seq)
-                                .await?;
-                            ensure!(
-                                !serde_json::to_string(&members)?
-                                    .contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
-                                "the public work group disclosed the sensitive answer"
-                            );
+                                .load_work_group_members(after_boundary_seq, before_boundary_seq, None, 32)
+                                .await?.members;
                             saw_program |= members.iter().any(|member| {
-                                matches!(member, pl_studio_runtime::timeline::WorkGroupMember::ToolCall {
+                                matches!(&member.kind, pl_studio_runtime::timeline::MemberHeadKind::ToolCall {
                                     tool_name, status, ..
                                 } if tool_name == "run_code" && status == "succeeded")
                             });
@@ -300,21 +261,7 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
             }).with_context(|| format!("missing saved {tool} completion"))?;
             let detail = reader.read_event(original.event_id.clone(), demand()).await?;
             let envelope = decode_event_envelope(&detail)?;
-            ensure!(
-                !detail.payload_json.contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
-                "the public {tool} event disclosed the sensitive answer"
-            );
-            ensure!(
-                envelope.bodies.iter().all(|body|
-                    body.key != "native.tool-task.v2" && body.key != "tool.output-artifacts"
-                ),
-                "the public {tool} event advertised a private body"
-            );
-            let listed = reader.list_bodies(original.event_id.clone(), None, demand()).await?;
-            ensure!(
-                listed.entries.iter().all(|entry| entry.reference.body_key != "tool.output-artifacts"),
-                "the public {tool} body list advertised the private artifacts"
-            );
+            ensure!(envelope.receipt_ref.is_none(), "the public {tool} event advertised a private receipt");
         }
         reader.close().await;
         feed.close().await;
@@ -336,15 +283,14 @@ async fn transparent_program_forwarding_preserves_each_questions_public_result()
 
     const PROMPT: &str = "Resolve two question fixtures";
     const CALL: &str = "forward-two-questions";
-    const SECRET: &str = "synthetic-first-question-secret";
-    const PUBLIC: &str = "synthetic-second-question-public";
+    const FIRST: &str = "synthetic-first-question-answer";
+    const SECOND: &str = "synthetic-second-question-answer";
     let pause = ReplyStage::new();
     let arguments = json!({"input": r#"--! wake_ms=-1
-local args = {questions={{id="answer", header="Fixture", question="Value?", isSecret=true}}}
-local secret = tools.request_user_input(args)
-args.questions[1].isSecret = false
-local ordinary = tools.request_user_input(args)
-return {secret, ordinary}"#});
+local args = {questions={{id="answer", header="Fixture", question="Value?"}}}
+local first = tools.request_user_input(args)
+local second = tools.request_user_input(args)
+return {first, second}"#});
     let env = Environment::new(
         vec![
             prompt_step(
@@ -365,7 +311,7 @@ return {secret, ordinary}"#});
                 protocol: Protocol::ResponsesHttp,
                 request: RequestMatch::ToolOutput {
                     call_id: CALL.into(),
-                    marker: SECRET.into(),
+                    marker: FIRST.into(),
                     step: 1,
                 },
                 reply: support::held_reply(&pause, "forwarded-questions-accepted"),
@@ -385,7 +331,7 @@ return {secret, ordinary}"#});
         let feed = env.runtime.open_conversation_feed(&id, 64).await?;
         let (original, first) = pending_interaction(&feed, &input).await?;
         let first_id = first.interaction_id.clone();
-        for (index, answer) in [SECRET, PUBLIC].into_iter().enumerate() {
+        for (index, answer) in [FIRST, SECOND].into_iter().enumerate() {
             let pending = loop {
                 let (turn, pending) = pending_interaction(&feed, &input).await?;
                 ensure!(turn.id == original.id, "question moved to another Turn");
@@ -414,7 +360,7 @@ return {secret, ordinary}"#});
             .cloned()
             .context("private Program did not return both results")?;
         ensure!(private.len() == 2, "private Program lost a child result");
-        for (result, value) in private.iter().zip([SECRET, PUBLIC]) {
+        for (result, value) in private.iter().zip([FIRST, SECOND]) {
             ensure!(
                 result["answers"] == json!({"answer": {"answers": [value]}}),
                 "private provider result differed from the submitted answer"
@@ -435,8 +381,8 @@ return {secret, ordinary}"#});
                 })
             {
                 ensure!(
-                    !serde_json::to_string(&items)?.contains(SECRET),
-                    "live parent leaked the sensitive answer"
+                    !serde_json::to_string(&items)?.contains("native.tool-task.v2"),
+                    "live work advertised an internal receipt"
                 );
                 break;
             }
@@ -445,16 +391,19 @@ return {secret, ordinary}"#});
         pause.release();
         let terminal = support::terminal(&env.runtime, &id, Some(&input)).await?;
         ensure!(terminal.id == original.id && matches!(terminal.state, TurnState::Completed(_)));
-        let members = feed.load_work_group_members(None, None).await?;
+        let members = feed
+            .load_work_group_members(None, None, None, 32)
+            .await?
+            .members;
         ensure!(
-            members.iter().any(|member| matches!(member,
-                WorkGroupMember::ToolCall { tool_name, status, .. }
+            members.iter().any(|member| matches!(&member.kind,
+                pl_studio_runtime::timeline::MemberHeadKind::ToolCall { tool_name, status, .. }
                 if tool_name == "run_code" && status == "succeeded")),
             "work group lost the parent completion"
         );
         ensure!(
-            !serde_json::to_string(&members)?.contains(SECRET),
-            "work group leaked the sensitive answer"
+            !serde_json::to_string(&members)?.contains("native.tool-task.v2"),
+            "work group advertised an internal receipt"
         );
         feed.close().await;
         env.runtime.shutdown_runtime().await?;
@@ -470,7 +419,7 @@ return {secret, ordinary}"#});
             .events_page(HistoryEventsQuery::AllEvents, None, None, demand())
             .await?;
         let mut questions = 0;
-        let mut ordinary_visible = false;
+        let mut visible_answers = std::collections::BTreeSet::new();
         let mut parent_seen = false;
         for event in page
             .entries
@@ -478,11 +427,11 @@ return {secret, ordinary}"#});
             .filter(|event| event.kind == HistoryEventKind::ToolCompleted)
         {
             let detail = reader.read_event(event.event_id.clone(), demand()).await?;
-            ensure!(
-                !event.payload_json.contains(SECRET) && !detail.payload_json.contains(SECRET),
-                "cold history leaked the sensitive answer"
-            );
             let payload = decode_event_envelope(&detail)?;
+            ensure!(
+                payload.receipt_ref.is_none(),
+                "cold history advertised an internal execution receipt"
+            );
             match event.tool_name.as_deref() {
                 Some("run_code") => {
                     ensure!(
@@ -492,41 +441,55 @@ return {secret, ordinary}"#});
                         "the real Program did not produce both forwarding identities"
                     );
                     ensure!(
-                        payload.bodies.iter().all(|entry| !matches!(
-                            entry.key.as_str(),
-                            "tool.result" | "tool.output-artifacts"
-                        )),
-                        "the cold parent advertised a duplicate result"
+                        payload.fields.contains_key("outputRef")
+                            || payload.fields.contains_key("result"),
+                        "the cold parent lost its published output"
                     );
                     parent_seen = true;
                 }
                 Some("request_user_input") => {
                     questions += 1;
-                    if payload
-                        .bodies
-                        .iter()
-                        .any(|entry| entry.inline_text.as_deref() == Some(PUBLIC))
-                    {
-                        let artifacts = payload
-                            .bodies
-                            .iter()
-                            .find(|entry| entry.key == "tool.output-artifacts")
-                            .and_then(|entry| entry.reference.clone())
-                            .context("the ordinary sibling lost its public artifact")?;
-                        let body = reader.read_body(artifacts.clone(), 0, 1024).await?;
-                        reader.verify_body(artifacts).await?;
-                        ensure!(
-                            std::str::from_utf8(&body.bytes)?.contains(PUBLIC),
-                            "ordinary artifact lost its answer"
-                        );
-                        ordinary_visible = true;
+                    let contents = payload
+                        .fields
+                        .get("content")
+                        .and_then(serde_json::Value::as_object)
+                        .context("named question content")?;
+                    let resources = pl_studio_runtime::resource_store::FileResourceStore::new(
+                        saved.root.join("resources"),
+                    );
+                    for (key, value) in contents {
+                        if !key.starts_with("tool.user-input.answer.") {
+                            continue;
+                        }
+                        let text = if let Some(text) = value.as_str() {
+                            text.to_owned()
+                        } else {
+                            let reference: pl_studio_runtime::resource_store::ResourceReference =
+                                serde_json::from_value(value.clone())?;
+                            ensure!(
+                                reader.timeline_resource(reference.id()).await?
+                                    == Some(reference.clone())
+                            );
+                            use any_agent::context::ResourceReader as _;
+                            String::from_utf8(
+                                resources
+                                    .read(reference, tokio_util::sync::CancellationToken::new())
+                                    .await?
+                                    .to_vec(),
+                            )?
+                        };
+                        for answer in [FIRST, SECOND] {
+                            if text == answer {
+                                visible_answers.insert(answer);
+                            }
+                        }
                     }
                 }
                 _ => {}
             }
         }
         ensure!(
-            questions == 2 && ordinary_visible && parent_seen,
+            questions == 2 && visible_answers.len() == 2 && parent_seen,
             "cold history lost a tool result"
         );
         reader.close().await;
@@ -604,16 +567,21 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
     let reply = ReplyStage::staged(vec![frames, middle, terminal], &[&stage, &terminal_stage]);
     let mut env = Environment::new(vec![prompt_step("current-history", 0, reply)], vec![]).await?;
     let watchdog = support::integration_test_deadline()?;
+    let checkpoint = std::cell::Cell::new("start the real worker");
     let result = tokio::time::timeout(watchdog, async {
         let thread = env
             .start(ThreadWorkspaceMode::Local, "current-history")
             .await?;
         let id = thread.thread.id;
         let history_demand = HistoryDemand::default();
+        checkpoint.set("open the live feed");
         let feed = env.runtime.open_conversation_feed(&id, 64).await?;
+        checkpoint.set("wait for the provider to send the first prefix");
         reached(&stage).await?;
+        checkpoint.set("read the first streaming prefix from the feed");
         wait_for_streaming_text(&feed, &head).await?;
         // Live text and SessionMeta arrive separately while the provider is held.
+        checkpoint.set("read the active Turn in SessionMeta");
         let owner_epoch = loop {
             let live_meta = feed.session_meta_snapshot();
             if live_meta.active_turn.is_some_and(|turn| {
@@ -629,6 +597,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         };
 
         // Subscribe before checking disk so a save between the read and recv is visible.
+        checkpoint.set("read the independently saved Current prefix");
         let mut persistence = env
             .runtime
             .subscribe_product_topic(StudioProductTopic::PersistenceQueue)
@@ -649,6 +618,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         ensure!(saved_stream.current.saved_runtime_epoch.to_string() == owner_epoch);
         let current_path = saved_stream.root.join("current.json");
 
+        checkpoint.set("establish the initial durable History cut");
         env.runtime.synchronize_thread_observation(&id).await?;
         let archive = env
             .runtime
@@ -656,9 +626,14 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
             .await?;
         let before_deltas = archive.head().await?;
         tracing::debug!(target: "conversation_work", probe = "pure_deltas_begin");
+        let released = std::time::Instant::now();
         stage.release();
+        checkpoint.set("wait for the provider to send the second delta");
         reached(&terminal_stage).await?;
+        checkpoint.set("read the second delta from the feed");
         wait_for_streaming_text(&feed, &streamed_prefix).await?;
+        tracing::debug!(target: "conversation_work",
+            stream_to_live_us = released.elapsed().as_micros() as u64);
         env.runtime.synchronize_thread_observation(&id).await?;
         tracing::debug!(target: "conversation_work", probe = "pure_deltas_end");
         ensure!(
@@ -666,7 +641,9 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
             "pure stream deltas entered immutable History"
         );
         archive.close().await;
+        let released = std::time::Instant::now();
         terminal_stage.release();
+        checkpoint.set("read the committed final assistant body");
         let terminal_item = loop {
             match feed.next_event().await {
                 Some(ConversationEvent::Timeline(TimelinePatch::Append { items })) => {
@@ -681,19 +658,23 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
                 None => anyhow::bail!("ConversationFeed ended before assistant item committed"),
             }
         };
+        tracing::debug!(target: "conversation_work",
+            terminal_to_timeline_us = released.elapsed().as_micros() as u64);
         let TimelineItem::AssistantText {
-            body_ref,
+            content_ref,
             text: inline_or_head,
             ..
         } = terminal_item
         else {
             unreachable!();
         };
-        let full_text = if let Some(reference) = body_ref {
+        let full_text = if let Some(reference) = content_ref {
             let mut offset = 0u64;
             let mut collected = Vec::new();
             loop {
-                let win = feed.read_body_window(&reference, offset, 64 * 1024).await?;
+                let win = feed
+                    .read_resource_window(reference.id(), offset, 64 * 1024)
+                    .await?;
                 ensure!(
                     win.offset == offset,
                     "body window skipped the requested offset"
@@ -724,6 +705,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         feed.close().await;
 
         // Inject only while closed. The independent History API must work without Current.
+        checkpoint.set("read cold History with a broken Current file");
         env.restart_after_shutdown(|| {
             std::fs::write(&current_path, b"broken current JSON")?;
             Ok(())
@@ -761,14 +743,11 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         ensure!(final_text.turn_id.as_deref() == Some(turn.id.as_str()));
         let envelope = decode_event_envelope(final_text)?;
         ensure!(
-            envelope
-                .bodies
-                .iter()
-                .any(|entry| entry.key == "body" && entry.reference.is_some()),
+            envelope.fields["text"].get("resourceId").is_some(),
             "long final text lost its durable body reference"
         );
         ensure!(
-            read_event_body_bytes(&history, final_text, "body", None)
+            support::public_event_material(&env.runtime, &id, &envelope.fields["text"])
                 .await?
                 .as_deref()
                 == Some(expected.as_slice()),
@@ -776,12 +755,16 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         );
         history.close().await;
 
+        checkpoint.set("reopen the saved prefix without activating execution");
         env.restart_after_shutdown(|| {
             std::fs::write(&current_path, &saved_stream.current_bytes)?;
             Ok(())
         })
         .await?;
+        let opening = std::time::Instant::now();
         let cold = env.runtime.open_conversation_feed(&id, 64).await?;
+        tracing::debug!(target: "conversation_work",
+            cold_feed_open_us = opening.elapsed().as_micros() as u64);
         let cold_meta = cold.session_meta_snapshot();
         ensure!(
             cold_meta.owner_epoch == owner_epoch
@@ -804,7 +787,12 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         Ok(())
     })
     .await
-    .context("stream persistence and History integration watchdog")
+    .with_context(|| {
+        format!(
+            "stream persistence and History watchdog at: {}",
+            checkpoint.get()
+        )
+    })
     .and_then(std::convert::identity);
     stage.release();
     terminal_stage.release();
@@ -1095,7 +1083,7 @@ async fn history_fault_fixture_records_the_process_and_program_on_the_original_t
             let mut seen = std::collections::BTreeSet::new();
             for event in &page.entries {
                 if event.turn_id.as_deref() != Some(turn.id.as_str())
-                    || event.payload_schema != "anywork.event/1"
+                    || event.payload_schema != pl_studio_runtime::history::EVENT_SCHEMA
                 {
                     continue;
                 }
@@ -1111,29 +1099,30 @@ async fn history_fault_fixture_records_the_process_and_program_on_the_original_t
                 let (key, expected) = if envelope.meta.text_channel
                     == Some(pl_studio_runtime::ThreadTextChannel::Final)
                 {
-                    ("body", GUI_HISTORY_FAULT_ANSWER)
+                    ("text", GUI_HISTORY_FAULT_ANSWER)
                 } else {
                     let task = &envelope.data["invocation"]["taskId"];
                     match envelope.meta.tool.as_ref().map(|tool| tool.name.as_str()) {
                         Some("run_code") if task == program_id => {
-                            ("tool.result", GUI_HISTORY_FAULT_TOOL_MARKER)
+                            ("outputRef", GUI_HISTORY_FAULT_TOOL_MARKER)
                         }
                         Some("exec") if task == pid => {
                             ensure!(
-                                envelope.data.pointer("/state/output/exitCode")
-                                    == Some(&serde_json::json!(0)),
+                                envelope.fields.get("exitCode") == Some(&serde_json::json!(0)),
                                 "Process History did not retain exit code zero"
                             );
-                            ("tool.result", GUI_HISTORY_FAULT_TOOL_MARKER)
+                            ("stdoutRef", GUI_HISTORY_FAULT_TOOL_MARKER)
                         }
                         _ => continue,
                     }
                 };
-                let bytes = read_event_body_bytes(&reader, event, key, None)
-                    .await?
-                    .with_context(|| {
-                        format!("missing result for {}: {envelope:?}", event.event_id)
-                    })?;
+                let bytes = support::public_event_material(
+                    &env.runtime,
+                    &id,
+                    envelope.fields.get(key).unwrap_or(&serde_json::Value::Null),
+                )
+                .await?
+                .with_context(|| format!("missing result for {}: {envelope:?}", event.event_id))?;
                 let kind = envelope
                     .meta
                     .tool

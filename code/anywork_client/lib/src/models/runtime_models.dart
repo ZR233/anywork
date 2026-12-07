@@ -1,3 +1,4 @@
+import '../statistics/agent/domain/agent_statistics_models.dart';
 import '../modes/domain/mode_editor_models.dart' show WorkflowStateKind;
 import 'agent_models.dart';
 import 'collection_equality.dart';
@@ -50,46 +51,6 @@ final class ContinuationView {
   int get hashCode => Object.hash(id, sourceTurnId, reason, createdAt);
 }
 
-class RuntimeCostView {
-  const RuntimeCostView({required this.currency, required this.amount});
-
-  final String currency;
-  final double amount;
-
-  @override
-  bool operator ==(Object other) {
-    return identical(this, other) ||
-        other is RuntimeCostView &&
-            currency == other.currency &&
-            amount == other.amount;
-  }
-
-  @override
-  int get hashCode => Object.hash(currency, amount);
-}
-
-/// 已知币种显示为货币符号；未知币种回退为币种代码前缀。
-const Map<String, String> _runtimeCurrencySymbols = {'CNY': '￥', 'USD': r'$'};
-
-/// 费用金额显示：四舍五入并固定保留 2 位小数。
-String formatRuntimeCostAmount(String currency, double amount) {
-  final rounded = amount.toStringAsFixed(2);
-  final display = rounded == '-0.00' ? '0.00' : rounded;
-  final symbol = _runtimeCurrencySymbols[currency.toUpperCase()];
-  if (symbol != null) {
-    return '$symbol$display';
-  }
-  return '$currency $display'.trim();
-}
-
-/// 多币种实际花费合并显示，如 `￥1.20 + $2.60`；不做汇率换算。
-String formatRuntimeCosts(Iterable<RuntimeCostView> costs) {
-  return costs
-      .map((cost) => formatRuntimeCostAmount(cost.currency, cost.amount))
-      .where((label) => label.isNotEmpty)
-      .join(' + ');
-}
-
 /// 只格式化吞吐数值；单位由展示层按 locale 追加，避免在领域模型内写死文案。
 String? formatTokenThroughputValue(double? tokensPerSecond) {
   if (tokensPerSecond == null || !tokensPerSecond.isFinite) return null;
@@ -99,80 +60,36 @@ String? formatTokenThroughputValue(double? tokensPerSecond) {
 }
 
 class PurposeCostView {
-  const PurposeCostView({
-    this.purpose,
-    required this.estimatedCosts,
-    required this.hasUnpricedUsage,
-  });
-
+  const PurposeCostView({this.purpose, required this.costs});
   final String? purpose;
-  final List<RuntimeCostView> estimatedCosts;
-  final bool hasUnpricedUsage;
-
+  final CostSummary costs;
   @override
   bool operator ==(Object other) =>
-      identical(this, other) ||
       other is PurposeCostView &&
-          purpose == other.purpose &&
-          listEquals(estimatedCosts, other.estimatedCosts) &&
-          hasUnpricedUsage == other.hasUnpricedUsage;
-
+      purpose == other.purpose &&
+      costs == other.costs;
   @override
-  int get hashCode =>
-      Object.hash(purpose, Object.hashAll(estimatedCosts), hasUnpricedUsage);
-
-  String get label {
-    final value = formatRuntimeCosts(estimatedCosts);
-    return value.isEmpty ? '-' : value;
-  }
+  int get hashCode => Object.hash(purpose, costs);
 }
 
 class SessionCostView {
   const SessionCostView({
     this.purposeCosts = const [],
-    required this.rootThreadId,
-    required this.estimatedCosts,
-    this.knownAttributedCosts = const [],
-    required this.hasUnpricedUsage,
-    required this.hasIncompleteUsage,
+    required this.sessionId,
+    required this.costs,
   });
-
-  final String rootThreadId;
+  final String sessionId;
   final List<PurposeCostView> purposeCosts;
-  final List<RuntimeCostView> estimatedCosts;
-  final List<RuntimeCostView> knownAttributedCosts;
-  final bool hasUnpricedUsage;
-
-  /// Whether any thread in the session has incomplete saved usage.
-  final bool hasIncompleteUsage;
-
+  final CostSummary costs;
   @override
   bool operator ==(Object other) =>
-      identical(this, other) ||
       other is SessionCostView &&
-          rootThreadId == other.rootThreadId &&
-          listEquals(purposeCosts, other.purposeCosts) &&
-          listEquals(estimatedCosts, other.estimatedCosts) &&
-          listEquals(knownAttributedCosts, other.knownAttributedCosts) &&
-          hasUnpricedUsage == other.hasUnpricedUsage &&
-          hasIncompleteUsage == other.hasIncompleteUsage;
-
+      sessionId == other.sessionId &&
+      listEquals(purposeCosts, other.purposeCosts) &&
+      costs == other.costs;
   @override
-  int get hashCode => Object.hash(
-    rootThreadId,
-    Object.hashAll(purposeCosts),
-    Object.hashAll(estimatedCosts),
-    Object.hashAll(knownAttributedCosts),
-    hasUnpricedUsage,
-    hasIncompleteUsage,
-  );
-
-  String get label {
-    final value = formatRuntimeCosts(
-      knownAttributedCosts.isEmpty ? estimatedCosts : knownAttributedCosts,
-    );
-    return value.isEmpty ? '-' : value;
-  }
+  int get hashCode =>
+      Object.hash(sessionId, Object.hashAll(purposeCosts), costs);
 }
 
 /// 由已报告输入样本累计出的 prompt cache 有效用量。
@@ -288,7 +205,6 @@ class ThreadRuntimeView {
     required this.contextTokens,
     required this.contextWindow,
     required this.totalTokens,
-    required this.costLabel,
     required this.activeSkills,
     required this.activeMcpServers,
     required this.activeLspServers,
@@ -301,9 +217,7 @@ class ThreadRuntimeView {
     this.reasoningTokens = 0,
     this.inferenceCount = 0,
     this.cacheUsage = const CacheUsageView(),
-    this.estimatedCosts = const [],
-    this.estimatedCacheSavings = const [],
-    this.hasUnpricedUsage = false,
+    this.costs = CostSummary.empty,
     this.hasIncompleteUsage = false,
     this.promptGeneration,
     this.promptCachePolicy,
@@ -329,7 +243,6 @@ class ThreadRuntimeView {
   /// 最终生效的自动压缩阈值；未知为 `null`，不在展示端按当前设置重算。
   final int? autoCompactLimit;
   final int totalTokens;
-  final String costLabel;
   final List<String> activeSkills;
   final List<String> activeMcpServers;
   final List<String> activeLspServers;
@@ -340,9 +253,7 @@ class ThreadRuntimeView {
   final int reasoningTokens;
   final int inferenceCount;
   final CacheUsageView cacheUsage;
-  final List<RuntimeCostView> estimatedCosts;
-  final List<RuntimeCostView> estimatedCacheSavings;
-  final bool hasUnpricedUsage;
+  final CostSummary costs;
   final bool hasIncompleteUsage;
   final int? promptGeneration;
   final String? promptCachePolicy;
@@ -379,7 +290,6 @@ class ThreadRuntimeView {
             maxContextWindow == other.maxContextWindow &&
             autoCompactLimit == other.autoCompactLimit &&
             totalTokens == other.totalTokens &&
-            costLabel == other.costLabel &&
             listEquals(activeSkills, other.activeSkills) &&
             listEquals(activeMcpServers, other.activeMcpServers) &&
             listEquals(activeLspServers, other.activeLspServers) &&
@@ -390,9 +300,7 @@ class ThreadRuntimeView {
             reasoningTokens == other.reasoningTokens &&
             inferenceCount == other.inferenceCount &&
             cacheUsage == other.cacheUsage &&
-            listEquals(estimatedCosts, other.estimatedCosts) &&
-            listEquals(estimatedCacheSavings, other.estimatedCacheSavings) &&
-            hasUnpricedUsage == other.hasUnpricedUsage &&
+            costs == other.costs &&
             hasIncompleteUsage == other.hasIncompleteUsage &&
             promptGeneration == other.promptGeneration &&
             promptCachePolicy == other.promptCachePolicy &&
@@ -416,7 +324,6 @@ class ThreadRuntimeView {
     maxContextWindow,
     autoCompactLimit,
     totalTokens,
-    costLabel,
     Object.hashAll(activeSkills),
     Object.hashAll(activeMcpServers),
     Object.hashAll(activeLspServers),
@@ -427,9 +334,7 @@ class ThreadRuntimeView {
     reasoningTokens,
     inferenceCount,
     cacheUsage,
-    Object.hashAll(estimatedCosts),
-    Object.hashAll(estimatedCacheSavings),
-    hasUnpricedUsage,
+    costs,
     hasIncompleteUsage,
     promptGeneration,
     promptCachePolicy,
@@ -452,7 +357,6 @@ class ThreadRuntimeView {
     Object? maxContextWindow = _threadRuntimeUnset,
     Object? autoCompactLimit = _threadRuntimeUnset,
     int? totalTokens,
-    String? costLabel,
     List<String>? activeSkills,
     List<String>? activeMcpServers,
     List<String>? activeLspServers,
@@ -463,9 +367,7 @@ class ThreadRuntimeView {
     int? reasoningTokens,
     int? inferenceCount,
     CacheUsageView? cacheUsage,
-    List<RuntimeCostView>? estimatedCosts,
-    List<RuntimeCostView>? estimatedCacheSavings,
-    bool? hasUnpricedUsage,
+    CostSummary? costs,
     bool? hasIncompleteUsage,
     int? promptGeneration,
     String? promptCachePolicy,
@@ -491,7 +393,6 @@ class ThreadRuntimeView {
           ? this.autoCompactLimit
           : autoCompactLimit as int?,
       totalTokens: totalTokens ?? this.totalTokens,
-      costLabel: costLabel ?? this.costLabel,
       activeSkills: activeSkills ?? this.activeSkills,
       activeMcpServers: activeMcpServers ?? this.activeMcpServers,
       activeLspServers: activeLspServers ?? this.activeLspServers,
@@ -502,10 +403,7 @@ class ThreadRuntimeView {
       reasoningTokens: reasoningTokens ?? this.reasoningTokens,
       inferenceCount: inferenceCount ?? this.inferenceCount,
       cacheUsage: cacheUsage ?? this.cacheUsage,
-      estimatedCosts: estimatedCosts ?? this.estimatedCosts,
-      estimatedCacheSavings:
-          estimatedCacheSavings ?? this.estimatedCacheSavings,
-      hasUnpricedUsage: hasUnpricedUsage ?? this.hasUnpricedUsage,
+      costs: costs ?? this.costs,
       hasIncompleteUsage: hasIncompleteUsage ?? this.hasIncompleteUsage,
       promptGeneration: promptGeneration ?? this.promptGeneration,
       promptCachePolicy: promptCachePolicy ?? this.promptCachePolicy,

@@ -19,7 +19,7 @@ pub(crate) fn accepted_input_draft(
     accepted_at: ChatFactPosition,
     timestamp: i64,
     database_id: &str,
-) -> Result<Option<ChatDraft>, ProjectionError> {
+) -> Result<Option<CompletionDraft>, ProjectionError> {
     validate_admission(thread, accepted_at, database_id)?;
     if record.input.id.is_empty()
         || record.ordinal == 0
@@ -71,7 +71,7 @@ pub(crate) fn accepted_inbox_draft(
     accepted_at: ChatFactPosition,
     timestamp: i64,
     database_id: &str,
-) -> Result<Option<ChatDraft>, ProjectionError> {
+) -> Result<Option<CompletionDraft>, ProjectionError> {
     let message = &record.message;
     if message.id.is_empty() || message.source_id.is_empty() || record.sequence == 0 {
         return Err(ProjectionError::History(
@@ -140,7 +140,7 @@ fn freeze_accepted(
     accepted_at: ChatFactPosition,
     timestamp: i64,
     database_id: &str,
-) -> Result<ChatDraft, ProjectionError> {
+) -> Result<CompletionDraft, ProjectionError> {
     let mut descriptor = serde_json::to_value(
         descriptor::item_descriptor(item)
             .map_err(|error| ProjectionError::History(error.to_string()))?,
@@ -160,6 +160,9 @@ fn freeze_accepted(
     descriptor["data"]["acceptedPayload"] = serde_json::json!({
         "format": original.format(), "version": original.version(), "bodyKey": original_key.as_key(),
     });
+    if matches!(source, ChatSourceId::Input { .. }) {
+        descriptor["data"]["acceptedSequence"] = accepted_at.effect_seq.into();
+    }
     let mut metadata = atom(item);
     metadata.source = source;
     metadata.delivery = ChatDeliveryKind::Independent;
@@ -215,8 +218,9 @@ mod tests {
     -> Result<()> {
         let thread = crate::Thread::placeholder("thread");
         let mut record = input("queued");
-        let first =
-            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
+        let first = accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
+            .unwrap()
+            .to_legacy_draft("database")?;
         let atom: ChatAtom = serde_json::from_slice(&first.metadata)?;
         assert_eq!(first.item_id, "queued");
 
@@ -256,13 +260,17 @@ mod tests {
         };
         record.revision += 1;
         assert_eq!(
-            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap(),
+            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
+                .unwrap()
+                .to_legacy_draft("database")?,
             first
         );
         record.state = InputState::Discarded;
         record.revision += 1;
         assert_eq!(
-            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap(),
+            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
+                .unwrap()
+                .to_legacy_draft("database")?,
             first
         );
         let another =
@@ -301,8 +309,9 @@ mod tests {
             1,
             r#"{"text":"","presentation":"visible","attachments":[],"request":{"inputId":"empty","text":"","attachmentDraftIds":[]}}"#,
         )?;
-        let draft =
-            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
+        let draft = accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
+            .unwrap()
+            .to_legacy_draft("database")?;
         let atom: ChatAtom = serde_json::from_slice(&draft.metadata)?;
         assert_eq!(atom.content_present, Some(false));
         // Admission remains a Single fact even when its visible text is empty.
@@ -340,8 +349,9 @@ mod tests {
                 context: vec![],
             },
         };
-        let draft =
-            accepted_inbox_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
+        let draft = accepted_inbox_draft((&thread).into(), &record, at(), 123, "database")?
+            .unwrap()
+            .to_legacy_draft("database")?;
         assert_eq!(
             draft.item_id,
             crate::studio::thread_projection::order::message_id("received")
@@ -367,31 +377,157 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn attachment_only_admission_keeps_the_original_attachment_manifest() -> Result<()> {
-        let thread = crate::Thread::placeholder("thread");
-        let mut record = input("attachment");
-        let attachment = serde_json::json!({
-            "id":"asset", "threadId":"thread", "modality":"image", "mediaType":"image/png",
-            "filename":"picture.png", "storagePath":"attachments/asset", "byteSize":31,
-            "contentSha256":"original-digest", "width":2, "height":3, "createdAt":123,
-        });
-        record.input.payload = OpaquePayload::new(
-            "pl.studio.prompt",
-            1,
-            serde_json::json!({
-                "text":"", "presentation":"visible","attachments":[attachment],"request":null,
-            })
-            .to_string(),
-        )?;
-        let draft =
-            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
-        let atom: ChatAtom = serde_json::from_slice(&draft.metadata)?;
-        assert_eq!(atom.content_present, Some(true));
-        let envelope: serde_json::Value = serde_json::from_slice(&draft.payload)?;
-        assert_eq!(envelope["data"]["attachments"][0]["id"], "asset");
-        assert_eq!(envelope["data"]["attachments"][0]["byteSize"], 31);
+    #[tokio::test]
+    async fn admission_keeps_public_text_and_attachments_separate_from_the_original_payload()
+    -> Result<()> {
+        use crate::history::{
+            HistoryDemand, HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore,
+            HistoryTimelineRole, decode_event_envelope,
+        };
+        use crate::timeline::{
+            ConversationEvent, ConversationFeed, SessionMetaLayer, TimelineItem, TimelinePatch,
+        };
 
+        let temp = tempfile::tempdir()?;
+        let store = HistoryStore::open(
+            &temp.path().join("history.sqlite"),
+            "thread",
+            HistoryLimits::default(),
+        )
+        .await?;
+        let studio = crate::studio::registered_test_store("thread", temp.path()).await?;
+        let resources = studio.session_resources("thread")?;
+        let thread = crate::Thread::placeholder("thread");
+        let attachments: Vec<_> = (0..18).map(|i| serde_json::json!({
+            "id":format!("asset-{i}"), "threadId":"thread", "modality":"image", "mediaType":"image/png",
+            "filename":format!("{i}-{}.png", "picture".repeat(150)), "storagePath":format!("attachments/asset-{i}"), "byteSize":31,
+            "contentSha256":"original-digest", "width":2, "height":3, "createdAt":123,
+        })).collect();
+        let cases = [
+            (
+                "message-and-attachments",
+                "Actual prompt".to_owned(),
+                attachments.as_slice(),
+            ),
+            ("attachment-only", String::new(), attachments.as_slice()),
+            ("long-message", "原正文\n".repeat(5_000), &[][..]),
+            ("small-message", "Ordinary prompt".to_owned(), &[][..]),
+        ];
+        let reader = store.reader();
+        for (id, text, attachments) in &cases {
+            let mut record = input(id);
+            let original = serde_json::json!({
+                "text":text,"presentation":"visible","attachments":attachments,"request":null,
+            })
+            .to_string();
+            record.input.payload = OpaquePayload::new("pl.studio.prompt", 1, original.as_str())?;
+            let draft =
+                accepted_input_draft((&thread).into(), &record, at(), 123, store.database_id())?
+                    .unwrap();
+            let atom = &draft.atom;
+            assert_eq!(atom.content_present, Some(true));
+            let mut event = HistoryEvent::new(
+                *id,
+                HistoryEventKind::InputAccepted,
+                HistoryTimelineRole::Boundary,
+                123,
+            );
+            event.source = Some(atom.source.clone());
+            super::super::build_event_from_draft(&mut event, atom, &draft)?;
+            let mut document = serde_json::from_str(&event.payload_json)?;
+            super::super::publish_event_resources(&resources, "", &mut document, None)?;
+            event.payload_json = serde_json::to_string(&document)?;
+            store.accept_batch(&[event]).await?;
+            let event = reader
+                .read_event((*id).into(), HistoryDemand::default())
+                .await?;
+            let envelope = decode_event_envelope(&event)?;
+            assert_eq!(
+                envelope.data["attachments"]
+                    .as_array()
+                    .map(Vec::len)
+                    .unwrap_or_default(),
+                attachments.len()
+            );
+            let bytes = crate::studio::history_resources::read_material(
+                &resources,
+                &envelope.fields["content"]["accepted.payload"],
+                None,
+            )
+            .await?;
+            assert_eq!(bytes, Some(original.into_bytes()));
+        }
+
+        let (_owner, changes) = tokio::sync::watch::channel(None);
+        let feed = ConversationFeed::open(
+            studio,
+            "thread",
+            store.reader(),
+            changes,
+            SessionMetaLayer::empty("thread").snapshot(),
+            32,
+            Default::default(),
+        )
+        .await?;
+        let Some(ConversationEvent::Timeline(TimelinePatch::Reset { items, .. })) =
+            feed.next_event().await
+        else {
+            anyhow::bail!("initial timeline reset missing");
+        };
+        for (id, expected_text, expected_attachments) in &cases {
+            let item = items
+                .iter()
+                .find(|item| {
+                    matches!(
+                        item,
+                        TimelineItem::UserMessage {input_id: Some(input), ..} if input == id
+                    )
+                })
+                .expect("production prompt is visible");
+            let TimelineItem::UserMessage {
+                text,
+                content_ref,
+                attachments: shown,
+                ..
+            } = item
+            else {
+                anyhow::bail!("user message missing");
+            };
+            let public_attachments = expected_attachments
+                .iter()
+                .map(|attachment| {
+                    serde_json::json!({
+                        "id": attachment["id"],
+                        "modality": attachment["modality"],
+                        "mediaType": attachment["mediaType"],
+                        "filename": attachment["filename"],
+                        "width": attachment["width"],
+                        "height": attachment["height"],
+                        "byteSize": attachment["byteSize"],
+                        "storage": {"kind": "snapshot"},
+                    })
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(shown, &public_attachments);
+            if *id == "long-message" {
+                let reference = content_ref.as_ref().expect("long visible text is external");
+                assert_eq!(reference.byte_len(), expected_text.len() as u64);
+                assert!(text.is_empty());
+                let window = feed.read_resource_window(reference.id(), 0, 1000).await?;
+                assert!(
+                    window
+                        .text
+                        .as_ref()
+                        .is_some_and(|text| expected_text.starts_with(text))
+                );
+            } else {
+                assert_eq!(text, expected_text);
+                assert!(content_ref.is_none());
+            }
+        }
+        feed.close().await;
+        reader.close().await;
+        store.close().await?;
         Ok(())
     }
 }

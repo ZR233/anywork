@@ -5,6 +5,7 @@ import '../state/account_presentations.dart';
 import '../state/account_view_key_values.dart';
 import 'account_sections.dart';
 import 'account_usage_metrics.dart';
+import 'account_usage_refresh_frame.dart';
 import 'acp_upgrade_banner.dart';
 
 String acpActionLabel(AppLocalizations l10n, AcpAccountAction action) =>
@@ -251,7 +252,19 @@ class AcpAccountPanel extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          AcpUsageMetrics(value: value.usage),
+          AccountUsageRefreshFrame(
+            refreshing: value.usage.busy,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: AcpUsageMetrics(value: value.usage),
+              ),
+            ),
+          ),
         ],
         if (value.facts.isNotEmpty || docActions.isNotEmpty) ...[
           const SizedBox(height: 16),

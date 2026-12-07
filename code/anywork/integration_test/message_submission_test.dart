@@ -524,7 +524,7 @@ void main() {
               'outcome': item.outcome,
               'finalTurnDelivery': item.isFinalTurnDelivery,
               'textLength': item.text.length,
-              'bodyBytes': item.bodyRef?.byteLength,
+              'resourceBytes': item.contentRef?.bytes,
               'containsFirstReply': item.text.contains(_firstReply),
               'containsSecondReply': item.text.contains(_secondReply),
             },
@@ -891,20 +891,40 @@ class _SubmissionConversationFeed implements ConversationFeedHandle {
   Future<TimelinePatch> loadOlder({required String cursor, int limit = 50}) =>
       original.loadOlder(cursor: cursor, limit: limit);
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
-  }) => original.loadWorkGroupMembers(afterSeq: afterSeq, beforeSeq: beforeSeq);
+    String? cursor,
+    int limit = 32,
+  }) => original.loadWorkGroupMembers(
+    afterSeq: afterSeq,
+    beforeSeq: beforeSeq,
+    cursor: cursor,
+    limit: limit,
+  );
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) => original.readWorkMemberDetail(reference: reference, cursor: cursor);
+
+  @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
+      original.readBoundaryDetail(eventId: eventId);
+
+  @override
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
-  }) => original.readBodyWindow(
-    reference: reference,
+  }) => original.readResourceWindow(
+    threadId: threadId,
+    resourceId: resourceId,
     offset: offset,
     maxBytes: maxBytes,
   );
+
   @override
   Future<SessionDetailWindow> readSessionDetail({
     required SessionDetailKind kind,

@@ -44,11 +44,21 @@ impl Operation {
     fn definition(self) -> Result<ToolDefinition> {
         Ok(match self {
             Self::Discover => discover_tools::discover_tools_definition(),
-            Self::Run => ToolDefinition::json(
-                "run_code",
-                "Submit a Lua Program and return its task ID immediately. Reuse clientRequestId with identical source when recovering a lost receipt.",
-                input_schema_for::<RunInput>(),
-            )?,
+            Self::Run => {
+                let description = format!(
+                    "{}\n\nReuse the same request ID and source when recovering a lost receipt.\n\n{}",
+                    const {
+                        pl_agent_tool::checked_tool_description(
+                            "Submit a Lua program and return its task ID immediately.",
+                        )
+                    },
+                    pl_tool::lua::LuaTool::description_for_entry(
+                        "anywork_discover_tools",
+                        "anywork_task",
+                    )
+                );
+                ToolDefinition::json("run_code", description, input_schema_for::<RunInput>())?
+            }
             Self::Task => {
                 let mut schema = input_schema_for::<task_control::TaskInput>();
                 let fields = schema.as_object_mut().expect("fixed task schema");
@@ -89,7 +99,7 @@ impl Operation {
                 }
                 ToolDefinition::json(
                     "task",
-                    "List Programs, inspect status, read original output pages or request cancellation. Use readEvent with the messageRef to read an Inbox original. Use wait to observe new events.",
+                    "List top-level Programs, inspect status, read original output pages, or request cancellation. list and cancel apply only to top-level Programs; get and read also accept nested child task IDs (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. A successful Program lists every call it made in details.nestedCallIds; prefix such a call ID with task: to read that call's full text or media, which is how an MCP tool that returned no structured output is recovered. Check child status before replaying side effects. Use readEvent with the messageRef to read an Inbox original. Use wait to observe new events.",
                     schema,
                 )?
             }
@@ -269,7 +279,7 @@ async fn project_result(
 ) -> HostResult {
     use any_agent::context::ContextContent;
     use base64::Engine as _;
-    let Err(error) = &result else {
+    if result.is_ok() {
         let Ok(output) = result else { unreachable!() };
         let mut reply = host_result(Ok(output.clone()));
         let Some(resources) = resources else {
@@ -298,12 +308,8 @@ async fn project_result(
         }
         reply.result = ToolResult::new(reply.result.tool_data().clone(), content);
         return reply;
-    };
-    let code = error.control_error_code();
-    HostResult::json(
-        json!({ "error": { "code": code, "message": error.to_string() } }),
-        true,
-    )
+    }
+    host_result(result)
 }
 
 pub(super) async fn get_call(
@@ -338,8 +344,7 @@ pub(super) async fn get_call(
                             .ok()
                             .and_then(|value| value.as_str().map(str::to_owned))
                             .ok_or(HostError::ResultUnavailable)?,
-                        code: failure.code.to_owned(),
-                        message: failure.message,
+                        diagnostic: Box::new(failure),
                         original,
                     }
                 }
@@ -455,7 +460,7 @@ mod tests {
         let call = get_call(&owner, receipt.id, CancellationToken::new()).await?;
         let HostCallState::ExecutionFailed {
             status,
-            code,
+            diagnostic,
             original,
             ..
         } = call.state
@@ -463,7 +468,7 @@ mod tests {
             anyhow::bail!("expected a failed Program query");
         };
         assert_eq!(status, "interrupted");
-        assert_eq!(code, "interrupted");
+        assert_eq!(diagnostic.code, "interrupted");
         assert!(original.is_error);
         assert_eq!(original.result.data(), Some(&json!({"partial":"retained"})));
         owner.close().await?;

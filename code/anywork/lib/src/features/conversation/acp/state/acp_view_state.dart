@@ -73,18 +73,23 @@ abstract class AcpStartComposerViewState with _$AcpStartComposerViewState {
     @Default(false) bool serviceEnabled,
     @Default(false) bool ready,
     @Default(false) bool preparing,
-    String? preparedThreadId,
+    @Default(false) bool draftFrozen,
+    @Default(false) bool configurationStale,
+    @Default(false) bool authenticationRequired,
+    String? retryInputId,
+    @Default(<AcpConfigControlPresentation>[])
+    List<AcpConfigControlPresentation> configurationControls,
     @Default(<AttachmentRef>[]) List<AttachmentRef> stagedAttachments,
     String? failureMessage,
   }) = _AcpStartComposerViewState;
 
-  bool get canEditDraft => true;
+  bool get canEditDraft => !submitting && !draftFrozen;
 
   bool get canCreate =>
       accountId != null &&
       serviceEnabled &&
       ready &&
-      !submitting &&
+      canEditDraft &&
       (text.trim().isNotEmpty || stagedAttachments.isNotEmpty);
 }
 
@@ -410,7 +415,6 @@ enum AcpComposerBlockerKind {
   configPending,
   configError,
   sending,
-  running,
 }
 
 @freezed
@@ -419,6 +423,14 @@ abstract class AcpComposerBlocker with _$AcpComposerBlocker {
     required AcpComposerBlockerKind kind,
     String? detail,
   }) = _AcpComposerBlocker;
+}
+
+enum AcpComposerPrimaryActionKind {
+  stop,
+  sendAndContinue,
+  stopping,
+  continuing,
+  send,
 }
 
 @freezed
@@ -448,6 +460,27 @@ abstract class AcpComposerViewState with _$AcpComposerViewState {
 
   bool get hasSendableInput =>
       draftText.trim().isNotEmpty || attachments.isNotEmpty;
+
+  bool get canCancelPreparation =>
+      submitting &&
+      !isRunning &&
+      blocker?.kind != AcpComposerBlockerKind.sending;
+
+  AcpComposerPrimaryActionKind get primaryActionKind {
+    if (blocker?.kind == AcpComposerBlockerKind.sending) {
+      return AcpComposerPrimaryActionKind.continuing;
+    }
+    if (interrupting) return AcpComposerPrimaryActionKind.stopping;
+    if (submitting && !canCancelPreparation) {
+      return AcpComposerPrimaryActionKind.continuing;
+    }
+    if (canCancelPreparation || (isRunning && !hasSendableInput)) {
+      return AcpComposerPrimaryActionKind.stop;
+    }
+    return isRunning
+        ? AcpComposerPrimaryActionKind.sendAndContinue
+        : AcpComposerPrimaryActionKind.send;
+  }
 }
 
 enum AcpSessionStatusPhase {
@@ -470,17 +503,6 @@ enum AcpStopReasonKind {
 }
 
 typedef AcpContextUsageViewState = ({BigInt? used, BigInt? size, bool isLive});
-
-typedef AcpCurrencyCostViewState = ({
-  String currency,
-  double? attributed,
-  double? reported,
-});
-
-typedef AcpCostViewState = ({
-  List<AcpCurrencyCostViewState> currencies,
-  bool incomplete,
-});
 
 @freezed
 abstract class AcpStatusBarViewState with _$AcpStatusBarViewState {
@@ -507,9 +529,7 @@ abstract class AcpContextDetailViewState with _$AcpContextDetailViewState {
   const factory AcpContextDetailViewState({
     BigInt? used,
     BigInt? size,
-    BigInt? previousUsed,
     @Default(false) bool isLive,
-    DateTime? updatedAt,
   }) = _AcpContextDetailViewState;
 }
 

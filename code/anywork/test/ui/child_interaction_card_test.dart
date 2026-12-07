@@ -36,7 +36,7 @@ const _question = PendingInteraction(
         id: 'q1',
         header: 'Scope',
         question: 'Which module should change first?',
-        isSecret: false,
+
         options: [
           UserQuestionOptionView(
             label: 'Runtime',
@@ -120,7 +120,7 @@ const _childPlan = PendingInteraction(
         id: agentSessionPlanConfirmationQuestionId,
         header: 'Plan',
         question: 'Child plan document',
-        isSecret: false,
+
         options: [
           UserQuestionOptionView(
             label: agentSessionPlanApproveAnswer,
@@ -213,6 +213,26 @@ final class _ChildCardTransport extends RecordingDemoTransport {
     ProductTopic topic,
     TestTopicFrames upstream,
   ) {
+    if (topic case SessionAgentsTopic(:final sessionId)) {
+      return TestTopicFrames.stream(
+        upstream.frames.map((frame) {
+          if (frame is! ProductTopicBaselineFrame) return frame;
+          return ProductTopicBaselineFrame(
+            topic: topic,
+            revision: frame.revision,
+            state: SessionAgentsBaseline(
+              sessionId,
+              AgentDirectoryState(
+                revision: frame.revision,
+                values: _members()
+                    .where((member) => member.sessionId == sessionId)
+                    .toList(),
+              ),
+            ),
+          );
+        }),
+      );
+    }
     if (topic is! ChildInteractionsTopic) {
       return upstream;
     }
@@ -418,9 +438,6 @@ Future<_Fixture> _fixture(
         .directoryCommands
         .selectThread(_rootId),
     'select root for cards',
-  );
-  graph.client.project.applyAgentDirectory(
-    AgentDirectoryState(revision: 1, values: _members()),
   );
   return _Fixture(graph, transport);
 }
@@ -995,7 +1012,11 @@ void main() {
 
     // B 页面：脚本文集经 B 主题基线交付。
     transport.summaries = const [_alternateSummary];
-    client.conversations.setVisibleThread(hostB);
+    await pumpClientFuture(
+      tester,
+      client.directoryCommands.selectThread(hostB),
+      'select B in the visible conversation page',
+    );
     await _pump(tester, fixture, host: hostB);
     await pumpClientUntil(
       tester,
@@ -1031,7 +1052,11 @@ void main() {
     // 返回 A 时订阅失败：失败来自真实 topic 状态，而不是查询错误。
     final firstFailedSubscription = transport.topicSubscriptions + 1;
     transport.topicError = StateError('current A2 failure');
-    client.conversations.setVisibleThread(_rootId);
+    await pumpClientFuture(
+      tester,
+      client.directoryCommands.selectThread(_rootId),
+      'return to A in the visible conversation page',
+    );
     await _pump(tester, fixture);
     await _waitForTopicExhaustion(
       tester,

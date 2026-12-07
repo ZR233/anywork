@@ -7,7 +7,7 @@ use utoipa::ToSchema;
 use crate::{AgentId, SessionId, ThreadId};
 
 /// 可跨宿主与工具边界传递的结构化领域错误。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StateError {
     pub code: String,
@@ -131,6 +131,7 @@ pub struct AgentWorkspaceAssignmentSnapshot {
 pub struct NewThreadModelRoute {
     pub account_id: String,
     pub model_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
 

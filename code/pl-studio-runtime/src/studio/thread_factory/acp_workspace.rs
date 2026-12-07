@@ -1,5 +1,6 @@
 //! Business execution and host protocol cwd are distinct facts of the original ACP member.
 use super::StudioThreadFactory;
+use crate::studio::worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity};
 use anyhow::{Context, Result, ensure};
 use pl_tool::{
     command::WorkspaceExecutionBinding,
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 pub(in crate::studio) struct PreparedAcpWorkspace {
     pub workspace: ToolWorkspace,
     pub remote: Option<SshWorkspaceBinding>,
+    pub identity: WorkspaceIdentity,
     pub execution: WorkspaceExecutionBinding,
     pub environment: ExecutionEnvironment,
     pub lsp: Option<std::sync::Arc<super::PreparedAcpLsp>>,
@@ -36,27 +38,6 @@ pub(in crate::studio) struct AcpWorkspaceRequest<'a> {
 }
 
 impl StudioThreadFactory {
-    pub(in crate::studio) async fn prepare_acp_root_worktree(
-        &self,
-        id: &str,
-        project: &crate::studio::WorkspaceRecord,
-    ) -> Result<crate::studio::worktree::worktree_lease::WorktreeLease> {
-        ensure!(
-            project.kind != crate::WorkspaceKind::Standalone,
-            "standalone sessions only support local workspaces"
-        );
-        self.services.worktrees.mark_creating(id);
-        crate::studio::worktree::workspace_preparation::create_root_session_worktree(
-            &self.services.store,
-            &self.services.worktrees,
-            &self.services.ssh_manager,
-            project,
-            id,
-            &|_, _, _| {},
-        )
-        .await
-    }
-
     pub(in crate::studio) async fn confirm_acp_worktree(
         &self,
         lease: &crate::studio::worktree::worktree_lease::WorktreeLease,
@@ -64,24 +45,6 @@ impl StudioThreadFactory {
         admission: &impl crate::thread_assembler::WorkspaceBindingAdmission,
     ) -> Result<()> {
         self.confirm_worktree_binding(lease, usage, admission).await
-    }
-
-    pub(in crate::studio) fn complete_acp_draft_worktree(&self, id: &str) {
-        self.services.worktrees.clear_creating(id);
-    }
-
-    pub(in crate::studio) async fn preserve_acp_draft_worktree(&self, id: &str) -> Result<()> {
-        use crate::studio::worktree::worktree_lease::WorktreeLeaseState;
-        if let Some(lease) = self.services.worktrees.get(id)
-            && lease.state != WorktreeLeaseState::Cleaned
-        {
-            self.services
-                .worktrees
-                .preserve_failed_session_binding(&lease)
-                .await?;
-        }
-        self.services.worktrees.clear_creating(id);
-        Ok(())
     }
 
     /// New Native and ACP members freeze exactly the same SSH workspace binding.
@@ -104,6 +67,68 @@ impl StudioThreadFactory {
             )),
             None => Ok(None),
         }
+    }
+
+    /// Reuses the executor that resolved the frozen physical root.
+    pub(super) fn workspace_execution(
+        &self,
+        identity: &WorkspaceIdentity,
+        remote: Option<&SshWorkspaceBinding>,
+    ) -> Result<(WorkspaceExecutionBinding, ExecutionEnvironment), pl_remote_helper::ExecutionError>
+    {
+        match remote {
+            Some(remote) => Ok((
+                remote.execution.clone(),
+                remote.execution_environment.clone(),
+            )),
+            None => Ok((
+                WorkspaceExecutionBinding::new(
+                    self.services.local_executor.clone(),
+                    &identity.root,
+                )?,
+                ExecutionEnvironment::detect_local(),
+            )),
+        }
+    }
+
+    pub(super) async fn resolve_bound_workspace(
+        &self,
+        project: &crate::studio::WorkspaceRecord,
+        root: &Path,
+        remote: Option<&SshWorkspaceBinding>,
+    ) -> Result<WorkspaceIdentity> {
+        match remote {
+            Some(host) => WorkspaceIdentity::canonical(
+                WorkspaceEndpoint::from_profile(Some(&host.profile)),
+                host.files().canonical_path().into(),
+            ),
+            None => self.resolve_workspace_identity(project, root).await,
+        }
+    }
+
+    pub(super) fn workspace_transfer(
+        &self,
+        project: &crate::studio::WorkspaceRecord,
+        thread_id: &str,
+        workspace: &ToolWorkspace,
+        identity: &WorkspaceIdentity,
+        shutdown: &tokio_util::sync::CancellationToken,
+    ) -> Option<crate::studio::transfer::TransferBinding> {
+        project
+            .ssh_alias
+            .as_ref()
+            .map(|alias| crate::studio::transfer::TransferBinding {
+                store: self.services.store.clone(),
+                thread_id: thread_id.into(),
+                workspace: workspace.clone(),
+                identity: identity.clone(),
+                host: self.services.local_executor.clone(),
+                shutdown: shutdown.clone(),
+                remote: crate::studio::transfer::Remote::Ssh {
+                    manager: self.services.ssh_manager.clone(),
+                    alias: alias.clone(),
+                },
+            })
     }
 
     pub(in crate::studio) fn acp_business_root(
@@ -185,24 +210,18 @@ impl StudioThreadFactory {
             !cancellation.is_cancelled(),
             "ACP workspace preparation cancelled"
         );
-        let identity = if let Some(remote) = &remote {
-            let identity = crate::studio::worktree::worktree_lease::WorkspaceIdentity::canonical(
-                crate::studio::worktree::worktree_lease::WorkspaceEndpoint::from_profile(Some(
-                    &remote.profile,
-                )),
-                remote.files().canonical_path().into(),
-            )?;
-            if let Some(frozen) = self.services.store.workspace_identity(id).await? {
-                ensure!(
-                    identity == frozen,
-                    "ACP physical workspace identity changed"
-                );
-            }
-            self.assign_workspace_identity(usage, identity).await?
-        } else {
-            self.assign_workspace_use(usage, project, Path::new(business_root))
-                .await?
-        };
+        let identity = self
+            .resolve_bound_workspace(project, Path::new(business_root), remote.as_ref())
+            .await?;
+        if remote.is_some()
+            && let Some(frozen) = self.services.store.workspace_identity(id).await?
+        {
+            ensure!(
+                identity == frozen,
+                "ACP physical workspace identity changed"
+            );
+        }
+        let identity = self.assign_workspace_identity(usage, identity).await?;
         self.services
             .worktrees
             .preserve_workspace_resources(id, identity.clone());
@@ -215,16 +234,7 @@ impl StudioThreadFactory {
         };
         let workspace =
             super::session_files::bind_thread_session_files(ToolWorkspace::new(workspace), id);
-        let execution = match &remote {
-            Some(remote) => remote.execution.clone(),
-            None => {
-                WorkspaceExecutionBinding::new(self.services.local_executor.clone(), business_root)?
-            }
-        };
-        let environment = remote
-            .as_ref()
-            .map(|remote| remote.execution_environment.clone())
-            .unwrap_or_else(ExecutionEnvironment::detect_local);
+        let (execution, environment) = self.workspace_execution(&identity, remote.as_ref())?;
         super::session_files::prepare_bound_session_files(&workspace, &execution).await?;
         let skills = if config.runtime.tool_capabilities.skills && config.skills.enabled {
             self.services
@@ -242,36 +252,25 @@ impl StudioThreadFactory {
         };
         let lsp = if config.runtime.tool_capabilities.lsp {
             Some(std::sync::Arc::new(
-                self.prepare_acp_lsp(&workspace, &execution, remote.is_some())
-                    .await?,
+                self.prepare_acp_lsp(&workspace, &execution).await?,
             ))
         } else {
             None
         };
-        let transfer =
-            project
-                .ssh_alias
-                .as_ref()
-                .map(|alias| crate::studio::transfer::TransferBinding {
-                    store: self.services.store.clone(),
-                    thread_id: id.into(),
-                    workspace: workspace.clone(),
-                    identity,
-                    host: self.services.local_executor.clone(),
-                    shutdown: cancellation.clone(),
-                    remote: crate::studio::transfer::Remote::Ssh {
-                        manager: self.services.ssh_manager.clone(),
-                        alias: alias.clone(),
-                    },
-                });
+        let workspace = match &lsp {
+            Some(lsp) => workspace.with_lsp_runtime(Some(lsp.registry.clone())),
+            None => workspace,
+        };
+        let transfer = self.workspace_transfer(project, id, &workspace, &identity, cancellation);
         Ok(PreparedAcpWorkspace {
             workspace,
+            identity,
             remote,
             execution,
             environment,
             lsp,
             skills,
-            store: crate::resource_store::FileResourceStore::new(
+            store: self.services.store.resources_at(
                 self.services
                     .store
                     .session_resources_dir_for(&project.id, id)?,

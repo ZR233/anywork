@@ -42,7 +42,7 @@ pub async fn save_acp_account(
 ) -> Result<BridgeSettingsCommandReply, BridgeError> {
     let bridge = active_bridge().await?;
     Ok(settings_command_reply(bridge.studio.save_acp_account(
-        update_acp_account_request(operation_id, expected_document_revision, account),
+        update_acp_account_request(operation_id, expected_document_revision, account)?,
     )?))
 }
 

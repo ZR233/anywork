@@ -1,4 +1,5 @@
 use super::*;
+use pl_model::runtime::ModelSubAttemptReceipt;
 
 /// 不可重试的批量失败；保留消息用于错误上报与诊断。
 #[derive(Debug)]
@@ -11,14 +12,19 @@ pub(super) struct BatchFailure {
 pub(super) struct MaterialChanges {
     pub(super) performance: bool,
     pub(super) costs: bool,
+    pub(super) usage: Option<usage::UsageChange>,
+    pub(super) native_cost: Option<pl_studio_statistics::TerminalObservation>,
+    pub(super) acp_cost: Option<cost_material::AcpCostChange>,
     pub(super) new_billing: bool,
     pub(super) agent_ledger: bool,
+    pub(super) rejection: Option<String>,
 }
 
 pub(super) struct AppliedBatch {
     pub(super) completed: usize,
     pub(super) failures: Vec<(usize, String)>,
-    pub(super) changed_agents: BTreeMap<CallAgentKey, u64>,
+    pub(super) changed_agents: BTreeSet<CallAgentKey>,
+    pub(super) revision: u64,
     pub(super) deferred: Option<BatchFailure>,
     pub(super) diagnostics: Vec<PreparedRecord>,
 }
@@ -34,14 +40,19 @@ pub(super) async fn apply_material_batch(
             ..Default::default()
         })
         .await?;
+    let revision = summary::projection_revision(&tx).await?;
+    // ACP report admission state belongs to this transaction and is never kept across commits.
+    let mut report_states = BTreeMap::new();
     let mut batch = AppliedBatch {
         completed: 0,
         failures: Vec::new(),
-        changed_agents: BTreeMap::new(),
+        changed_agents: BTreeSet::new(),
+        revision: u64::try_from(revision)?,
         deferred: None,
         diagnostics: Vec::new(),
     };
     let mut changes = MaterialChanges::default();
+    let mut cost_batch = cost_material::CostBatch::default();
     for entry in pending {
         let thread_id = match &entry.mutation {
             #[cfg(test)]
@@ -52,7 +63,7 @@ pub(super) async fn apply_material_batch(
             CallMutation::Native(event) => Some(event.thread_id.as_ref()),
             CallMutation::AcpTerminal(fact) => Some(fact.thread_id.as_str()),
             CallMutation::AcpMeasurement(fact) => Some(fact.thread_id.as_str()),
-            CallMutation::AcpCost(_) => None,
+            CallMutation::AcpCost(fact) => Some(fact.thread_id.as_str()),
         };
         let agent = entry.mutation.agent();
         if thread_id.is_some_and(|id| deleted(shared, id))
@@ -68,11 +79,13 @@ pub(super) async fn apply_material_batch(
             continue;
         }
         let prepared;
-        let mutation = if let CallMutation::Native(event) = &entry.mutation {
+        let receipt;
+        let (mutation, native_receipt) = if let CallMutation::Native(event) = &entry.mutation {
             match event.prepare() {
-                Ok(record) => {
+                Ok((record, decoded)) => {
                     prepared = CallMutation::Billing(Box::new(record));
-                    &prepared
+                    receipt = decoded;
+                    (&prepared, Some(&receipt))
                 }
                 Err(error) => {
                     batch.failures.push((batch.completed, error.to_string()));
@@ -81,28 +94,68 @@ pub(super) async fn apply_material_batch(
                 }
             }
         } else {
-            &entry.mutation
+            (&entry.mutation, None)
         };
+        let unbound = match (agent, mutation) {
+            (None, CallMutation::Billing(record)) => {
+                record.root_thread_id.as_deref().map(CallAgentKey::unbound)
+            }
+            _ => None,
+        };
+        let material_agent = agent.or(unbound.as_ref());
+        let report_agent = match mutation {
+            CallMutation::AcpCost(fact) => {
+                Some((fact.agent.clone(), fact.observation.session.clone()))
+            }
+            _ => None,
+        };
+        let mut state = report_agent
+            .as_ref()
+            .and_then(|key| report_states.remove(key));
         match apply_mutation(
             &tx,
             mutation,
+            native_receipt,
+            &mut state,
             #[cfg(feature = "benchmarks")]
             &shared.observation,
         )
         .await
         {
             Ok(change) => {
+                if let Some(change) = change.usage {
+                    let agent = agent.context("usage contribution requires an attributed Agent")?;
+                    cost_batch.agents.apply(&tx, agent, change).await?;
+                }
+                if let Some(terminal) = change.native_cost.as_ref() {
+                    let key =
+                        material_agent.context("Native contribution requires a material key")?;
+                    cost_batch
+                        .apply_uncovered(&tx, key, terminal, false)
+                        .await?;
+                }
+                if let Some(message) = change.rejection {
+                    batch.failures.push((batch.completed, message));
+                }
                 if (change.performance || change.costs || change.new_billing || change.agent_ledger)
                     && let Some(agent) = agent
                 {
-                    batch.changed_agents.insert(agent.clone(), entry.ticket);
+                    batch.changed_agents.insert(agent.clone());
+                    cost_batch.agents.touch(&tx, agent).await?;
                 }
                 changes.performance |= change.performance;
                 changes.costs |= change.costs;
+                if let Some(cost) = change.acp_cost {
+                    let agent = agent.context("ACP contribution requires an attributed Agent")?;
+                    cost_batch.apply_acp(&tx, agent, cost).await?;
+                }
                 if change.new_billing
                     && let CallMutation::Billing(record) = mutation
                 {
                     batch.diagnostics.push((**record).clone());
+                }
+                if let (Some(key), Some(state)) = (report_agent, state) {
+                    report_states.insert(key, state);
                 }
             }
             Err(failure) if failure.retryable => {
@@ -114,6 +167,13 @@ pub(super) async fn apply_material_batch(
         batch.completed += 1;
     }
 
+    let revision = if changes.costs || cost_batch.agents.agents().next().is_some() {
+        summary::advance_projection_revision(&tx).await?
+    } else {
+        revision
+    };
+    batch.revision = u64::try_from(revision)?;
+    cost_batch.write(&tx, revision).await?;
     if changes.performance {
         #[cfg(feature = "benchmarks")]
         shared
@@ -158,6 +218,8 @@ pub(super) fn deleted_agent(shared: &CallsWriter, agent: &CallAgentKey) -> bool 
 async fn apply_mutation(
     db: &DatabaseTransaction,
     mutation: &CallMutation,
+    native_receipt: Option<&ModelSubAttemptReceipt>,
+    state: &mut Option<agent_read::AgentCostState>,
     #[cfg(feature = "benchmarks")] observation: &observation::Observation,
 ) -> Result<MaterialChanges, BatchFailure> {
     let tx = db
@@ -174,6 +236,7 @@ async fn apply_mutation(
             apply_billing(
                 &tx,
                 record,
+                native_receipt,
                 #[cfg(feature = "benchmarks")]
                 observation,
             )
@@ -181,7 +244,7 @@ async fn apply_mutation(
         }
         CallMutation::AcpTerminal(fact) => acp::apply_terminal(&tx, fact).await,
         CallMutation::AcpMeasurement(fact) => acp::apply_measurement(&tx, fact).await,
-        CallMutation::AcpCost(fact) => acp::apply_cost(&tx, fact).await,
+        CallMutation::AcpCost(fact) => acp::apply_cost(&tx, fact, state).await,
     };
     match result {
         Ok(changes) => {
@@ -240,9 +303,10 @@ pub(super) async fn apply_attempt(
 ///
 /// 账本行固定为 `kind='native'`；带身份的新写入先把归属写入账本、累计摘要、线程用量与样本，
 /// 重放只比对不覆盖，旧库未归属的行只能由目录回填补齐身份。
-pub(super) async fn apply_billing(
+async fn apply_billing(
     db: &DatabaseTransaction,
     record: &PreparedRecord,
+    receipt: Option<&ModelSubAttemptReceipt>,
     #[cfg(feature = "benchmarks")] observation: &observation::Observation,
 ) -> Result<MaterialChanges> {
     #[cfg(feature = "benchmarks")]
@@ -258,23 +322,37 @@ pub(super) async fn apply_billing(
         .transpose()?;
     let billing = native_billing.as_deref().unwrap_or(&record.line);
     let run_id = record.run_id.as_deref();
-    let hash = any_agent::context::content_hash(billing.as_bytes());
+    let native_hash = native_billing
+        .as_ref()
+        .map(|billing| any_agent::context::content_hash(billing.as_bytes()));
+    let hash = native_hash.as_deref().unwrap_or(&record.hash);
     if let Some(identity) = &record.identity {
         ensure_thread_owner(db, &record.thread_id, &identity.agent).await?;
     }
+    let terminal = match receipt {
+        Some(receipt) => agent_read::native_receipt_terminal(receipt, run_id.map(str::to_owned)),
+        // Plain CallLogRecord JSON is not an OpaquePayload. Keep the same unknown-terminal
+        // interpretation that cold replay uses for a ledger row containing log bytes.
+        None => agent_read::legacy_unknown_terminal(
+            record.call_id.clone(),
+            run_id.map(str::to_owned),
+            record.recorded_at,
+        ),
+    };
+    terminal.validate()?;
     let inserted = db
         .execute_raw(statement(
             "INSERT INTO api_call_ledger(
                 kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,billing_json,
-                session_id,agent_id,instance_id)
-             VALUES('native',?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,inference_id) DO NOTHING",
+                session_id,agent_id,instance_id,effective_cost_account,effective_cost_at)
+             VALUES('native',?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,inference_id) DO NOTHING",
             vec![
                 record.call_id.clone().into(),
                 root.into(),
                 record.thread_id.clone().into(),
                 run_id.into(),
                 record.recorded_at.into(),
-                hash.clone().into(),
+                hash.into(),
                 billing.into(),
                 record
                     .identity
@@ -291,6 +369,8 @@ pub(super) async fn apply_billing(
                     .as_ref()
                     .map(|identity| identity.instance_id.clone())
                     .into(),
+                terminal.account_id.clone().into(),
+                terminal.completed_at.into(),
             ],
         ))
         .await?;
@@ -324,13 +404,15 @@ pub(super) async fn apply_billing(
         return Ok(MaterialChanges::default());
     }
     let identity = record.identity.as_ref();
-    summary::add_billing(db, root, record, identity).await?;
-    if let Some(billing) = &record.billing {
-        native::add_thread_usage(db, &record.thread_id, billing, identity).await?;
-    }
+    dual_costs::record(db, "native", &record.call_id, 0, &terminal.costs).await?;
+    let usage = match receipt {
+        Some(receipt) => native::add_thread_usage(db, &record.thread_id, receipt, identity).await?,
+        None => None,
+    };
     let mut changes = MaterialChanges {
         new_billing: true,
         costs: true,
+        usage,
         ..Default::default()
     };
     if record.status == CallStatus::Committed.as_str()
@@ -341,6 +423,7 @@ pub(super) async fn apply_billing(
         performance::record(db, &sample).await?;
         changes.performance = true;
     }
+    changes.native_cost = Some(terminal);
     Ok(changes)
 }
 

@@ -39,14 +39,14 @@ class UserQuestionView {
     required this.id,
     required this.header,
     required this.question,
-    required this.isSecret,
+
     required this.options,
   });
 
   final String id;
   final String header;
   final String question;
-  final bool isSecret;
+
   final List<UserQuestionOptionView> options;
 }
 
@@ -162,12 +162,6 @@ class PendingInteraction {
     throw invalid;
   }
 
-  bool flag(Object? value) {
-    if (value == null) return false;
-    if (value is bool) return value;
-    throw invalid;
-  }
-
   final request = object(value);
   final scope = object(request['scope']);
   if (string(request['interactionId']) != expectedId ||
@@ -197,7 +191,7 @@ class PendingInteraction {
                 id: string(question['id']),
                 header: string(question['header']),
                 question: string(question['question']),
-                isSecret: flag(question['isSecret']),
+
                 options: [
                   for (final raw
                       in question['options'] == null

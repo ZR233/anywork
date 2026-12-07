@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../connectors/timeline_media_connector.dart';
+import '../widgets/timeline_resource_reader.dart';
 import '../state/chat_item_presentation.dart';
 import '../view_models/timeline_view_model.dart';
 import 'live_status_surface_view.dart';
@@ -21,11 +22,31 @@ class LiveStatusBar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final view = ref.watch(liveStatusViewModelProvider(threadId));
     if (view == null) return const SizedBox.shrink();
-    return LiveStatusSurfaceView(
+    final surface = LiveStatusSurfaceView(
       viewportKey: ValueKey(threadId),
       state: view.state,
       bodyBuilder: bodyBuilder,
       attachmentBuilder: _buildAttachment,
+    );
+    final generation = ref.watch(
+      timelineViewModelProvider(threadId)
+          .select((state) => state.asData?.value?.generation),
+    );
+    final owner = ref.read(timelineSessionOwnerProvider);
+    final lease = owner.lease(threadId);
+    if (lease == null || generation == null) return surface;
+    return TimelineResourceScope(
+      handoff: lease.resourceHandoff,
+      reader: (
+        identity: lease,
+        generation: generation,
+        isActive: () =>
+            identical(owner.lease(threadId), lease) &&
+            lease.canRead &&
+            lease.generation == generation,
+        readResourceWindow: lease.readResourceWindow,
+      ),
+      child: surface,
     );
   }
 }

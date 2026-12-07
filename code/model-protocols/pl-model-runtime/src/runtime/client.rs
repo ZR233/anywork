@@ -3,7 +3,7 @@ use super::ModelInvocationContext;
 use crate::completion::{
     CompletionFailure, CompletionRequest, ModelCompactionRequest, ModelCompactionResponse,
 };
-use crate::model::PricingMode;
+use crate::model::{BillingContext, BillingPolicy, CanonicalModelId};
 use crate::model::{ModelCapabilities, ModelDefinition};
 use crate::protocol::{ProtocolEndpoint, WireApi};
 use pl_model_wire::files::{
@@ -24,7 +24,7 @@ pub struct ModelRuntime {
     pub(super) codec: &'static dyn WireCodec,
     pub(super) error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
     pub(super) clock: Arc<dyn super::InferenceClock>,
-    pub(super) pricing_mode: PricingMode,
+    pub(super) billing_context: BillingContext,
     pub(super) files: Arc<BoundMethods<NativeFileIo, WirePart>>,
     pub(super) location_resolver: Option<Arc<dyn LocationResolver>>,
     context: crate::model::ModelContextResolution,
@@ -48,7 +48,7 @@ impl ModelRuntime {
             error_policy,
             files,
         )?
-        .with_pricing_mode(route.pricing_mode);
+        .with_billing_context(route.billing_context);
         Ok(Self {
             context: route.context,
             service_tier: route.service_tier,
@@ -111,16 +111,33 @@ impl ModelRuntime {
         Ok(Self {
             context,
             service_tier: None,
-            account_id,
+            account_id: account_id.clone(),
             endpoint,
             http_client,
             files: Arc::new(files),
             location_resolver: None,
+            billing_context: BillingContext {
+                account_id: crate::config::AccountId::new(account_id.clone())
+                    .map_err(|error| PureError::ConfigError(error.to_string()))?,
+                account_model_id: None,
+                model_identity: model
+                    .extra
+                    .standard_tariff
+                    .as_ref()
+                    .map(|tariff| tariff.model_identity.clone())
+                    .unwrap_or(
+                        CanonicalModelId::new("unresolved", model.base.slug.clone())
+                            .map_err(|error| PureError::ConfigError(error.to_string()))?,
+                    ),
+                started_at: 0,
+                service_tier: None,
+                standard_tariff: model.extra.standard_tariff.clone(),
+                billing_policy: BillingPolicy::Unknown,
+            },
             model,
             codec,
             error_policy,
             clock: Arc::new(super::clock::SystemInferenceClock),
-            pricing_mode: crate::model::PricingMode::Catalog,
         })
     }
 
@@ -198,8 +215,14 @@ impl ModelRuntime {
     }
 
     /// Freezes this account route's monetary accounting choice for subsequent invocations.
-    pub fn with_pricing_mode(mut self, mode: PricingMode) -> Self {
-        self.pricing_mode = mode;
+    pub fn with_billing_context(mut self, context: BillingContext) -> Self {
+        self.billing_context = context;
+        self
+    }
+
+    /// Explicitly selects actual billing; standard tariff remains independent.
+    pub fn with_billing_policy(mut self, policy: BillingPolicy) -> Self {
+        self.billing_context.billing_policy = policy;
         self
     }
 

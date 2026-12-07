@@ -56,20 +56,28 @@ impl StudioRuntime {
                 ));
             }
         };
+        let previous = self.config_runtime.read_acp_definitions();
+        let billing_policy = match request.account.billing_policy {
+            Some(intent) => intent.value(),
+            None => previous
+                .definitions
+                .get(&account_id)
+                .and_then(|entry| entry.definition.billing_policy.clone()),
+        };
         let account = AcpServiceDefinition {
+            billing_policy,
             id: account_id,
             display_name: request.account.name,
             enabled: request.account.enabled,
             launch,
             env: request.account.env,
         };
-        let previous = self.config_runtime.read_acp_definitions();
         let state = self
             .config_runtime
             .save_acp_definition(&account, request.expected_document_revision)?;
         let changed = previous != state.acp;
         // 连接身份若变化，旧代次在发布前被撤消；设置快照返回新的 connection revision。
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,
@@ -90,8 +98,18 @@ impl StudioRuntime {
         let state = self
             .config_runtime
             .delete_acp_definition(&request.account_id, request.expected_document_revision)?;
+        self.config_runtime.with_acp_snapshot(|_, config| {
+            if !config.definitions.contains_key(&request.account_id)
+                && let Err(error) = super::super::acp_accounts::config_cache::remove(
+                    self.store.paths(),
+                    &request.account_id,
+                )
+            {
+                tracing::warn!(%error, "unable to remove the deleted ACP account's cache");
+            }
+        })?;
         let changed = true;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,
@@ -102,6 +120,17 @@ impl StudioRuntime {
     /// 当前 canonical ACP 认证快照；纯读取，不启动程序。
     pub fn read_acp_auth_state(&self) -> AcpAuthSnapshot {
         self.acp_accounts.read_state()
+    }
+
+    pub async fn read_acp_initial_configuration(
+        &self,
+        account_id: &str,
+        expected_connection_revision: u64,
+        refresh: bool,
+    ) -> Result<crate::AcpConfigCacheState> {
+        self.acp_accounts
+            .initial_configuration(account_id, expected_connection_revision, refresh)
+            .await
     }
 
     /// 受理一次 ACP 认证操作（检查或登录）。

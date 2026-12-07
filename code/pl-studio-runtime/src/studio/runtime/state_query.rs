@@ -1,14 +1,59 @@
 use anyhow::Result;
 
-use crate::{StudioSkillsStateSnapshot, StudioStateSnapshot, StudioThreadDirectoryPage};
+use crate::{
+    StudioBootstrapSnapshot, StudioSkillsStateSnapshot, StudioStateSnapshot,
+    StudioThreadDirectoryPage,
+};
 
 use super::StudioRuntime;
 
 const STATE_THREAD_PAGE_LIMIT: usize = 50;
 
 impl StudioRuntime {
-    /// Reads the complete canonical Studio state without causing lifecycle side effects.
+    /// Explicit full-state request used by the public HTTP compatibility endpoint.
     pub async fn read_state(&self) -> Result<StudioStateSnapshot> {
+        let mut snapshot = self.read_state_snapshot().await?;
+        let directory = self
+            .agent_facility
+            .product_events
+            .read_thread_directory()
+            .await?;
+        if let Some(directory) = directory.state.value() {
+            let ids = directory
+                .rows
+                .iter()
+                .map(|row| pl_protocol::SessionId::new(row.session_id.as_str()))
+                .collect::<Result<Vec<_>, _>>()?;
+            (snapshot.session_costs, snapshot.session_cost_errors) =
+                self.read_full_state_costs(ids).await;
+        }
+        Ok(snapshot)
+    }
+
+    /// Start with navigation, configuration and recovery facts required by the shell.
+    pub async fn read_bootstrap_state(&self) -> Result<StudioBootstrapSnapshot> {
+        let events = &self.agent_facility.product_events;
+        let settings_config = self
+            .config_runtime
+            .with_consistent_snapshot(|settings, _| {
+                super::settings_api::read_settings_config_state(&self.acp_accounts, settings)
+            })??;
+        Ok(StudioBootstrapSnapshot {
+            owner_epoch: self.owner_epoch.clone(),
+            runtime: self.runtime_snapshot().await?,
+            project_directory: events.read_project_directory().await?,
+            thread_directory: events
+                .read_thread_directory_page(None, STATE_THREAD_PAGE_LIMIT)
+                .await?,
+            settings_config,
+            recovery: crate::StudioRecoveryStateSnapshot {
+                state: self.recovery.state(),
+            },
+            persistence: self.read_persistence_state(),
+        })
+    }
+
+    async fn read_state_snapshot(&self) -> Result<StudioStateSnapshot> {
         let runtime = self.runtime_snapshot().await?;
         let project_directory = self
             .agent_facility
@@ -25,19 +70,7 @@ impl StudioRuntime {
             .product_events
             .read_agent_directory()
             .await;
-        // 同一 Settings command 边界内投影配置与 ACP 身份，避免读到提交与身份对齐之间的状态。
-        let projected = self
-            .config_runtime
-            .with_consistent_snapshot(|settings, catalog| {
-                let acp_accounts = self
-                    .acp_accounts
-                    .settings_view(settings.revision, &settings.acp)?;
-                Ok::<_, anyhow::Error>((
-                    super::settings_api::settings_config_snapshot(settings, acp_accounts)?,
-                    super::settings_api::model_catalog_snapshot(settings, catalog)?,
-                ))
-            })?;
-        let (settings_config, model_catalog) = projected?;
+        let settings = self.read_settings()?;
         let recovery = crate::StudioRecoveryStateSnapshot {
             state: self.recovery.state(),
         };
@@ -52,7 +85,20 @@ impl StudioRuntime {
                 ));
             }
         }
-        let session_costs = self.model_performance.published_session_costs().await;
+        let (persistence, persistence_queue) = self
+            .agent_facility
+            .product_events
+            .persistence_writer()
+            .with_state_snapshot(|directory| {
+                let (thread, queue) = self
+                    .store
+                    .thread_persistence()
+                    .diagnostic_cut(self.store.calls());
+                (
+                    super::product_subscription::persistence_health(directory.clone(), thread),
+                    Some(queue),
+                )
+            });
         Ok(StudioStateSnapshot {
             owner_epoch: self.owner_epoch.clone(),
             runtime,
@@ -61,21 +107,22 @@ impl StudioRuntime {
             agent_directory,
             settings_config: crate::StudioSettingsConfigStateSnapshot {
                 state: crate::ObservedResource::ready(
-                    settings_config.revision,
-                    settings_config.updated_at,
-                    settings_config,
+                    settings.config.revision,
+                    settings.config.updated_at,
+                    settings.config,
                 ),
             },
-            model_catalog: super::settings_api::model_catalog_state(model_catalog),
+            model_catalog: super::settings_api::model_catalog_state(settings.catalog),
             recovery,
             host_mcp_catalog,
             lsp,
             skills_by_project,
             thread_mode_catalog: self.read_thread_mode_catalog(),
-            session_costs,
+            session_costs: Vec::new(),
+            session_cost_errors: Vec::new(),
             updater: self.read_update_state().await,
-            persistence: self.agent_facility.product_events.persistence_state(),
-            persistence_queue: self.agent_facility.product_events.persistence_queue_state(),
+            persistence,
+            persistence_queue,
             agent_profiles: self.read_agent_profiles_state()?,
             bots: self.bots.snapshot().await,
         })

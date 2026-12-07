@@ -1,3 +1,5 @@
+import '../../../billing/previews/billing_preview_fixtures.dart';
+
 import 'package:flutter/widget_previews.dart';
 import 'package:anywork/src/shared/composer_configuration_bar.dart';
 
@@ -345,12 +347,7 @@ Widget acpStatusBarPreview() => _acpPreviewShell(
         isLive: true,
       ),
     ),
-    cost: AcpCostReadoutView(
-      state: (
-        currencies: [(currency: 'USD', attributed: 0.04, reported: 0.04)],
-        incomplete: false,
-      ),
-    ),
+    cost: AcpCostReadoutView(state: previewAcpCosts('0.04')),
     externalHistory: AcpExternalHistoryButtonView(
       threadId: 'preview-thread',
       state: const AcpExternalHistoryButtonState(

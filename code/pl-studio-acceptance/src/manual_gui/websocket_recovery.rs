@@ -182,6 +182,7 @@ pub(super) fn run(
 fn read_history(home: &Path, thread_id: &str) -> Result<Value> {
     let path = history_lock_database(home)?;
     let current = read_saved_current(home, thread_id)?;
+    let resources = super::history_fixture_resources(&path);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -216,37 +217,17 @@ fn read_history(home: &Path, thread_id: &str) -> Result<Value> {
                 for (seq, id, payload_schema, payload_json) in rows {
                     after = seq;
                     ensure!(
-                        payload_schema == "anywork.event/1",
+                        payload_schema == pl_studio_runtime::history::EVENT_SCHEMA,
                         "unexpected history payload schema {payload_schema} for {id}"
                     );
                     let envelope: pl_studio_runtime::history::EventPayloadEnvelope =
                         serde_json::from_str(&payload_json)?;
                     let head = envelope.meta;
                     let mut bodies = Vec::new();
-                    for entry in &envelope.bodies {
-                        if entry.role != "body" {
-                            continue;
-                        }
-                        let bytes = if let Some(inline) = &entry.inline_text {
-                            inline.as_bytes().to_vec()
-                        } else if let Some(reference) = &entry.reference {
-                            history_body_bytes(
-                                &mut connection,
-                                &reference.body_id,
-                                reference.byte_length,
-                            )
-                            .await?
-                        } else {
-                            bail!(
-                                "history body {} on {id} has neither inlineText nor reference",
-                                entry.key
-                            );
-                        };
-                        bodies.push(json!({
-                            "key": entry.key,
-                            "bytes": bytes,
-                            "text": String::from_utf8(bytes.clone())?
-                        }));
+                    if let Some(value) = envelope.fields.get("text") {
+                        let bytes = super::history_material_bytes(&resources, value).await?;
+                        let text = String::from_utf8(bytes.clone())?;
+                        bodies.push(json!({"key": "text", "bytes": bytes, "text": text}));
                     }
                     originals.push(json!({
                         "recordId": id,
@@ -263,40 +244,6 @@ fn read_history(home: &Path, thread_id: &str) -> Result<Value> {
             connection.close().await?;
             Ok(Value::Object(result))
         })
-}
-
-async fn history_body_bytes(
-    connection: &mut SqliteConnection,
-    body_id: &str,
-    length: u64,
-) -> Result<Vec<u8>> {
-    ensure!(
-        length <= 4 * 1024 * 1024,
-        "WebSocket evidence body exceeds its inspection budget"
-    );
-    let mut bytes = Vec::with_capacity(usize::try_from(length)?);
-    let mut chunk = 0i64;
-    while (bytes.len() as u64) < length {
-        let expected = usize::try_from((length - bytes.len() as u64).min(64 * 1024))?;
-        let data: Vec<u8> = sea_orm::sqlx::query_scalar(
-            "SELECT data FROM history_body_chunks WHERE body_id=?1 AND chunk_no=?2",
-        )
-        .bind(body_id)
-        .bind(chunk)
-        .fetch_one(&mut *connection)
-        .await?;
-        ensure!(
-            !data.is_empty() && data.len() == expected,
-            "history body has a gap or invalid chunk length"
-        );
-        bytes.extend_from_slice(&data);
-        chunk += 1;
-    }
-    ensure!(
-        bytes.len() as u64 == length,
-        "history body chunks exceed the declared length"
-    );
-    Ok(bytes)
 }
 
 fn validate_history(history: &Value, native: bool) -> Result<()> {

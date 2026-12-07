@@ -91,20 +91,15 @@ async fn maximum_history_body_window_reads_the_full_64k_original() -> Result<()>
         crate::history::HistoryTimelineRole::Hidden,
         1,
     );
-    let manifest = crate::history::pack_bodies(
-        &mut event,
-        vec![crate::history::PendingBody::new(
-            "canonical",
-            crate::history::HistoryBodyRole::CanonicalPayload,
-            Some("application/octet-stream".into()),
-            payload.clone(),
-        )],
-        store.database_id(),
-    )?;
+    let resources =
+        crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
+    let reference = resources
+        .store_bytes_if_non_empty(&payload, "application/octet-stream")?
+        .context("canonical resource")?;
     event.payload_schema = "anywork.business/1".into();
     event.payload_json = serde_json::to_string(&serde_json::json!({
         "type": "background_delivery",
-        "bodies": manifest,
+        "canonicalPayload": reference,
     }))?;
     store.accept_batch(&[event]).await?;
     store.flush().await?;
@@ -119,13 +114,34 @@ async fn maximum_history_body_window_reads_the_full_64k_original() -> Result<()>
             },
         )
         .await?;
-    let body =
-        crate::history::read_event_body_bytes(&reader, &original, "canonical", Some(64 * 1024))
-            .await?
-            .context("canonical large body")?;
+    use base64::Engine as _;
+    let payload_json: serde_json::Value = serde_json::from_str(&original.payload_json)?;
+    let reference: crate::resource_store::ResourceReference =
+        serde_json::from_value(payload_json["canonicalPayload"].clone())?;
+    assert!(reader.timeline_resource(reference.id()).await?.is_none());
+    let window = resources.read_range(&reference, 0, 64 * 1024).await?;
+    assert!(window.eof);
+    let body = base64::engine::general_purpose::STANDARD
+        .decode(window.bytes_base64.context("canonical bytes")?)?;
     assert_eq!(body.len(), 65_536);
     assert_eq!(body, payload);
     reader.close().await;
     store.close().await?;
     Ok(())
+}
+
+/// Writes records representing physical corruption after application validation.
+pub(crate) async fn insert_damaged_stage_fixture(
+    path: &std::path::Path,
+    events: &[super::HistoryEvent],
+) -> super::Result<u64> {
+    let db = super::schema::connect(path, false, false).await?;
+    let mut latest = 0;
+    for event in events {
+        latest = super::db::insert_event(&db, event)
+            .await?
+            .expect("unique fixture event");
+    }
+    db.close().await?;
+    Ok(latest)
 }

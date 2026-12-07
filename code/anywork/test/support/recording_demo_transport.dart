@@ -89,8 +89,12 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   final listening = Completer<void>();
   final joined = Completer<void>();
   final olderRequests = <({String cursor, int limit})>[];
-  final memberRequests = <({int? afterSeq, int? beforeSeq})>[];
-  final bodyRequests = <({BodyRef reference, int offset, int maxBytes})>[];
+  final memberRequests = <({int? afterSeq, int? beforeSeq, String? cursor})>[];
+  final detailRequests = <(String, String?)>[];
+  Future<WorkMemberDetail> Function(String, String?)? onReadWorkMember;
+
+  final resourceRequests =
+      <({String threadId, String resourceId, int offset, int maxBytes})>[];
   final sessionDetailRequests =
       <({SessionDetailKind kind, int offset, int maxBytes})>[];
   final resetRequests = <int>[];
@@ -98,10 +102,19 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   final _deliveryWaiters =
       Map<ConversationFeedEvent, Completer<void>>.identity();
   Future<TimelinePatch> Function(String cursor, int limit)? onLoadOlder;
-  Future<List<WorkGroupMember>> Function(int? afterSeq, int? beforeSeq)?
+  Future<WorkGroupMemberPage> Function(
+    int? afterSeq,
+    int? beforeSeq,
+    String? cursor,
+  )?
   onLoadMembers;
-  Future<BodyWindow> Function(BodyRef reference, int offset, int maxBytes)?
-  onReadBody;
+  Future<ResourceWindow> Function(
+    String threadId,
+    String resourceId,
+    int offset,
+    int maxBytes,
+  )?
+  onReadResource;
   Future<TimelineReset> Function(int limit)? onReset;
   TimelineReset Function(TimelineReset patch)? mapReset;
   Future<void> Function()? beforeClose;
@@ -194,31 +207,62 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   }
 
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
+    String? cursor,
+    int limit = 32,
   }) async {
     _checkOpen();
-    memberRequests.add((afterSeq: afterSeq, beforeSeq: beforeSeq));
-    return onLoadMembers?.call(afterSeq, beforeSeq) ??
-        inner.loadWorkGroupMembers(afterSeq: afterSeq, beforeSeq: beforeSeq);
+    memberRequests.add((
+      afterSeq: afterSeq,
+      beforeSeq: beforeSeq,
+      cursor: cursor,
+    ));
+    final callback = onLoadMembers;
+    if (callback != null) {
+      return callback(afterSeq, beforeSeq, cursor);
+    }
+    return inner.loadWorkGroupMembers(
+      afterSeq: afterSeq,
+      beforeSeq: beforeSeq,
+      cursor: cursor,
+      limit: limit,
+    );
   }
 
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) async {
+    _checkOpen();
+    detailRequests.add((reference, cursor));
+    return onReadWorkMember?.call(reference, cursor) ??
+        inner.readWorkMemberDetail(reference: reference, cursor: cursor);
+  }
+
+  @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
+      inner.readBoundaryDetail(eventId: eventId);
+
+  @override
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
   }) async {
-    _checkOpen();
-    bodyRequests.add((
-      reference: reference,
+    resourceRequests.add((
+      threadId: threadId,
+      resourceId: resourceId,
       offset: offset,
       maxBytes: maxBytes,
     ));
-    return onReadBody?.call(reference, offset, maxBytes) ??
-        inner.readBodyWindow(
-          reference: reference,
+    return onReadResource?.call(threadId, resourceId, offset, maxBytes) ??
+        inner.readResourceWindow(
+          threadId: threadId,
+          resourceId: resourceId,
           offset: offset,
           maxBytes: maxBytes,
         );
@@ -316,9 +360,7 @@ SessionMetaSnapshot sessionMetaFixture(
           inferenceCount: runtime.inferenceCount,
           totalTokens: runtime.totalTokens,
           cacheUsage: runtime.cacheUsage,
-          estimatedCosts: runtime.estimatedCosts,
-          estimatedCacheSavings: runtime.estimatedCacheSavings,
-          hasUnpricedUsage: runtime.hasUnpricedUsage,
+          costs: runtime.costs,
           promptGeneration: runtime.promptGeneration,
           promptCachePolicy: runtime.promptCachePolicy,
           prefixChangedReason: ConversationPromptPrefixChangedReason.values

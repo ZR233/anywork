@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -41,21 +43,18 @@ class WorkGroupMemberMatchContext {
   factory WorkGroupMemberMatchContext.fromMember(
     WorkGroupMember member, {
     bool isLive = false,
+    ChatItemPresentation? toolPresentation,
   }) {
     final kind = workGroupMemberKindOf(member);
     if (member is WorkGroupToolCall) {
-      final raw = member.payloadJson.trim();
-      final presentsFiles =
-          raw.isNotEmpty &&
-          raw != '{}' &&
-          timelineFeedMember(member).presentsFiles;
       return WorkGroupMemberMatchContext(
         member: member,
         kind: kind,
         isLive: isLive,
         toolName: member.toolName,
         presentationContract: member.presentationContract,
-        presentsFiles: presentsFiles,
+        presentsFiles:
+            (toolPresentation ?? timelineFeedMember(member)).presentsFiles,
       );
     }
     return WorkGroupMemberMatchContext(
@@ -153,6 +152,9 @@ class WorkGroupMemberContext {
   const WorkGroupMemberContext({
     required this.buildContext,
     required this.member,
+    this.startData,
+    this.latestData,
+    this.toolPresentation,
     this.isLive = false,
     this.now,
     this.bodyBuilder,
@@ -160,14 +162,17 @@ class WorkGroupMemberContext {
     this.isDisplayActive,
     this.monotonicMicros,
     this.onContentLayout,
-    this.initiallyExpanded = false,
     this.detailsOnly = false,
+    this.initiallyExpanded = false,
     this.onExpansionChanged,
     this.additionalContentBuilder,
   });
 
   final BuildContext buildContext;
   final WorkGroupMember member;
+  final Map<String, Object?>? startData;
+  final Map<String, Object?>? latestData;
+  final ChatItemPresentation? toolPresentation;
   final bool isLive;
   final DateTime Function()? now;
   final Widget Function(String id, String text)? bodyBuilder;
@@ -176,10 +181,59 @@ class WorkGroupMemberContext {
   final int Function()? monotonicMicros;
   final void Function(String itemId, int layoutCompletedMicros)?
   onContentLayout;
-  final bool initiallyExpanded;
   final bool detailsOnly;
+  final bool initiallyExpanded;
   final ValueChanged<bool>? onExpansionChanged;
   final WidgetBuilder? additionalContentBuilder;
+
+  static ChatItemPresentation resolveTool(
+    WorkGroupToolCall member,
+    Map<String, Object?>? latest,
+    Map<String, Object?>? start,
+  ) {
+    final item = timelineFeedMember(member);
+    final starting = _dataOf(start);
+    final current = _dataOf(latest) ?? item.data;
+    if (starting == null && identical(current, item.data)) return item;
+    return item.withData({
+      for (final key in ['invocation', 'execution', 'wait'])
+        key: ?starting?[key],
+      'wait': ?item.data['wait'],
+      ...current,
+    });
+  }
+
+  static Map<String, Object?>? _dataOf(Map<String, Object?>? payload) =>
+      switch (payload?['data']) {
+        final Map<String, Object?> value => value,
+        _ => null,
+      };
+
+  Map<String, Object?>? get startingData => _dataOf(startData);
+
+  ({Map<String, Object?>? data, String? formattedJson}) readPayload(
+    String livePayload,
+  ) {
+    if (latestData case final latest?) {
+      return (
+        data: _dataOf(latest),
+        formattedJson: const JsonEncoder.withIndent('  ').convert(latest),
+      );
+    }
+    try {
+      final root = jsonDecode(livePayload);
+      if (root is Map<String, Object?>) {
+        final data = root.containsKey('data') ? root['data'] : root;
+        return (
+          data: data is Map<String, Object?> ? data : null,
+          formattedJson: const JsonEncoder.withIndent('  ').convert(root),
+        );
+      }
+    } on FormatException {
+      // Live observations can omit payload data during initial delivery.
+    }
+    return (data: null, formattedJson: null);
+  }
 
   AppLocalizations get l10n => buildContext.l10n;
 }

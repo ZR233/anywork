@@ -165,13 +165,38 @@ impl PreparedSource {
             .media_type
             .as_deref()
             .context("attachment MIME missing")?;
-        let reference = match (&self.normalized, &self.original) {
-            (Some(bytes), _) => {
-                self.original.verify_version().await?;
-                store.retain_bytes(bytes.clone(), media_type).await?
-            }
-            (None, Source::Bytes(bytes)) => store.retain_bytes(bytes.clone(), media_type).await?,
-            (None, Source::File { lease, version, .. }) => {
+        let reference = if let Some(bytes) = &self.normalized {
+            self.original.verify_version().await?;
+            store.retain_bytes(bytes.clone(), media_type).await?
+        } else {
+            self.retain_original(store, media_type, cancellation)
+                .await?
+        };
+        ensure!(
+            Some(reference.byte_len()) == self.facts.bytes,
+            "attachment changed while archiving"
+        );
+        Ok(reference)
+    }
+
+    pub(in crate::studio::runtime) async fn retain_draft_original(
+        &self,
+        store: &FileResourceStore,
+        cancellation: CancellationToken,
+    ) -> Result<ResourceReference> {
+        self.retain_original(store, self.original_media_type, cancellation)
+            .await
+    }
+
+    async fn retain_original(
+        &self,
+        store: &FileResourceStore,
+        media_type: &str,
+        cancellation: CancellationToken,
+    ) -> Result<ResourceReference> {
+        let reference = match &self.original {
+            Source::Bytes(bytes) => store.retain_bytes(bytes.clone(), media_type).await?,
+            Source::File { lease, version, .. } => {
                 let mut lease = lease.lock().await;
                 version.verify(&lease).await?;
                 lease.rewind().await?;
@@ -184,8 +209,8 @@ impl PreparedSource {
             }
         };
         ensure!(
-            Some(reference.byte_len()) == self.facts.bytes,
-            "attachment changed while archiving"
+            reference.byte_len() == self.original_len,
+            "attachment changed while retaining its contents"
         );
         Ok(reference)
     }
@@ -288,8 +313,7 @@ impl PreparedSource {
         let mut record = self.record(
             thread_id,
             AttachmentStorage::Snapshot {
-                storage_path: preview.storage_path,
-                content_sha256: preview.content_sha256,
+                resource_id: preview.resource_id,
                 byte_size: preview.byte_size,
             },
         )?;
@@ -308,13 +332,8 @@ impl PreparedSource {
         let reference = store
             .retain_bytes(preview.bytes.clone(), preview.media_type)
             .await?;
-        let hash = reference
-            .content_digest()
-            .strip_prefix("sha256:")
-            .context("invalid preview digest")?;
         Ok(LocationPreviewSnapshot {
-            storage_path: format!("resources/{hash}"),
-            content_sha256: hash.into(),
+            resource_id: reference.id().into(),
             media_type: preview.media_type.into(),
             byte_size: reference.byte_len(),
         })
@@ -493,7 +512,7 @@ async fn prepare_source(
             filename,
         } => {
             let lease = store
-                .verified_file(reference.clone(), operation.cancellation.clone())
+                .open_file(reference.clone(), operation.cancellation.clone())
                 .await?;
             let lease = tokio::fs::File::from_std(lease);
             let version = FileVersion::read(&lease).await?;
@@ -632,6 +651,30 @@ fn image_signatures_are_recognized_independent_of_filename() {
 
 #[cfg(test)]
 #[test]
+fn avi_and_matroska_are_distinct_from_riff_audio_and_webm() {
+    for (prefix, expected) in [
+        (b"RIFF\x00\x00\x00\x00AVI ".as_slice(), "video/x-msvideo"),
+        (
+            b"\x1a\x45\xdf\xa3\x8b\x42\x82\x88matroska".as_slice(),
+            "video/x-matroska",
+        ),
+        (
+            b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm".as_slice(),
+            "video/webm",
+        ),
+    ] {
+        let (modality, mime, _) = sniff("unknown.bin", prefix);
+        assert_eq!(modality, StudioAttachmentModality::Video);
+        assert_eq!(mime, expected);
+    }
+    assert_ne!(
+        sniff("audio.wav", b"RIFF\x00\x00\x00\x00WAVE").0,
+        StudioAttachmentModality::Video
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn composer_rejects_truncated_and_malformed_image_attachments() -> Result<()> {
     use image::ImageFormat;
 
@@ -744,8 +787,21 @@ fn sniff(
         };
         return (Video, mime, None);
     }
+    if prefix.starts_with(b"RIFF") && prefix.get(8..12) == Some(b"AVI ") {
+        return (Video, "video/x-msvideo", None);
+    }
     if prefix.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
-        return (Video, "video/webm", None);
+        // EBML marks both WebM and Matroska. The usual one-byte-sized EBML
+        // DocType identifies Matroska without mistaking WebM for MKV.
+        let mime = if prefix
+            .windows(11)
+            .any(|bytes| bytes == b"\x42\x82\x88matroska")
+        {
+            "video/x-matroska"
+        } else {
+            "video/webm"
+        };
+        return (Video, mime, None);
     }
     let mime = if prefix.starts_with(b"%PDF-") {
         "application/pdf"
@@ -830,7 +886,7 @@ pub(in crate::studio::runtime) fn input_fingerprint(
             } => {
                 part(b"retained");
                 part(reference.id().as_bytes());
-                part(reference.content_digest().as_bytes());
+                part(&reference.byte_len().to_le_bytes());
                 part(filename.as_bytes());
             }
         }

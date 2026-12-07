@@ -1,5 +1,5 @@
 mod thread;
-pub use thread::ThreadWorkspaceFileTool;
+pub use thread::{ThreadWorkspaceFileTool, saved_patch_files};
 
 use crate::tool_error;
 mod backend;

@@ -17,11 +17,11 @@ use any_agent::{
 };
 use pl_agent_tool::ToolHandle;
 use pl_tool::{
-    binding::{NativeWorkspaceTool, ToolCallPolicy, prepare_registration},
+    binding::{NativeWorkspaceTool, ToolCallPolicy, prepare_json_tool, prepare_registration},
     command::{
         CommandCaptureStream, CommandOutputSnapshot, CommandProcessManager, ExecutorCommandBackend,
     },
-    exec::{CommandOutputArchive, ThreadExecTool},
+    exec::{CommandOutputArchive, ThreadCommandQuery, ThreadExecTool},
     execution_domain::{
         ExecutionDomainId, ExecutionDomainLease, ExecutionDomainStatus, ExecutionDomainSummary,
         ThreadExecutionDomains,
@@ -72,13 +72,8 @@ impl CommandOutputArchive for Archive {
         tokio::fs::write(self.0.join(&digest), &bytes)
             .await
             .map_err(ToolError::new)?;
-        ResourceReference::new(
-            digest.clone(),
-            format!("sha256:{digest}"),
-            bytes.len() as u64,
-            "text/plain".into(),
-        )
-        .map_err(ToolError::new)
+        ResourceReference::new(digest.clone(), bytes.len() as u64, "text/plain".into())
+            .map_err(ToolError::new)
     }
 }
 
@@ -156,6 +151,34 @@ impl Processes {
             .registration(prepared)
     }
 
+    fn registrations(
+        &self,
+        exec: Registration,
+        extra: impl IntoIterator<Item = Registration>,
+    ) -> Vec<Registration> {
+        let lua = LuaTool::new().with_processes(
+            self.manager.clone(),
+            self.domains.clone(),
+            self.resources.clone(),
+        );
+        let adapter = prepare_json_tool(|context| context.tasks, ToolError::new)
+            .unwrap()
+            .with_output_schema()
+            .unwrap();
+        let query = prepare_registration(
+            "list_commands",
+            adapter.definition(),
+            ToolCallPolicy::DirectOnly,
+        )
+        .unwrap()
+        .attach(ToolHandle::new(adapter.attach(ThreadCommandQuery::tool(
+            self.manager.clone(),
+            self.domains.clone(),
+        ))))
+        .with_exposure(ToolExposure::Program { parallel: true });
+        host::native_tools(lua, [exec, query].into_iter().chain(extra))
+    }
+
     async fn start_with_exec(
         &self,
         id: &str,
@@ -163,24 +186,21 @@ impl Processes {
         exec: Registration,
         extra: impl IntoIterator<Item = Registration>,
     ) -> AgentHost {
-        let lua = LuaTool::new().with_processes(
-            self.manager.clone(),
-            self.domains.clone(),
-            self.resources.clone(),
-        );
         let thread = AgentHost::start(id.into(), DynModelSession::new(model)).unwrap();
+        thread
+            .register_owned_resource(self.manager.clone())
+            .unwrap();
         thread.set_resources(self.resources.clone()).await.unwrap();
         thread
-            .register_tools(host::native_tools(lua, [exec].into_iter().chain(extra)))
+            .register_tools(self.registrations(exec, extra))
             .await
             .unwrap();
         thread
     }
 
     async fn close(&self, thread: &AgentHost) {
-        let closed = thread.close().await;
-        self.manager.close().await;
-        closed.unwrap();
+        thread.close().await.unwrap();
+        thread.release_owned_resources().await;
     }
 }
 
@@ -410,9 +430,8 @@ impl HistorySink for ProcessHistoryGate {
 #[tokio::test]
 async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold_pages()
 -> anyhow::Result<()> {
-    use pl_tool::command::ProcessControl;
     const OWNER: &str = "process-handoff";
-    const COMMANDS: usize = 8;
+    const COMMANDS: usize = 9;
     let root = tempfile::tempdir()?;
     let original_grant = ToolAuthorization::new("workspace");
     let archive = Archive(root.path().join("archive"));
@@ -440,6 +459,7 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
         for i=1,args.count do
           local cmd = ({"cat; printf stdout; printf stderr >&2",
                         "cat; printf stderr >&2", "cat; printf stdout"})[(i-1)%3+1]
+          if i == args.count then cmd = "cat" end
           local pid = tools.exec({command=cmd,interactive=true})
           assert(proc.close(pid, 0).closed)
           assert(proc.wait(pid).code==0)
@@ -480,15 +500,11 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
             );
             // The terminal owner can still confirm the same explicitly closed stdin.
             assert!(
-                ProcessControl::close(
-                    processes.manager.as_ref(),
-                    pid,
-                    0,
-                    Some("workspace"),
-                    CancellationToken::new()
-                )
-                .await?
-                .closed
+                processes
+                    .manager
+                    .close_stdin(pid, 0, Some("workspace"), CancellationToken::new())
+                    .await?
+                    .closed
             );
             pids.push(pid.clone());
         }
@@ -501,7 +517,9 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
     let closed = thread.close().await;
     let pids = completed??;
     closed?;
-    assert!(processes.manager.ps(None, None).await?.is_empty());
+    for pid in &pids {
+        assert!(processes.manager.process_metadata(pid).await.is_none());
+    }
     processes
         .domains
         .lease("workspace")?
@@ -536,12 +554,18 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
           assert(proc.wait(pid).code==0)
           local stdout = (i-1)%3==1 and '' or 'stdout'
           local stderr = (i-1)%3==2 and '' or 'stderr'
+          if i == #args.pids then stdout, stderr = '', '' end
           for fd, expected in ipairs({stdout,stderr}) do
             local first = proc.read(pid, fd, {limit=2})
             assert(first.data==expected:sub(1,2))
             assert(first.eof == (#expected==0))
             local rest = proc.read(pid, fd, {cursor=first.nextCursor})
             assert(first.data..rest.data==expected and rest.nextCursor==#expected and rest.eof)
+            if expected == '' then
+              assert(not first.truncated and first.nextCursor == 0)
+              local ok, err = pcall(proc.read, pid, fd, {cursor=1})
+              assert(not ok and err.code == 'stale_cursor')
+            end
           end
           assert(proc.close(pid, 0).closed)
         end
@@ -566,6 +590,54 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
         .expect("cold Lua delivery");
     assert_eq!(result(delivery)["output"], "original streams");
     assert!(history.cold_reads.load(Ordering::Relaxed) >= COMMANDS);
+
+    // Inject a write-side capture fault into one fd of the last saved command.
+    // The reopened reader must use each descriptor's own evidence.
+    let empty_pid = pids.last().expect("both descriptors are empty");
+    let path = history.path(empty_pid);
+    let (task, mut delivery): (any_agent::thread::task::TaskRecord, ToolDelivery) =
+        serde_json::from_slice(&std::fs::read(&path)?)?;
+    let mut details = delivery.output.details().expect("command details").clone();
+    let command = &mut details["command"];
+    assert_eq!(command["capture"]["stdout"]["confirmedBytes"], 0);
+    assert_eq!(command["capture"]["stderr"]["state"], "complete");
+    command["capture"]["stdout"]["state"] = "ioFailed".into();
+    command["capture"]["stdout"]["error"] = json!({"kind":"Other", "rawOsError":null});
+    command["captureStatus"] = "partial".into();
+    delivery.output =
+        any_agent::tool::ToolOutput::new(delivery.output.result().clone().with_details(details));
+    std::fs::write(&path, serde_json::to_vec(&(task, delivery))?)?;
+    let faulted = processes
+        .start(
+            OWNER,
+            calls([program(
+                r#"
+        local ok, err = pcall(proc.read, args.pid, 1)
+        assert(not ok and err.code == 'not_available')
+        local sibling = proc.read(args.pid, 2)
+        assert(sibling.data == '' and sibling.eof and not sibling.truncated)
+        assert(sibling.cursor == 0 and sibling.nextCursor == 0)
+        return 'isolated capture fault'
+        "#,
+                json!({"pid":empty_pid}),
+            )]),
+            [],
+        )
+        .await;
+    faulted
+        .attach_history(HistorySinkHandle::new(ProcessHistoryGate {
+            commits: None,
+            ..history.clone()
+        }))
+        .await?;
+    let read = run(&faulted, "cold-read-partial").await;
+    let effects = faulted.effects().await?;
+    faulted.close().await?;
+    read?;
+    let delivery = deliveries(&effects)
+        .find(|delivery| delivery.tool_id == "run_code")
+        .expect("cold Lua delivery with one failed descriptor");
+    assert_eq!(result(delivery)["output"], "isolated capture fault");
     original_grant.revoke();
     let replacement = Processes {
         manager: processes.manager.clone(),
@@ -638,8 +710,11 @@ async fn accepted_pid_reads_empty_streams_while_approval_blocks_physical_start()
         }));
     let model = calls([program(
         r#"
-        local pid = tools.exec({command="touch started"})
-        assert(proc.ps({pid=pid}).status=='starting')
+        local pid = tools.exec({command="touch started", cwd="."})
+        local starting = proc.ps({pid=pid})
+        assert(starting.status=='starting' and starting.pid==pid)
+        assert(starting.command=='touch started' and starting.interactive==false)
+        assert(starting.cwd==nil, "must not report a requested but unresolved cwd")
         for fd=1,2 do
             local options = fd==2 and {cursor=0, encoding='base64'} or nil
             local ok, page = pcall(proc.read, pid, fd, options)
@@ -693,7 +768,7 @@ async fn accepted_pid_reads_empty_streams_while_approval_blocks_physical_start()
         .clone();
     assert!(processes.manager.process_metadata(&pid).await.is_none());
     assert!(!root.path().join("started").exists());
-    let foreign = processes
+    let foreign = Processes::local(root.path())
         .start(
             "foreign-starting",
             calls([program(
@@ -729,8 +804,12 @@ async fn accepted_pid_reads_empty_streams_while_approval_blocks_physical_start()
 async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
     let root = tempfile::tempdir().unwrap();
     let processes = Processes::local(root.path());
+    const COMMAND: &str = "printf 'once\\n' >> invocation-count; printf 'A中Z'; printf ready >&2; cat; printf done >&2";
+    let cwd = root.path().canonicalize().unwrap();
     let second = r#"
-        local pid = args.pid
+        local all = tools.list_commands({domain='workspace', activeOnly=true}).commands
+        assert(#all == 1 and all[1].pid == args.pid, json.encode(all))
+        local pid = all[1].pid
         local info = proc.ps({pid=pid})
         assert(info.pid == pid and info.domain == 'workspace')
         local timeout = proc.wait(pid, {timeoutMs=20})
@@ -741,6 +820,12 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
             sleep(5)
         end
         assert(info.status=='running', 'process did not start: '..info.status)
+        local listed = tools.list_commands({pid=pid}).commands[1]
+        for _, item in ipairs({info, listed, proc.ps({domain='workspace', activeOnly=true})[1]}) do
+            assert(item.pid==pid and item.status=='running' and item.domain=='workspace')
+            assert(item.command==args.command and item.cwd==args.cwd and item.interactive==true, json.encode(item))
+            assert(item.originProgramId==args.origin and item.startedAtMs and not item.finishedAtMs)
+        end
         local function read_ready(fd, expected)
             local page
             for _ = 1, 350 do
@@ -767,6 +852,12 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
         local finished = proc.wait(pid, {timeoutMs=5000})
         assert(finished.status=='exited' and finished.code==0 and finished.pid==pid)
         assert(finished.stdout=='A中Zhello\n' and finished.stderr=='readydone')
+        assert(not finished.command and not finished.originProgramId)
+        assert(#tools.list_commands({pid=pid, activeOnly=true}).commands == 0)
+        assert(#proc.ps({activeOnly=true}) == 0)
+        local terminal = tools.list_commands({pid=pid}).commands[1]
+        assert(terminal.command==args.command and terminal.cwd==args.cwd and terminal.interactive)
+        assert(terminal.originProgramId==args.origin and terminal.status=='exited' and terminal.finishedAtMs)
         assert(type(finished.stdoutRef)=='string' and type(finished.stderrRef)=='string')
         local first = proc.read(pid, 1, {limit=2})
         assert(first.data=='A' and first.nextCursor==1 and not first.eof and not first.truncated)
@@ -786,8 +877,7 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
     let first = program(
         "return tools.exec(args)",
         json!({
-            "command":"printf 'once\n' >> invocation-count; printf 'A中Z'; printf ready >&2; cat; printf done >&2",
-            "interactive":true
+            "command": COMMAND, "interactive":true, "cwd":"."
         }),
     );
     let model = Followup {
@@ -803,7 +893,13 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
                 let [ContextContent::Text { text: pid }] = report.content else {
                     panic!("expected PID, got {:?}", report.content);
                 };
-                program(second, json!({"pid":pid})).1
+                program(
+                    second,
+                    json!({
+                        "pid":pid, "origin":report.event["id"], "cwd":cwd, "command":COMMAND,
+                    }),
+                )
+                .1
             }) as NextArgs,
         )]
         .into(),
@@ -833,7 +929,9 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
         "#,
             json!({"pid":pid}),
         )]);
-        let foreign = processes.start("foreign", model, []).await;
+        let foreign = Processes::local(root.path())
+            .start("foreign", model, [])
+            .await;
         let completed = run(&foreign, "foreign-pid").await;
         let effects = foreign.effects().await.unwrap();
         foreign.close().await.unwrap();
@@ -866,9 +964,17 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
         Some(format!("task:{}", creator.call_id))
     );
     assert_eq!(task.status, TaskStatus::Succeeded);
+    assert!(
+        read_result.get("signal").is_none(),
+        "absent signal is Lua nil"
+    );
+    let original = process_delivery(&effects, pid)
+        .output
+        .data()
+        .expect("archived process data");
     assert_eq!(
-        process_delivery(&effects, pid).output.data(),
-        Some(&read_result)
+        original, &read_result,
+        "Lua preserves the producer's receipt"
     );
     assert_eq!(crate::program_evidence::program_receipts(&context).len(), 2);
     assert_eq!(crate::program_evidence::program_reports(&context).len(), 2);
@@ -962,11 +1068,11 @@ async fn proc_wait_keeps_a_real_signal_distinct_from_the_process_deadline() {
     let model = calls([program(
         r#"
         local signal = proc.wait(tools.exec({command='printf signal >&2; kill -TERM $$'}))
-        assert(signal.status=='signaled' and signal.signal==15 and signal.code==json.null)
+        assert(signal.status=='signaled' and signal.signal==15 and signal.code==nil)
         assert(signal.stderr=='signal')
         local deadline = proc.wait(tools.exec({command='exec sleep 600',timeoutMs=50}))
         assert(deadline.status=='timed_out' and deadline.error.code=='timed_out')
-        assert(deadline.code==json.null and deadline.timedOut==nil)
+        assert(deadline.code==nil and deadline.timedOut==nil)
         return {signal=signal.pid,deadline=deadline.pid}
         "#,
         json!({}),
@@ -988,61 +1094,166 @@ async fn proc_wait_keeps_a_real_signal_distinct_from_the_process_deadline() {
     assert_eq!(timed_out.output.data().unwrap()["status"], "timed_out");
 }
 
-#[tokio::test]
-async fn thread_close_joins_a_real_independent_process() {
-    let root = tempfile::tempdir().unwrap();
-    let processes = Processes::local(root.path());
+async fn start_long_command(
+    processes: &Processes,
+    root: &Path,
+    id: &str,
+) -> anyhow::Result<(AgentHost, String, PathBuf)> {
     let model = calls([program(
         "return tools.exec(args)",
         json!({
-            "command":"echo $$ > business.pid; exec sleep 600"
+            "command":format!(
+                "printf captured; printf diagnostic >&2; echo $$ > {id}.pid; exec sleep 60"
+            )
         }),
     )]);
-    let thread = processes.start("close-owner", model, []).await;
-    let run_result = run(&thread, "close-owner").await;
-    let physical_pid = tokio::time::timeout(TEST_TIMEOUT, async {
+    let thread = processes.start(id, model, []).await;
+    run(&thread, id).await?;
+    let pid = thread
+        .snapshot()
+        .tasks
+        .values()
+        .find(|task| task.kind == TaskKind::Process && task.status == TaskStatus::Running)
+        .expect("active Process task")
+        .id
+        .clone();
+    let os_pid = tokio::time::timeout(TEST_TIMEOUT, async {
+        let path = root.join(format!("{id}.pid"));
         loop {
-            if let Ok(pid) = tokio::fs::read_to_string(root.path().join("business.pid")).await
+            if let Ok(pid) = tokio::fs::read_to_string(&path).await
                 && let Ok(pid) = pid.trim().parse::<u32>()
             {
-                break pid;
+                break PathBuf::from(format!("/proc/{pid}"));
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
-    .await;
-    let before_close = thread.snapshot();
-    let closed = thread.close().await;
-    let reaped_by_thread = physical_pid
-        .as_ref()
-        .is_ok_and(|pid| !Path::new(&format!("/proc/{pid}")).exists());
-    processes.manager.close().await;
-    closed.unwrap();
-    run_result.unwrap();
+    .await?;
     assert!(
-        before_close
-            .terminal_tasks
-            .iter()
-            .any(|task| { task.kind == TaskKind::Program && task.status == TaskStatus::Succeeded })
+        os_pid.exists(),
+        "OS process never became observable: {os_pid:?}"
     );
+    Ok((thread, pid, os_pid))
+}
+
+#[tokio::test]
+async fn thread_close_joins_a_real_independent_process_and_preserves_capture() -> anyhow::Result<()>
+{
+    use pl_tool::command::{ProcessErrorCode, ProcessReadOptions};
+    for deleting in [false, true] {
+        let root = tempfile::tempdir()?;
+        let processes = Processes::local(root.path());
+        let (thread, pid, os_pid) =
+            start_long_command(&processes, root.path(), "close-owner").await?;
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            if deleting {
+                thread.close_for_deletion().await
+            } else {
+                thread.close().await
+            }
+        })
+        .await??;
+        assert!(
+            !os_pid.exists(),
+            "AgentHost left OS process {os_pid:?} alive"
+        );
+        if !deleting {
+            for (fd, expected) in [(1, "captured"), (2, "diagnostic")] {
+                let page = processes
+                    .manager
+                    .read(&pid, fd, ProcessReadOptions::default())
+                    .await?;
+                assert!(page.eof, "stream {fd} had not drained");
+                assert_eq!(page.data, expected);
+            }
+            thread.release_owned_resources().await;
+        }
+        let error = processes
+            .manager
+            .read(&pid, 1, ProcessReadOptions::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ProcessErrorCode::NotFound);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropping_last_agent_handle_reaps_command_and_releases_capture() -> anyhow::Result<()> {
+    use pl_tool::command::ProcessErrorCode;
+    let root = tempfile::tempdir()?;
+    let processes = Processes::local(root.path());
+    let (thread, pid, os_pid) = start_long_command(&processes, root.path(), "drop-owner").await?;
+    let last_handle = thread.clone();
+    drop(thread);
+    assert!(os_pid.exists());
+    drop(last_handle);
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            if let Err(error) = processes.manager.process_result(&pid, None, 0).await {
+                assert_eq!(error.code, ProcessErrorCode::NotFound);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
     assert!(
-        before_close
-            .tasks
-            .values()
-            .any(|task| { task.kind == TaskKind::Process && task.status == TaskStatus::Running })
+        !os_pid.exists(),
+        "last handle left OS process {os_pid:?} alive"
     );
-    let physical_pid = physical_pid.unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+async fn runtime_bundle_refresh_and_shared_executor_keep_sibling_commands_alive()
+-> anyhow::Result<()> {
+    use any_agent::thread::{RuntimeBinding, RuntimeBundle, RuntimeTools};
+    let root = tempfile::tempdir()?;
+    let a = Processes::local(root.path());
+    let b = Processes {
+        manager: Arc::new(CommandProcessManager::unbound()),
+        domains: a.domains.clone(),
+        resources: a.resources.clone(),
+    };
+    let (owner_a, pid_a, os_a) = start_long_command(&a, root.path(), "agent-a").await?;
+    let (owner_b, _, os_b) = start_long_command(&b, root.path(), "agent-b").await?;
+
+    owner_a
+        .apply_runtime_update(RuntimeBundle {
+            base: owner_a.runtime_bundle_base(&owner_a.snapshot()),
+            desired: "refreshed-catalog".into(),
+            model: None,
+            require_idle: false,
+            model_context_revision: None,
+            wait_for_model_before_input: false,
+            tools: Some(RuntimeTools {
+                registrations: a.registrations(a.exec_registration(), []),
+                binding: RuntimeBinding::new(()),
+                facts: vec![],
+            }),
+            application: None,
+            is_current: Arc::new(|| true),
+        })
+        .await?
+        .installed()
+        .await?;
+    assert!(os_a.exists(), "catalog replacement killed its live process");
+    assert_eq!(
+        a.manager.process_result(&pid_a, None, 0).await?.info.status,
+        pl_tool::command::ProcessStatus::Running
+    );
+
+    tokio::time::timeout(TEST_TIMEOUT, owner_a.close_for_deletion()).await??;
+    assert!(!os_a.exists());
     assert!(
-        reaped_by_thread,
-        "Thread close left OS pid {physical_pid} alive"
+        os_b.exists(),
+        "closing agent A killed agent B's live process"
     );
-    assert!(
-        thread
-            .snapshot()
-            .tasks
-            .values()
-            .all(|task| task.status.is_terminal())
-    );
+    assert!(!a.domains.lease("workspace")?.executor().is_closed());
+    tokio::time::timeout(TEST_TIMEOUT, owner_b.close_for_deletion()).await??;
+    assert!(!os_b.exists());
+    Ok(())
 }
 
 #[tokio::test]
@@ -1151,7 +1362,6 @@ async fn truncated_program_previews_link_to_the_original_task_read_without_reexe
             Value::String(format!("--! wake_ms=-1\n--! max_output_bytes=256\n{code}")),
         );
         let failed = ending != "return text";
-        let prints_or_returns = !ending.starts_with("error(");
         let model = Followup {
             model: calls([first]),
             steps: [
@@ -1171,18 +1381,27 @@ async fn truncated_program_previews_link_to_the_original_task_read_without_reexe
                             report.event["status"],
                             if failed { "failed" } else { "succeeded" }
                         );
-                        let Some(ContextContent::Text { text }) = report.content.first() else {
-                            panic!("expected bounded model preview");
-                        };
+                        let text = report
+                            .content
+                            .iter()
+                            .find_map(|part| match part {
+                                ContextContent::Text { text }
+                                    if text.contains("Output truncated") =>
+                                {
+                                    Some(text)
+                                }
+                                _ => None,
+                            })
+                            .expect(
+                                "expected bounded Lua output preview alongside any owner summary",
+                            );
                         assert!(text.len() <= 256 && text.contains("Output truncated"));
                         assert!(text.contains(&format!("op=read, id={}", receipt["id"])));
-                        if prints_or_returns {
-                            assert!(text.contains("BEGIN"), "{text}");
-                        }
                         if failed {
                             assert!(text.starts_with("[Lua execution failed"), "{text}");
-                        }
-                        if !failed {
+                            assert!(text.contains("Lua runtime error"), "{text}");
+                        } else {
+                            assert!(text.contains("BEGIN"), "{text}");
                             assert!(text.contains("FINAL SUMMARY END"), "{text}");
                         }
                         json!({"op":"read","id":receipt["id"],"cursor":0})
@@ -1433,7 +1652,8 @@ async fn launch_failures_and_domain_rejections_have_distinct_process_identities(
         let launch = process_delivery(&effects, pid);
         assert!(matches!(launch.outcome, ToolOutcome::Failed(_)));
         let data = launch.output.data().unwrap();
-        assert!(data["code"].is_null() && data["signal"].is_null());
+        assert!(data.get("code").is_none());
+        assert!(data.get("signal").is_none());
         assert_eq!(
             launch.output.details().unwrap()["command"]["processStarted"],
             false

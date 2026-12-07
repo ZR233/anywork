@@ -1,6 +1,13 @@
 //! Persistent resource bytes, independent of tool payload formats and session SQL schemas.
 
 mod command_archive;
+mod content;
+mod spill;
+
+pub use any_agent::context::ResourceReference;
+pub use content::{RESOURCE_WINDOW_MAX_BYTES, ResourceWindow};
+pub use spill::spill_oversized_json_leaves;
+pub(crate) use spill::{EVENT_BYTES, LEAF_BYTES};
 
 pub use command_archive::ExecutorCommandOutputArchive;
 use std::{
@@ -10,14 +17,35 @@ use std::{
     sync::Arc,
 };
 
-use any_agent::context::{ResourceReadError, ResourceReader, ResourceReference, VerifiedSource};
-use sha2::{Digest, Sha256};
+use any_agent::context::{ResourceReadError, ResourceReader, VerifiedSource};
+use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
-
-const ID_PREFIX: &str = "pl.studio.resource:";
+use uuid::{ContextV7, Timestamp, Uuid};
 
 /// Identity prefix owned by this store; the only producer of durable tool media references.
-pub const RESOURCE_ID_PREFIX: &str = ID_PREFIX;
+pub const RESOURCE_ID_PREFIX: &str = "pl.studio.resource:";
+
+thread_local! {
+    static RESOURCE_CLOCK: ContextV7 = const { ContextV7::new() };
+}
+
+fn new_resource_id() -> String {
+    // The upstream counter orders IDs on this generating thread, not across threads.
+    let uuid = RESOURCE_CLOCK.with(|clock| Uuid::new_v7(Timestamp::now(clock)));
+    format!("{RESOURCE_ID_PREFIX}{uuid}")
+}
+
+pub(crate) fn resource_key(id: &str) -> Result<&str, ResourceStoreError> {
+    let key = id
+        .strip_prefix(RESOURCE_ID_PREFIX)
+        .ok_or(ResourceStoreError::Identity)?;
+    let uuid = Uuid::parse_str(key).map_err(|_| ResourceStoreError::Identity)?;
+    let mut buffer = Uuid::encode_buffer();
+    if uuid.hyphenated().encode_lower(&mut buffer) != key {
+        return Err(ResourceStoreError::Identity);
+    }
+    Ok(key)
+}
 
 /// Largest single **command capture** this store will archive.
 ///
@@ -30,12 +58,20 @@ pub const RESOURCE_ID_PREFIX: &str = ID_PREFIX;
 /// capture cannot fill the disk with one copy.
 pub const MAX_COMMAND_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Content-addressed resource service rooted in a host-selected persistent directory.
+/// Immutable resource service rooted in a host-selected persistent directory.
 /// Clones share immutable objects; closing a Thread never deletes another Thread's bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct FileResourceStore {
     root: Arc<PathBuf>,
 }
+
+impl PartialEq for FileResourceStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root
+    }
+}
+
+impl Eq for FileResourceStore {}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResourceStoreError {
@@ -57,11 +93,17 @@ pub enum ResourceStoreError {
     Integrity(#[from] any_agent::context::ResourceError),
     #[error("resource worker failed")]
     Worker(#[from] tokio::task::JoinError),
+    #[error("resource JSON serialization failed")]
+    Json(#[from] serde_json::Error),
     #[error("resource read cancelled")]
     Cancelled,
 }
 
 impl FileResourceStore {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Selects the persistent directory without creating files or reading configuration.
     pub fn new(root: PathBuf) -> Self {
         Self {
@@ -72,7 +114,7 @@ impl FileResourceStore {
     /// Retains exact source bytes. The capture is not removed, including on failure.
     ///
     /// # Errors
-    /// Rejects non-files, invalid media descriptions, corrupt existing objects and IO failure.
+    /// Rejects non-files, invalid media descriptions and IO failure.
     pub async fn retain_file(
         &self,
         source: &Path,
@@ -87,7 +129,7 @@ impl FileResourceStore {
     /// Retains exact in-memory bytes with the same immutable identity and durability as file captures.
     ///
     /// # Errors
-    /// Returns invalid media metadata, existing-content corruption, or storage failure.
+    /// Returns invalid media metadata or storage failure.
     pub async fn retain_bytes(
         &self,
         bytes: Arc<[u8]>,
@@ -130,15 +172,17 @@ impl FileResourceStore {
         .await?
     }
 
-    pub(crate) async fn verified_file(
+    pub(crate) async fn open_file(
         &self,
         reference: ResourceReference,
         cancellation: CancellationToken,
     ) -> Result<File, ResourceReadError> {
         let root = self.root.clone();
         tokio::task::spawn_blocking(move || {
-            let path = resource_path(&root, &reference)?;
-            open_verified_file(&path, &reference, &cancellation)
+            if cancellation.is_cancelled() {
+                return Err(ResourceStoreError::Cancelled);
+            }
+            open_resource_file(&root, &reference)
         })
         .await
         .map_err(|error| unavailable(error.into()))?
@@ -182,7 +226,7 @@ fn retention_failure(error: ResourceStoreError) -> any_agent::tool::opaque::Tool
 
 /// Maps a local disk failure while staging or retaining bytes to the typed storage category.
 ///
-/// The remote archive stages the transfer locally before it content-addresses it, so a local write or
+/// The remote archive stages the transfer locally before it publishes the resource, so a local write or
 /// flush failure has to reach core as the same typed storage fact a local capture failure does; a
 /// remote *transfer* failure stays a plain tool error because it is not a storage fault.
 fn retention_io_fault(error: std::io::Error) -> any_agent::tool::opaque::ToolError {
@@ -204,14 +248,20 @@ impl ResourceReader for FileResourceStore {
         if cancellation.is_cancelled() {
             return Err(ResourceReadError::Cancelled);
         }
-        let path = resource_path(&self.root, &reference).map_err(unavailable)?;
-        let bytes = tokio::fs::read(&path)
-            .await
-            .map_err(|source| unavailable(ResourceStoreError::Io { path, source }))?;
-        if cancellation.is_cancelled() {
-            return Err(ResourceReadError::Cancelled);
+        let len = reference.byte_len();
+        let file = self.open_file(reference, cancellation.clone()).await?;
+        let mut reader = tokio::fs::File::from_std(file).take(len.saturating_add(1));
+        let mut bytes = Vec::new();
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(ResourceReadError::Cancelled),
+            result = reader.read_to_end(&mut bytes) => {
+                result.map_err(|error| unavailable(ResourceStoreError::Read(error)))?;
+            }
         }
-        reference.verify(&bytes)?;
+        if bytes.len() as u64 != len {
+            return Err(any_agent::context::ResourceError::LengthMismatch.into());
+        }
         Ok(Arc::from(bytes))
     }
 
@@ -221,17 +271,14 @@ impl ResourceReader for FileResourceStore {
         cancellation: CancellationToken,
     ) -> Result<VerifiedSource, ResourceReadError> {
         let file = self
-            .verified_file(reference.clone(), cancellation.clone())
+            .open_file(reference.clone(), cancellation.clone())
             .await?;
         if cancellation.is_cancelled() {
             return Err(ResourceReadError::Cancelled);
         }
-        // Stream the handle that was verified. A rename or replacement of its directory entry
-        // cannot redirect the reader, and published objects are never modified by the store.
-        Ok(VerifiedSource::from_verified_reader(
-            reference,
-            tokio::fs::File::from_std(file),
-        ))
+        // A replacement of the directory entry cannot redirect this open handle.
+        let reader = tokio::fs::File::from_std(file).take(reference.byte_len());
+        Ok(VerifiedSource::from_verified_reader(reference, reader))
     }
 }
 
@@ -310,7 +357,6 @@ fn retain_input(
     #[cfg(not(windows))]
     let native_root = root;
     let mut temporary = tempfile::NamedTempFile::new_in(native_root).map_err(store_error)?;
-    let mut digest = Sha256::new();
     let mut length = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
     loop {
@@ -340,36 +386,16 @@ fn retain_input(
             return Err(ResourceStoreError::TooLarge { limit });
         }
         temporary.write_all(&buffer[..count]).map_err(store_error)?;
-        digest.update(&buffer[..count]);
     }
-    let hash = hex::encode(digest.finalize());
-    let reference = ResourceReference::new(
-        format!("{ID_PREFIX}{hash}"),
-        format!("sha256:{hash}"),
-        length,
-        media_type,
-    )?;
+    let reference = ResourceReference::new(new_resource_id(), length, media_type)?;
     temporary.as_file().sync_all().map_err(store_error)?;
-    let destination = resource_path(root, &reference)?;
-    #[cfg(windows)]
-    let native_destination = resource_path(native_root, &reference)?;
-    #[cfg(windows)]
-    let native_destination = native_destination.as_path();
-    #[cfg(not(windows))]
-    let native_destination = destination.as_path();
-    match temporary.persist_noclobber(native_destination) {
-        Ok(_) => {}
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            // Preserve a conflicting object for diagnosis. Never overwrite historical bytes.
-            verify_file(&destination, &reference)?;
-        }
-        Err(error) => {
-            return Err(ResourceStoreError::Io {
-                path: destination,
-                source: error.error,
-            });
-        }
-    }
+    let key = resource_key(reference.id())?;
+    temporary
+        .persist_noclobber(native_root.join(key))
+        .map_err(|error| ResourceStoreError::Io {
+            path: root.join(key),
+            source: error.error,
+        })?;
     #[cfg(unix)]
     sync_resource_directory(root)?;
     Ok(reference)
@@ -378,7 +404,7 @@ fn retain_input(
 /// Publish each newly created directory entry before creating its children. A retry or concurrent
 /// creator may find the last directory before its parent sync finished, so confirm that entry too.
 /// Existing ancestors beyond this boundary belong to their creator, not every retained object.
-fn prepare_resource_directory(root: &Path) -> Result<(), ResourceStoreError> {
+pub(crate) fn prepare_resource_directory(root: &Path) -> Result<(), ResourceStoreError> {
     let mut missing = Vec::new();
     #[cfg(unix)]
     let mut existing = Path::new(".");
@@ -455,7 +481,7 @@ fn sync_resource_directory_parent(directory: &Path) -> Result<(), ResourceStoreE
 }
 
 #[cfg(unix)]
-fn sync_resource_directory(directory: &Path) -> Result<(), ResourceStoreError> {
+pub(crate) fn sync_resource_directory(directory: &Path) -> Result<(), ResourceStoreError> {
     File::open(directory)
         .and_then(|handle| handle.sync_all())
         .map_err(|source| ResourceStoreError::Io {
@@ -469,23 +495,13 @@ fn resource_path(
     reference: &ResourceReference,
 ) -> Result<PathBuf, ResourceStoreError> {
     reference.validate()?;
-    let hash = reference
-        .id()
-        .strip_prefix(ID_PREFIX)
-        .ok_or(ResourceStoreError::Identity)?;
-    if hash.len() != 64
-        || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-        || reference.content_digest() != format!("sha256:{hash}")
-    {
-        return Err(ResourceStoreError::Identity);
-    }
-    let path = root.join(hash);
+    let path = root.join(resource_key(reference.id())?);
     ensure_no_links(&path)?;
     Ok(path)
 }
 
 /// Reliable resources never traverse a link, including an already existing object with valid bytes.
-fn ensure_no_links(path: &Path) -> Result<(), ResourceStoreError> {
+pub(crate) fn ensure_no_links(path: &Path) -> Result<(), ResourceStoreError> {
     for entry in path.ancestors() {
         if entry.as_os_str().is_empty() {
             continue;
@@ -510,59 +526,29 @@ fn ensure_no_links(path: &Path) -> Result<(), ResourceStoreError> {
     Ok(())
 }
 
-fn verify_file(path: &Path, reference: &ResourceReference) -> Result<(), ResourceStoreError> {
-    open_verified_file(path, reference, &CancellationToken::new()).map(drop)
-}
-
-fn open_verified_file(
-    path: &Path,
+pub(crate) fn open_resource_file(
+    root: &Path,
     reference: &ResourceReference,
-    cancellation: &CancellationToken,
 ) -> Result<File, ResourceStoreError> {
+    let path = resource_path(root, reference)?;
     let io_error = |source| ResourceStoreError::Io {
-        path: path.to_owned(),
+        path: path.clone(),
         source,
     };
-    if cancellation.is_cancelled() {
-        return Err(ResourceStoreError::Cancelled);
-    }
-    if !std::fs::symlink_metadata(path).map_err(io_error)?.is_file() {
-        return Err(ResourceStoreError::NotFile(path.to_owned()));
-    }
-    let mut input = File::open(path).map_err(io_error)?;
-    let metadata = input.metadata().map_err(io_error)?;
-    if !metadata.is_file() || metadata.len() != reference.byte_len() {
-        return Err(ResourceStoreError::Integrity(
-            any_agent::context::ResourceError::ContentMismatch,
-        ));
-    }
-    let mut digest = Sha256::new();
-    let mut length = 0_u64;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        if cancellation.is_cancelled() {
-            return Err(ResourceStoreError::Cancelled);
-        }
-        let count = input.read(&mut buffer).map_err(io_error)?;
-        if count == 0 {
-            break;
-        }
-        length = length
-            .checked_add(count as u64)
-            .filter(|length| *length <= reference.byte_len())
-            .ok_or(ResourceStoreError::Integrity(
-                any_agent::context::ResourceError::ContentMismatch,
-            ))?;
-        digest.update(&buffer[..count]);
-    }
-    if length != reference.byte_len()
-        || format!("sha256:{}", hex::encode(digest.finalize())) != reference.content_digest()
+    if !std::fs::symlink_metadata(&path)
+        .map_err(io_error)?
+        .is_file()
     {
-        return Err(ResourceStoreError::Integrity(
-            any_agent::context::ResourceError::ContentMismatch,
-        ));
+        return Err(ResourceStoreError::NotFile(path));
     }
-    input.seek(SeekFrom::Start(0)).map_err(io_error)?;
+    let input = File::open(&path).map_err(io_error)?;
+    let metadata = input.metadata().map_err(io_error)?;
+    if !metadata.is_file() {
+        return Err(ResourceStoreError::NotFile(path));
+    }
+    if metadata.len() != reference.byte_len() {
+        return Err(any_agent::context::ResourceError::LengthMismatch.into());
+    }
     Ok(input)
 }
 
@@ -572,8 +558,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn verified_stream_reads_the_open_archive_even_after_path_replacement()
-    -> anyhow::Result<()> {
+    async fn stream_reads_the_open_archive_even_after_path_replacement() -> anyhow::Result<()> {
         use tokio::io::AsyncReadExt;
 
         let directory = tempfile::tempdir()?;
@@ -587,7 +572,7 @@ mod tests {
             .await?;
         let path = resource_path(&store.root, &reference)?;
         let replacement = directory.path().join("replacement");
-        std::fs::write(&replacement, vec![7; original.len()])?;
+        std::fs::write(&replacement, b"truncated")?;
         std::fs::rename(replacement, path)?;
 
         let mut output = Vec::new();
@@ -601,7 +586,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn new_resource_directories_retry_without_overwriting_and_share_concurrent_bytes()
+    async fn new_resource_directories_retry_without_overwriting_and_retain_distinct_objects()
     -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let parent = directory.path().join("session");
@@ -625,7 +610,7 @@ mod tests {
             other.retain_bytes(bytes.clone(), "text/plain"),
         );
         let reference = first?;
-        assert_eq!(reference, second?);
+        assert_ne!(reference.id(), second?.id());
         assert_eq!(
             store
                 .read(reference, CancellationToken::new())
@@ -633,7 +618,7 @@ mod tests {
                 .as_ref(),
             bytes.as_ref()
         );
-        assert_eq!(std::fs::read_dir(root)?.count(), 1);
+        assert_eq!(std::fs::read_dir(root)?.count(), 2);
         Ok(())
     }
 

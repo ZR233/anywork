@@ -1,19 +1,20 @@
 //! Drive the projection from committed Thread and storage progress.
 
 use super::directory;
-use super::live_owner::{HandoffMode, LiveOwner, PendingHandoff};
+use super::live_owner::{DisplayInputs, HandoffMode, LiveOwner, PendingHandoff};
 use super::registry::ObservationServices;
 use super::slot::ObservationSlot;
-use crate::studio::runtime::statistics::{AgentStatisticsEvent, AgentStatisticsSubscription};
+use crate::studio::runtime::statistics::{ThreadStatisticsFrame, ThreadStatisticsObservation};
 use crate::studio::storage::thread_writer::HistoryChannel;
 use crate::{ThreadRuntimeLiveUsage, ThreadRuntimeUsageState};
 use any_agent::thread::{
     AgentHost, AttemptStatus, ExecutionPhase, HistoryExport, ThreadLifecycle, ThreadSnapshot,
+    ToolCleanupFailure,
 };
 use anyhow::{Context, Result};
 use pl_studio_statistics::AgentStatisticsSnapshot;
 use std::sync::Arc;
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::sync::{Notify, watch};
 
 /// Agent 快照的前台状态 → 线程实时用量。差分只在唯一统计服务里做一次；这里只确认前台
 /// attempt 仍是 Core 当前运行的 attempt，再原样映射区间速率、上下文与观测序号。
@@ -59,6 +60,14 @@ pub(in crate::studio::runtime) struct Progress {
 }
 
 pub(super) struct WorkerState {
+    #[cfg(test)]
+    pub(super) projection_passes: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(super) display_passes: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(super) fail_terminal_display: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(super) terminal_display_failures: std::sync::atomic::AtomicUsize,
     /// Frozen at observer installation, before any asynchronous history preparation can finish late.
     pub(super) native_directory: Option<crate::studio::product_event_bus::NativeAgentObservation>,
     pub(super) deletion: tokio_util::sync::CancellationToken,
@@ -68,6 +77,8 @@ pub(super) struct WorkerState {
     >,
     pub(super) progress: watch::Sender<Progress>,
     pub(super) retry: Notify,
+    pub(super) display_request: watch::Sender<u64>,
+    pub(super) display_failure: watch::Sender<Option<(u64, Arc<anyhow::Error>)>>,
     /// The Thread's reliable admission channel, shared with its history writer.
     ///
     /// An explicit synchronization asks the writer that took the projection's handoff how far
@@ -94,6 +105,35 @@ fn product_revision(
     )
 }
 
+#[derive(Default)]
+struct CleanupSources {
+    tools: Vec<ToolCleanupFailure>,
+    model: Option<Arc<any_agent::model::ModelError>>,
+}
+
+impl CleanupSources {
+    fn update(&mut self, snapshot: &ThreadSnapshot) -> bool {
+        let tools = &snapshot.tool_cleanup.failures;
+        let model = snapshot.runtime_bundle.model_cleanup_failure.as_ref();
+        let same_model = match (&self.model, model) {
+            (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_model
+            && self.tools.len() == tools.len()
+            && self.tools.iter().zip(tools).all(|(previous, current)| {
+                previous.tool_id == current.tool_id && Arc::ptr_eq(&previous.error, &current.error)
+            })
+        {
+            return false;
+        }
+        self.tools.clone_from(tools);
+        self.model = model.cloned();
+        true
+    }
+}
+
 pub(super) async fn run(
     projector: ObservationServices,
     id: String,
@@ -101,22 +141,20 @@ pub(super) async fn run(
     state: Arc<WorkerState>,
     recovered_through: u64,
     slot: Arc<ObservationSlot>,
-    mut catalogs: broadcast::Receiver<()>,
 ) {
     use futures::FutureExt;
     let mut updates = thread.subscribe();
     // 实时用量只来自唯一统计服务的 Agent 快照（它拥有每个 Native 执行的低层转发任务）；
     // 目录暂不认识该 thread 或服务已关闭时没有实时用量，不阻塞投影。
-    let mut agent_statistics: Option<AgentStatisticsSubscription> = None;
-    let mut statistics: Option<Arc<AgentStatisticsSnapshot>> = None;
+    let mut agent_statistics: Option<ThreadStatisticsObservation> = None;
+    let mut statistics: Option<ThreadStatisticsFrame> = None;
     let mut statistics_closed = false;
     let mut handoff = state.channel.subscribe();
-    let mut persistence = projector.store.thread_persistence().subscribe();
-    let mut usage = projector.store.calls().subscribe_materials();
-    let mut settings = projector.settings_updates.clone();
-    settings.borrow_and_update();
-    let mut settings_open = true;
-    let mut current = thread.snapshot();
+    let mut display_requests = state.display_request.subscribe();
+    let mut current = updates
+        .next_shared()
+        .await
+        .expect("a new Thread subscription has a baseline");
     let continuous = state.observed_before_execution;
     let mut worker = ProjectionWorker {
         services: projector,
@@ -133,59 +171,22 @@ pub(super) async fn run(
     // follow that identity as well as committed facts, but not pay for preview-only publications.
     // The live projection still follows every owner snapshot through the same single publisher.
     let mut projected = None;
+    let mut cleanup_sources = CleanupSources::default();
+    let cleanup_id = format!("tool-cleanup:{}", worker.id);
+    let mut cleanup_initialized = false;
     loop {
-        let usage_version = usage.borrow_and_update().versions.costs;
-        let issue_id = format!("tool-cleanup:{}", worker.id);
-        let issue = (!current.tool_cleanup.failures.is_empty()
-            || current.runtime_bundle.model_cleanup_failure.is_some())
-        .then(|| crate::studio::StudioRecoveryIssue {
-            id: issue_id.clone(),
-            scope: crate::studio::StudioRecoveryIssueScope::Thread,
-            category: crate::studio::StudioRecoveryIssueCategory::ToolCatalog,
-            impact: crate::studio::StudioRecoveryImpact::Advisory,
-            action: crate::studio::StudioRecoveryIssueAction::Retry,
-            workspace_id: None,
-            thread_id: Some(worker.id.clone()),
-            worktree: None,
-            message: current
-                .tool_cleanup
-                .failures
-                .iter()
-                .map(|failure| format!("{}: {}", failure.tool_id, failure.error))
-                .chain(
-                    current
-                        .runtime_bundle
-                        .model_cleanup_failure
-                        .iter()
-                        .map(|error| format!("Model session: {error}")),
-                )
-                .collect::<Vec<_>>()
-                .join("; "),
-        });
-        worker.services.recovery.update_if_current(
-            &issue_id,
-            issue,
-            || {
-                worker
-                    .services
-                    .session_of(&worker.id)
-                    .and_then(|session| session.observed_thread(&worker.id))
-                    .is_some_and(|thread| thread.same_instance(&worker.thread))
-            },
-            |issues| {
-                worker.services.events.emit_recovery_state(issues);
-            },
-        );
+        #[cfg(test)]
+        worker
+            .state
+            .projection_passes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if cleanup_sources.update(&current) || !cleanup_initialized {
+            worker.publish_cleanup(&cleanup_id, &cleanup_sources);
+            cleanup_initialized = true;
+        }
         let revision = product_revision(&current);
         let products = projected.as_ref() != Some(&revision);
-        // Read the coordinator's newest typed facts before publishing: a storage change is a fact
-        // this pass has to carry, exactly like a commit or a preview it also projects.
-        let detail = persistence
-            .borrow_and_update()
-            .threads
-            .iter()
-            .find(|detail| detail.thread_id == worker.id)
-            .cloned();
+        let history = handoff.borrow_and_update().clone();
         // The projection stays isolated behind `catch_unwind`, so a panicking projection is
         // still reported as an error instead of taking down the observation worker.
         // A closed physical owner hands its final Current to the independent JSON writer before
@@ -208,12 +209,7 @@ pub(super) async fn run(
             None
         };
         if agent_statistics.is_none() && !statistics_closed {
-            match worker
-                .services
-                .statistics
-                .subscribe_thread(&worker.id)
-                .await
-            {
+            match worker.services.statistics.observe_thread(&worker.id) {
                 Ok(Some(subscription)) => agent_statistics = Some(subscription),
                 Ok(None) => {}
                 Err(crate::studio::runtime::statistics::StatisticsQueryError::Closed) => {
@@ -228,18 +224,21 @@ pub(super) async fn run(
                 }
             }
         }
-        let live_usage = statistics
+        let rate = statistics
             .as_ref()
-            .and_then(|statistics| live_usage(&current, statistics));
-        let mut result = std::panic::AssertUnwindSafe(worker.project(
-            &current,
-            products,
-            detail.as_ref(),
-            live_usage.as_ref(),
-        ))
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("Thread product projection panicked")));
+            .and_then(|statistics| live_usage(&current, &statistics.statistics));
+        let display = DisplayInputs {
+            history: &history,
+            committed_usage: statistics.as_ref().and_then(|frame| frame.usage.as_ref()),
+            incomplete_usage: statistics.as_ref().is_some_and(|frame| {
+                frame.statistics.health.read_failed || frame.statistics.health.statistics_gap
+            }),
+            live_usage: rate.as_ref(),
+        };
+        let mut result = std::panic::AssertUnwindSafe(worker.project(&current, products, &display))
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("Thread product projection panicked")));
         if current.lifecycle == ThreadLifecycle::Closed
             && current_close.is_none()
             && let Some(live) = worker.live.as_ref()
@@ -364,15 +363,10 @@ pub(super) async fn run(
                 // Archive faults do not revoke the original Current publisher. Its latest RAM
                 // preview and State keep following this physical owner without a history read.
                 if let Some(live) = worker.live.as_mut() {
-                    if let Err(current_error) = live
-                        .stream(&current, detail.as_ref(), live_usage.as_ref())
-                        .await
-                    {
-                        worker.state.progress.send_modify(|progress| {
-                            progress.error = Some(Arc::new(current_error));
-                        });
-                    }
-                    live.observe_storage(&current, detail.as_ref());
+                    live.publish_display(&current, &display);
+                    live.retained
+                        .projection
+                        .confirm_sources(history.committed_sequence);
                 }
                 worker.continuous = false;
                 worker.live_floor = worker.live_floor.max(current.commit_sequence);
@@ -391,81 +385,77 @@ pub(super) async fn run(
                 () = worker.state.retry.notified() => {}
                 _ = handoff.changed() => {}
             }
-            current = worker.thread.snapshot();
+            current = worker.thread.snapshot_shared();
             continue;
         }
-        tokio::select! {
-            () = worker.state.retry.notified() => current = worker.thread.snapshot(),
-            // A handoff the writer is waiting for may be the only reason this worker still has work
-            // to do; re-run the projection so a deferred admission is taken over and saved.
-            _ = handoff.changed() => current = worker.thread.snapshot(),
-            // A typed storage change with no owner frame still has to reach subscribers; re-run the
-            // pass so the owner republishes the state it just read.
-            _ = persistence.changed() => current = worker.thread.snapshot(),
-            Ok(()) = async { usage.wait_for(|progress| progress.versions.costs != usage_version).await.map(|_| ()) } => current = worker.thread.snapshot(),
-            changed = settings.changed(), if settings_open => {
-                settings_open = changed.is_ok();
-                settings.borrow_and_update();
-                current = worker.thread.snapshot();
-            }
-            // Availability may change with no core publication or business
-            // commit. The same owner reprojects against the new catalog.
-            change = catalogs.recv(), if !catalogs.is_closed() => {
-                match change {
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                        current = worker.thread.snapshot();
-                    }
-                    Err(broadcast::error::RecvError::Closed) => {}
+        loop {
+            tokio::select! {
+                () = worker.state.retry.notified() => {
+                    current = worker.thread.snapshot_shared();
+                    break;
                 }
-            }
-            event = async {
-                let subscription = agent_statistics.as_mut()?;
-                Some(subscription.next().await)
-            }, if agent_statistics.is_some() => {
-                match event {
-                    Some(Ok(Some(AgentStatisticsEvent::Snapshot(snapshot)))) => {
-                        statistics = Some(snapshot);
+                _ = display_requests.changed() => {}
+                // The writer can need this owner to take over a deferred admission even when
+                // Core has not published a new frame.
+                _ = handoff.changed() => {
+                    current = worker.thread.snapshot_shared();
+                    break;
+                }
+                () = async {
+                    match worker.live.as_mut() {
+                        Some(live) => live.model_changed().await,
+                        None => std::future::pending::<()>().await,
                     }
-                    Some(Ok(Some(AgentStatisticsEvent::Deleted { .. })))
-                    | Some(Ok(None))
-                    | None => {
-                        // Agent 已永久删除或流结束：释放订阅，目录会继续给出 NotFound。
+                } => {}
+                event = async { agent_statistics.as_mut()?.next().await }, if agent_statistics.is_some() => {
+                    statistics = event;
+                    if statistics.is_none() {
                         agent_statistics = None;
-                        statistics = None;
-                    }
-                    Some(Err(error)) => {
-                        tracing::debug!(
-                            %error,
-                            thread = %worker.id,
-                            "agent statistics subscription failed"
-                        );
-                        agent_statistics = None;
-                        statistics = None;
+                        statistics_closed = true;
                     }
                 }
-                current = worker.thread.snapshot();
+                update = updates.next_shared() => {
+                    if let Some(snapshot) = update {
+                        current = snapshot;
+                    } else {
+                        // The final Closed snapshot can outlive the subscription. Process it on
+                        // the reliable path so Current and History still finish on close.
+                        let final_snapshot = worker.thread.snapshot_shared();
+                        if final_snapshot.lifecycle == ThreadLifecycle::Closed {
+                            current = final_snapshot;
+                            break;
+                        }
+                        worker.continuous = false;
+                        worker.live_floor = worker.live_floor.max(final_snapshot.commit_sequence);
+                        worker.state.reconciliation_through.fetch_max(worker.live_floor, std::sync::atomic::Ordering::AcqRel);
+                        worker.state.progress.send_modify(|progress| progress.error = Some(Arc::new(anyhow::anyhow!("Thread subscription ended before its final projection"))));
+                        tokio::select! {
+                            () = worker.state.retry.notified() => {}
+                            _ = handoff.changed() => {}
+                        }
+                        current = worker.thread.snapshot_shared();
+                    }
+                    break;
+                }
             }
-            update = updates.next() => match update {
-                Some(snapshot) => current = snapshot,
-                None => {
-                    let final_snapshot = worker.thread.snapshot();
-                    if final_snapshot.lifecycle == ThreadLifecycle::Closed {
-                        // Physical close can retire the subscription before this consumer takes
-                        // its last update. The original owner still retains its final snapshot;
-                        // process that real Closed state and complete Current/History shutdown.
-                        current = final_snapshot;
-                        continue;
-                    }
-                    worker.continuous = false;
-                    worker.live_floor = worker.live_floor.max(worker.thread.snapshot().commit_sequence);
-                    worker.state.reconciliation_through.fetch_max(worker.live_floor, std::sync::atomic::Ordering::AcqRel);
-                    worker.state.progress.send_modify(|progress| progress.error = Some(Arc::new(anyhow::anyhow!("Thread subscription ended before its final projection"))));
-                    tokio::select! {
-                        () = worker.state.retry.notified() => {}
-                        _ = handoff.changed() => {}
-                    }
-                    current = worker.thread.snapshot();
-                }
+
+            // Display-only inputs use the last accepted owner frame. Do not acknowledge a
+            // pending change on the History channel, or replace a reliable pass with this one.
+            if let Some(live) = worker.live.as_mut() {
+                let history = handoff.borrow().clone();
+                let live_usage = statistics
+                    .as_ref()
+                    .and_then(|statistics| live_usage(&current, &statistics.statistics));
+                let display = DisplayInputs {
+                    history: &history,
+                    committed_usage: statistics.as_ref().and_then(|frame| frame.usage.as_ref()),
+                    incomplete_usage: statistics.as_ref().is_some_and(|frame| {
+                        frame.statistics.health.read_failed
+                            || frame.statistics.health.statistics_gap
+                    }),
+                    live_usage: live_usage.as_ref(),
+                };
+                live.publish_display(&current, &display);
             }
         }
     }
@@ -580,6 +570,41 @@ async fn product_association(services: &ObservationServices, id: &str) -> Result
 // The worker carries the projection owner, its feed and the product watermark across one projection;
 // splitting them into a context struct would only hide the same state behind one more indirection.
 impl ProjectionWorker {
+    fn publish_cleanup(&self, issue_id: &str, sources: &CleanupSources) {
+        let issue = (!sources.tools.is_empty() || sources.model.is_some()).then(|| {
+            crate::studio::StudioRecoveryIssue {
+                id: issue_id.to_owned(),
+                scope: crate::studio::StudioRecoveryIssueScope::Thread,
+                category: crate::studio::StudioRecoveryIssueCategory::ToolCatalog,
+                impact: crate::studio::StudioRecoveryImpact::Advisory,
+                action: crate::studio::StudioRecoveryIssueAction::Retry,
+                workspace_id: None,
+                thread_id: Some(self.id.clone()),
+                worktree: None,
+                message: sources
+                    .tools
+                    .iter()
+                    .map(|failure| format!("{}: {}", failure.tool_id, failure.error))
+                    .chain(
+                        sources
+                            .model
+                            .iter()
+                            .map(|error| format!("Model session: {error}")),
+                    )
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            }
+        });
+        self.services
+            .recovery
+            .update_if_current(issue_id, issue, || {
+                self.services
+                    .session_of(&self.id)
+                    .and_then(|session| session.observed_thread(&self.id))
+                    .is_some_and(|thread| thread.same_instance(&self.thread))
+            });
+    }
+
     /// Takes over every admitted fact this projection owner has not folded yet, projects the current
     /// streaming overlay and, when `products` is set, the product directory and billing facts they
     /// imply.
@@ -597,8 +622,7 @@ impl ProjectionWorker {
         &mut self,
         snapshot: &ThreadSnapshot,
         products: bool,
-        persistence: Option<&crate::ThreadPersistenceSnapshot>,
-        live_usage: Option<&crate::ThreadRuntimeLiveUsage>,
+        display: &DisplayInputs<'_>,
     ) -> Result<()> {
         let Self {
             services,
@@ -620,23 +644,13 @@ impl ProjectionWorker {
         if live.is_none() {
             let product = product_association(services, id).await?;
             *live = Some(
-                LiveOwner::open(
-                    services,
-                    thread,
-                    snapshot,
-                    product,
-                    Arc::clone(slot),
-                    state.clone(),
-                    persistence,
-                )
-                .await?,
+                LiveOwner::open(services, thread, product, Arc::clone(slot), state.clone()).await?,
             );
         }
         let live = live
             .as_mut()
             .expect("live projection owner was just installed");
-        live.stream(snapshot, persistence, live_usage).await?;
-        live.observe_storage(snapshot, persistence);
+        live.publish_display(snapshot, display);
         live.first_send &= *continuous;
         // The projection owner is the single producer of realtime content: it folds every admitted
         // fact exactly once, publishes it into the shared session and broadcasts the typed change,
@@ -688,7 +702,7 @@ impl ProjectionWorker {
             if let Some(mode) = retained_mode {
                 // Same batch, same mode: no re-seed, no re-fold, no re-projection and no
                 // re-decided delivery — only the report preparation and the handoff are retried.
-                let _parent_report = live.finish_pending(services, snapshot).await?;
+                live.finish_pending(services, snapshot).await?;
                 if mode == HandoffMode::Live {
                     newest_commit_at = newest_commit_at.max(write.effect.committed_at);
                 }
@@ -698,19 +712,22 @@ impl ProjectionWorker {
             if sequence <= recovered_through {
                 // A fact the owner committed before this projection existed: it is already part of
                 // the snapshot the projection was seeded from, so it is folded for durability only.
-                live.prepare_behind(services, &write, snapshot).await?;
+                live.advance(services, &write, snapshot, HandoffMode::Behind)
+                    .await?;
                 transfer_terminal(services, state).await?;
                 continue;
             }
-            live.advance(services, &write, snapshot).await?;
+            live.advance(services, &write, snapshot, HandoffMode::Live)
+                .await?;
             newest_commit_at = newest_commit_at.max(write.effect.committed_at);
             transfer_terminal(services, state).await?;
         }
-        // Streaming previews change without a commit and belong to the same publisher.
-        live.stream(snapshot, persistence, live_usage).await?;
-        // The typed storage state is one owner fact: it is republished here whether this pass was
-        // triggered by a commit, a preview or the coordinator's own typed status changing.
-        live.observe_storage(snapshot, persistence);
+        live.retained
+            .projection
+            .confirm_sources(display.history.committed_sequence);
+        if live.terminal_display_is_dirty() {
+            live.publish_display(snapshot, display);
+        }
         if !products {
             return Ok(());
         }

@@ -1,7 +1,7 @@
 //! Per-Thread reliable owner of independent immutable History exports.
 //!
 //! The original projection freezes each product event once. This queue retains the exact export
-//! and candidate across admission, writing, cancellation and retry. The writer appends schema-26
+//! and candidate across admission, writing, cancellation and retry. The writer appends schema-27
 //! events and bodies; it neither captures, saves nor acknowledges Current.
 
 use crate::ExecutionItem;
@@ -31,7 +31,6 @@ use crate::studio::storage::sqlite_util::is_retryable_write;
 use crate::studio::thread_projection::PreparedEffect;
 
 pub(crate) mod batch;
-pub(in crate::studio) use batch::CommittedBatch;
 
 #[cfg(feature = "benchmarks")]
 pub(crate) mod benchmark;
@@ -47,8 +46,8 @@ mod sink;
 
 use channel::*;
 pub(crate) use channel::{
-    HistoryChannel, PendingProjectionRetention, ProjectionRetention, ProjectionTransfer,
-    ReviewDeliveryRetention,
+    HistoryChannel, HistoryStatus, PendingProjectionRetention, ProjectionRetention,
+    ProjectionTransfer, ReviewDeliveryRetention,
 };
 use order_index::{ExecutionIndexBudgetFull, OrderIndexState};
 pub(in crate::studio) use order_index::{ExecutionMaterialization, RuntimeOrderIndex};

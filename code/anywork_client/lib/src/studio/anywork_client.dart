@@ -23,7 +23,6 @@ import 'commands/settings_commands.dart';
 import 'commands/thread_commands.dart';
 import 'commands/command_lane.dart';
 import '../modes/domain/mode_editor_owner.dart';
-import 'agent_directory_queries.dart';
 import 'stores/project_store.dart';
 import 'stores/settings_store.dart';
 import 'stores/selection_store.dart';
@@ -40,7 +39,8 @@ import 'stores/bots_store.dart';
 import 'stores/bots_send_store.dart';
 import 'stores/child_interaction_store.dart';
 import 'update_client.dart';
-import 'stores/domain_sync.dart' show typedCommandFailure;
+import 'stores/canonical_clock.dart';
+import 'stores/domain_sync.dart' show DomainSyncStatus, typedCommandFailure;
 
 /// Application-instance owner. Providers borrow read models; navigation and exit
 /// change resource demand explicitly. No state is shared with another client.
@@ -92,6 +92,7 @@ class AnyworkClient {
     _scope.observe(
       conversationOwner.visibleThreadId.watch(_onVisibleThreadMirror),
     );
+    _scope.observe(_visibleMcpThread.watch(_onThreadMcpVisibleMirror));
     drafts = DraftsRepositoryImpl(
       DraftsDependencies(
         mutations: mutations,
@@ -107,6 +108,7 @@ class AnyworkClient {
         acpSessions: _acpSessions,
         directory: threadDirectory,
         accountSummaries: _accountDomains?.accounts.state,
+        acp: _accountDomains?.acp,
         selectCreatedThread: (workspaceId, threadId) => selection.selectThread(
           workspaceId: workspaceId,
           threadId: threadId,
@@ -491,9 +493,6 @@ class AnyworkClient {
   final Completer<void> _acpReadClosed = Completer<void>();
   String? _runtimeOwnerEpoch;
   BridgeTopicLeaseBundle? _applicationTopics;
-  BridgeTopicLeaseBundle? _selectionTopics;
-  ClientScope? _selectionTopicResources;
-  String? _selectionTopicKey;
   Future<void>? _bootstrapping;
   Future<void>? _bootstrapJoin;
   Future<CloseReport>? _closing;
@@ -517,13 +516,67 @@ class AnyworkClient {
     ],
   ).unresolved;
 
+  final _sessionAgents =
+      <String, LatestValue<CanonicalClockState<AgentDirectoryState>>>{};
+  final _sessionAgentRegistrations = LatestValue<int>(0);
+
+  ValueObservation<int> get sessionAgentRegistrations =>
+      _sessionAgentRegistrations;
+
+  ValueObservation<CanonicalClockState<AgentDirectoryState>>?
+  sessionAgentSource(String sessionId) => _sessionAgents[sessionId];
+
+  void admitSessionAgents(String sessionId) {
+    if (_sessionAgents.containsKey(sessionId)) return;
+    _sessionAgents[sessionId] = LatestValue(
+      const CanonicalClockState<AgentDirectoryState>(),
+    );
+    _sessionAgentRegistrations.publish(_sessionAgentRegistrations.value + 1);
+  }
+
+  AgentDirectoryState? existingSessionAgents(String sessionId) =>
+      _sessionAgents[sessionId]?.value.value;
+
+  StudioAgentView? observedAgent(String threadId) {
+    for (final source in _sessionAgents.values) {
+      for (final agent
+          in source.value.value?.values ?? const <StudioAgentView>[]) {
+        if (agent.threadId == threadId) return agent;
+      }
+    }
+    return project.state.agents?.values
+        .where((agent) => agent.threadId == threadId)
+        .firstOrNull;
+  }
+
+  void applySessionAgents(String sessionId, AgentDirectoryState state) {
+    final source = _sessionAgents[sessionId];
+    if (source == null) return;
+    final next = source.value.applyRevision(state, state.revision);
+    if (next != source.value) source.publish(next);
+  }
+
+  void applySessionAgentsTransport(String sessionId, DomainSyncStatus sync) {
+    final source = _sessionAgents[sessionId];
+    if (source == null) return;
+    final next = source.value.withSync(sync);
+    if (next != source.value) source.publish(next);
+  }
+
+  void retireSessionAgents(String sessionId) {
+    final source = _sessionAgents.remove(sessionId);
+    if (source == null) return;
+    _sessionAgentRegistrations.publish(_sessionAgentRegistrations.value + 1);
+    source.close();
+  }
+
   McpStore? existingMcpCatalog(McpScope scope) =>
       scope is HostMcpScope ? mcp : _mcpCatalogs[scope];
   ThreadMcpStore? existingThreadMcp(String threadId) => _threadMcp[threadId];
   ThreadLspStore? existingThreadLsp(String threadId) => _threadLsp[threadId];
   SkillsStore? existingSkills(String workspaceId) => _skills[workspaceId];
-  SessionCostsStore? existingSessionCosts(String rootThreadId) =>
-      _sessionCosts[rootThreadId];
+  SessionCostsStore? existingSessionCosts(String sessionId) =>
+      _sessionCosts[sessionId];
   ChildInteractionStore? existingChildInteractions(String hostThreadId) =>
       _childInteractions[hostThreadId];
   Iterable<McpStore> get ownedMcpCatalogs =>
@@ -533,8 +586,6 @@ class AnyworkClient {
   Iterable<ThreadLspStore> get ownedThreadLsp =>
       List.unmodifiable(_threadLsp.values);
   Iterable<SkillsStore> get ownedSkills => List.unmodifiable(_skills.values);
-  Iterable<SessionCostsStore> get ownedSessionCosts =>
-      List.unmodifiable(_sessionCosts.values);
   Iterable<ChildInteractionStore> get ownedChildInteractions =>
       List.unmodifiable(_childInteractions.values);
   List<ProductTopic> get applicationTopics =>
@@ -556,16 +607,41 @@ class AnyworkClient {
     workspaceId,
     () => _mirror(() => SkillsStore(workspaceId)),
   );
-  SessionCostsStore sessionCosts(String rootThreadId) =>
-      _sessionCosts.putIfAbsent(
-        rootThreadId,
-        () => _mirror(() => SessionCostsStore(rootThreadId)),
-      );
+  SessionCostsStore sessionCosts(String sessionId) => _sessionCosts.putIfAbsent(
+    sessionId,
+    () => _mirror(() => SessionCostsStore(sessionId)),
+  );
+
+  void applySessionCosts(SessionCostsStateView state) {
+    final epoch = state.source?.ownerEpoch;
+    if (epoch != null &&
+        _runtimeOwnerEpoch != null &&
+        epoch != _runtimeOwnerEpoch) {
+      return;
+    }
+    _sessionCosts[state.sessionId]?.apply(state);
+  }
+
+  void retireSessionCosts(String sessionId) {
+    final owner = _sessionCosts.remove(sessionId);
+    if (owner == null) return;
+    owner.retire();
+  }
+
   ChildInteractionStore childInteractions(String hostThreadId) =>
       _childInteractions.putIfAbsent(
         hostThreadId,
         () => _mirror(() => ChildInteractionStore(hostThreadId)),
       );
+
+  // ---- 可见业务线程的 MCP 主题需求 ----
+  //
+  // Native 会话由会话可见镜像提交，ACP 等非 Native 页面由页面路由显式提交；
+  // 两者共用同一个租约，ACP 不借此伪装成 Native 会话。子任务待决交互的页面
+  // 份额仍只随 Native 可见镜像建立。
+  final LatestValue<String?> _visibleMcpThread = LatestValue<String?>(null);
+  String? _nativeVisibleThread;
+  String? _explicitMcpThread;
 
   // ---- 根可见子任务待决交互的页面主题需求 ----
   //
@@ -582,8 +658,32 @@ class AnyworkClient {
   ClientScope? _threadMcpPageResources;
 
   void _onVisibleThreadMirror(String? threadId) {
-    _onThreadMcpVisibleMirror(threadId);
+    _nativeVisibleThread = threadId;
+    _syncVisibleMcpThread();
     _onChildInteractionVisibleMirror(threadId);
+  }
+
+  /// 当前可见业务线程统一决定的 MCP 订阅目标。
+  String? get visibleMcpThreadId => _visibleMcpThread.value;
+
+  /// 只读观察；发布权留在本 Client 的唯一需求入口。
+  ValueObservation<String?> get visibleMcpThread => _visibleMcpThread;
+
+  /// 页面路由提交非 Native 可见业务线程（目前为 ACP）的 MCP 需求。
+  ///
+  /// 调用方必须让该值跟随真实可见业务线程：路由或后端未决时传 null，确认目录
+  /// 后才提交；离开会话页、转到设置或切换线程同样传 null 或新线程。
+  void setVisibleMcpThread(String? threadId) {
+    if (_closed || _explicitMcpThread == threadId) return;
+    _explicitMcpThread = threadId;
+    _syncVisibleMcpThread();
+  }
+
+  void _syncVisibleMcpThread() {
+    final next = _explicitMcpThread ?? _nativeVisibleThread;
+    if (next == _visibleMcpThread.value) return;
+    // 旧目标的释放与新目标的取得都在唯一入口内完成，避免两处各起一份 transport。
+    _visibleMcpThread.publish(next);
   }
 
   void _onThreadMcpVisibleMirror(String? threadId) {
@@ -613,7 +713,7 @@ class AnyworkClient {
       if (!identical(_threadMcpPageResources, resources)) return;
       _threadMcpPageLease = lease;
       final failure = resourceFailure.value;
-      if (failure?.owner == 'thread-mcp-page') {
+      if (failure?.owner == _threadMcpPageOwner(threadId)) {
         resourceFailure.publish(null);
       }
     } catch (error) {
@@ -622,12 +722,17 @@ class AnyworkClient {
         _threadMcpPageResources = null;
       }
       resourceFailure.publish(
-        _unresolvedResource('thread-mcp-page', error, resourceId: resourceId),
+        _unresolvedResource(
+          _threadMcpPageOwner(threadId),
+          error,
+          resourceId: resourceId,
+        ),
       );
     }
   }
 
   void _releaseThreadMcpPageDemand() {
+    final threadId = _threadMcpPageThread;
     _threadMcpPageThread = null;
     final lease = _threadMcpPageLease;
     _threadMcpPageLease = null;
@@ -635,8 +740,13 @@ class AnyworkClient {
     _threadMcpPageResources = null;
     resources?.requestClose();
     if (lease == null) return;
-    _releaseLease('thread-mcp-page', lease);
+    _releaseLease(_threadMcpPageOwner(threadId), lease);
   }
+
+  /// 每线程的失败归属标识：同一时刻只有一个页面需求，迟到的旧线程失败不会
+  /// 覆盖当前线程的恢复状态。
+  String _threadMcpPageOwner(String? threadId) =>
+      threadId == null ? 'thread-mcp-page' : 'thread-mcp-page:$threadId';
 
   void _retryThreadMcpPageDemand(String threadId) {
     if (_closed ||
@@ -754,12 +864,8 @@ class AnyworkClient {
   void retryResource(ProductTopic topic) {
     _ensureOpen();
     final selected = selection.state;
-    final selectedSession = threadDirectory
-        .observedThread(selected.selectedThreadId ?? '')
-        ?.sessionId;
     if (topic is SkillsTopic &&
-            topic.workspaceId == selected.selectedProjectId ||
-        topic is SessionCostsTopic && topic.rootThreadId == selectedSession) {
+        topic.workspaceId == selected.selectedProjectId) {
       // Admission may have failed before a topic owner existed. Retry logical
       // demand here rather than asking an observer to create that owner.
       _selectionChanged(selected);
@@ -769,7 +875,7 @@ class AnyworkClient {
       _retryChildInteractionPageDemand(topic.hostThreadId);
     }
     if (topic is ThreadMcpTopic &&
-        conversations.visibleThreadId.value == topic.threadId &&
+        _threadMcpPageThread == topic.threadId &&
         _threadMcpPageLease == null) {
       _retryThreadMcpPageDemand(topic.threadId);
       // A newly admitted page starts its connection once; only an existing lease reconnects.
@@ -853,14 +959,7 @@ class AnyworkClient {
     applyBootstrap(snapshot);
     _applicationTopics = _scope.acquireLease(
       'application-topics',
-      () => channels.acquireTopics([
-        ...bridgeShellTopics,
-        const AgentProfilesTopic(),
-        const McpCatalogTopic(),
-        const LspTopic(),
-        const PersistenceQueueTopic(),
-        const BotsTopic(),
-      ]),
+      () => channels.acquireTopics(bridgeShellTopics),
     );
   }
 
@@ -877,6 +976,10 @@ class AnyworkClient {
         modelCatalogLoaded = false;
         modelCatalogRevision = 0;
         settings.resetForOwner();
+        for (final entry in List.of(_sessionCosts.entries)) {
+          entry.value.resetForOwner();
+          channels.retryTopic(SessionCostsTopic(sessionId: entry.key));
+        }
         settingsWrites.requireOwner(owner);
       }
     } finally {
@@ -884,7 +987,8 @@ class AnyworkClient {
     }
     settingsWrites.requireOwner(owner);
     project.applyProjectDirectory(snapshot.projectDirectory);
-    project.applyAgentDirectory(snapshot.agentDirectory);
+    if (snapshot.agentDirectory case final state?)
+      project.applyAgentDirectory(state);
     acceptSettingsSnapshot(
       snapshot.settingsState,
       scope: SettingsMergeScope.configOnly,
@@ -893,18 +997,15 @@ class AnyworkClient {
     final profiles = snapshot.agentProfilesState;
     if (profiles != null) settings.applyAgentProfiles(profiles);
     recovery.apply(snapshot.recoveryState);
-    mcp.apply(snapshot.mcpCatalog);
-    lsp.apply(snapshot.lspState);
-    modeCatalog.apply(snapshot.threadModeCatalog);
-    updater.apply(snapshot.updaterState);
+    if (snapshot.mcpCatalog case final state?) mcp.apply(state);
+    if (snapshot.lspState case final state?) lsp.apply(state);
+    if (snapshot.threadModeCatalog case final state?) modeCatalog.apply(state);
+    if (snapshot.updaterState case final state?) updater.apply(state);
     persistence.applyState(snapshot.persistenceState);
     final queue = snapshot.persistenceQueueState;
     if (queue != null) persistence.applyQueue(queue);
     for (final entry in snapshot.skillsByProject.entries) {
       skills(entry.key).apply(entry.value);
-    }
-    for (final entry in snapshot.sessionCostsByRoot.entries) {
-      sessionCosts(entry.key).apply(entry.value);
     }
     if (selection.state.selectedProjectId == null &&
         selection.state.selectedThreadId == null) {
@@ -923,57 +1024,6 @@ class AnyworkClient {
 
   void _selectionChanged(SelectionStoreState next) {
     if (_closed) return;
-    final workspaceId = next.selectedProjectId;
-    final sessionId = AgentDirectoryQueries.sessionId(
-      threadId: next.selectedThreadId,
-      agents: project.state.agents?.values ?? const [],
-      rows: [
-        if (threadDirectory.observedThread(next.selectedThreadId ?? '')
-            case final row?)
-          row,
-      ],
-    );
-    final topicKey = '$workspaceId/$sessionId';
-    if (_selectionTopicKey != topicKey) {
-      final previous = _selectionTopics;
-      _selectionTopics = null;
-      _selectionTopicKey = null;
-      final previousResources = _selectionTopicResources;
-      _selectionTopicResources = null;
-      previousResources?.requestClose();
-      if (previous != null) {
-        _releaseLease('selection-topics', previous);
-      }
-      final resourceId = _allocateReportResourceId();
-      ClientScope? resources;
-      try {
-        resources = _scope.child('selection-topics');
-        _selectionTopicResources = resources;
-        final lease = resources.acquireLease(
-          'selection-topics',
-          () => channels.acquireTopics([
-            if (workspaceId != null) SkillsTopic(workspaceId: workspaceId),
-            if (sessionId != null) SessionCostsTopic(rootThreadId: sessionId),
-          ]),
-        );
-        if (!identical(_selectionTopicResources, resources)) return;
-        _selectionTopics = lease;
-        _selectionTopicKey = topicKey;
-        resourceFailure.publish(null);
-      } catch (error) {
-        resources?.requestClose();
-        if (identical(_selectionTopicResources, resources)) {
-          _selectionTopicResources = null;
-        }
-        resourceFailure.publish(
-          _unresolvedResource(
-            'selection-topics',
-            error,
-            resourceId: resourceId,
-          ),
-        );
-      }
-    }
     final draftId = next.selectedThreadId;
     if (draftId != null) drafts.composer(draftId);
     // Selection is not presentation demand. AppGraph/navigation explicitly
@@ -1073,8 +1123,10 @@ class AnyworkClient {
         _joinOwner('bootstrap', boot, budget),
     ];
     await Future.wait(work);
+    for (final root in List.of(_sessionCosts.keys)) {
+      retireSessionCosts(root);
+    }
     _applicationTopics = null;
-    _selectionTopics = null;
     _releaseMirrorsIfResolved();
     return CloseReport(unresolved: unresolvedResources);
   }
@@ -1250,6 +1302,9 @@ class AnyworkClient {
 
   void _releaseMirrorsIfResolved() {
     if (!_closed || unresolvedResources.isNotEmpty) return;
+    for (final sessionId in List.of(_sessionAgents.keys)) {
+      retireSessionAgents(sessionId);
+    }
   }
 
   void _ensureOpen() {

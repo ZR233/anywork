@@ -1,3 +1,4 @@
+import 'agent/domain/agent_statistics_models.dart' show GlobalCostProjection;
 import 'data/statistics_repository_impl.dart';
 import 'domain/statistics_failure.dart';
 import 'domain/statistics_models.dart';
@@ -134,3 +135,19 @@ StatisticsRepository createStatisticsRepository({
   required StatisticsFeedPort feed,
   required String owner,
 }) => StatisticsRepositoryImpl(feed: feed, owner: owner);
+
+/// Optional grouping of committed costs; names match the HTTP query.
+/// Committed ledger read, separate from the performance observation feed.
+abstract interface class UsageCostQueryPort {
+  /// Without IDs, selects the global scope. [agentId] requires [sessionId],
+  /// and [accountId] excludes both. Supply both UTC Unix-second bounds or
+  /// neither; [startUtc] is inclusive and [endUtc] exclusive.
+  Future<GlobalCostProjection> queryUsageCosts({
+    String? sessionId,
+    String? agentId,
+    String? accountId,
+    int? startUtc,
+    int? endUtc,
+    UsageCostGroupBy? groupBy,
+  });
+}

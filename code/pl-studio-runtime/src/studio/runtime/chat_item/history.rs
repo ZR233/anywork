@@ -1,49 +1,159 @@
-//! Producer envelopes acquire Schema 26 atomic event serialization and 16 KiB hybrid bodies.
+//! Producer envelopes and the write-ahead conversion of event material.
 use super::*;
 use crate::history::{
-    EventPayloadEnvelope, HistoryBodyRole, HistoryEntityState, HistoryEvent, HistoryEventMeta,
-    HistorySingleVisibility, HistoryTimelineRole, HistoryWaitHead, PendingBody,
-    milliseconds_from_seconds, pack_bodies,
+    EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityState, HistoryEvent, HistoryEventMeta,
+    HistorySingleVisibility, HistoryTimelineRole, HistoryWaitHead, milliseconds_from_seconds,
 };
 use anyhow::Context as _;
+use serde_json::{Value, json};
 
-fn role(key: &str, presentation_contract: Option<&str>) -> HistoryBodyRole {
-    match atom_content_role_by_key(key) {
-        Some(crate::ChatContentRole::Body) => HistoryBodyRole::Body,
-        Some(crate::ChatContentRole::ReasoningSummary) => HistoryBodyRole::ReasoningSummary,
-        Some(crate::ChatContentRole::ToolArguments) => HistoryBodyRole::ToolArguments,
-        Some(crate::ChatContentRole::ToolOutput) => HistoryBodyRole::ToolOutput,
-        // The receipt is bounded JSON metadata. Its archive references still
-        // resolve to separately owned file bytes.
-        None if key == TOOL_OUTPUT_ARTIFACTS_FIELD
-            && presentation_contract == Some(pl_tool::file_display::FILE_DISPLAY_PRESENTATION) =>
-        {
-            HistoryBodyRole::Other {
-                name: "file_display_receipt".into(),
+/// The existing chat presentation adapter prepares its own historical card
+/// input. The same adapter is applied once to supported legacy event material.
+pub(crate) fn history_display_head(
+    record: &crate::history::HistoryEventRecord,
+    envelope: &EventPayloadEnvelope,
+) -> Option<crate::history::EventDisplayHead> {
+    use crate::history::HistoryEntityKind as Kind;
+    use crate::timeline::member_decoder::{
+        agent_labels, agent_status, file_label, reasoning_outcome, skill_labels, tool_status,
+    };
+    let meta = &envelope.meta;
+    let data = &envelope.data;
+    let (status, preview) = match meta.entity_kind {
+        Kind::ToolCall | Kind::Interaction => {
+            let status = tool_status(&record.kind, &meta.state, data);
+            let output = &data["state"]["output"];
+            let mut preview = serde_json::Map::new();
+            if let Some(exit_code) = output["exitCode"].as_i64() {
+                preview.insert("exitCode".into(), json!(exit_code));
             }
+            if let Some(ids) = output["forwardedCallIds"].as_array()
+                && ids.len() <= 64
+                && ids.iter().enumerate().all(|(index, value)| {
+                    value.as_str().is_some_and(|id| !id.trim().is_empty())
+                        && !ids[..index].contains(value)
+                })
+            {
+                preview.insert("forwardedCallIds".into(), Value::Array(ids.clone()));
+            }
+            if meta.presentation_contract.as_deref()
+                == Some(pl_tool::file_display::FILE_DISPLAY_PRESENTATION)
+                && envelope.fields.contains_key("outputArtifacts")
+            {
+                preview.insert("hasOutputArtifacts".into(), Value::Bool(true));
+            }
+            let preview = output
+                .get("displayHead")
+                .cloned()
+                .or_else(|| (!preview.is_empty()).then_some(Value::Object(preview)));
+            (status, preview)
         }
-        None if key == TOOL_OUTPUT_ARTIFACTS_FIELD => HistoryBodyRole::Attachment,
-        None => HistoryBodyRole::Other {
-            name: "producer_detail".into(),
-        },
-    }
-}
-
-fn content_bytes(content: &ChatContent) -> Result<Arc<[u8]>> {
-    Ok(match &content.data {
-        ContentData::Bytes(bytes) => bytes.clone(),
-        ContentData::Text(_) => content
-            .data
-            .range(0, content.data.len())?
-            .as_bytes()
-            .to_vec()
-            .into(),
+        Kind::Reasoning => {
+            let summary = envelope
+                .fields
+                .get("content")
+                .and_then(|content| content.get("part.summaryText.0"))
+                .and_then(Value::as_str);
+            let reason = json!({
+                "summary": summary.map(|text| text.chars().take(120).collect::<String>()),
+                "hasBody": envelope.fields.contains_key("text") || envelope.fields.get("content").and_then(Value::as_object).is_some_and(|content| content.keys().any(|key| key.starts_with("part.reasoningText."))),
+            });
+            (
+                reasoning_outcome(&record.kind, &meta.state, data),
+                Some(reason),
+            )
+        }
+        Kind::Agent => {
+            let (id, name, summary) = agent_labels(record, data, &meta.entity_id);
+            let summary = summary.chars().take(200).collect::<String>();
+            let preview = json!({"agentId": id, "name": name, "summary": summary});
+            (agent_status(&record.kind, &meta.state, data), Some(preview))
+        }
+        Kind::FileChange => ("", Some(json!({"summary": file_label(data)}))),
+        Kind::Skill => {
+            let (name, summary) = skill_labels(data);
+            let summary = summary.chars().take(200).collect::<String>();
+            ("", Some(json!({"name": name, "summary": summary})))
+        }
+        _ => return None,
+    };
+    Some(crate::history::EventDisplayHead {
+        status: status.to_owned(),
+        preview,
     })
 }
 
-fn block_bytes(block: Arc<ContentBlock>) -> Result<Vec<u8>> {
-    let data = ContentData::text(block);
-    Ok(data.range(0, data.len())?.as_bytes().to_vec())
+pub(crate) fn prepare_product_history(
+    event: &mut HistoryEvent,
+    mut envelope: EventPayloadEnvelope,
+) -> crate::history::Result<()> {
+    if envelope.head.is_none() {
+        envelope.head = history_display_head(&event.to_record(), &envelope).or_else(|| {
+            (event.timeline_role == HistoryTimelineRole::Work).then(|| {
+                crate::history::EventDisplayHead {
+                    status: crate::timeline::member_decoder::outcome_label(&envelope.meta.state)
+                        .into(),
+                    preview: None,
+                }
+            })
+        });
+    }
+    if envelope.meta.entity_id.is_empty() {
+        return Err(crate::history::HistoryError::InvalidEvent(
+            "product history requires an entity identity".into(),
+        ));
+    }
+    if event.entity_id.as_deref().is_none_or(str::is_empty) {
+        event.entity_id = Some(envelope.meta.entity_id.clone());
+    }
+    if event.call_id.as_deref().is_none_or(str::is_empty)
+        && matches!(
+            envelope.meta.entity_kind,
+            crate::history::HistoryEntityKind::ToolCall
+                | crate::history::HistoryEntityKind::Interaction
+        )
+    {
+        event.call_id = Some(
+            envelope
+                .meta
+                .tool
+                .as_ref()
+                .map(|tool| tool.call_id.as_str())
+                .filter(|call| !call.is_empty())
+                .unwrap_or(&envelope.meta.entity_id)
+                .to_owned(),
+        );
+    }
+    if let Some(tool) = &mut envelope.meta.tool
+        && let Some(call) = &event.call_id
+    {
+        tool.call_id.clone_from(call);
+    }
+    event.payload_schema = EVENT_SCHEMA.into();
+    event.payload_json = serde_json::to_string(&envelope)?;
+    Ok(())
+}
+
+fn put_field(fields: &mut serde_json::Map<String, Value>, key: &str, value: Value) {
+    match key {
+        "body" => {
+            fields.insert("text".into(), value);
+        }
+        TOOL_ARGUMENTS_FIELD => {
+            fields.insert("arguments".into(), value);
+        }
+        TOOL_RESULT_FIELD => {
+            fields.insert("result".into(), value);
+        }
+        TOOL_OUTPUT_ARTIFACTS_FIELD => {
+            fields.insert("outputArtifacts".into(), value);
+        }
+        key => {
+            if let Value::Object(content) = fields.entry("content").or_insert_with(|| json!({})) {
+                content.insert(key.into(), value);
+            }
+        }
+    }
 }
 
 fn event_meta(
@@ -93,22 +203,9 @@ fn extract_presentation_contract(data: &serde_json::Value) -> Option<String> {
 pub(crate) fn build_event_from_draft(
     event: &mut HistoryEvent,
     atom: &crate::ChatAtom,
-    draft: &ChatDraft,
-    database_id: &str,
-    extra_bodies: Vec<PendingBody>,
+    draft: &CompletionDraft,
 ) -> Result<()> {
-    let payload: serde_json::Value = serde_json::from_slice(&draft.payload)?;
-    let obj = payload
-        .as_object()
-        .context("canonical producer payload is not a JSON object")?;
-    let contract = obj
-        .get("contract")
-        .and_then(serde_json::Value::as_str)
-        .context("canonical producer contract is missing")?;
-    ensure!(
-        contract == "anywork.chat/1",
-        "unsupported canonical producer contract"
-    );
+    let obj = &draft.payload;
     let item_type = obj
         .get("type")
         .and_then(serde_json::Value::as_str)
@@ -119,51 +216,22 @@ pub(crate) fn build_event_from_draft(
         .cloned()
         .context("canonical producer data is missing")?;
     let presentation_contract = extract_presentation_contract(&data);
-    let declarations = obj
-        .get("bodies")
-        .and_then(serde_json::Value::as_array)
-        .context("canonical body declarations are missing")?;
-
-    let mut ordered = Vec::with_capacity(declarations.len());
-    for declaration in declarations {
-        let key = declaration["key"]
-            .as_str()
-            .context("declared body key is missing")?;
-        let mut matches = draft
-            .contents
-            .values()
-            .filter(|content| content.descriptor.key.key == key);
-        let content = matches
-            .next()
-            .context("declared canonical body is missing")?
-            .clone();
-        ensure!(
-            matches.next().is_none(),
-            "canonical body key has multiple owners"
-        );
-        ensure!(
-            declaration["byteLength"].as_u64() == Some(content.descriptor.byte_length),
-            "canonical body declaration differs from its bytes"
-        );
-        ordered.push(content);
+    let mut fields = serde_json::Map::new();
+    for content in &draft.contents {
+        let key = &content.descriptor.key.key;
+        let value = match &content.data {
+            ContentData::Text(_) => {
+                let text = content.data.range(0, content.data.len())?;
+                if key == TOOL_OUTPUT_ARTIFACTS_FIELD {
+                    serde_json::from_slice(text.as_bytes())?
+                } else {
+                    Value::String(std::str::from_utf8(text.as_bytes())?.to_owned())
+                }
+            }
+            ContentData::Bytes(bytes) => Value::String(std::str::from_utf8(bytes)?.to_owned()),
+        };
+        put_field(&mut fields, key, value);
     }
-    ensure!(
-        ordered.len() == draft.contents.len(),
-        "canonical content is not declared by its producer"
-    );
-
-    let mut pending = Vec::with_capacity(ordered.len());
-    for content in ordered {
-        let key = content.descriptor.key.key.clone();
-        pending.push(PendingBody::new(
-            key.clone(),
-            role(&key, presentation_contract.as_deref()),
-            content.descriptor.media_type.clone(),
-            content_bytes(&content)?,
-        ));
-    }
-    pending.extend(extra_bodies);
-    let manifest = pack_bodies(event, pending, database_id)?;
     let single_visibility = if atom.kind == crate::ChatAtomKind::Text
         && event.timeline_role == HistoryTimelineRole::Boundary
     {
@@ -178,17 +246,18 @@ pub(crate) fn build_event_from_draft(
         .or_else(|| atom.turn_id.clone());
 
     let envelope = EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
+        head: None,
+        contract: EVENT_SCHEMA.into(),
         item_type,
         meta: event_meta(atom, presentation_contract, single_visibility)?,
         data,
-        bodies: manifest,
+        receipt_ref: None,
+        fields,
         source_order: atom.source_order,
         turn_id,
         captured_at: None,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    prepare_product_history(event, envelope)?;
     Ok(())
 }
 
@@ -197,7 +266,6 @@ pub(crate) fn build_active_tool_event(
     atom: &crate::ChatAtom,
     item: &ExecutionItem,
     cancel_requested: bool,
-    database_id: &str,
 ) -> Result<()> {
     let descriptor = serde_json::to_value(descriptor::observation_descriptor(
         item.state(),
@@ -226,31 +294,32 @@ pub(crate) fn build_active_tool_event(
     }
 
     let presentation_contract = extract_presentation_contract(&data);
-    let mut fields = content_fields(item.state())?;
-    fields.retain(|key, _| atom_content_role(key).is_some());
-    let mut pending = Vec::with_capacity(fields.len());
-    for (key, block) in fields {
-        let key_str = key.as_key();
-        pending.push(PendingBody::new(
-            key_str.clone(),
-            role(&key_str, presentation_contract.as_deref()),
-            Some("text/plain; charset=utf-8".into()),
-            block_bytes(block)?,
-        ));
+    let mut fields = serde_json::Map::new();
+    for (key, block) in content_fields(item.state())? {
+        if atom_content_role(&key).is_some() {
+            let data = ContentData::text(block);
+            put_field(
+                &mut fields,
+                &key.as_key(),
+                Value::String(
+                    std::str::from_utf8(data.range(0, data.len())?.as_bytes())?.to_owned(),
+                ),
+            );
+        }
     }
-    let manifest = pack_bodies(event, pending, database_id)?;
     let envelope = EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
+        head: None,
+        contract: EVENT_SCHEMA.into(),
         item_type,
         meta: event_meta(atom, presentation_contract, None)?,
         data,
-        bodies: manifest,
+        receipt_ref: None,
+        fields,
         source_order: atom.source_order,
         turn_id: atom.turn_id.clone(),
         captured_at: event.occurred_at,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    prepare_product_history(event, envelope)?;
     Ok(())
 }
 
@@ -261,17 +330,18 @@ pub(crate) fn build_active_state_event(
     data: serde_json::Value,
 ) -> Result<()> {
     let envelope = EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
+        head: None,
+        contract: EVENT_SCHEMA.into(),
         item_type: item_type.to_owned(),
         meta: event_meta(atom, None, None)?,
         data,
-        bodies: Vec::new(),
+        receipt_ref: None,
+        fields: Default::default(),
         source_order: atom.source_order,
         turn_id: atom.turn_id.clone(),
         captured_at: event.occurred_at,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    prepare_product_history(event, envelope)?;
     Ok(())
 }
 
@@ -280,7 +350,8 @@ pub(crate) fn build_connection_event(
     data: serde_json::Value,
 ) -> Result<()> {
     let envelope = EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
+        head: None,
+        contract: EVENT_SCHEMA.into(),
         item_type: "connection".into(),
         meta: HistoryEventMeta {
             entity_id: event.event_id.clone(),
@@ -301,13 +372,13 @@ pub(crate) fn build_connection_event(
             tool: None,
         },
         data,
-        bodies: Vec::new(),
+        receipt_ref: None,
+        fields: Default::default(),
         source_order: None,
         turn_id: event.turn_id.clone(),
         captured_at: None,
     };
     event.entity_id = Some(event.event_id.clone());
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    prepare_product_history(event, envelope)?;
     Ok(())
 }

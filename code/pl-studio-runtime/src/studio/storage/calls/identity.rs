@@ -13,6 +13,14 @@ pub(crate) struct CallAgentKey {
 }
 
 impl CallAgentKey {
+    /// Internal projection key for native ledger rows whose identity is still NULL.
+    pub(super) fn unbound(root: &str) -> Self {
+        Self {
+            session_id: root.to_owned(),
+            agent_id: String::new(),
+        }
+    }
+
     /// 空身份不是"未知"的合法表达：未知用 `None` 表示。
     pub(crate) fn new(session_id: impl Into<String>, agent_id: impl Into<String>) -> Result<Self> {
         let key = Self {
@@ -81,7 +89,7 @@ pub(super) async fn ensure_thread_owner(
                 SELECT session_id,agent_id FROM api_call_ledger
                  WHERE thread_id=? AND session_id IS NOT NULL AND agent_id IS NOT NULL LIMIT 1)
              UNION ALL SELECT session_id,agent_id FROM (
-                SELECT session_id,agent_id FROM call_usage_summary
+                SELECT session_id,agent_id FROM legacy_call_usage_summary
                  WHERE thread_id=? AND session_id IS NOT NULL AND agent_id IS NOT NULL LIMIT 1)
              UNION ALL SELECT session_id,agent_id FROM (
                 SELECT session_id,agent_id FROM call_usage_totals
@@ -118,10 +126,17 @@ pub(super) async fn ensure_thread_owner(
 ///
 /// 调用方先校验映射内部一致（同一 thread 只能出现一次），再逐条拒绝已归属给其他 Agent
 /// 的 thread，最后只更新仍为 `NULL` 的行。重复执行不改变任何已回填的行。
+pub(super) struct Backfill {
+    pub(super) updated: usize,
+    pub(super) revision: u64,
+    pub(super) agents: BTreeSet<CallAgentKey>,
+    pub(super) sessions: BTreeSet<String>,
+}
+
 pub(super) async fn backfill(
     db: &DatabaseConnection,
     mappings: &[ThreadAgentMapping],
-) -> Result<usize> {
+) -> Result<Backfill> {
     let mut unique = BTreeMap::new();
     for mapping in mappings {
         ensure!(
@@ -139,11 +154,57 @@ pub(super) async fn backfill(
         })
         .await?;
     let mut updated = 0usize;
+    let mut changed_agents = BTreeSet::new();
+    let mut changed_roots = BTreeSet::new();
+    let mut cost_batch = cost_material::CostBatch::default();
     for mapping in mappings {
         ensure_thread_owner(&tx, &mapping.thread_id, &mapping.agent).await?;
+        for row in tx
+            .query_all_raw(statement(
+                "SELECT DISTINCT root_thread_id FROM api_call_ledger
+             WHERE thread_id=? AND session_id IS NULL AND agent_id IS NULL",
+                vec![mapping.thread_id.clone().into()],
+            ))
+            .await?
+        {
+            changed_roots.insert(row.try_get::<String>("", "root_thread_id")?);
+            changed_agents.insert(mapping.agent.clone());
+        }
+        for (owner, terminal) in
+            agent_read::read_native_thread_costs(&tx, &mapping.thread_id, true).await?
+        {
+            cost_batch
+                .apply_uncovered(&tx, &owner, &terminal, true)
+                .await?;
+            cost_batch
+                .apply_uncovered(&tx, &mapping.agent, &terminal, false)
+                .await?;
+        }
+        if let Some(row) = tx
+            .query_one_raw(statement(
+                "SELECT summary_json FROM call_usage_totals
+             WHERE thread_id=? AND session_id IS NULL AND agent_id IS NULL",
+                vec![mapping.thread_id.clone().into()],
+            ))
+            .await?
+        {
+            let summary = serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?;
+            cost_batch
+                .agents
+                .apply(
+                    &tx,
+                    &mapping.agent,
+                    usage::UsageChange {
+                        before: None,
+                        after: Some(usage::thread_contribution(&summary)?),
+                    },
+                )
+                .await?;
+            changed_agents.insert(mapping.agent.clone());
+        }
         for table in [
             "api_call_ledger",
-            "call_usage_summary",
+            "legacy_call_usage_summary",
             "call_usage_totals",
             "performance_samples",
         ] {
@@ -165,6 +226,22 @@ pub(super) async fn backfill(
             .unwrap_or(usize::MAX);
         }
     }
+    let mut sessions = changed_roots.clone();
+    sessions.extend(changed_agents.iter().map(|agent| agent.session_id.clone()));
+    for session in &sessions {
+        cost_batch.touch_session(&tx, session).await?;
+    }
+    let revision = if sessions.is_empty() {
+        summary::projection_revision(&tx).await?
+    } else {
+        summary::advance_projection_revision(&tx).await?
+    };
+    cost_batch.write(&tx, revision).await?;
     tx.commit().await?;
-    Ok(updated)
+    Ok(Backfill {
+        updated,
+        revision: u64::try_from(revision)?,
+        agents: changed_agents,
+        sessions,
+    })
 }

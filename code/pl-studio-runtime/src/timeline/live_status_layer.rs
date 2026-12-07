@@ -8,7 +8,6 @@
 //!   naturally segmenting work groups in sync with `TimelineDataLayer`.
 
 use std::{
-    collections::BTreeMap,
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -20,9 +19,7 @@ use crate::history::{HistoryEventKind, HistoryEventRecord, HistoryTimelineRole};
 
 use super::member_decoder::{decode_work_group_member, merge_work_group_member};
 use super::models::{LiveStatusPhase, LiveStatusSnapshot, WorkGroupMember};
-use super::public_tool_history::{
-    ToolBodyVisibility, ToolCompletion, ToolCompletionOrigin, tool_completion,
-};
+use crate::history::public_event;
 
 pub const STREAMING_TEXT_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
 const REASONING_PREVIEW_LIMIT: usize = 240;
@@ -63,7 +60,6 @@ struct State {
     turn_active: bool,
     stopping: bool,
     // A question boundary clears the working container before its Program completes.
-    sensitive_question_calls: BTreeMap<String, ToolCompletionOrigin>,
 }
 
 impl State {
@@ -427,7 +423,6 @@ impl LiveStatusDataLayer {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         replacement.revision = state.revision.saturating_add(1);
         // The ephemeral Core baseline does not replay completed question receipts.
-        replacement.sensitive_question_calls = std::mem::take(&mut state.sensitive_question_calls);
         *state = replacement;
         state.snapshot()
     }
@@ -611,7 +606,8 @@ impl LiveStatusDataLayer {
                     seq: 0,
                     text: body_text,
                     summary: summary_preview.unwrap_or_default(),
-                    body_ref: None,
+                    content_ref: None,
+                    payload_json: "{}".into(),
                     outcome: "running".into(),
                     started_at_ms: Some(started_at_ms),
                     finished_at_ms: None,
@@ -633,7 +629,10 @@ impl LiveStatusDataLayer {
                 progress,
                 ..
             } => {
-                state.turn_active = true;
+                // Detached work can still report progress after the foreground ends.
+                if !matches!(state.phase, Some(LiveStatusPhase::Working { .. })) {
+                    return None;
+                }
                 let tail = tool_progress_tail(progress);
                 let observed_execution = progress.execution();
                 if let Some(WorkGroupMember::ToolCall {
@@ -671,25 +670,15 @@ impl LiveStatusDataLayer {
                         arguments: None,
                         result_preview: tail,
                         payload_json: String::new(),
-                        bodies: Vec::new(),
                         wait_json: None,
                         started_at_ms: Some(now_ms),
                         finished_at_ms: None,
                     });
                 }
 
-                if !matches!(
-                    state.current_phase(),
-                    LiveStatusPhase::StreamingText { .. }
-                        | LiveStatusPhase::Compacting { .. }
-                        | LiveStatusPhase::Reconnecting { .. }
-                ) {
-                    state.enter_working(now_ms);
-                    state.revision += 1;
-                    Some(state.snapshot())
-                } else {
-                    None
-                }
+                state.enter_working(now_ms);
+                state.revision += 1;
+                Some(state.snapshot())
             }
             CoreLiveEvent::CompactionStarted { manual, .. } => {
                 state.clear_working_container();
@@ -813,7 +802,6 @@ impl LiveStatusDataLayer {
                 return None;
             }
             HistoryEventKind::TurnEnded | HistoryEventKind::RunEnded => {
-                state.sensitive_question_calls.clear();
                 if matches!(state.current_phase(), LiveStatusPhase::Idle)
                     && !state.turn_active
                     && !state.stopping
@@ -859,36 +847,6 @@ impl LiveStatusDataLayer {
             return None;
         }
 
-        let tool_visibility = match tool_completion(record).ok()? {
-            ToolCompletion::SensitiveQuestion => {
-                if let Some(call) = &record.call_id
-                    && let Some(origin) = ToolCompletionOrigin::from_record(record, call)
-                {
-                    state.sensitive_question_calls.insert(call.clone(), origin);
-                }
-                ToolBodyVisibility::SensitiveQuestion
-            }
-            ToolCompletion::ForwardedCalls(calls) => {
-                let parent = record
-                    .call_id
-                    .as_deref()
-                    .and_then(|call| ToolCompletionOrigin::from_record(record, call));
-                if parent.is_some_and(|parent| {
-                    calls.iter().any(|call| {
-                        state
-                            .sensitive_question_calls
-                            .get(call)
-                            .is_some_and(|child| child.precedes_in_original_run(&parent))
-                    })
-                }) {
-                    ToolBodyVisibility::SensitiveForwarder
-                } else {
-                    ToolBodyVisibility::Ordinary
-                }
-            }
-            _ => ToolBodyVisibility::Ordinary,
-        };
-
         // 2. Work vs Boundary directly mirrors persistence `timeline_role`.
         match record.timeline_role {
             HistoryTimelineRole::Hidden => None,
@@ -922,7 +880,7 @@ impl LiveStatusDataLayer {
                     | HistoryEventKind::ToolBackgrounded
                     | HistoryEventKind::ToolCancelRequested
                     | HistoryEventKind::ToolCompleted => {
-                        let public_record = tool_visibility.public_record(record.clone()).ok()?;
+                        let public_record = public_event(record.clone()).ok()?;
                         let mut member = decode_work_group_member(&public_record)?;
                         if let WorkGroupMember::ToolCall {
                             status,

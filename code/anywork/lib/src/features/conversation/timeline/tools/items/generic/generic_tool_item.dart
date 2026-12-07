@@ -4,10 +4,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
 import '../../../../../../shared/typed_json.dart';
-import '../../../state/tool_data_artifact.dart';
+import '../../../state/tool_data_value.dart';
 import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_activity_row.dart';
-import '../../../widgets/timeline_content_range_view.dart';
 import '../../support/structured_tool_adapter.dart';
 import '../../support/terminal_detail_body.dart';
 import '../../support/tool_detail_panel.dart';
@@ -129,8 +128,7 @@ class GenericToolItem extends StructuredTimelineToolAdapter {
     ];
     final output = <Widget>[
       if (values.isNotEmpty) TerminalDetailBody(values: values),
-      ...?slots.declaredContents,
-      if (data is ToolDataArtifactPending) Text(l10n.timelineToolReadReading),
+      ...?slots.resourceBodies,
     ];
     final children = <Widget>[
       if (item.error case final String error
@@ -156,11 +154,6 @@ class GenericToolItem extends StructuredTimelineToolAdapter {
       if (context.additionalContentBuilder case final builder?)
         Builder(builder: builder),
     ];
-    return [
-      TimelineBodyReadQualification(
-        value: context.controller.callbackEpoch,
-        child: TimelineToolDetailPanel(children: children),
-      ),
-    ];
+    return [TimelineToolDetailPanel(children: children)];
   }
 }

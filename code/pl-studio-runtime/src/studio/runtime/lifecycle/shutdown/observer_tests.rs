@@ -12,7 +12,7 @@ use super::stages::{
 use crate::studio::StudioRuntime;
 use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
 use crate::studio::runtime::observation_lifecycle::{
-    ObservationCloseError, ObserverTask, RuntimeObservationOwner, RuntimeObserver,
+    ObservationCloseError, ObserverTask, RuntimeObservationOwner,
 };
 
 struct PausedProjection {
@@ -31,7 +31,7 @@ impl PausedProjection {
         let (resume, released) = oneshot::channel();
         let observer = runtime
             .observations
-            .start(RuntimeObserver::Lsp, |cancel| async move {
+            .start(|cancel| async move {
                 let closing_token = cancel.clone();
                 let task = tokio::spawn(async move {
                     closing_token.cancelled().await;
@@ -56,14 +56,7 @@ async fn runtime_with_fresh_observer(root: &std::path::Path) -> Result<StudioRun
     let host = BotArchiveTestHost::new(root).await?;
     let mut runtime = host.runtime.as_ref().clone();
     runtime.observations.request_close();
-    for observer in [
-        RuntimeObserver::Profiles,
-        RuntimeObserver::Persistence,
-        RuntimeObserver::Lsp,
-        RuntimeObserver::ModelRefresh,
-    ] {
-        assert!(runtime.observations.close(observer, None).await.is_clean());
-    }
+    assert!(runtime.observations.close(None).await.is_clean());
     runtime.observations = Arc::new(RuntimeObservationOwner::new());
     Ok(runtime)
 }
@@ -74,19 +67,11 @@ async fn assert_original_refresh_finished(
 ) {
     let cached = runtime
         .observations
-        .start(RuntimeObserver::Lsp, |_| async {
-            panic!("shutdown must not replace the original watcher")
-        })
+        .start(|_| async { panic!("shutdown must not replace the original watcher") })
         .await
         .unwrap();
     assert!(Arc::ptr_eq(original, &cached));
-    assert!(
-        runtime
-            .observations
-            .close(RuntimeObserver::Lsp, None)
-            .await
-            .is_clean()
-    );
+    assert!(runtime.observations.close(None).await.is_clean());
 }
 
 async fn assert_no_service_started(runtime: &StudioRuntime) {
@@ -154,10 +139,7 @@ async fn projection_timeout_keeps_services_and_original_resource_for_strict_retr
     let pending = fixture
         .runtime
         .observations
-        .close(
-            RuntimeObserver::Lsp,
-            Some(tokio::time::Instant::from_std(deadline)),
-        )
+        .close(Some(tokio::time::Instant::from_std(deadline)))
         .await;
     assert_eq!(pending.pending.len(), 1);
     assert_eq!(pending.pending[0].resource.label, "lspState");
@@ -206,7 +188,7 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
     let runtime = runtime_with_fresh_observer(temp.path()).await?;
     let original = runtime
         .observations
-        .start(RuntimeObserver::Lsp, |cancel| async move {
+        .start(|cancel| async move {
             Ok(ObserverTask::new(
                 cancel,
                 tokio::spawn(async { panic!("retained LSP projection panic") }),
@@ -238,9 +220,6 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
             .count(),
         1
     );
-    assert!(stage(&report, "agentProfiles").is_done());
-    assert!(stage(&report, "persistenceObserver").is_done());
-    assert!(stage(&report, "modelRefresh").is_done());
     assert!(!stage(&report, "lspStop").is_done());
     assert!(!stage(&report, "ssh").is_done());
     assert_no_service_started(&runtime).await;
@@ -261,9 +240,7 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
     assert!(Arc::ptr_eq(a, b));
     let cached = runtime
         .observations
-        .start(RuntimeObserver::Lsp, |_| async {
-            panic!("must not restart")
-        })
+        .start(|_| async { panic!("must not restart") })
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&original, &cached));
@@ -280,7 +257,7 @@ async fn strict_observer_wait_has_no_service_cap_and_bounded_wait_uses_first_dea
     let observations = Arc::new(RuntimeObservationOwner::new());
     let (release, released) = oneshot::channel();
     let original = observations
-        .start(RuntimeObserver::Lsp, |cancel| async move {
+        .start(|cancel| async move {
             let task_cancel = cancel.clone();
             let task = tokio::spawn(async move {
                 task_cancel.cancelled().await;
@@ -292,7 +269,6 @@ async fn strict_observer_wait_has_no_service_cap_and_bounded_wait_uses_first_dea
         .unwrap();
     let mut strict = Box::pin(run_observer_stage(
         observations.clone(),
-        RuntimeObserver::Lsp,
         ShutdownBudget::unbounded(),
         stage_order::LSP_STATE,
     ));
@@ -307,7 +283,6 @@ async fn strict_observer_wait_has_no_service_cap_and_bounded_wait_uses_first_dea
     let bounded = ShutdownBudget::at_deadline(deadline.into_std());
     let mut first = Box::pin(run_observer_stage(
         observations.clone(),
-        RuntimeObserver::Lsp,
         bounded,
         stage_order::LSP_STATE,
     ));
@@ -317,21 +292,135 @@ async fn strict_observer_wait_has_no_service_cap_and_bounded_wait_uses_first_dea
         panic!("observer extended the first absolute deadline")
     };
     assert!(matches!(first.status, StageStatus::TimedOut));
-    let again = run_observer_stage(
-        observations.clone(),
-        RuntimeObserver::Lsp,
-        bounded,
-        stage_order::LSP_STATE,
-    )
-    .await;
+    let again = run_observer_stage(observations.clone(), bounded, stage_order::LSP_STATE).await;
     assert!(matches!(again.status, StageStatus::TimedOut));
     let cached = observations
-        .start(RuntimeObserver::Lsp, |_| async {
-            panic!("no replacement on timeout")
-        })
+        .start(|_| async { panic!("no replacement on timeout") })
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&original, &cached));
     release.send(()).unwrap();
     assert!(strict.await.is_done());
+}
+
+#[tokio::test]
+async fn outer_shutdown_stage_reuses_late_completion_and_keeps_other_stages_independent()
+-> Result<()> {
+    use super::stages::{ServiceStopFailure, run_stage_owned};
+
+    let path = tempfile::tempdir()?;
+    let runtime = runtime_with_fresh_observer(path.path()).await?;
+    for outcome in ["success", "business error", "panic"] {
+        let order = match outcome {
+            "success" => 100,
+            "business error" => 101,
+            _ => 102,
+        };
+        let (release, held) = oneshot::channel();
+        let timed_out = run_stage_owned(
+            runtime.clone(),
+            ShutdownBudget::unbounded(),
+            order,
+            "held",
+            Some(Duration::ZERO),
+            |_| async move {
+                held.await?;
+                match outcome {
+                    "success" => Ok(()),
+                    "business error" => Err(crate::StudioError::new(
+                        crate::StudioErrorCode::Busy,
+                        "writer still occupied",
+                        true,
+                    )
+                    .into()),
+                    _ => panic!("original shutdown stage panic"),
+                }
+            },
+        )
+        .await;
+        assert!(matches!(timed_out.status, StageStatus::TimedOut));
+        let independent = run_stage_owned(
+            runtime.clone(),
+            ShutdownBudget::unbounded(),
+            103,
+            "independent",
+            None,
+            |_| async { Ok(()) },
+        )
+        .await;
+        assert!(independent.is_done());
+
+        release.send(()).unwrap();
+        let confirmed = run_stage_owned(
+            runtime.clone(),
+            ShutdownBudget::unbounded(),
+            order,
+            "held",
+            None,
+            |_| async { panic!("the original stage must be joined") },
+        )
+        .await;
+        match (outcome, confirmed.status) {
+            ("success", StageStatus::Done) => (),
+            ("business error", StageStatus::ServiceFailure(failure)) => {
+                let ServiceStopFailure::Failed(error) = failure.as_ref() else {
+                    panic!("expected original business error");
+                };
+                assert!(error.downcast_ref::<crate::StudioError>().is_some());
+                assert!(
+                    run_stage_owned(
+                        runtime.clone(),
+                        ShutdownBudget::unbounded(),
+                        order,
+                        "held",
+                        None,
+                        |_| async { Ok(()) },
+                    )
+                    .await
+                    .is_done()
+                );
+            }
+            ("panic", StageStatus::ServiceFailure(failure)) => {
+                assert!(
+                    matches!(failure.as_ref(), ServiceStopFailure::Panicked(join) if join.is_panic())
+                );
+            }
+            _ => panic!("wrong outcome for {outcome}"),
+        }
+    }
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn exit_retains_the_instance_lock_until_the_original_writer_confirms() -> Result<()> {
+    use super::stages::run_stage_owned;
+    use crate::studio::runtime_lock::RuntimeLock;
+    use crate::{StudioHostKind, StudioShutdownOutcome};
+
+    let path = tempfile::tempdir()?;
+    let runtime = runtime_with_fresh_observer(path.path()).await?;
+    let lock_path = runtime.store.paths().runtime_lock();
+    let (release, held) = oneshot::channel();
+    let waiting = run_stage_owned(
+        runtime.clone(),
+        ShutdownBudget::unbounded(),
+        stage_order::PERSISTENCE,
+        "persistence",
+        Some(Duration::ZERO),
+        |runtime| async move {
+            held.await?;
+            runtime.flush_persistence().await
+        },
+    )
+    .await;
+    assert!(matches!(waiting.status, StageStatus::TimedOut));
+
+    let report = runtime.shutdown_runtime_for_exit(100, Vec::new()).await;
+    assert_eq!(report.outcome, StudioShutdownOutcome::Degraded);
+    assert!(RuntimeLock::acquire(&lock_path, StudioHostKind::Test).is_err());
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), runtime.shutdown_runtime()).await??;
+    let _new_owner = RuntimeLock::acquire(&lock_path, StudioHostKind::Test)?;
+    Ok(())
 }

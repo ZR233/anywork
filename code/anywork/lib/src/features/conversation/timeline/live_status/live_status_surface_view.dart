@@ -55,6 +55,8 @@ class LiveStatusSurfaceView extends StatelessWidget {
         ),
       ],
     ),
+    // The streaming shell is a preview, not an archive window. Tool windows
+    // in the working shell take part in the lease-local handoff.
     final LiveStatusStreamingState streaming => ConversationActivityViewport(
       key: viewportKey,
       child: ConversationActivityBar(
@@ -161,7 +163,6 @@ class _WorkingCard extends StatelessWidget {
           _buildHeader(context, expanded: expanded, expandable: expandable),
       bodyBuilder: (context) => WorkGroupMembersView(
         members: working.items,
-        isLive: true,
         now: now,
         bodyBuilder: effectiveBodyBuilder,
         attachmentBuilder: attachmentBuilder,

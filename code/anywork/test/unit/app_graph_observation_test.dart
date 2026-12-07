@@ -9,7 +9,6 @@ import 'package:anywork/src/presentation/providers/thread_session_store.dart';
 import 'package:anywork/src/presentation/providers/composer_draft_controller.dart';
 import 'package:anywork/src/presentation/providers/start_session_controller.dart';
 import 'package:anywork/src/presentation/providers/skills_store.dart';
-import 'package:anywork/src/presentation/providers/session_costs_store.dart';
 import 'package:anywork_client/studio_client.dart'
     show CloseReport, DomainSyncPhase, FailedComposerThreadState;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -90,10 +89,6 @@ void main() {
       skillsStoreProvider('unselected-project'),
       (_, _) {},
     );
-    final costs = container.listen(
-      sessionCostsStoreProvider('unselected-thread'),
-      (_, _) {},
-    );
     try {
       expect(client.conversations.existingSession('unselected-thread'), isNull);
       expect(client.drafts.existingComposer('unselected-thread'), isNull);
@@ -103,7 +98,6 @@ void main() {
       expect(session.read().sync.phase, DomainSyncPhase.idle);
       expect(composer.read(), isA<FailedComposerThreadState>());
       expect(skills.read().loaded, isFalse);
-      expect(costs.read().loaded, isFalse);
       // 未加载会话只观察 visibleThreadId；其他三个缺失 owner 各观察 selection 与 failure。
       expect(client.channels.activeTopicRefCountViews(), isEmpty);
       expect(transport.feeds, isEmpty);
@@ -111,7 +105,6 @@ void main() {
       session.close();
       composer.close();
       skills.close();
-      costs.close();
       container.dispose();
     }
   });
@@ -127,6 +120,7 @@ void main() {
       );
       addTearDown(() => graph.close(budget: testBudgetUntil(_deadline())));
       await graph.client.bootstrap();
+      const sessionId = 'thread-main';
       await (graph
             ..timeline.updateReadDemand(chatDemand)
             ..setConversationPageVisible(true))
@@ -144,8 +138,22 @@ void main() {
       final composerOwner = graph.client.drafts.existingComposer(
         'thread-main',
       )!;
-      expect(graph.client.existingSkills(workspaceId), isNotNull);
-      expect(graph.client.existingSessionCosts('thread-main'), isNotNull);
+      expect(
+        graph.client.existingSkills(workspaceId),
+        isNull,
+        reason: 'selecting a workspace does not subscribe to its skills',
+      );
+      expect(
+        graph.client.existingSessionCosts(sessionId),
+        isNull,
+        reason: 'selecting a session does not subscribe to its costs',
+      );
+      expect(
+        graph.client.channels.activeTopicRefCountViews().keys.where(
+          (key) => key.startsWith('sessionCosts:'),
+        ),
+        isEmpty,
+      );
 
       final first = _container(graph);
       final sessionObserver = first.listen(

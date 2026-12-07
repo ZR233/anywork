@@ -45,7 +45,7 @@ final class StatisticsViewModelProvider
 }
 
 String _$statisticsViewModelHash() =>
-    r'3a9c3c4ae41568dec22f19f0f1630cf4a0ab14d2';
+    r'9ee2562a13265554a199a1ac923a72489f299c91';
 
 /// Owns statistics filters and their immutable presentation projection.
 

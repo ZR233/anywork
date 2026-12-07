@@ -4,6 +4,7 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../../../frb_generated.dart';
+import '../types/cost.dart';
 import '../types/error.dart';
 import '../types/presentation.dart';
 import '../types/runtime.dart';
@@ -25,6 +26,22 @@ Future<BridgeConversationFeed> openConversationFeed({
   initialLimit: initialLimit,
 );
 
+/// Reads a bounded window of a committed visible resource or an owned attachment.
+///
+/// Thread-scoped rather than feed-scoped, so a resource card may keep reading after its feed
+/// closes. Rust resolves visibility and decides text versus Base64; the bridge only forwards.
+Future<BridgeResourceWindow> readResourceWindow({
+  required String threadId,
+  required String resourceId,
+  required BigInt offset,
+  required int maxBytes,
+}) => RustLib.instance.api.crateApiStudioHandlersTimelineReadResourceWindow(
+  threadId: threadId,
+  resourceId: resourceId,
+  offset: offset,
+  maxBytes: maxBytes,
+);
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeConversationFeed>>
 abstract class BridgeConversationFeed implements RustOpaqueInterface {
   Future<void> close();
@@ -36,24 +53,27 @@ abstract class BridgeConversationFeed implements RustOpaqueInterface {
     required int limit,
   });
 
-  Future<List<BridgeWorkGroupMember>> loadWorkGroupMembers({
+  Future<BridgeWorkGroupMemberPage> loadWorkGroupMembers({
     BigInt? afterSeq,
     BigInt? beforeSeq,
+    String? cursor,
+    required int limit,
   });
 
   /// The first event is the backend's initial Timeline Reset. A single consumer pulls in order.
   Future<BridgeConversationEvent?> nextEvent();
 
-  Future<BridgeBodyWindow> readBodyWindow({
-    required BridgeBodyRef reference,
-    required BigInt offset,
-    required int maxBytes,
-  });
+  Future<BridgeTimelineItem> readBoundaryDetail({required String eventId});
 
   Future<BridgeSessionDetailWindow> readSessionDetail({
     required BridgeSessionDetailKind kind,
     required BigInt offset,
     required int maxBytes,
+  });
+
+  Future<BridgeWorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
   });
 
   void requestClose();

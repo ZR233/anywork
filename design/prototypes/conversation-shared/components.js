@@ -649,32 +649,28 @@
             </div>
           `);
           const contentCol = row.querySelector('.cv-icard-qa-content');
-          if (question.secret) {
-            contentCol.append(node(`<div class="cv-icard-qa-secret">${icon('lock')}<span>敏感回答已隐藏</span></div>`));
-          } else {
-            if (question.header) {
-              contentCol.append(node(`<div class="cv-icard-qa-header">${escape(question.header)}</div>`));
-            }
-            if (question.body) {
-              contentCol.append(node(`<div class="cv-icard-qa-body">${escape(question.body)}</div>`));
-            }
-            if (Array.isArray(question.options) && question.options.length) {
-              const opts = node('<div class="cv-icard-qa-options"></div>');
-              question.options.forEach(opt => {
-                const label = typeof opt === 'string' ? opt : opt.label;
-                const desc = typeof opt === 'string' ? '' : opt.description;
-                opts.append(node(`<span class="cv-icard-qa-option"><span>${escape(label)}</span>${desc ? `<small>${escape(desc)}</small>` : ''}</span>`));
-              });
-              contentCol.append(opts);
-            }
-            const answers = Array.isArray(question.answers) ? question.answers.filter(Boolean) : [];
-            if (answers.length) {
-              answers.forEach(ans => {
-                contentCol.append(node(`<div class="cv-icard-qa-answer">${icon('check')}<span>${escape(ans)}</span></div>`));
-              });
-            } else if (item.status !== 'cancelled' && item.status !== 'skipped') {
-              contentCol.append(node('<div class="cv-icard-qa-empty">未提供回答</div>'));
-            }
+          if (question.header) {
+            contentCol.append(node(`<div class="cv-icard-qa-header">${escape(question.header)}</div>`));
+          }
+          if (question.body) {
+            contentCol.append(node(`<div class="cv-icard-qa-body">${escape(question.body)}</div>`));
+          }
+          if (Array.isArray(question.options) && question.options.length) {
+            const opts = node('<div class="cv-icard-qa-options"></div>');
+            question.options.forEach(opt => {
+              const label = typeof opt === 'string' ? opt : opt.label;
+              const desc = typeof opt === 'string' ? '' : opt.description;
+              opts.append(node(`<span class="cv-icard-qa-option"><span>${escape(label)}</span>${desc ? `<small>${escape(desc)}</small>` : ''}</span>`));
+            });
+            contentCol.append(opts);
+          }
+          const answers = Array.isArray(question.answers) ? question.answers.filter(Boolean) : [];
+          if (answers.length) {
+            answers.forEach(ans => {
+              contentCol.append(node(`<div class="cv-icard-qa-answer">${icon('check')}<span>${escape(ans)}</span></div>`));
+            });
+          } else if (item.status !== 'cancelled' && item.status !== 'skipped') {
+            contentCol.append(node('<div class="cv-icard-qa-empty">未提供回答</div>'));
           }
           list.append(row);
         });
@@ -792,11 +788,6 @@
       const other = node(`<label class="cv-field-label">补充说明（可选）<input class="cv-text-input" type="text" value="${escape(pending.others[pending.index])}"></label>`);
       other.querySelector('input').addEventListener('input', event => controller.pendingText('other', event.target.value));
       this.node.append(other);
-      if (question.secret) {
-        const secret = node(`<label class="cv-field-label">敏感备注（可选）<input class="cv-text-input" type="password" autocomplete="off" value="${escape(pending.secret)}" placeholder="内容不会进入历史回执或复制结果"></label>`);
-        secret.querySelector('input').addEventListener('input', event => controller.pendingText('secret', event.target.value));
-        this.node.append(secret);
-      }
       const footer = node('<div class="cv-dock-footer"></div>');
       footer.append(button('跳过', '', () => controller.resolve('skip'), 'cv-quiet'));
       const previous = button('上一题', 'chevron-left', () => controller.questionPage(-1), 'cv-tonal');

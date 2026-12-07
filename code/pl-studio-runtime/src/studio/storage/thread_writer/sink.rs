@@ -48,6 +48,7 @@ pub(super) struct Inner {
     pub(super) thread_id: String,
     pub(super) desktop: Option<DesktopHistory>,
     pub(super) history: HistoryStore,
+    pub(super) resources: crate::resource_store::FileResourceStore,
     pub(super) retain_inbox_originals: bool,
     pub(super) channel: Arc<HistoryChannel>,
     pub(super) changed: Arc<tokio::sync::Notify>,
@@ -56,6 +57,7 @@ pub(super) struct Inner {
 }
 
 pub(super) struct IsolatedHistory {
+    pub(super) resources: crate::resource_store::FileResourceStore,
     pub(super) epoch: any_agent::thread::current::RuntimeEpoch,
     pub(super) files: Option<tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>>,
     pub(super) completion: Option<Arc<ConnectorCompletion>>,
@@ -170,19 +172,6 @@ fn output_transfer_plan(
 /// Publishes the current queue state so `wait_for_drain` and the product snapshot never report a
 /// Thread as finished while an admitted History export is still queued.
 pub(super) fn report(inner: &Inner, progress: &Progress) {
-    report_with_calls(
-        inner,
-        progress,
-        inner.desktop.as_ref().map(|desktop| desktop.store.calls()),
-    );
-}
-
-/// History-only observers pass no capability to sample or republish global calls state.
-fn report_with_calls(
-    inner: &Inner,
-    progress: &Progress,
-    calls: Option<&crate::studio::storage::calls::CallsStore>,
-) {
     inner.channel.report(progress);
     let Some(desktop) = &inner.desktop else {
         return;
@@ -204,16 +193,6 @@ fn report_with_calls(
         .saturating_add(progress.queue_metadata_bytes);
     // Only admitted History exports contribute here. Current has its own writer and dirty bit.
     let pending_operations = progress.effects.len() as u64;
-    let now = crate::studio::unix_seconds();
-    let oldest_pending_age_millis =
-        progress
-            .pending_saved_at
-            .first_key_value()
-            .map(|(saved_at, _)| {
-                u64::try_from(now.saturating_sub(*saved_at))
-                    .unwrap_or(0)
-                    .saturating_mul(1000)
-            });
     let max_admitted = progress
         .effects
         .back()
@@ -227,7 +206,10 @@ fn report_with_calls(
         pending_operations,
         pending_bytes,
         in_flight_bytes: progress.in_flight_bytes,
-        oldest_pending_age_millis,
+        oldest_pending_at: progress
+            .pending_saved_at
+            .first_key_value()
+            .map(|(at, _)| *at),
         pressure_paused: progress.pressure_paused,
     };
     desktop.store.thread_persistence().report(
@@ -238,7 +220,6 @@ fn report_with_calls(
             error: progress.error.clone(),
             metrics,
         },
-        calls,
     );
 }
 
@@ -291,6 +272,7 @@ impl ThreadStorageSink {
     /// ACP retains its provider transcript independently. This writer only receives Core facts.
     pub(in crate::studio) async fn attach_external(
         history: HistoryStore,
+        resources: crate::resource_store::FileResourceStore,
         thread: &any_agent::thread::AgentHost,
     ) -> Result<Arc<HistoryChannel>> {
         let channel = Arc::new(HistoryChannel::new(Arc::new(AtomicU64::new(0))));
@@ -299,6 +281,7 @@ impl ThreadStorageSink {
             channel.clone(),
             None,
             Some(IsolatedHistory {
+                resources,
                 epoch: thread.runtime_epoch(),
                 files: None,
                 completion: None,
@@ -320,6 +303,7 @@ impl ThreadStorageSink {
 
     pub(crate) async fn attach_isolated(
         history: HistoryStore,
+        resources: crate::resource_store::FileResourceStore,
         thread: &any_agent::thread::AgentHost,
         budget: Arc<AtomicU64>,
         files: tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>,
@@ -331,6 +315,7 @@ impl ThreadStorageSink {
             channel.clone(),
             None,
             Some(IsolatedHistory {
+                resources,
                 epoch: thread.runtime_epoch(),
                 files: Some(files),
                 completion: Some(completion),
@@ -363,6 +348,14 @@ impl ThreadStorageSink {
             desktop.is_some() != standalone.is_some(),
             "history must have exactly one projection owner"
         );
+        if let Some((desktop, _)) = &desktop {
+            desktop.conversation.validate_history(&history)?;
+        }
+        let resources = match (&desktop, &standalone) {
+            (Some((desktop, _)), None) => desktop.store.session_resources(history.thread_id())?,
+            (None, Some(setup)) => setup.resources.clone(),
+            _ => unreachable!("checked history owner"),
+        };
         let projection = standalone
             .as_ref()
             .map(|setup| super::projection::bind(&history, &channel, setup.epoch))
@@ -386,6 +379,7 @@ impl ThreadStorageSink {
             thread_id: history.thread_id().to_owned(),
             desktop,
             history,
+            resources,
             retain_inbox_originals,
             changed: channel.changed.clone(),
             channel: channel.clone(),
@@ -416,7 +410,7 @@ impl ThreadStorageSink {
                         // Every incarnation must report shared history recovery for itself.
                         // This observer owns no calls watermark or accounting refresh work.
                         let progress = lock_progress(&inner);
-                        report_with_calls(&inner, &progress, None);
+                        report(&inner, &progress);
                     },
                     _ = stop_observer.changed() => break,
                     () = observer_stop.cancelled() => break,
@@ -608,17 +602,21 @@ pub(super) async fn step(inner: &Inner) -> Result<Step> {
 
 fn acknowledge_batch(inner: &Inner, selected: &[batch::Effect]) -> Result<()> {
     let mut progress = lock_progress(inner);
-    let index = inner.channel.order_index.lock_state();
-    let mut released_bytes = 0_u64;
-    for candidate in selected {
-        ensure!(
-            progress
+    ensure!(
+        progress.effects.len() >= selected.len()
+            && progress
                 .effects
-                .front()
-                .is_some_and(|head| head.sequence == candidate.sequence),
-            "history queue head changed before acknowledgement"
-        );
-        let committed = progress.effects.pop_front().expect("checked queue head");
+                .iter()
+                .zip(selected)
+                .all(|(head, written)| {
+                    head.sequence == written.sequence && Arc::ptr_eq(&head.write, &written.write)
+                }),
+        "history queue prefix changed before acknowledgement"
+    );
+    let mut index = inner.channel.order_index.lock_state();
+    let mut released_bytes = 0_u64;
+    for _ in selected {
+        let committed = progress.effects.pop_front().expect("checked queue prefix");
         let bytes = committed.bytes;
         let prepared_bytes = committed.prepared_bytes;
         progress.release_saved_at(committed.write.effect.committed_at);
@@ -629,7 +627,12 @@ fn acknowledge_batch(inner: &Inner, selected: &[batch::Effect]) -> Result<()> {
             .saturating_add(PENDING_AGE_METADATA_BYTES);
         progress.durable = committed.sequence;
     }
+    inner
+        .channel
+        .order_index
+        .confirm_saved_locked(&mut index, progress.durable);
     progress.in_flight = None;
+    progress.in_flight_bytes = 0;
     // Advancing the queue head is progress even when the next head has the same stage.
     progress.stage = None;
     progress.last_progress_at = None;
@@ -1235,8 +1238,14 @@ impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
                 source: error.into_boxed_dyn_error(),
             })?;
         let reader = self.0.history.reader();
-        let result =
-            crate::studio::history_delivery::read_inbox(&reader, thread, epoch, sequence).await;
+        let result = crate::studio::history_delivery::read_inbox(
+            &reader,
+            &self.0.resources,
+            thread,
+            epoch,
+            sequence,
+        )
+        .await;
         reader.close().await;
         result.map_err(|error| ColdStoreError {
             source: error.into_boxed_dyn_error(),
@@ -1255,7 +1264,8 @@ impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
             id: &str,
         ) -> Result<Option<any_agent::thread::cold::DurableToolTask>> {
             let reader = inner.history.reader();
-            let result = crate::studio::storage::tool_task::read(&reader, id).await;
+            let result =
+                crate::studio::storage::tool_task::read(&reader, &inner.resources, id).await;
             reader.close().await;
             Ok(result?)
         }
@@ -1296,8 +1306,13 @@ impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
         }
         // This query is deliberately a committed read. An admitted but failed repair remains absent.
         let reader = self.0.history.reader();
-        let result =
-            crate::studio::storage::tool_task::read_capture_repair(&reader, call, stream).await;
+        let result = crate::studio::storage::tool_task::read_capture_repair(
+            &reader,
+            &self.0.resources,
+            call,
+            stream,
+        )
+        .await;
         reader.close().await;
         result.map_err(|error| ColdStoreError {
             source: error.into_boxed_dyn_error(),

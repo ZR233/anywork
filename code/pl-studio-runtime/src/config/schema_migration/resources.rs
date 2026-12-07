@@ -198,7 +198,7 @@ fn validate_profile_with_references(
     config: &StudioConfig,
     references: ProfileReferences<'_>,
     require_current: bool,
-) -> Result<LoadedDocument<crate::config::document_migration::ProfileV3>> {
+) -> Result<LoadedDocument<crate::config::current_document::ProfileDocument>> {
     let loaded = load_profile(path, text(path, content, "agent-profile", 3)?)?;
     if require_current {
         ensure!(
@@ -801,7 +801,7 @@ pub(super) fn prepare(
             })?;
         if migrated {
             let candidate =
-                crate::config::document_migration::MainV35::from_config(&config)?.encode()?;
+                crate::config::current_document::MainDocument::from_config(&config)?.encode()?;
             let plan = ResourcePlan {
                 relative_path: STUDIO_CONFIG_FILE_NAME.into(),
                 original: original.to_vec(),
@@ -1301,7 +1301,7 @@ workspace_mode = "directory"
         let current = fs::read_to_string(store.paths().config_file()).unwrap();
         format!(
             "{}\n[acp.accounts.\"{id}\"]\nname='Saved'\nprovider='antigravity'\n",
-            current.replacen("schema_version = 35", "schema_version = 32", 1)
+            current.replacen("schema_version = 36", "schema_version = 32", 1)
         )
         .into_bytes()
     }
@@ -1557,9 +1557,9 @@ workspace_mode = "directory"
 
         let main: toml::Value =
             toml::from_str(&fs::read_to_string(store.paths().config_file()).unwrap()).unwrap();
-        assert_eq!(main["schema_version"].as_integer(), Some(35));
+        assert_eq!(main["schema_version"].as_integer(), Some(36));
         assert!(main.get("lsp").is_none());
-        assert_eq!(migrated.schema_version, 35);
+        assert_eq!(migrated.schema_version, 36);
         assert!(migrated.validate_declarations().is_ok());
         assert!(!operation_dir(store.paths()).exists());
         let backups: Vec<_> = fs::read_dir(store.paths().config_dir())
@@ -1669,7 +1669,7 @@ workspace_mode = "directory"
             )
             .unwrap()["schema_version"]
                 .as_integer(),
-            Some(35)
+            Some(i64::from(STUDIO_CONFIG_SCHEMA_VERSION))
         );
         assert!(
             operation_dir(store.paths())

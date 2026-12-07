@@ -18,7 +18,7 @@ pub struct GitEmptyInput {}
 pub fn definition() -> ToolDefinition {
     ToolDefinition::json(
         NAME,
-        "Show information about this git workspace.",
+        const { pl_agent_tool::checked_tool_description("Show information about this git workspace.") },
         input_schema_for::<GitEmptyInput>(),
     )
     .expect("valid Git tool definition")

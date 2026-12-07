@@ -126,7 +126,7 @@ fn account_template_descriptor_projects_owned_protocol_capabilities_and_revision
         .find(|template| template.id.as_str() == "deepseek")
         .unwrap()
         .account
-        .billing_kind = Some(pl_model::config::BillingKind::NoCharge);
+        .billing_policy = Some(pl_model::model::BillingPolicy::NoCharge);
     let billing_changed = registry.snapshot().unwrap();
     let changed_template = billing_changed
         .templates
@@ -888,5 +888,5 @@ fn unknown_online_price_is_not_zero_and_descriptor_keeps_origin() {
     assert_eq!(entry.model.extra.pricing, ModelPricing::Unknown);
     let descriptor = model_descriptor(entry);
     assert_eq!(descriptor.origin, pl_model::config::ModelOriginDto::Online);
-    assert_eq!(descriptor.pricing, None);
+    assert_eq!(descriptor.standard_pricing, None);
 }

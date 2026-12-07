@@ -44,7 +44,7 @@ class StartBackendViewModel extends _$StartBackendViewModel {
     final route = start?.displayRoute(start.mode);
     final selected = (
       accountId: sessionDraft.forProject(workspaceId).acpAccountId,
-      submitting: sessionDraft.submitting,
+      submitting: sessionDraft.locked,
     );
     return StartBackendViewState(
       services: [
@@ -93,7 +93,7 @@ class StartBackendViewModel extends _$StartBackendViewModel {
   void select(String? id) {
     final targetWorkspace = workspaceId;
     if (targetWorkspace == null) return;
-    final submitting = ref.read(startSessionControllerProvider).submitting;
+    final submitting = ref.read(startSessionControllerProvider).locked;
     if (submitting) return;
     if (id != null) {
       final accounts = ref.read(accountsStateProvider).accounts;

@@ -9,7 +9,6 @@ use serde_json::{Map, Value, json};
 
 pub(super) const MODEL_ATTACHMENT_FORMAT: &str = "pl.model.attachment";
 pub(super) const LEGACY_PAYLOAD_FIELD: &str = "legacyPayload";
-pub(crate) const OUTPUT_ARTIFACTS_KEY: &str = "tool.output-artifacts";
 
 /// Converts only the two known producer artifacts. The archived query page has a different
 /// contract from today's author data, so retain its complete original envelope.
@@ -83,8 +82,12 @@ pub(crate) fn decode_delivery(encoded: &[u8]) -> Result<ToolDelivery> {
 
 /// Schema 24 is also a staging format for importing a v2 TOML-only session. Its staging writer
 /// already emits current results, while rows from a prior installation encode the original shape.
-pub(crate) fn decode_schema24_delivery(encoded: &str) -> Result<ToolDelivery> {
+pub(crate) fn decode_schema24_delivery(
+    encoded: &str,
+    root: &std::path::Path,
+) -> Result<ToolDelivery> {
     let mut value: Value = serde_json::from_str(encoded)?;
+    crate::resource_migration::rewrite_tree(&mut value, root)?;
     if let Some(output) = value.get("output").and_then(Value::as_object)
         && output.contains_key("result")
     {

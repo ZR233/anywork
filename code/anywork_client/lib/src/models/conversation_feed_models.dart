@@ -1,3 +1,4 @@
+import '../statistics/agent/domain/agent_statistics_models.dart';
 import 'runtime_models.dart';
 import 'agent_models.dart';
 import 'current_state_field.dart';
@@ -13,53 +14,31 @@ import 'collection_equality.dart';
 /// Mechanical immutable values owned by the Rust ConversationFeed domain.
 typedef TimelineItemId = String;
 
-final class BodyRef {
-  const BodyRef({
-    required this.databaseId,
-    required this.bodyId,
-    required this.ownerEventId,
-    required this.bodyKey,
-    required this.role,
-    required this.byteLength,
-    this.mediaType,
-    this.inlineText,
+/// A session-local resource identity; carries no filesystem or database identity.
+final class ResourceContentRef {
+  const ResourceContentRef({
+    required this.resourceId,
+    required this.bytes,
+    required this.mediaType,
   });
-  final String databaseId;
-  final String bodyId;
-  final String ownerEventId;
-  final String bodyKey;
-  final String role;
-  final int byteLength;
-  final String? mediaType;
-  final String? inlineText;
+  final String resourceId;
+  final int bytes;
+  final String mediaType;
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is BodyRef &&
-          databaseId == other.databaseId &&
-          bodyId == other.bodyId &&
-          ownerEventId == other.ownerEventId &&
-          bodyKey == other.bodyKey &&
-          role == other.role &&
-          byteLength == other.byteLength &&
-          mediaType == other.mediaType &&
-          inlineText == other.inlineText;
+      other is ResourceContentRef &&
+          resourceId == other.resourceId &&
+          bytes == other.bytes &&
+          mediaType == other.mediaType;
   @override
-  int get hashCode => Object.hashAll([
-    BodyRef,
-    databaseId,
-    bodyId,
-    ownerEventId,
-    bodyKey,
-    role,
-    byteLength,
-    mediaType,
-    inlineText,
-  ]);
+  int get hashCode =>
+      Object.hashAll([ResourceContentRef, resourceId, bytes, mediaType]);
 }
 
-final class BodyWindow {
-  const BodyWindow({
+/// One bounded window of a resource. Rust decides text versus Base64.
+final class ResourceWindow {
+  const ResourceWindow({
     required this.offset,
     this.text,
     this.bytesBase64,
@@ -74,15 +53,21 @@ final class BodyWindow {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is BodyWindow &&
+      other is ResourceWindow &&
           offset == other.offset &&
           text == other.text &&
           bytesBase64 == other.bytesBase64 &&
           totalBytes == other.totalBytes &&
           eof == other.eof;
   @override
-  int get hashCode =>
-      Object.hashAll([BodyWindow, offset, text, bytesBase64, totalBytes, eof]);
+  int get hashCode => Object.hashAll([
+    ResourceWindow,
+    offset,
+    text,
+    bytesBase64,
+    totalBytes,
+    eof,
+  ]);
 }
 
 final class LiveStatusSnapshot {
@@ -208,6 +193,7 @@ final class TimelineUserMessage extends TimelineItem {
     this.inputId,
     required this.channel,
     required this.text,
+    this.contentRef,
     required Iterable<Object?> attachments,
     this.occurredAtMs,
   }) : attachments = _freezeJsonList(attachments);
@@ -216,6 +202,7 @@ final class TimelineUserMessage extends TimelineItem {
   final String? inputId;
   final String channel;
   final String text;
+  final ResourceContentRef? contentRef;
   final List<Object?> attachments;
   final int? occurredAtMs;
   @override
@@ -228,6 +215,7 @@ final class TimelineUserMessage extends TimelineItem {
           inputId == other.inputId &&
           channel == other.channel &&
           text == other.text &&
+          contentRef == other.contentRef &&
           _jsonEquals(attachments, other.attachments) &&
           occurredAtMs == other.occurredAtMs;
   @override
@@ -239,6 +227,7 @@ final class TimelineUserMessage extends TimelineItem {
     inputId,
     channel,
     text,
+    contentRef,
     _jsonHash(attachments),
     occurredAtMs,
   ]);
@@ -252,10 +241,11 @@ final class TimelineAssistantText extends TimelineItem {
     this.attemptId,
     required this.channel,
     required this.text,
-    this.bodyRef,
+    this.contentRef,
     required this.isFinalTurnDelivery,
     required this.outcome,
     this.modelRecovery,
+    this.modelRecoveryFailureRef,
     this.occurredAtMs,
   });
   final int seq;
@@ -263,10 +253,11 @@ final class TimelineAssistantText extends TimelineItem {
   final String? attemptId;
   final String channel;
   final String text;
-  final BodyRef? bodyRef;
+  final ResourceContentRef? contentRef;
   final bool isFinalTurnDelivery;
   final String outcome;
   final StudioModelRecoveryNotice? modelRecovery;
+  final ResourceContentRef? modelRecoveryFailureRef;
   final int? occurredAtMs;
   @override
   bool operator ==(Object other) =>
@@ -278,10 +269,11 @@ final class TimelineAssistantText extends TimelineItem {
           attemptId == other.attemptId &&
           channel == other.channel &&
           text == other.text &&
-          bodyRef == other.bodyRef &&
+          contentRef == other.contentRef &&
           isFinalTurnDelivery == other.isFinalTurnDelivery &&
           outcome == other.outcome &&
           modelRecovery == other.modelRecovery &&
+          modelRecoveryFailureRef == other.modelRecoveryFailureRef &&
           occurredAtMs == other.occurredAtMs;
   @override
   int get hashCode => Object.hashAll([
@@ -292,10 +284,11 @@ final class TimelineAssistantText extends TimelineItem {
     attemptId,
     channel,
     text,
-    bodyRef,
+    contentRef,
     isFinalTurnDelivery,
     outcome,
     modelRecovery,
+    modelRecoveryFailureRef,
     occurredAtMs,
   ]);
 }
@@ -407,14 +400,16 @@ final class TimelinePlanResolution extends TimelineItem {
     this.document,
     this.documentRef,
     this.feedback,
+    this.feedbackRef,
     this.occurredAtMs,
   });
   final int seq;
   final String? turnId;
   final String decision;
   final String? document;
-  final BodyRef? documentRef;
+  final ResourceContentRef? documentRef;
   final String? feedback;
+  final ResourceContentRef? feedbackRef;
   final int? occurredAtMs;
   @override
   bool operator ==(Object other) =>
@@ -427,6 +422,7 @@ final class TimelinePlanResolution extends TimelineItem {
           document == other.document &&
           documentRef == other.documentRef &&
           feedback == other.feedback &&
+          feedbackRef == other.feedbackRef &&
           occurredAtMs == other.occurredAtMs;
   @override
   int get hashCode => Object.hashAll([
@@ -438,6 +434,7 @@ final class TimelinePlanResolution extends TimelineItem {
     document,
     documentRef,
     feedback,
+    feedbackRef,
     occurredAtMs,
   ]);
 }
@@ -455,6 +452,7 @@ final class TimelineConnectionNotice extends TimelineItem {
     required this.maxAttempts,
     required this.recoverable,
     this.reason,
+    this.reasonRef,
     this.durationMs,
     this.occurredAtMs,
   });
@@ -468,6 +466,7 @@ final class TimelineConnectionNotice extends TimelineItem {
   final int maxAttempts;
   final bool recoverable;
   final String? reason;
+  final ResourceContentRef? reasonRef;
   final int? durationMs;
   final int? occurredAtMs;
   @override
@@ -485,6 +484,7 @@ final class TimelineConnectionNotice extends TimelineItem {
           maxAttempts == other.maxAttempts &&
           recoverable == other.recoverable &&
           reason == other.reason &&
+          reasonRef == other.reasonRef &&
           durationMs == other.durationMs &&
           occurredAtMs == other.occurredAtMs;
   @override
@@ -501,6 +501,7 @@ final class TimelineConnectionNotice extends TimelineItem {
     maxAttempts,
     recoverable,
     reason,
+    reasonRef,
     durationMs,
     occurredAtMs,
   ]);
@@ -515,6 +516,7 @@ final class TimelineTurnOutcome extends TimelineItem {
     required this.outcome,
     this.message,
     this.turnFailure,
+    this.messageRef,
     this.occurredAtMs,
   });
   final int seq;
@@ -523,6 +525,7 @@ final class TimelineTurnOutcome extends TimelineItem {
   final String outcome;
   final String? message;
   final StudioTurnFailureView? turnFailure;
+  final ResourceContentRef? messageRef;
   final int? occurredAtMs;
   @override
   bool operator ==(Object other) =>
@@ -535,6 +538,7 @@ final class TimelineTurnOutcome extends TimelineItem {
           outcome == other.outcome &&
           message == other.message &&
           turnFailure == other.turnFailure &&
+          messageRef == other.messageRef &&
           occurredAtMs == other.occurredAtMs;
   @override
   int get hashCode => Object.hashAll([
@@ -546,12 +550,13 @@ final class TimelineTurnOutcome extends TimelineItem {
     outcome,
     message,
     turnFailure,
+    messageRef,
     occurredAtMs,
   ]);
 }
 
 final class TimelineStandaloneTool extends TimelineItem {
-  TimelineStandaloneTool({
+  const TimelineStandaloneTool({
     required super.id,
     required this.seq,
     this.turnId,
@@ -561,9 +566,8 @@ final class TimelineStandaloneTool extends TimelineItem {
     required this.state,
     required this.summary,
     required this.payloadJson,
-    required Iterable<BodyRef> bodies,
     this.occurredAtMs,
-  }) : bodies = List.unmodifiable(bodies);
+  });
   final int seq;
   final String? turnId;
   final String callId;
@@ -572,7 +576,6 @@ final class TimelineStandaloneTool extends TimelineItem {
   final String state;
   final String summary;
   final String payloadJson;
-  final List<BodyRef> bodies;
   final int? occurredAtMs;
   @override
   bool operator ==(Object other) =>
@@ -587,7 +590,6 @@ final class TimelineStandaloneTool extends TimelineItem {
           state == other.state &&
           summary == other.summary &&
           payloadJson == other.payloadJson &&
-          listEquals(bodies, other.bodies) &&
           occurredAtMs == other.occurredAtMs;
   @override
   int get hashCode => Object.hashAll([
@@ -601,7 +603,6 @@ final class TimelineStandaloneTool extends TimelineItem {
     state,
     summary,
     payloadJson,
-    Object.hashAll(bodies),
     occurredAtMs,
   ]);
 }
@@ -646,11 +647,231 @@ final class TimelineFallback extends TimelineItem {
   ]);
 }
 
+final class WorkGroupMemberPage {
+  WorkGroupMemberPage({required Iterable<WorkMemberHead> members, this.next})
+    : members = List.unmodifiable(members);
+
+  final List<WorkMemberHead> members;
+  final String? next;
+}
+
+/// The reference is valid only in the feed that issued this head.
+final class WorkMemberHead {
+  const WorkMemberHead({
+    required this.reference,
+    required this.id,
+    required this.firstSeq,
+    this.startedAtMs,
+    this.finishedAtMs,
+    required this.kind,
+  });
+
+  final String reference;
+  final String id;
+  final int firstSeq;
+  final int? startedAtMs;
+  final int? finishedAtMs;
+  final MemberHeadKind kind;
+}
+
+sealed class MemberHeadKind {
+  const MemberHeadKind();
+}
+
+final class ToolMemberHead extends MemberHeadKind {
+  const ToolMemberHead({
+    required this.callId,
+    required this.toolName,
+    required this.status,
+    this.presentationContract,
+    this.preview,
+  });
+
+  final String callId;
+  final String toolName;
+  final String status;
+  final String? presentationContract;
+  final Object? preview;
+}
+
+final class ReasoningMemberHead extends MemberHeadKind {
+  const ReasoningMemberHead({
+    required this.outcome,
+    required this.preview,
+    this.hasDetail = true,
+  });
+
+  final String outcome;
+  final bool hasDetail;
+  final String preview;
+}
+
+final class AgentMemberHead extends MemberHeadKind {
+  const AgentMemberHead({
+    required this.agentId,
+    required this.name,
+    required this.status,
+    required this.preview,
+  });
+
+  final String agentId;
+  final String name;
+  final String status;
+  final String preview;
+}
+
+final class FileChangeMemberHead extends MemberHeadKind {
+  const FileChangeMemberHead({required this.preview});
+
+  final String preview;
+}
+
+final class SkillMemberHead extends MemberHeadKind {
+  const SkillMemberHead({required this.name, required this.preview});
+
+  final String name;
+  final String preview;
+}
+
+final class FallbackMemberHead extends MemberHeadKind {
+  const FallbackMemberHead({
+    required this.eventId,
+    required this.eventKind,
+    required this.reason,
+  });
+
+  final String eventId;
+  final String eventKind;
+  final String reason;
+}
+
+final class WorkMemberDetail {
+  const WorkMemberDetail(
+    this.member, {
+    this.start,
+    this.latest,
+    this.stages = const [],
+    this.next,
+  });
+
+  final WorkGroupMember? member;
+  final WorkMemberStage? start;
+  final WorkMemberStage? latest;
+  final List<WorkMemberStage> stages;
+  final String? next;
+}
+
+final class WorkMemberStage {
+  const WorkMemberStage({
+    required this.seq,
+    required this.eventId,
+    required this.contract,
+    required this.payloadJson,
+  });
+
+  final int seq;
+  final String eventId;
+  final String contract;
+  final String payloadJson;
+}
+
 sealed class WorkGroupMember {
   const WorkGroupMember({required this.id, required this.seq});
+  factory WorkGroupMember.fromJson(Map<String, Object?> json) {
+    final id = json['id'] as String;
+    final seq = json['seq'] as int;
+    return switch (json['kind']) {
+      'reasoning' => WorkGroupReasoning(
+        id: id,
+        seq: seq,
+        text: json['text'] as String,
+        summary: json['summary'] as String,
+        payloadJson: json['payloadJson'] as String,
+        contentRef: switch (json['contentRef']) {
+          final Map<String, Object?> content => _workContentRef(content),
+          _ => null,
+        },
+        outcome: json['outcome'] as String,
+        startedAtMs: json['startedAtMs'] as int?,
+        finishedAtMs: json['finishedAtMs'] as int?,
+      ),
+      'toolCall' => WorkGroupToolCall(
+        id: id,
+        seq: seq,
+        callId: json['callId'] as String,
+        turnId: json['turnId'] as String?,
+        toolName: json['toolName'] as String,
+        presentationContract: json['presentationContract'] as String?,
+        execution: switch (json['execution']) {
+          final Map<String, Object?> execution => _workExecution(execution),
+          _ => null,
+        },
+        status: json['status'] as String,
+        summary: json['summary'] as String,
+        arguments: json['arguments'] as String?,
+        resultPreview: json['resultPreview'] as String?,
+        payloadJson: json['payloadJson'] as String,
+        waitJson: json['waitJson'] as String?,
+        startedAtMs: json['startedAtMs'] as int?,
+        finishedAtMs: json['finishedAtMs'] as int?,
+      ),
+      'agent' => WorkGroupAgent(
+        id: id,
+        seq: seq,
+        agentId: json['agentId'] as String,
+        name: json['name'] as String,
+        status: json['status'] as String,
+        summary: json['summary'] as String,
+        payloadJson: json['payloadJson'] as String,
+        startedAtMs: json['startedAtMs'] as int?,
+        finishedAtMs: json['finishedAtMs'] as int?,
+      ),
+      'fileChange' => WorkGroupFileChange(
+        id: id,
+        seq: seq,
+        summary: json['summary'] as String,
+        payloadJson: json['payloadJson'] as String,
+        occurredAtMs: json['occurredAtMs'] as int?,
+      ),
+      'skill' => WorkGroupSkill(
+        id: id,
+        seq: seq,
+        name: json['name'] as String,
+        summary: json['summary'] as String,
+        payloadJson: json['payloadJson'] as String,
+        occurredAtMs: json['occurredAtMs'] as int?,
+      ),
+      'fallback' => WorkGroupFallback(
+        id: id,
+        seq: seq,
+        eventId: json['eventId'] as String,
+        eventKind: json['eventKind'] as String,
+        reason: json['reason'] as String,
+        occurredAtMs: json['occurredAtMs'] as int?,
+      ),
+      _ => throw const FormatException('Invalid work member detail kind'),
+    };
+  }
+
   final String id;
   final int seq;
 }
+
+ResourceContentRef _workContentRef(Map<String, Object?> json) =>
+    ResourceContentRef(
+      resourceId: json['resourceId'] as String,
+      bytes: json['bytes'] as int,
+      mediaType: json['mediaType'] as String,
+    );
+
+ToolExecutionMetadata _workExecution(Map<String, Object?> json) =>
+    ToolExecutionMetadata(
+      domain: json['domain'] as String,
+      requestedDomain: json['requestedDomain'] as String?,
+      targetLabel: json['targetLabel'] as String?,
+      transport: json['transport'] as String?,
+      cwd: json['cwd'] as String?,
+    );
 
 final class WorkGroupReasoning extends WorkGroupMember {
   const WorkGroupReasoning({
@@ -658,14 +879,16 @@ final class WorkGroupReasoning extends WorkGroupMember {
     required super.seq,
     required this.text,
     required this.summary,
-    this.bodyRef,
+    required this.payloadJson,
+    this.contentRef,
     required this.outcome,
     this.startedAtMs,
     this.finishedAtMs,
   });
   final String text;
   final String summary;
-  final BodyRef? bodyRef;
+  final String payloadJson;
+  final ResourceContentRef? contentRef;
   final String outcome;
   final int? startedAtMs;
   final int? finishedAtMs;
@@ -677,7 +900,8 @@ final class WorkGroupReasoning extends WorkGroupMember {
           seq == other.seq &&
           text == other.text &&
           summary == other.summary &&
-          bodyRef == other.bodyRef &&
+          payloadJson == other.payloadJson &&
+          contentRef == other.contentRef &&
           outcome == other.outcome &&
           startedAtMs == other.startedAtMs &&
           finishedAtMs == other.finishedAtMs;
@@ -688,7 +912,8 @@ final class WorkGroupReasoning extends WorkGroupMember {
     seq,
     text,
     summary,
-    bodyRef,
+    payloadJson,
+    contentRef,
     outcome,
     startedAtMs,
     finishedAtMs,
@@ -709,11 +934,10 @@ final class WorkGroupToolCall extends WorkGroupMember {
     this.arguments,
     this.resultPreview,
     required this.payloadJson,
-    required Iterable<BodyRef> bodies,
     this.waitJson,
     this.startedAtMs,
     this.finishedAtMs,
-  }) : bodies = List.unmodifiable(bodies);
+  });
   final String callId;
   final String? turnId;
   final String toolName;
@@ -724,7 +948,6 @@ final class WorkGroupToolCall extends WorkGroupMember {
   final String? arguments;
   final String? resultPreview;
   final String payloadJson;
-  final List<BodyRef> bodies;
   final String? waitJson;
   final int? startedAtMs;
   final int? finishedAtMs;
@@ -744,7 +967,6 @@ final class WorkGroupToolCall extends WorkGroupMember {
           arguments == other.arguments &&
           resultPreview == other.resultPreview &&
           payloadJson == other.payloadJson &&
-          listEquals(bodies, other.bodies) &&
           waitJson == other.waitJson &&
           startedAtMs == other.startedAtMs &&
           finishedAtMs == other.finishedAtMs;
@@ -763,7 +985,6 @@ final class WorkGroupToolCall extends WorkGroupMember {
     arguments,
     resultPreview,
     payloadJson,
-    Object.hashAll(bodies),
     waitJson,
     startedAtMs,
     finishedAtMs,
@@ -823,12 +1044,10 @@ final class WorkGroupFileChange extends WorkGroupMember {
     required super.seq,
     required this.summary,
     required this.payloadJson,
-    required Iterable<BodyRef> bodies,
     this.occurredAtMs,
-  }) : bodies = List.unmodifiable(bodies);
+  });
   final String summary;
   final String payloadJson;
-  final List<BodyRef> bodies;
   final int? occurredAtMs;
   @override
   bool operator ==(Object other) =>
@@ -838,7 +1057,6 @@ final class WorkGroupFileChange extends WorkGroupMember {
           seq == other.seq &&
           summary == other.summary &&
           payloadJson == other.payloadJson &&
-          listEquals(bodies, other.bodies) &&
           occurredAtMs == other.occurredAtMs;
   @override
   int get hashCode => Object.hashAll([
@@ -847,7 +1065,6 @@ final class WorkGroupFileChange extends WorkGroupMember {
     seq,
     summary,
     payloadJson,
-    Object.hashAll(bodies),
     occurredAtMs,
   ]);
 }
@@ -1223,7 +1440,7 @@ final class SessionUsageSummary {
   final SessionUsageContext context;
   final SessionUsageThroughput throughput;
   final SessionUsageDiagnostics diagnostics;
-  final SessionUsagePricing pricing;
+  final UsagePricingSummary pricing;
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1392,32 +1609,6 @@ final class SessionModelUsageBinding {
   ]);
 }
 
-final class SessionUsagePricing {
-  SessionUsagePricing({
-    required this.incomplete,
-    required Iterable<RuntimeCostView> estimatedCosts,
-    required Iterable<RuntimeCostView> estimatedCacheSavings,
-  }) : estimatedCosts = List.unmodifiable(estimatedCosts),
-       estimatedCacheSavings = List.unmodifiable(estimatedCacheSavings);
-  final bool incomplete;
-  final List<RuntimeCostView> estimatedCosts;
-  final List<RuntimeCostView> estimatedCacheSavings;
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is SessionUsagePricing &&
-          incomplete == other.incomplete &&
-          listEquals(estimatedCosts, other.estimatedCosts) &&
-          listEquals(estimatedCacheSavings, other.estimatedCacheSavings);
-  @override
-  int get hashCode => Object.hashAll([
-    SessionUsagePricing,
-    incomplete,
-    Object.hashAll(estimatedCosts),
-    Object.hashAll(estimatedCacheSavings),
-  ]);
-}
-
 final class SessionUsageDiagnostics {
   SessionUsageDiagnostics({
     required this.incompleteCalls,
@@ -1538,15 +1729,12 @@ final class ConversationRuntimeUsage {
     required this.inferenceCount,
     required this.totalTokens,
     required this.cacheUsage,
-    required Iterable<RuntimeCostView> estimatedCosts,
-    required Iterable<RuntimeCostView> estimatedCacheSavings,
-    required this.hasUnpricedUsage,
+    required this.costs,
     this.promptGeneration,
     this.promptCachePolicy,
     this.prefixChangedReason,
     required this.updatedAt,
-  }) : estimatedCosts = List.unmodifiable(estimatedCosts),
-       estimatedCacheSavings = List.unmodifiable(estimatedCacheSavings);
+  });
   final ThreadUsageDiagnostics diagnostics;
   final bool hasIncompleteUsage;
   final String modelId;
@@ -1562,9 +1750,7 @@ final class ConversationRuntimeUsage {
   final int inferenceCount;
   final int totalTokens;
   final CacheUsageView cacheUsage;
-  final List<RuntimeCostView> estimatedCosts;
-  final List<RuntimeCostView> estimatedCacheSavings;
-  final bool hasUnpricedUsage;
+  final CostSummary costs;
   final int? promptGeneration;
   final String? promptCachePolicy;
   final ConversationPromptPrefixChangedReason? prefixChangedReason;
@@ -1588,9 +1774,7 @@ final class ConversationRuntimeUsage {
           inferenceCount == other.inferenceCount &&
           totalTokens == other.totalTokens &&
           cacheUsage == other.cacheUsage &&
-          listEquals(estimatedCosts, other.estimatedCosts) &&
-          listEquals(estimatedCacheSavings, other.estimatedCacheSavings) &&
-          hasUnpricedUsage == other.hasUnpricedUsage &&
+          costs == other.costs &&
           promptGeneration == other.promptGeneration &&
           promptCachePolicy == other.promptCachePolicy &&
           prefixChangedReason == other.prefixChangedReason &&
@@ -1613,9 +1797,7 @@ final class ConversationRuntimeUsage {
     inferenceCount,
     totalTokens,
     cacheUsage,
-    Object.hashAll(estimatedCosts),
-    Object.hashAll(estimatedCacheSavings),
-    hasUnpricedUsage,
+    costs,
     promptGeneration,
     promptCachePolicy,
     prefixChangedReason,

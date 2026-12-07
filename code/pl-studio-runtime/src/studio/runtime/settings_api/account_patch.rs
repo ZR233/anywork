@@ -113,7 +113,7 @@ impl StudioRuntime {
                             name,
                             base_url,
                             secret: request.secret,
-                            initial_billing_kind: None,
+                            initial_billing_policy: None,
                             custom_models,
                             model_connection_modes: account
                                 .connection_overrides()
@@ -157,7 +157,7 @@ impl StudioRuntime {
                 )?)
             })
             .await?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,
@@ -193,7 +193,7 @@ impl StudioRuntime {
                     Ok(next)
                 },
             )?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,
@@ -257,7 +257,7 @@ impl StudioRuntime {
                     Ok(next)
                 },
             )?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,

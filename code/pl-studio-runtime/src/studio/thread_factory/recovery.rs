@@ -57,10 +57,11 @@ async fn reconcile_plan_tail(
         }
         Err(error) => return Err(error),
     };
+    let resources = store.session_resources(thread_id)?;
     let result = async {
         for id in ids {
             if let Some(original) =
-                crate::studio::storage::tool_task::read_by_call(&reader, &id).await?
+                crate::studio::storage::tool_task::read_by_call(&reader, &resources, &id).await?
             {
                 current.add_plan_tail_result(original)?;
             }
@@ -87,11 +88,10 @@ async fn load_saved_current(
     }
     // An old Thread may not have current.json until the parent-owned maintenance gate upgrades
     // its schema-24 history. Ordinary current reads never take this branch.
-    let history_path = store
-        .registered_session_paths(&thread.id)?
-        .history_database();
-    if tokio::fs::try_exists(history_path).await? || state.legacy_checkpoint().await?.is_some() {
-        drop(store.history_for(&thread.workspace_id, &thread.id).await?);
+    if store
+        .prepare_history_for_recovery(&thread.workspace_id, &thread.id)
+        .await?
+    {
         return state.load_current().await;
     }
     Ok(None)

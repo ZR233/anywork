@@ -7,7 +7,7 @@ use pl_studio_runtime::{
     StudioRecoveryImpact, StudioRecoveryIssueAction, StudioRecoveryIssueCategory,
     StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner, StudioWorktreeInspection,
     StudioWorktreeRecoveryPreview, SubmitPromptRequest, ThreadWorkspaceMode,
-    history::{HistoryDemand, HistoryEventsQuery, decode_event_envelope, read_event_body_bytes},
+    history::{HistoryDemand, HistoryEventsQuery, decode_event_envelope},
 };
 use std::{path::Path, time::Duration};
 use support::{Environment, completed_prompt, git, held_reply, prompt_step, reached};
@@ -53,16 +53,17 @@ async fn public_history(
         for event in page.entries {
             let original = event.original.clone();
             let envelope_typed = decode_event_envelope(&event)?;
-            ensure!(envelope_typed.contract == "anywork.event/1");
+            ensure!(envelope_typed.contract == pl_studio_runtime::history::EVENT_SCHEMA);
             let envelope = Some(serde_json::from_str(&event.payload_json)?);
             let mut bodies = Vec::new();
-            for entry in &envelope_typed.bodies {
-                let bytes = read_event_body_bytes(&reader, &event, &entry.key, None)
-                    .await?
-                    .with_context(|| {
-                        format!("missing body {} for {}", entry.key, event.event_id)
-                    })?;
-                bodies.push(bytes);
+            for (key, field) in &envelope_typed.fields {
+                if matches!(
+                    key.as_str(),
+                    "text" | "result" | "arguments" | "outputRef" | "stdoutRef" | "stderrRef"
+                ) && let Some(bytes) = support::public_event_material(runtime, id, field).await?
+                {
+                    bodies.push(bytes);
+                }
             }
             items.push(PublicHistoryItem {
                 event_id: event.event_id,
@@ -266,47 +267,8 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
         ensure!(lease_fact(&env.home, &retained.owner_thread_id, false).await?["state"] == "preserved");
         ensure!(env.runtime.read_thread(&retained.owner_thread_id).await.is_err());
 
-        // Admit a real file draft, then fault only its test-owned spool bytes. Preflight
-        // still sees the valid metadata; promotion fails after factory confirmation.
-        let config_store = pl_studio_runtime::config::ConfigStore::new(
-            pl_studio_runtime::config::ConfigPaths::from_config_dir(&env.home),
-        );
-        let mut config = config_store.load()?;
-        let mut model = pl_model::model::ModelDefinition::compatible(support::MODEL);
-        model
-            .extra.binding
-            .set_transport(pl_model::model::ModelTransportProfile::responses_http());
-        model.extra.capabilities.instruction_snapshot_overrides = true;
-        model.base.model_messages.instructions_template = "Lifecycle fixture model base".into();
-        model
-            .extra.capabilities
-            .input
-            .push(pl_model::model::ModelInputCapability::media(
-                pl_model::model::ModelModality::File,
-                vec![pl_model::model::ModelInputSource::Local],
-            ));
-        model
-            .extra.binding
-            .request
-            .media
-            .push(pl_model::model::ModelMediaInputProfile {
-                modality: pl_model::model::ModelModality::File,
-                wire: pl_model::model::MediaWireFormat::ResponsesInputFile,
-                first_send: vec![pl_model::model::MediaRepresentation::DataUrl],
-                replay: vec![pl_model::model::MediaRepresentation::DataUrl],
-            });
-        config.models.accounts.insert(
-            pl_model::config::AccountId::new("root-fixture")?,
-            pl_model::config::AccountConfig::from_explicit_models(
-                pl_model::protocol::providers::openai::compatible_endpoint(
-                    "root-fixture",
-                    env.root_provider.base_url(),
-                ),
-                vec![model],
-            ),
-        );
-        config_store.save(&config)?;
-        env.restart().await?;
+        // A missing caller-owned attachment fails at first input admission, after
+        // directory publication. The same formal session retains its workspace.
         let source = env.home.join("failed-initial-attachment.txt");
         std::fs::write(&source, "retain the original worktree")?;
         let route = pl_studio_runtime::NewThreadModelRoute {
@@ -360,30 +322,23 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
             })
             .and_then(|event| event.workspace_path.clone())
             .context("failure occurred before the confirmed root reached initial input")?;
-        let issue = env
-            .runtime
-            .recovery_issues()
-            .into_iter()
-            .find(|issue| {
-                issue
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|preview| preview.path == submitted_path)
-            })
-            .context("confirmed root failure did not immediately publish its preserved site")?;
-        let preview = issue.worktree.context("failed root preview")?;
-        ensure!(
-            preview.state == "preserved" && preview.lease_revision == 3,
-            "Prepared -> Active -> failed retention lost its revision: {preview:?}"
-        );
-        ensure!(preview.inspection == StudioWorktreeInspection::Available);
-        ensure!(
-            issue.message.contains("first prompt"),
-            "wrong failure diagnosis: {}",
-            issue.message
-        );
-        let retained = lease_fact(&env.home, &preview.owner_thread_id, false).await?;
-        ensure!(retained["state"] == "preserved" && retained["revision"] == 3);
+        let directory = env.runtime.list_threads_page(None, 16).await?;
+        let thread = directory
+            .state
+            .value()
+            .context("thread directory")?
+            .rows
+            .iter()
+            .find(|row| row.workspace_path == submitted_path)
+            .context("first input rejection lost the already published session")?;
+        ensure!(!thread.archived && thread.last_user_message_at.is_none());
+        let retained = lease_fact(&env.home, &thread.thread_id, false).await?;
+        ensure!(retained["state"] == "active", "unexpected lease: {retained}");
+        let id = pl_studio_runtime::ThreadId::new(&thread.thread_id)?;
+        let input = env.runtime.read_session_retry_input(id.clone()).await?
+            .context("the rejected input was not retained")?;
+        ensure!(input.content.text == "must not reach a model");
+        ensure!(input.active_start.as_ref().is_some_and(|start| start.operation_id == "input-rejected-initial"));
         ensure!(Path::new(&submitted_path).is_dir());
         ensure!(
             std::fs::read_to_string(Path::new(&submitted_path).join("tracked.txt"))?
@@ -393,26 +348,11 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
             git(Path::new(&submitted_path), &["rev-parse", "HEAD"])?
                 == git(&env.repo, &["rev-parse", "HEAD"])?
         );
-        recovery_ready(&env.runtime).await?;
-        ensure!(
-            env.runtime.recovery_issues().iter().any(|issue| {
-                issue.worktree.as_ref().is_some_and(|current| {
-                    current.owner_thread_id == preview.owner_thread_id
-                        && current.state == "preserved"
-                        && current.lease_revision == 3
-                })
-            }),
-            "successful factory confirmation hid its later failed-input retention"
-        );
         env.restart().await?;
         recovery_ready(&env.runtime).await?;
-        ensure!(lease_fact(&env.home, &preview.owner_thread_id, false).await? == retained);
-        ensure!(env.runtime.recovery_issues().iter().any(|issue| {
-            issue
-                .worktree
-                .as_ref()
-                .is_some_and(|current| current.owner_thread_id == preview.owner_thread_id)
-        }));
+        ensure!(lease_fact(&env.home, &thread.thread_id, false).await? == retained);
+        ensure!(env.runtime.read_thread(&thread.thread_id).await?.workspace_path == submitted_path);
+        ensure!(env.runtime.read_session_retry_input(id).await? == Some(input));
         ensure!(
             env.root_provider.recorded().is_empty() && env.child_provider.recorded().is_empty()
         );
@@ -1256,12 +1196,7 @@ async fn completed_turns(
                         continue;
                     };
                     if matches!(head.state, HistoryTurnState::Completed) {
-                        let event = head.detail_event_id.context("turn detail event")?;
-                        let detail = reader.read_event(event, demand).await?;
-                        let bytes = read_event_body_bytes(&reader, &detail, "turn_detail", None)
-                            .await?
-                            .context("turn detail bytes")?;
-                        let turn: pl_studio_runtime::Turn = serde_json::from_slice(&bytes)?;
+                        let turn = runtime.read_history_turn(id, head).await?;
                         completed.push((entry.anchor_seq, turn));
                     }
                 }
@@ -1315,7 +1250,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 support::tool_reply(
                     "discover_tools",
                     "child-disc-1",
-                    serde_json::json!({"query": "exec"}),
+                    serde_json::json!({"op":"list","query": "exec"}),
                 ),
             ),
             Step::tool_output(
@@ -1326,7 +1261,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 support::tool_reply(
                     "discover_tools",
                     "child-disc-2",
-                    serde_json::json!({"ids": ["apply_patch"]}),
+                    serde_json::json!({"op":"details","ids": ["apply_patch"]}),
                 ),
             ),
             Step::tool_output(
@@ -1353,11 +1288,58 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
         let receipt = support::receipt(&env.root_provider, "eval-spawn")?;
         let child_id = support::child_id(&receipt)?.to_owned();
 
+        spawned.release();
+        reached(&child_round1_done).await?;
+        support::completed(&env, &root.thread.id, "eval-parent-1").await?;
+
+        // Child publication triggers asynchronous replacement of the parent's tool bundle.
+        // Keep the first child report gated until real discovery sees both follow-up tools.
+        tokio::time::timeout(support::integration_test_deadline()?, async {
+            loop {
+                let step = env.root_provider.live_status().expected_steps;
+                let prompt = format!("eval-discover-controls-{step}");
+                let call = format!("eval-discovery-{step}");
+                env.root_provider.extend_script(vec![
+                    prompt_step(
+                        &prompt,
+                        step,
+                        support::tool_reply(
+                            "discover_tools",
+                            &call,
+                            serde_json::json!({
+                                "op": "details",
+                                "ids": ["send_message", "evaluate_agent"],
+                            }),
+                        ),
+                    ),
+                    Step::tool_output(
+                        Protocol::ResponsesHttp,
+                        &call,
+                        "\"unavailableIds\"",
+                        step + 1,
+                        support::text_reply("catalog observed", &format!("eval-observed-{step}")),
+                    ),
+                ]);
+                support::submit(&env, &root.thread.id, &prompt).await?;
+                let result = support::receipt(&env.root_provider, &call)?;
+                let tools = result["tools"].as_array().context("discovered controls")?;
+                if ["send_message", "evaluate_agent"]
+                    .into_iter()
+                    .all(|id| tools.iter().any(|tool| tool["id"] == id))
+                {
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await
+        .context("parent did not discover the new child's controls")??;
+
+        let step = env.root_provider.live_status().expected_steps;
         env.root_provider.extend_script(vec![
             Step::agent_report(
                 Protocol::ResponsesHttp,
                 "released",
-                2,
+                step,
                 support::program_reply(
                     "send_message",
                     "eval-send-2",
@@ -1371,15 +1353,19 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 Protocol::ResponsesHttp,
                 "eval-send-2",
                 "sequence",
-                3,
+                step + 1,
                 held_reply(&send2_done, "eval-parent-send2-done"),
             ),
         ]);
-
-        spawned.release();
-        reached(&child_round1_done).await?;
         child_round1_done.release();
         reached(&send2_done).await?;
+        let send = support::receipt(&env.root_provider, "eval-send-2")?;
+        ensure!(send["target"] == child_id);
+        ensure!(
+            send["sequence"]
+                .as_u64()
+                .is_some_and(|sequence| sequence > 0)
+        );
 
         let child_turns = completed_turns(&env.runtime, &child_id, 2).await?;
         let turn1 = &child_turns[0];
@@ -1400,12 +1386,13 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
             Step::agent_report(
                 Protocol::ResponsesHttp,
                 "short-followup-complete",
-                4,
+                step + 2,
                 support::program_reply(
                     "evaluate_agent",
                     "eval-call-4",
                     serde_json::json!({
                         "target": child_id,
+                        "evaluation": {
                         "expectedTurnId": turn2.id,
                         "expectedRevision": 0,
                         "taskCategory": "coding",
@@ -1413,6 +1400,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                         "quality": 5,
                         "instructionFollowing": 5,
                         "comment": "Shorter follow-up turn completed cleanly."
+                        }
                     }),
                 ),
             ),
@@ -1420,7 +1408,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 Protocol::ResponsesHttp,
                 "eval-call-4",
                 "created",
-                5,
+                step + 3,
                 held_reply(&evaluated_done, "eval-parent-done"),
             ),
         ]);
@@ -1478,13 +1466,36 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
     env.finish(result).await
 }
 
-fn dirty_close_reply(call: &str, child_id: &str) -> pl_provider_fixture::Reply {
+fn dirty_close_reply(
+    call: &str,
+    child_id: &str,
+    evaluation: Option<&serde_json::Value>,
+) -> pl_provider_fixture::Reply {
+    let (probe, payload, assert_receipt) = match evaluation {
+        Some(evaluation) => (
+            r#"local missing, why = pcall(tools.close_agent, {target=args.target, force=true})
+assert(not missing and why.code == "missing_evaluation" and why.path == "evaluation")"#,
+            serde_json::json!({"target": child_id, "evaluation": evaluation}),
+            r#"assert(err.output.evaluation.write == "created")"#,
+        ),
+        None => (
+            "",
+            serde_json::json!({"target": child_id, "skipEvaluation": true}),
+            "",
+        ),
+    };
     support::tool_reply(
         "run_code",
         call,
         serde_json::json!({"input": format!(
-            "--! wake_ms=-1\nlocal ok, err = pcall(tools.close_agent, {{target={}, force=false}}); assert(not ok); return err.output",
-            pl_provider_fixture::lua_string(child_id)
+            r#"--! wake_ms=-1
+local args = json.decode({})
+{probe}
+local ok, err = pcall(tools.close_agent, args)
+assert(not ok and err.output)
+{assert_receipt}
+return err.output"#,
+            pl_provider_fixture::lua_string(&payload.to_string()),
         )}),
     )
 }
@@ -1532,7 +1543,16 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
         let child_path = support::child_path(&receipt)?.to_owned();
         spawned.release();
         support::completed(&env, &root.thread.id, "dirty-close-root-1").await?;
-        completed_turns(&env.runtime, &child_id, 1).await?;
+        let turns = completed_turns(&env.runtime, &child_id, 1).await?;
+        let evaluation = serde_json::json!({
+            "expectedTurnId": turns.last().context("child terminal Turn")?.id,
+            "expectedRevision": 0,
+            "taskCategory": "coding",
+            "outcome": "passed",
+            "quality": 4,
+            "instructionFollowing": 5,
+            "comment": "The child delivered the expected result."
+        });
         completed_turns(&env.runtime, &root.thread.id, 2).await?;
 
         std::fs::write(child_path.join("untracked-dirty.txt"), "dirty change\n")?;
@@ -1540,7 +1560,7 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
             prompt_step(
                 "close-non-force",
                 3,
-                dirty_close_reply("close-call-1", &child_id),
+                dirty_close_reply("close-call-1", &child_id, Some(&evaluation)),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
@@ -1598,10 +1618,16 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
             prompt_step(
                 "close-force",
                 5,
-                support::program_reply(
-                    "close_agent",
+                support::tool_reply(
+                    "run_code",
                     "close-call-2",
-                    serde_json::json!({ "target": child_id, "force": true }),
+                    serde_json::json!({"input": format!(
+                        r#"local closed = tools.close_agent{{target={}, force=true, evaluation=json.decode({})}}
+assert(closed.evaluation.write == "unchanged" and closed.evaluation.evaluation.revision == 1)
+return closed"#,
+                        pl_provider_fixture::lua_string(&child_id),
+                        pl_provider_fixture::lua_string(&evaluation.to_string()),
+                    )}),
                 ),
             ),
             Step::tool_output(
@@ -1721,7 +1747,7 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
             prompt_step(
                 "cold-close-attempt",
                 3,
-                dirty_close_reply("cold-close-call-1", &child_id),
+                dirty_close_reply("cold-close-call-1", &child_id, None),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,

@@ -87,12 +87,19 @@ pub enum SshConnectionState {
 
 type ServerControl = Arc<Mutex<()>>;
 type CloseObservation = watch::Receiver<Option<Result<(), SshError>>>;
+type ReadyConnections = Arc<std::sync::Mutex<HashMap<String, watch::Sender<Option<ExecutorId>>>>>;
 
 struct SshConnection {
     profile: Arc<SshServerProfile>,
     executor: Executor,
+    retiring: CancellationToken,
     process: Mutex<Box<dyn process_wrap::tokio::ChildWrapper>>,
     close: Mutex<Option<CloseObservation>>,
+}
+impl SshConnection {
+    fn is_available(&self) -> bool {
+        !self.retiring.is_cancelled() && !self.executor.is_closed()
+    }
 }
 impl std::fmt::Debug for SshConnection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -179,7 +186,7 @@ pub struct SshManager {
     connecting: Arc<Mutex<HashMap<String, ConnectionAttempt>>>,
     desired_connections: Arc<RwLock<HashMap<String, Arc<ConnectionIntent>>>>,
     states: Arc<RwLock<HashMap<String, watch::Sender<SshConnectionState>>>>,
-    ready_revisions: watch::Sender<BTreeMap<String, u64>>,
+    ready_connections: ReadyConnections,
     directories: Arc<Mutex<HashMap<String, Arc<BrowseCursor>>>>,
     controls: Arc<Mutex<HashMap<String, ServerControl>>>,
     admission: Arc<Mutex<bool>>,
@@ -210,7 +217,7 @@ impl SshManager {
             connecting: Default::default(),
             desired_connections: Default::default(),
             states: Default::default(),
-            ready_revisions: watch::channel(Default::default()).0,
+            ready_connections: Default::default(),
             directories: Default::default(),
             controls: Default::default(),
             admission: Arc::new(Mutex::new(true)),
@@ -590,8 +597,25 @@ impl SshManager {
         self.ensure_state(server_id).await.subscribe()
     }
 
-    pub fn subscribe_ready(&self) -> watch::Receiver<BTreeMap<String, u64>> {
-        self.ready_revisions.subscribe()
+    /// Observe successful transport publication for one alias without opening a connection.
+    pub async fn subscribe_executor(&self, alias: &str) -> watch::Receiver<Option<ExecutorId>> {
+        let connections = self.connections.lock().await;
+        let mut updates = self
+            .ready_connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        updates.retain(|_, sender| sender.receiver_count() != 0);
+        updates
+            .entry(alias.to_owned())
+            .or_insert_with(|| {
+                watch::Sender::new(
+                    connections
+                        .get(alias)
+                        .filter(|entry| entry.is_available())
+                        .map(|entry| entry.executor.id()),
+                )
+            })
+            .subscribe()
     }
 
     /// 完成架构探测、helper bootstrap 与协议握手。
@@ -613,7 +637,7 @@ impl SshManager {
             .lock()
             .await
             .get(server_id)
-            .is_some_and(|connection| !connection.executor.is_closed())
+            .is_some_and(|connection| connection.is_available())
         {
             return Ok(());
         }
@@ -703,13 +727,17 @@ impl SshManager {
             // Connection publication holds a read lock on the intent through insertion.
             // Compare the generation and remove the intent before releasing the write lock.
             let mut desired = self.desired_connections.write().await;
-            let connection = self.connections.lock().await.get(alias).cloned();
+            let connections = self.connections.lock().await;
+            let connection = connections.get(alias).cloned();
             if let Some(expected) = expected
                 && connection
                     .as_ref()
                     .is_none_or(|connection| connection.executor.id() != expected)
             {
                 return Ok(());
+            }
+            if let Some(connection) = &connection {
+                self.retire_executor(alias, connection, &connections);
             }
             (desired.remove(alias), connection)
         };
@@ -752,7 +780,7 @@ impl SshManager {
             .await
             .get(alias)
             .cloned()
-            .filter(|connection| !connection.executor.is_closed())
+            .filter(|connection| connection.is_available())
             .ok_or(SshError::Disconnected)
     }
     pub async fn open_workspace(
@@ -772,6 +800,76 @@ impl SshManager {
         let connection = self.active_connection(alias).await?;
         self.workspace_binding(connection, path).await
     }
+    /// Resolves a path on the current connection without starting a new transport.
+    pub async fn active_workspace_binding(
+        &self,
+        alias: &str,
+        path: String,
+    ) -> Result<SshWorkspaceBinding, SshError> {
+        let _admitted = self.admit_connection().await?;
+        let connection = self.active_connection(alias).await?;
+        self.workspace_binding(connection, path).await
+    }
+
+    /// Resolve on the observed live generation, without opening or adopting a newer connection.
+    pub async fn active_workspace_binding_for_executor(
+        &self,
+        alias: &str,
+        path: String,
+        executor: ExecutorId,
+    ) -> Result<SshWorkspaceBinding, SshError> {
+        let _admitted = self.admit_connection().await?;
+        let connection = self.active_connection(alias).await?;
+        if connection.executor.id() != executor {
+            return Err(SshError::Disconnected);
+        }
+        let binding = self.workspace_binding(connection.clone(), path).await?;
+        if !Arc::ptr_eq(&self.active_connection(alias).await?, &connection) {
+            return Err(SshError::Disconnected);
+        }
+        Ok(binding)
+    }
+
+    async fn install_connection(&self, alias: &str, connection: Arc<SshConnection>) {
+        let mut connections = self.connections.lock().await;
+        let executor = connection.executor.id();
+        connections.insert(alias.to_owned(), connection);
+        self.publish_executor(alias, Some(executor));
+    }
+
+    fn retire_executor(
+        &self,
+        alias: &str,
+        connection: &Arc<SshConnection>,
+        connections: &HashMap<String, Arc<SshConnection>>,
+    ) {
+        connection.retiring.cancel();
+        if connections
+            .get(alias)
+            .is_some_and(|current| Arc::ptr_eq(current, connection))
+        {
+            self.publish_executor(alias, None);
+        }
+    }
+
+    // Called while the connection table is locked; publication and subscribing use that order.
+    fn publish_executor(&self, alias: &str, executor: Option<ExecutorId>) {
+        if let Some(updates) = self
+            .ready_connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(alias)
+        {
+            updates.send_if_modified(|current| {
+                if *current == executor {
+                    return false;
+                }
+                *current = executor;
+                true
+            });
+        }
+    }
+
     pub async fn open_workspace_binding_on_connection(
         &self,
         alias: &str,
@@ -1002,16 +1100,78 @@ mod tests {
         let mut command = tokio::process::Command::new("/bin/sh");
         command.args(["-c", "exit 17"]);
         let process = pl_remote_helper::process::wrap_parent_bound_command(command).spawn()?;
-        manager.connections.lock().await.insert(
-            profile.alias.clone(),
-            Arc::new(SshConnection {
-                profile: Arc::new(profile.clone()),
-                executor: executor.clone(),
-                process: Mutex::new(process),
-                close: Mutex::new(None),
-            }),
-        );
+        manager
+            .install_connection(
+                &profile.alias,
+                Arc::new(SshConnection {
+                    profile: Arc::new(profile.clone()),
+                    executor: executor.clone(),
+                    retiring: CancellationToken::new(),
+                    process: Mutex::new(process),
+                    close: Mutex::new(None),
+                }),
+            )
+            .await;
         Ok(executor)
+    }
+
+    #[tokio::test]
+    async fn executor_binding_tracks_replacement_without_ready_display() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = SshManager::new(None, None)
+            .with_ssh_config(SshConfigFile::at(dir.path().join("config")));
+        let profile = SshServerProfile {
+            alias: "fixture".into(),
+            host_name: "localhost".into(),
+            port: 22,
+            username: "fixture".into(),
+            identity_file: None,
+        };
+        let path = dir.path().to_string_lossy().into_owned();
+        let mut generations = manager.subscribe_executor(&profile.alias).await;
+        let display = manager.subscribe_state(&profile.alias).await;
+        let mut previous = None;
+        for port in [22, 23, 22] {
+            let executor = failing_connection(
+                &manager,
+                &SshServerProfile {
+                    port,
+                    ..profile.clone()
+                },
+            )
+            .await?;
+            let connection = manager.active_connection(&profile.alias).await?;
+            assert!(generations.has_changed()?);
+            assert_eq!(*generations.borrow_and_update(), Some(executor.id()));
+            assert_eq!(*display.borrow(), SshConnectionState::Disconnected);
+            let binding = manager
+                .active_workspace_binding_for_executor(&profile.alias, path.clone(), executor.id())
+                .await?;
+            assert_eq!(binding.execution.executor().id(), executor.id());
+            if let Some(previous) = previous {
+                assert!(matches!(
+                    manager
+                        .active_workspace_binding_for_executor(
+                            &profile.alias,
+                            path.clone(),
+                            previous
+                        )
+                        .await,
+                    Err(SshError::Disconnected)
+                ));
+            }
+            assert!(
+                manager
+                    .close_owned_connection(&profile.alias, connection)
+                    .await
+                    .is_err()
+            );
+            assert!(generations.has_changed()?);
+            assert_eq!(*generations.borrow_and_update(), None);
+            previous = Some(executor.id());
+        }
+        manager.shutdown().await?;
+        Ok(())
     }
 
     #[tokio::test]

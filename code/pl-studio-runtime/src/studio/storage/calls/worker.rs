@@ -66,6 +66,7 @@ async fn run_writer(
                 completed,
                 failures,
                 changed_agents,
+                revision,
                 deferred,
                 diagnostics: records,
             }) => {
@@ -75,19 +76,21 @@ async fn run_writer(
                 if completed > 0 {
                     retries = 0;
                     clear_last_error(&shared);
-                    {
-                        let mut progress = shared.agent_progress();
-                        for (agent, ticket) in changed_agents {
-                            progress.entry(agent).or_default().committed = ticket;
-                        }
-                    }
+                    shared.update_agent_commits(changed_agents.iter(), revision);
                     for (index, failure) in failures {
                         fail_entry(&shared, &pending[index], &failure);
                     }
                     let ticket = pending[completed - 1].ticket;
-                    pending.drain(..completed);
                     // No receipt may outrun the commit of the outer transaction.
                     advance_processed(&shared, ticket);
+                    shared.wake_cost_sessions(
+                        pending
+                            .iter()
+                            .take(completed)
+                            .filter_map(|entry| entry.mutation.cost_session())
+                            .collect::<BTreeSet<_>>(),
+                    );
+                    pending.drain(..completed);
                 }
                 deferred
             }
@@ -105,6 +108,12 @@ async fn run_writer(
             clear_reservation(&shared);
             if let Some(last) = pending.back() {
                 advance_processed(&shared, last.ticket);
+                shared.wake_cost_sessions(
+                    pending
+                        .iter()
+                        .filter_map(|entry| entry.mutation.cost_session())
+                        .collect::<BTreeSet<_>>(),
+                );
             }
             continue;
         }
@@ -287,13 +296,18 @@ pub(super) fn advance_processed(shared: &CallsWriter, ticket: u64) {
 }
 
 pub(super) fn publish_status(shared: &CallsWriter) {
+    // Diagnostics pair the queue and its stamp under this same lock.
+    let queue = shared
+        .queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let error = shared
         .last_error
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
     let gap = shared.statistics_gap.load(Ordering::Acquire);
-    shared.materials.send_if_modified(|progress| {
+    if shared.materials.send_if_modified(|progress| {
         if progress.last_error == error && progress.statistics_gap == gap {
             return false;
         }
@@ -301,7 +315,11 @@ pub(super) fn publish_status(shared: &CallsWriter) {
         progress.statistics_gap = gap;
         progress.versions.status += 1;
         true
-    });
+    }) {
+        shared.queue_changed();
+        drop(queue);
+        shared.writer_health.send_replace(());
+    }
 }
 
 fn fail_entry(shared: &CallsWriter, entry: &QueuedCallMutation, message: &str) {

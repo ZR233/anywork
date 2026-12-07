@@ -1,6 +1,7 @@
 //! 输入提交入口：内容校验、持久资源准备与 core 的原子路由受理。
 
 use anyhow::{Context, Result, bail};
+use std::sync::Arc;
 
 use crate::studio::ThreadRecord;
 
@@ -16,11 +17,11 @@ use pl_model::attachment_delivery::{
 use tokio_util::sync::CancellationToken;
 
 use super::super::composer::source::{PreparedSource, input_fingerprint, sources};
+use super::super::session_draft::{DraftStart, DraftStartState};
 use crate::studio::store::attachment::authority::{ComposerDestination, FileVersion};
 use crate::{
     AttachmentRecord, AttachmentStorage, HostAttachmentAuthorization, MessagePresentation,
     composer::{ComposerChannel, submit},
-    resource_store::FileResourceStore,
 };
 
 fn ensure_live(cancel: Option<&CancellationToken>) -> Result<()> {
@@ -52,7 +53,7 @@ impl StudioRuntime {
         &self,
         request: StudioSubmitPromptRequest,
     ) -> Result<StudioSubmitPromptResponse> {
-        self.submit_owned_prompt(request, None).await
+        self.submit_owned_prompt(request, None, None).await
     }
 
     pub(crate) async fn submit_prompt_cancellable(
@@ -60,13 +61,23 @@ impl StudioRuntime {
         request: StudioSubmitPromptRequest,
         cancel: &CancellationToken,
     ) -> Result<StudioSubmitPromptResponse> {
-        self.submit_owned_prompt(request, Some(cancel)).await
+        self.submit_owned_prompt(request, Some(cancel), None).await
+    }
+
+    pub(in crate::studio::runtime) async fn submit_native_draft_input(
+        &self,
+        request: StudioSubmitPromptRequest,
+        start: &Arc<DraftStart>,
+    ) -> Result<StudioSubmitPromptResponse> {
+        self.submit_owned_prompt(request, Some(&start.cancellation), Some(start))
+            .await
     }
 
     fn submit_owned_prompt<'a>(
         &'a self,
         request: StudioSubmitPromptRequest,
         cancel: Option<&'a CancellationToken>,
+        first: Option<&'a Arc<DraftStart>>,
     ) -> impl std::future::Future<Output = Result<StudioSubmitPromptResponse>> + Send + 'a {
         Box::pin(async move {
             let StudioSubmitPromptRequest {
@@ -74,6 +85,7 @@ impl StudioRuntime {
                 input,
                 options,
             } = request;
+            self.ensure_first_input_admission(&thread_id, first.map(Arc::as_ref))?;
             validate_prompt_content(&input)?;
             let by_value = input.clone();
             let fingerprint = tokio::task::spawn_blocking(move || {
@@ -144,17 +156,25 @@ impl StudioRuntime {
                     options,
                     caller_cancel: cancel.cloned(),
                     operation_cancel: operation.cancellation.clone(),
+                    first_input: first.cloned(),
                 };
                 (operation, fence, destination)
             };
             let prepared = async {
+                let sources = sources(&operation, &input.attachments).await?;
+                if let Some(start) = first {
+                    // The retry copy belongs to the session, while admission keeps the
+                    // original host locations and upload sources supplied by the caller.
+                    start
+                        .retain_direct_native_input(&sources, &operation.cancellation)
+                        .await?;
+                }
                 let route = tokio::select! {
                     biased;
                     () = operation.cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
                     route = fence.session.prepare_native_input(&fence.thread_id, &fence.thread) => route?,
                 };
                 self.validate_native_fence(&fence).await?;
-                let sources = sources(&operation, &input.attachments).await?;
                 let facts: Vec<_> = sources.iter().map(|source| source.facts.clone()).collect();
                 let io = NativeIo {
                     fence,
@@ -293,6 +313,13 @@ impl StudioRuntime {
         };
         let submission = async {
             self.validate_native_fence(&fence).await?;
+            if let Some(start) = &fence.first_input {
+                let start = start.clone();
+                tokio::task::spawn_blocking(move || {
+                    start.advance(DraftStartState::InputDispatching)
+                })
+                .await??;
+            }
             Ok::<_, anyhow::Error>(fence.thread.submit_input(input, Some(driver)).await?)
         }
         .await;
@@ -315,6 +342,9 @@ impl StudioRuntime {
                 return Err(error);
             }
         };
+        if record.last_user_message_at.is_none() {
+            self.finish_session_retry_input(thread_id).await;
+        }
         self.agent_facility
             .product_events
             .record_user_message(thread_id, crate::studio::unix_seconds());
@@ -345,6 +375,7 @@ struct NativeFence {
     options: StudioSubmitPromptOptions,
     caller_cancel: Option<CancellationToken>,
     operation_cancel: CancellationToken,
+    first_input: Option<Arc<DraftStart>>,
 }
 
 #[derive(Clone)]
@@ -530,7 +561,7 @@ async fn prepare_native_part(
     };
     let thread_id = &io.fence.thread_id;
     let cancel = &io.fence.operation_cancel;
-    let store = FileResourceStore::new(destination.resources.clone());
+    let store = destination.resource_store.clone();
     let (storage, content, authorities, temporary) = if location {
         let prepared = source.location(destination, thread_id, cancel).await?;
         prepared.note(destination.remote)?;
@@ -548,14 +579,9 @@ async fn prepare_native_part(
         )
     } else {
         let reference = source.retain(&store, cancel.clone()).await?;
-        let hash = reference
-            .content_digest()
-            .strip_prefix("sha256:")
-            .context("invalid attachment archive digest")?;
         let storage = AttachmentStorage::Snapshot {
-            storage_path: format!("resources/{hash}"),
+            resource_id: reference.id().into(),
             byte_size: reference.byte_len(),
-            content_sha256: hash.into(),
         };
         let mut authorities: Vec<_> = source
             .host_authorization(&destination.session_id, thread_id)?
@@ -564,7 +590,12 @@ async fn prepare_native_part(
         if destination.remote {
             // A later model can use the exact retained bytes even if the user's
             // original Host file has moved. This authority names the archive only.
-            let path = tokio::fs::canonicalize(destination.resources.join(hash)).await?;
+            let path = tokio::fs::canonicalize(
+                destination
+                    .resources
+                    .join(crate::resource_store::resource_key(reference.id())?),
+            )
+            .await?;
             let version = FileVersion::read(&tokio::fs::File::open(&path).await?).await?;
             authorities.push(HostAttachmentAuthorization::new(
                 &destination.session_id,

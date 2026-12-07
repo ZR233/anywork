@@ -1008,8 +1008,11 @@ async fn endpoint_views_isolate_same_root_and_global_owner_joins_every_partition
     let directory = tempfile::tempdir()?;
     tokio::fs::write(directory.path().join("source.fixture"), "fixture").await?;
     let owner = LspRuntimeRegistry::new();
-    let a = owner.execution_scope("ssh:a");
-    let b = owner.execution_scope("ssh:b");
+    let executor_a = Executor::local()?;
+    let executor_b = Executor::local()?;
+    let a = owner.execution_scope_for(&executor_a)?;
+    let b = owner.execution_scope_for(&executor_b)?;
+    let root = directory.path().to_str().unwrap();
     let mut a_config = fixture_config("fixture", "a.jsonl");
     a_config
         .env
@@ -1026,7 +1029,7 @@ async fn endpoint_views_isolate_same_root_and_global_owner_joins_every_partition
     let _a_lease = a
         .acquire_workspace(
             directory.path(),
-            Some(local_host(directory.path())?),
+            Some(Arc::new(ExecutorLspHost::new(executor_a.clone(), root)?)),
             a_path.parent().map(Path::to_owned),
         )
         .await?;
@@ -1034,7 +1037,7 @@ async fn endpoint_views_isolate_same_root_and_global_owner_joins_every_partition
     let _b_lease = b
         .acquire_workspace(
             directory.path(),
-            Some(local_host(directory.path())?),
+            Some(Arc::new(ExecutorLspHost::new(executor_b.clone(), root)?)),
             b_path.parent().map(Path::to_owned),
         )
         .await?;
@@ -1057,7 +1060,7 @@ async fn endpoint_views_isolate_same_root_and_global_owner_joins_every_partition
         }
         anyhow::ensure!(owner.snapshots().await.len() == 2);
         anyhow::ensure!(owner.active_server_names().await == ["fixture"]);
-        let same_a = owner.execution_scope("ssh:a");
+        let same_a = owner.execution_scope_for(&executor_a)?;
         anyhow::ensure!(same_a.has_ready_servers(directory.path()).await);
         owner.reset_lsp(pl_lsp::runtime::LspScope::All).await?;
         for (view, log) in [(&a, "a.jsonl"), (&b, "b.jsonl")] {
@@ -1071,8 +1074,16 @@ async fn endpoint_views_isolate_same_root_and_global_owner_joins_every_partition
             .await?;
             wait_ready(view, directory.path(), "fixture").await?;
         }
-        a.shutdown().await?;
-        anyhow::ensure!(!same_a.has_ready_servers(directory.path()).await);
+        executor_a.close().await?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !same_a.snapshots().await.is_empty() {
+                global_updates.recv().await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        anyhow::ensure!(owner.execution_scope_for(&executor_a).is_err());
+        anyhow::ensure!(owner.snapshots().await.len() == 1);
         anyhow::ensure!(
             b.has_ready_servers(directory.path()).await,
             "closing A must not close B"
@@ -1093,11 +1104,8 @@ async fn endpoint_views_isolate_same_root_and_global_owner_joins_every_partition
     observed?;
     shutdown?;
     anyhow::ensure!(!b.has_ready_servers(directory.path()).await);
-    let late = owner.execution_scope("ssh:late");
     anyhow::ensure!(
-        late.acquire_workspace(directory.path(), Some(local_host(directory.path())?), None,)
-            .await
-            .is_err(),
+        owner.execution_scope_for(&Executor::local()?).is_err(),
         "global shutdown must reject new partition startup"
     );
     Ok(())

@@ -4,7 +4,7 @@ use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 use std::time::Duration;
 
 #[tokio::test]
-async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()> {
+async fn retry_receipts_reach_the_committed_session_costs() -> anyhow::Result<()> {
     use crate::studio::storage::thread_writer::{ThreadStorageSink, storage_fault_tests};
     use any_agent::{
         context::ContextContent,
@@ -13,7 +13,7 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
     };
     use anyhow::Context as _;
     use pl_model::{
-        model::{ModelDefinition, ModelPricing, ModelTransportProfile, TokenPriceTier},
+        model::{ModelDefinition, ModelTransportProfile},
         runtime::{InferenceClock, ThreadModel},
     };
     use pl_provider_fixture::{
@@ -82,16 +82,15 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
         .extra
         .binding
         .set_transport(ModelTransportProfile::responses_websocket());
-    model.extra.pricing = ModelPricing::published(
-        "USD",
-        vec![TokenPriceTier::flat(2.0, 8.0, Some(1.0), None)],
-        "https://example.test/prices",
-    );
     let runtime = pl_model::runtime::new_with_account_id(
         "priced",
         pl_model_openai::endpoint::endpoint(Some(provider.base_url())),
         model,
     )?
+    .with_billing_context(crate::test_support::loopback_billing_context(
+        "priced",
+        "priced-model",
+    )?)
     .with_clock(Arc::new(FixedClock));
     let thread_owner = AgentHost::start_current(
         id.into(),
@@ -147,21 +146,29 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
         .with_context(|| format!("waiting for the model retry: {:?}", provider.recorded()))?;
     let cost = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Some(cost) = owner.session_costs_snapshot(id).await.cost {
-                break cost;
+            if let Some(cost) = store
+                .calls()
+                .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(id)?))
+                .await?
+                .rollup
+            {
+                return Ok::<_, anyhow::Error>(cost);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("a committed receipt must reach product costs while the retry is held");
+    .expect("a committed receipt must reach product costs while the retry is held")?;
     let partial = store.calls().thread_usage(id).await?;
     assert_eq!(partial.totals.inference_count, 1);
     assert_eq!(partial.diagnostics.incomplete_calls, 1);
-    assert!(cost.has_incomplete_usage);
-    assert!(!cost.has_unpriced_usage);
-    assert_eq!(cost.estimated_costs[0].currency, "USD");
-    assert!((cost.estimated_costs[0].amount - 0.000_062).abs() < 1e-12);
+    assert_eq!(cost.costs.actual.coverage.unknown_records, 1);
+    assert_eq!(cost.costs.standard.coverage.unknown_records, 0);
+    assert_eq!(cost.costs.standard.amounts[0].currency.as_str(), "USD");
+    assert_eq!(
+        cost.costs.standard.amounts[0].known_amount,
+        pl_studio_statistics::Decimal::from_str_exact("0.000062")?
+    );
 
     owner.request_close();
     release_retry.cancel();
@@ -169,9 +176,18 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
     assert_eq!(provider.finish().await?.len(), 2);
     thread_owner.close().await?;
     let channel = store.thread_persistence().history_channel(id);
-    channel
-        .await_handoff_durable(id, thread_owner.snapshot().commit_sequence)
-        .await?;
+    let sequence = thread_owner.snapshot().commit_sequence;
+    // Core close ensures admission, but the live projector hands off the batch asynchronously.
+    assert!(
+        channel.subscribe().borrow().admitted_sequence >= sequence,
+        "Core close must admit history through commit {sequence}"
+    );
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        channel.await_admitted_durable(id, sequence),
+    )
+    .await
+    .with_context(|| format!("waiting for {id} history through commit {sequence}"))??;
     channel.stop_and_join().await?;
     projector.await?;
     store.calls().stop_best_effort();
@@ -179,16 +195,22 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
     let complete = store.calls().thread_usage(id).await?;
     assert_eq!(complete.totals.inference_count, 2);
     assert_eq!(complete.totals.total_tokens, 34);
-    let final_state = owner.session_costs_snapshot(id).await;
+    let final_state = owner.snapshot().await;
     assert!(!final_state.statistics_gap);
     assert!(!final_state.statistics_pending);
     assert!(!final_state.read_failed);
-    let final_cost = final_state
-        .cost
-        .context("final cost after the original writer drains")?;
-    assert!(final_cost.has_incomplete_usage);
-    assert!(!final_cost.has_unpriced_usage);
-    assert!((final_cost.estimated_costs[0].amount - 0.000_140).abs() < 1e-12);
+    let final_cost = store
+        .calls()
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(id)?))
+        .await?
+        .rollup;
+    let final_cost = final_cost.context("final cost after the original writer drains")?;
+    assert_eq!(final_cost.costs.actual.coverage.unknown_records, 2);
+    assert_eq!(final_cost.costs.standard.coverage.unknown_records, 0);
+    assert_eq!(
+        final_cost.costs.standard.amounts[0].known_amount,
+        pl_studio_statistics::Decimal::from_str_exact("0.000140")?
+    );
     writer.shutdown().await?;
     store.close().await?;
 
@@ -213,9 +235,12 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
         "reopened-summary".into(),
     );
     owner.initialize_projection().await;
-    let state = owner.session_costs_snapshot(id).await;
-    assert_eq!(state.cost, Some(final_cost));
-    assert!(!state.statistics_gap);
+    let cost = calls
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(id)?))
+        .await?
+        .rollup;
+    assert_eq!(cost, Some(final_cost));
+    assert!(!owner.snapshot().await.statistics_gap);
     owner.close().await?;
     writer.shutdown().await?;
     reopened.close().await?;
@@ -231,12 +256,14 @@ async fn changes_wait_for_the_next_period_and_idle_periods_do_not_publish() -> a
     let mut receiver = events.subscribe_topic(&crate::StudioProductTopic::ModelPerformance);
     let owner = GlobalStatisticsProjection::new(store.clone(), events, "periodic-refresh".into());
     // Establish the initial material before starting the observer or virtual clock.
-    owner.publish_locked_projection(true, true).await;
+    owner.publish_locked_projection(true).await;
     receiver.try_recv()?;
     assert!(!owner.snapshot().await.statistics_gap);
+    #[cfg(feature = "benchmarks")]
+    let before_idle = store.calls().observation().snapshot();
 
     tokio::time::pause();
-    owner.emit_snapshot_after_flush();
+    owner.start_observer();
     store.calls().mark_statistics_gap();
     // A status-only material change needs no asynchronous SQL read. Let the real observer
     // consume its wakeups without advancing the clock: immediate publication is a failure.
@@ -262,6 +289,13 @@ async fn changes_wait_for_the_next_period_and_idle_periods_do_not_publish() -> a
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
     assert_eq!(owner.snapshot().await.revision, published.revision);
+    #[cfg(feature = "benchmarks")]
+    {
+        let idle = store.calls().observation().snapshot().since(&before_idle);
+        assert_eq!(idle.counters["sql_summary_read"], 0);
+        assert_eq!(idle.counters["sql_performance_summary_read"], 0);
+        assert_eq!(idle.counters["materialized_refresh"], 0);
+    }
     tokio::time::resume();
     owner.close().await?;
     assert!(
@@ -288,7 +322,7 @@ fn own_usage(thread: &str, revision: u64, usd: f64) -> SessionUsageProjection {
         has_incomplete_usage: false,
         purpose_costs: vec![PurposeUsageProjection {
             purpose: Some("turn".into()),
-            estimated_costs: vec![crate::RuntimeCostAmount {
+            estimated_costs: vec![crate::LegacyCostAmount {
                 currency: "USD".into(),
                 amount: usd,
             }],
@@ -305,7 +339,14 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     let events = ProductEventBus::new(store.clone(), writer.clone());
     let owner = GlobalStatisticsProjection::new(store.clone(), events, "final-refresh".into());
     owner.initialize_projection().await;
-    assert!(owner.session_costs_snapshot("root").await.cost.is_none());
+    assert!(
+        store
+            .calls()
+            .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root")?))
+            .await?
+            .rollup
+            .is_none()
+    );
     // Studio broadcasts observer cancellation before Thread writers finish. Final close must
     // still adopt summaries committed during that drain, without waiting for another tick.
     owner.request_close();
@@ -323,7 +364,7 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     auxiliary.has_unpriced_usage = true;
     auxiliary.purpose_costs = vec![PurposeUsageProjection {
         purpose: Some("compaction".into()),
-        estimated_costs: vec![crate::RuntimeCostAmount {
+        estimated_costs: vec![crate::LegacyCostAmount {
             currency: "EUR".into(),
             amount: 3.0,
         }],
@@ -350,33 +391,58 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     assert!(!progress.borrow().statistics_gap);
 
     owner.close().await?;
-    let snapshot = owner.session_costs_snapshot("root").await;
+    let snapshot = owner.snapshot().await;
     assert!(!snapshot.statistics_pending);
     assert!(!snapshot.read_failed);
-    let cost = snapshot
-        .cost
-        .expect("final saved summaries must be visible");
-    assert_eq!(
-        cost.estimated_costs
-            .iter()
-            .map(|cost| (cost.currency.as_str(), cost.amount))
-            .collect::<Vec<_>>(),
-        [("EUR", 3.0), ("USD", 65.0)]
+    let cost = calls
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root")?))
+        .await?
+        .rollup;
+    let cost = super::super::session_costs::session_cost_snapshot(
+        &pl_protocol::SessionId::new("root")?,
+        cost.expect("final saved summaries must be visible"),
     );
-    assert!(cost.has_unpriced_usage);
-    let json = serde_json::to_value(&cost)?;
-    assert_eq!(json["hasIncompleteUsage"], true);
-    assert!(json["purposeCosts"][0].get("hasIncompleteUsage").is_none());
-    assert_eq!(cost.purpose_costs.len(), 2);
-    let other_cost = owner
-        .session_costs_snapshot("other-root")
-        .await
-        .cost
-        .unwrap();
-    assert_eq!(other_cost.estimated_costs[0].amount, 99.0);
     assert_eq!(
-        serde_json::to_value(other_cost)?["hasIncompleteUsage"],
-        false
+        cost.costs
+            .standard
+            .amounts
+            .iter()
+            .map(|cost| (
+                cost.currency.as_str(),
+                cost.known_amount.normalize().to_string()
+            ))
+            .collect::<Vec<_>>(),
+        [("EUR", "3".into()), ("USD", "65".into())]
+    );
+    assert!(cost.costs.standard.coverage.native_attempts.unknown_records > 0);
+    let json = serde_json::to_value(&cost)?;
+    assert_eq!(json["costs"]["standard"]["completeness"], "partial");
+    assert!(
+        json["purposeCosts"][0]["costs"]["standard"]
+            .get("coverage")
+            .is_some()
+    );
+    let unbound = cost
+        .purpose_costs
+        .iter()
+        .find(|purpose| purpose.purpose.is_none())
+        .expect("the unreported call has an unattributed purpose bucket");
+    assert!(unbound.costs.standard.amounts.is_empty());
+    assert!(unbound.costs.standard.coverage.unknown_records > 0);
+    let other_cost = calls
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("other-root")?))
+        .await?
+        .rollup;
+    let other_cost = other_cost.expect("other root still has its own cost");
+    assert_eq!(
+        other_cost.costs.standard.amounts[0]
+            .known_amount
+            .to_string(),
+        "99"
+    );
+    assert_eq!(
+        serde_json::to_value(other_cost)?["costs"]["standard"]["completeness"],
+        "complete"
     );
     writer.shutdown().await?;
     store.close().await?;

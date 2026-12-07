@@ -177,8 +177,10 @@ fn google_rpc_stream_failures_preserve_protocol_classification() {
             false,
         ),
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC
-            .new_stream_decoder(pl_model_wire::protocol::WireApi::GeminiGenerateContent);
+        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
+            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
+            &Default::default(),
+        );
         let frame = json!({"error":{"code":code,"status":status,"message":"provider detail"}});
         let decoded = decoder
             .decode_frame(&frame.to_string(), &stream_context("google-request"))
@@ -345,6 +347,7 @@ fn request_encodes_multimodal_inline_data_and_coalesces_parallel_tool_results() 
     }
 
     let resp = CompletionResponse {
+        legacy_accounting: None,
         response_id: Some("r1".into()),
         settlements: Vec::new(),
         content: None,
@@ -581,8 +584,10 @@ fn request_encodes_multimodal_inline_data_and_coalesces_parallel_tool_results() 
 fn sse_decoder_preserves_trailing_thought_signature_and_tool_calls() {
     use pl_model_wire::completion::stream::event::ToolInputDeltaPayload;
 
-    let mut decoder = GEMINI_WIRE_CODEC
-        .new_stream_decoder(pl_model_wire::protocol::WireApi::GeminiGenerateContent);
+    let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
+        pl_model_wire::protocol::WireApi::GeminiGenerateContent,
+        &Default::default(),
+    );
     let mut collector = ReplayCollector::default();
 
     let thought = json!({"text":"Let me think.","thought":true});
@@ -687,8 +692,10 @@ fn malformed_stop_fields_are_permanent_protocol_failures() {
         r#"{"candidates":[{"finishReason":42}]}"#,
         r#"{"promptFeedback":{"blockReason":42}}"#,
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC
-            .new_stream_decoder(pl_model_wire::protocol::WireApi::GeminiGenerateContent);
+        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
+            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
+            &Default::default(),
+        );
         let error = decoder
             .decode_frame(frame, &stream_context("req-invalid-stop"))
             .unwrap_err();
@@ -798,8 +805,10 @@ fn sse_error_preserves_google_retry_info() {
             RetryDisposition::Permanent,
         ),
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC
-            .new_stream_decoder(pl_model_wire::protocol::WireApi::GeminiGenerateContent);
+        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
+            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
+            &Default::default(),
+        );
         let mut details = details.as_array().unwrap().clone();
         details
             .push(json!({"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"45s"}));
@@ -931,8 +940,10 @@ fn refuses_gemini_streamed_function_arguments_in_request_and_response() {
         json!({"name":"lookup","args":{},"partial_args":[{"json_path":"$.q","string_value":"look"}]}),
         json!({"name":"lookup","args":{},"willContinue":false,"will_continue":true}),
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC
-            .new_stream_decoder(pl_model_wire::protocol::WireApi::GeminiGenerateContent);
+        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
+            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
+            &Default::default(),
+        );
         let frame = json!({"candidates":[{"content":{"role":"model","parts":[
             {"functionCall":function_call},
         ]},"finishReason":"STOP"}]});
@@ -960,8 +971,10 @@ fn refuses_gemini_streamed_function_arguments_in_request_and_response() {
         json!({"functionCall":{"name":"lookup","args":{"q":"complete"},"willContinue":false,"partialArgs":[]}}),
         json!({"function_call":{"name":"lookup","args":{"q":"complete"},"will_continue":false,"partial_args":[]}}),
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC
-            .new_stream_decoder(pl_model_wire::protocol::WireApi::GeminiGenerateContent);
+        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
+            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
+            &Default::default(),
+        );
         let full_call = json!({"candidates":[{"content":{"role":"model","parts":[part]},"finishReason":"STOP"}]});
         let decoded = decoder
             .decode_frame(
@@ -989,6 +1002,7 @@ fn rejects_gemini_argument_fragments_in_public_replay() {
     let model = bundled_definition().unwrap().models.remove(0);
     let endpoint = endpoint::vertex_endpoint(None);
     let mut response = CompletionResponse {
+        legacy_accounting: None,
         response_id: None,
         settlements: Vec::new(),
         content: None,
@@ -1060,8 +1074,10 @@ fn rejects_gemini_argument_fragments_in_public_replay() {
 #[test]
 fn gemini_tool_calls_do_not_make_an_abnormal_stream_successful() {
     for finish_reason in [None, Some("MAX_TOKENS"), Some("SAFETY")] {
-        let mut decoder = GEMINI_WIRE_CODEC
-            .new_stream_decoder(pl_model_wire::protocol::WireApi::GeminiGenerateContent);
+        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
+            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
+            &Default::default(),
+        );
         let mut candidate = json!({"content":{"role":"model","parts":[
             {"functionCall":{"name":"lookup","args":{"q":"ready"}}},
         ]}});
@@ -1094,8 +1110,10 @@ fn rejects_malformed_gemini_function_call_identity_before_ready() {
         (json!({"name":"lookup","id":42}), "id must be a string"),
         (json!({"args":{}}), "missing name"),
     ] {
-        let mut decoder = GEMINI_WIRE_CODEC
-            .new_stream_decoder(pl_model_wire::protocol::WireApi::GeminiGenerateContent);
+        let mut decoder = GEMINI_WIRE_CODEC.new_stream_decoder(
+            pl_model_wire::protocol::WireApi::GeminiGenerateContent,
+            &Default::default(),
+        );
         let frame = json!({"candidates":[{"content":{"role":"model","parts":[
             {"functionCall":call},
         ]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7}});
@@ -1131,6 +1149,7 @@ fn rejects_cross_owner_thought_signature_replay_and_invalid_model_path() {
     let ep = endpoint::vertex_endpoint(None);
     let mut req = CompletionRequest::builder().build();
     let resp = CompletionResponse {
+        legacy_accounting: None,
         response_id: None,
         settlements: Vec::new(),
         content: Some("ok".into()),
@@ -1200,6 +1219,7 @@ fn tool_media_after_function_response_uses_separate_user_turn() {
         },
     });
     let resp = CompletionResponse {
+        legacy_accounting: None,
         response_id: Some("resp-media-1".into()),
         settlements: Vec::new(),
         content: None,

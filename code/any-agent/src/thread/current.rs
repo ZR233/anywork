@@ -30,7 +30,7 @@ pub(crate) use capture::{CapturedStream, CurrentRead};
 pub(super) use process_observation::ProcessReceiver;
 pub use process_observation::{ProcessObservationPersistence, ProcessObservationSave};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// Historic wait checkpoint. Only local recovery reads this record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -881,6 +881,13 @@ impl ThreadCurrent {
 
     /// Pairs pending protocol calls and settles unrestorable task records without executing them.
     pub fn normalize_unpaired_old_calls_as_unknown(&mut self) -> Result<(), CurrentError> {
+        self.normalize_unpaired_old_calls_with_nested_deliveries(&[])
+    }
+
+    fn normalize_unpaired_old_calls_with_nested_deliveries(
+        &mut self,
+        nested_deliveries: &[ToolDelivery],
+    ) -> Result<(), CurrentError> {
         let pending = self.state.context.pending_calls()?;
         let mut next = self.state.clone();
         for call in pending {
@@ -920,7 +927,11 @@ impl ThreadCurrent {
             .filter(|task| !task.status.is_terminal())
             .cloned()
             .collect::<Vec<_>>();
+        let inferred_interrupted_ids: BTreeSet<String> =
+            unsettled.iter().map(|task| task.id.clone()).collect();
+        let pre_recovery_deliveries = next.deliveries.to_vec();
         let mut deliveries = next.deliveries.to_vec();
+        let mut settled = Vec::with_capacity(unsettled.len());
         for mut task in unsettled {
             task.status = task::TaskStatus::Interrupted;
             task.revision = task
@@ -950,10 +961,137 @@ impl ThreadCurrent {
                     .ok_or(CurrentError::RevisionExhausted)?;
                 interaction.state = interactions::InteractionState::Cancelled;
             }
+            next.tasks.insert(task.id.clone(), task.clone());
+            settled.push(task);
+        }
+        for task in settled {
             if (task.acknowledgement.is_some() || task.kind == task::TaskKind::Process)
                 && !next.inbox.iter().any(|message| message.message.source_id == task.id)
                 && !next.context.records.iter().any(|record| matches!(&record.source, ContextSource::AgentMessage { source_id, .. } if source_id == &task.id)) {
-                let output = crate::tool::ToolOutput::json(serde_json::json!({"output": "", "error": "execution interrupted"}));
+                let mut output = crate::tool::ToolOutput::json(serde_json::json!({"output": "", "error": "execution interrupted"}));
+                if task.kind == task::TaskKind::Program {
+                    let nested_by_call: BTreeMap<&str, &ToolDelivery> = nested_deliveries
+                        .iter()
+                        .map(|delivery| (delivery.call_id.as_str(), delivery))
+                        .collect();
+                    let mut authoritative_records: BTreeMap<String, task::TaskRecord> = next
+                        .tasks
+                        .values()
+                        .filter(|child| child.origin_program_id.as_deref() == Some(task.id.as_str()))
+                        .map(|child| (child.id.clone(), child.clone()))
+                        .collect();
+                    for notice in &next.pending_process_notices {
+                        if notice.task.origin_program_id.as_deref() == Some(task.id.as_str()) {
+                            authoritative_records
+                                .entry(notice.task.id.clone())
+                                .or_insert_with(|| notice.task.clone());
+                        }
+                    }
+                    let mut seen_ids = BTreeSet::new();
+                    let mut confirmed = Vec::new();
+                    let mut unconfirmed = Vec::new();
+                    for delivery in nested_deliveries {
+                        if matches!(
+                            &delivery.target,
+                            ToolDeliveryTarget::Nested { parent_call_id }
+                                if parent_call_id == &task.call_id
+                        ) {
+                            let child_id = format!("task:{}", delivery.call_id);
+                            let entry = if let Some(record) = authoritative_records.get(&child_id) {
+                                super::tool_execution::NestedSummaryEntry::from_task(
+                                    record,
+                                    Some(delivery.clone()),
+                                )
+                            } else {
+                                super::tool_execution::NestedSummaryEntry::from_nested_delivery(
+                                    delivery,
+                                )
+                            };
+                            if seen_ids.insert(entry.id.clone()) {
+                                confirmed.push(entry);
+                            }
+                        }
+                    }
+                    for notice in &next.pending_process_notices {
+                        if notice.task.origin_program_id.as_deref() == Some(task.id.as_str())
+                            && seen_ids.insert(notice.task.id.clone())
+                        {
+                            let delivery = nested_by_call
+                                .get(notice.task.call_id.as_str())
+                                .copied()
+                                .or_else(|| {
+                                    pre_recovery_deliveries
+                                        .iter()
+                                        .find(|d| d.call_id == notice.task.call_id)
+                                })
+                                .cloned();
+                            confirmed.push(super::tool_execution::NestedSummaryEntry::from_task(
+                                &notice.task,
+                                delivery,
+                            ));
+                        }
+                    }
+                    let mut children: Vec<_> = next
+                        .tasks
+                        .values()
+                        .filter(|child| child.origin_program_id.as_deref() == Some(task.id.as_str()))
+                        .cloned()
+                        .collect();
+                    children.sort_by(|left, right| {
+                        left.started_at_ms
+                            .cmp(&right.started_at_ms)
+                            .then_with(|| left.id.cmp(&right.id))
+                    });
+                    for child in children {
+                        if seen_ids.insert(child.id.clone()) {
+                            let delivery = nested_by_call
+                                .get(child.call_id.as_str())
+                                .copied()
+                                .or_else(|| {
+                                    pre_recovery_deliveries
+                                        .iter()
+                                        .find(|d| d.call_id == child.call_id)
+                                })
+                                .cloned();
+                            let mut entry = super::tool_execution::NestedSummaryEntry::from_task(
+                                &child,
+                                delivery,
+                            );
+                            if entry.delivery.is_none()
+                                && inferred_interrupted_ids.contains(&child.id)
+                            {
+                                entry.inferred_interrupted = true;
+                                unconfirmed.push(entry);
+                            } else {
+                                confirmed.push(entry);
+                            }
+                        }
+                    }
+                    let mut resolved = unconfirmed;
+                    resolved.extend(confirmed);
+                    let external =
+                        task.external_epoch.is_some() || task.id.starts_with("task:external:");
+                    let raw_args =
+                        super::tool_execution::program_uses_raw_args(task.invocation.as_ref());
+                    if let Some(mut summary) =
+                        super::tool_execution::format_nested_failure_summary(
+                            &resolved,
+                            &[],
+                            super::tool_execution::NestedSummaryOptions {
+                                external,
+                                raw_args,
+                                cold_recovery: true,
+                            },
+                        )
+                    {
+                        if !output.content().is_empty() {
+                            summary.push_str("\n\n");
+                        }
+                        output = output.with_prepended_content(ContextContent::Text {
+                            text: summary.into(),
+                        });
+                    }
+                }
                 let id = format!("task-result:{}", task.id);
                 let context = super::background::result_context(&task, task.status, output.content().to_vec());
                 let delivery = ToolDelivery {
@@ -964,7 +1102,6 @@ impl ThreadCurrent {
                 deliver_message(&mut next, &id, &delivery, task.id.clone())?;
                 deliveries.push(delivery);
             }
-            next.tasks.insert(task.id.clone(), task);
         }
         for notice in std::mem::take(&mut next.pending_process_notices) {
             if notice.received_by.is_some() {
@@ -1000,8 +1137,15 @@ impl ThreadCurrent {
     /// Local recovery precedes model compatibility and request creation. No external work or
     /// historical terminal publication occurs; an unavailable provider cannot undo these facts.
     pub fn reconcile_saved_local_state(&mut self) -> Result<(), CurrentError> {
+        let nested_deliveries: Vec<ToolDelivery> = self
+            .state
+            .deliveries
+            .iter()
+            .filter(|delivery| matches!(delivery.target, ToolDeliveryTarget::Nested { .. }))
+            .cloned()
+            .collect();
         self.apply_saved_local_deliveries_once()?;
-        self.normalize_unpaired_old_calls_as_unknown()
+        self.normalize_unpaired_old_calls_with_nested_deliveries(&nested_deliveries)
     }
 
     pub(crate) fn check_model_waits(&self) -> Result<(), CurrentError> {

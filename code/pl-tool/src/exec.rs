@@ -3,11 +3,13 @@
 mod admission_tests;
 mod capture_retention;
 mod input;
+mod list_commands;
 mod output;
 mod process;
 mod progress;
 mod thread;
 pub use input::{ExecInputError, parse_and_validate_exec_input};
+pub use list_commands::ThreadCommandQuery;
 pub use output::permission_denied;
 pub use pl_tool_command::exec::{ExecInput, ValidatedExecInput, exec_definition};
 pub use process::{ThreadProcessControl, ThreadProcessWait, saved_process_result};

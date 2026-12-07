@@ -131,7 +131,6 @@ void main() {
         ),
       );
       expect(context.read()?.autoCompactLimit, 14780);
-      expect(context.read()?.contextWindow, 1050000);
       graph.accountDomains.acceptFrame(
         AccountModelsFrame(resource.stamp!, identity, catalog),
       );
@@ -141,7 +140,6 @@ void main() {
         reason: 'late catalog cannot undo settings return',
       );
       final running = StudioContextProjection.fromRuntime(
-        'thread-main',
         frozen,
         modelRoute: initial.modelRoute,
         accounts: accounts,
@@ -587,6 +585,7 @@ void main() {
       _runtimeUpdate(
         session.state.runtime!.copyWith(
           contextTokens: 100,
+          totalTokens: 1250,
           liveUsage: const ThreadRuntimeLiveUsageView(
             turnId: 'turn-2',
             attemptId: 'attempt-2',
@@ -713,9 +712,9 @@ void main() {
       reason: 'the last reader closes the feed',
     );
     expect(
-      graph.client.lsp.state.loaded,
-      isTrue,
-      reason: 'display disposal must not close the shared LSP owner',
+      graph.client.channels.activeTopicRefCountViews()['lsp'] ?? 0,
+      0,
+      reason: 'the thread status bar does not observe the global LSP catalog',
     );
     expect(
       graph.client.conversations.existingSession('thread-main'),
@@ -995,7 +994,7 @@ AgentStatisticsSnapshot _agentSnapshot(
           evidence: StatisticsEvidence.measured,
         ),
   totals: const AgentUsageTotals(),
-  cost: AgentCostSummary.empty,
+  costs: CostSummary.empty,
   health: const StatisticsHealth(),
 );
 

@@ -20,16 +20,6 @@ use frames::OpenFrames;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct AcpDraftCommitRequest {
-    pub session_id: String,
-    pub agent_id: String,
-    pub thread_id: String,
-    pub instance: u64,
-    pub first_prompt_text: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AcpPromptRequest {
     pub target: AcpSessionTarget,
     #[schema(value_type = Vec<serde_json::Value>)]
@@ -90,7 +80,6 @@ pub(crate) struct AcpListRequest {
 pub(crate) fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(open))
-        .routes(routes!(commit_draft))
         .routes(routes!(prompt))
         .routes(routes!(submit_composer))
         .routes(routes!(replace))
@@ -102,35 +91,6 @@ pub(crate) fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(snapshot))
         .routes(routes!(agent_info))
         .routes(routes!(close))
-}
-
-#[utoipa::path(post, path = "/api/v1/acp/sessions/commit-draft", operation_id = "acpSessions.commitDraft",
-    request_body = AcpDraftCommitRequest,
-    responses(StudioApiErrors, (status = 200), (status = 502, body = AcpBusinessFailure)))]
-async fn commit_draft(
-    State(state): State<AppState>,
-    ApiJson(request): ApiJson<AcpDraftCommitRequest>,
-) -> Result<Json<()>, AcpApiError> {
-    let AcpDraftCommitRequest {
-        session_id,
-        agent_id,
-        thread_id,
-        instance,
-        first_prompt_text,
-    } = request;
-    state
-        .runtime
-        .commit_acp_draft(
-            AcpSessionTarget {
-                session_id,
-                agent_id,
-                thread_id,
-                instance,
-            },
-            first_prompt_text.as_deref().unwrap_or_default(),
-        )
-        .await?;
-    Ok(Json(()))
 }
 
 /// Preserve business diagnostics, including original RPC data and auth methods.
@@ -241,15 +201,7 @@ async fn submit_composer(
     ApiJson(request): ApiJson<AcpSubmitComposerRequest>,
 ) -> Result<Json<AcpComposerReceipt>, AcpApiError> {
     Ok(Json(
-        state
-            .runtime
-            .acp_submit_composer(
-                request.target,
-                request.operation_id,
-                request.text,
-                request.attachments,
-            )
-            .await?,
+        state.runtime.acp_submit_composer_request(request).await?,
     ))
 }
 
@@ -374,6 +326,46 @@ async fn close(
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+
+    #[test]
+    fn composer_expected_active_run_is_optional_in_openapi_and_json() {
+        let document = serde_json::to_value(crate::openapi_document()).unwrap();
+        let schema = &document["components"]["schemas"]["AcpSubmitComposerRequest"];
+        assert!(
+            schema["properties"]["expectedActiveRun"]
+                .to_string()
+                .contains("AcpRunId")
+        );
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|key| key != "expectedActiveRun")
+        );
+        let mut input = serde_json::json!({
+            "target": {"sessionId": "session", "agentId": "agent", "threadId": "thread", "instance": 1},
+            "operationId": "operation",
+            "text": "message",
+        });
+        let request: AcpSubmitComposerRequest = serde_json::from_value(input.clone()).unwrap();
+        assert!(request.expected_active_run.is_none());
+        assert!(
+            serde_json::to_value(request)
+                .unwrap()
+                .get("expectedActiveRun")
+                .is_none()
+        );
+        input["expectedActiveRun"] = serde_json::json!({"instance": 42, "sequence": 7});
+        let request: AcpSubmitComposerRequest = serde_json::from_value(input).unwrap();
+        assert_eq!(
+            request.expected_active_run,
+            Some(AcpRunId {
+                instance: 42,
+                sequence: 7
+            })
+        );
+    }
 
     #[tokio::test]
     async fn business_error_keeps_status_kind_rpc_data_and_authentication_methods() {
@@ -724,6 +716,67 @@ mod tests {
             })
             .await?;
             Ok(())
+        }
+
+        #[tokio::test]
+        async fn submit_composer_http_honors_the_observed_run_after_it_completes() -> Result<()> {
+            let fixture = Fixture::new("composer-submit").await?;
+            let server = Server::start(&fixture).await?;
+            let outcome = AssertUnwindSafe(timeout(Duration::from_secs(20), async {
+                let open = fixture.open().await?;
+                open.completion.wait().await?;
+                let mut observer = open.observation.context("original observation")?;
+                let submit = |operation_id, expected_active_run| AcpSubmitComposerRequest {
+                    target: open.target.clone(),
+                    operation_id,
+                    text: "composer request".into(),
+                    attachments: vec![],
+                    expected_active_run,
+                };
+                let mut wait_for = async |run| {
+                    loop {
+                        let event = observer.recv().await.context("observation closed")?;
+                        if let AcpSessionEvent::Completed { completed } = event {
+                            ensure!(completed.run == run && completed.result.is_ok());
+                            return Ok::<_, anyhow::Error>(());
+                        }
+                    }
+                };
+                let first: AcpComposerReceipt = server
+                    .json("submit-composer", &submit("A".into(), None))
+                    .await?;
+                wait_for(first.run).await?;
+                let second: AcpComposerReceipt = server
+                    .json("submit-composer", &submit("B".into(), Some(first.run)))
+                    .await?;
+                ensure!(second.run.instance == first.run.instance);
+                ensure!(second.run.sequence == first.run.sequence + 1);
+                wait_for(second.run).await?;
+                let rejected = server
+                    .post("submit-composer", &submit("C".into(), Some(first.run)))
+                    .await?;
+                ensure!(rejected.status() == reqwest::StatusCode::CONFLICT);
+                let failure: AcpBusinessFailure = rejected.json().await?;
+                ensure!(failure.kind == AcpBusinessFailureKind::Stale);
+                let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+                ensure!(!calls.lines().any(|call| call == "session/cancel"));
+                ensure!(
+                    calls
+                        .lines()
+                        .filter(|call| *call == "session/prompt")
+                        .count()
+                        == 2
+                );
+                Ok::<_, anyhow::Error>(())
+            }))
+            .catch_unwind()
+            .await;
+            let cleanup = server.finish(&fixture).await;
+            match outcome {
+                Ok(result) => result??,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+            cleanup
         }
 
         async fn closed(server: &Server, target: &AcpSessionTarget) -> Result<AcpBusinessClose> {

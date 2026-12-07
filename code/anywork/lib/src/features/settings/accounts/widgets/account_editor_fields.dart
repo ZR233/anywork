@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';
+import '../../../../l10n/studio_l10n.dart';
 import '../state/account_presentations.dart';
 import '../state/account_view_key_values.dart';
 import 'account_sections.dart';
@@ -198,7 +199,7 @@ class AccountNativeConnectionFields extends StatelessWidget {
                 ),
                 AccountDisplayFact(
                   label: l10n.settingsAccountProtocol,
-                  value: value.protocolLabel,
+                  value: context.protocolKindLabel(value.protocolLabel),
                 ),
               ],
             ),

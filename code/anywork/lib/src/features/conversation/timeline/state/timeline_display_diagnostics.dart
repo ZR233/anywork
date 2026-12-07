@@ -7,7 +7,7 @@ abstract interface class TimelineGroupDisplay {
   bool get loading;
   Object? get error;
   TimelineWorkGroup? get group;
-  Iterable<WorkGroupMember> get members;
+  Iterable<WorkMemberHead> get members;
 }
 
 /// Actual content layout measured on the selection owner's monotonic clock.

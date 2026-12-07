@@ -9,24 +9,37 @@ use crate::studio::{
 };
 
 use crate::history::{
-    HistoryBodyRole, HistoryBusinessRowScope, HistoryEvent, HistoryEventKind, HistoryStore,
-    HistoryTimelineRole, HistoryTurnHead, PendingBody,
-    body::{BusinessEnvelope, BusinessFactEnvelope},
-    pack_bodies,
+    BusinessFactEnvelope, HistoryBusinessRowScope, HistoryEvent, HistoryEventKind, HistoryStore,
+    HistoryTimelineRole, HistoryTurnHead,
 };
+use crate::resource_store::{FileResourceStore, ResourceReference};
+use serde_json::{Value, json};
+
+pub(crate) async fn store_json(
+    resources: &FileResourceStore,
+    bytes: Vec<u8>,
+) -> Result<ResourceReference> {
+    let resources = resources.clone();
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        resources
+            .store_bytes_if_non_empty(&bytes, "application/json")?
+            .context("serialized history material was empty")
+    })
+    .await?
+}
 
 pub(crate) fn millis(at: i64) -> Result<i64> {
     crate::history::milliseconds_from_seconds(at)
         .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
 
-pub(crate) fn turn_event(
+async fn turn_event(
     event_id: String,
     turn: &HistoryTurnHead,
     detail: Option<&crate::Turn>,
     recorded_at: i64,
     anchor: bool,
-    database_id: &str,
+    resources: &FileResourceStore,
 ) -> Result<HistoryEvent> {
     let terminal = matches!(
         turn.state,
@@ -57,25 +70,18 @@ pub(crate) fn turn_event(
         turn.started_at
     };
     let mut head = turn.clone();
-    let mut manifest = Vec::new();
-    if let Some(detail) = detail {
+    let detail_ref = if let Some(detail) = detail {
         head.detail_event_id = Some(event.event_id.clone());
-        manifest = pack_bodies(
-            &mut event,
-            vec![PendingBody::new(
-                "turn_detail",
-                HistoryBodyRole::CanonicalPayload,
-                Some("application/json".into()),
-                serde_json::to_vec(detail)?,
-            )],
-            database_id,
-        )?;
-    }
+        Some(store_json(resources, serde_json::to_vec(detail)?).await?)
+    } else {
+        None
+    };
     event.payload_schema = "anywork.turn/1".into();
-    event.payload_json = serde_json::to_string(&BusinessEnvelope {
-        head,
-        bodies: manifest,
-    })?;
+    let mut payload = json!({"head": head});
+    if let Some(reference) = detail_ref {
+        payload["content"] = json!({"turn_detail": reference});
+    }
+    event.payload_json = serde_json::to_string(&payload)?;
     event.is_anchor = anchor;
     Ok(event)
 }
@@ -84,10 +90,10 @@ pub(crate) fn turn_event(
 pub(crate) struct BatchWriteContext<'a> {
     pub(crate) recorded_at: i64,
     pub(crate) anchor: bool,
-    pub(crate) database_id: &'a str,
+    pub(crate) resources: &'a FileResourceStore,
 }
 
-pub(crate) fn source_event(
+async fn source_event(
     event_id: String,
     source: &crate::history::HistorySourceHead,
     continuation_payload: Option<Vec<u8>>,
@@ -99,7 +105,7 @@ pub(crate) fn source_event(
     let BatchWriteContext {
         recorded_at,
         anchor,
-        database_id,
+        resources,
     } = context;
     let identity = serde_json::to_string(&source.source)?;
     let ended = matches!(&source.lifecycle, crate::ChatSourceLifecycle::Ended { .. });
@@ -120,25 +126,12 @@ pub(crate) fn source_event(
     event.entity_id = entity_override.map(str::to_owned);
     event.run_id = run_override;
     event.turn_id = turn_override;
-    let manifest = if let Some(bytes) = continuation_payload {
-        pack_bodies(
-            &mut event,
-            vec![PendingBody::new(
-                "payload",
-                HistoryBodyRole::CanonicalPayload,
-                Some("application/json".into()),
-                bytes,
-            )],
-            database_id,
-        )?
-    } else {
-        Vec::new()
-    };
+    let mut payload = json!({"head": source});
+    if let Some(bytes) = continuation_payload {
+        payload["content"] = json!({"payload": store_json(resources, bytes).await?});
+    }
     event.payload_schema = "anywork.source/1".into();
-    event.payload_json = serde_json::to_string(&BusinessEnvelope {
-        head: source.clone(),
-        bodies: manifest,
-    })?;
+    event.payload_json = serde_json::to_string(&payload)?;
     event.is_anchor = anchor;
     Ok(event)
 }
@@ -155,12 +148,12 @@ pub(crate) fn run_event(run: &str, recorded_at: i64) -> Result<HistoryEvent> {
     event.payload_json = serde_json::to_string(&BusinessFactEnvelope {
         fact_type: "run_started".into(),
         data: None,
-        bodies: Vec::new(),
+        fields: Default::default(),
     })?;
     Ok(event)
 }
 
-pub(crate) fn delivery_event(
+async fn delivery_event(
     thread_id: &str,
     prefix: &str,
     message_id: &str,
@@ -171,7 +164,7 @@ pub(crate) fn delivery_event(
     let BatchWriteContext {
         recorded_at,
         anchor,
-        database_id,
+        resources,
     } = context;
     let kind = match prefix {
         "parent_report" => HistoryEventKind::ParentReportRecorded,
@@ -194,29 +187,18 @@ pub(crate) fn delivery_event(
         1,
         payload,
     )?;
-    let manifest = pack_bodies(
-        &mut event,
-        vec![PendingBody::new(
-            "business_fact",
-            HistoryBodyRole::CanonicalPayload,
-            Some("application/json".into()),
-            serde_json::to_vec(&payload)?,
-        )],
-        database_id,
-    )?;
+    let reference = store_json(resources, serde_json::to_vec(&payload)?).await?;
     event.payload_schema = "anywork.business/1".into();
-    event.payload_json = serde_json::to_string(&BusinessFactEnvelope {
-        fact_type: prefix.to_owned(),
-        data: None,
-        bodies: manifest,
-    })?;
+    event.payload_json = serde_json::to_string(&json!({"type": prefix, "deliveryRef": reference}))?;
     event.is_anchor = anchor;
     Ok(event)
 }
 
 async fn repair_turn(
     history: &HistoryStore,
-    prior_events: &[HistoryEvent],
+    resources: &FileResourceStore,
+    prior_events: &[std::sync::Arc<[HistoryEvent]>],
+    current: &[HistoryEvent],
     call_id: &str,
 ) -> Result<String> {
     // The original can precede the repair in this same atomic prefix. The writer must not
@@ -224,6 +206,8 @@ async fn repair_turn(
     let original_id = tool_id(call_id);
     if let Some(turn_id) = prior_events
         .iter()
+        .flat_map(|segment| segment.iter())
+        .chain(current)
         .find(|event| {
             event.event_id == original_id
                 && event.kind == HistoryEventKind::ToolCompleted
@@ -234,7 +218,7 @@ async fn repair_turn(
         return Ok(turn_id.clone());
     }
     let reader = history.reader();
-    let saved = tool_task::read_by_call(&reader, call_id).await;
+    let saved = tool_task::read_by_call(&reader, resources, call_id).await;
     reader.close().await;
     Ok(saved?
         .with_context(|| format!("missing original task result for archive repair of `{call_id}`"))?
@@ -242,19 +226,30 @@ async fn repair_turn(
         .turn_id)
 }
 
-/// Encodes one committed effect without consulting the desktop catalog or live feed.
-pub(in crate::studio) async fn prepare_effect_events(
-    history: &HistoryStore,
+/// Storage and the uncommitted prefix visible while freezing a batch.
+pub(super) struct EffectPreparationContext<'a> {
+    pub(super) history: &'a HistoryStore,
+    pub(super) resources: &'a FileResourceStore,
+    pub(super) local_anchors: &'a mut BTreeSet<String>,
+    pub(super) prior_events: &'a [std::sync::Arc<[HistoryEvent]>],
+}
+
+/// Builds storage-owned rows that precede the effect’s already prepared completion events.
+pub(super) async fn prepare_effect_events(
+    context: EffectPreparationContext<'_>,
     prepared: &PreparedEffect,
     effect: &any_agent::thread::ThreadEffectBatch,
     recorded_at: i64,
     run: &str,
-    local_anchors: &mut BTreeSet<String>,
-    prior_events: &[HistoryEvent],
 ) -> Result<Vec<HistoryEvent>> {
-    let database_id = history.database_id();
+    let EffectPreparationContext {
+        history,
+        resources,
+        local_anchors,
+        prior_events,
+    } = context;
     let mut events = Vec::new();
-    // Resolve original identities and anchor predicates before allocating body IDs.
+    // Resolve original identities and anchor predicates before publishing resources.
     let mut repaired_turns = BTreeMap::new();
     for fact in prepared
         .retained_resources
@@ -267,7 +262,16 @@ pub(in crate::studio) async fn prepare_effect_events(
                 .iter()
                 .any(|repair| repair.call_id == fact.call_id)
         {
-            entry.insert(repair_turn(history, prior_events, &fact.call_id).await?);
+            entry.insert(
+                repair_turn(
+                    history,
+                    resources,
+                    prior_events,
+                    &prepared.history_events,
+                    &fact.call_id,
+                )
+                .await?,
+            );
         }
     }
     let mut turn_anchors = Vec::with_capacity(prepared.history_turns.len());
@@ -291,32 +295,38 @@ pub(in crate::studio) async fn prepare_effect_events(
     }
 
     if let Some(report) = &prepared.parent_report {
-        events.push(delivery_event(
-            history.thread_id(),
-            "parent_report",
-            &report.id,
-            serde_json::to_string(report)?,
-            prepared.run_id,
-            BatchWriteContext {
-                recorded_at,
-                anchor: false,
-                database_id,
-            },
-        )?);
+        events.push(
+            delivery_event(
+                history.thread_id(),
+                "parent_report",
+                &report.id,
+                serde_json::to_string(report)?,
+                prepared.run_id,
+                BatchWriteContext {
+                    recorded_at,
+                    anchor: false,
+                    resources,
+                },
+            )
+            .await?,
+        );
     }
     for fact in prepared.review_delivery.iter() {
-        events.push(delivery_event(
-            history.thread_id(),
-            "review_delivery",
-            &fact.message.id,
-            serde_json::to_string(fact)?,
-            prepared.run_id,
-            BatchWriteContext {
-                recorded_at,
-                anchor: false,
-                database_id,
-            },
-        )?);
+        events.push(
+            delivery_event(
+                history.thread_id(),
+                "review_delivery",
+                &fact.message.id,
+                serde_json::to_string(fact)?,
+                prepared.run_id,
+                BatchWriteContext {
+                    recorded_at,
+                    anchor: false,
+                    resources,
+                },
+            )
+            .await?,
+        );
     }
     for fact in prepared.retained_resources.iter() {
         let turn_id = fact.turn_id.as_deref().or_else(|| {
@@ -328,18 +338,21 @@ pub(in crate::studio) async fn prepare_effect_events(
             .process_capture_repairs
             .iter()
             .filter(|capture| {
-                capture.call_id == fact.call_id && capture.reference == fact.reference
+                capture.call_id == fact.call_id && capture.reference.same_material(&fact.reference)
             })
             .collect::<Vec<_>>();
-        events.push(crate::studio::history_resources::observed_event(
-            (&fact.reference, &captures),
-            run,
-            &fact.call_id,
-            turn_id,
-            prepared.sequence,
-            recorded_at,
-            database_id,
-        )?);
+        events.push(
+            crate::studio::history_resources::observed_event(
+                (&fact.reference, &captures),
+                run,
+                &fact.call_id,
+                turn_id,
+                prepared.sequence,
+                recorded_at,
+                resources,
+            )
+            .await?,
+        );
     }
     for (turn, anchor) in prepared.history_turns.iter().zip(turn_anchors) {
         let event = turn_event(
@@ -348,8 +361,9 @@ pub(in crate::studio) async fn prepare_effect_events(
             prepared.history_turn_details.get(&turn.turn_id),
             recorded_at,
             anchor,
-            database_id,
-        )?;
+            resources,
+        )
+        .await?;
         events.push(event);
     }
     for (index, (source, anchor)) in prepared
@@ -389,11 +403,46 @@ pub(in crate::studio) async fn prepare_effect_events(
             BatchWriteContext {
                 recorded_at,
                 anchor,
-                database_id,
+                resources,
             },
-        )?;
+        )
+        .await?;
         events.push(event);
     }
-    events.extend(prepared.history_events.iter().cloned());
+    let resources = resources.clone();
+    let drafts = prepared.history_events.clone();
+    let tasks = effect.tasks.clone();
+    let deliveries = effect.deliveries.clone();
+    events.extend(
+        tokio::task::spawn_blocking(move || -> Result<Vec<_>> {
+            let mut events = Vec::with_capacity(drafts.len());
+            for draft in drafts.iter() {
+                let mut event = draft.clone();
+                let mut payload: Value = serde_json::from_str(&draft.payload_json)?;
+                let delivery = event
+                    .call_id
+                    .as_deref()
+                    .and_then(|call| deliveries.iter().find(|delivery| delivery.call_id == call));
+                if let Some(delivery) = delivery
+                    && event.kind == HistoryEventKind::ToolCompleted
+                    && let Some(task) = tasks.iter().find(|task| task.call_id == delivery.call_id)
+                {
+                    payload["receiptRef"] = serde_json::to_value(tool_task::store_receipt(
+                        &resources, task, delivery,
+                    )?)?;
+                }
+                crate::studio::runtime::chat_item::publish_event_resources(
+                    &resources,
+                    event.tool_name.as_deref().unwrap_or_default(),
+                    &mut payload,
+                    delivery,
+                )?;
+                event.payload_json = serde_json::to_string(&payload)?;
+                events.push(event);
+            }
+            Ok(events)
+        })
+        .await??,
+    );
     Ok(events)
 }

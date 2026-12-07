@@ -1,11 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
+import '../../../../../../shared/typed_json.dart';
 import '../../../state/tool_presentation.dart';
+import '../../../state/chat_payload_reading.dart';
 import '../../../widgets/timeline_patch_diff_view.dart';
 import '../../support/structured_tool_adapter.dart';
-import '../../support/tool_detail_panel.dart';
 import '../../support/tool_detail_values.dart';
+import '../../../widgets/timeline_copy_path_button.dart';
 import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
 
@@ -25,7 +27,6 @@ class ApplyPatchToolItem extends StructuredTimelineToolAdapter {
   @override
   TimelineToolBodyPolicy get bodyPolicy => const TimelineToolBodyPolicy(
     requiresJsonObjectArguments: false,
-    readsArgumentsWindow: true,
     omitSuccessOutput: true,
   );
 
@@ -52,47 +53,69 @@ class ApplyPatchToolItem extends StructuredTimelineToolAdapter {
     ToolAcceptanceProjection? acceptance,
   }) {
     final item = context.item;
-    final patchWidget = timelineApplyPatchBody(item.arguments);
-    final outputValues =
-        readsOutput(
-          item.statusString,
-          output: item.output,
-          toolData: context.controller.toolData,
-        )
-        ? decodeOutputData(
-            context.l10n,
-            item.output,
-            context.controller.toolData,
-          )
-        : const <ToolDetailValue>[];
-    if (patchWidget == null && outputValues.isEmpty) {
-      return null;
-    }
+    final files = item.payload['files'];
+    final arguments = item.resource('patchRef') == null ? item.arguments : '';
+    final source = switch (decodeJsonObject(arguments)['input']) {
+      final String input => input,
+      _ => arguments,
+    };
+    if ((files is! List || files.isEmpty) && source.isEmpty) return null;
+    final l10n = context.l10n;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ?patchWidget,
-        if (outputValues.isNotEmpty)
-          TimelineToolSemanticBody(values: outputValues),
+        if (files is List)
+          for (final file in files.whereType<Map<String, Object?>>())
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(switch (file['op']) {
+                  'add' => l10n.timelinePatchFileAdd,
+                  'update' => l10n.timelinePatchFileUpdate,
+                  'delete' => l10n.timelinePatchFileDelete,
+                  'move' => 'Move',
+                  _ => l10n.timelineToolDetailFile,
+                }),
+                if (file['path'] case final String path) ...[
+                  SelectableText(path),
+                  TimelineCopyPathButton(path: path),
+                ],
+                if ((file['addedLines'], file['removedLines'])
+                    case (final int additions, final int deletions)
+                    when additions > 0 || deletions > 0)
+                  TimelineDiffStatBadge(
+                    additions: additions,
+                    deletions: deletions,
+                  ),
+              ],
+            ),
+        if (source.isNotEmpty) TimelinePatchWindow(source),
       ],
     );
   }
 
   @override
-  Widget buildWindowBody(
-    TimelineToolItemContext context,
-    String windowText, {
-    required bool isInput,
-    ToolAcceptanceProjection? acceptance,
-  }) {
-    if (isInput) {
-      return timelineApplyPatchWindowBody(windowText);
-    }
-    return super.buildWindowBody(
-      context,
-      windowText,
-      isInput: false,
-      acceptance: acceptance,
-    );
-  }
+  bool handlesResourcePath(String path) =>
+      path == '/patchRef' ||
+      path.startsWith('/files/') && path.endsWith('/path');
+
+  @override
+  List<Widget> buildResourceBodies(TimelineToolItemContext context) => [
+    if (context.item.payload['files'] case final List files)
+      for (final (index, file) in files.indexed)
+        if (chatResourceRef(file is Map ? file['path'] : null) case final path?)
+          context.resourceView(
+            'files/$index/path',
+            context.l10n.timelineToolDetailFile,
+            resource: path,
+          ),
+    if (context.item.resource('patchRef') case final patch?)
+      context.resourceView(
+        'patchRef',
+        context.l10n.timelineToolDetailPatch,
+        resource: patch,
+        pageBodyBuilder: TimelinePatchWindow.page,
+      ),
+  ];
 }

@@ -28,7 +28,7 @@ final class FakeAgentStatisticsPort implements AgentStatisticsPort {
   Object? readFailure;
 
   final Map<AgentKey, AgentStatisticsSnapshot> snapshots = {};
-  final Map<AgentKey, AgentCostSummary> costs = {};
+  final Map<AgentKey, CostSummary> costs = {};
 
   /// Full history per agent in any order; the fake sorts it like the ledger
   /// and slices it strictly after the keyset cursor.
@@ -126,7 +126,7 @@ final class FakeAgentStatisticsPort implements AgentStatisticsPort {
   }
 
   @override
-  Future<AgentStatisticsQueryResult<AgentCostSummary>> readCost(
+  Future<AgentStatisticsQueryResult<CostSummary>> readCost(
     AgentKey agent,
   ) async {
     costReads++;
@@ -346,7 +346,7 @@ extension on AgentStatisticsSnapshot {
     active: active,
     lastCompleted: lastCompleted,
     totals: totals,
-    cost: cost,
+    costs: costs,
     health: health,
   );
 }

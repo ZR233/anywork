@@ -1,5 +1,6 @@
 //! Unified domain DTOs for Native timeline patches, live status state machine, and session metadata.
 
+use crate::resource_store::ResourceReference;
 use serde::{Deserialize, Serialize};
 
 use any_agent::thread::UsageSummary;
@@ -9,34 +10,99 @@ use crate::{
     ThreadStorageState, Turn, mode::ThreadModeId,
 };
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkGroupMemberPage {
+    pub members: Vec<WorkMemberHead>,
+    pub next: Option<String>,
+}
+
+/// An opaque member reference issued by the feed that returned its head.
+pub type WorkMemberRef = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkMemberHead {
+    pub reference: WorkMemberRef,
+    pub id: String,
+    pub first_seq: u64,
+    pub started_at_ms: Option<i64>,
+    pub finished_at_ms: Option<i64>,
+    #[serde(flatten)]
+    pub kind: MemberHeadKind,
+}
+
+impl WorkMemberHead {
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum MemberHeadKind {
+    ToolCall {
+        call_id: String,
+        tool_name: String,
+        status: String,
+        presentation_contract: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<serde_json::Value>,
+    },
+    Reasoning {
+        outcome: String,
+        preview: String,
+        has_detail: bool,
+    },
+    Agent {
+        agent_id: String,
+        name: String,
+        status: String,
+        preview: String,
+    },
+    FileChange {
+        preview: String,
+    },
+    Skill {
+        name: String,
+        preview: String,
+    },
+    Fallback {
+        event_id: String,
+        event_kind: String,
+        reason: String,
+    },
+}
+
+/// The initial response owns the stable card. Continuations contain only stages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkMemberDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<Box<WorkGroupMember>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Box<WorkMemberStage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<Box<WorkMemberStage>>,
+    pub stages: Vec<WorkMemberStage>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkMemberStage {
+    pub seq: u64,
+    pub event_id: String,
+    pub contract: String,
+    pub payload_json: String,
+}
+
 pub type TimelineItemId = String;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BodyRef {
-    pub database_id: String,
-    pub body_id: String,
-    pub owner_event_id: String,
-    pub body_key: String,
-    pub role: String,
-    pub byte_length: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inline_text: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BodyWindow {
-    pub offset: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bytes_base64: Option<String>,
-    pub total_bytes: u64,
-    pub eof: bool,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +129,8 @@ pub enum TimelineItem {
         input_id: Option<String>,
         channel: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_ref: Option<ResourceReference>,
         attachments: Vec<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
@@ -77,11 +145,13 @@ pub enum TimelineItem {
         channel: String,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        body_ref: Option<BodyRef>,
+        content_ref: Option<ResourceReference>,
         is_final_turn_delivery: bool,
         outcome: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model_recovery: Option<Box<crate::ModelRecoveryNotice>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_recovery_failure_ref: Option<ResourceReference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
@@ -124,9 +194,11 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         document: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        document_ref: Option<BodyRef>,
+        document_ref: Option<ResourceReference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         feedback: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feedback_ref: Option<ResourceReference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
@@ -146,6 +218,8 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason_ref: Option<ResourceReference>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
@@ -163,6 +237,8 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_failure: Option<Box<crate::TurnFailure>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_ref: Option<ResourceReference>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
     StandaloneTool {
@@ -177,7 +253,6 @@ pub enum TimelineItem {
         state: String,
         summary: String,
         payload_json: String,
-        bodies: Vec<BodyRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
@@ -238,8 +313,9 @@ pub enum WorkGroupMember {
         seq: u64,
         text: String,
         summary: String,
+        payload_json: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        body_ref: Option<BodyRef>,
+        content_ref: Option<ResourceReference>,
         outcome: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started_at_ms: Option<i64>,
@@ -264,7 +340,6 @@ pub enum WorkGroupMember {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result_preview: Option<String>,
         payload_json: String,
-        bodies: Vec<BodyRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_json: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -290,7 +365,6 @@ pub enum WorkGroupMember {
         seq: u64,
         summary: String,
         payload_json: String,
-        bodies: Vec<BodyRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },

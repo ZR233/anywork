@@ -4,7 +4,7 @@ use pl_agent_tool::typed::TypedTool;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-pub const DESCRIPTION: &str = "Fetch the content of a specific HTTP(S) URL as Markdown, executed by the DeepSeek Fetch service; every call is billed. Prefer other fetch or page-extraction tools and use this only when none is available or it has failed.";
+pub const DESCRIPTION: &str = "Fetch a web page as Markdown through DeepSeek when other extraction tools are unavailable.\n\nEvery call is billed. Prefer other fetch or page-extraction tools and use this only when none is available or it has failed.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -94,7 +94,7 @@ class _AcpConversationComposerViewState
       AcpComposerBlockerKind.configError => l10n.acpComposerBlockerConfigError(
         blocker.detail ?? '',
       ),
-      AcpComposerBlockerKind.sending || AcpComposerBlockerKind.running => null,
+      AcpComposerBlockerKind.sending => null,
     };
   }
 
@@ -148,12 +148,12 @@ class _AcpConversationComposerViewState
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final state = widget.state;
+    final action = state.primaryActionKind;
     final canSubmit =
         state.canSend &&
         state.hasSendableInput &&
-        !state.submitting &&
-        !state.interrupting &&
-        !state.isRunning;
+        (action == AcpComposerPrimaryActionKind.send ||
+            action == AcpComposerPrimaryActionKind.sendAndContinue);
     final blockerText = _blockerMessage(context, state.blocker);
     final isErrorBlocker =
         state.blocker?.kind == AcpComposerBlockerKind.configError ||
@@ -206,31 +206,41 @@ class _AcpConversationComposerViewState
         buttonKey: ValueKey(
           AcpViewKeyValues.composerPrimaryAction(state.threadId),
         ),
-        state: state.submitting && !state.isRunning
-            ? ComposerActionButtonState.stop
-            : state.submitting || state.interrupting
-            ? ComposerActionButtonState.busy
-            : state.isRunning
-            ? ComposerActionButtonState.stop
-            : ComposerActionButtonState.send,
-        tooltip: state.submitting && !state.isRunning
-            ? l10n.composerCancelPreparation
-            : state.interrupting
-            ? l10n.acpStatusStopping
-            : state.isRunning
-            ? l10n.acpComposerInterruptTooltip
-            : state.submitting
-            ? l10n.acpComposerBlockerSending
-            : blockerText ?? l10n.acpComposerSendTooltip,
-        onPressed: state.submitting && !state.isRunning
-            ? widget.onCancelPreparation
-            : state.isRunning
-            ? state.canInterrupt
-                  ? widget.onInterrupt
-                  : null
-            : canSubmit
-            ? widget.onSubmit
-            : null,
+        state: switch (action) {
+          AcpComposerPrimaryActionKind.sendAndContinue =>
+            ComposerActionButtonState.sendAndContinue,
+          AcpComposerPrimaryActionKind.stop => ComposerActionButtonState.stop,
+          AcpComposerPrimaryActionKind.stopping ||
+          AcpComposerPrimaryActionKind.continuing =>
+            ComposerActionButtonState.busy,
+          AcpComposerPrimaryActionKind.send => ComposerActionButtonState.send,
+        },
+        tooltip: switch (action) {
+          AcpComposerPrimaryActionKind.stop =>
+            state.canCancelPreparation
+                ? l10n.composerCancelPreparation
+                : l10n.acpComposerInterruptTooltip,
+          AcpComposerPrimaryActionKind.stopping => l10n.acpStatusStopping,
+          AcpComposerPrimaryActionKind.continuing =>
+            l10n.acpComposerBlockerSending,
+          AcpComposerPrimaryActionKind.sendAndContinue =>
+            blockerText ?? l10n.composerSendAndContinue,
+          AcpComposerPrimaryActionKind.send =>
+            blockerText ?? l10n.acpComposerSendTooltip,
+        },
+        onPressed: switch (action) {
+          AcpComposerPrimaryActionKind.stop =>
+            state.canCancelPreparation
+                ? widget.onCancelPreparation
+                : state.canInterrupt
+                ? widget.onInterrupt
+                : null,
+          AcpComposerPrimaryActionKind.send ||
+          AcpComposerPrimaryActionKind.sendAndContinue =>
+            canSubmit ? widget.onSubmit : null,
+          AcpComposerPrimaryActionKind.stopping ||
+          AcpComposerPrimaryActionKind.continuing => null,
+        },
       ),
       diagnostics: [
         if (blockerText != null && isErrorBlocker)

@@ -66,15 +66,6 @@ pub(in crate::history) async fn repair_needed(db: &impl ConnectionTrait) -> Resu
     Ok(revision(db).await? < CURRENT_REVISION)
 }
 
-pub(in crate::history) async fn require_current(db: &impl ConnectionTrait) -> Result<()> {
-    if repair_needed(db).await? {
-        return Err(HistoryError::Integrity(
-            "history requires schema 26 maintenance".into(),
-        ));
-    }
-    Ok(())
-}
-
 pub(super) async fn revision(db: &impl ConnectionTrait) -> Result<i64> {
     let row = db
         .query_one_raw(statement("PRAGMA user_version", vec![]))
@@ -82,7 +73,11 @@ pub(super) async fn revision(db: &impl ConnectionTrait) -> Result<i64> {
         .ok_or_else(|| HistoryError::Integrity("history maintenance revision is missing".into()))?;
     let version: i64 = row.try_get("", "user_version")?;
     match version {
-        0 | MANIFEST_REVISION | CURRENT_REVISION | super::tool_results::REVISION => Ok(version),
+        0
+        | MANIFEST_REVISION
+        | CURRENT_REVISION
+        | 3 // Historical tool-result revision
+        | 4 => Ok(version), // Historical product-envelope revision
         _ => Err(HistoryError::Integrity(format!(
             "unsupported history maintenance revision {version}"
         ))),
@@ -441,7 +436,7 @@ mod tests {
             let path = paths.history_database();
             std::fs::remove_file(&path)?;
             let db = schema::connect(&path, false, true).await?;
-            schema::initialize(&db, &thread.id).await?;
+            initialize_legacy_history(&db, &thread.id).await?;
             db.execute_unprepared("PRAGMA user_version=1").await?;
             let original_database_id = database_id(&db).await?;
             let turn = legacy_failed_turn(&thread.id, "capacity").to_string();
@@ -473,7 +468,10 @@ mod tests {
             let Err(error) = env.runtime.open_conversation_feed(&thread.id, 16).await else {
                 panic!("read-only open accepted a revision 1 history");
             };
-            assert!(error.to_string().contains("requires schema 26 maintenance"));
+            assert!(
+                format!("{error:#}")
+                    .contains("history schema 27 requires explicit maintenance to reach schema 29")
+            );
             assert!(!backups.exists());
 
             for _ in 0..2 {
@@ -494,7 +492,7 @@ mod tests {
                 assert_eq!(turn, serde_json::from_value::<crate::Turn>(expected)?);
             }
             let db = schema::connect(&path, true, false).await?;
-            assert_eq!(revision(&db).await?, super::super::tool_results::REVISION);
+            schema::require_current(&db, &thread.id).await?;
             assert_eq!(database_id(&db).await?, original_database_id);
             db.close().await?;
             let operations = std::fs::read_dir(backups)?.collect::<std::io::Result<Vec<_>>>()?;
@@ -522,7 +520,7 @@ mod tests {
         let path = directory.path().join("history.sqlite");
         let schema = super::super::super::schema::connect(&path, false, true).await?;
         let thread_id = "legacy-provider-failures";
-        super::super::super::schema::initialize(&schema, thread_id).await?;
+        initialize_legacy_history(&schema, thread_id).await?;
         schema.execute_unprepared("PRAGMA user_version=1").await?;
 
         let turn = legacy_failed_turn(thread_id, "capacity").to_string();
@@ -576,7 +574,7 @@ mod tests {
         assert!(
             rejected
                 .to_string()
-                .contains("requires schema 26 maintenance")
+                .contains("history schema 27 requires explicit maintenance to reach schema 29")
         );
 
         let report = super::super::upgrade_history(&path, thread_id, directory.path()).await?;
@@ -610,7 +608,12 @@ mod tests {
             let HistoryBusinessRowHead::Turn(head) = entry.head else {
                 panic!("expected a Turn row")
             };
-            let turn = crate::studio::runtime::history_turn(&reader, head).await?;
+            let turn = crate::studio::runtime::history_turn(
+                &reader,
+                &crate::resource_store::FileResourceStore::new(directory.path().join("resources")),
+                head,
+            )
+            .await?;
             if turn.id == "turn-chunked" {
                 assert_eq!(turn, original_chunked);
             } else {
@@ -642,20 +645,28 @@ mod tests {
             assert_eq!(failure.message, "old diagnostic");
             assert!(failure.recovery.is_none());
         }
+        let unrelated = reader
+            .read_event("unrelated".into(), HistoryDemand::default())
+            .await?;
+        let payload = crate::history::decode_event_envelope(&unrelated)?;
+        assert_eq!(payload.item_type, "raw");
         assert_eq!(
-            reader
-                .read_event("unrelated".into(), HistoryDemand::default())
-                .await?
-                .payload_json,
-            raw
+            payload.data,
+            serde_json::from_str::<serde_json::Value>(&raw)?["data"]
         );
         let chunked = reader
             .read_event("chunked".into(), HistoryDemand::default())
             .await?;
-        let migrated =
-            crate::history::read_event_body_bytes(&reader, &chunked, "turn_detail", None)
-                .await?
-                .unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&chunked.payload_json)?;
+        let resources =
+            crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
+        let migrated = crate::studio::history_resources::read_material(
+            &resources,
+            &manifest["content"]["turn_detail"],
+            None,
+        )
+        .await?
+        .expect("migrated Turn detail");
         let chunked_turn: serde_json::Value = serde_json::from_slice(&migrated)?;
         let chunked_failure = &chunked_turn["state"]["data"]["failure"];
         assert_eq!(
@@ -666,12 +677,25 @@ mod tests {
             chunked_failure["recovery"]["effectiveWaitMillis"].as_str(),
             Some("18446744073709551615")
         );
-        let manifest: serde_json::Value = serde_json::from_str(&chunked.payload_json)?;
-        let reference: crate::history::HistoryEventBodyRef =
-            serde_json::from_value(manifest["bodies"][0]["reference"].clone())?;
-        assert_eq!(manifest["bodies"][0]["byteLength"], migrated.len());
-        assert_eq!(reference.byte_length, migrated.len() as u64);
-        assert_ne!(reference.body_id, "old-body");
+        let reference: crate::resource_store::ResourceReference =
+            serde_json::from_value(manifest["content"]["turn_detail"].clone())?;
+        assert_eq!(reference.byte_len(), migrated.len() as u64);
+        assert!(crate::resource_store::resource_key(reference.id()).is_ok());
+        let original_reference: crate::resource_store::ResourceReference =
+            serde_json::from_value(manifest["content"]["turn_detail.original"].clone())?;
+        assert!(crate::resource_store::resource_key(original_reference.id()).is_ok());
+        assert_ne!(reference.id(), original_reference.id());
+        assert_eq!(original_reference.byte_len(), original.len() as u64);
+        assert_eq!(
+            crate::studio::history_resources::read_material(
+                &resources,
+                &manifest["content"]["turn_detail.original"],
+                None,
+            )
+            .await?
+            .as_deref(),
+            Some(original.as_bytes()),
+        );
         reader.close().await;
 
         let second = super::super::upgrade_history(&path, thread_id, directory.path()).await?;
@@ -688,7 +712,18 @@ mod tests {
         reader.close().await;
 
         let db = super::super::super::schema::connect(&path, true, false).await?;
-        assert_eq!(revision(&db).await?, super::super::tool_results::REVISION);
+        assert_eq!(
+            super::super::super::schema::require_current(&db, thread_id)
+                .await?
+                .0,
+            database
+        );
+        assert!(!super::super::table_exists(&db, "history_bodies").await?);
+        assert!(!super::super::table_exists(&db, "history_body_chunks").await?);
+        db.close().await?;
+        let db =
+            super::super::super::schema::connect(report.backup.as_deref().unwrap(), true, false)
+                .await?;
         let original_chunks = db
             .query_all_raw(statement(
                 "SELECT data FROM history_body_chunks WHERE body_id='old-body' ORDER BY chunk_no",
@@ -701,16 +736,27 @@ mod tests {
             original_bytes.extend(chunk.try_get::<Vec<u8>>("", "data")?);
         }
         assert_eq!(original_bytes, original.as_bytes());
-        let body = super::super::super::db::body(&db, &reference.body_id)
-            .await?
-            .unwrap();
-        assert_eq!(body.digest, sha2::Sha256::digest(&migrated).to_vec());
-        assert_eq!(
-            super::super::history_table_rows(&db).await?["history_bodies"],
-            2
-        );
         db.close().await?;
         Ok(())
+    }
+
+    async fn initialize_legacy_history(db: &DatabaseConnection, thread: &str) -> Result<()> {
+        db.execute_unprepared(include_str!("schema_v25.sql"))
+            .await?;
+        db.execute_unprepared(
+            "CREATE TABLE seaql_migrations(version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)",
+        )
+        .await?;
+        db.execute_raw(statement(
+            "INSERT INTO seaql_migrations(version, applied_at) VALUES(?, 1)",
+            vec![super::super::super::schema::MIGRATION_V25.into()],
+        ))
+        .await?;
+        db.execute_raw(statement(
+            "INSERT INTO history_store_meta(singleton,schema_version,database_id,thread_id) VALUES(1,25,?,?)",
+            vec![format!("fixture-{thread}").into(), thread.into()],
+        )).await?;
+        super::super::super::schema::run_upgrade_v25(db, thread, Box::new(|_| Ok(()))).await
     }
 
     async fn insert_chunked_turn(
@@ -777,7 +823,7 @@ mod tests {
         let path = directory.path().join("history.sqlite");
         let wal_path = path.with_extension("sqlite-wal");
         let db = schema::connect(&path, false, true).await?;
-        schema::initialize(&db, THREAD).await?;
+        initialize_legacy_history(&db, THREAD).await?;
         db.execute_unprepared("PRAGMA user_version=1").await?;
         db.close().await?;
         let original_main = std::fs::read(&path)?;
@@ -858,7 +904,12 @@ mod tests {
         let HistoryBusinessRowHead::Turn(head) = &turns.entries[0].head else {
             panic!("expected a Turn row")
         };
-        let turn = crate::studio::runtime::history_turn(&reader, head.clone()).await?;
+        let turn = crate::studio::runtime::history_turn(
+            &reader,
+            &crate::resource_store::FileResourceStore::new(directory.path().join("resources")),
+            head.clone(),
+        )
+        .await?;
         assert_eq!(turn.id, "turn-chunked");
         reader.close().await;
         Ok(())
@@ -889,7 +940,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite");
         let db = schema::connect(&path, false, true).await?;
-        schema::initialize(&db, THREAD).await?;
+        initialize_legacy_history(&db, THREAD).await?;
         db.execute_unprepared("PRAGMA user_version=1").await?;
         let earlier = json!({
             "contract":"anywork.event/1", "type":"turn",
@@ -945,7 +996,7 @@ mod tests {
         let path = directory.path().join("history.sqlite");
         let thread_id = "maintenance-rollback";
         let db = super::super::super::schema::connect(&path, false, true).await?;
-        super::super::super::schema::initialize(&db, thread_id).await?;
+        initialize_legacy_history(&db, thread_id).await?;
         db.execute_unprepared("PRAGMA user_version=1").await?;
         let database = database_id(&db).await?;
         insert_chunked_turn(&db, &database, thread_id).await?;
@@ -1080,10 +1131,12 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let history_path = directory.path().join("history.sqlite");
         let db = super::super::super::schema::connect(&history_path, false, true).await?;
-        super::super::super::schema::initialize(&db, "thread-1").await?;
+        initialize_legacy_history(&db, "thread-1").await?;
         db.execute_unprepared("PRAGMA user_version=0").await?;
         let database_id = database_id(&db).await?;
         seed_legacy_rows(&db, &database_id).await?;
+        let original_head = super::super::super::db::event_head(&db).await?;
+        let original_tool = payload_json(&db, "tool-1").await?;
         db.close().await?;
 
         assert!(
@@ -1094,48 +1147,41 @@ mod tests {
             super::super::upgrade_history(&history_path, "thread-1", directory.path()).await?;
         assert_eq!(report.status, super::super::UpgradeStatus::Upgraded);
         assert_eq!(report.database_id, database_id);
+        let backup = super::super::super::schema::connect(
+            report.backup.as_deref().expect("legacy History backup"),
+            true,
+            false,
+        )
+        .await?;
+        assert_eq!(payload_json(&backup, "tool-1").await?, original_tool);
+        backup.close().await?;
         assert!(
             !super::super::requires_history_upgrade(&history_path, "thread-1", directory.path())
                 .await?
         );
 
         let db = super::super::super::schema::connect(&history_path, false, false).await?;
-        let usage = payload_json(&db, "usage-1").await?;
-        let usage: serde_json::Value = serde_json::from_str(&usage)?;
-        assert_eq!(usage["bodies"][0]["key"], ACCOUNTING_KEY);
-        assert_eq!(usage["bodies"][0]["reference"]["bodyId"], "body-usage");
-        assert_eq!(usage["bodies"][0]["reference"]["bodyKey"], LEGACY_USAGE_KEY);
-
-        let tool = payload_json(&db, "tool-1").await?;
-        let tool: serde_json::Value = serde_json::from_str(&tool)?;
+        let usage: serde_json::Value = serde_json::from_str(&payload_json(&db, "usage-1").await?)?;
+        let resources =
+            crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
         assert_eq!(
-            tool["bodies"][0]["key"],
-            crate::studio::storage::tool_task::BODY_KEY
+            crate::studio::history_resources::read_material(&resources, &usage["accounting"], None)
+                .await?,
+            Some(b"{}".to_vec())
         );
-        assert_ne!(tool["bodies"][0]["reference"]["bodyId"], "body-task");
-        assert!(
-            db.query_one_raw(statement(
-                "SELECT 1 FROM history_bodies WHERE body_id='body-task' AND body_key=?",
-                vec![TOOL_TASK_KEY.into()],
-            ))
-            .await?
-            .is_some()
-        );
+        let tool: serde_json::Value = serde_json::from_str(&payload_json(&db, "tool-1").await?)?;
+        let original =
+            crate::studio::history_resources::read_material(&resources, &tool["receiptRef"], None)
+                .await?
+                .expect("converted tool receipt");
+        let receipt: serde_json::Value = serde_json::from_slice(&original)?;
+        assert_eq!(receipt["task"]["callId"], "legacy-call");
         assert_eq!(tool["type"], "tool");
+        assert!(tool.get("bodies").is_none());
 
         let chat = payload_json(&db, "chat-1").await?;
-        assert!(chat.contains(LEGACY_USAGE_KEY));
+        assert!(chat.contains("canonicalPayload"));
         assert!(!chat.contains(ACCOUNTING_KEY));
-
-        let body_key: String = db
-            .query_one_raw(statement(
-                "SELECT body_key FROM history_bodies WHERE body_id='body-usage'",
-                vec![],
-            ))
-            .await?
-            .unwrap()
-            .try_get("", "body_key")?;
-        assert_eq!(body_key, LEGACY_USAGE_KEY);
         let seq: i64 = db
             .query_one_raw(statement(
                 "SELECT seq FROM history_events WHERE event_id='usage-1'",
@@ -1145,15 +1191,11 @@ mod tests {
             .unwrap()
             .try_get("", "seq")?;
         assert_eq!(seq, 1);
-        let version: i64 = db
-            .query_one_raw(statement(
-                "SELECT schema_version FROM history_store_meta WHERE singleton=1",
-                vec![],
-            ))
-            .await?
-            .unwrap()
-            .try_get("", "schema_version")?;
-        assert_eq!(version, 27);
+        let identity = (database_id, original_head);
+        assert_eq!(
+            super::super::super::schema::require_current(&db, "thread-1").await?,
+            identity
+        );
 
         let rejected = db
             .execute_unprepared("UPDATE history_events SET recorded_at = recorded_at")
@@ -1166,22 +1208,99 @@ mod tests {
             rejected.contains("append-only"),
             "trigger error did not preserve the append-only failure: {rejected}"
         );
-        let bodies_rejected = db
-            .execute_unprepared("UPDATE history_bodies SET role = role")
-            .await;
-        let Err(bodies_rejected) = bodies_rejected else {
-            panic!("body immutability trigger allowed an update");
-        };
-        let bodies_rejected = bodies_rejected.to_string();
-        assert!(
-            bodies_rejected.contains("immutable"),
-            "trigger error did not preserve the body immutability failure: {bodies_rejected}"
-        );
+        assert!(!super::super::table_exists(&db, "history_bodies").await?);
+        assert!(!super::super::table_exists(&db, "history_body_chunks").await?);
         db.close().await?;
 
         let second =
             super::super::upgrade_history(&history_path, "thread-1", directory.path()).await?;
         assert_eq!(second.status, super::super::UpgradeStatus::AlreadyCurrent);
+        assert!(second.backup.is_none());
+        let db = super::super::super::schema::connect(&history_path, true, false).await?;
+        assert_eq!(
+            super::super::super::schema::require_current(&db, "thread-1").await?,
+            identity
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&payload_json(&db, "tool-1").await?)?,
+            tool
+        );
+        db.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn schema27_corrupt_body_digest_rolls_back_rewrites_and_keeps_backup() -> Result<()> {
+        use super::super::{schema, v27_to_v29};
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite");
+        let thread_id = "corrupt-v27";
+        let db = schema::connect(&path, false, true).await?;
+        initialize_legacy_history(&db, thread_id).await?;
+        // Schema 27 source past its required maintenance revision.
+        db.execute_unprepared("PRAGMA user_version=2").await?;
+        let early = json!({
+            "contract": "anywork.event/2", "type": "text",
+            "meta": {"entityId":"first","entityKind":"text","delivery":"foreground","state":{"kind":"unknown"}},
+            "data": {}
+        })
+        .to_string();
+        insert_event(&db, 1, "first", None, &early, "anywork.event/2").await?;
+        let damaged = r#"{"type":"legacy_observed"}"#;
+        insert_event(&db, 2, "damaged", None, damaged, "anywork.business/1").await?;
+        db.execute_unprepared(
+            "INSERT INTO history_bodies(body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest)
+              VALUES('bad','damaged',0,'text','body',3,'text/plain',zeroblob(32));
+             INSERT INTO history_body_chunks(body_id,chunk_no,data) VALUES('bad',0,X'616263');",
+        )
+        .await?;
+        let identity = schema::migration_identity_v27(&db, thread_id).await?;
+        db.close().await?;
+
+        for result in [
+            HistoryStore::open_reader(&path, thread_id, HistoryLimits::default())
+                .await
+                .map(|_| ()),
+            HistoryStore::open(&path, thread_id, HistoryLimits::default())
+                .await
+                .map(|_| ()),
+        ] {
+            let error = result.expect_err("normal open accepted Schema 27");
+            assert!(error.to_string().contains("requires explicit maintenance"));
+        }
+        let error = super::super::upgrade_history(&path, thread_id, directory.path())
+            .await
+            .expect_err("migration accepted a damaged body");
+        let error = format!("{error:#}");
+        assert!(error.contains("load Schema 27 event damaged"), "{error}");
+        assert!(error.contains("digest"), "{error}");
+
+        let db = schema::connect(&path, false, false).await?;
+        assert_eq!(
+            schema::migration_identity_v27(&db, thread_id).await?,
+            identity
+        );
+        assert_eq!(payload_json(&db, "first").await?, early);
+        assert_eq!(payload_json(&db, "damaged").await?, damaged);
+        let update = db
+            .execute_unprepared("UPDATE history_events SET recorded_at=0 WHERE event_id='first'")
+            .await
+            .expect_err("append-only trigger was lost on rollback");
+        assert!(update.to_string().contains("append-only"));
+        db.close().await?;
+        let backup_dir = directory.path().join(v27_to_v29::BACKUP_ROOT);
+        let operation = std::fs::read_dir(&backup_dir)?
+            .next()
+            .expect("backup operation")?;
+        let backup =
+            schema::connect(&operation.path().join("history.v27.sqlite"), true, false).await?;
+        assert_eq!(
+            schema::migration_identity_v27(&backup, thread_id).await?,
+            identity
+        );
+        assert_eq!(payload_json(&backup, "first").await?, early);
+        backup.close().await?;
+        assert!(!backup_dir.join(super::super::PENDING_REPORT_FILE).exists());
         Ok(())
     }
 
@@ -1204,15 +1323,38 @@ mod tests {
             b"{}",
         )
         .await?;
-        db.execute_unprepared("INSERT INTO history_events(seq,event_id,kind,timeline_role,recorded_at,call_id,payload_schema,payload_json) \
-            VALUES(2,'tool-1','tool_completed',0,1,'legacy-call','anywork.event/1','{\"contract\":\"anywork.event/1\",\"type\":\"tool\"}')").await?;
-        let receipt = super::super::tool_results::tests::old_receipt(
-            "legacy-call",
-            "tool",
-            &json!({
-                "format":"text/plain", "version": 1, "content":"old original",
-            }),
-        );
+        let tool = json!({
+            "contract": "anywork.event/1",
+            "type": "tool",
+            "meta": {
+                "entityId": "legacy-call",
+                "entityKind": "toolCall",
+                "delivery": "foreground",
+                "state": {"kind": "knownTerminal", "outcome": "completed"},
+                "tool": {"callId": "legacy-call", "name": "tool"}
+            },
+            "data": {}
+        });
+        db.execute_raw(statement(
+            "INSERT INTO history_events(seq,event_id,kind,timeline_role,recorded_at,call_id,payload_schema,payload_json) \
+             VALUES(2,'tool-1','tool_completed',0,1,'legacy-call','anywork.event/1',?)",
+            vec![tool.to_string().into()],
+        ))
+        .await?;
+        let receipt = serde_json::to_vec(&json!({
+            "task": {
+                "id": "task:legacy-call", "callId": "legacy-call", "toolId": "tool", "turnId": "saved-turn",
+                "revision": 2, "status": "succeeded", "cancelRequested": false, "startedSequence": 1
+            },
+            "delivery": {
+                "target": {"kind": "callResult"}, "callId": "legacy-call", "toolId": "tool",
+                "output": {
+                    "payload": {"format":"text/plain", "version": 1, "content":"old original"},
+                    "context": [{"kind": "text", "text": "旧模型看到的原文"}]
+                },
+                "deliveredContext": [], "outcome": {"kind": "succeeded"}
+            }
+        }))?;
         insert_body(
             db,
             "body-task",
@@ -1222,15 +1364,15 @@ mod tests {
             &receipt,
         )
         .await?;
-        insert_event(
-            db,
-            3,
-            "chat-1",
-            None,
-            &usage_payload(database_id).replace("usage-1", "chat-1"),
-            "anywork.event/1",
-        )
-        .await?;
+        let mut chat: serde_json::Value = serde_json::from_str(&usage_payload(database_id))?;
+        chat.as_object_mut().expect("fixture object").remove("head");
+        chat["contract"] = json!("anywork.event/1");
+        chat["type"] = json!("text");
+        chat["meta"] = json!({
+            "entityId": "chat-1", "entityKind": "text", "delivery": "foreground",
+            "state": {"kind": "knownTerminal", "outcome": "completed"}
+        });
+        insert_event(db, 3, "chat-1", None, &chat.to_string(), "anywork.event/1").await?;
         Ok(())
     }
 
@@ -1244,17 +1386,24 @@ mod tests {
     ) -> Result<()> {
         let (row_scope, row_key) = anchor.unzip();
         let is_anchor = i64::from(anchor.is_some());
+        let turn_id = row_key.and_then(|key| key.strip_prefix("turn:"));
+        let kind = match payload_schema {
+            "anywork.turn/1" => "turn_ended",
+            "anywork.accounting/1" => "usage_recorded",
+            _ => "legacy_observed",
+        };
         db.execute_raw(statement(
             "INSERT INTO history_events(
-                seq,event_id,kind,timeline_role,recorded_at,row_scope,row_key,is_anchor,
+                seq,event_id,kind,timeline_role,recorded_at,turn_id,row_scope,row_key,is_anchor,
                 payload_schema,payload_json
-             ) VALUES(?,?,?,?,?,?,?,?,?,?)",
+             ) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             vec![
                 seq.into(),
                 event_id.into(),
-                "usage_recorded".into(),
+                kind.into(),
                 0_i64.into(),
                 1_i64.into(),
+                turn_id.map(str::to_owned).into(),
                 row_scope.map(str::to_owned).into(),
                 row_key.map(str::to_owned).into(),
                 is_anchor.into(),
@@ -1289,7 +1438,10 @@ mod tests {
             ],
         ))
         .await?;
-        for (chunk, bytes) in bytes.chunks(crate::history::BODY_CHUNK_BYTES).enumerate() {
+        for (chunk, bytes) in bytes
+            .chunks(super::super::legacy_bodies::BODY_CHUNK_BYTES)
+            .enumerate()
+        {
             db.execute_raw(statement(
                 "INSERT INTO history_body_chunks(body_id,chunk_no,data) VALUES(?,?,?)",
                 vec![

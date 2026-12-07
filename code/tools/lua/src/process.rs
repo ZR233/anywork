@@ -1,4 +1,4 @@
-use super::ToolHost;
+use super::{ToolHost, json_to_lua};
 use futures::future::BoxFuture;
 use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Value};
 use serde::Deserialize;
@@ -12,6 +12,7 @@ pub enum ProcessCall {
     Ps {
         pid: Option<String>,
         domain: Option<String>,
+        active_only: bool,
     },
     Wait {
         pid: String,
@@ -51,17 +52,16 @@ pub enum ReadEncoding {
 
 /// Structured invocation error exposed as the second return value of Lua pcall.
 #[derive(Debug, serde::Serialize, thiserror::Error)]
-#[error("{message}")]
+#[error("{diagnostic}")]
 pub struct ProcessError {
-    pub code: String,
-    pub message: String,
+    #[serde(flatten)]
+    pub diagnostic: pl_agent_tool::ToolDiagnostic,
 }
 
 impl ProcessError {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
-            code: code.into(),
-            message: message.into(),
+            diagnostic: pl_agent_tool::ToolDiagnostic::new(code, message),
         }
     }
 }
@@ -141,12 +141,14 @@ fn release_on_close(lua: &Lua, token: CancellationToken) -> mlua::Result<Functio
 }
 
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PsOptions {
     #[serde(default, deserialize_with = "super::input::present")]
     pid: Option<String>,
     #[serde(default, deserialize_with = "super::input::present")]
     domain: Option<String>,
+    #[serde(default)]
+    active_only: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -201,6 +203,7 @@ pub(crate) fn install<H: ToolHost>(
     handoffs: Arc<RwLock<()>>,
     running: Arc<RwLock<bool>>,
     cancellation: tokio_util::sync::CancellationToken,
+    raw: bool,
 ) -> mlua::Result<()> {
     let proc = lua.create_table()?;
     let wrap: Function = lua
@@ -241,9 +244,24 @@ pub(crate) fn install<H: ToolHost>(
                 let cancellation = cancellation.clone();
                 let running = running.clone();
                 async move {
+                    let raised = |mut error: ProcessError| {
+                        error.diagnostic.suggestion.get_or_insert_with(|| {
+                            "Check the process handle and the operation's arguments before retrying.".into()
+                        });
+                        let diagnostic = super::diagnostic::host_failure(
+                            &format!("proc.{}", method.name()),
+                            error.diagnostic.clone(),
+                            raw,
+                        );
+                        let value = super::lua_error_value(&lua, &error)?;
+                        if let Value::Table(table) = &value {
+                            super::diagnostic::remember(&lua, table, diagnostic)?;
+                        }
+                        Ok((false, value))
+                    };
                     let call = match method.parse(&lua, args) {
                         Ok(call) => call,
-                        Err(error) => return Ok((false, super::lua_error_value(&lua, &error)?)),
+                        Err(error) => return raised(error),
                     };
                     let lifetime =
                         matches!(call, ProcessCall::Wait { .. }).then(CancellationToken::new);
@@ -257,25 +275,31 @@ pub(crate) fn install<H: ToolHost>(
                     };
                     let result = match result {
                         Ok(result) => result,
-                        Err(error) => return Ok((false, super::lua_error_value(&lua, &error)?)),
+                        Err(error) => return raised(error),
                     };
-                    let value = lua.to_value(&result.value)?;
+                    let ProcessOutput {
+                        value,
+                        wait_lifetime,
+                        observation,
+                    } = result;
+                    // proc observes an existing task, not a new nested invocation. There is
+                    // no forwarding candidate here unless the owner can prove another receipt
+                    // covers the program's return value.
+                    let value = json_to_lua(&lua, &value)?;
                     // The private slot belongs to this exact Lua call frame (including
                     // parallel coroutines). Installing the real value can fail before receipt.
                     slot.raw_set(1, value)?;
-                    if let Some(wait) = result
-                        .wait_lifetime
-                        .filter(|wait| Some(wait) != lifetime.as_ref())
+                    if let Some(wait) = wait_lifetime.filter(|wait| Some(wait) != lifetime.as_ref())
                     {
                         slot.raw_set("releaseObservation", release_on_close(&lua, wait)?)?;
                     }
-                    if let Some(observe) = result.observation {
+                    if let Some(observe) = observation {
                         let confirmed = observe(handoffs, running).await;
                         if cancellation.is_cancelled() {
                             return std::future::pending().await;
                         }
                         if let Err(error) = confirmed {
-                            return Ok((false, super::lua_error_value(&lua, &error)?));
+                            return raised(error);
                         }
                     }
                     Ok((true, Value::Nil))
@@ -322,11 +346,19 @@ impl Method {
             )));
         }
         if matches!(self, Self::Ps) {
-            let PsOptions { pid, domain } = options(lua, args.pop_front())?;
+            let PsOptions {
+                pid,
+                domain,
+                active_only,
+            } = options(lua, args.pop_front())?;
             if pid.as_ref().is_some_and(String::is_empty) {
                 return Err(invalid("pid must be nonempty"));
             }
-            return Ok(ProcessCall::Ps { pid, domain });
+            return Ok(ProcessCall::Ps {
+                pid,
+                domain,
+                active_only,
+            });
         }
         let pid = pid(args.pop_front())?;
         match self {

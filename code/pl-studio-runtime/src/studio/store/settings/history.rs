@@ -408,9 +408,13 @@ struct MoneyBalanceV3 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct QuotaV3 {
     pub(super) window: QuotaWindowV3,
+    #[serde(deserialize_with = "crate::legacy_finite_number")]
     pub(super) percentage: f64,
+    #[serde(default, deserialize_with = "legacy_optional_number")]
     pub(super) used: Option<f64>,
+    #[serde(default, deserialize_with = "legacy_optional_number")]
     pub(super) total: Option<f64>,
+    #[serde(default, deserialize_with = "legacy_optional_number")]
     pub(super) remaining: Option<f64>,
     pub(super) reset_at: Option<i64>,
     pub(super) details: Vec<QuotaDetailV3>,
@@ -430,9 +434,23 @@ enum QuotaWindowV3 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct QuotaDetailV3 {
     pub(super) name: String,
+    #[serde(default, deserialize_with = "legacy_optional_number")]
     pub(super) used: Option<f64>,
+    #[serde(default, deserialize_with = "legacy_optional_number")]
     pub(super) total: Option<f64>,
+    #[serde(default, deserialize_with = "legacy_optional_number")]
     pub(super) percentage: Option<f64>,
+}
+
+fn legacy_optional_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    Option::<serde_json::Number>::deserialize(d)?
+        .map(|number| {
+            number
+                .as_f64()
+                .filter(|number| number.is_finite())
+                .ok_or_else(|| serde::de::Error::custom("legacy quota must be finite"))
+        })
+        .transpose()
 }
 
 // ---------------------------------------------------------------------------

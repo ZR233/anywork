@@ -20,26 +20,36 @@ pub use feed::{
     StatisticsSummaryPage,
 };
 pub use input::{
-    AcpCostObservation, AcpMeasurement, ContextObservation, CostObservation, CostSource, Evidence,
-    LiveObservation, MeasurementWindow, ObservationUnit, Outcome, RunCorrelation, Source,
-    StatisticsAdmissionError, StatisticsInput, StatisticsPhase, TerminalObservation,
-    TimingObservation, UsageCounters,
+    AcpCostClassification, AcpCostCoverageScope, AcpCostInterval, AcpCostObservation,
+    AcpCostSessionOrigin, AcpMeasurement, AcpPromptCostScope, AcpRemoteSession, ContextObservation,
+    CostCoverageUnit, Evidence, LiveObservation, MeasurementWindow, ObservationUnit, Outcome,
+    ReportedCostKind, RunCorrelation, Source, StatisticsAdmissionError, StatisticsInput,
+    StatisticsPhase, TerminalObservation, TimingObservation, UsageCounters,
 };
 pub use models::{
     MetricAvailability, ModelMatchState, StudioModelPerformanceEffortSummary,
     StudioModelPerformanceSample, StudioModelPerformanceSnapshot, StudioModelPerformanceSummary,
     UsageReportStatus,
 };
+pub use pl_model_types::model::{
+    CostAssessment, CostBreakdown, CostEvidence, CostKind, CostUnknownReason, CostValue, Currency,
+    Decimal, Money, TariffSnapshot, UsageCosts, ZeroCostReason,
+};
 pub use pl_protocol::{AgentId, FirstOutputSource, SessionId, ThreadId};
 pub use reducer::{
-    LiveIgnoredReason, LiveRate, LiveRateReducer, LiveSampleOutcome, PerformanceAggregate,
-    PerformanceContribution, PerformancePopulation, StatisticsArithmeticError, StatisticsCounter,
-    ThroughputSample, performance_population, terminal_throughput_sample,
+    AcpPromptCoverage, AcpPromptMatch, AcpReportHead, AcpReportMutation, AgentUsageAccumulator,
+    CommittedCosts, CostAccumulator, CostGroupBy, CostQuery, CostQueryTotals, CostReducer,
+    CostScope, LiveIgnoredReason, LiveRate, LiveRateReducer, LiveSampleOutcome,
+    PerformanceAggregate, PerformanceContribution, PerformancePopulation, SelectedCostDimension,
+    SelectedCosts, StatisticsArithmeticError, StatisticsCounter, ThroughputSample,
+    performance_population, terminal_throughput_sample,
 };
 pub use snapshot::{
-    ActiveStatistics, AgentCostSummary, AgentStatisticsPage, AgentStatisticsRecord,
-    AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics, Completeness,
-    ContextStatistics, CurrencyCost, DEFAULT_HISTORY_LIMIT, HistoryCursor, HistoryQuery,
-    KnownCounter, MAX_HISTORY_LIMIT, OutcomeCounts, StatisticsGapKind, StatisticsHealth,
+    AcpCostDelta, AcpCostGap, AcpCostScopeCoverage, AcpCostStreamSnapshot, ActiveStatistics,
+    AgentCostSnapshot, AgentStatisticsPage, AgentStatisticsRecord, AgentStatisticsSnapshot,
+    AgentUsageTotals, CompletedStatistics, Completeness, ContextStatistics, CostCompleteness,
+    CostCoverage, CostGroup, CostGroupKey, CostProjection, CostRecordCoverage, CostSummary,
+    CostTotals, CurrencyTotal, DEFAULT_HISTORY_LIMIT, HistoryCursor, HistoryQuery, KnownCounter,
+    MAX_HISTORY_LIMIT, NativeCacheUsage, OutcomeCounts, StatisticsGapKind, StatisticsHealth,
     StatisticsRecordKind, TokenCounters,
 };

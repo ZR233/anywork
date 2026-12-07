@@ -326,15 +326,48 @@ pub(crate) fn agent_row(
     parent: Option<&str>,
     snapshot: &any_agent::thread::ThreadSnapshot,
 ) -> anyhow::Result<serde_json::Value> {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct AgentRow<'a> {
+        id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent_id: Option<&'a str>,
+        lifecycle: &'a any_agent::thread::ThreadLifecycle,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        frozen_model: Option<crate::NewThreadModelRoute>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delegation_mode: Option<crate::DelegationMode>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delegation_preference: Option<crate::DelegationPreference>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        last_turn: Option<&'a any_agent::thread::TurnRecord>,
+        pending_inputs: usize,
+        running_tasks: usize,
+    }
+
     let model = crate::studio::model_route::saved_profile(snapshot)?
         .map(|(profile, _)| crate::studio::delegation::profile_model(&profile));
     let delegation = crate::studio::delegation::saved(snapshot)?;
-    Ok(
-        serde_json::json!({ "id":id, "parentId":parent, "lifecycle":snapshot.lifecycle,
-        "frozenModel":model, "delegationMode":delegation.map(|value| value.mode), "delegationPreference":delegation.map(|value| value.preference),
-        "lastTurn":snapshot.turns.last(), "pendingInputs":snapshot.inputs.iter().filter(|input| input.state == InputState::Pending).count(),
-        "runningTasks":snapshot.tasks.values().filter(|task| task.status == TaskStatus::Running).count() }),
-    )
+    let row = AgentRow {
+        id,
+        parent_id: parent,
+        lifecycle: &snapshot.lifecycle,
+        frozen_model: model,
+        delegation_mode: delegation.map(|value| value.mode),
+        delegation_preference: delegation.map(|value| value.preference),
+        last_turn: snapshot.turns.last(),
+        pending_inputs: snapshot
+            .inputs
+            .iter()
+            .filter(|input| input.state == InputState::Pending)
+            .count(),
+        running_tasks: snapshot
+            .tasks
+            .values()
+            .filter(|task| task.status == TaskStatus::Running)
+            .count(),
+    };
+    Ok(serde_json::to_value(row)?)
 }
 
 fn assigned_workspace(
@@ -1219,28 +1252,33 @@ impl AgentControlHost for StudioAgentHost {
         };
         for (identity, resources) in acp_members {
             let mut row = serde_json::json!({
-                "id": identity.agent_id, "parentId": identity.parent_agent_id,
-                "backend": "acp", "deliveryError": resources.delivery_error(),
+                "id": identity.agent_id, "backend": "acp",
                 "hostMcp": resources.host_mcp_status().await,
             });
+            if let Some(parent_id) = identity.parent_agent_id {
+                row["parentId"] = serde_json::json!(parent_id);
+            }
+            if let Some(error) = resources.delivery_error() {
+                row["deliveryError"] = serde_json::json!(error);
+            }
             match resources.session() {
                 Ok(session) => match session.snapshot().await {
                     Ok(snapshot) => {
                         row["lifecycle"] = serde_json::json!({"kind": if snapshot.closing {"closing"} else {"open"}});
-                        row["activeRun"] = snapshot.active_run.map(|run|
-                            serde_json::json!({"instance":run.instance,"sequence":run.sequence})
-                        ).unwrap_or(serde_json::Value::Null);
-                        row["lastCompleted"] = snapshot.last_completed.map(|completed| {
+                        if let Some(run) = snapshot.active_run {
+                            row["activeRun"] = serde_json::json!({"instance": run.instance, "sequence": run.sequence});
+                        }
+                        if let Some(completed) = snapshot.last_completed {
                             let result = match completed.result {
                                 Ok(response) => serde_json::json!({"ok": response}),
                                 Err(error) => serde_json::json!({"error": error}),
                             };
-                            serde_json::json!({
+                            row["lastCompleted"] = serde_json::json!({
                                 "run":{"instance":completed.run.instance,"sequence":completed.run.sequence},
                                 "completionSequence":completed.completion_sequence,
                                 "result":result,"summary":completed.summary,"truncated":completed.truncated,
-                            })
-                        }).unwrap_or(serde_json::Value::Null);
+                            });
+                        }
                     }
                     Err(error) => row["snapshotError"] = error.to_string().into(),
                 },
@@ -1375,7 +1413,13 @@ impl AgentControlHost for StudioAgentHost {
                 .review_dispatcher()
                 .run(
                     caller.clone(),
-                    format!("close:{}:{target}:{}", target.len(), options.force),
+                    format!(
+                        "close:{}:{target}:{}",
+                        target.len(),
+                        any_agent::context::content_hash(
+                            &serde_json::to_vec(&options).map_err(ControlError::service)?
+                        )
+                    ),
                     move || {
                         admission.ensure_agent_admission_open(&root)?;
                         anyhow::ensure!(

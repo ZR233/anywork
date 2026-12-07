@@ -119,7 +119,10 @@ impl EndpointPolicy {
         Ok(())
     }
 
-    fn from_manifest(path: PathBuf, studio_home: &Path) -> Result<Self, FeishuError> {
+    pub(in crate::connectors) fn from_manifest(
+        path: PathBuf,
+        studio_home: &Path,
+    ) -> Result<Self, FeishuError> {
         let canonical_path = path
             .canonicalize()
             .map_err(|_| protocol("bots fixture manifest path is not readable"))?;

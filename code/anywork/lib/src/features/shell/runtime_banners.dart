@@ -186,13 +186,16 @@ class _ApplicationRecoveryBannerState
   }
 }
 
-/// 持久化状态与队列压力面板：始终挂载、自行决定是否可见。
-///
-/// 状态消息来自 canonical 快照（保存进度、错误、落后量）；队列压力（排队操作数/字节、
-/// 在途字节、最老待保存年龄、压力暂停、最近错误、逐 Thread 水位与 calls writer）直接
-/// 消费 persistence queue topic 的 canonical 事件缓存，不周期查询接口。年龄以事件通知
-/// 时间基线本地推算，不请求接口。不可观测或传输失败时显示局部错误与显式重试，保留
-/// 最后有效内容，不编造零值。
+final _persistenceQueueDemand = Provider.autoDispose((ref) {
+  final client = ref.watch(anyworkClientProvider);
+  return useClientResource(
+    ref,
+    client.channels.acquirePersistenceQueue,
+    owner: 'persistence-queue-diagnostics',
+  );
+});
+
+/// 保存横条读取轻量状态；只有展开的明细才观察完整队列。
 class _PersistenceStatusPanel extends ConsumerStatefulWidget {
   const _PersistenceStatusPanel();
 
@@ -232,17 +235,10 @@ class _PersistenceStatusPanelState
     final block = _storageBlock(selectedStorage);
     final state = snapshot.state;
     final attention = state.needsAttention;
-    // 队列租约由 persistencePanelView 持有。这里只读 canonical 队列与局部传输。
-    final queueView = panel.queue;
-    final connection = panel.connection;
-    final queue = queueView?.queue;
-    final historyFault =
-        queue?.threads.any((thread) => thread.fault != null) ?? false;
-    // 存储压力（自动恢复的短背压）：暂停的是新推理准入，不是“执行已经失败”。
-    // 只含队列与当前被观察会话；其他会话的压力不在这份视图里。
-    final pressurePaused = panel.pressurePaused;
-    // 正常持久化排队与写入不显示诊断横条：只有保存降级、恢复中、阻塞、
-    // 存储压力暂停新推理，或队列报告真实故障时才显示。
+    final historyFault = snapshot.historyFault;
+    final pressurePaused =
+        snapshot.pressurePaused ||
+        selectedStorage?.storage.pressurePaused == true;
     if (!attention && !historyFault && block == null && !pressurePaused) {
       return const SizedBox.shrink();
     }
@@ -309,13 +305,20 @@ class _PersistenceStatusPanelState
               ],
             ),
             if (expanded)
-              _diagnostics(
-                context,
-                selectedStorage,
-                primaryThreadId: block?.threadId,
-                queue: queue,
-                updatedAt: queueView?.updatedAt,
-                connection: connection,
+              Consumer(
+                builder: (context, ref, child) {
+                  ref.watch(_persistenceQueueDemand);
+                  final persistence = ref.watch(persistenceStoreProvider);
+                  final queue = persistence.queue;
+                  return _diagnostics(
+                    context,
+                    selectedStorage,
+                    primaryThreadId: block?.threadId,
+                    queue: queue?.queue,
+                    updatedAt: queue?.updatedAt,
+                    connection: connectionFromSync(persistence.queueSync),
+                  );
+                },
               ),
           ],
         ),
@@ -410,10 +413,7 @@ class _PersistenceStatusPanelState
               ),
             ),
             TextButton.icon(
-              // 诊断明细内的刷新入口使用独立 literal key：概览行常驻的
-              // 刷新图标保留 StudioDriverKeys.persistenceQueueRefresh，
-              // 明细展开时两者同时可见也不会让 Driver 唯一 finder 失效。
-              key: const ValueKey('persistence-diagnostics-refresh'),
+              key: StudioDriverKeys.persistenceQueueRefresh,
               onPressed: () =>
                   retryShellPersistenceQueue(ref.read(anyworkClientProvider)),
               icon: const Icon(Icons.refresh, size: 16),
@@ -620,15 +620,7 @@ class _PersistenceStatusPanelState
         ),
       ];
     }
-    return [
-      IconButton(
-        key: StudioDriverKeys.persistenceQueueRefresh,
-        tooltip: context.l10n.persistenceQueueRefresh,
-        onPressed: () =>
-            retryShellPersistenceQueue(ref.read(anyworkClientProvider)),
-        icon: const Icon(Icons.refresh, size: 17),
-      ),
-    ];
+    return const [];
   }
 
   /// 最老待保存年龄：以事件通知时间基线在本地推算，不请求接口。

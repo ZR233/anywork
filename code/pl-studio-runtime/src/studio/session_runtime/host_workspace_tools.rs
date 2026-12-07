@@ -1,7 +1,7 @@
 //! Shared workspace-family assembly. Consumers prepare transport material before
 //! attaching a static author, and erase that author exactly once at their boundary.
 use super::ThreadAssemblyError;
-use super::tools::{StudioCommandBinding, StudioGitBinding};
+use super::tools::{StudioCommandBinding, WorkspaceRegistrationSink};
 use any_agent::{
     context::OpaquePayload,
     tool::{
@@ -19,9 +19,10 @@ pub(crate) type CommandProcesses =
 pub(crate) struct WorkspaceResources {
     /// Shared physical file binding for the session's workspace tools.
     pub files: Arc<pl_tool::workspace_file::ExecutorWorkspaceFileBackend>,
+    pub program: any_agent::tool::opaque::Registration,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum HostToolDomain {
     Workspace,
     Command,
@@ -58,11 +59,11 @@ impl HostToolMetadata {
     }
 }
 
-pub(in crate::studio) fn transfer<S: HostWorkspaceSink>(
-    sink: &mut S,
+pub(in crate::studio) fn transfer(
+    sink: &mut WorkspaceRegistrationSink<'_>,
     binding: crate::studio::transfer::TransferBinding,
     authorization: ToolAuthorization,
-) -> Result<(), S::Error> {
+) -> Result<(), ThreadAssemblyError> {
     let definition = pl_agent_tool::typed::prepare_json::<
         pl_tool_transfer::TransferFileTool<crate::studio::transfer::Port>,
     >()?
@@ -110,41 +111,61 @@ impl Tool for TransferTool {
     }
 }
 
-/// Not a registry or execution interface: this transfers a single statically
-/// typed author to the actual Native or MCP owner after fallible preparation.
-pub(crate) trait HostWorkspaceSink {
-    type Prepared;
-    type Error: From<pl_agent_tool::DefinitionError> + From<ThreadAssemblyError>;
-    fn prepare(
-        &mut self,
-        definition: &ToolDefinition,
-        metadata: HostToolMetadata,
-    ) -> Result<Self::Prepared, Self::Error>;
-    fn attach<T>(&mut self, prepared: Self::Prepared, author: T)
-    where
-        T: Tool<
-                Input = OpaquePayload,
-                Context = WorkspaceInvocation,
-                Output = ToolOutput,
-                Error = ToolError,
-            >;
+/// Binds workspace-scoped patching and optional process capture to the same physical route.
+pub(crate) fn workspace_lease(
+    workspace: &pl_tool::workspace::ToolWorkspace,
+    execution: &pl_tool::command::WorkspaceExecutionBinding,
+    endpoint: String,
+    authorization: any_agent::tool::opaque::ToolAuthorization,
+    capabilities: &pl_tool::workspace::ToolCapabilityConfig,
+    environment: pl_tool::environment::ExecutionEnvironment,
+    archive: (
+        &crate::resource_store::FileResourceStore,
+        std::path::PathBuf,
+    ),
+) -> pl_tool::execution_domain::ExecutionDomainLease {
+    let mut lease = pl_tool::execution_domain::ExecutionDomainLease::new(
+        execution.clone(),
+        endpoint,
+        workspace.workspace().session_files().cloned(),
+    )
+    .with_authorization(authorization)
+    .with_patch_capability(
+        capabilities
+            .workspace_files
+            .then(|| workspace.workspace().mutability()),
+    );
+    if capabilities.exec {
+        lease = lease.with_executor_commands(
+            environment,
+            Default::default(),
+            Arc::new(
+                archive
+                    .0
+                    .command_archive(Arc::new(execution.files()), archive.1),
+            ),
+        );
+    }
+    lease
 }
 
 /// Resolves the physical file and command backends and selects enabled families.
 /// The supplied manager belongs to the activation and survives route replacement.
-pub(crate) fn workspace<S: HostWorkspaceSink>(
-    sink: &mut S,
+pub(crate) fn workspace(
+    sink: &mut WorkspaceRegistrationSink<'_>,
     binding: StudioCommandBinding,
     capabilities: &pl_tool::workspace::ToolCapabilityConfig,
     commands: CommandProcesses,
-) -> Result<WorkspaceResources, S::Error> {
+    store: &crate::resource_store::FileResourceStore,
+) -> Result<WorkspaceResources, ThreadAssemblyError> {
     let StudioCommandBinding { execution, domains } = binding;
     let workspace = domains.workspace().clone();
     let files = Arc::new(execution.files().with_workspace(workspace.clone()));
+    let mut program = pl_tool::lua::LuaTool::new();
     if capabilities.exec {
         let definition = domains.exec_definition();
         let author = pl_tool::exec::ThreadExecTool::from_process_manager(
-            commands,
+            commands.clone(),
             domains.clone(),
             definition.clone(),
         );
@@ -155,6 +176,23 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
         metadata.process_admission = Some(author.process_admission());
         let prepared = sink.prepare(&definition, metadata)?;
         sink.attach(prepared, author);
+        let query = pl_tool::exec::ThreadCommandQuery::tool(commands.clone(), domains.clone());
+        let adapter = pl_tool::binding::prepare_json_tool(|context| context.tasks, ToolError::new)?
+            .with_output_schema()?;
+        let prepared = sink.prepare(
+            adapter.definition(),
+            HostToolMetadata {
+                domain: HostToolDomain::Command,
+                parallel: true,
+                ..HostToolMetadata::plain()
+            },
+        )?;
+        sink.attach_native(prepared, adapter.attach(query));
+        program = program.with_processes(
+            commands,
+            domains.clone(),
+            any_agent::context::ResourceAccess::new(store.clone()),
+        );
     }
     if capabilities.workspace_files {
         let writable = workspace.ensure_workspace_writable().is_ok();
@@ -172,25 +210,28 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
             );
         }
     }
-    Ok(WorkspaceResources { files })
+    git(sink, capabilities.git, &workspace, &execution)?;
+    Ok(WorkspaceResources {
+        files,
+        program: program.registration()?,
+    })
 }
 
-pub(crate) fn git<S, B, P>(
-    sink: &mut S,
+fn git(
+    sink: &mut WorkspaceRegistrationSink<'_>,
     enabled: bool,
-    binding: StudioGitBinding<B, P>,
-) -> Result<(), S::Error>
-where
-    S: HostWorkspaceSink,
-    B: pl_tool::execution::ExecutionBackend + 'static,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    P: pl_tool::git::GitCredentialProvider + 'static,
-{
+    workspace: &pl_tool::workspace::ToolWorkspace,
+    execution: &pl_tool::command::WorkspaceExecutionBinding,
+) -> Result<(), ThreadAssemblyError> {
     if !enabled {
         return Ok(());
     }
-    for kind in binding.kinds {
-        let mut metadata = HostToolMetadata::workspace(binding.authorization.clone());
+    let config = pl_tool::git::GitWorkspaceConfig::local(workspace.root().to_owned())
+        .with_native_credentials();
+    let backend = Arc::new(execution.git());
+    let credentials = Arc::new(pl_tool::git::NoGitCredentialProvider);
+    for &kind in pl_tool::git::GitToolKind::all() {
+        let mut metadata = HostToolMetadata::workspace(workspace.authorization());
         metadata.parallel = kind.effect() == pl_tool::approval::ToolEffect::Read;
         let definition = kind.definition();
         let prepared = sink.prepare(&definition, metadata)?;
@@ -198,9 +239,9 @@ where
             prepared,
             pl_tool::git::GitTool::new(
                 kind,
-                binding.config.clone(),
-                binding.backend.clone(),
-                binding.credentials.clone(),
+                config.clone(),
+                backend.clone(),
+                credentials.clone(),
                 definition,
             ),
         );
@@ -208,11 +249,11 @@ where
     Ok(())
 }
 
-pub(crate) fn skills<S: HostWorkspaceSink>(
-    sink: &mut S,
+pub(crate) fn skills(
+    sink: &mut WorkspaceRegistrationSink<'_>,
     enabled: bool,
     sources: pl_tool::skill::SkillDiscoverySources,
-) -> Result<(), S::Error> {
+) -> Result<(), ThreadAssemblyError> {
     if !enabled {
         return Ok(());
     }
@@ -224,6 +265,9 @@ pub(crate) fn skills<S: HostWorkspaceSink>(
         let mut metadata = HostToolMetadata::workspace(sources.authorization());
         metadata.domain = HostToolDomain::Skill;
         metadata.records_skill_view = matches!(kind, pl_tool::skill::ThreadSkillKind::View);
+        if matches!(kind, pl_tool::skill::ThreadSkillKind::View) {
+            metadata.presentation = Some(pl_tool::skill::SKILL_VIEW_PRESENTATION);
+        }
         let prepared = sink.prepare(&definition, metadata)?;
         sink.attach(
             prepared,
@@ -234,13 +278,13 @@ pub(crate) fn skills<S: HostWorkspaceSink>(
 }
 
 /// The host must supply actual locality; remote discovery does not imply a local writer.
-pub(crate) fn local_skill_management<S: HostWorkspaceSink>(
-    sink: &mut S,
+pub(crate) fn local_skill_management(
+    sink: &mut WorkspaceRegistrationSink<'_>,
     enabled: bool,
     local: bool,
     catalog: Arc<pl_tool::skill::FrozenSkillCatalog>,
     workspace: pl_tool::workspace::ToolWorkspace,
-) -> Result<(), S::Error> {
+) -> Result<(), ThreadAssemblyError> {
     if !enabled || !local || workspace.ensure_workspace_writable().is_err() {
         return Ok(());
     }
@@ -271,22 +315,19 @@ pub(crate) enum LspReadiness {
 
 /// Consumers without live catalog replacement retain query entries while the
 /// actual registry remains the authority for readiness and supported operations.
-pub(crate) async fn lsp<S: HostWorkspaceSink>(
-    sink: &mut S,
+pub(crate) async fn lsp(
+    sink: &mut WorkspaceRegistrationSink<'_>,
     enabled: bool,
     registry: pl_lsp::runtime::LspRuntimeRegistry,
     paths: pl_tool::lsp::LspPathBinding,
     readiness: LspReadiness,
-) -> Result<(), S::Error> {
+) -> Result<(), ThreadAssemblyError> {
     if !enabled {
         return Ok(());
     }
     let mut kinds = vec![pl_tool::lsp::LspToolKind::Status];
-    let capabilities = registry
-        .capabilities_for_workspace(paths.workspace_root())
-        .await;
     if matches!(readiness, LspReadiness::IncludePending)
-        || capabilities.servers.iter().any(|server| server.ready)
+        || registry.has_ready_servers(paths.workspace_root()).await
     {
         kinds.extend([
             pl_tool::lsp::LspToolKind::Capabilities,

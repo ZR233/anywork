@@ -39,6 +39,11 @@ ProductTopicEventPayload _productPayloadFromFrb(
   return switch (payload) {
     frb.BridgeProductEventPayload_ProjectDirectoryChanged(:final field0) =>
       ProjectDirectoryChangedPayload(_projectDirectoryFromFrb(field0)),
+    frb.BridgeProductEventPayload_SessionAgentsChanged(:final field0) =>
+      SessionAgentsChangedPayload(
+        field0.sessionId,
+        _agentDirectoryFromFrb(field0.directory),
+      ),
     frb.BridgeProductEventPayload_AgentDirectoryChanged(:final field0) =>
       AgentDirectoryChangedPayload(_agentDirectoryFromFrb(field0)),
     frb.BridgeProductEventPayload_SettingsConfigStateChanged(:final field0) =>
@@ -128,6 +133,8 @@ ProductTopic _productTopicFromBridge(frb_topic_types.BridgeProductTopic topic) {
   return switch (topic) {
     frb_topic_types.BridgeProductTopic_ProjectDirectory() =>
       const ProjectDirectoryTopic(),
+    frb_topic_types.BridgeProductTopic_SessionAgents(:final sessionId) =>
+      SessionAgentsTopic(sessionId: sessionId),
     frb_topic_types.BridgeProductTopic_AgentDirectory() =>
       const AgentDirectoryTopic(),
     frb_topic_types.BridgeProductTopic_SettingsConfig() =>
@@ -147,7 +154,7 @@ ProductTopic _productTopicFromBridge(frb_topic_types.BridgeProductTopic topic) {
     frb_topic_types.BridgeProductTopic_ThreadModeCatalog() =>
       const ThreadModeCatalogTopic(),
     frb_topic_types.BridgeProductTopic_SessionCosts(:final rootThreadId) =>
-      SessionCostsTopic(rootThreadId: rootThreadId),
+      SessionCostsTopic(sessionId: rootThreadId),
     frb_topic_types.BridgeProductTopic_ChildInteractions(:final hostThreadId) =>
       ChildInteractionsTopic(hostThreadId: hostThreadId),
     frb_topic_types.BridgeProductTopic_Updater() => const UpdaterTopic(),
@@ -167,6 +174,8 @@ ProductTopic _productPayloadTopicFromBridge(
   return switch (payload) {
     frb.BridgeProductEventPayload_ProjectDirectoryChanged() =>
       const ProjectDirectoryTopic(),
+    frb.BridgeProductEventPayload_SessionAgentsChanged(:final field0) =>
+      SessionAgentsTopic(sessionId: field0.sessionId),
     frb.BridgeProductEventPayload_AgentDirectoryChanged() =>
       const AgentDirectoryTopic(),
     frb.BridgeProductEventPayload_SettingsConfigStateChanged() =>
@@ -187,7 +196,7 @@ ProductTopic _productPayloadTopicFromBridge(
     frb.BridgeProductEventPayload_ThreadModeCatalogChanged() =>
       const ThreadModeCatalogTopic(),
     frb.BridgeProductEventPayload_SessionCostsChanged(:final field0) =>
-      SessionCostsTopic(rootThreadId: field0.rootThreadId),
+      SessionCostsTopic(sessionId: field0.rootThreadId),
     frb.BridgeProductEventPayload_ChildInteractionsChanged(:final field0) =>
       ChildInteractionsTopic(hostThreadId: field0.hostThreadId),
     frb.BridgeProductEventPayload_UpdaterStateChanged() => const UpdaterTopic(),
@@ -208,6 +217,8 @@ frb_topic_types.BridgeProductTopic bridgeProductTopic(ProductTopic topic) {
     ThreadDirectoryTopic() => throw UnsupportedError(
       'ThreadDirectoryTopic uses the dedicated directory observation feed',
     ),
+    SessionAgentsTopic(:final sessionId) =>
+      frb_topic_types.BridgeProductTopic.sessionAgents(sessionId: sessionId),
     AgentDirectoryTopic() =>
       const frb_topic_types.BridgeProductTopic.agentDirectory(),
     SettingsConfigTopic() =>
@@ -228,10 +239,8 @@ frb_topic_types.BridgeProductTopic bridgeProductTopic(ProductTopic topic) {
       frb_topic_types.BridgeProductTopic.skills(workspaceId: workspaceId),
     ThreadModeCatalogTopic() =>
       const frb_topic_types.BridgeProductTopic.threadModeCatalog(),
-    SessionCostsTopic(:final rootThreadId) =>
-      frb_topic_types.BridgeProductTopic.sessionCosts(
-        rootThreadId: rootThreadId,
-      ),
+    SessionCostsTopic(:final sessionId) =>
+      frb_topic_types.BridgeProductTopic.sessionCosts(rootThreadId: sessionId),
     ChildInteractionsTopic(:final hostThreadId) =>
       frb_topic_types.BridgeProductTopic.childInteractions(
         hostThreadId: hostThreadId,
@@ -253,6 +262,11 @@ ProductTopicBaselineState _productBaselineFromFrb(
   return switch (baseline) {
     frb_topic_types.BridgeProductBaseline_ProjectDirectory(:final field0) =>
       ProjectDirectoryBaseline(_projectDirectoryFromFrb(field0)),
+    frb_topic_types.BridgeProductBaseline_SessionAgents(:final field0) =>
+      SessionAgentsBaseline(
+        field0.sessionId,
+        _agentDirectoryFromFrb(field0.directory),
+      ),
     frb_topic_types.BridgeProductBaseline_AgentDirectory(:final field0) =>
       AgentDirectoryBaseline(_agentDirectoryFromFrb(field0)),
     frb_topic_types.BridgeProductBaseline_SettingsConfig(:final field0) =>
@@ -657,55 +671,20 @@ ThreadMcpStateSnapshot _threadMcpStateFromFrb(
   threadId: snapshot.threadId,
   scope: _mcpScopeFromFrb(snapshot.scope),
   generation: snapshot.generation.toInt(),
+  active: snapshot.active,
   servers: snapshot.servers.map(_threadMcpServerFromFrb).toList(),
 );
 
 StudioBootstrap studioBootstrapFromFrbSnapshot(
   frb.BridgeStudioStateSnapshot value,
 ) {
-  final projectDirectory = _projectDirectoryFromFrb(value.projectDirectory);
-  final threadPage = _threadDirectoryPageFromFrb(value.threadDirectory);
-  final configSnapshot = _settingsConfigStateFromFrb(value.settingsConfig);
-  final catalogSnapshot = _modelCatalogStateFromFrb(value.modelCatalog);
-  var settingsProjection = const SettingsProjectionState();
-  if (configSnapshot.state.value != null) {
-    settingsProjection = mergeSettingsProjection(
-      settingsProjection,
-      configSnapshot,
-      scope: SettingsMergeScope.configOnly,
-    );
-    settingsProjection = mergeSettingsProjection(
-      settingsProjection,
-      catalogSnapshot,
-      scope: SettingsMergeScope.catalogOnly,
-    );
-  }
   return StudioBootstrap(
     ownerEpoch: value.ownerEpoch,
-    projectDirectory: projectDirectory,
-    threadDirectory: threadPage,
-    agentDirectory: _agentDirectoryFromFrb(value.agentDirectory),
-    settingsState: settingsProjection.canonical ?? configSnapshot,
+    projectDirectory: _projectDirectoryFromFrb(value.projectDirectory),
+    threadDirectory: _threadDirectoryPageFromFrb(value.threadDirectory),
+    settingsState: _settingsConfigStateFromFrb(value.settingsConfig),
     recoveryState: _recoveryStateFromFrb(value.recovery),
-    mcpCatalog: _mcpCatalogFromFrb(value.hostMcpCatalog),
-    lspState: _lspStateFromFrb(value.lsp),
-    skillsByProject: {
-      for (final snapshot in value.skillsByProject)
-        snapshot.workspaceId: _skillsStateFromFrb(snapshot),
-    },
-    threadModeCatalog: _threadModeCatalogFromFrb(value.threadModeCatalog),
-    updaterState: updaterStateFromFrb(value.updater),
     persistenceState: _persistenceStateFromFrb(value.persistence),
-    persistenceQueueState: _persistenceQueueStateFromFrb(
-      value.persistenceQueue,
-    ),
-    agentProfilesState: _agentProfilesStateFromFrb(value.agentProfiles),
-    sessionCostsByRoot: {
-      for (final session in value.sessionCosts)
-        session.rootThreadId: _sessionCostsStateFromFrb(session),
-    },
-    selectedProjectId: null,
-    selectedThreadId: null,
   );
 }
 
@@ -714,6 +693,8 @@ PersistenceStateSnapshot _persistenceStateFromFrb(
 ) {
   return PersistenceStateSnapshot(
     revision: snapshot.revision.toInt(),
+    pressurePaused: snapshot.pressurePaused,
+    historyFault: snapshot.historyFault,
     state: switch (snapshot.state) {
       frb.BridgePersistenceState_Ready(:final pendingCommits) =>
         ReadyPersistenceState(pendingCommits: pendingCommits.toInt()),
@@ -866,10 +847,6 @@ ChildInteractionSummary _childInteractionFromFrb(
   );
 }
 
-/// 单个 root 会话的作用域费用状态；`cost == null` 是显式清除。
-RuntimeCostView _runtimeCostFromFrb(frb.BridgeRuntimeCostAmount value) =>
-    RuntimeCostView(currency: value.currency, amount: value.amount);
-
 ResourceStamp _resourceStampFromFrb(frb_command.BridgeResourceStamp value) =>
     ResourceStamp(
       resourceKey: value.resourceKey,
@@ -877,43 +854,45 @@ ResourceStamp _resourceStampFromFrb(frb_command.BridgeResourceStamp value) =>
       revision: value.revision.toInt(),
     );
 
+/// A null cost carries no fee material.
 SessionCostsStateView _sessionCostsStateFromFrb(
   frb.BridgeSessionCostsState value,
 ) {
   final updatedAt = value.updatedAt.toInt();
   return SessionCostsStateView(
-    rootThreadId: value.rootThreadId,
+    sessionId: value.rootThreadId,
     revision: value.revision.toInt(),
     updatedAt: updatedAt == 0 ? null : dateFromUnix(value.updatedAt),
     statisticsPending: value.statisticsPending,
     statisticsGap: value.statisticsGap,
     readFailed: value.readFailed,
-    cost: value.cost == null
-        ? null
-        : SessionCostView(
-            rootThreadId: value.cost!.rootThreadId,
-            purposeCosts: [
-              for (final cost in value.cost!.purposeCosts)
-                PurposeCostView(
-                  purpose: cost.purpose,
-                  estimatedCosts: [
-                    for (final estimate in cost.estimatedCosts)
-                      _runtimeCostFromFrb(estimate),
-                  ],
-                  hasUnpricedUsage: cost.hasUnpricedUsage,
-                ),
-            ],
-            estimatedCosts: [
-              for (final cost in value.cost!.estimatedCosts)
-                _runtimeCostFromFrb(cost),
-            ],
-            knownAttributedCosts: [
-              for (final cost in value.cost!.knownAttributedCosts)
-                _runtimeCostFromFrb(cost),
-            ],
-            hasUnpricedUsage: value.cost!.hasUnpricedUsage,
-            hasIncompleteUsage: value.cost!.hasIncompleteUsage,
-          ),
+    source: switch (value.source) {
+      final source? => (
+        ownerEpoch: source.ownerEpoch,
+        sessionId: source.sessionId,
+        archived: source.archived,
+        ledgerRevision: source.ledgerRevision,
+        directoryRevision: source.directoryRevision,
+        admittedTicket: source.admittedTicket,
+        processedTicket: source.processedTicket,
+        writerStatusRevision: source.writerStatusRevision,
+      ),
+      null => null,
+    },
+    cost: switch (value.cost) {
+      final cost? => SessionCostView(
+        sessionId: cost.rootThreadId,
+        purposeCosts: [
+          for (final purpose in cost.purposeCosts)
+            PurposeCostView(
+              purpose: purpose.purpose,
+              costs: costSummaryFromFrb(purpose.costs),
+            ),
+        ],
+        costs: costSummaryFromFrb(cost.costs),
+      ),
+      null => null,
+    },
   );
 }
 
@@ -1073,6 +1052,8 @@ ThreadDirectoryFrame _threadDirectoryFrameFromFrb(
     },
     threadIds: value.query.threadIds,
     excludedThreadIds: value.query.excludedThreadIds,
+    groupByWorkspace: value.query.groupByWorkspace,
+    pinnedWorkspaceIds: value.query.pinnedWorkspaceIds,
   ),
   window: DirectoryWindow(
     before: value.window.before,
@@ -1080,6 +1061,7 @@ ThreadDirectoryFrame _threadDirectoryFrameFromFrb(
   ),
   stamp: _resourceStampFromFrb(value.stamp),
   threadIds: value.threadIds,
+  workspaceIds: value.workspaceIds,
   nextCursor: value.nextCursor,
 );
 
@@ -1089,6 +1071,7 @@ ThreadMetadataFrame _threadMetadataFrameFromFrb(
   threadId: value.threadId,
   stamp: _resourceStampFromFrb(value.stamp),
   row: value.row == null ? null : _sessionDirectoryRowFromFrb(value.row!),
+  rootThreadId: value.rootThreadId,
 );
 
 AgentDirectoryState _agentDirectoryFromFrb(

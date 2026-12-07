@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
 import '../../../state/chat_item_presentation.dart';
-import '../../../state/chat_payload_reading.dart';
 import '../../../state/tool_presentation.dart';
 import '../../support/structured_tool_adapter.dart';
 import '../../support/task_state_values_support.dart';
@@ -24,16 +23,22 @@ class ShowFilesToolItem extends StructuredTimelineToolAdapter {
       const TimelineToolMatcher.contract(contractId);
 
   @override
-  bool get usesFileArtifactsMedia => true;
+  bool get usesFileReceiptMedia => true;
 
   @override
   bool presentsStandaloneMedia(ChatItemPresentation item) {
     if (item.type != 'tool') return false;
-    final state = chatObject(item.data['state'], 'state');
-    return state['kind'] == 'succeeded' ||
-        (state['kind'] == 'failed' &&
-            item.body('tool.output-artifacts') != null);
+    final state = item.data['state'];
+    final status =
+        item.publicStatus ??
+        (state is Map<String, Object?> ? state['kind'] : null);
+    return presentsFiles(status, hasReceipt: item.payload['files'] is List);
   }
+
+  static bool presentsFiles(Object? state, {required bool hasReceipt}) =>
+      state == 'succeeded' ||
+      state == 'completed' ||
+      state == 'failed' && hasReceipt;
 
   @override
   String displayName(AppLocalizations l10n, TimelineToolPresentation item) =>

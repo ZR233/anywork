@@ -8,20 +8,37 @@ import '../../../../shared/studio_driver_keys.dart';
 import '../../settings_common.dart';
 import 'statistics_formatters.dart';
 
-class StatisticsSummarySection extends StatelessWidget {
+class StatisticsSummarySection extends StatefulWidget {
   const StatisticsSummarySection({
     required this.compact,
     required this.summaries,
     required this.showEmptyState,
+    this.onOpenHistoryForModel,
     super.key,
   });
 
   final bool compact;
   final List<StatisticsSummary> summaries;
   final bool showEmptyState;
+  final ValueChanged<String>? onOpenHistoryForModel;
+
+  @override
+  State<StatisticsSummarySection> createState() =>
+      _StatisticsSummarySectionState();
+}
+
+class _StatisticsSummarySectionState extends State<StatisticsSummarySection> {
+  final _expanded = <String>{};
+  void _toggle(String key) => setState(() {
+    if (!_expanded.remove(key)) _expanded.add(key);
+  });
 
   @override
   Widget build(BuildContext context) {
+    final summaries = widget.summaries;
+    final showEmptyState = widget.showEmptyState;
+    final compact = widget.compact;
+    final onOpenHistoryForModel = widget.onOpenHistoryForModel;
     return Column(
       key: StudioDriverKeys.statisticsSummary,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -38,7 +55,13 @@ class StatisticsSummarySection extends StatelessWidget {
         else if (summaries.isEmpty)
           const SizedBox.shrink()
         else if (compact)
-          for (final summary in summaries) _CompactSummaryCard(summary: summary)
+          for (final summary in summaries)
+            _CompactSummaryCard(
+              summary: summary,
+              expanded: _expanded.contains(summary.filterKey),
+              onToggle: () => _toggle(summary.filterKey),
+              onOpenHistoryForModel: onOpenHistoryForModel,
+            )
         else
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -85,6 +108,9 @@ class StatisticsSummarySection extends StatelessWidget {
                             summary.modelId,
                           ),
                           summary: summary,
+                          expanded: _expanded.contains(summary.filterKey),
+                          onToggle: () => _toggle(summary.filterKey),
+                          onOpenHistoryForModel: onOpenHistoryForModel,
                         ),
                       ),
                       DataCell(Text(context.l10n.statisticsGroupTotal)),
@@ -114,67 +140,69 @@ class StatisticsSummarySection extends StatelessWidget {
                       ),
                     ],
                   ),
-                  for (final effort in summary.effortBreakdowns)
-                    DataRow(
-                      cells: [
-                        // 行身份挂在真实渲染的单元格内容上：`DataRow.key` 由
-                        // `Table` 消费，不进入元素树，无法作为可见身份。
-                        DataCell(
-                          KeyedSubtree(
-                            key: StudioDriverKeys.statisticsSummaryEffortRow(
-                              summary.accountId,
-                              summary.modelId,
-                              effort.effort,
-                              requestedServiceTier: effort.requestedServiceTier,
-                            ),
-                            child: const SizedBox.shrink(),
-                          ),
-                        ),
-                        DataCell(
-                          Text(
-                            formatStatisticsReasoningEffort(
-                              context,
-                              effort.effort,
+                  if (_expanded.contains(summary.filterKey))
+                    for (final effort in summary.effortBreakdowns)
+                      DataRow(
+                        cells: [
+                          // 行身份挂在真实渲染的单元格内容上：`DataRow.key` 由
+                          // `Table` 消费，不进入元素树，无法作为可见身份。
+                          DataCell(
+                            KeyedSubtree(
+                              key: StudioDriverKeys.statisticsSummaryEffortRow(
+                                summary.accountId,
+                                summary.modelId,
+                                effort.effort,
+                                requestedServiceTier:
+                                    effort.requestedServiceTier,
+                              ),
+                              child: const SizedBox.shrink(),
                             ),
                           ),
-                        ),
-                        DataCell(
-                          Text(
-                            formatStatisticsRequestedServiceTier(
-                              context,
-                              effort.requestedServiceTier,
+                          DataCell(
+                            Text(
+                              formatStatisticsReasoningEffort(
+                                context,
+                                effort.effort,
+                              ),
                             ),
                           ),
-                        ),
-                        DataCell(
-                          Text(
-                            context.tokenThroughputLabel(
-                              effort.tokensPerSecond,
+                          DataCell(
+                            Text(
+                              formatStatisticsRequestedServiceTier(
+                                context,
+                                effort.requestedServiceTier,
+                              ),
                             ),
                           ),
-                        ),
-                        DataCell(Text('${effort.sampleCount}')),
-                        DataCell(
-                          Text(formatTokenCount(effort.completionTokens)),
-                        ),
-                        DataCell(
-                          Text(
-                            formatStatisticsAverageTtft(
-                              context,
-                              effort.averageTtftMillis,
-                              effort.ttftSampleCount,
+                          DataCell(
+                            Text(
+                              context.tokenThroughputLabel(
+                                effort.tokensPerSecond,
+                              ),
                             ),
                           ),
-                        ),
-                        DataCell(
-                          Text(
-                            formatStatisticsMillis(
-                              effort.averageResponseMillis,
+                          DataCell(Text('${effort.sampleCount}')),
+                          DataCell(
+                            Text(formatTokenCount(effort.completionTokens)),
+                          ),
+                          DataCell(
+                            Text(
+                              formatStatisticsAverageTtft(
+                                context,
+                                effort.averageTtftMillis,
+                                effort.ttftSampleCount,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
+                          DataCell(
+                            Text(
+                              formatStatisticsMillis(
+                                effort.averageResponseMillis,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                 ],
               ],
             ),
@@ -185,9 +213,17 @@ class StatisticsSummarySection extends StatelessWidget {
 }
 
 class _CompactSummaryCard extends StatelessWidget {
-  const _CompactSummaryCard({required this.summary});
+  const _CompactSummaryCard({
+    required this.summary,
+    required this.expanded,
+    required this.onToggle,
+    required this.onOpenHistoryForModel,
+  });
 
   final StatisticsSummary summary;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final ValueChanged<String>? onOpenHistoryForModel;
 
   @override
   Widget build(BuildContext context) => SettingsResourceRow(
@@ -233,14 +269,26 @@ class _CompactSummaryCard extends StatelessWidget {
           ),
         ],
       ),
-      if (summary.effortBreakdowns.isNotEmpty) ...[
-        const SizedBox(height: 10),
-        Text(
-          context.l10n.statisticsEffortBreakdownTitle,
-          style: context.text.labelSmall?.copyWith(
-            color: context.colors.onSurfaceVariant,
+      if (onOpenHistoryForModel != null)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: ValueKey(
+              'statistics-summary-history-${summary.accountId}-${summary.modelId}',
+            ),
+            onPressed: () => onOpenHistoryForModel!(summary.filterKey),
+            icon: const Icon(Icons.history, size: 18),
+            label: Text(context.l10n.statisticsViewRecords),
           ),
         ),
+      if (summary.effortBreakdowns.isNotEmpty)
+        TextButton.icon(
+          key: ValueKey('statistics-summary-expand:${summary.filterKey}'),
+          onPressed: onToggle,
+          icon: Icon(expanded ? Icons.expand_less : Icons.expand_more),
+          label: Text(context.l10n.statisticsEffortBreakdownTitle),
+        ),
+      if (expanded) ...[
         for (final effort in summary.effortBreakdowns)
           Padding(
             key: StudioDriverKeys.statisticsSummaryEffortRow(
@@ -265,28 +313,112 @@ class _CompactSummaryCard extends StatelessWidget {
 }
 
 class _ModelLabel extends StatelessWidget {
-  const _ModelLabel({required this.summary, super.key});
+  const _ModelLabel({
+    required this.summary,
+    required this.expanded,
+    required this.onToggle,
+    required this.onOpenHistoryForModel,
+    super.key,
+  });
 
   final StatisticsSummary summary;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final ValueChanged<String>? onOpenHistoryForModel;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Text(
-          statisticsIdentityLabel(context, summary.modelId),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+        if (summary.effortBreakdowns.isNotEmpty)
+          IconButton(
+            key: ValueKey('statistics-summary-expand:${summary.filterKey}'),
+            tooltip: context.l10n.statisticsEffortBreakdownTitle,
+            onPressed: onToggle,
+            icon: Icon(expanded ? Icons.expand_less : Icons.expand_more),
+          ),
+        Flexible(
+          fit: FlexFit.loose,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                statisticsIdentityLabel(context, summary.modelId),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              Text(
+                '${statisticsIdentityLabel(context, summary.accountDisplayName)} · ${statisticsIdentityLabel(context, summary.accountId)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelSmall
+                    ?.copyWith(color: context.colors.onSurfaceVariant),
+              ),
+            ],
+          ),
         ),
-        Text(
-          '${statisticsIdentityLabel(context, summary.accountDisplayName)} · ${statisticsIdentityLabel(context, summary.accountId)}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.labelSmall
-              ?.copyWith(color: context.colors.onSurfaceVariant),
-        ),
+        if (onOpenHistoryForModel != null)
+          TextButton(
+            key: ValueKey('statistics-summary-history:${summary.filterKey}'),
+            onPressed: () => onOpenHistoryForModel!(summary.filterKey),
+            child: Text(context.l10n.statisticsViewRecords),
+          ),
       ],
+    );
+  }
+}
+
+/// Global summary snapshot, independent of the visible table page. Throughput
+/// is sample-weighted because the repository exposes aggregate model rates,
+/// not the underlying per-sample decode durations.
+class StatisticsPerformanceMetrics extends StatelessWidget {
+  const StatisticsPerformanceMetrics({required this.summaries, super.key});
+  final List<StatisticsSummary> summaries;
+
+  @override
+  Widget build(BuildContext context) {
+    final samples = summaries.fold<int>(0, (sum, row) => sum + row.sampleCount);
+    final output = summaries.fold<int>(
+      0,
+      (sum, row) => sum + row.completionTokens,
+    );
+    final throughput = samples == 0
+        ? null
+        : summaries.fold<double>(
+                0,
+                (sum, row) => sum + row.tokensPerSecond * row.sampleCount,
+              ) /
+              samples;
+    final metrics = [
+      (context.l10n.statisticsPerfModelsCounted, '${summaries.length}'),
+      (context.l10n.statisticsPerfTotalSamples, '$samples'),
+      (context.l10n.statisticsPerfTotalOutputTokens, formatTokenCount(output)),
+      (
+        context.l10n.statisticsPerfAverageThroughput,
+        throughput == null ? '—' : context.tokenThroughputLabel(throughput),
+      ),
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: LayoutBuilder(
+        builder: (context, constraints) => Wrap(
+          spacing: 16,
+          runSpacing: 12,
+          children: [
+            for (final (label, value) in metrics)
+              SizedBox(
+                width:
+                    (constraints.maxWidth -
+                        (constraints.maxWidth < 600 ? 16 : 48)) /
+                    (constraints.maxWidth < 600 ? 2 : 4),
+                child: SettingsMetric(label, value),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../app/theme/studio_tokens.dart';
+import '../l10n/studio_l10n.dart';
+import 'studio_copy_button.dart';
 
 class StudioCodeBlock extends StatelessWidget {
   const StudioCodeBlock({
@@ -11,6 +13,7 @@ class StudioCodeBlock extends StatelessWidget {
     this.padding = const EdgeInsets.all(12),
     this.horizontalScroll = true,
     this.showHorizontalScrollbar = false,
+    this.showCopyButton = true,
     this.backgroundColor,
     this.headerBackgroundColor,
     this.borderColor,
@@ -27,6 +30,7 @@ class StudioCodeBlock extends StatelessWidget {
   final EdgeInsetsGeometry padding;
   final bool horizontalScroll;
   final bool showHorizontalScrollbar;
+  final bool showCopyButton;
   final Color? backgroundColor;
   final Color? headerBackgroundColor;
   final Color? borderColor;
@@ -39,6 +43,13 @@ class StudioCodeBlock extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final languageLabel = language?.trim() ?? '';
+    final copy = showCopyButton && text.isNotEmpty
+        ? StudioCopyIconButton(
+            text: text,
+            tooltip: context.l10n.markdownCopyCode,
+            copiedTooltip: context.l10n.markdownCodeCopied,
+          )
+        : null;
     final codeTextStyle =
         (textStyle ??
                 textTheme.bodyMedium?.copyWith(
@@ -83,7 +94,20 @@ class StudioCodeBlock extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child: languageLabel.isEmpty
-          ? codeBody
+          ? (copy == null
+                ? codeBody
+                : Stack(
+                    children: [
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 36),
+                        child: Padding(
+                          padding: const EdgeInsetsDirectional.only(end: 36),
+                          child: codeBody,
+                        ),
+                      ),
+                      PositionedDirectional(top: 2, end: 2, child: copy),
+                    ],
+                  ))
           : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
@@ -93,14 +117,26 @@ class StudioCodeBlock extends StatelessWidget {
                     color: headerBackgroundColor ?? colors.surfaceContainerHigh,
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 7, 12, 6),
-                    child: Text(
-                      languageLabel,
-                      style:
-                          languageTextStyle ??
-                          textTheme.labelSmall?.copyWith(
-                            color: colors.onSurfaceVariant,
+                    padding: EdgeInsetsDirectional.fromSTEB(
+                      12,
+                      copy == null ? 7 : 0,
+                      copy == null ? 12 : 2,
+                      copy == null ? 6 : 0,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            languageLabel,
+                            style:
+                                languageTextStyle ??
+                                textTheme.labelSmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
                           ),
+                        ),
+                        ?copy,
+                      ],
                     ),
                   ),
                 ),

@@ -267,6 +267,7 @@ async fn main() -> Result<()> {
         "timeline-history" => gui_timeline_history_script(),
         "timeline-history-20k" => gui_timeline_history_20k_script(),
         "statistics" => gui_statistics_script(),
+        "sidebar-profile-load" => pl_provider_fixture::sidebar_profile_script(),
         "timeline-concept" => timeline_concept.as_ref().unwrap().script(),
         "timeline-boundary" => timeline_concept.as_ref().unwrap().boundary_script(),
         "media-handoff" => timeline_concept.as_ref().unwrap().media_handoff_script(),

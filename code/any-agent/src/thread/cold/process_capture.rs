@@ -258,13 +258,8 @@ mod tests {
         let handoff = Arc::new(ProcessCaptureHandoff::new(move || {
             observed.fetch_add(1, Ordering::Relaxed);
         }));
-        let reference = ResourceReference::new(
-            "shared".into(),
-            format!("sha256:{}", "0".repeat(64)),
-            0,
-            "application/octet-stream".into(),
-        )
-        .unwrap();
+        let reference =
+            ResourceReference::new("shared".into(), 0, "application/octet-stream".into()).unwrap();
         let repair = |stream| {
             ProcessCaptureRepair::new(
                 "call".into(),

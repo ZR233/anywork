@@ -11,8 +11,8 @@ mod remote_manager;
 #[path = "support/remote_stream.rs"]
 mod remote_stream;
 use pl_tool::command::{
-    CommandProcessFinalResult, CommandProcessManager, CommandStartRequest, ProcessControl,
-    ProcessReadOptions, ProcessStatus, ProcessWaitResult,
+    CommandProcessFinalResult, CommandProcessManager, CommandStartRequest, ProcessReadOptions,
+    ProcessStatus, ProcessWaitResult,
 };
 use pl_tool::execution::{ExecutionBackend, ExecutionRequest};
 use std::path::PathBuf;
@@ -116,11 +116,32 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
             validate_lsp_backend(host.clone(), files.as_ref()).await
         }
         .await;
+        let old_executor = host.files().executor().clone();
         drop(host);
         drop(files);
         let cleanup = manager.disconnect_server("validation").await;
         observed?;
         cleanup?;
+        assert!(old_executor.is_closed());
+        assert!(
+            manager
+                .active_workspace_binding("validation", workspace.clone())
+                .await
+                .is_err()
+        );
+        let reconnected = manager
+            .open_workspace_binding("validation", workspace.clone())
+            .await?;
+        assert_ne!(reconnected.files().executor().id(), old_executor.id());
+        let active = manager
+            .active_workspace_binding("validation", workspace)
+            .await?;
+        assert!(reconnected.files().is_same_binding(&active.files()));
+        drop(active);
+        drop(reconnected);
+        manager.disconnect_server("validation").await?;
+        manager.shutdown().await?;
+        println!("SSH_LSP_RECONNECT_EXECUTOR_GENERATION=PASS");
         println!("SSH_LSP_CONFIGURATION_QUERY_AND_SHUTDOWN=PASS");
         return Ok(());
     }
@@ -203,7 +224,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
             processes.wait_for_registration(first_id),
         )
         .await??;
-        let running = processes.ps(Some(first_id), None).await?.remove(0);
+        let running = processes.process_result(first_id, None, 0).await?.info;
         anyhow::ensure!(running.pid == first_id && running.status == ProcessStatus::Running);
         let waited = processes
             .wait(
@@ -269,7 +290,8 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
             .await?;
         anyhow::ensure!(receipt.written_bytes == 24);
         anyhow::ensure!(
-            ProcessControl::close(&processes, eof_id, 0, None, CancellationToken::new())
+            processes
+                .close_stdin(eof_id, 0, None, CancellationToken::new())
                 .await?
                 .closed
         );
@@ -307,7 +329,9 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
                 Duration::from_millis(100)
             };
             let command = format!("sleep 5; touch {marker}");
-            let request = ssh_command(&command, "validation", marker, timeout, false);
+            let mut request = ssh_command(&command, "validation", marker, timeout, false);
+            let cancellation = CancellationToken::new();
+            request.cancellation_token = Some(cancellation.clone());
             let terminate = async {
                 if kill {
                     tokio::time::timeout(
@@ -315,8 +339,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
                         processes.wait_for_registration(id),
                     )
                     .await??;
-                    let receipt = processes.kill(id, None).await?;
-                    anyhow::ensure!(receipt.id == id && receipt.cancel_requested);
+                    cancellation.cancel();
                 }
                 Ok::<_, anyhow::Error>(())
             };
@@ -1189,7 +1212,8 @@ root = "{workspaceRoot}/init"
         .await
     };
     let before = sample().await?;
-    let registry = LspRuntimeRegistry::new();
+    let lsp_owner = LspRuntimeRegistry::new();
+    let registry = lsp_owner.execution_scope_for(execution.executor())?;
     let workspace_root = PathBuf::from(files.canonical_path());
     let host: Arc<dyn LspHostBackend> = Arc::new(pl_lsp::host::ExecutorLspHost::new(
         host.files().executor().clone(),
@@ -1284,7 +1308,7 @@ root = "{workspaceRoot}/init"
     first.kill().await?;
     drop(first_input);
     anyhow::ensure!(neighbor.try_wait()?.is_none());
-    registry.shutdown().await?;
+    lsp_owner.shutdown().await?;
     anyhow::ensure!(
         neighbor.try_wait()?.is_none(),
         "closing LSP killed the neighboring exec"

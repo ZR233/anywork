@@ -9,8 +9,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types/acp.dart';
 import 'types/agent_profile.dart';
+import 'types/billing.dart';
 import 'types/bots.dart';
 import 'types/chatgpt_auth.dart';
+import 'types/cost.dart';
 import 'types/delegation.dart';
 import 'types/error.dart';
 import 'types/event.dart';

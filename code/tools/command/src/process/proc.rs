@@ -1,11 +1,8 @@
 //! Process facts and operations. The host validates Thread ownership and current authority.
-use std::{future::Future, time::Duration};
-
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::CancellationToken;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessStatus {
     Starting,
@@ -17,16 +14,51 @@ pub enum ProcessStatus {
     Interrupted,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl ProcessStatus {
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Starting | Self::Running)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProcessInfo {
+    /// Opaque handle for proc.wait, proc.read, proc.write, proc.close and proc.kill.
     pub pid: String,
     pub domain: String,
     pub status: ProcessStatus,
     pub elapsed_ms: u64,
     pub cancel_requested: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub signal: Option<i32>,
+}
+
+/// A discovery result. These fields do not extend the established proc.wait wire format.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandProcessInfo {
+    #[serde(flatten)]
+    pub process: ProcessInfo,
+    /// Original shell command as submitted, with no normalization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Resolved execution directory; omitted if it was never resolved or retained.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Whether the command was started with writable stdin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interactive: Option<bool>,
+    /// Agent task start time, in Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    /// Agent task completion time, in Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
+    /// Program that originally opened the command, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_program_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,13 +228,6 @@ pub enum ProcessWaitResult {
     Timeout(ProcessWaitTimeout),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProcessCancelReceipt {
-    pub id: String,
-    pub cancel_requested: bool,
-}
-
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProcessEncoding {
@@ -242,48 +267,4 @@ pub struct ProcessWriteReceipt {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProcessCloseReceipt {
     pub closed: bool,
-}
-
-/// Restricted process capability. No method allocates a task or accesses an arbitrary OS pid.
-/// The adapter must check current authority and same-Thread ownership on every invocation.
-pub trait ProcessControl: Send + Sync {
-    fn ps(
-        &self,
-        pid: Option<&str>,
-        domain: Option<&str>,
-    ) -> impl Future<Output = Result<Vec<ProcessInfo>, ProcessError>> + Send;
-    fn read(
-        &self,
-        pid: &str,
-        fd: u8,
-        options: ProcessReadOptions,
-    ) -> impl Future<Output = Result<ProcessReadPage, ProcessError>> + Send;
-    fn write(
-        &self,
-        pid: &str,
-        fd: u8,
-        data: &[u8],
-        domain: Option<&str>,
-        cancellation: CancellationToken,
-    ) -> impl Future<Output = Result<ProcessWriteReceipt, ProcessError>> + Send;
-    fn close(
-        &self,
-        pid: &str,
-        fd: u8,
-        domain: Option<&str>,
-        cancellation: CancellationToken,
-    ) -> impl Future<Output = Result<ProcessCloseReceipt, ProcessError>> + Send;
-    fn kill(
-        &self,
-        pid: &str,
-        domain: Option<&str>,
-    ) -> impl Future<Output = Result<ProcessCancelReceipt, ProcessError>> + Send;
-    /// Cancelling this future/token or expiring timeout only removes this observer.
-    fn wait(
-        &self,
-        pid: &str,
-        domain: Option<&str>,
-        timeout: Option<Duration>,
-        cancellation: CancellationToken,
-    ) -> impl Future<Output = Result<ProcessWaitResult, ProcessError>> + Send;
 }

@@ -3,10 +3,22 @@ import 'package:anywork/src/features/conversation/acp/connectors/acp_status_bar_
 import 'package:anywork/src/features/conversation/acp/view_models/acp_external_history_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_status_bar_view_model.dart';
 import 'package:anywork/src/presentation/providers/agent_statistics_providers.dart';
+import 'package:anywork/src/shared/context_technical_summary.dart';
 import 'package:anywork/src/shared/studio_context_usage_ring.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/features/status/started_items_state.dart';
+import 'package:anywork/src/features/status/started_mcp_section.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/statistics.dart';
+import 'package:anywork_client/studio_client.dart'
+    show
+        DomainSyncPhase,
+        DomainSyncStatus,
+        McpEffectiveSource,
+        McpExecutionLocation,
+        ThreadMcpLifecycleKind,
+        ThreadMcpServerState,
+        ThreadMcpStateSnapshot;
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,7 +26,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'acp_components_support.dart';
 
-AcpUsageUpdateView _usage(int used, int size, {double? amount}) =>
+AcpUsageUpdateView _usage(int used, int size, {String? amount}) =>
     AcpUsageUpdateView(
       used: BigInt.from(used),
       size: BigInt.from(size),
@@ -41,7 +53,9 @@ AgentStatisticsSnapshot _agentSnapshot(
   double? liveTokensPerSecond,
   StatisticsEvidence evidence = StatisticsEvidence.measured,
   AgentContextStatistics? context,
-  AgentCostSummary? cost,
+  CostSummary? cost,
+  AgentUsageTotals totals = const AgentUsageTotals(),
+  StatisticsHealth health = const StatisticsHealth(),
 }) => AgentStatisticsSnapshot(
   agent: agent,
   ownerEpoch: 'owner-1',
@@ -78,9 +92,9 @@ AgentStatisticsSnapshot _agentSnapshot(
           evidence: evidence,
         ),
   context: context,
-  totals: const AgentUsageTotals(),
-  cost: cost ?? AgentCostSummary.empty,
-  health: const StatisticsHealth(),
+  totals: totals,
+  costs: cost ?? CostSummary.empty,
+  health: health,
 );
 
 AgentContextStatistics _context(Object used, int size, {int? previous}) => (
@@ -90,22 +104,25 @@ AgentContextStatistics _context(Object used, int size, {int? previous}) => (
   observedAt: 1700000000,
 );
 
-AgentCostSummary _cost(
-  double attributed, {
-  double? lifetime,
-  String currency = 'USD',
-}) => AgentCostSummary(
-  currencies: [
-    CurrencyCost(
-      currency: currency,
-      reportedAcpAttributed: attributed,
-      reportedAcpLifetime: lifetime ?? attributed,
-      knownAttributedTotal: attributed,
-      completeness: lifetime == null
-          ? StatisticsCompleteness.complete
-          : StatisticsCompleteness.partial,
-    ),
-  ],
+CostSummary _cost(String actual, {bool partial = false}) => CostSummary(
+  standard: const CostTotals(
+    amounts: [],
+    coverage: CostCoverage.empty,
+    completeness: CostCompleteness.unknown,
+  ),
+  actual: CostTotals(
+    amounts: [
+      CurrencyTotal(
+        currency: 'USD',
+        knownAmount: actual,
+        confirmedAmount: actual,
+      ),
+    ],
+    coverage: CostCoverage.empty,
+    completeness: partial
+        ? CostCompleteness.partial
+        : CostCompleteness.complete,
+  ),
 );
 
 void main() {
@@ -131,11 +148,11 @@ void main() {
           tester.getSemantics(find.bySemanticsLabel('上下文')).value,
           '对端暂未报告上下文占用',
         );
-        expect(find.textContaining('USD'), findsNothing);
+        expect(find.textContaining(r'$'), findsNothing);
 
         final agent = h.agentKeyOf('thread');
         final feed = await h.agentStatistics.waitForFeed(agent);
-        h.update(_usage(0, 100, amount: 0));
+        h.update(_usage(0, 100, amount: '0'));
         await tester.pumpAndSettle();
         expect(
           tester
@@ -151,14 +168,14 @@ void main() {
               .progress,
           0,
         );
-        expect(find.textContaining('USD'), findsNothing);
+        expect(find.textContaining(r'$'), findsNothing);
         expect(find.bySemanticsLabel('上下文'), findsOneWidget);
         expect(
           tester.getSemantics(find.bySemanticsLabel('上下文')).value,
           contains('0%'),
         );
 
-        h.update(_usage(25, 100, amount: 1.5));
+        h.update(_usage(25, 100, amount: '1.5'));
         feed.emitSnapshot(
           _agentSnapshot(agent, revision: 2, context: _context(25, 100)),
         );
@@ -203,7 +220,7 @@ void main() {
         );
 
         // Zero capacity falls back to a neutral ring rather than disappearing.
-        h.update(_usage(25, 0, amount: 2));
+        h.update(_usage(25, 0, amount: '2'));
         feed.emitSnapshot(
           _agentSnapshot(agent, revision: 5, context: _context(25, 0)),
         );
@@ -252,7 +269,7 @@ void main() {
     tester,
   ) async {
     final h = await AcpComponentHarness.create(
-      updates: [_usage(25, 100, amount: 1)],
+      updates: [_usage(25, 100, amount: '1')],
     );
     addTearDown(() => h.close(tester));
     await tester.pumpWidget(
@@ -324,10 +341,10 @@ void main() {
     expect(find.byType(AcpContextDetailView), findsNothing);
     expect(find.byType(AcpCostDetailView), findsNothing);
     expect(find.byType(AcpSessionDetailView), findsNothing);
-    h.update(_usage(25, 100, amount: 2));
+    h.update(_usage(25, 100, amount: '2'));
     await tester.pumpAndSettle();
     expectChanges([0, 0, 0, 0, 0]);
-    h.update(_usage(50, 100, amount: 2));
+    h.update(_usage(50, 100, amount: '2'));
     feed.emitSnapshot(
       _agentSnapshot(agent, revision: 2, context: _context(50, 100)),
     );
@@ -337,16 +354,16 @@ void main() {
     await tester.pumpAndSettle();
     // Raw cost is carried only by protocol state.
     expectChanges([0, 0, 0, 0, 0]);
-    h.update(_usage(50, 100, amount: 2));
+    h.update(_usage(50, 100, amount: '2'));
     await tester.pumpAndSettle();
     expectChanges([0, 0, 0, 0, 0]);
-    h.update(_usage(50, 0, amount: 2));
+    h.update(_usage(50, 0, amount: '2'));
     feed.emitSnapshot(
       _agentSnapshot(agent, revision: 3, context: _context(50, 0)),
     );
     await tester.pumpAndSettle();
     expectChanges([0, 1, 0, 0, 0]);
-    h.update(_usage(50, 100, amount: 2));
+    h.update(_usage(50, 100, amount: '2'));
     feed.emitSnapshot(
       _agentSnapshot(agent, revision: 4, context: _context(50, 100)),
     );
@@ -357,7 +374,7 @@ void main() {
     expectChanges([0, 0, 0, 1, 0]);
 
     // Equal metric values and unrelated capability changes do not notify.
-    h.update(_usage(50, 100, amount: 2));
+    h.update(_usage(50, 100, amount: '2'));
     h.emit(
       const AcpInitializedEventView(
         AcpAgentCapabilitiesView(
@@ -394,7 +411,7 @@ void main() {
         agent,
         revision: 5,
         context: _context(50, 100),
-        cost: _cost(2),
+        cost: _cost('2'),
         tokensPerSecond: 40,
         evidence: StatisticsEvidence.estimated,
       ),
@@ -408,7 +425,7 @@ void main() {
         agent,
         revision: 6,
         context: _context(50, 100),
-        cost: _cost(2),
+        cost: _cost('2'),
         tokensPerSecond: 40,
         evidence: StatisticsEvidence.estimated,
       ),
@@ -447,7 +464,7 @@ void main() {
       tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
       0.5,
     );
-    expect(find.text(r'$2.00'), findsOneWidget);
+    expect(find.text(r'$2.00'), findsNothing);
     expect(find.text('≈ 40 词元/秒'), findsOneWidget);
     expect(h.port.calls.where((call) => call.$1 == 'open'), hasLength(1));
     expect(h.agentStatistics.openCalls[agent], 1);
@@ -458,7 +475,7 @@ void main() {
       tester,
     ) async {
       final h = await AcpComponentHarness.create(
-        updates: [_usage(25, 100, amount: 1)],
+        updates: [_usage(25, 100, amount: '1')],
       );
       addTearDown(() => h.close(tester));
       await tester.pumpWidget(
@@ -474,12 +491,12 @@ void main() {
           agent,
           tokensPerSecond: 60,
           context: _context(25, 100),
-          cost: _cost(1),
+          cost: _cost('1'),
         ),
       );
       await tester.pumpAndSettle();
       expect(find.byType(ContextUsageRing), findsOneWidget);
-      expect(find.text(r'$1.00'), findsOneWidget);
+      expect(find.text(r'$1.00'), findsNothing);
       expect(find.text('60 词元/秒'), findsOneWidget);
       if (end == 'eof') {
         h.source.read!.complete(null);
@@ -492,7 +509,7 @@ void main() {
         tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
         0.25,
       );
-      expect(find.text(r'$1.00'), findsOneWidget);
+      expect(find.text(r'$1.00'), findsNothing);
       expect(find.text('60 词元/秒'), findsOneWidget);
     });
   }
@@ -501,7 +518,7 @@ void main() {
     tester,
   ) async {
     final first = await AcpComponentHarness.create(
-      updates: [_usage(25, 100, amount: 1)],
+      updates: [_usage(25, 100, amount: '1')],
     );
     addTearDown(() => first.close(tester));
     final second = await first.openSecondConversation();
@@ -519,10 +536,10 @@ void main() {
     final firstKey = first.agentKeyOf('thread');
     final firstFeed = await first.agentStatistics.waitForFeed(firstKey);
     firstFeed.emitSnapshot(
-      _agentSnapshot(firstKey, context: _context(25, 100), cost: _cost(1)),
+      _agentSnapshot(firstKey, context: _context(25, 100), cost: _cost('1')),
     );
     await tester.pumpAndSettle();
-    expect(find.text(r'$1.00'), findsOneWidget);
+    expect(find.text(r'$1.00'), findsNothing);
     expect(
       tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
       0.25,
@@ -539,7 +556,7 @@ void main() {
         AcpUpdateEventView(
           AcpSessionNotificationView(
             sessionId: const AcpRemoteSessionId('remote-second'),
-            update: _usage(80, 100, amount: 3),
+            update: _usage(80, 100, amount: '3'),
           ),
         ),
       ),
@@ -548,10 +565,10 @@ void main() {
     final secondKey = first.agentKeyOf('second');
     final secondFeed = await first.agentStatistics.waitForFeed(secondKey);
     secondFeed.emitSnapshot(
-      _agentSnapshot(secondKey, context: _context(80, 100), cost: _cost(3)),
+      _agentSnapshot(secondKey, context: _context(80, 100), cost: _cost('3')),
     );
     await tester.pumpAndSettle();
-    expect(find.text(r'$3.00'), findsOneWidget);
+    expect(find.text(r'$3.00'), findsNothing);
     expect(
       tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
       0.8,
@@ -564,11 +581,11 @@ void main() {
         firstKey,
         revision: 2,
         context: _context(25, 100),
-        cost: _cost(1),
+        cost: _cost('1'),
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text(r'$1.00'), findsOneWidget);
+    expect(find.text(r'$1.00'), findsNothing);
     expect(
       tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
       0.25,
@@ -610,7 +627,7 @@ void main() {
               contextUsage: AcpContextUsageView(
                 state: (used: BigInt.one, size: BigInt.two, isLive: true),
               ),
-              cost: AcpCostReadoutView(state: acpCostViewData(_cost(12))),
+              cost: AcpCostReadoutView(state: _cost('12')),
               externalHistory: AcpExternalHistoryButtonView(
                 threadId: 'thread',
                 state: const AcpExternalHistoryButtonState(
@@ -666,14 +683,154 @@ void main() {
     expect(find.text('技能'), findsOneWidget);
     expect(find.text('acp-skill-alpha'), findsOneWidget);
     expect(find.text('acp-skill-beta'), findsOneWidget);
-    expect(find.byKey(StudioDriverKeys.mcpResetAll), findsNothing);
-    expect(find.text('MCP'), findsNothing);
+    // ACP 菜单只有技能与 MCP：没有 LSP 契约，也不读取 Native 会话源。
+    expect(find.text('MCP'), findsOneWidget);
     expect(find.text('LSP'), findsNothing);
+    // 该会话此刻没有活动 owner：说明真实状态，不把冷态说成“0 个服务”，也不提供
+    // 无从执行的重连入口。
+    expect(find.text('未活动'), findsOneWidget);
+    expect(find.byKey(StudioDriverKeys.mcpResetAll), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ACP started items follow the authoritative owner fact', (
+    tester,
+  ) async {
+    final h = await AcpComponentHarness.create();
+    addTearDown(() => h.close(tester));
+    await tester.pumpWidget(
+      h.scope(const AcpStatusBarConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+
+    h.showThreadMcpPage();
+    // 活跃 owner 且 0 台 server：这是“已启动但没有配置服务”，不是“没有 owner”。
+    await h.emitThreadMcp(
+      const ThreadMcpStateSnapshot(
+        threadId: 'thread',
+        generation: 2,
+        active: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(StudioDriverKeys.statusStartedItems));
+    await tester.pumpAndSettle();
+    expect(find.text('没有 MCP 服务器'), findsOneWidget);
+    expect(find.text('未活动'), findsNothing);
+    expect(find.byKey(StudioDriverKeys.mcpResetAll), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await h.emitThreadMcp(
+      const ThreadMcpStateSnapshot(
+        threadId: 'thread',
+        generation: 3,
+        active: true,
+        servers: [
+          ThreadMcpServerState(
+            id: 'postgres',
+            effectiveSource: McpEffectiveSource.hostServer,
+            executionLocation: McpExecutionLocation.hostLocal(),
+            transport: 'stdio',
+            endpointSummary: 'uvx mcp-server-postgres',
+            lifecycle: ThreadMcpLifecycleKind.available,
+            toolCount: 2,
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(StudioDriverKeys.mcpServerRow('postgres')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(StudioDriverKeys.mcpResetServer('postgres')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('2'), findsWidgets);
+
+    // owner 退出：不再显示服务行，也不保留任何重连入口。
+    await h.emitThreadMcp(
+      const ThreadMcpStateSnapshot(
+        threadId: 'thread',
+        generation: 4,
+        active: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('未活动'), findsOneWidget);
+    expect(find.byKey(StudioDriverKeys.mcpServerRow('postgres')), findsNothing);
+    expect(find.byKey(StudioDriverKeys.mcpResetAll), findsNothing);
+    expect(
+      find.byKey(StudioDriverKeys.mcpResetServer('postgres')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('MCP section keeps observation retry separate from reconnect', (
+    tester,
+  ) async {
+    var retries = 0;
+    var reconnects = 0;
+    await tester.pumpWidget(
+      acpTestApp(
+        StartedMcpSection(
+          services: const [
+            StartedService(
+              id: 'postgres',
+              name: 'postgres',
+              status: StartedServiceStatus.ready,
+              toolCount: 2,
+            ),
+          ],
+          sync: const DomainSyncStatus(
+            phase: DomainSyncPhase.failed,
+            errorMessage: 'thread MCP observation unavailable',
+          ),
+          total: 1,
+          onRetrySync: () => retries += 1,
+          onReconnect: (_) => reconnects += 1,
+          onReconnectAll: () => reconnects += 1,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 同步失败入口重新取得分区事实，不冒充重连命令。
+    expect(find.byKey(StudioDriverKeys.mcpSyncRetry), findsOneWidget);
+    await tester.tap(find.byKey(StudioDriverKeys.mcpSyncRetry));
+    await tester.pumpAndSettle();
+    expect(retries, 1);
+    expect(reconnects, 0);
+
+    // 没有同步失败时不出现重试入口，重连入口仍各自可达。
+    await tester.pumpWidget(
+      acpTestApp(
+        StartedMcpSection(
+          services: const [
+            StartedService(
+              id: 'postgres',
+              name: 'postgres',
+              status: StartedServiceStatus.ready,
+              toolCount: 2,
+            ),
+          ],
+          sync: const DomainSyncStatus(phase: DomainSyncPhase.ready),
+          total: 1,
+          onReconnect: (_) => reconnects += 1,
+          onReconnectAll: () => reconnects += 1,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(StudioDriverKeys.mcpSyncRetry), findsNothing);
+    expect(find.byKey(StudioDriverKeys.mcpResetAll), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets(
-    'hovering ACP context ring mounts context-only detail popover and switches badge on disconnect',
+    'ACP hover observes committed usage and costs without extra reads',
     (tester) async {
       final h = await AcpComponentHarness.create();
       addTearDown(() => h.close(tester));
@@ -720,8 +877,8 @@ void main() {
           ],
         ),
       );
-      h.update(_usage(50000, 200000, amount: 0.2));
-      h.update(_usage(64500, 200000, amount: 0.42));
+      h.update(_usage(50000, 200000, amount: '0.2'));
+      h.update(_usage(64500, 200000, amount: '0.42'));
       final run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.one);
       h.port.run = run;
       await h.owner.send(const [AcpTextContentView(text: 'hi')]);
@@ -744,13 +901,39 @@ void main() {
 
       final agent = h.agentKeyOf('thread');
       final feed = await h.agentStatistics.waitForFeed(agent);
+      const totals = AgentUsageTotals(
+        measured: TokenCounters(
+          inputTokens: KnownCounter(
+            known: 183400,
+            completeness: StatisticsCompleteness.partial,
+          ),
+          outputTokens: KnownCounter(
+            known: 24500,
+            completeness: StatisticsCompleteness.complete,
+          ),
+          reasoningTokens: KnownCounter(
+            known: 121,
+            completeness: StatisticsCompleteness.partial,
+          ),
+        ),
+        knownInternalApiCalls: KnownCounter(
+          known: 20,
+          completeness: StatisticsCompleteness.partial,
+        ),
+      );
       feed.emitSnapshot(
         _agentSnapshot(
           agent,
           context: _context(64500, 200000, previous: 50000),
+          totals: totals,
+          cost: _cost('0.0000145'),
         ),
       );
       await tester.pumpAndSettle();
+      final ring = tester.widget<AcpContextUsageView>(
+        find.byType(AcpContextUsageView),
+      );
+      expect(find.byType(ContextTechnicalSummary), findsNothing);
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       addTearDown(mouse.removePointer);
       await mouse.addPointer(location: Offset.zero);
@@ -770,16 +953,38 @@ void main() {
       expect(find.byType(AcpCostDetailView), findsNothing);
       expect(find.byType(AcpSessionDetailView), findsNothing);
 
-      expect(find.text('实时'), findsOneWidget);
       expect(find.text('64.5k / 200k'), findsOneWidget);
       expect(find.text('32%'), findsOneWidget);
-      expect(find.text('+14.5k'), findsOneWidget);
       expect(find.text('剩余可用 135.5k'), findsOneWidget);
-      expect(find.text('64,500'), findsOneWidget);
-      expect(find.text('200,000'), findsOneWidget);
-      expect(find.text('+14,500'), findsOneWidget);
 
-      // Context popover must stay strictly scoped to context metrics.
+      expect(find.text('183.4k · 部分 / 24.5k'), findsOneWidget);
+      expect(find.text('121 · 部分'), findsOneWidget);
+      expect(find.text('已核实的内部调用'), findsOneWidget);
+      expect(find.text('20 · 部分'), findsOneWidget);
+      expect(find.text(r'$0.00'), findsOneWidget);
+      expect(find.text('缓存命中率'), findsNothing);
+      feed.emitSnapshot(
+        _agentSnapshot(
+          agent,
+          revision: 2,
+          context: _context(64500, 200000, previous: 50000),
+          totals: totals,
+          cost: _cost('1.235'),
+          health: const StatisticsHealth(statisticsPending: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(r'$1.24'), findsOneWidget);
+      expect(find.text('费用账本更新中'), findsOneWidget);
+      expect(
+        tester.widget<AcpContextUsageView>(find.byType(AcpContextUsageView)),
+        same(ring),
+      );
+      expect(h.agentStatistics.historyQueries, isEmpty);
+      expect(h.agentStatistics.costReads, 0);
+      expect(h.agentStatistics.openCalls[agent], 1);
+
+      // Only the committed agent totals are used.
       expect(
         find.descendant(of: detailFinder, matching: find.text('80 词元/秒')),
         findsNothing,
@@ -794,6 +999,28 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('上次快照'), findsOneWidget);
       expect(find.text('64.5k / 200k'), findsOneWidget);
+      final retainedRing = tester.widget<AcpContextUsageView>(
+        find.byType(AcpContextUsageView),
+      );
+      await mouse.moveTo(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.byType(ContextTechnicalSummary), findsNothing);
+      feed.emitSnapshot(
+        _agentSnapshot(
+          agent,
+          revision: 3,
+          context: _context(64500, 200000, previous: 50000),
+          totals: totals,
+          cost: _cost('4'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<AcpContextUsageView>(find.byType(AcpContextUsageView)),
+        same(retainedRing),
+      );
+      expect(find.text(r'$4.00'), findsNothing);
+      expect(h.agentStatistics.historyQueries, isEmpty);
       expect(tester.takeException(), isNull);
     },
   );
@@ -874,25 +1101,29 @@ void main() {
   );
 
   testWidgets(
-    'ACP cost shows committed attribution and distinguishes it from the peer lifetime total',
+    'ACP shows ledger dimensions without treating the peer lifetime total as Actual',
     (tester) async {
       final h = await AcpComponentHarness.create();
       addTearDown(() => h.close(tester));
       await tester.pumpWidget(
         h.scope(const AcpStatusBarConnector(threadId: 'thread')),
       );
-      h.update(_usage(64500, 200000, amount: 0.42));
+      h.update(_usage(64500, 200000, amount: '0.42'));
       await tester.pumpAndSettle();
       final trigger = find.byKey(ValueKey(AcpViewKeyValues.cost('thread')));
       expect(trigger, findsNothing);
       final agent = h.agentKeyOf('thread');
       final feed = await h.agentStatistics.waitForFeed(agent);
       feed.emitSnapshot(
-        _agentSnapshot(agent, cost: _cost(0.15, lifetime: 0.42)),
+        _agentSnapshot(agent, cost: _cost('0.15', partial: true)),
       );
       await tester.pumpAndSettle();
-      expect(find.text(r'已知 $0.15'), findsOneWidget);
+      expect(find.text(r'$0.15'), findsNothing);
       expect(find.byType(AcpCostDetailView), findsNothing);
+      expect(
+        find.descendant(of: trigger, matching: find.text('—')),
+        findsOneWidget,
+      );
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       addTearDown(mouse.removePointer);
@@ -911,20 +1142,34 @@ void main() {
       expect(find.byType(AcpContextDetailView), findsNothing);
       expect(find.byType(AcpSessionDetailView), findsNothing);
 
-      expect(find.text('用量不完整'), findsOneWidget);
-      expect(find.text('归属此智能体'), findsOneWidget);
-      expect(find.text('0.15 USD'), findsOneWidget);
-      expect(find.text('USD'), findsOneWidget);
       expect(
-        find.descendant(of: costDetailFinder, matching: find.text('0.42 USD')),
+        find.descendant(of: costDetailFinder, matching: find.text('覆盖不完整')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: costDetailFinder, matching: find.text('标准费用')),
         findsOneWidget,
       );
-      expect(find.text('对端累计报告'), findsOneWidget);
+      expect(
+        find.descendant(of: costDetailFinder, matching: find.text('未知')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: costDetailFinder, matching: find.text(r'$0.15')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: costDetailFinder, matching: find.text('已确认')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('0.42'), findsNothing);
       expect(find.text('64.5k / 200k'), findsNothing);
 
+      await mouse.moveTo(Offset.zero);
       h.emit(const AcpGapEventView(AcpObservationGapView.disconnected));
       await tester.pumpAndSettle();
-      expect(find.text(r'已知 $0.15'), findsOneWidget);
+      expect(costDetailFinder, findsNothing);
+      expect(find.text(r'$0.15'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
@@ -1026,7 +1271,7 @@ void main() {
   );
 
   testWidgets(
-    'ACP detail views handle narrow width, 1.3x scale, over-capacity, and negative delta cleanly',
+    'ACP detail views handle narrow width, high text scale and over-capacity cleanly',
     (tester) async {
       await tester.pumpWidget(
         acpTestApp(
@@ -1045,17 +1290,11 @@ void main() {
                           state: AcpContextDetailViewState(
                             used: BigInt.from(215000),
                             size: BigInt.from(200000),
-                            previousUsed: BigInt.from(220000),
                             isLive: false,
-                            updatedAt: DateTime.utc(2026, 11, 23, 8, 15, 30),
                           ),
                         ),
                         const SizedBox(height: 12),
-                        AcpCostDetailView(
-                          state: acpCostViewData(
-                            _cost(12.85, currency: 'CNY'),
-                          )!,
-                        ),
+                        AcpCostDetailView(state: _cost('12.85')),
                         const SizedBox(height: 12),
                         AcpSessionDetailView(
                           state: AcpSessionDetailViewState(
@@ -1095,9 +1334,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('上次快照'), findsOneWidget);
-      expect(find.text('-5k'), findsOneWidget);
       expect(find.text('超出容量 15k'), findsOneWidget);
-      expect(find.text('12.85 CNY'), findsNWidgets(2));
+      expect(find.text(r'$12.85'), findsOneWidget);
       expect(find.text('6 轮'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },

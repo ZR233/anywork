@@ -2,17 +2,74 @@ use super::{
     Binding, CallFailure, ExecContext, ExecError, ExecOutput, ExecTool, ProcessCall, ProcessError,
     ProcessOutput, ReadEncoding, ToolHost, ValidatedRunCodeInput,
 };
+use mlua::{Lua, LuaSerdeExt};
 use pl_agent_tool::{InputFormat, Tool};
 use serde_json::{Value, json};
 use std::{
     future::pending,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+
+#[test]
+fn json_number_conversion_preserves_lua_numbers_and_container_semantics() {
+    let lua = Lua::new();
+    let input = json!({
+        "zero": 0,
+        "negative": -17,
+        "large": 9_007_199_254_740_991_i64,
+        "unsigned": u64::MAX,
+        "fraction": 1.25,
+        "nested": {"writtenBytes": 11, "code": 0, "nextCursor": 42},
+        "items": [0, -2, 3.5],
+        "emptyArray": [],
+        "emptyObject": {},
+        "null": null
+    });
+    lua.globals()
+        .set("v", super::json_to_lua(&lua, &input).unwrap())
+        .unwrap();
+    let json_api = lua.create_table().unwrap();
+    json_api.set("null", lua.null()).unwrap();
+    json_api
+        .set(
+            "encode",
+            lua.create_function(|lua, value: mlua::Value| {
+                let value: serde_json::Value = lua.from_value(value)?;
+                serde_json::to_string(&value).map_err(mlua::Error::external)
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    lua.globals().set("json", json_api).unwrap();
+    lua.load(
+        r#"
+        for _, n in ipairs({v.zero, v.negative, v.large, v.unsigned, v.fraction,
+                            v.nested.writtenBytes, v.nested.code, v.nested.nextCursor,
+                            v.items[1], v.items[2], v.items[3]}) do
+            assert(type(n) == "number")
+        end
+        assert(v.zero == 0 and v.zero + 3 == 3)
+        assert(v.negative == -17 and v.negative * 2 == -34)
+        assert(v.large == 9007199254740991)
+        assert(v.unsigned > 0 and v.fraction == 1.25)
+        assert(v.nested.writtenBytes == 11 and v.nested.code == 0 and v.nested.nextCursor == 42)
+        assert(v.emptyArray ~= json.null and v.emptyObject ~= json.null and v.null == json.null)
+        assert(json.encode(v.emptyArray) == "[]")
+        assert(json.encode(v.emptyObject) == "{}")
+    "#,
+    )
+    .exec()
+    .unwrap();
+    let roundtrip: serde_json::Value = lua.from_value(lua.globals().get("v").unwrap()).unwrap();
+    assert_eq!(roundtrip["nested"]["writtenBytes"], 11);
+    assert_eq!(roundtrip["emptyArray"], json!([]));
+    assert_eq!(roundtrip["emptyObject"], json!({}));
+}
 
 #[test]
 fn submission_schema_exposes_only_strict_input_and_the_async_receipt() {
@@ -38,7 +95,6 @@ fn raw_source_admission_preserves_bytes_and_resolves_directives() {
     assert_eq!(input.wake_interval(), None);
     assert_eq!(input.timeout(), Some(Duration::from_millis(70)));
     assert_eq!(input.max_output_bytes, 1);
-    assert!(input.worker_args.is_none());
 
     let source = "return 1\n--! wake_ms=-1\n";
     let defaults = ValidatedRunCodeInput::parse_source(source).unwrap();
@@ -49,6 +105,496 @@ fn raw_source_admission_preserves_bytes_and_resolves_directives() {
 
     // Compilation belongs to the worker, not source admission.
     assert!(ValidatedRunCodeInput::parse_source("local =").is_ok());
+}
+
+#[tokio::test]
+async fn named_arguments_preserve_text_bytes_and_keep_lua_code_separate() {
+    let source = concat!(
+        "--! wake_ms=-1\r\n--! args=raw\r\n",
+        "return {args.text, args.text, args.empty, args.tail}\r\n",
+        "--! arg text\r\n",
+        "  雪 \"'\\]] [=[ ]=] ` {\"n\":null}\r\n",
+        "\\--! arg literal\n",
+        "\\\\--! arg backed\r\n",
+        " --! arg indented\n",
+        "--! timeout_ms=0\r\n\n",
+        "--! arg empty\r\n",
+        "--! arg tail\n",
+        " tail \r\n\n",
+    );
+    let result = super::execute_admitted(
+        ValidatedRunCodeInput::parse_source(source).expect("valid named arguments"),
+        ProcessHost::default(),
+        CancellationToken::new(),
+    )
+    .await
+    .expect("Lua worker");
+    let text = "  雪 \"'\\]] [=[ ]=] ` {\"n\":null}\r\n--! arg literal\n\\--! arg backed\r\n --! arg indented\n--! timeout_ms=0\r\n";
+    assert_eq!(result.error, None);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.output).expect("JSON array"),
+        json!([text, text, "", " tail \r\n\n"])
+    );
+}
+
+#[test]
+fn named_argument_errors_identify_line_and_zero_dispatch() {
+    for (source, line, reason) in [
+        ("--! args=other\nreturn 1", 1, "args=raw"),
+        ("--! args=raw\n--! args=raw\nreturn 1", 2, "duplicate"),
+        ("--! args=raw\nreturn 1", 1, "at least one"),
+        ("--! args=raw\n \n--! arg x", 3, "nonblank"),
+        ("--! args=raw\nreturn 1\n--! arg ", 3, "invalid"),
+        ("--! args=raw\nreturn 1\n--! arg 雪", 3, "invalid"),
+        ("--! args=raw\nreturn 1\n--! arg 1a", 3, "invalid"),
+        ("--! args=raw\nreturn 1\n--! arg return", 3, "reserved"),
+        ("--! args=raw\nreturn 1\n--! arg a \r\n", 3, "invalid"),
+        ("--! args=raw\nreturn 1\n--! arg a\r\r\n", 3, "invalid"),
+        (
+            "--! args=raw\nreturn 1\n--! arg a\n--! arg a",
+            4,
+            "duplicate",
+        ),
+    ] {
+        let error = ValidatedRunCodeInput::parse_source(source)
+            .expect_err("invalid named arguments")
+            .to_string();
+        for expected in [
+            format!("line {line}").as_str(),
+            reason,
+            "--! arg cmd",
+            "0 child operations started",
+        ] {
+            assert!(error.contains(expected), "{source:?}: {error}");
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct CommandMock(Arc<Mutex<Vec<String>>>);
+
+impl ToolHost for CommandMock {
+    fn bindings(&self) -> Vec<Binding> {
+        vec![Binding {
+            name: "exec".into(),
+            parallel: false,
+            kind: super::BindingKind::JsonValue,
+        }]
+    }
+
+    async fn call(&self, name: String, arguments: String) -> Result<Option<Value>, CallFailure> {
+        assert_eq!(name, "exec");
+        let input: Value = serde_json::from_str(&arguments).expect("tool arguments");
+        let mut commands = self.0.lock().expect("command recording");
+        commands.push(input["command"].as_str().expect("command text").into());
+        Ok(Some(json!(commands.len().to_string())))
+    }
+
+    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
+        let ProcessCall::Wait { pid, .. } = call else {
+            panic!("unexpected process operation: {call:?}");
+        };
+        assert_eq!(
+            pid,
+            self.0.lock().expect("command recording").len().to_string()
+        );
+        Ok(ProcessOutput::new(
+            json!({"status":"exited", "code":0, "signal":null}),
+        ))
+    }
+}
+
+async fn run_raw(source: &str, host: impl ToolHost) -> ExecOutput {
+    super::execute_admitted(
+        ValidatedRunCodeInput::parse_source(source).expect("valid raw source envelope"),
+        host,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("Lua worker")
+}
+
+#[tokio::test]
+async fn tool_description_examples_execute_verbatim() {
+    let description = super::run_code_definition();
+    let blocks: Vec<_> = description
+        .description()
+        .split("\n```lua\n")
+        .skip(1)
+        .map(|tail| tail.split_once("\n```").expect("closed Lua example").0)
+        .collect();
+    let expected = [["ls -la"], [r"grep -nE 'fn\s+update\(' src/main.rs"]];
+    assert_eq!(blocks.len(), expected.len());
+    for (index, (source, expected)) in blocks.into_iter().zip(expected).enumerate() {
+        let host = CommandMock::default();
+        let result = run_raw(source, host.clone()).await;
+        assert_eq!(result.error, None, "example {}", index + 1);
+        assert_eq!(*host.0.lock().expect("recorded commands"), expected);
+        assert_eq!(
+            result.forwarded_nested_count, 0,
+            "proc.wait has no independent nested receipt"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.output).expect("process result"),
+            json!({"status":"exited","code":0,"signal":null})
+        );
+    }
+}
+
+#[tokio::test]
+async fn ordinary_lua_does_not_reserve_argument_markers() {
+    let result = run_raw(
+        "-- ordinary comment\n--! arg ignored\nlocal data = [=[\n--! arg malformed name \n\\--! arg kept\n]=]\nassert(args==nil); return data",
+        CommandMock::default(),
+    )
+    .await;
+    assert_eq!(result.error, None);
+    assert_eq!(result.output, "--! arg malformed name \n\\--! arg kept\n");
+}
+
+#[test]
+fn leading_arg_marker_without_raw_mode_is_rejected_by_directive_parser() {
+    let err = ValidatedRunCodeInput::parse_source(
+        "--! arg ignored\n--! timeout_ms=0\nreturn proc.wait(tools.exec{command='echo hi'})",
+    )
+    .expect_err("leading --! arg without --! args=raw must fail directive admission")
+    .to_string();
+    assert!(err.contains("line 1"), "{err}");
+    assert!(err.contains("expected --! key=value"), "{err}");
+    assert!(err.contains("0 child operations started"), "{err}");
+}
+
+#[tokio::test]
+async fn malformed_literal_compiles_before_any_dispatch_and_raw_retry_is_explicit() {
+    for (legacy, command, guidance) in [
+        (
+            r#"tools.exec{command="side effect"}; return tools.exec{command="grep update\("}"#,
+            r"grep update\(",
+            "args.cmd",
+        ),
+        (
+            "tools.exec{command='side effect'}; return tools.exec({command=[[python3 - <<'PY'\nprint([x[0]])\nPY\n]]})",
+            "python3 - <<'PY'\nprint([x[0]])\nPY",
+            "check [[...]] / [=[...]=] delimiters",
+        ),
+    ] {
+        let host = CommandMock::default();
+        let error = run_raw(legacy, host.clone())
+            .await
+            .error
+            .expect("bad Lua literal");
+        for expected in [guidance, "--! args=raw", "0 child operations started"] {
+            assert!(error.contains(expected), "{error}");
+        }
+        assert!(!error.contains("JSON args object"), "{error}");
+        assert!(host.0.lock().expect("recorded commands").is_empty());
+
+        let corrected = format!(
+            "--! args=raw\nreturn proc.wait(tools.exec{{command=args.cmd}})\n--! arg cmd\n{command}"
+        );
+        assert_eq!(run_raw(&corrected, host.clone()).await.error, None);
+        assert_eq!(*host.0.lock().expect("recorded commands"), [command]);
+    }
+}
+
+#[tokio::test]
+async fn diagnostics_keep_raw_arguments_out_and_distinguish_execution_phases() {
+    let host = CommandMock::default();
+    let payload = "PRIVATE_RAW_ARGUMENT ".repeat(3000);
+    let malformed = format!("--! args=raw\n--! wake_ms=-1\nlocal =\n--! arg cmd\n{payload}");
+    let error = run_raw(&malformed, host.clone())
+        .await
+        .error
+        .expect("compile error");
+    assert!(
+        error.contains("compilation error at line 3; 0 child operations started"),
+        "{error}"
+    );
+    assert!(
+        error.contains("3 |") && !error.contains("PRIVATE_RAW_ARGUMENT"),
+        "{error}"
+    );
+    assert!(host.0.lock().expect("recorded commands").is_empty());
+
+    let runtime = format!(
+        "--! args=raw\nlocal r = proc.wait(tools.exec{{command=args.cmd}})\nreturn 'SIGNAL=' .. r.signal\n--! arg cmd\n{payload}"
+    );
+    let error = run_raw(&runtime, host.clone())
+        .await
+        .error
+        .expect("run error");
+    for expected in [
+        "runtime error at line 3; earlier child operations may have completed",
+        "guard optional fields",
+        "3 |",
+    ] {
+        assert!(error.contains(expected), "{error}");
+    }
+    assert!(
+        !error.contains("0 child operations") && !error.contains("PRIVATE_RAW_ARGUMENT"),
+        "{error}"
+    );
+    assert_eq!(*host.0.lock().expect("recorded commands"), [payload]);
+}
+
+#[tokio::test]
+async fn raw_mode_runtime_and_callback_errors_do_not_echo_raw_arguments() {
+    let secret = "SHORT_RAW_SECRET_98765";
+    let raised = format!("--! args=raw\nerror(args.secret)\n--! arg secret\n{secret}");
+    let error = run_raw(&raised, CommandMock::default())
+        .await
+        .error
+        .expect("script error");
+    assert!(
+        error.contains("runtime error at line 2; earlier child operations may have completed"),
+        "{error}"
+    );
+    assert!(error.contains("2 | \"error(args.secret)\""), "{error}");
+    assert!(error.contains("dynamic error text omitted"), "{error}");
+    assert!(!error.contains(secret), "{error}");
+
+    struct EchoFailMock;
+    impl ToolHost for EchoFailMock {
+        fn bindings(&self) -> Vec<Binding> {
+            vec![Binding {
+                name: "echo_fail".into(),
+                parallel: false,
+                kind: super::BindingKind::JsonValue,
+            }]
+        }
+        async fn call(
+            &self,
+            _name: String,
+            arguments: String,
+        ) -> Result<Option<Value>, CallFailure> {
+            let mut diagnostic = pl_agent_tool::ToolDiagnostic::new(
+                "invalid_argument",
+                format!("downstream rejected input: {arguments}"),
+            );
+            diagnostic.path = Some(format!("field.{arguments}"));
+            diagnostic.suggestion = Some("Use the input schema to correct the field.".into());
+            Err(CallFailure {
+                diagnostic,
+                output: None,
+            })
+        }
+    }
+
+    let callback_script = format!(
+        "--! args=raw\nlocal r = tools.echo_fail{{token=args.secret}}\nreturn r\n--! arg secret\n{secret}"
+    );
+    let output = run_raw(&callback_script, EchoFailMock).await;
+    let diagnostic = output.diagnostic.unwrap();
+    assert_eq!(diagnostic.tool.as_deref(), Some("echo_fail"));
+    assert_eq!(diagnostic.failure.code, "invalid_argument");
+    assert_eq!(diagnostic.line, Some(2));
+    assert!(diagnostic.failure.path.is_none());
+    assert_eq!(
+        diagnostic.failure.suggestion.as_deref(),
+        Some("Use the input schema to correct the field.")
+    );
+    let error = output.error.expect("callback error");
+    assert!(
+        error.contains("runtime error at line 2; earlier child operations may have completed"),
+        "{error}"
+    );
+    assert!(
+        error.contains("2 | \"local r = tools.echo_fail{token=args.secret}\""),
+        "{error}"
+    );
+    assert!(error.contains("dynamic error text omitted"), "{error}");
+    assert!(!error.contains(secret), "{error}");
+
+    // Multiline raw value masquerading as a Lua VM prefix must never be echoed.
+    let multiline_marker = "RAW_MARKER_MULTILINE_737";
+    let multiline_raised = format!(
+        "--! args=raw\nerror(args.msg)\n--! arg msg\nattempt to {multiline_marker}\nsecond line"
+    );
+    let error = run_raw(&multiline_raised, CommandMock::default())
+        .await
+        .error
+        .expect("multiline script error");
+    assert!(
+        error.contains("runtime error at line 2; earlier child operations may have completed"),
+        "{error}"
+    );
+    assert!(error.contains("dynamic error text omitted"), "{error}");
+    assert!(!error.contains(multiline_marker), "{error}");
+
+    // Forged `stack traceback:` frames inside a raw argument must not spoof line numbers or leak data.
+    let fake_trace_marker = "FORGED_TRACE_SECRET_737";
+    let forged_trace = format!(
+        "--! args=raw\nlocal x = 1\nerror(args.msg)\n--! arg msg\nboom\nstack traceback:\n\t[string \"run_code\"]:99: {fake_trace_marker}"
+    );
+    let error = run_raw(&forged_trace, CommandMock::default())
+        .await
+        .error
+        .expect("forged trace error");
+    assert!(
+        error.contains("runtime error at line 3; earlier child operations may have completed"),
+        "{error}"
+    );
+    assert!(!error.contains("line 99"), "{error}");
+    assert!(!error.contains(fake_trace_marker), "{error}");
+
+    // `error(args.msg, 0)` suppresses Lua's header location; raw mode must trust only the
+    // trailing traceback frame and must not accept spoofed line numbers or VM fault classes.
+    let level_zero_spoof = "--! args=raw\nerror(args.msg, 0)\n--! arg msg\n[string \"run_code\"]:99: attempt to index a nil value";
+    let error = run_raw(level_zero_spoof, CommandMock::default())
+        .await
+        .error
+        .expect("level-0 spoof error");
+    assert!(
+        error.contains("runtime error at line 2; earlier child operations may have completed"),
+        "{error}"
+    );
+    assert!(error.contains("2 | \"error(args.msg, 0)\""), "{error}");
+    assert!(error.contains("dynamic error text omitted"), "{error}");
+    assert!(!error.contains("line 99"), "{error}");
+    assert!(!error.contains(":99:"), "{error}");
+    assert!(!error.contains("attempt to index a nil value"), "{error}");
+    assert!(
+        !error.contains("Guard optional fields against nil"),
+        "{error}"
+    );
+
+    // A VM error keeps its real location and repair guidance even with dynamic text withheld.
+    let nil_index =
+        "--! args=raw\nlocal empty = nil\nreturn empty.field\n--! arg keep\nRAW_STAY_HIDDEN";
+    let error = run_raw(nil_index, CommandMock::default())
+        .await
+        .error
+        .expect("nil index error");
+    assert!(error.contains("runtime error at line 3"), "{error}");
+    assert!(error.contains("guard optional fields"), "{error}");
+    assert!(!error.contains("RAW_STAY_HIDDEN"), "{error}");
+
+    let printed = format!("--! args=raw\nprint(args.public)\n--! arg public\n{secret}");
+    let result = run_raw(&printed, CommandMock::default()).await;
+    assert_eq!(result.error, None);
+    assert_eq!(result.output, format!("{secret}\n"));
+}
+
+#[tokio::test]
+async fn rethrown_tool_failure_keeps_its_identity_and_does_not_trust_table_edits() {
+    let source = r#"local ok, err = pcall(tools.fixture, {})
+assert(not ok and err.tool == "fixture" and err.code == "failed")
+err.message = "forged message"
+err.code = "forged code"
+parallel({function() error(err, 0) end})"#;
+    let host = ResultMock {
+        name: "fixture",
+        kind: super::BindingKind::JsonValue,
+
+        receipt: Arc::new(serde_json::json!({})),
+        fails: true,
+    };
+    let result = run_raw(source, host).await;
+    let diagnostic = result.diagnostic.unwrap();
+    assert_eq!(diagnostic.tool.as_deref(), Some("fixture"));
+    assert_eq!(diagnostic.failure.code, "failed");
+    assert_eq!(diagnostic.failure.message, "invocation failed");
+    assert_eq!(diagnostic.line, Some(5));
+}
+
+struct ResultMock {
+    name: &'static str,
+    kind: super::BindingKind,
+
+    receipt: Arc<Value>,
+    fails: bool,
+}
+
+impl ToolHost for ResultMock {
+    fn bindings(&self) -> Vec<Binding> {
+        vec![Binding {
+            name: self.name.into(),
+            parallel: false,
+            kind: self.kind,
+        }]
+    }
+
+    async fn call(&self, name: String, _: String) -> Result<Option<Value>, CallFailure> {
+        assert_eq!(name, self.name);
+        let output = Some(self.receipt.as_ref().clone());
+        if self.fails {
+            Err(CallFailure {
+                diagnostic: pl_agent_tool::ToolDiagnostic::new("failed", "invocation failed"),
+                output,
+            })
+        } else {
+            Ok(output)
+        }
+    }
+}
+
+#[tokio::test]
+async fn altered_native_returns_are_not_forwarded_and_error_data_keeps_null() {
+    for (source, fails, expected) in [
+        (
+            "local r=tools.lsp_query{}; assert(r.resultCount==json.null); r.other=true; return r",
+            false,
+            json!({"resultCount":null,"result":"ok","other":true}),
+        ),
+        (
+            "local ok, err=pcall(tools.lsp_query, {}); assert(not ok and err.output.resultCount==json.null); return err.output",
+            true,
+            json!({"result":"ok","resultCount":null}),
+        ),
+    ] {
+        let result = run_raw(
+            source,
+            ResultMock {
+                name: "lsp_query",
+                kind: super::BindingKind::JsonValue,
+
+                receipt: Arc::new(json!({"resultCount":null,"result":"ok"})),
+                fails,
+            },
+        )
+        .await;
+        assert_eq!(result.error, None);
+        assert_eq!(result.forwarded_nested_count, 0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.output).expect("Lua data"),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn mcp_and_worker_json_keep_null_sentinels() {
+    let receipt = Arc::new(json!({"results":null,"array":[null],"nested":{"results":null}}));
+    let host = ResultMock {
+        name: "remote_search",
+        kind: super::BindingKind::McpJson,
+
+        receipt: receipt.clone(),
+        fails: false,
+    };
+    let source = r#"
+        local raw=mcp.call("remote_search", "{}")
+        local v=json.decode(raw)
+        assert(v.results==json.null and v.array[1]==json.null and #v.array==1)
+        assert(args.v.results==json.null and args.v.array[1]==json.null)
+        assert(json.decode(raw_args.v).results==json.null and json.decode(args_json).v.results==json.null)
+        return {v, args.v, json.array({json.null})}
+    "#;
+    let result = ExecTool::new(super::definition())
+        .execute(
+            json!({"code":source,"args":{"v":receipt.as_ref()}}).to_string(),
+            ExecContext {
+                host,
+                cancellation: CancellationToken::new(),
+            },
+        )
+        .await
+        .expect("JSON worker");
+    assert_eq!(result.error, None);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.output).expect("Lua result"),
+        json!([receipt.as_ref(), receipt.as_ref(), [null]])
+    );
 }
 
 #[test]
@@ -111,15 +657,9 @@ fn source_directive_errors_identify_the_field_and_line() {
 #[tokio::test]
 async fn unsupported_lua_globals_report_the_authorized_call_form() {
     for (source, expected) in [
-        (r#"return task{op="list"}"#, "Call task as a top-level tool"),
-        (
-            r#"return io.open("proof.txt")"#,
-            "Use an authorized file tool",
-        ),
-        (
-            r#"local tools = require("tools")"#,
-            "Remove require and use the preloaded tools, proc, json or mcp global directly.",
-        ),
+        (r#"return task{op="list"}"#, "global 'task'"),
+        (r#"return io.open("proof.txt")"#, "global 'io'"),
+        (r#"local tools = require("tools")"#, "global 'require'"),
     ] {
         let source = ValidatedRunCodeInput::parse_source(source).unwrap();
         let output =
@@ -128,6 +668,10 @@ async fn unsupported_lua_globals_report_the_authorized_call_form() {
                 .unwrap();
         let error = output.error.unwrap();
         assert!(error.contains(expected), "{error}");
+        assert!(
+            error.contains("Use the declared tools or mcp call"),
+            "{error}"
+        );
     }
 }
 
@@ -137,7 +681,9 @@ fn admission_resolves_defaults_and_keeps_wakeup_and_timeout_independent() {
     assert_eq!(defaults.wake_interval(), Some(Duration::from_secs(300)));
     assert_eq!(defaults.timeout(), None);
     assert_eq!(defaults.max_output_bytes, 32_768);
-    assert!(defaults.worker_args.unwrap().value.is_empty());
+    assert!(
+        matches!(defaults.source, super::InputSource::StructuredWorker { value, .. } if value.is_empty())
+    );
 
     let disabled = ValidatedRunCodeInput::parse(
         r#"{"code":"return 1","wakeIntervalMs":-1,"timeoutMs":70,"maxOutputBytes":1}"#,
@@ -241,13 +787,15 @@ impl ToolHost for ProcessHost {
             ProcessCall::Ps {
                 pid: None,
                 domain: None,
-            } => json!([{"pid": "task:p", "status": "running"}]),
+                active_only: false,
+            } => json!([{"pid": "task:p", "status": "running", "code": null, "signal": null}]),
             ProcessCall::Ps {
                 pid: Some(pid),
                 domain: Some(domain),
+                active_only: false,
             } => {
                 assert_eq!((pid.as_str(), domain.as_str()), ("task:p", "host"));
-                json!({"pid": pid, "status": "running"})
+                json!({"pid": pid, "status": "running", "code": null, "signal": null})
             }
             ProcessCall::Read {
                 pid,
@@ -348,9 +896,12 @@ async fn lua_process_calls_preserve_handles_binary_input_and_return_shapes() {
         r#"
         local p = "task:p"
         local domain = {domain="host"}
+        local listed = proc.ps()[1]
+        local one = proc.ps({pid=p,domain="host"})
+        assert(listed.code == json.null and listed.signal == json.null and one.code == json.null and one.signal == json.null)
         return {
-            listed = proc.ps()[1].pid,
-            one = proc.ps({pid=p,domain="host"}).status,
+            listed = listed.pid,
+            one = one.status,
             text = proc.read(p,2).data,
             raw = proc.read(p,1,{domain="host",cursor=3,limit=9,encoding="base64"}),
             written = proc.write(p,0,string.char(0,255) .. "a",domain).writtenBytes,
@@ -583,4 +1134,24 @@ async fn sealed_wait_keeps_its_frame_through_a_manual_coroutine_close() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn json_conversion_reports_the_field_and_utf8_safe_next_step() {
+    let result = run_raw(
+        "return json.encode({comments={string.char(255)}})",
+        CommandMock::default(),
+    )
+    .await;
+    let diagnostic = result.diagnostic.unwrap();
+    assert_eq!(diagnostic.failure.code, "invalid_json_value");
+    assert_eq!(diagnostic.failure.path.as_deref(), Some("comments[0]"));
+    assert_eq!(diagnostic.line, Some(1));
+    assert!(
+        diagnostic
+            .failure
+            .suggestion
+            .unwrap()
+            .contains("utf8.offset")
+    );
 }

@@ -16,6 +16,7 @@ import 'package:anywork_client/studio_client.dart';
 
 import '../../domain/models/studio_models.dart';
 import 'started_items_state.dart';
+import 'started_mcp_section.dart';
 
 part 'status_view.g.dart';
 
@@ -24,7 +25,6 @@ const statusEmptyRuntime = ThreadRuntimeView(
   contextTokens: 0,
   contextWindow: 0,
   totalTokens: 0,
-  costLabel: '',
   activeSkills: [],
   activeMcpServers: [],
   activeLspServers: [],
@@ -155,21 +155,8 @@ class StartedItemsViewModel extends _$StartedItemsViewModel {
     };
     final mcpServices = <StartedService>[
       for (final server in mcp.value?.servers ?? const <ThreadMcpServerState>[])
-        StartedService(
-          id: server.id,
-          name: server.id,
-          status: switch (server.lifecycle) {
-            ThreadMcpLifecycleKind.available => StartedServiceStatus.ready,
-            ThreadMcpLifecycleKind.connecting =>
-              StartedServiceStatus.connecting,
-            ThreadMcpLifecycleKind.shuttingDown =>
-              StartedServiceStatus.stopping,
-            ThreadMcpLifecycleKind.unavailable => StartedServiceStatus.failed,
-            ThreadMcpLifecycleKind.unsupported =>
-              StartedServiceStatus.unsupported,
-          },
-          diagnostic: server.message,
-        ),
+        // 与 ACP 菜单共用同一行映射，来源、执行位置与工具数不再被丢弃。
+        startedMcpService(server),
     ];
     final mcpNames = mcp.loaded
         ? const <String>[]
@@ -355,7 +342,6 @@ StudioContextProjection? statusContextProjection(Ref ref, String threadId) {
     ref,
     threadId,
     (session) => StudioContextProjection.fromRuntime(
-      threadId,
       session.runtime ?? statusEmptyRuntime,
       modelRoute: session.modelRoute,
       accounts: accounts,

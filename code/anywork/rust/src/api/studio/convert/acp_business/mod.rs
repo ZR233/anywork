@@ -10,6 +10,24 @@ pub(crate) use content::{content, protocol_content};
 use pl_studio_runtime::{self as p, acp_schema as s};
 pub(crate) type R<T> = Result<T, BridgeAcpBusinessError>;
 
+pub(crate) fn draft_configuration(
+    snapshot: p::AcpConfigSnapshot,
+) -> R<crate::api::studio::session_draft::BridgeAcpDraftConfiguration> {
+    Ok(
+        crate::api::studio::session_draft::BridgeAcpDraftConfiguration {
+            account_id: snapshot.account_id,
+            connection_revision: snapshot.connection_revision,
+            server_version: snapshot.server_version,
+            fetched_at: snapshot.fetched_at,
+            options: snapshot
+                .config_options
+                .map(|options| many(options, config::config))
+                .transpose()?,
+            modes: snapshot.modes.map(config::modes).transpose()?,
+        },
+    )
+}
+
 pub(super) fn unsupported(name: &str) -> BridgeAcpBusinessError {
     BridgeAcpBusinessError::Unsupported {
         type_name: name.to_owned(),
@@ -71,25 +89,6 @@ impl From<BridgeAcpPermissionId> for p::AcpPermissionId {
 pub(crate) fn open_request(v: BridgeOpenAcpSessionRequest) -> R<p::OpenAcpSessionRequest> {
     let intent = match v.intent {
         BridgeAcpOpenIntent::New => p::AcpOpenIntent::New,
-        BridgeAcpOpenIntent::Draft {
-            workspace_mode,
-            delegation_mode,
-            delegation_preference,
-            mode,
-        } => p::AcpOpenIntent::Draft {
-            workspace_mode: match workspace_mode {
-                BridgeAcpWorkspaceMode::Local => p::ThreadWorkspaceMode::Local,
-                BridgeAcpWorkspaceMode::Worktree => p::ThreadWorkspaceMode::Worktree,
-            },
-            delegation_mode: delegation_mode.map(Into::into),
-            delegation_preference: delegation_preference.map(Into::into),
-            mode: mode
-                .map(p::mode::ThreadModeId::new)
-                .transpose()
-                .map_err(|error| {
-                    BridgeAcpBusinessError::from(BridgeError::from(anyhow::anyhow!(error)))
-                })?,
-        },
         BridgeAcpOpenIntent::Load { session_id } => p::AcpOpenIntent::Load {
             session_id: session_id.value,
         },
@@ -260,7 +259,7 @@ fn info_snapshot(v: p::AcpSessionInfoSnapshot) -> BridgeAcpSessionInfoSnapshot {
             updated_at: u.updated_at,
         }),
         cost: v.cost.map(|c| BridgeAcpCostSnapshot {
-            amount: c.amount,
+            amount: super::cost::acp_diagnostic_amount(c.amount),
             currency: c.currency,
             updated_at: c.updated_at,
         }),

@@ -103,15 +103,19 @@ impl ToolHost for Host {
         if name.starts_with("mcp__") {
             if raw_arguments.contains("\"fail\"") {
                 return Err(pl_tool_lua::CallFailure {
-                    message: "deliberate mcp failure".into(),
-                    code: None,
+                    diagnostic: pl_agent_tool::ToolDiagnostic::new(
+                        "execution_failed",
+                        "deliberate mcp failure",
+                    ),
                     output: Some(json!({"reason":"bad mcp payload","empty":[]})),
                 });
             }
             if raw_arguments.contains("\"fail_no_output\"") {
                 return Err(pl_tool_lua::CallFailure {
-                    message: "deliberate mcp failure without output".into(),
-                    code: None,
+                    diagnostic: pl_agent_tool::ToolDiagnostic::new(
+                        "execution_failed",
+                        "deliberate mcp failure without output",
+                    ),
                     output: None,
                 });
             }
@@ -132,8 +136,10 @@ impl ToolHost for Host {
             .map_err(|err| pl_tool_lua::CallFailure::from(format!("bad json: {err}")))?;
         if value == json!("fail") {
             return Err(pl_tool_lua::CallFailure {
-                message: "deliberate tool failure".into(),
-                code: None,
+                diagnostic: pl_agent_tool::ToolDiagnostic::new(
+                    "execution_failed",
+                    "deliberate tool failure",
+                ),
                 output: Some(json!({"hidden":"PRIVATE_FAILURE_RESULT"})),
             });
         }
@@ -535,9 +541,10 @@ async fn source_context_is_bounded_and_does_not_relabel_methods_strings_or_runti
     let error = partial.error.unwrap();
     assert!(error.contains("deliberate tool failure"), "{error}");
     assert!(
-        !error.contains("before any tool started") && !error.contains("Source excerpt"),
+        error.contains("earlier child operations may have completed"),
         "{error}"
     );
+    assert!(!error.contains("before any tool started"), "{error}");
     assert_eq!(host.calls.load(Ordering::SeqCst), 3);
 
     // A real method call followed by another syntax error is not a field-colon diagnosis.

@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:anywork_client/models.dart';
 import 'package:path/path.dart' as p;
 
@@ -13,6 +11,7 @@ final class TimelineFileEntry {
   const TimelineFileEntry({
     required this.filename,
     this.attachment,
+    this.resource,
     this.origin = TimelineFileOrigin.archive,
     this.localPath,
     this.error,
@@ -28,6 +27,7 @@ final class TimelineFileEntry {
 
   final String filename;
   final ThreadAttachmentView? attachment;
+  final ResourceContentRef? resource;
   final TimelineFileOrigin origin;
   final String? localPath;
   final String? error;
@@ -44,46 +44,24 @@ final class TimelineFilesPresentation {
   final String? caption;
   final List<TimelineFileEntry> files;
 
-  static TimelineFilesPresentation fromArtifacts(String text) {
-    final artifacts = jsonDecode(text);
-    if (artifacts is! List) {
-      throw const FormatException('tool.output-artifacts 必须是数组');
-    }
-    final receipts = <Map<String, Object?>>[];
-    for (final artifact in artifacts) {
-      if (artifact is! Map<String, Object?> ||
-          !artifact.containsKey('fileDisplay')) {
-        continue;
-      }
-      receipts.add(chatObject(artifact['fileDisplay'], 'fileDisplay'));
-    }
-    if (receipts.length != 1) {
-      throw const FormatException('缺少唯一的 fileDisplay 回执');
-    }
-    return _decode(receipts.single);
-  }
-
-  static TimelineFilesPresentation fromReceipt(String text) =>
-      _decode(chatObject(jsonDecode(text), 'fileDisplay'));
-
-  static TimelineFilesPresentation _decode(Map<String, Object?> payload) {
+  static TimelineFilesPresentation fromPayload(Map<String, Object?> payload) {
     final entries = payload['files'];
     if (entries is! List) {
       throw const FormatException('files 必须是数组');
     }
     return TimelineFilesPresentation(
-      caption: chatOptionalString(payload['caption'], 'caption'),
+      caption: chatText(payload['caption']),
       files: List.unmodifiable(entries.map(_entry)),
     );
   }
 
   static TimelineFileEntry _entry(Object? value) {
     final item = chatObject(value, 'file');
-    final filename = chatString(item['filename'], 'file.filename');
+    final filename = chatText(item['filename']) ?? '文件';
     if (item['status'] == 'failed') {
       return TimelineFileEntry(
         filename: filename,
-        error: chatString(item['message'], 'file.message'),
+        error: chatText(item['message']),
       );
     }
     if (item['status'] == 'deferred') {
@@ -101,7 +79,8 @@ final class TimelineFilesPresentation {
     if (item['status'] != 'ready') {
       throw const FormatException('未知文件展示状态');
     }
-    final resource = chatObject(item['resource'], 'file.resource');
+    final resource = chatResourceRef(item['resource']);
+    if (resource == null) throw const FormatException('无效的文件资源引用');
     final origin = chatObject(item['origin'], 'file.origin');
     final kind = chatEnum(
       TimelineFileOrigin.values,
@@ -114,22 +93,20 @@ final class TimelineFilesPresentation {
     if (path != null && !p.isAbsolute(path)) {
       throw const FormatException('本地文件来源必须是当前设备绝对路径');
     }
-    // ResourceReference's canonical serde names come from pl-core; an
-    // attachment id is that original resource id, never a synthetic card id.
-    chatString(resource['contentDigest'], 'resource.contentDigest');
     return TimelineFileEntry(
       filename: filename,
       origin: kind,
+      resource: resource,
       localPath: path,
       attachment: ThreadAttachmentView(
-        id: chatString(resource['id'], 'resource.id'),
+        id: resource.resourceId,
         modality: chatEnum(
           AttachmentModalityView.values,
           item['modality'],
           'file.modality',
         ),
-        mediaType: chatString(resource['mediaType'], 'resource.mediaType'),
-        byteSize: chatInteger(resource['byteLen'], 'resource.byteLen'),
+        mediaType: resource.mediaType,
+        byteSize: resource.bytes,
         filename: filename,
       ),
     );

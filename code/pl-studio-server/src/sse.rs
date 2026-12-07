@@ -47,10 +47,10 @@ enum Delivery {
     params(
         ("topic" = String, Query, description = "typed 产品 topic（camelCase 标签）"),
         ("workspaceId" = Option<String>, Query, description = "Skills topic 的项目作用域"),
-        ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的根会话作用域"),
+        ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的会话身份（兼容字段名）"),
         ("hostThreadId" = Option<String>, Query, description = "ChildInteractions topic 的宿主会话作用域")
     ),
-    responses(StudioApiErrors, (status = 200, description = "Product topic event stream", body = String, content_type = "text/event-stream"))
+    responses(StudioApiErrors, (status = 200, description = "Product topic event stream; sessionCosts carries StudioSessionCostSnapshot", body = String, content_type = "text/event-stream"))
 )]
 pub(crate) async fn product_events(
     State(state): State<AppState>,
@@ -63,15 +63,20 @@ pub(crate) async fn product_events(
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError::overloaded())?;
+    let shutdown = state.shutdown.child_token();
     let mut events = state
         .runtime
-        .subscribe_product_topic(topic)
+        .subscribe_product_topic_until(topic, shutdown.clone())
         .await
         .map_err(ApiError::from)?;
-    let shutdown = state.shutdown.clone();
     let has_cursor = headers.contains_key("last-event-id");
     let resync = topic_resync_path(events.topic());
-    let (sender, receiver) = mpsc::channel(64);
+    let pulls_costs = matches!(
+        events.topic(),
+        pl_studio_runtime::StudioProductTopic::SessionCosts { .. }
+    );
+    let capacity = if pulls_costs { 1 } else { 64 };
+    let (sender, receiver) = mpsc::channel(capacity);
     tokio::spawn(async move {
         let _permit = permit;
         if has_cursor
@@ -89,17 +94,42 @@ pub(crate) async fn product_events(
             return;
         }
         loop {
+            let mut next = std::pin::pin!(events.recv());
             let frame = tokio::select! {
-                _ = shutdown.cancelled() => break,
-                frame = events.recv() => match frame {
+                _ = sender.closed() => {
+                    shutdown.cancel();
+                    let _ = next.await;
+                    break;
+                }
+                frame = &mut next => match frame {
                     Ok(Some(frame)) => frame,
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => break,
+                    Err(_) => {
+                        if pulls_costs {
+                            let _ = flush_stale(
+                                &sender,
+                                &shutdown,
+                                StaleEvent {
+                                    reason: "queryUnavailable",
+                                    dropped: None,
+                                    resync: resync.clone(),
+                                },
+                            ).await;
+                        }
+                        break;
+                    }
                 },
             };
             match frame {
                 StudioProductFrame::Baseline(baseline) => {
                     let event_id = format!("topic:{}", baseline.revision);
                     if !send_json(&sender, &shutdown, "baseline", Some(&event_id), &*baseline).await
+                    {
+                        return;
+                    }
+                }
+                StudioProductFrame::Event(event) if pulls_costs => {
+                    if !send_json(&sender, &shutdown, "event", Some(&event.event_id), &event).await
                     {
                         return;
                     }
@@ -188,6 +218,10 @@ fn topic_resync_path(topic: &pl_studio_runtime::StudioProductTopic) -> String {
             query.append_pair("topic", "threadLsp");
             query.append_pair("threadId", thread_id);
         }
+        StudioProductTopic::SessionAgents { session_id } => {
+            query.append_pair("topic", "sessionAgents");
+            query.append_pair("sessionId", session_id);
+        }
         other => {
             query.append_pair("topic", topic_token(other));
         }
@@ -202,6 +236,7 @@ fn topic_token(topic: &pl_studio_runtime::StudioProductTopic) -> &'static str {
         StudioProductTopic::ProjectDirectory => "projectDirectory",
         StudioProductTopic::ThreadDirectory => "threadDirectory",
         StudioProductTopic::AgentDirectory => "agentDirectory",
+        StudioProductTopic::SessionAgents { .. } => "sessionAgents",
         StudioProductTopic::SettingsConfig => "settingsConfig",
         StudioProductTopic::ModelCatalog => "modelCatalog",
         StudioProductTopic::Recovery => "recovery",
@@ -310,6 +345,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn configuration_sse_reconnects_with_a_fresh_baseline_and_closes_with_runtime()
+    -> Result<()> {
+        use axum::response::IntoResponse;
+        use futures::StreamExt;
+        use pl_studio_runtime::{
+            ConfigPaths, ConfigStore, StudioConfig, StudioHostKind, StudioRuntime,
+            StudioRuntimeOptions,
+        };
+
+        let home = tempfile::tempdir()?;
+        let store = ConfigStore::new(ConfigPaths::from_config_dir(home.path()));
+        store.save(&StudioConfig::default_config()?)?;
+        let runtime = StudioRuntime::initialize_acp_cli(StudioRuntimeOptions {
+            studio_home: Some(home.path().to_owned()),
+            host: StudioHostKind::Cli,
+            ..StudioRuntimeOptions::desktop()
+        })
+        .await?;
+        let state = AppState::new(runtime.clone(), CancellationToken::new());
+        let open = |headers| async {
+            let query = ProductTopicQuery {
+                session_id: None,
+                topic: "settingsConfig".into(),
+                workspace_id: None,
+                root_thread_id: None,
+                host_thread_id: None,
+                scope: None,
+                ssh_alias: None,
+                thread_id: None,
+            };
+            let stream = product_events(State(state.clone()), ApiQuery(query), headers)
+                .await
+                .map_err(|error| anyhow::anyhow!("configuration stream rejected: {}", error.0))?;
+            Ok::<_, anyhow::Error>(stream.into_response().into_body().into_data_stream())
+        };
+        let mut first = open(HeaderMap::new()).await?;
+        let baseline = first.next().await.context("first baseline")??;
+        assert!(std::str::from_utf8(&baseline)?.contains("event: baseline"));
+        let initial = runtime.read_settings()?;
+        let reloaded = runtime.reload_settings(initial.config.revision).await?;
+        let event = first.next().await.context("updated settings")??;
+        assert!(std::str::from_utf8(&event)?.contains("event: event"));
+        drop(first);
+
+        let mut headers = HeaderMap::new();
+        headers.insert("last-event-id", "previous-delivery".parse()?);
+        let mut reconnected = open(headers).await?;
+        let stale = reconnected
+            .next()
+            .await
+            .context("reconnect stale marker")??;
+        assert!(std::str::from_utf8(&stale)?.contains("event: stale"));
+        let baseline = reconnected.next().await.context("reconnect baseline")??;
+        let encoded = std::str::from_utf8(&baseline)?;
+        assert!(encoded.contains("event: baseline"));
+        assert!(encoded.contains(&format!("id: topic:{}", reloaded.config.revision)));
+        runtime.shutdown_runtime().await?;
+        let closed = tokio::time::timeout(Duration::from_secs(5), reconnected.next()).await?;
+        assert!(
+            std::str::from_utf8(&closed.context("terminal event")??)?.contains("event: closed")
+        );
+        assert!(reconnected.next().await.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn product_resync_preserves_topic_and_encoded_scope() {
         use pl_studio_runtime::StudioProductTopic;
 
@@ -322,6 +423,9 @@ mod tests {
             },
             StudioProductTopic::SessionCosts {
                 root_thread_id: identity.into(),
+            },
+            StudioProductTopic::SessionAgents {
+                session_id: identity.into(),
             },
             StudioProductTopic::ChildInteractions {
                 host_thread_id: identity.into(),
@@ -349,7 +453,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn child_interactions_query_requires_exactly_its_host_scope() {
+    async fn product_query_rejects_missing_or_unrelated_scope_parameters() {
         use pl_studio_runtime::StudioProductTopic;
 
         let valid = "/?topic=childInteractions&hostThreadId=host-a";
@@ -367,6 +471,11 @@ mod tests {
             "/?topic=childInteractions&hostThreadId=host-a&rootThreadId=root-a",
             "/?topic=childInteractions&hostThreadId=host-a&hostThreadId=host-b",
             "/?topic=childInteractions&host_thread_id=host-a",
+            "/?topic=sessionAgents",
+            "/?topic=sessionAgents&sessionId=%20",
+            "/?topic=sessionAgents&rootThreadId=root-a",
+            "/?topic=sessionAgents&sessionId=session-a&workspaceId=workspace-a",
+            "/?topic=agentDirectory&sessionId=session-a",
             "/?topic=projectDirectory&hostThreadId=host-a",
             "/?topic=skills&workspaceId=workspace-a&hostThreadId=host-a",
             "/?topic=sessionCosts&rootThreadId=root-a&hostThreadId=host-a",
@@ -387,24 +496,44 @@ mod tests {
             "/api/v1/threads/{thread_id}/history/timeline",
             "/api/v1/threads/{thread_id}/history/turns",
             "/api/v1/threads/{thread_id}/history/event",
-            "/api/v1/threads/{thread_id}/history/body",
             "/api/v1/threads/{thread_id}/history/changed",
             "/api/v1/threads/{thread_id}/history/close",
             "/api/v1/threads/{thread_id}/feed/open",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/older",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/work-group",
-            "/api/v1/threads/{thread_id}/feed/{feed_id}/body",
+            "/api/v1/threads/{thread_id}/feed/{feed_id}/work-member",
+            "/api/v1/threads/{thread_id}/feed/{feed_id}/boundary-detail",
+            "/api/v1/threads/{thread_id}/feed/{feed_id}/resource-window",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/detail",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/reset",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/close",
         ] {
-            assert!(paths[path]["post"].is_object(), "{path}");
+            assert!(
+                paths
+                    .get(path)
+                    .is_some_and(|value| value["post"].is_object()),
+                "missing POST {path}"
+            );
         }
         for path in [
             "/api/v1/threads/{thread_id}/feed/{feed_id}/events",
             "/api/v1/threads/{thread_id}/feed/{feed_id}/meta",
         ] {
-            assert!(paths[path]["get"].is_object(), "{path}");
+            assert!(
+                paths
+                    .get(path)
+                    .is_some_and(|value| value["get"].is_object()),
+                "missing GET {path}"
+            );
+        }
+        for path in [
+            "/api/v1/threads/{thread_id}/history/body",
+            "/api/v1/threads/{thread_id}/feed/{feed_id}/body",
+        ] {
+            assert!(
+                !paths.contains_key(path),
+                "retired body route remains: {path}"
+            );
         }
         assert!(
             paths.keys().all(|path| !path.contains("/current/")),

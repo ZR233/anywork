@@ -3,9 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../../../l10n/app_localizations.dart';
 import '../../../state/tool_presentation.dart';
 import '../../support/structured_tool_adapter.dart';
-import '../../support/tool_detail_values.dart';
 import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
+import 'session_note_resource_bodies.dart';
 
 /// Adapter for `builtin.read_session_note@1`.
 class ReadSessionNoteToolItem extends StructuredTimelineToolAdapter {
@@ -42,13 +42,9 @@ class ReadSessionNoteToolItem extends StructuredTimelineToolAdapter {
       l10n.timelineSessionNoteName;
 
   @override
-  List<ToolDetailValue> output(AppLocalizations l10n, Object? result) =>
-      toolProject(l10n, result, {
-        'startLine': l10n.timelineToolDetailStartLine,
-        'endLine': l10n.timelineToolDetailEndLine,
-        'content': l10n.timelineToolDetailNote,
-        'text': l10n.timelineToolDetailNote,
-        'lines': l10n.timelineToolDetailNote,
-        'line': l10n.timelineToolDetailLine,
-      });
+  bool handlesResourcePath(String path) => path == '/contentRef';
+
+  @override
+  List<Widget> buildResourceBodies(TimelineToolItemContext context) =>
+      sessionNoteResourceBodies(context, context.l10n.timelineToolDetailNote);
 }

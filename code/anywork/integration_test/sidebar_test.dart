@@ -226,22 +226,55 @@ void main() {
       await pointer.moveTo(tester.getCenter(threadRow));
       await tester.pump();
 
-      final menu = find.byKey(StudioDriverKeys.threadMenu(fixture.thread.id));
-      Finder menuTrigger() =>
-          find.descendant(of: menu, matching: find.byType(IconButton));
-      await tester.tap(menuTrigger());
+      Future<void> openThreadMenu() async {
+        final visibleRow = threadRow.hitTestable();
+        await tester.ensureVisible(threadRow);
+        await scene.until(
+          () => visibleRow.evaluate().length == 1,
+          'thread row is in the interactive sidebar',
+        );
+        // A reopened drawer can place a new row under the last mouse position.
+        // Enter the current row after its layout is ready to expose its actions.
+        await pointer.moveTo(
+          tester.getTopLeft(visibleRow) - const Offset(0, 2),
+        );
+        await tester.pump();
+        await pointer.moveTo(tester.getCenter(visibleRow));
+        final menu = find.descendant(
+          of: visibleRow,
+          matching: find.byKey(StudioDriverKeys.threadMenu(fixture.thread.id)),
+        );
+        final button = find.descendant(
+          of: menu,
+          matching: find.byType(IconButton),
+        );
+        final trigger = button.hitTestable();
+        try {
+          await scene.until(
+            () => trigger.evaluate().length == 1,
+            'thread menu trigger receives pointer events',
+          );
+        } on StateError catch (error) {
+          throw StateError(
+            '$error. Mounted triggers: ${button.evaluate().length}, '
+            'hit-testable rows: ${visibleRow.evaluate().length}',
+          );
+        }
+        await pointer.moveTo(tester.getCenter(trigger));
+        await tester.pump();
+        await pointer.down(tester.getCenter(trigger));
+        await pointer.up();
+      }
+
+      await openThreadMenu();
+      final renameAction = find
+          .byKey(StudioDriverKeys.renameThread(fixture.thread.id))
+          .hitTestable();
       await scene.until(
-        () =>
-            find
-                .byKey(StudioDriverKeys.renameThread(fixture.thread.id))
-                .evaluate()
-                .length ==
-            1,
-        'Material thread menu opens',
+        () => renameAction.evaluate().length == 1,
+        'thread menu rename action receives pointer events',
       );
-      await tester.tap(
-        find.byKey(StudioDriverKeys.renameThread(fixture.thread.id)),
-      );
+      await tester.tap(renameAction);
       final renameInput = find.byKey(
         StudioDriverKeys.renameThreadInput(fixture.thread.id),
       );
@@ -258,21 +291,15 @@ void main() {
         'renamed title reaches the canonical directory',
       );
 
-      await pointer.moveTo(tester.getCenter(threadRow));
-      await tester.pump();
-      await tester.tap(menuTrigger());
+      await openThreadMenu();
+      final archiveAction = find
+          .byKey(StudioDriverKeys.archiveThread(fixture.thread.id))
+          .hitTestable();
       await scene.until(
-        () =>
-            find
-                .byKey(StudioDriverKeys.archiveThread(fixture.thread.id))
-                .evaluate()
-                .length ==
-            1,
-        'thread menu opens for archive',
+        () => archiveAction.evaluate().length == 1,
+        'thread menu archive action receives pointer events',
       );
-      await tester.tap(
-        find.byKey(StudioDriverKeys.archiveThread(fixture.thread.id)),
-      );
+      await tester.tap(archiveAction);
       await scene.until(
         () =>
             find
@@ -314,11 +341,7 @@ void main() {
         () =>
             threadRow.evaluate().length == 1 &&
             find
-                    .byKey(
-                      ValueKey(
-                        'thread-archived-workspace-${fixture.thread.id}',
-                      ),
-                    )
+                    .byKey(StudioDriverKeys.threadMenu(fixture.thread.id))
                     .evaluate()
                     .length ==
                 1,
@@ -386,16 +409,14 @@ void main() {
           find.descendant(of: projectMenu, matching: find.byType(IconButton));
       Future<void> openProjectArchiveDialog() async {
         await tester.tap(projectMenuTrigger());
+        final archiveProjectAction = find
+            .byKey(const ValueKey<String>('project-close'))
+            .hitTestable();
         await scene.until(
-          () =>
-              find
-                  .byKey(const ValueKey<String>('project-close'))
-                  .evaluate()
-                  .length ==
-              1,
-          'project menu opens for archive',
+          () => archiveProjectAction.evaluate().length == 1,
+          'project menu archive action receives pointer events',
         );
-        await tester.tap(find.byKey(const ValueKey<String>('project-close')));
+        await tester.tap(archiveProjectAction);
         await scene.until(
           () =>
               find
@@ -520,23 +541,15 @@ void main() {
           () => threadRow.evaluate().length == 1,
           'target root is available in the actual sidebar',
         );
-        await tester.ensureVisible(threadRow);
-        await pointer.moveTo(tester.getCenter(threadRow));
-        await tester.pump();
-
-        await tester.tap(menuTrigger());
+        await openThreadMenu();
+        final deleteAction = find
+            .byKey(StudioDriverKeys.deleteThread(deletedThreadId))
+            .hitTestable();
         await scene.until(
-          () =>
-              find
-                  .byKey(StudioDriverKeys.deleteThread(deletedThreadId))
-                  .evaluate()
-                  .length ==
-              1,
-          'actual root menu exposes delete',
+          () => deleteAction.evaluate().length == 1,
+          'thread menu delete action receives pointer events',
         );
-        await tester.tap(
-          find.byKey(StudioDriverKeys.deleteThread(deletedThreadId)),
-        );
+        await tester.tap(deleteAction, kind: ui.PointerDeviceKind.mouse);
         final dialog = find.byKey(
           StudioDriverKeys.deleteThreadDialog(deletedThreadId),
         );

@@ -1,9 +1,12 @@
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expanded_items.dart';
+import 'package:gpt_markdown/custom_widgets/code_field.dart';
+
 import 'dart:convert';
 
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/domain/models/timeline_commands.dart';
-import 'package:anywork/src/features/conversation/timeline/state/tool_data_artifact.dart';
+import 'package:anywork/src/features/conversation/timeline/state/tool_data_value.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_view_state.dart';
 import 'package:anywork/src/features/conversation/timeline/views/timeline_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
@@ -11,6 +14,8 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_acti
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_patch_diff_view.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/markdown/studio_markdown_code_block.dart';
+import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/expanded_work_timeline_fixture.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/timeline_preview_fixtures.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/tool_detail_preview_fixtures.dart';
@@ -19,16 +24,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const _expectedReadableText = <String, String>{
-  'builtin.run_code@3': 'local res = proc.wait(tools.exec{command="pwd"})',
-  'builtin.exec@2': 'cargo test -p pl-core',
+  'builtin.run_code@3': 'return "资源窗口"',
+  'builtin.exec@3': 'demo-verify --verbose',
   'builtin.write_stdin@1': 'continue',
   'builtin.read_session_note@1': '会话约定：先验证调用方，再更新行为。',
   'builtin.search_session_note@1': '时间线工具详情由生产组件渲染。',
   'builtin.write_session_note@1': '下一步：核对窄屏布局。',
   'builtin.apply_session_note_patch@1': '核对窄屏布局',
-  'builtin.apply_patch@1': '核验后的结果',
+  'builtin.apply_patch@1': '修改片段',
   'builtin.spawn_agent@1': '核对离线搜索结果的标题',
   'builtin.send_message@1': '已确认失败状态与错误正文均可见。',
+  'builtin.read_agent_session@1': '已完成子代理会话中的定向检查。',
+  'builtin.evaluate_agent@1': '已核对输入与回执。',
+  'builtin.list_agents@1': 'preview-reviewer',
+  'builtin.interrupt_agent@1': 'preview-interrupt-target',
+  'builtin.close_agent@1': '工作树仍有未提交的改动。',
+  'builtin.wait_agent@1': '子代理已完成报告。',
   'builtin.wait@1': '已成功',
   'builtin.sleep@1': '1.2 秒',
   'builtin.view_image@1': 'chart.png',
@@ -55,6 +66,12 @@ const _expectedReadableText = <String, String>{
   'generic@1': '通用工具的独立结果正文。',
 };
 
+Future<void> _openDisclosure(WidgetTester tester, Finder row) async {
+  await tester.ensureVisible(row);
+  await tester.tap(row);
+  await tester.pumpAndSettle();
+}
+
 Widget _host(Widget child, {double scale = 1}) => MaterialApp(
   locale: const Locale('zh'),
   theme: pureStudioTheme(locale: const Locale('zh')),
@@ -74,33 +91,152 @@ Widget _host(Widget child, {double scale = 1}) => MaterialApp(
 );
 
 void main() {
-  testWidgets('execution comparison preview mounts both production entries', (
+  testWidgets('nested evaluation stays visible when close cleanup fails', (
     tester,
   ) async {
-    await tester.pumpWidget(executionItemsComparisonPreview());
+    await tester.pumpWidget(evaluateAgentToolDetailPreview());
     await tester.pumpAndSettle();
-    expect(find.textContaining('return res.stdout'), findsOneWidget);
-    await tester.tap(find.text('运行代码'));
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(TimelineToolItemView)),
+    );
+    expect(find.text(l10n.modelDetailQuality), findsWidgets);
+    expect(find.text(l10n.modelDetailInstructionFollowing), findsWidgets);
+    expect(find.text('5/5'), findsNWidgets(2));
+    expect(find.text('4/5'), findsNWidgets(2));
+    expect(find.text(l10n.agentInfoRevision), findsOneWidget);
+
+    await tester.pumpWidget(closeAgentToolDetailPreview());
     await tester.pumpAndSettle();
-    expect(find.text('local count = 3\nreturn count * 2'), findsOneWidget);
-    expect(find.text('6'), findsOneWidget);
-    expect(tester.takeException(), isNull);
+    final row = tester.widget<TimelineActivityRow>(
+      find.byType(TimelineActivityRow).first,
+    );
+    expect(row.isIssue, isTrue);
+    expect(find.text(l10n.timelineToolStateClosed), findsOneWidget);
+    expect(find.text(l10n.settingsWorktreeCleanup), findsOneWidget);
+    expect(find.text(l10n.agentInfoRevision), findsOneWidget);
+    expect(find.text('4/5'), findsNWidgets(2));
+    expect(find.text('工作树仍有未提交的改动。'), findsOneWidget);
+    expect(find.text('Agent service failed: 工作树仍有未提交的改动。'), findsNothing);
   });
+
+  testWidgets(
+    'close keeps independent diagnostics and errors without a receipt',
+    (tester) async {
+      final fixture = toolDetailPreviewFixtures.singleWhere(
+        (fixture) => fixture.contract == 'builtin.close_agent@1',
+      );
+      final matchingDiagnostic = fixture.error!;
+      final independentDiagnostic = '$matchingDiagnostic（另有执行器故障）';
+      for (final (id, data, diagnostic) in [
+        ('independent', fixture.toolData, independentDiagnostic),
+        ('no-receipt', const ToolDataArtifactAbsent(), matchingDiagnostic),
+      ]) {
+        final item = ToolDetailPreviewFixture(
+          name: fixture.name,
+          contract: fixture.contract,
+          arguments: fixture.arguments,
+          status: 'failed',
+          toolData: data,
+          error: diagnostic,
+        ).toPresentation('preview-close-$id');
+        await tester.pumpWidget(_host(toolDetailPreviewItem(item)));
+        await tester.pumpAndSettle();
+        expect(find.text(diagnostic), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
+    'Native wait shows the report without treating cancellation as success',
+    (tester) async {
+      await tester.pumpWidget(waitAgentToolDetailPreview());
+      await tester.pumpAndSettle();
+      expect(find.text('子代理已完成报告。'), findsOneWidget);
+      expect(find.textContaining('commitSequence'), findsNothing);
+
+      await tester.pumpWidget(cancelledCollaborationToolDetailPreview());
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(TimelineToolItemView)),
+      );
+      final row = tester.widget<TimelineActivityRow>(
+        find.byType(TimelineActivityRow),
+      );
+      expect(row.label, contains(l10n.timelineToolStateCancelled));
+      expect(row.label, isNot(contains(l10n.timelineToolWaitAgentSucceeded)));
+      expect(find.text('子代理已完成报告。'), findsNothing);
+    },
+  );
+
+  testWidgets('note metadata is readable with no body or invalid line range', (
+    tester,
+  ) async {
+    final item = ToolDetailPreviewFixture(
+      name: 'read_session_note',
+      contract: 'builtin.read_session_note@1',
+      arguments: '',
+      payload: const {
+        'path': 'session-note.md',
+        'lineRange': {'startLine': 1, 'endLine': 0},
+        'revision': 17,
+        'totalBytes': 0,
+      },
+    ).toPresentation('preview-empty-note');
+    await tester.pumpWidget(_host(toolDetailPreviewItem(item)));
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(TimelineToolItemView)),
+    );
+    expect(find.text(l10n.agentInfoRevision), findsOneWidget);
+    expect(find.text('17'), findsOneWidget);
+    expect(find.text(l10n.timelineToolDetailBytes), findsOneWidget);
+    expect(find.text('1–0'), findsNothing);
+  });
+
+  testWidgets(
+    'ACP Host and Native comparison previews present the same Lua and result',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      for (final preview in [
+        runCodeAcpNativeComparisonPreview,
+        runCodeAcpNativeDarkComparisonPreview,
+      ]) {
+        await tester.pumpWidget(preview());
+        await tester.pumpAndSettle();
+        final native = find.byType(CompletionRunView);
+        expect(native, findsOneWidget);
+        expect(find.byType(TimelineExpandedItems), findsNWidgets(2));
+        final allBlocks = tester.widgetList<CodeField>(find.byType(CodeField));
+        expect(allBlocks.map((block) => block.name), ['lua', 'lua']);
+        expect(allBlocks.first.codes, allBlocks.last.codes);
+        final outputs = tester
+            .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
+            .where((block) => block.text.contains('"stdout"'));
+        expect(outputs, hasLength(2));
+        expect(jsonDecode(outputs.first.text), jsonDecode(outputs.last.text));
+        expect(find.textContaining('anywork_run_code'), findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
 
   testWidgets('暗色工具代码与面板维持可读对比度', (tester) async {
     await tester.pumpWidget(darkToolDetailPreview());
     await tester.pumpAndSettle();
-    final command = find.text('cargo test -p pl-core');
-    final text = tester.widget<Text>(command);
+    final command = find.byWidgetPredicate(
+      (widget) =>
+          widget is CodeField && widget.codes == 'demo-verify --verbose',
+    );
     final scheme = Theme.of(tester.element(command)).colorScheme;
-    expect(text.style?.color, scheme.onSurface);
-    final foreground = text.style!.color!.computeLuminance();
-    final background = scheme.surfaceContainerLow.computeLuminance();
-    final ratio = foreground > background
-        ? (foreground + .05) / (background + .05)
-        : (background + .05) / (foreground + .05);
-    expect(ratio, greaterThanOrEqualTo(4.5));
-    expect(tester.takeException(), isNull);
+    final block = tester.widget<CodeField>(command);
+    expect(scheme.brightness, Brightness.dark);
+    final foreground = block.style.textColor!.computeLuminance();
+    final background = block.style.backgroundColor!.computeLuminance();
+    expect((foreground + .05) / (background + .05), greaterThan(4.5));
   });
 
   testWidgets('窄屏搜索说明正文换行完整呈现而非代码横向裁切', (tester) async {
@@ -201,7 +337,9 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    // Main mounts at the newer edge. The older tool's resource reader waits
+    // for visibility, so establish layout before scrolling to the older edge.
+    await tester.pump();
     expect(find.byType(TimelineToolItemView), findsNWidgets(3));
     expect(tester.getSize(group).height, greaterThan(420));
     expect(controls.scrollController.positions, hasLength(1));
@@ -306,19 +444,20 @@ void main() {
 
     for (final fixture in toolDetailPreviewFixtures) {
       final item = fixture.toPresentation('test-${fixture.name}');
-      await tester.pumpWidget(
-        _host(
-          TimelineToolItemView(
-            item: item,
-            initiallyExpanded: true,
-            additionalContentBuilder:
-                item.attachments.isEmpty && item.outputArtifacts.isEmpty
-                ? null
-                : (_) => toolDetailPreviewMediaSlot(item),
-          ),
-        ),
-      );
+      await tester.pumpWidget(_host(toolDetailPreviewItem(item)));
       await tester.pumpAndSettle();
+      final disclosure = switch (fixture.contract) {
+        'builtin.run_code@3' => 'lua',
+        'builtin.exec@3' => '标准输出',
+        'builtin.read_session_note@1' => '笔记',
+        'builtin.search_session_note@1' => '匹配',
+        'builtin.write_session_note@1' => '内容',
+        'builtin.apply_session_note_patch@1' => '修改片段',
+        _ => null,
+      };
+      if (disclosure != null) {
+        await _openDisclosure(tester, find.text(disclosure));
+      }
       expect(
         find.byType(TimelineToolItemView),
         findsOneWidget,
@@ -360,7 +499,13 @@ void main() {
       final expected = _expectedReadableText[fixture.contract];
       expect(expected, isNotNull, reason: '每个工具都要有独立正文期望：${fixture.contract}');
       expect(
-        find.textContaining(expected!),
+        fixture.contract == 'builtin.run_code@3'
+            ? find.byWidgetPredicate(
+                (widget) =>
+                    widget is StudioMarkdownCodeBlock &&
+                    widget.code.contains(expected!),
+              )
+            : find.textContaining(expected!),
         findsWidgets,
         reason: '${fixture.contract} 应呈现对应的合成输入或结果',
       );
@@ -379,18 +524,15 @@ void main() {
         findsNothing,
         reason: fixture.contract,
       );
-      if (fixture.contract == 'builtin.exec@2') {
-        expect(find.textContaining('cargo test -p pl-core'), findsWidgets);
-        expect(
-          find.textContaining('Finished unit tests: 18 passed'),
-          findsOneWidget,
-        );
+      if (fixture.contract == 'builtin.exec@3') {
+        expect(find.textContaining('[stdout 1] 已核对资源范围'), findsOneWidget);
       }
       if (fixture.contract == 'builtin.run_code@3') {
-        expect(find.text('lua'), findsOneWidget);
         expect(
-          find.textContaining('/workspace/sample-project'),
-          findsOneWidget,
+          tester
+              .widgetList<CodeField>(find.byType(CodeField))
+              .any((block) => block.codes.contains('    已保留缩进')),
+          isTrue,
         );
         expect(find.textContaining('nestedCallIds'), findsNothing);
         expect(find.textContaining('modelOutputBytes'), findsNothing);
@@ -400,58 +542,30 @@ void main() {
     }
   });
 
-  testWidgets('apply_patch 使用当前 input envelope 并呈现新旧 diff', (tester) async {
-    final fixture = toolDetailPreviewFixtures.singleWhere(
-      (value) => value.contract == 'builtin.apply_patch@1',
-    );
-    await tester.pumpWidget(
-      _host(
-        TimelineToolItemView(
-          item: fixture.toPresentation('test-valid-apply-patch'),
-          initiallyExpanded: true,
-        ),
-      ),
-    );
+  testWidgets('apply_patch 展开修改片段后可读取文件、上下文和增删行', (tester) async {
+    await tester.pumpWidget(applyPatchToolDetailPreview());
     await tester.pumpAndSettle();
-    expect(find.byType(TimelinePatchUnavailableHint), findsNothing);
-    expect(find.textContaining('旧结果'), findsOneWidget);
-    expect(find.textContaining('核验后的结果'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('view_image 与 show_files 预览通过生产 attachment slot 呈现合成图片', (
-    tester,
-  ) async {
-    for (final contract in ['builtin.view_image@1', 'builtin.show_files@1']) {
-      final fixture = toolDetailPreviewFixtures.singleWhere(
-        (value) => value.contract == contract,
-      );
-      final item = fixture.toPresentation('test-media-${fixture.name}');
-      await tester.pumpWidget(
-        _host(
-          TimelineToolItemView(
-            item: item,
-            initiallyExpanded: true,
-            additionalContentBuilder: (_) => toolDetailPreviewMediaSlot(item),
-          ),
+    final patch = find.byType(TimelinePatchDiffView);
+    expect(patch, findsNothing);
+    await _openDisclosure(tester, find.text('修改片段'));
+    expect(patch, findsOneWidget);
+    for (final text in [
+      'docs/verification-log.md',
+      'Result',
+      'context: report',
+      '  status: pending',
+      '  status: verified',
+      'docs/verification-notes.md',
+    ]) {
+      expect(
+        find.descendant(
+          of: patch,
+          matching: find.textContaining(text, findRichText: true),
         ),
+        findsWidgets,
       );
-      await tester.pumpAndSettle();
-      expect(find.byType(Image), findsOneWidget, reason: contract);
-      final filename = find.textContaining('synthetic-landscape-320x180.png');
-      if (contract == 'builtin.view_image@1') {
-        expect(find.textContaining('chart.png'), findsOneWidget);
-        expect(
-          find.textContaining('/workspace/sample-project/assets/'),
-          findsNothing,
-        );
-        expect(filename, findsNothing);
-        expect(find.textContaining('工具返回的合成图片附件'), findsNothing);
-      } else {
-        expect(filename, findsWidgets);
-      }
-      expect(tester.takeException(), isNull, reason: contract);
     }
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('搜索失败与命令超时的可理解错误正文在窄屏大字下可见', (tester) async {

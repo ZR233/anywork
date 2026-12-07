@@ -3,8 +3,10 @@ part of 'studio_api.dart';
 final class FrbConversationFeedHandle
     extends _FrbPortProxy<_FrbRawConversationFeed>
     implements ConversationFeedHandle {
-  FrbConversationFeedHandle._(super.entry, super.raw)
+  FrbConversationFeedHandle._(super.entry, super.raw, this._ensureRuntimeReady)
     : threadId = raw.handle.threadId();
+
+  final Future<void> Function() _ensureRuntimeReady;
 
   @override
   final String threadId;
@@ -37,30 +39,68 @@ final class FrbConversationFeedHandle
       );
 
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
+    String? cursor,
+    int limit = 32,
   }) => _raw._guardedCall(
     () => _raw.handle.loadWorkGroupMembers(
       afterSeq: afterSeq == null ? null : BigInt.from(afterSeq),
       beforeSeq: beforeSeq == null ? null : BigInt.from(beforeSeq),
+      cursor: cursor,
+      limit: limit,
     ),
-    (members) => List.unmodifiable(members.map(_workGroupMemberFromFrb)),
+    (page) => WorkGroupMemberPage(
+      members: page.members.map(_workMemberHeadFromFrb),
+      next: page.next,
+    ),
   );
 
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) => _raw._guardedCall(
+    () =>
+        _raw.handle.readWorkMemberDetail(reference: reference, cursor: cursor),
+    _workMemberDetailFromFrb,
+  );
+
+  @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
+      _raw._guardedCall(
+        () => _raw.handle.readBoundaryDetail(eventId: eventId),
+        _timelineItemFromFrb,
+      );
+
+  @override
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
-  }) => _raw._guardedCall(
-    () => _raw.handle.readBodyWindow(
-      reference: _bodyRefToFrb(reference),
-      offset: BigInt.from(offset),
-      maxBytes: maxBytes,
-    ),
-    _bodyWindowFromFrb,
-  );
+  }) => FrbStudioTransport._bridgeCall(() async {
+    if (offset < 0 || maxBytes < 0) {
+      throw const StudioFailure(
+        code: StudioFailureCode.invalidArgument,
+        message: 'Invalid resource window range',
+        retryable: false,
+        correlationId: 'client-resource-window-range',
+      );
+    }
+    // No access to the feed's native handle: closing it does not revoke
+    // thread-scoped reads. The runtime still controls admission and visibility.
+    await _ensureRuntimeReady();
+    return _resourceWindowFromFrb(
+      await frb_timeline.readResourceWindow(
+        threadId: threadId,
+        resourceId: resourceId,
+        offset: BigInt.from(offset),
+        maxBytes: maxBytes,
+      ),
+    );
+  });
 
   @override
   Future<SessionDetailWindow> readSessionDetail({

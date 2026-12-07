@@ -38,29 +38,37 @@ impl BridgeObservationFactory {
             self.scope
                 .open("productTopics", move |cancel| async move {
                     let runtime_topic = topic.to_runtime();
+                    let capacity = if matches!(
+                        runtime_topic,
+                        pl_studio_runtime::StudioProductTopic::SessionCosts { .. }
+                    ) {
+                        1
+                    } else {
+                        64
+                    };
                     let producer_topic = topic.clone();
-                    let mut events = source.subscribe_product_topic(runtime_topic).await?;
+                    let mut events = source
+                        .subscribe_product_topic_until(runtime_topic, cancel.clone())
+                        .await?;
                     let producer_cancel = cancel.clone();
-                    let (sender, receiver) = mpsc::channel(64);
+                    let (sender, receiver) = mpsc::channel(capacity);
                     let producer_task = tokio::spawn(async move {
                         let topic = producer_topic;
                         loop {
-                            let frame = tokio::select! {
-                                _ = producer_cancel.cancelled() => break,
-                                frame = events.recv() => match frame {
-                                    Ok(Some(frame)) => frame,
-                                    Ok(None) => break,
-                                    Err(error) => {
-                                        let _ = send_or_cancel(
-                                            &producer_cancel,
-                                            &sender,
-                                            BridgeProductTopicStreamEnvelope::Failure {
-                                                error: BridgeError::from(error),
-                                            },
-                                        ).await;
-                                        break;
-                                    }
-                                },
+                            let frame = match events.recv().await {
+                                Ok(Some(frame)) => frame,
+                                Ok(None) => break,
+                                Err(error) => {
+                                    let _ = send_or_cancel(
+                                        &producer_cancel,
+                                        &sender,
+                                        BridgeProductTopicStreamEnvelope::Failure {
+                                            error: BridgeError::from(error),
+                                        },
+                                    )
+                                    .await;
+                                    break;
+                                }
                             };
                             let converted = match frame {
                                 StudioProductFrame::Baseline(baseline) => {

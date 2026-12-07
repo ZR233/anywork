@@ -744,6 +744,7 @@ pub(super) fn batch(mutations: Vec<CallMutation>) -> VecDeque<QueuedCallMutation
         .map(|(index, mutation)| QueuedCallMutation {
             ticket: index as u64 + 1,
             accepted_at: tokio::time::Instant::now(),
+            accepted_at_millis: 0,
             bytes: mutation.estimated_bytes(),
             mutation,
         })
@@ -896,10 +897,8 @@ async fn billing_ledger_deduplicates_replays_and_rejects_conflicting_identity() 
     let store = CallsStore::prepare(&path).await?;
     let record: InferenceBillingRecord = serde_json::from_value(serde_json::json!({
         "inferenceId": "call",
-        "accounting": {
-            "usage": {},
-            "pricing": {"kind": "estimated", "cost": {"currency": "USD", "amount": 0.25}},
-        },
+        "accountId": "fixture",
+        "accounting": crate::InferenceAccounting::default(),
         "recordedAt": crate::studio::unix_seconds(),
     }))?;
     for root in ["root", "root", "different-root"] {
@@ -927,8 +926,17 @@ async fn billing_ledger_deduplicates_replays_and_rejects_conflicting_identity() 
     assert_eq!(row.try_get::<String>("", "root")?, "root");
     let costs = store.session_cost_rollups().await?;
     assert_eq!(costs.len(), 1);
-    assert_eq!(costs[0].estimated_costs[0].amount, 1.50);
-    assert!(costs[0].has_incomplete_usage);
+    assert!(costs[0].costs.standard.amounts.is_empty());
+    assert!(costs[0].costs.actual.amounts.is_empty());
+    assert_eq!(
+        costs[0]
+            .costs
+            .standard
+            .coverage
+            .native_attempts
+            .unknown_records,
+        1
+    );
     assert!(
         store
             .recent_performance_samples(10)
@@ -1077,31 +1085,15 @@ async fn statistics_reads_do_not_wait_for_the_jsonl_lease() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
     let lease = store.writer.log.lock().await;
-    let read = tokio::time::timeout(
-        Duration::from_secs(2),
-        store.read_statistics(
-            StatisticsReadRequest {
-                costs: true,
-                performance: true,
-            },
-            &[],
-        ),
-    )
-    .await??;
-    assert!(read.costs.unwrap().is_empty());
-    assert!(read.history.unwrap().is_empty());
-    assert!(read.summary.unwrap().is_empty());
-    let read = store
-        .read_statistics(
-            StatisticsReadRequest {
-                costs: true,
-                performance: false,
-            },
-            &[],
-        )
-        .await?;
-    assert!(read.history.is_none());
-    assert!(read.summary.is_none());
+    let read =
+        tokio::time::timeout(Duration::from_secs(2), store.read_performance_statistics()).await??;
+    assert!(read.history.is_empty());
+    assert!(read.summary.is_empty());
+    let costs = store
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("not-present")?))
+        .await?
+        .rollup;
+    assert!(costs.is_none());
     drop(lease);
     store.close().await?;
     Ok(())
@@ -1122,7 +1114,12 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
         run_id: None,
         record_id: "acp:generation:1".into(),
         completed_at: 1_700_000_000,
-        observation_json: r#"{"recordId":"acp:generation:1","outcome":"succeeded"}"#.into(),
+        observation_json: crate::test_support::acp_observation_json(
+            "acp:generation:1",
+            None,
+            50,
+            2_000,
+        ),
         estimate: Some(AcpEstimateSample {
             account_id: "agy".into(),
             account_display_name: "Agy".into(),
@@ -1156,16 +1153,8 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
     );
     assert_eq!(ledger[0].try_get::<String>("", "session_id")?, "session-1");
     assert_eq!(ledger[0].try_get::<String>("", "agent_id")?, "agent-1");
-    let statistics = reopened
-        .read_statistics(
-            StatisticsReadRequest {
-                costs: true,
-                performance: true,
-            },
-            &[],
-        )
-        .await?;
-    let history = statistics.history.unwrap();
+    let statistics = reopened.read_performance_statistics().await?;
+    let history = statistics.history;
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].call_id, "acp:generation:1");
     assert_eq!(
@@ -1185,8 +1174,34 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
         (Some("session-1"), Some("agent-1"))
     );
     assert!(history[0].has_throughput_sample);
-    assert!(statistics.summary.unwrap().is_empty());
-    assert!(statistics.costs.unwrap().is_empty());
+    assert!(statistics.summary.is_empty());
+    let rollup = reopened
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("session-1")?))
+        .await?
+        .rollup;
+    let rollup = rollup.context("committed cost projection")?;
+    assert_eq!(rollup.session_id, "session-1");
+    for dimension in [&rollup.costs.standard, &rollup.costs.actual] {
+        assert_eq!(
+            dimension.completeness,
+            pl_studio_statistics::CostCompleteness::Unknown
+        );
+        assert!(
+            dimension.amounts.is_empty(),
+            "text tokens are not charge evidence"
+        );
+        assert_eq!(
+            dimension.coverage,
+            pl_studio_statistics::CostCoverage {
+                unknown_records: 1,
+                acp_prompts: pl_studio_statistics::CostRecordCoverage {
+                    unknown_records: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        );
+    }
     reopened.close().await?;
     Ok(())
 }
@@ -1259,12 +1274,12 @@ async fn empty_material_is_noop_while_healthy_full_or_stopping() -> Result<()> {
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
     assert_empty_effect_unchanged(&store)?;
     assert_eq!(store.admitted_ticket(), 0);
-    assert_eq!(store.metrics().pending_operations, 0);
+    assert_eq!(store.queue_progress().pending_operations, 0);
     for index in 0..MAX_QUEUE_MUTATIONS {
         store.record_effect(&attempt_effect("thread", &format!("call-{index}"), 1));
     }
     assert_eq!(
-        store.metrics().pending_operations,
+        store.queue_progress().pending_operations,
         MAX_QUEUE_MUTATIONS as u64
     );
     assert_empty_effect_unchanged(&store)?;

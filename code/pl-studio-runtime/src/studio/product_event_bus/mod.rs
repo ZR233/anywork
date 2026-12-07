@@ -2,12 +2,12 @@
 //!
 //! Project 目录基线装载与应用在 `project`，Thread 当前摘要、有序 ID 索引
 //! 与目录事实提交在 `thread_directory` 的 index / agent_directory / commands /
-//! acp_titles 子模块，其余低频状态快照与事件发射在
-//! `snapshots`，topic 通道注册与分发路由在 `topics`。
+//! acp_titles 子模块；topic 通道注册与分发在 `topics`。
 
 mod child_interactions;
 mod project;
-mod snapshots;
+#[cfg(test)]
+mod snapshots_tests;
 mod thread_directory;
 mod topics;
 
@@ -18,22 +18,19 @@ use std::sync::{
 };
 
 use crate::ObservedResource;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::Mutex;
 
-use crate::{
-    PersistenceStateSnapshot, StudioPersistenceQueueStateSnapshot, StudioProductEventEnvelope,
-    StudioProductEventKind, StudioProductTopic,
-};
+use crate::{StudioProductEventEnvelope, StudioProductEventKind, StudioProductTopic};
 
 use super::StudioStore;
 use super::ids::unix_seconds;
 use super::storage::write_behind::ThreadWriteBehindWriter;
 pub(in crate::studio) use thread_directory::NativeAgentObservation;
 pub(crate) use thread_directory::ThreadMetadataSignal;
-pub(in crate::studio) use topics::ProductEventReceiver;
 pub(crate) use topics::ProductTopicSignal;
-use topics::{ProductPublication, TopicChannels};
+use topics::TopicChannels;
 pub use topics::{ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError};
+pub(in crate::studio) use topics::{TopicLease, TopicMap};
 
 /// Studio 低频产品状态 owner 与事件通道。
 ///
@@ -43,20 +40,16 @@ pub use topics::{ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRec
 /// `thread_index` 同步维护全部摘要、有序 ID 和查询所需的 Project 搜索投影；
 /// SQLite `thread`/`project` 表只是 write-behind 镜像，运行期不作为第二读事实源。
 ///
-/// GUI 订阅按 typed topic 登记（`subscribe_topic`）；runtime 内部消费者（如工具目录
-/// 刷新）使用显式 `subscribe_internal`，不暴露无作用域的公开订阅。
+/// GUI 订阅按 typed topic 登记（`subscribe_topic`）。工具目录使用领域所有者的
+/// 作用域通知。
 #[derive(Clone)]
 pub struct ProductEventBus {
     store: StudioStore,
     writer: ThreadWriteBehindWriter,
-    /// runtime 内部消费者的显式混合通道；不面向 GUI transport。
-    internal: broadcast::Sender<ProductPublication>,
     topics: Arc<std::sync::Mutex<TopicChannels>>,
     sequence: Arc<AtomicU64>,
     revisions: Arc<ProductStateRevisions>,
     project_snapshot: Arc<std::sync::Mutex<Vec<crate::WorkspaceRecord>>>,
-    persistence_snapshot: Arc<std::sync::Mutex<PersistenceStateSnapshot>>,
-    persistence_queue: Arc<std::sync::Mutex<PersistenceQueuePublication>>,
     /// 唯一当前目录摘要；锁顺序为 index → child projection / writer / topics。
     /// 不跨 I/O 或 await；持久化批次不反写已提交的较新摘要。
     /// 其他快照 owner 同样持有自身同步锁直至 revision、载荷及 emit 完成；
@@ -66,7 +59,6 @@ pub struct ProductEventBus {
     /// Serialize durable commands only. Queries and hot writers never acquire this lock.
     directory_commands: Arc<Mutex<()>>,
     /// 已发布的 Mode catalog revision；按真变才发，避免重复装载空转发布。
-    mode_catalog_revision: Arc<std::sync::Mutex<u64>>,
     child_interactions: Arc<std::sync::Mutex<ChildInteractionsProjection>>,
 }
 
@@ -102,25 +94,28 @@ struct DomainRevision {
     updated_at: AtomicI64,
 }
 
-/// 持久化队列的已发布事实；`published` 为 `None` 表示尚未发布过首帧。
-#[derive(Default)]
-struct PersistenceQueuePublication {
-    revision: u64,
-    published: Option<crate::PersistenceQueueSnapshot>,
-    snapshot: StudioPersistenceQueueStateSnapshot,
-}
-
 impl ProductEventBus {
+    pub(in crate::studio) fn persistence_writer(&self) -> &ThreadWriteBehindWriter {
+        &self.writer
+    }
+
     pub(in crate::studio) async fn drain_directory_writes(&self) -> anyhow::Result<()> {
         self.writer.flush().await?;
         Ok(())
     }
+    /// Invalidate current readers of one committed resource.
+    pub(in crate::studio) fn notify_topic(&self, topic: &StudioProductTopic) {
+        self.topics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .notify(topic);
+    }
+
     /// Registers before the caller reads a baseline. Only source changes are retained, not frames.
     pub(crate) fn subscribe_topic_signal(&self, topic: &StudioProductTopic) -> ProductTopicSignal {
         TopicChannels::subscribe_signal(&self.topics, topic)
     }
     pub(in crate::studio) fn new(store: StudioStore, writer: ThreadWriteBehindWriter) -> Self {
-        let (internal, _) = broadcast::channel(256);
         // The catalog is already loaded. Register every persisted direct child before any
         // observation can publish a host collection; activation ancestry can omit siblings.
         let mut child_interactions = ChildInteractionsProjection::default();
@@ -142,32 +137,33 @@ impl ProductEventBus {
             .iter()
             .map(|entry| entry.project())
             .collect::<Vec<_>>();
-        let projects = query_projects
+        let projects: Vec<_> = query_projects
             .iter()
             .zip(project_entries.iter())
             .filter(|(_, entry)| !entry.closed)
             .map(|(project, _)| project.clone())
             .collect::<Vec<_>>();
-        let thread_index =
-            thread_directory::ThreadDirectoryIndex::new(sessions, agents, &query_projects);
+        let navigable = projects
+            .iter()
+            .filter(|record| project::is_public_project(store.paths(), record))
+            .map(|record| record.id.as_str())
+            .collect();
+        let thread_index = thread_directory::ThreadDirectoryIndex::new(
+            sessions,
+            agents,
+            &query_projects,
+            &navigable,
+        );
         let events = Self {
             store,
             writer,
-            internal,
             topics: Arc::new(std::sync::Mutex::new(TopicChannels::default())),
             sequence: Arc::new(AtomicU64::new(0)),
             revisions: Arc::new(ProductStateRevisions::default()),
             project_snapshot: Arc::new(std::sync::Mutex::new(projects)),
-            persistence_snapshot: Arc::new(std::sync::Mutex::new(
-                PersistenceStateSnapshot::default(),
-            )),
-            persistence_queue: Arc::new(std::sync::Mutex::new(
-                PersistenceQueuePublication::default(),
-            )),
             thread_index: Arc::new(std::sync::Mutex::new(thread_index)),
             agent_history: Arc::default(),
             directory_commands: Arc::new(Mutex::new(())),
-            mode_catalog_revision: Arc::new(std::sync::Mutex::new(0)),
             child_interactions: Arc::new(std::sync::Mutex::new(child_interactions)),
         };
         events.initialize_revision(&events.revisions.thread);
@@ -182,43 +178,59 @@ impl ProductEventBus {
         TopicChannels::subscribe(&self.topics, topic)
     }
 
-    /// runtime 内部消费者的显式订阅：接收全部产品事件。
-    ///
-    /// 该通道只服务 Studio runtime 自己的跨领域观察（工具目录刷新）；GUI transport
-    /// 必须使用 typed topic 订阅，不得借用本通道后再在末端丢弃无关领域。
-    pub(in crate::studio) fn subscribe_internal(&self) -> ProductEventReceiver {
-        // Serialize value demand with AgentDirectory's notification-only commit. A subscriber
-        // admitted after that commit reads its baseline; one admitted before it gets a value.
-        let _topics = self
-            .topics
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        ProductEventReceiver::new(self.internal.subscribe())
-    }
-
     pub fn current_sequence(&self) -> u64 {
         self.sequence.load(Ordering::Acquire)
     }
 
-    /// 发布一条 canonical 事实：分配全局序列，按 topic 分发并同步内部通道。
+    /// 发布一条 canonical 事实：分配全局序列并按 topic 分发。
     pub fn emit(&self, kind: StudioProductEventKind) -> StudioProductEventEnvelope {
-        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
-        let envelope = StudioProductEventEnvelope {
-            event_id: format!("studio-product-{sequence}"),
-            sequence,
-            created_at: unix_seconds(),
-            kind,
-        };
-        if self.internal.receiver_count() > 0 {
-            let _ = self
-                .internal
-                .send(ProductPublication::Value(Arc::new(envelope.clone())));
-        }
+        let envelope = self.event_envelope(kind);
         self.topics
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .dispatch(&envelope);
         envelope
+    }
+
+    /// Preserve ordered value delivery for topics that expose transitions. Materialize only
+    /// when a receiver was registered before the owner completed this change.
+    pub(crate) fn emit_observed(
+        &self,
+        topic: &StudioProductTopic,
+        build: impl FnOnce() -> StudioProductEventKind,
+    ) {
+        let mut topics = self
+            .topics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !topics.has_value_receivers(topic) {
+            topics.notify(topic);
+            return;
+        }
+        let envelope = self.event_envelope(build());
+        debug_assert_eq!(StudioProductTopic::of_kind(&envelope.kind), *topic);
+        topics.dispatch(&envelope);
+    }
+
+    pub fn emit_model_performance_state(
+        &self,
+        state: pl_studio_statistics::StudioModelPerformanceSnapshot,
+    ) -> StudioProductEventEnvelope {
+        self.emit(StudioProductEventKind::ModelPerformanceStateChanged(state))
+    }
+
+    /// Allocate a delivery sequence for a frame assembled by its own consumer.
+    pub(in crate::studio) fn event_envelope(
+        &self,
+        kind: StudioProductEventKind,
+    ) -> StudioProductEventEnvelope {
+        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        StudioProductEventEnvelope {
+            event_id: format!("studio-product-{sequence}"),
+            sequence,
+            created_at: unix_seconds(),
+            kind,
+        }
     }
 
     fn initialize_revision(&self, state: &DomainRevision) {

@@ -1,24 +1,22 @@
 //! Typed bridge conversions for the per-agent statistics read model.
 
 use pl_studio_statistics::{
-    ActiveStatistics, AgentCostSummary, AgentId, AgentKey, AgentStatisticsPage,
-    AgentStatisticsRecord, AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics,
-    Completeness, CostSource, CurrencyCost, Evidence, HistoryCursor, HistoryQuery, KnownCounter,
-    ObservationUnit, Outcome, OutcomeCounts, RunCorrelation, SessionId, Source, StatisticsHealth,
-    StatisticsPhase, StatisticsRecordKind, TerminalObservation, TimingObservation, TokenCounters,
-    UsageCounters,
+    ActiveStatistics, AgentId, AgentKey, AgentStatisticsPage, AgentStatisticsRecord,
+    AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics, Completeness, Evidence,
+    HistoryCursor, HistoryQuery, KnownCounter, ObservationUnit, Outcome, OutcomeCounts,
+    RunCorrelation, SessionId, Source, StatisticsHealth, StatisticsPhase, StatisticsRecordKind,
+    TerminalObservation, TimingObservation, TokenCounters, UsageCounters,
 };
 
 use super::super::types::agent::{
-    BridgeActiveStatistics, BridgeAgentCostSummary, BridgeAgentKey, BridgeAgentStatisticsPage,
-    BridgeAgentStatisticsRecord, BridgeAgentStatisticsSnapshot, BridgeAgentUsageTotals,
-    BridgeCompletedStatistics, BridgeContextStatistics, BridgeCurrencyCost, BridgeHistoryCursor,
-    BridgeKnownCounter, BridgeLiveRate, BridgeOutcomeCounts, BridgeRunCorrelation,
-    BridgeStatisticsCompleteness, BridgeStatisticsCostObservation, BridgeStatisticsCostSource,
-    BridgeStatisticsEvidence, BridgeStatisticsHealth, BridgeStatisticsOutcome,
-    BridgeStatisticsPhase, BridgeStatisticsRecordKind, BridgeStatisticsSource,
-    BridgeStatisticsUnit, BridgeTerminalObservation, BridgeTimingObservation, BridgeTokenCounters,
-    BridgeUsageCounters,
+    BridgeActiveStatistics, BridgeAgentKey, BridgeAgentStatisticsPage, BridgeAgentStatisticsRecord,
+    BridgeAgentStatisticsSnapshot, BridgeAgentUsageTotals, BridgeCompletedStatistics,
+    BridgeContextStatistics, BridgeHistoryCursor, BridgeKnownCounter, BridgeLiveRate,
+    BridgeNativeCacheUsage, BridgeOutcomeCounts, BridgeRunCorrelation,
+    BridgeStatisticsCompleteness, BridgeStatisticsEvidence, BridgeStatisticsHealth,
+    BridgeStatisticsOutcome, BridgeStatisticsPhase, BridgeStatisticsRecordKind,
+    BridgeStatisticsSource, BridgeStatisticsUnit, BridgeTerminalObservation,
+    BridgeTimingObservation, BridgeTokenCounters, BridgeUsageCounters,
 };
 use crate::api::studio::types::BridgeError;
 
@@ -126,6 +124,13 @@ fn totals(value: &AgentUsageTotals) -> BridgeAgentUsageTotals {
         measured: tokens(&value.measured),
         estimated: tokens(&value.estimated),
         native_api_attempts: outcomes(&value.native_api_attempts),
+        native_inference_calls: known(&value.native_inference_calls),
+        native_cache_usage: BridgeNativeCacheUsage {
+            sample_count: value.native_cache_usage.sample_count,
+            input_tokens: value.native_cache_usage.input_tokens,
+            read_tokens: value.native_cache_usage.read_tokens,
+            incomplete: value.native_cache_usage.incomplete,
+        },
         acp_prompts: outcomes(&value.acp_prompts),
         known_internal_api_calls: known(&value.known_internal_api_calls),
     }
@@ -155,7 +160,7 @@ fn active(value: &ActiveStatistics) -> BridgeActiveStatistics {
     }
 }
 
-fn usage(value: &UsageCounters) -> BridgeUsageCounters {
+pub(super) fn usage(value: &UsageCounters) -> BridgeUsageCounters {
     BridgeUsageCounters {
         input_tokens: value.input_tokens,
         output_tokens: value.output_tokens,
@@ -182,16 +187,6 @@ fn correlation(value: &RunCorrelation) -> BridgeRunCorrelation {
     }
 }
 
-fn cost_source(value: CostSource) -> BridgeStatisticsCostSource {
-    match value {
-        CostSource::PriceEstimate => BridgeStatisticsCostSource::PriceEstimate,
-        CostSource::NoCharge => BridgeStatisticsCostSource::NoCharge,
-        CostSource::Unpriced => BridgeStatisticsCostSource::Unpriced,
-        CostSource::Disabled => BridgeStatisticsCostSource::Disabled,
-        CostSource::LegacyUnknown => BridgeStatisticsCostSource::LegacyUnknown,
-    }
-}
-
 fn terminal(value: &TerminalObservation) -> BridgeTerminalObservation {
     BridgeTerminalObservation {
         record_id: value.record_id.clone(),
@@ -213,14 +208,8 @@ fn terminal(value: &TerminalObservation) -> BridgeTerminalObservation {
         timing: timing(&value.timing),
         usage_status: value.usage_status.into(),
         evidence: evidence(value.evidence),
-        cost: value
-            .cost
-            .as_ref()
-            .map(|cost| BridgeStatisticsCostObservation {
-                amount: cost.amount,
-                currency: cost.currency.clone(),
-                source: cost_source(cost.source),
-            }),
+        costs: (&value.costs).into(),
+        acp_cost_scope: value.acp_cost_scope.as_ref().map(Into::into),
     }
 }
 
@@ -235,38 +224,21 @@ fn completed(value: &CompletedStatistics) -> BridgeCompletedStatistics {
         ttft_millis: value.ttft_millis,
         response_millis: value.response_millis,
         usage: usage(&value.usage),
+        costs: (&value.costs).into(),
         usage_status: value.usage_status.into(),
         evidence: evidence(value.evidence),
     }
 }
 
-fn health(value: &StatisticsHealth) -> BridgeStatisticsHealth {
+pub(in crate::api::studio::statistics) fn health(
+    value: &StatisticsHealth,
+) -> BridgeStatisticsHealth {
     BridgeStatisticsHealth {
         live_gap: value.live_gap,
         statistics_pending: value.statistics_pending,
         statistics_gap: value.statistics_gap,
         read_failed: value.read_failed,
         measurement_unavailable: value.measurement_unavailable,
-    }
-}
-
-pub(in crate::api::studio::statistics) fn bridge_cost_summary(
-    value: &AgentCostSummary,
-) -> BridgeAgentCostSummary {
-    BridgeAgentCostSummary {
-        currencies: value.currencies.iter().map(bridge_currency_cost).collect(),
-        observations_without_cost: value.observations_without_cost,
-    }
-}
-
-fn bridge_currency_cost(value: &CurrencyCost) -> BridgeCurrencyCost {
-    BridgeCurrencyCost {
-        currency: value.currency.clone(),
-        native_estimated: value.native_estimated,
-        reported_acp_attributed: value.reported_acp_attributed,
-        reported_acp_lifetime: value.reported_acp_lifetime,
-        known_attributed_total: value.known_attributed_total,
-        completeness: completeness(value.completeness),
     }
 }
 
@@ -277,6 +249,7 @@ pub(in crate::api::studio::statistics) fn bridge_agent_snapshot(
         agent: bridge_agent_key(&value.agent),
         owner_epoch: value.owner_epoch.clone(),
         revision: value.revision,
+        committed_revision: value.committed_revision,
         updated_at: value.updated_at,
         active: value.active.as_ref().map(active),
         context: value
@@ -290,7 +263,7 @@ pub(in crate::api::studio::statistics) fn bridge_agent_snapshot(
             }),
         last_completed: value.last_completed.as_ref().map(completed),
         totals: totals(&value.totals),
-        cost: bridge_cost_summary(&value.cost),
+        costs: (&value.costs).into(),
         health: health(&value.health),
     }
 }

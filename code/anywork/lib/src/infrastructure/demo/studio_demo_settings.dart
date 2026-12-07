@@ -265,7 +265,7 @@ const demoAccountCatalogFixture = AccountCatalogView(
       modelCatalogId: 'future-catalog',
       protocol: 'open_ai_compatible',
       suggestedModelId: 'future-model',
-      defaultBillingKind: BillingKind.unknown,
+      defaultBillingPolicy: BillingPolicy.unknown(),
       supportsModelDiscovery: false,
       supportsUsageQuery: false,
       hostedWebSearch: true,
@@ -284,7 +284,7 @@ const demoAccountCatalogFixture = AccountCatalogView(
       modelCatalogId: 'openai-compatible',
       protocol: 'open_ai_compatible',
       suggestedModelId: '',
-      defaultBillingKind: BillingKind.unknown,
+      defaultBillingPolicy: BillingPolicy.unknown(),
       supportsModelDiscovery: false,
       supportsUsageQuery: false,
     ),
@@ -373,27 +373,48 @@ const demoAccountCatalogFixture = AccountCatalogView(
   },
 );
 
+AccountModelView _demoManualModel(AccountModelCommand model) =>
+    AccountModelView(
+      typeSupport: const [ModelTypeSupportView(modelType: ModelType.text)],
+      modelId: model.modelId,
+      displayName: model.displayName,
+      reasoningEfforts: const [],
+      contextWindow: model.contextWindow,
+      maxOutputTokens: model.maxOutputTokens,
+      wireApi: model.wireApi,
+      origin: ModelOrigin.manual,
+    );
+
+int? _demoAutoCompactOverride(ModelContextView automatic, int? limit) {
+  if (limit != null && limit <= 0) {
+    throw ArgumentError.value(limit, 'limit', 'must be positive');
+  }
+  return limit == automatic.autoCompactLimit ? null : limit;
+}
+
+/// Project only the fixture's declaration and explicit override. The default
+/// context comes from the fixture, including when a command clears the override.
+AccountModelView _demoModelWithAutoCompact(
+  AccountModelView model,
+  ModelContextView automatic,
+  int? override,
+) => model.copyWith(
+  context: override == null
+      ? automatic
+      : ModelContextView(
+          unavailable: automatic.unavailable,
+          contextWindow: automatic.contextWindow ?? model.contextWindow,
+          autoCompactLimit: override,
+        ),
+);
+
 List<AccountSettingsView> _accountsFromCreateCommands(
   List<CreateAccountCommand> commands, {
   required AccountCatalogView catalog,
 }) {
   return commands.map((account) {
     final customModels = account.customModels
-        .map(
-          (model) => AccountModelView(
-            typeSupport: [ModelTypeSupportView(modelType: ModelType.text)],
-            modelId: model.modelId,
-            displayName: model.displayName,
-            reasoningEfforts: const [],
-            contextWindow: model.contextWindow,
-            maxOutputTokens: model.maxOutputTokens,
-            wireApi: model.wireApi,
-            supportedConnectionModes: const ['http'],
-            defaultConnectionMode: 'http',
-            connectionMode: 'http',
-            origin: ModelOrigin.manual,
-          ),
-        )
+        .map(_demoManualModel)
         .where((model) => model.modelId.isNotEmpty)
         .toList();
     final template = catalog.template(account.templateId ?? '');
@@ -413,12 +434,12 @@ List<AccountSettingsView> _accountsFromCreateCommands(
           connectionMode:
               connectionModes[model.modelId] ?? model.defaultConnectionMode,
         );
-    final billingOverride = account.initialBillingKind;
+    final billingOverride = account.initialBillingPolicy;
     final catalogModels = template == null
         ? const <AccountModelView>[]
         : catalog.modelsFor(template.modelCatalogId);
     final observedModels = catalogModels.map(withCurrentConnection).toList();
-    final models = [
+    final declaredModels = [
       ...observedModels,
       ...customModels.map(withCurrentConnection),
     ];
@@ -426,15 +447,25 @@ List<AccountSettingsView> _accountsFromCreateCommands(
       for (final limit in account.modelAutoCompactLimits)
         limit.modelId: limit.limit,
     };
-    // 预览态也消费共享模型规则，不维护独立的默认值算法。
     final autoCompactLimits = {
-      for (final model in models)
-        model.modelId: AccountModelAutoCompactView(
-          modelId: model.modelId,
-          overrideLimit: autoCompactOverrides[model.modelId],
-          context: model.context,
-        ),
+      for (final model in declaredModels)
+        if (_demoAutoCompactOverride(
+              model.context,
+              autoCompactOverrides[model.modelId],
+            )
+            case final limit?)
+          model.modelId: AccountModelAutoCompactView(
+            modelId: model.modelId,
+            overrideLimit: limit,
+          ),
     };
+    final models = [
+      for (final model in declaredModels)
+        if (autoCompactLimits[model.modelId]?.overrideLimit case final limit?)
+          _demoModelWithAutoCompact(model, model.context, limit)
+        else
+          model,
+    ];
     final hasToken = switch (account.secret.action) {
       AccountSecretAction.preserve => false,
       AccountSecretAction.replace =>
@@ -451,6 +482,9 @@ List<AccountSettingsView> _accountsFromCreateCommands(
       bearerToken: '',
       hasBearerToken: hasToken,
       credentialRequired: template?.credentialEnv.isNotEmpty ?? true,
+      modelCatalog: ModelCatalogStatusView(
+        supported: template?.supportsModelDiscovery ?? true,
+      ),
       defaultModelId:
           models.any((model) => model.modelId == template?.suggestedModelId)
           ? template!.suggestedModelId
@@ -468,8 +502,8 @@ List<AccountSettingsView> _accountsFromCreateCommands(
       credentialEnv: template?.credentialEnv ?? '',
       // Synthetic Demo templates supply no native canonical billing classification.
       // Automatic is Unknown, never a memo of the current effective override.
-      billingKind: billingOverride ?? BillingKind.unknown,
-      billingKindOverride: billingOverride,
+      billingPolicy: billingOverride ?? const BillingPolicy.unknown(),
+      billingPolicyOverride: billingOverride,
       capabilitySource: 'template_defaults',
       hostedWebSearch: template?.hostedWebSearch ?? false,
       hostedWebSearchDialect:

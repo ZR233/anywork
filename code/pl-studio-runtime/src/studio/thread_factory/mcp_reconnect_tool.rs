@@ -14,6 +14,7 @@ use crate::thread_assembler::ThreadAssemblyError;
 #[cfg_attr(test, derive(Debug))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReconnectMcpInput {
+    /// ID of the configured server in this thread's MCP scope.
     #[schemars(length(min = 1))]
     server_id: String,
 }
@@ -49,7 +50,7 @@ enum ReconnectMcpError {
 
 impl TypedTool for ReconnectMcpTool {
     const NAME: &'static str = "reconnect_mcp";
-    const DESCRIPTION: &'static str = "Explicitly replace one configured MCP server session in the calling Thread after a connection failure. Requires a non-empty serverId; cannot target another Thread, override configuration or restart other servers. Repeats handshake and tool discovery, not historical tool calls. Reports actual connection state and runtime generation separately from scheduled tool-catalog installation. Session state is reset: register Dart roots and reconnect runtime/debug sessions again. Use discover_tools after the catalog refresh to inspect available tools.";
+    const DESCRIPTION: &'static str = "Replace one configured MCP server session in this thread after a connection failure.\n\nRepeats the handshake and tool discovery. Reports connection state and runtime generation separately from scheduled catalog installation. Session state is reset, so register Dart roots and reconnect runtime or debug sessions. Use discover_tools after refresh to inspect available tools.";
     type Args = ReconnectMcpInput;
     type Context = CallContext;
     type Output = ReconnectMcpReceipt;
@@ -85,7 +86,7 @@ impl TypedTool for ReconnectMcpTool {
     }
 }
 
-pub(super) fn registration(
+pub(in crate::studio) fn registration(
     factory: StudioThreadFactory,
     owner: &Arc<ThreadMcpOwner>,
 ) -> Result<Registration, ThreadAssemblyError> {

@@ -10,11 +10,13 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use any_agent::thread::UsageSummary;
 
 use crate::history::HistoryReader;
+use crate::studio::store::StudioStore;
+use crate::{StudioError, StudioErrorCode, resource_store::ResourceWindow};
 
 use super::meta_bus::MetaEventBus;
 use super::models::{
-    BodyRef, BodyWindow, ConversationEvent, LiveStatusPhase, LiveStatusSnapshot,
-    SessionMetaSnapshot, TimelinePatch, WorkGroupMember,
+    ConversationEvent, LiveStatusPhase, LiveStatusSnapshot, SessionMetaSnapshot, TimelinePatch,
+    WorkGroupMemberPage, WorkMemberDetail, WorkMemberRef,
 };
 use super::session_detail::{SessionDetailKind, SessionDetailSnapshot, SessionDetailWindow};
 use super::timeline_layer::TimelineDataLayer;
@@ -105,6 +107,8 @@ impl SessionMetaLayer {
 }
 
 struct FeedInner {
+    store: StudioStore,
+    sessions: crate::session::WeakSessionTable,
     thread_id: String,
     reader: Mutex<Option<HistoryReader>>,
     timeline: tokio::sync::Mutex<TimelineDataLayer>,
@@ -199,26 +203,15 @@ impl std::fmt::Debug for ConversationFeed {
 }
 
 impl ConversationFeed {
-    /// Opens a `ConversationFeed` using a static initial `Option<MetaEventBus>` (without dynamic
-    /// cold->live re-attachment). Primarily for unit tests.
-    pub async fn open_static(
-        thread_id: impl Into<String>,
-        reader: HistoryReader,
-        bus: Option<MetaEventBus>,
-        initial_meta: SessionMetaSnapshot,
-        initial_limit: u32,
-    ) -> Result<Self> {
-        let (_tx, rx) = watch::channel(bus);
-        Self::open(thread_id, reader, rx, initial_meta, initial_limit).await
-    }
-
     /// Opens a feed at a SQLite cut and follows its writer across cold and live transitions.
-    pub async fn open(
+    pub(crate) async fn open(
+        store: StudioStore,
         thread_id: impl Into<String>,
         reader: HistoryReader,
         mut bus_rx: watch::Receiver<Option<MetaEventBus>>,
         initial_meta: SessionMetaSnapshot,
         initial_limit: u32,
+        sessions: crate::session::WeakSessionTable,
     ) -> Result<Self> {
         let thread_id = thread_id.into();
         let initial_bus = bus_rx.borrow_and_update().clone();
@@ -233,11 +226,8 @@ impl ConversationFeed {
             .map(|m| (*m).clone())
             .unwrap_or(initial_meta);
 
-        let is_working_live = matches!(initial_live.phase, LiveStatusPhase::Working { .. });
         let mut tl = TimelineDataLayer::new();
-        let reset_patch = tl
-            .load_initial_page(&reader, initial_limit, is_working_live)
-            .await?;
+        let reset_patch = tl.load_initial_page(&reader, initial_limit).await?;
 
         let (events_tx, events_rx) = mpsc::channel(FEED_CHANNEL_CAPACITY);
         let initial_events = vec![
@@ -247,6 +237,8 @@ impl ConversationFeed {
         ];
 
         let inner = Arc::new(FeedInner {
+            store,
+            sessions,
             thread_id,
             reader: Mutex::new(Some(reader)),
             timeline: tokio::sync::Mutex::new(tl),
@@ -353,39 +345,84 @@ impl ConversationFeed {
         &self,
         after_seq: Option<u64>,
         before_seq: Option<u64>,
-    ) -> Result<Vec<WorkGroupMember>> {
+        cursor: Option<String>,
+        limit: u32,
+    ) -> Result<WorkGroupMemberPage> {
         let reader = self.history_reader()?;
-        let members =
-            TimelineDataLayer::load_work_group_members(&reader, after_seq, before_seq).await?;
+        let members = TimelineDataLayer::load_work_group_members(
+            &reader, after_seq, before_seq, cursor, limit,
+        )
+        .await?;
         self.ensure_active()?;
         Ok(members)
     }
 
-    pub async fn read_body_window(
+    pub async fn read_resource_window(
         &self,
-        reference: &BodyRef,
+        resource_id: &str,
         offset: u64,
         max_bytes: u32,
-    ) -> Result<BodyWindow> {
-        let reader = self.history_reader()?;
-        let window =
-            TimelineDataLayer::read_body_window(&reader, reference, offset, max_bytes).await?;
-        self.ensure_active()?;
+    ) -> std::result::Result<ResourceWindow, StudioError> {
+        let retired = || {
+            StudioError::new(
+                StudioErrorCode::StaleRevision,
+                "ConversationFeed is closed or retired",
+                false,
+            )
+        };
+        let reader = self.history_reader().map_err(|_| retired())?;
+        let (resources, reference) = TimelineDataLayer::resolve_resource(
+            &self.inner.store,
+            &self.inner.sessions,
+            Some(&reader),
+            self.thread_id(),
+            resource_id,
+        )
+        .await?;
+        let window = resources
+            .read_range(&reference, offset, max_bytes as usize)
+            .await
+            .map_err(super::resource_read_error)?;
+        self.ensure_active().map_err(|_| retired())?;
         Ok(window)
+    }
+
+    pub async fn read_work_member_detail(
+        &self,
+        reference: WorkMemberRef,
+        cursor: Option<String>,
+    ) -> Result<WorkMemberDetail> {
+        let reader = self.history_reader()?;
+        let detail = TimelineDataLayer::read_work_member_detail(&reader, reference, cursor).await?;
+        self.ensure_active()?;
+        Ok(detail)
+    }
+
+    pub async fn read_boundary_detail(&self, event_id: String) -> Result<super::TimelineItem> {
+        use crate::history::{HistoryDemand, HistoryError, HistoryTimelineRole};
+        let reader = self.history_reader()?;
+        let record = reader
+            .read_event(
+                event_id,
+                HistoryDemand {
+                    max_rows: 1,
+                    max_bytes: super::timeline_layer::TIMELINE_DEMAND_BYTES,
+                },
+            )
+            .await?;
+        if record.timeline_role != HistoryTimelineRole::Boundary {
+            return Err(HistoryError::InvalidCursor.into());
+        }
+        self.ensure_active()?;
+        Ok(super::decoder::decode_boundary_item(&record))
     }
 
     pub async fn reset_to_latest(&self, limit: u32) -> Result<TimelinePatch> {
         self.ensure_active()?;
-        let is_working_live = matches!(
-            self.live_status_snapshot().phase,
-            LiveStatusPhase::Working { .. }
-        );
         // Keep the rebuilt cut and its first patch in the same ordering as live appends.
         let mut timeline = self.inner.timeline.lock().await;
         let reader = self.history_reader()?;
-        let patch = timeline
-            .load_initial_page(&reader, limit, is_working_live)
-            .await?;
+        let patch = timeline.load_initial_page(&reader, limit).await?;
         self.ensure_active()?;
         if !send_event(&self.inner, ConversationEvent::Timeline(patch.clone())).await {
             return Err(stale_feed_error());
@@ -456,10 +493,10 @@ async fn drain_committed(inner: &FeedInner, through: u64) -> Result<bool> {
         anyhow::ensure!(
             records
                 .first()
-                .is_some_and(|record| record.seq == after + 1),
+                .is_some_and(|(record, _)| record.seq == after + 1),
             "committed history is missing a row after sequence {after}"
         );
-        for record in records {
+        for (record, member_id) in records {
             anyhow::ensure!(
                 record.seq == timeline.cut_seq() + 1,
                 "committed history has a gap before sequence {}",
@@ -469,7 +506,12 @@ async fn drain_committed(inner: &FeedInner, through: u64) -> Result<bool> {
                 Some(crate::ChatSourceId::Input { input_id }) => Some(input_id.as_str()),
                 _ => None,
             };
-            if !emit_events(inner, timeline.on_history_record(&record, input_id)).await {
+            if !emit_events(
+                inner,
+                timeline.on_history_record(&record, input_id, Some(member_id)),
+            )
+            .await
+            {
                 return Ok(false);
             }
         }
@@ -629,9 +671,14 @@ mod tests {
             any_agent::thread::current::RuntimeEpoch::new(),
         );
         let mut meta = SessionMetaLayer::empty(id).snapshot();
-        let feed =
-            ConversationFeed::open_static(id, store.reader(), Some(bus.clone()), meta.clone(), 64)
-                .await?;
+        let feed = crate::timeline::tests::open_test_feed(
+            id,
+            store.reader(),
+            Some(bus.clone()),
+            meta.clone(),
+            64,
+        )
+        .await?;
         while feed
             .inner
             .events_tx
@@ -709,7 +756,7 @@ mod tests {
             any_agent::thread::current::RuntimeEpoch::new(),
         );
         let meta = SessionMetaLayer::empty("full-feed").snapshot();
-        let feed = ConversationFeed::open_static(
+        let feed = crate::timeline::tests::open_test_feed(
             "full-feed",
             store.reader(),
             Some(bus.clone()),
@@ -755,7 +802,7 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
-        let feed = ConversationFeed::open_static(
+        let feed = crate::timeline::tests::open_test_feed(
             "empty-feed",
             store.reader(),
             None,

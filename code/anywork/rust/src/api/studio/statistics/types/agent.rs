@@ -1,6 +1,9 @@
 //! Per-agent statistics read model: one DTO per `pl_studio_statistics` contract type, with the
 //! same fields and camelCase wire names. The bridge never recomputes a rate, total or cost.
 
+use crate::api::studio::types::cost::{
+    BridgeAcpPromptCostScope, BridgeCostSummary, BridgeUsageCosts,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::api::studio::types::{BridgeError, BridgeFirstOutputSource, BridgeUsageReportStatus};
@@ -94,6 +97,15 @@ pub struct BridgeOutcomeCounts {
     pub unknown: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeNativeCacheUsage {
+    pub sample_count: u64,
+    pub input_tokens: u64,
+    pub read_tokens: u64,
+    pub incomplete: bool,
+}
+
 /// Known usage of one agent; an ACP prompt is never counted as an API request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +113,8 @@ pub struct BridgeAgentUsageTotals {
     pub measured: BridgeTokenCounters,
     pub estimated: BridgeTokenCounters,
     pub native_api_attempts: BridgeOutcomeCounts,
+    pub native_inference_calls: BridgeKnownCounter,
+    pub native_cache_usage: BridgeNativeCacheUsage,
     pub acp_prompts: BridgeOutcomeCounts,
     pub known_internal_api_calls: BridgeKnownCounter,
 }
@@ -159,25 +173,6 @@ pub struct BridgeRunCorrelation {
     pub run_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum BridgeStatisticsCostSource {
-    PriceEstimate,
-    NoCharge,
-    Unpriced,
-    Disabled,
-    LegacyUnknown,
-}
-
-/// One terminal's monetary contribution; `amount` is `None` when only the currency is known.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BridgeStatisticsCostObservation {
-    pub amount: Option<f64>,
-    pub currency: String,
-    pub source: BridgeStatisticsCostSource,
-}
-
 /// Normalized final state of one API attempt or ACP prompt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -202,7 +197,8 @@ pub struct BridgeTerminalObservation {
     pub timing: BridgeTimingObservation,
     pub usage_status: BridgeUsageReportStatus,
     pub evidence: BridgeStatisticsEvidence,
-    pub cost: Option<BridgeStatisticsCostObservation>,
+    pub costs: BridgeUsageCosts,
+    pub acp_cost_scope: Option<BridgeAcpPromptCostScope>,
 }
 
 /// Most recent terminal of the agent; a late measurement may upgrade the same record in place.
@@ -218,6 +214,7 @@ pub struct BridgeCompletedStatistics {
     pub ttft_millis: Option<u64>,
     pub response_millis: Option<u64>,
     pub usage: BridgeUsageCounters,
+    pub costs: BridgeUsageCosts,
     pub usage_status: BridgeUsageReportStatus,
     pub evidence: BridgeStatisticsEvidence,
 }
@@ -231,26 +228,6 @@ pub struct BridgeStatisticsHealth {
     pub statistics_gap: bool,
     pub read_failed: bool,
     pub measurement_unavailable: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BridgeCurrencyCost {
-    pub currency: String,
-    pub native_estimated: Option<f64>,
-    pub reported_acp_attributed: Option<f64>,
-    /// Peer-reported lifetime cost of the remote sessions; display only, never added.
-    pub reported_acp_lifetime: Option<f64>,
-    pub known_attributed_total: Option<f64>,
-    pub completeness: BridgeStatisticsCompleteness,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BridgeAgentCostSummary {
-    /// One entry per currency; amounts are never summed across currencies.
-    pub currencies: Vec<BridgeCurrencyCost>,
-    pub observations_without_cost: u64,
 }
 
 /// Most recent absolute context occupancy, retaining exact decimal counts.
@@ -271,12 +248,13 @@ pub struct BridgeAgentStatisticsSnapshot {
     pub owner_epoch: String,
     /// Monotonic within `owner_epoch`; equal revisions carry equal material.
     pub revision: u64,
+    pub committed_revision: u64,
     pub updated_at: i64,
     pub active: Option<BridgeActiveStatistics>,
     pub context: Option<BridgeContextStatistics>,
     pub last_completed: Option<BridgeCompletedStatistics>,
     pub totals: BridgeAgentUsageTotals,
-    pub cost: BridgeAgentCostSummary,
+    pub costs: BridgeCostSummary,
     pub health: BridgeStatisticsHealth,
 }
 

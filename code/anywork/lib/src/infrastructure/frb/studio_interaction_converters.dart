@@ -7,7 +7,7 @@ UserQuestionView userQuestionFromFrb(BridgeUserQuestion question) =>
       id: question.id,
       header: question.header,
       question: question.question,
-      isSecret: question.isSecret,
+
       options: [
         for (final option in question.options ?? const [])
           UserQuestionOptionView(

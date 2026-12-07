@@ -77,8 +77,14 @@ class WaitAgentToolItem extends StructuredTimelineToolAdapter {
     if (cursor != null) {
       values.add(ToolDetailText(l10n.timelineToolDetailCursor, cursor));
     }
+    final reports = result['reports'];
+    final projected = {
+      ...result,
+      if (reports is List)
+        'reports': [for (final report in reports) _reportFields(report)],
+    };
     values.addAll(
-      toolResultFields(l10n, toolTaskStateValues(l10n, result), {
+      toolResultFields(l10n, toolTaskStateValues(l10n, projected), {
         'reports': l10n.timelineToolDetailReport,
         'report': l10n.timelineToolDetailReport,
         'timedOut': l10n.timelineToolDetailWaitTimedOut,
@@ -93,5 +99,22 @@ class WaitAgentToolItem extends StructuredTimelineToolAdapter {
       return [ToolDetailUnavailable(l10n.timelineToolNoSemanticContent)];
     }
     return values;
+  }
+
+  // Native reports arrive as inline ThreadMessages; ACP has its own summary.
+  // No resource or archived JSON is read to supply these fields.
+  static Object? _reportFields(Object? report) {
+    final payload = jsonObject(jsonObject(report)['payload']);
+    if (payload case {
+      'format': 'pl.studio.turn-report',
+      'version': 3,
+      'content': final String content,
+    }) {
+      if (decodeJsonObject(content)['message'] case final String message
+          when message.trim().isNotEmpty) {
+        return {'text': message};
+      }
+    }
+    return report;
   }
 }

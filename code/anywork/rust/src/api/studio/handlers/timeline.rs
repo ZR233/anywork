@@ -14,9 +14,9 @@ use crate::api::studio::{
         factory::BridgeObservationFactory,
     },
     types::{
-        BridgeBodyRef, BridgeBodyWindow, BridgeConversationEvent, BridgeError,
-        BridgeLiveStatusSnapshot, BridgeSessionDetailKind, BridgeSessionDetailWindow,
-        BridgeSessionMetaSnapshot, BridgeTimelinePatch, BridgeWorkGroupMember,
+        BridgeConversationEvent, BridgeError, BridgeLiveStatusSnapshot, BridgeResourceWindow,
+        BridgeSessionDetailKind, BridgeSessionDetailWindow, BridgeSessionMetaSnapshot,
+        BridgeTimelineItem, BridgeTimelinePatch, BridgeWorkGroupMemberPage, BridgeWorkMemberDetail,
     },
 };
 
@@ -103,6 +103,25 @@ pub async fn open_conversation_feed(
         .await
 }
 
+/// Reads a bounded window of a committed visible resource or an owned attachment.
+///
+/// Thread-scoped rather than feed-scoped, so a resource card may keep reading after its feed
+/// closes. Rust resolves visibility and decides text versus Base64; the bridge only forwards.
+pub async fn read_resource_window(
+    thread_id: String,
+    resource_id: String,
+    offset: u64,
+    max_bytes: u32,
+) -> Result<BridgeResourceWindow, BridgeError> {
+    let bridge = active_bridge().await?;
+    Ok(presentation::resource_window(
+        bridge
+            .studio
+            .read_resource_window(&thread_id, &resource_id, offset, max_bytes)
+            .await?,
+    ))
+}
+
 impl BridgeObservationFactory {
     pub(crate) async fn open_conversation(
         &self,
@@ -170,40 +189,56 @@ impl BridgeConversationFeed {
         &self,
         after_seq: Option<u64>,
         before_seq: Option<u64>,
-    ) -> Result<Vec<BridgeWorkGroupMember>, BridgeError> {
+        cursor: Option<String>,
+        limit: u32,
+    ) -> Result<BridgeWorkGroupMemberPage, BridgeError> {
         let resource = self.inner.get();
         resource
             .query(async {
-                Ok(resource
+                let page = resource
                     .feed
-                    .load_work_group_members(after_seq, before_seq)
-                    .await?
-                    .into_iter()
-                    .map(presentation::work_group_member)
-                    .collect())
+                    .load_work_group_members(after_seq, before_seq, cursor, limit)
+                    .await?;
+                Ok(BridgeWorkGroupMemberPage {
+                    members: page
+                        .members
+                        .into_iter()
+                        .map(presentation::work_member_head)
+                        .collect(),
+                    next: page.next,
+                })
             })
             .await
     }
 
-    pub async fn read_body_window(
+    pub async fn read_work_member_detail(
         &self,
-        reference: BridgeBodyRef,
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<BridgeBodyWindow, BridgeError> {
+        reference: String,
+        cursor: Option<String>,
+    ) -> Result<BridgeWorkMemberDetail, BridgeError> {
         let resource = self.inner.get();
         resource
             .query(async {
-                Ok(presentation::body_window(
+                Ok(presentation::work_member_detail(
                     resource
                         .feed
-                        .read_body_window(
-                            &presentation::runtime_body_ref(reference),
-                            offset,
-                            max_bytes,
-                        )
+                        .read_work_member_detail(reference, cursor)
                         .await?,
                 ))
+            })
+            .await
+    }
+
+    pub async fn read_boundary_detail(
+        &self,
+        event_id: String,
+    ) -> Result<BridgeTimelineItem, BridgeError> {
+        let resource = self.inner.get();
+        resource
+            .query(async {
+                Ok(presentation::timeline_item(
+                    resource.feed.read_boundary_detail(event_id).await?,
+                )?)
             })
             .await
     }

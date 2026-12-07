@@ -24,7 +24,6 @@ ThreadWorkspace emptyConversationWorkspace(String threadId) => ThreadWorkspace(
     contextTokens: 0,
     contextWindow: 1,
     totalTokens: 0,
-    costLabel: '',
     activeSkills: [],
     activeMcpServers: [],
     activeLspServers: [],
@@ -69,11 +68,7 @@ SessionUsageSummary emptySessionUsage() => SessionUsageSummary(
     legacyIncomplete: false,
     countsOverflowed: false,
   ),
-  pricing: SessionUsagePricing(
-    incomplete: false,
-    estimatedCosts: [],
-    estimatedCacheSavings: [],
-  ),
+  pricing: UsagePricingSummary.empty,
 );
 
 SessionMetaSnapshot sessionMetaForWorkspace(ThreadWorkspace workspace) =>
@@ -147,21 +142,29 @@ class TestConversationFeed implements ConversationFeedHandle {
     int limit = 50,
   }) async => TimelinePrependOlder(items: [], hasMoreOlder: false);
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
-  }) async => const [];
+    String? cursor,
+    int limit = 32,
+  }) async => WorkGroupMemberPage(members: const []);
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) async => throw UnsupportedError('No work member detail in this fixture');
+
+  @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) async =>
+      throw StateError('No deferred boundary fixture');
+
+  @override
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
-  }) async => BodyWindow(
-    offset: offset,
-    text: '',
-    totalBytes: reference.byteLength,
-    eof: true,
-  );
+  }) async => throw UnsupportedError('No resource window in this fixture');
   Future<SessionDetailWindow> Function({
     required SessionDetailKind kind,
     required int offset,
@@ -326,9 +329,7 @@ ConversationRuntimeUsage usageForRuntime(ThreadRuntimeView usage) =>
       inferenceCount: usage.inferenceCount,
       totalTokens: usage.totalTokens,
       cacheUsage: usage.cacheUsage,
-      estimatedCosts: usage.estimatedCosts,
-      estimatedCacheSavings: usage.estimatedCacheSavings,
-      hasUnpricedUsage: usage.hasUnpricedUsage,
+      costs: usage.costs,
       promptGeneration: usage.promptGeneration,
       promptCachePolicy: usage.promptCachePolicy,
       prefixChangedReason: null,

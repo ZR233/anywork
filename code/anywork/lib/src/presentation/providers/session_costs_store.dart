@@ -1,41 +1,36 @@
 import 'package:anywork_client/studio_client.dart'
-    show
-        CanonicalClockState,
-        DomainSyncPhase,
-        DomainSyncStatus,
-        SessionCostsStateView;
-import 'package:riverpod_annotation/riverpod_annotation.dart';
+    show CanonicalClockState, SessionCostsStore, SessionCostsStateView;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'client_provider.dart';
 import 'observe_client.dart';
+import 'use_client_resource.dart';
 
 export 'package:anywork_client/studio_client.dart' show CanonicalClockState;
 
-part 'session_costs_store.g.dart';
+final _sessionCostsDemandProvider = Provider.autoDispose
+    .family<SessionCostsStore, String>((ref, sessionId) {
+      final client = ref.watch(anyworkClientProvider);
+      useClientResource(
+        ref,
+        () => client.channels.acquireSessionCosts(sessionId),
+        owner: 'costs:$sessionId',
+      );
+      // Acquiring the topic installs its mirror before the first read.
+      return client.existingSessionCosts(sessionId)!;
+    });
 
-/// Riverpod owns this display observation; the Client owns the resource.
-@riverpod
-CanonicalClockState<SessionCostsStateView> sessionCostsStore(
+/// Mounted details share the demand while their read-only state is refreshed.
+final visibleSessionCostsProvider = Provider.autoDispose
+    .family<CanonicalClockState<SessionCostsStateView>, String>(
+      (ref, sessionId) =>
+          _observeCosts(ref, ref.watch(_sessionCostsDemandProvider(sessionId))),
+    );
+
+CanonicalClockState<SessionCostsStateView> _observeCosts(
   Ref ref,
-  String rootThreadId,
+  SessionCostsStore owner,
 ) {
-  final owner = ref
-      .read(anyworkClientProvider)
-      .existingSessionCosts(rootThreadId);
-  if (owner != null) {
-    return observeClient(ref, owner.source, (_) => ref.invalidateSelf());
-  }
-  final failure = observeClientDemand(
-    ref,
-    ownsFailure: (owner) =>
-        owner == 'costs:$rootThreadId' ||
-        owner.startsWith('selection-topics:') &&
-            owner.endsWith('/$rootThreadId'),
-  );
-  return CanonicalClockState<SessionCostsStateView>(
-    sync: DomainSyncStatus(
-      phase: failure == null ? DomainSyncPhase.idle : DomainSyncPhase.failed,
-      errorMessage: failure?.reason.toString(),
-    ),
-  );
+  if (owner.isRetired) return owner.state;
+  return observeClient(ref, owner.source, (_) => ref.invalidateSelf());
 }

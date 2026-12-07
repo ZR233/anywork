@@ -209,7 +209,7 @@ fn invalid_todo_list(message: &str) -> PureError {
 pub fn todo_update_tool_definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::json(
         TODO_UPDATE_TOOL_NAME,
-        TODO_UPDATE_TOOL_DESCRIPTION,
+        const { pl_agent_tool::checked_tool_description(TODO_UPDATE_TOOL_DESCRIPTION) },
         pl_agent_tool::typed::input_schema_for::<TodoListInput>(),
     )
     .expect("static tool definition")

@@ -7,7 +7,9 @@ import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../presentation/providers/client_provider.dart';
+import '../../shared/mcp_display_labels.dart';
 import '../../shared/studio_driver_keys.dart';
+import '../../shared/studio_messages.dart';
 import 'settings_common.dart';
 import 'settings_scope.dart';
 import 'settings_views.dart';
@@ -56,11 +58,6 @@ class _McpTabState extends ConsumerState<McpTab> {
   @override
   Widget build(BuildContext context) {
     final visible = ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
-    watchSettingsScope(
-      ref,
-      visible: visible,
-      kind: BridgeSettingsScopeKind.mcp,
-    );
     final mcp = ref.watch(settingsScopedMcpViewProvider(_selectedScope));
     final entries = mcp.entries;
     final diagnostics = mcp.diagnostics;
@@ -154,8 +151,9 @@ class _McpTabState extends ConsumerState<McpTab> {
                     ),
                   ],
                   children: [
-                    Text(
+                    StudioDiagnosticText(
                       '${diagnostic.code}: ${diagnostic.message}',
+                      copyable: true,
                       style: context.text.bodySmall?.copyWith(
                         color: context.colors.error,
                       ),
@@ -420,12 +418,12 @@ class _McpCatalogRow extends StatelessWidget {
             ),
             SettingsInfoPill(
               icon: Icons.layers_outlined,
-              label: _mcpSourceLabel(entry.effectiveSource),
+              label: mcpSourceLabel(entry.effectiveSource),
             ),
             if (entry.executionLocation case final location?)
               SettingsInfoPill(
                 icon: Icons.dns_outlined,
-                label: _mcpLocationLabel(location),
+                label: mcpLocationLabel(location),
               ),
           ],
         ),
@@ -441,9 +439,10 @@ class _McpCatalogRow extends StatelessWidget {
         ],
         if (entry.message case final message? when message.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Text(
+          StudioDiagnosticText(
             message,
-            key: StudioDriverKeys.mcpServerError(entry.id),
+            textKey: StudioDriverKeys.mcpServerError(entry.id),
+            copyable: hasError,
             style: context.text.bodySmall?.copyWith(
               color: hasError
                   ? context.colors.error
@@ -467,25 +466,6 @@ String _mcpConfigStatusLabel(
   McpConfigStatusKind.missingPrereq =>
     context.l10n.settingsMcpStateMissingCredential,
   McpConfigStatusKind.invalidDocument => context.l10n.settingsStateUnavailable,
-};
-
-String _mcpSourceLabel(McpEffectiveSource source) => switch (source) {
-  McpEffectiveSource.hostServer => 'host',
-  McpEffectiveSource.hostBuiltin => 'builtin',
-  McpEffectiveSource.inheritedHostServer => 'inherited',
-  McpEffectiveSource.inheritedHostBuiltin => 'inherited builtin',
-  McpEffectiveSource.sshOverrideServer => 'ssh override',
-  McpEffectiveSource.sshOverrideBuiltin => 'ssh builtin',
-  McpEffectiveSource.sshDisabledTombstone => 'ssh disabled',
-  McpEffectiveSource.invalidFile => 'invalid',
-};
-
-String _mcpLocationLabel(McpExecutionLocation location) => switch (location) {
-  HostLocalMcpExecutionLocation() => 'host-local',
-  HostRemoteStreamableHttpMcpExecutionLocation() => 'host-http',
-  SshRemoteMcpExecutionLocation(:final sshAlias) => 'ssh:$sshAlias',
-  SshRemoteStreamableHttpMcpExecutionLocation(:final sshAlias) =>
-    'ssh-http:$sshAlias',
 };
 
 class _McpCreateTomlDialog extends StatefulWidget {

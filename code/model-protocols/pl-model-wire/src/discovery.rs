@@ -24,6 +24,7 @@ pub struct DiscoveryPolicy {
     pub responses_effort: bool,
     pub media_send_order: MediaSendOrder,
     pub unknown_input: &'static [ModelModality],
+    pub send_client_version: bool,
 }
 
 impl DiscoveryPolicy {
@@ -32,6 +33,7 @@ impl DiscoveryPolicy {
         responses_effort: false,
         media_send_order: MediaSendOrder::RemoteUrlFirst,
         unknown_input: &[ModelModality::Text],
+        send_client_version: true,
     };
 }
 
@@ -257,6 +259,13 @@ fn normalize(
     let declared_price = pricing.is_some();
     if let Some(pricing) = pricing {
         model.extra.pricing = pricing;
+        model.extra.account_pricing_source = Some(crate::model::TariffSource {
+            kind: crate::model::TariffSourceKind::ProviderDiscovery,
+            reference: "provider model catalog".into(),
+            verified_at: 0,
+            service_tier: None,
+            version: None,
+        });
     } else if model
         .observation
         .as_ref()
@@ -607,6 +616,8 @@ fn minimal(
             default_temperature: None,
             max_output_tokens: None,
             pricing: ModelPricing::Unknown,
+            standard_tariff: None,
+            account_pricing_source: None,
             parameters: Vec::new(),
             effort_label: None,
             effort_wire: Default::default(),

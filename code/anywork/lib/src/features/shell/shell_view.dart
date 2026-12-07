@@ -10,7 +10,6 @@ import '../../presentation/providers/persistence_store.dart';
 import '../../presentation/providers/project_store.dart';
 import '../../presentation/providers/recovery_store.dart';
 import '../../presentation/providers/selection_store.dart';
-import '../../presentation/providers/session_costs_store.dart';
 import '../../presentation/providers/settings_store.dart';
 import '../../presentation/providers/account_domains.dart';
 import '../../presentation/providers/thread_directory_store.dart';
@@ -27,16 +26,10 @@ const shellEmptyRuntime = ThreadRuntimeView(
   contextTokens: 0,
   contextWindow: 0,
   totalTokens: 0,
-  costLabel: '',
   activeSkills: [],
   activeMcpServers: [],
   activeLspServers: [],
 );
-
-@riverpod
-SessionCostView? shellSessionCost(Ref ref, String rootThreadId) {
-  return ref.watch(sessionCostsStoreProvider(rootThreadId)).value?.cost;
-}
 
 /// 启动结果来自 Client；目录传输失败保留已有界面，选择没有 canonical 水位。
 class ShellStartupView {
@@ -161,25 +154,11 @@ String? sidebarSelectedRootThreadId(Ref ref) {
     selectionStoreProvider.select((state) => state.selectedThreadId),
   );
   if (selectedId == null) return null;
-  final identity = ref.watch(
-    threadMetadataStoreProvider(selectedId).select((state) {
-      final row = state.frame?.row;
-      return (sessionId: row?.sessionId, root: row?.isRootRow ?? false);
-    }),
-  );
-  if (identity.root) return selectedId;
-  if (identity.sessionId == null) return null;
   return ref.watch(
-    projectStoreProvider.select(
-      (state) => state.agents?.values
-          .where(
-            (agent) =>
-                agent.sessionId == identity.sessionId &&
-                agent.parentAgentId == null,
-          )
-          .firstOrNull
-          ?.threadId,
-    ),
+    threadMetadataStoreProvider(selectedId).select((state) {
+      final frame = state.frame;
+      return frame?.row?.isRootRow == true ? selectedId : frame?.rootThreadId;
+    }),
   );
 }
 
@@ -249,31 +228,24 @@ SidebarThreadView sidebarThreadView(Ref ref, String threadId) {
 HeaderView headerView(Ref ref) {
   final selection = ref.watch(selectionStoreProvider);
   final projects = ref.watch(projectStoreProvider);
-  final agents = projects.agents?.values ?? const <StudioAgentView>[];
   final selectedId = selection.selectedThreadId;
-  final selected = selectedId == null
+  final metadata = selectedId == null
       ? null
-      : ref.watch(threadMetadataStoreProvider(selectedId)).frame?.row;
-  final sessionId = selected?.sessionId;
-  final rootAgent = sessionId == null
-      ? null
-      : agents
-            .where(
-              (agent) =>
-                  agent.sessionId == sessionId && agent.parentAgentId == null,
-            )
-            .firstOrNull;
-  final root = selected == null
-      ? null
-      : selected.isRootRow
+      : ref.watch(threadMetadataStoreProvider(selectedId)).frame;
+  final selected = metadata?.row;
+  final rootThreadId = metadata?.rootThreadId;
+  final root = selected?.isRootRow == true
       ? selected
-      : rootAgent == null
+      : rootThreadId == null
       ? null
-      : ref.watch(threadMetadataStoreProvider(rootAgent.threadId)).frame?.row;
+      : ref.watch(threadMetadataStoreProvider(rootThreadId)).frame?.row;
   final workspaceId = root?.workspaceId ?? selection.selectedProjectId;
   final workspaceAgents = AgentDirectoryQueries.forSession(
     sessionId: root?.sessionId,
-    agents: agents,
+    agents: root == null
+        ? const []
+        : ref.watch(sessionAgentsProvider(root.sessionId))?.value?.values ??
+              const [],
   );
   final workspaceRows = [
     if (root != null && root.isRootRow) root,
@@ -299,9 +271,6 @@ HeaderView headerView(Ref ref) {
     agents: workspaceAgents,
     selectedThreadId: selection.selectedThreadId,
     runtime: runtime,
-    sessionCost: sessionId == null
-        ? null
-        : ref.watch(shellSessionCostProvider(sessionId)),
     pendingInteractions: pending,
   );
 }
@@ -319,31 +288,24 @@ AgentWorkspaceView? conversationWorkspace(
   if (!needsOpen) {
     session = ref.watch(threadSessionStoreProvider(threadId));
   }
-  final row = ref.watch(threadMetadataStoreProvider(threadId)).frame?.row;
+  final metadata = ref.watch(threadMetadataStoreProvider(threadId)).frame;
+  final row = metadata?.row;
   if (row == null) return null;
-  final agents =
-      ref.watch(projectStoreProvider).agents?.values ??
-      const <StudioAgentView>[];
-  final sessionId = row.sessionId;
-  final rootAgent = row.isRootRow
-      ? null
-      : agents
-            .where(
-              (agent) =>
-                  agent.sessionId == sessionId && agent.parentAgentId == null,
-            )
-            .firstOrNull;
+  final rootThreadId = metadata?.rootThreadId;
   final root = row.isRootRow
       ? row
-      : rootAgent == null
+      : rootThreadId == null
       ? null
-      : ref.watch(threadMetadataStoreProvider(rootAgent.threadId)).frame?.row;
+      : ref.watch(threadMetadataStoreProvider(rootThreadId)).frame?.row;
   if (root == null) return null;
   if (row.backend is! NativeAgentBackendView) {
     throw StateError(
       'Native workspace projection cannot consume an ACP session',
     );
   }
+  final agents =
+      ref.watch(sessionAgentsProvider(row.sessionId))?.value?.values ??
+      const <StudioAgentView>[];
   final settings = ref.watch(settingsStoreProvider);
   final canonical = settings.canonical;
   return AgentWorkspaceView(
@@ -370,7 +332,7 @@ AgentWorkspaceView? conversationWorkspace(
     modeModelRoutes: canonical?.modeModelRoutes ?? const [],
     roles: canonical?.roles ?? const [],
     agents: AgentDirectoryQueries.forSession(
-      sessionId: sessionId,
+      sessionId: row.sessionId,
       agents: agents,
     ),
   );
@@ -380,31 +342,21 @@ AgentWorkspaceView? conversationWorkspace(
 class PersistencePanelView {
   const PersistencePanelView({
     required this.snapshot,
-    required this.queue,
-    required this.connection,
     required this.selectedStorage,
-    required this.pressurePaused,
   });
 
   final PersistenceStateSnapshot snapshot;
-  final PersistenceQueueStateView? queue;
-  final ProductTopicConnectionStateView? connection;
   final ShellStorageFact? selectedStorage;
-  final bool pressurePaused;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is PersistencePanelView &&
           snapshot == other.snapshot &&
-          queue == other.queue &&
-          connection == other.connection &&
-          selectedStorage == other.selectedStorage &&
-          pressurePaused == other.pressurePaused;
+          selectedStorage == other.selectedStorage;
 
   @override
-  int get hashCode =>
-      Object.hash(snapshot, queue, connection, selectedStorage, pressurePaused);
+  int get hashCode => Object.hash(snapshot, selectedStorage);
 }
 
 class ShellStorageFact {
@@ -432,7 +384,9 @@ class ShellStorageFact {
 
 @riverpod
 PersistencePanelView persistencePanelView(Ref ref) {
-  final persistence = ref.watch(persistenceStoreProvider);
+  final snapshot = ref.watch(
+    persistenceStoreProvider.select((value) => value.persistence),
+  );
   final selection = ref.watch(selectionStoreProvider);
   ShellStorageFact? selectedStorage;
   final selectedId = selection.selectedThreadId;
@@ -449,15 +403,9 @@ PersistencePanelView persistencePanelView(Ref ref) {
       );
     }
   }
-  final queue = persistence.queue;
   return PersistencePanelView(
-    snapshot: persistence.persistence ?? const PersistenceStateSnapshot.ready(),
-    queue: queue,
-    connection: connectionFromSync(persistence.queueSync),
+    snapshot: snapshot ?? const PersistenceStateSnapshot.ready(),
     selectedStorage: selectedStorage,
-    pressurePaused:
-        queue?.queue.pressurePaused == true ||
-        selectedStorage?.storage.pressurePaused == true,
   );
 }
 

@@ -1,3 +1,4 @@
+use super::product_topic::BridgeSessionAgentsState;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -25,6 +26,7 @@ pub struct BridgeProductEventEnvelope {
 pub enum BridgeProductEventPayload {
     ProjectDirectoryChanged(BridgeProjectDirectoryState),
     AgentDirectoryChanged(BridgeAgentDirectoryState),
+    SessionAgentsChanged(BridgeSessionAgentsState),
     SettingsConfigStateChanged(Box<BridgeSettingsConfigStateSnapshot>),
     ModelCatalogStateChanged(Box<BridgeModelCatalogStateSnapshot>),
     RecoveryStateChanged(BridgeRecoveryStateSnapshot),

@@ -170,6 +170,10 @@ for raw in sys.stdin:
                 resp["result"]["structuredContent"] = {"count": 3, "empty": [], "optional": None}
             if mode == "structured_error":
                 resp["result"]["structuredContent"] = {"reason": "invalid remote input"}
+                resp["result"]["_meta"] = {"io.anywork/error": {
+                    "code": "invalid_argument", "path": "mode", "message": "invalid remote input",
+                    "suggestion": "Use a supported mode."
+                }}
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
         ready_marker = os.environ.get("MCP_READY_MARKER")

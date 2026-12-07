@@ -412,14 +412,9 @@ impl StudioThreadFactory {
     pub(crate) fn sync_agent_close_recovery(&self, record: &AgentCloseRecord) {
         let issue_id = format!("agent-close:{}", record.agent_id);
         let issue = crate::studio::store::agent_close::agent_close_recovery_issue(record);
-        self.services.recovery.update_if_current(
-            &issue_id,
-            issue,
-            || true,
-            |state| {
-                self.services.product_events.emit_recovery_state(state);
-            },
-        );
+        self.services
+            .recovery
+            .update_if_current(&issue_id, issue, || true);
     }
 
     /// Native worktree cleanup re-proves the same saved binding before touching Git.

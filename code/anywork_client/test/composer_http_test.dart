@@ -546,6 +546,9 @@ void main() {
   );
 
   for (final domain in AttachmentDomain.values) {
+    final expectedRun = domain == AttachmentDomain.host
+        ? AcpRunIdView(instance: BigInt.from(8), sequence: BigInt.from(12))
+        : null;
     test(
       'ACP HTTP submits sourceRefs and decodes the ${domain.name} location receipt',
       () async {
@@ -565,6 +568,14 @@ void main() {
               await utf8.decoder.bind(request).join(),
             ) as Map<String, dynamic>;
             expect(body['operationId'], 'acp-op');
+            if (expectedRun == null) {
+              expect(body, isNot(contains('expectedActiveRun')));
+            } else {
+              expect(body['expectedActiveRun'], {
+                'instance': 8,
+                'sequence': 12,
+              });
+            }
             expect(body['attachments'], [
               {'kind': 'sourceRef', 'sourceRef': 'opaque'},
             ]);
@@ -597,6 +608,7 @@ void main() {
         final receipt = await composer.submitComposer(
           AcpComposerRequest(
             operationId: 'acp-op',
+            expectedActiveRun: expectedRun,
             text: 'hello',
             attachments: [
               _bytes('one', [1]),

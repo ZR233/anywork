@@ -76,7 +76,6 @@ impl CommandOutputArchive for RawArchive {
         let bytes = std::fs::read(path).map_err(ToolError::new)?;
         ResourceReference::new(
             path.to_string_lossy().into_owned(),
-            any_agent::context::content_hash(&bytes),
             bytes.len() as u64,
             "application/octet-stream".into(),
         )

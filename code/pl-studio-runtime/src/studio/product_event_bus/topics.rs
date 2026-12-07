@@ -56,53 +56,6 @@ impl ProductPublication {
     }
 }
 
-/// A receiver over the shared publication buffer. Value consumers materialize on delivery.
-pub(in crate::studio) struct ProductEventReceiver {
-    receiver: broadcast::Receiver<ProductPublication>,
-}
-
-impl ProductEventReceiver {
-    pub(super) fn new(receiver: broadcast::Receiver<ProductPublication>) -> Self {
-        Self { receiver }
-    }
-
-    pub(in crate::studio) async fn recv(
-        &mut self,
-    ) -> Result<StudioProductEventEnvelope, ProductTopicRecvError> {
-        let publication = self.recv_publication().await?;
-        Ok(publication.materialize())
-    }
-
-    /// Catalog refresh uses directory changes as wakes and reads the other event kinds by value.
-    pub(in crate::studio) async fn recv_catalog_change(
-        &mut self,
-    ) -> Result<Option<StudioProductEventKind>, ProductTopicRecvError> {
-        Ok(match self.recv_publication().await? {
-            ProductPublication::Value(event) => Some(Arc::unwrap_or_clone(event).kind),
-            ProductPublication::AgentDirectory { .. } => None,
-        })
-    }
-
-    pub(super) async fn recv_publication(
-        &mut self,
-    ) -> Result<ProductPublication, ProductTopicRecvError> {
-        self.receiver.recv().await
-    }
-
-    pub(in crate::studio) fn try_recv(
-        &mut self,
-    ) -> Result<StudioProductEventEnvelope, ProductTopicTryRecvError> {
-        self.try_recv_publication()
-            .map(ProductPublication::materialize)
-    }
-
-    pub(super) fn try_recv_publication(
-        &mut self,
-    ) -> Result<ProductPublication, ProductTopicTryRecvError> {
-        self.receiver.try_recv()
-    }
-}
-
 pub use tokio::sync::broadcast::error::{
     RecvError as ProductTopicRecvError, TryRecvError as ProductTopicTryRecvError,
 };
@@ -112,12 +65,12 @@ pub(super) const TOPIC_CHANNEL_CAPACITY: usize = 256;
 
 /// 代次保护的 sender 表。旧凭证只能回收自己登记的那一代。
 #[derive(Debug)]
-pub(in crate::studio::product_event_bus) struct TopicMap<S, K = StudioProductTopic> {
+pub(in crate::studio) struct TopicMap<S, K = StudioProductTopic> {
     entries: BTreeMap<K, TopicEntry<S>>,
     generation: u64,
 }
 
-pub(in crate::studio::product_event_bus) struct TopicLease<K> {
+pub(in crate::studio) struct TopicLease<K> {
     key: K,
     generation: u64,
 }
@@ -129,9 +82,7 @@ impl<K> TopicLease<K> {
     }
 }
 
-pub(in crate::studio::product_event_bus) trait TopicSender:
-    Sized
-{
+pub(in crate::studio) trait TopicSender: Sized {
     type Receiver;
     fn open() -> Self;
     fn receiver_count(&self) -> usize;
@@ -184,10 +135,7 @@ where
     K: Clone + Ord,
     S: TopicSender,
 {
-    pub(in crate::studio::product_event_bus) fn subscribe(
-        &mut self,
-        key: K,
-    ) -> (S::Receiver, TopicLease<K>) {
+    pub(in crate::studio) fn subscribe(&mut self, key: K) -> (S::Receiver, TopicLease<K>) {
         if !self.entries.contains_key(&key) {
             let generation = self.next_generation();
             self.entries.insert(
@@ -204,7 +152,7 @@ where
         (receiver, TopicLease { key, generation })
     }
 
-    pub(in crate::studio::product_event_bus) fn reclaim(&mut self, lease: &TopicLease<K>) {
+    pub(in crate::studio) fn reclaim(&mut self, lease: &TopicLease<K>) {
         if self.entries.get(&lease.key).is_some_and(|entry| {
             entry.generation == lease.generation && entry.sender.receiver_count() == 0
         }) {
@@ -213,7 +161,7 @@ where
     }
 
     #[cfg(test)]
-    pub(in crate::studio::product_event_bus) fn len(&self) -> usize {
+    pub(in crate::studio) fn len(&self) -> usize {
         self.entries.len()
     }
 
@@ -240,7 +188,7 @@ where
 
 impl<K: Ord> TopicMap<watch::Sender<()>, K> {
     /// 没有接收者时回收空通道；否则只发布最新唤醒，不积压业务值。
-    pub(in crate::studio::product_event_bus) fn wake<Q>(&mut self, key: &Q)
+    pub(in crate::studio) fn wake<Q>(&mut self, key: &Q)
     where
         K: std::borrow::Borrow<Q>,
         Q: Ord + ?Sized,
@@ -266,7 +214,7 @@ impl<K: Ord> TopicMap<watch::Sender<()>, K> {
 /// 取消一次 [`Self::recv`] 等待不会释放凭证，也不会消费尚未交付的事件。
 /// 通道没有 durable replay；重新订阅后须读取当前领域基线。
 pub struct ProductTopicReceiver {
-    receiver: Option<ProductEventReceiver>,
+    receiver: Option<broadcast::Receiver<ProductPublication>>,
     registration: TopicLease<StudioProductTopic>,
     registry: Weak<Mutex<TopicChannels>>,
 }
@@ -279,6 +227,7 @@ impl ProductTopicReceiver {
             .expect("live product topic registration")
             .recv()
             .await
+            .map(ProductPublication::materialize)
     }
 
     /// 不等待地领取下一条事件；空缓冲、关闭和滞后分别返回原始 Tokio 错误。
@@ -287,6 +236,7 @@ impl ProductTopicReceiver {
             .as_mut()
             .expect("live product topic registration")
             .try_recv()
+            .map(ProductPublication::materialize)
     }
 
     #[cfg(test)]
@@ -296,7 +246,7 @@ impl ProductTopicReceiver {
         self.receiver
             .as_mut()
             .expect("live product topic registration")
-            .try_recv_publication()
+            .try_recv()
     }
 }
 
@@ -406,7 +356,7 @@ impl TopicChannels {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (receiver, registration) = channels.channels.subscribe(topic.clone());
         ProductTopicReceiver {
-            receiver: Some(ProductEventReceiver::new(receiver)),
+            receiver: Some(receiver),
             registration,
             registry: Arc::downgrade(registry),
         }
@@ -441,6 +391,11 @@ impl TopicChannels {
 
     /// A query dependency can change without a Thread row delta.
     pub(super) fn notify(&mut self, topic: &StudioProductTopic) {
+        if *topic == StudioProductTopic::ThreadDirectory {
+            tracing::trace!(target: "studio_directory_profile",
+                observers = self.signals.sender(topic).map_or(0, watch::Sender::receiver_count),
+                "directory invalidation published");
+        }
         self.signals.wake(topic);
     }
 }

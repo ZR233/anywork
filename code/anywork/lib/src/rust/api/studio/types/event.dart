@@ -6,8 +6,10 @@
 import '../../../frb_generated.dart';
 import 'acp.dart';
 import 'agent_profile.dart';
+import 'billing.dart';
 import 'bots.dart';
 import 'chatgpt_auth.dart';
+import 'cost.dart';
 import 'delegation.dart';
 import 'mcp.dart';
 
@@ -70,6 +72,9 @@ sealed class BridgeProductEventPayload with _$BridgeProductEventPayload {
   const factory BridgeProductEventPayload.agentDirectoryChanged(
     BridgeAgentDirectoryState field0,
   ) = BridgeProductEventPayload_AgentDirectoryChanged;
+  const factory BridgeProductEventPayload.sessionAgentsChanged(
+    BridgeSessionAgentsState field0,
+  ) = BridgeProductEventPayload_SessionAgentsChanged;
   const factory BridgeProductEventPayload.settingsConfigStateChanged(
     BridgeSettingsConfigStateSnapshot field0,
   ) = BridgeProductEventPayload_SettingsConfigStateChanged;

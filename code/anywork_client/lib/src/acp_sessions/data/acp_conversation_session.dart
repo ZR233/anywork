@@ -112,7 +112,7 @@ final class AcpConversationUpdateItem extends AcpConversationContentItem {
 typedef AcpConversationUsage = ({
   BigInt used,
   BigInt size,
-  ({double amount, String currency})? cost,
+  ({String amount, String currency})? cost,
 });
 
 final class AcpConversationState {
@@ -187,7 +187,7 @@ final class AcpConversationState {
   final List<String> activeSkills;
   final AcpConversationUsage? latestUsage;
   final BigInt? previousContextUsed;
-  final ({double amount, String currency})? latestCost;
+  final ({String amount, String currency})? latestCost;
   final AcpTextPerformanceView? textPerformance;
 
   final bool metricsLive;
@@ -230,8 +230,7 @@ final class AcpConversationSession {
        _previousCompleted = previousCompleted,
        _previousHistory = previousHistory,
        _history = switch (intent) {
-         AcpNewIntentView() ||
-         AcpDraftIntentView() => AcpConversationHistory.newSession,
+         AcpNewIntentView() => AcpConversationHistory.newSession,
          AcpLoadIntentView() => AcpConversationHistory.loadReplay,
          AcpResumeIntentView() => AcpConversationHistory.resumedWithoutHistory,
          AcpRecoverIntentView() => AcpConversationHistory.incomplete,
@@ -277,7 +276,8 @@ final class AcpConversationSession {
   bool _ready = false;
   bool _openPending = true;
   bool _configPending = false;
-  bool _sendPending = false;
+  _AcpPendingSend? _pendingSend;
+  bool get _sendPending => _pendingSend != null;
   AcpRunIdView? _activeRun;
   // The ordered stream may still be delivering a host prompt's updates after
   // the receipt for a later user prompt has arrived.
@@ -305,7 +305,7 @@ final class AcpConversationSession {
   AcpConversationUsage? _latestUsage;
   bool _usageFromAccepted = false;
   BigInt? _previousContextUsed;
-  ({double amount, String currency})? _latestCost;
+  ({String amount, String currency})? _latestCost;
   AcpTextPerformanceView? _textPerformance;
   AcpRunIdView? _textPerformanceRun;
   bool _metricsLive = false;
@@ -610,8 +610,11 @@ final class AcpConversationSession {
           _lastStopReasonRaw = value.stopReason.name;
           _snapshotUpdatedAt = DateTime.now().toUtc();
         }
-        // A host prompt can finish while a separate user send awaits admission.
-        if (!isHostPrompt) _sendPending = false;
+        // A completion may be for the old run being replaced. Only the
+        // composer's own receipt or failure settles that submission.
+        if (!isHostPrompt && _pendingSend == _AcpPendingSend.prompt) {
+          _pendingSend = null;
+        }
         _activeRun = null;
         _permissions = const [];
       case AcpWorkflowStateUpdatedEventView(:final state):
@@ -919,10 +922,7 @@ final class AcpConversationSession {
     final target = _requireTarget();
     final existing = _composerOperations[operationId];
     if (existing != null) return existing.result.future;
-    if (_configPending ||
-        _configError != null ||
-        _sendPending ||
-        _activeRun != null) {
+    if (_configPending || _configError != null || _sendPending) {
       throw AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.busy,
         message: 'ACP session is busy',
@@ -933,11 +933,12 @@ final class AcpConversationSession {
       operationId: operationId,
       text: text,
       attachments: attachments,
+      expectedActiveRun: _activeRun,
     );
     final operation = _ComposerPresentation(request);
     // Both ownership and the shared completion exist before publication can reenter.
     _composerOperations[operationId] = operation;
-    _sendPending = true;
+    _pendingSend = _AcpPendingSend.composer;
     final generation = ++_sendGeneration;
     _refreshComposer(operation);
     unawaited(_dispatchComposer(request, operation, generation));
@@ -981,7 +982,7 @@ final class AcpConversationSession {
       if (!_disposing && _target == target) {
         _refreshComposer(operation);
         if (generation == _sendGeneration) {
-          _sendPending = false;
+          _pendingSend = null;
           if (_canActivateRun(receipt.run)) {
             if (_activeRun != null && _activeRun != receipt.run) {
               _permissions = const [];
@@ -1016,7 +1017,7 @@ final class AcpConversationSession {
       }
       if (!_disposing && _target == target) {
         if (generation == _sendGeneration) {
-          _sendPending = false;
+          _pendingSend = null;
           _error = failure;
         }
         _publish();
@@ -1052,14 +1053,14 @@ final class AcpConversationSession {
       }
     }
     final generation = ++_sendGeneration;
-    _sendPending = true;
+    _pendingSend = _AcpPendingSend.prompt;
     _publish();
     try {
       final run = await _client.prompt(
         AcpPromptRequestView(target: target, content: content),
       );
       if (!_disposing && generation == _sendGeneration) {
-        _sendPending = false;
+        _pendingSend = null;
         if (_canActivateRun(run)) {
           if (_activeRun != null && _activeRun != run) _permissions = const [];
           _activeRun = run;
@@ -1069,7 +1070,7 @@ final class AcpConversationSession {
       return run;
     } catch (error) {
       if (!_disposing && generation == _sendGeneration) {
-        _sendPending = false;
+        _pendingSend = null;
         _error = error;
         _publish();
       }
@@ -1301,6 +1302,8 @@ final class AcpConversationSession {
     }
   }
 }
+
+enum _AcpPendingSend { prompt, composer }
 
 final class _ComposerPresentation {
   _ComposerPresentation(AcpComposerRequest request)

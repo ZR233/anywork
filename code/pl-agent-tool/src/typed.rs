@@ -103,7 +103,8 @@ pub struct JsonAdapter<T: TypedTool, I = String> {
 pub fn prepare_json<T: TypedTool>() -> Result<PreparedJson<T>, DefinitionError> {
     let schema = input_schema_for::<T::Args>();
 
-    let definition = ToolDefinition::json(T::NAME, T::DESCRIPTION, schema)?;
+    let description = const { crate::checked_tool_description(T::DESCRIPTION) };
+    let definition = ToolDefinition::json(T::NAME, description, schema)?;
 
     Ok(PreparedJson {
         definition,
@@ -176,12 +177,17 @@ pub enum ArgumentError {
     ///
     /// This variant exists for host extractors such as opaque payload
     /// readers; this library itself does not know any payload format.
-    #[error("unsupported tool payload {format:?} version {version}")]
+    #[error(
+        "unsupported tool payload {format:?} version {version}; expected {expected_format:?} version {expected_version}"
+    )]
     UnsupportedPayload {
         /// The rejected payload format identifier.
         format: String,
         /// The rejected payload version.
         version: u32,
+        /// Format and version required by the selected tool declaration.
+        expected_format: String,
+        expected_version: u32,
     },
 
     /// The input is not valid JSON for the argument type at the given path.
@@ -198,6 +204,13 @@ pub enum ArgumentError {
     Trailing {
         #[source]
         source: JsonError,
+    },
+    /// Semantically invalid arguments after decoding or reading source text.
+    #[error("{source}")]
+    Validation {
+        path: Option<String>,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
     },
 }
 
@@ -231,19 +244,24 @@ where
 pub fn decode_json<T: DeserializeOwned>(raw: &str) -> Result<T, ArgumentError> {
     let mut deserializer = serde_json::Deserializer::from_str(raw);
 
-    let args = serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
-        let path = error.path().to_string();
-        ArgumentError::Decode {
-            path,
-            source: error.into_inner(),
-        }
-    })?;
+    let args = decode_with_path(&mut deserializer)
+        .map_err(|(path, source)| ArgumentError::Decode { path, source })?;
 
     deserializer
         .end()
         .map_err(|source| ArgumentError::Trailing { source })?;
 
     Ok(args)
+}
+
+/// Decodes a Serde value and retains the failing field path across formats.
+pub fn decode_with_path<'de, T, D>(deserializer: D) -> Result<T, (String, D::Error)>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    serde_path_to_error::deserialize(deserializer)
+        .map_err(|error| (error.path().to_string(), error.into_inner()))
 }
 
 impl<T, I> Tool for JsonAdapter<T, I>

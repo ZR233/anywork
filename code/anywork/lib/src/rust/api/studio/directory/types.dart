@@ -20,6 +20,7 @@ class BridgeThreadDirectoryFrame {
   final BridgeThreadDirectoryWindow window;
   final BridgeResourceStamp stamp;
   final List<String> threadIds;
+  final List<String> workspaceIds;
   final String? nextCursor;
 
   const BridgeThreadDirectoryFrame({
@@ -27,6 +28,7 @@ class BridgeThreadDirectoryFrame {
     required this.window,
     required this.stamp,
     required this.threadIds,
+    required this.workspaceIds,
     this.nextCursor,
   });
 
@@ -36,6 +38,7 @@ class BridgeThreadDirectoryFrame {
       window.hashCode ^
       stamp.hashCode ^
       threadIds.hashCode ^
+      workspaceIds.hashCode ^
       nextCursor.hashCode;
 
   @override
@@ -47,6 +50,7 @@ class BridgeThreadDirectoryFrame {
           window == other.window &&
           stamp == other.stamp &&
           threadIds == other.threadIds &&
+          workspaceIds == other.workspaceIds &&
           nextCursor == other.nextCursor;
 }
 
@@ -57,6 +61,8 @@ class BridgeThreadDirectoryQuery {
   final BridgeThreadDirectoryFilter filter;
   final List<String>? threadIds;
   final List<String> excludedThreadIds;
+  final bool groupByWorkspace;
+  final List<String> pinnedWorkspaceIds;
 
   const BridgeThreadDirectoryQuery({
     this.workspaceId,
@@ -65,6 +71,8 @@ class BridgeThreadDirectoryQuery {
     required this.filter,
     this.threadIds,
     required this.excludedThreadIds,
+    required this.groupByWorkspace,
+    required this.pinnedWorkspaceIds,
   });
 
   @override
@@ -74,7 +82,9 @@ class BridgeThreadDirectoryQuery {
       archived.hashCode ^
       filter.hashCode ^
       threadIds.hashCode ^
-      excludedThreadIds.hashCode;
+      excludedThreadIds.hashCode ^
+      groupByWorkspace.hashCode ^
+      pinnedWorkspaceIds.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -86,7 +96,9 @@ class BridgeThreadDirectoryQuery {
           archived == other.archived &&
           filter == other.filter &&
           threadIds == other.threadIds &&
-          excludedThreadIds == other.excludedThreadIds;
+          excludedThreadIds == other.excludedThreadIds &&
+          groupByWorkspace == other.groupByWorkspace &&
+          pinnedWorkspaceIds == other.pinnedWorkspaceIds;
 }
 
 class BridgeThreadDirectoryWindow {
@@ -111,15 +123,18 @@ class BridgeThreadMetadataFrame {
   final String threadId;
   final BridgeResourceStamp stamp;
   final BridgeSessionDirectoryRow? row;
+  final String? rootThreadId;
 
   const BridgeThreadMetadataFrame({
     required this.threadId,
     required this.stamp,
     this.row,
+    this.rootThreadId,
   });
 
   @override
-  int get hashCode => threadId.hashCode ^ stamp.hashCode ^ row.hashCode;
+  int get hashCode =>
+      threadId.hashCode ^ stamp.hashCode ^ row.hashCode ^ rootThreadId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -128,5 +143,6 @@ class BridgeThreadMetadataFrame {
           runtimeType == other.runtimeType &&
           threadId == other.threadId &&
           stamp == other.stamp &&
-          row == other.row;
+          row == other.row &&
+          rootThreadId == other.rootThreadId;
 }

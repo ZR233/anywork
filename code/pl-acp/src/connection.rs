@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{Agent, ByteStreams, Client};
+use agent_client_protocol::v1::{ConnectionTo, Dispatch, Responder};
+use agent_client_protocol::{Agent, ByteStreams, Client, Handled};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use tokio_util::sync::CancellationToken;
@@ -172,6 +172,9 @@ impl Connection {
             drop(members);
             owner.setup(result);
         } else {
+            if let Ok(response) = &result {
+                owner.observe_late_open(response);
+            }
             drop(owner);
             drop(members);
             if let Ok(response) = result
@@ -249,9 +252,28 @@ impl Driver {
         let shared = self.connection.clone();
         let updates = shared.clone();
         let permissions = shared.clone();
+        let responses = shared.clone();
         let outcome = self.result.clone();
         let sdk = Client
             .v1()
+            .on_receive_dispatch(
+                async move |message: Dispatch, _: ConnectionTo<Agent>| {
+                    let Dispatch::Response(result, router) = message else {
+                        return Ok(Handled::No { message, retry: false });
+                    };
+                    if let Err(error) = &result
+                        && router.method() == "session/new"
+                    {
+                        let members = responses.members.lock().expect("ACP members poisoned");
+                        for member in members.values() {
+                            lock(member).observe_open_rejection(router.raw_id(), error);
+                        }
+                    }
+                    router.route_with_result(result)?;
+                    Ok(Handled::Yes)
+                },
+                agent_client_protocol::on_receive_dispatch!(),
+            )
             .on_receive_notification(
                 async move |notification: SessionNotification, _: ConnectionTo<Agent>| {
                     if !updates.is_closed()

@@ -25,13 +25,12 @@ use pl_studio_runtime::history::HistoryReader;
 use pl_studio_runtime::{
     StudioError, StudioErrorCode, StudioErrorReason,
     history::{
-        HistoryAccountingHead, HistoryBodyPage, HistoryBodyWindow, HistoryBusinessPage, HistoryCut,
-        HistoryDemand, HistoryEventBodyRef, HistoryEventRecord, HistoryEventsPage,
-        HistoryEventsQuery, HistoryTimelinePage, HistoryWorkRangePage,
+        HistoryAccountingHead, HistoryBusinessPage, HistoryCut, HistoryDemand, HistoryEventRecord,
+        HistoryEventsPage, HistoryEventsQuery, HistoryTimelinePage, HistoryWorkRangePage,
     },
     timeline::{
-        BodyRef, BodyWindow, ConversationFeed, LiveStatusSnapshot, SessionDetailKind,
-        SessionDetailWindow, SessionMetaSnapshot, TimelinePatch, WorkGroupMember,
+        ConversationFeed, LiveStatusSnapshot, SessionDetailKind, SessionDetailWindow,
+        SessionMetaSnapshot, TimelinePatch, WorkGroupMemberPage, WorkMemberDetail, WorkMemberRef,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -720,24 +719,6 @@ pub(crate) struct HistoryEventRequest {
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct HistoryBodiesRequest {
-    event_id: String,
-    cursor: Option<String>,
-    #[schema(value_type = Object)]
-    demand: HistoryDemand,
-}
-
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct HistoryBodyRequest {
-    #[schema(value_type = Object)]
-    reference: HistoryEventBodyRef,
-    offset: u64,
-    max_bytes: u32,
-}
-
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HistoryCutRequest {
     #[schema(value_type = Object)]
     cut: HistoryCut,
@@ -881,87 +862,64 @@ pub(crate) async fn event(
     ))
 }
 
-#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/history/bodies",
-    operation_id = "thread.listHistoryBodies",
-    params(("thread_id" = String, Path), ("X-Anywork-Conversation" = String, Header)),
-    request_body = HistoryBodiesRequest,
-    responses(StudioApiErrors, (status = 200, body = Object)))]
-pub(crate) async fn bodies(
-    State(state): State<AppState>,
-    Path(thread_id): Path<String>,
-    headers: HeaderMap,
-    ApiJson(request): ApiJson<HistoryBodiesRequest>,
-) -> Result<Json<HistoryBodyPage>, ApiError> {
-    let lease = state
-        .timelines
-        .borrow(&thread_id, &headers, &state.shutdown)?;
-    Ok(Json(
-        lease
-            .history()?
-            .list_bodies(request.event_id, request.cursor, request.demand)
-            .await?,
-    ))
+// The old conversation-history cost rows contain unclassified f64 totals. The
+// committed ledger endpoints provide the current, typed monetary read instead.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ThreadHistoryAccounting {
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    cached_prompt_tokens: u64,
+    cache_write_tokens: u64,
+    reasoning_tokens: u64,
+    inference_count: u64,
+    total_tokens: u64,
+    #[schema(value_type = Object)]
+    cache_usage: pl_studio_runtime::CacheUsageSummary,
+    has_incomplete_usage: bool,
+    updated_at: i64,
+    detail_event_id: Option<String>,
 }
 
-#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/history/body",
-    operation_id = "thread.readHistoryBody",
-    params(("thread_id" = String, Path), ("X-Anywork-Conversation" = String, Header)),
-    request_body = HistoryBodyRequest,
-    responses(StudioApiErrors, (status = 200, body = Object)))]
-pub(crate) async fn body(
-    State(state): State<AppState>,
-    Path(thread_id): Path<String>,
-    headers: HeaderMap,
-    ApiJson(request): ApiJson<HistoryBodyRequest>,
-) -> Result<Json<HistoryBodyWindow>, ApiError> {
-    let lease = state
-        .timelines
-        .borrow(&thread_id, &headers, &state.shutdown)?;
-    Ok(Json(
-        lease
-            .history()?
-            .read_body(request.reference, request.offset, request.max_bytes)
-            .await?,
-    ))
-}
-
-#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/history/costs",
-    operation_id = "thread.readHistoryCosts",
-    params(("thread_id" = String, Path), ("X-Anywork-Conversation" = String, Header)),
-    request_body = HistoryPageRequest,
-    responses(StudioApiErrors, (status = 200, body = Object)))]
-pub(crate) async fn costs(
-    State(state): State<AppState>,
-    Path(thread_id): Path<String>,
-    headers: HeaderMap,
-    ApiJson(request): ApiJson<HistoryPageRequest>,
-) -> Result<Json<HistoryBusinessPage>, ApiError> {
-    let lease = state
-        .timelines
-        .borrow(&thread_id, &headers, &state.shutdown)?;
-    Ok(Json(
-        lease
-            .history()?
-            .costs_page(request.cut, request.cursor, request.demand)
-            .await?,
-    ))
+impl From<HistoryAccountingHead> for ThreadHistoryAccounting {
+    fn from(head: HistoryAccountingHead) -> Self {
+        Self {
+            prompt_tokens: head.prompt_tokens,
+            completion_tokens: head.completion_tokens,
+            cached_prompt_tokens: head.cached_prompt_tokens,
+            cache_write_tokens: head.cache_write_tokens,
+            reasoning_tokens: head.reasoning_tokens,
+            inference_count: head.inference_count,
+            total_tokens: head.total_tokens,
+            cache_usage: head.cache_usage,
+            has_incomplete_usage: head.has_incomplete_usage,
+            updated_at: head.updated_at,
+            detail_event_id: head.detail_event_id,
+        }
+    }
 }
 
 #[utoipa::path(post, path = "/api/v1/threads/{thread_id}/history/accounting",
     operation_id = "thread.readHistoryAccounting",
     params(("thread_id" = String, Path), ("X-Anywork-Conversation" = String, Header)),
     request_body = HistoryAccountingRequest,
-    responses(StudioApiErrors, (status = 200, body = Object)))]
+    responses(StudioApiErrors, (status = 200, body = Option<ThreadHistoryAccounting>)))]
 pub(crate) async fn accounting(
     State(state): State<AppState>,
     Path(thread_id): Path<String>,
     headers: HeaderMap,
     ApiJson(request): ApiJson<HistoryAccountingRequest>,
-) -> Result<Json<Option<HistoryAccountingHead>>, ApiError> {
+) -> Result<Json<Option<ThreadHistoryAccounting>>, ApiError> {
     let lease = state
         .timelines
         .borrow(&thread_id, &headers, &state.shutdown)?;
-    Ok(Json(lease.history()?.accounting(request.cut).await?))
+    Ok(Json(
+        lease
+            .history()?
+            .accounting(request.cut)
+            .await?
+            .map(ThreadHistoryAccounting::from),
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/threads/{thread_id}/history/changed",
@@ -1035,13 +993,23 @@ pub(crate) struct FeedOlderRequest {
 pub(crate) struct FeedWorkGroupRequest {
     after_seq: Option<u64>,
     before_seq: Option<u64>,
+    cursor: Option<String>,
+    limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct FeedBodyRequest {
-    #[schema(value_type = Object)]
-    reference: BodyRef,
+pub(crate) struct FeedWorkMemberRequest {
+    #[schema(value_type = String)]
+    reference: WorkMemberRef,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ResourceWindowRequest {
+    resource_id: String,
     offset: u64,
     max_bytes: u32,
 }
@@ -1139,42 +1107,109 @@ pub(crate) async fn feed_older(
     operation_id = "thread.loadFeedWorkGroup",
     params(("thread_id" = String, Path), ("feed_id" = String, Path)),
     request_body = FeedWorkGroupRequest,
-    responses(StudioApiErrors, (status = 200, body = Vec<Object>)))]
+    responses(StudioApiErrors, (status = 200, body = Object)))]
 pub(crate) async fn feed_work_group(
     State(state): State<AppState>,
     Path((thread_id, feed_id)): Path<(String, String)>,
     ApiJson(request): ApiJson<FeedWorkGroupRequest>,
-) -> Result<Json<Vec<WorkGroupMember>>, ApiError> {
+) -> Result<Json<WorkGroupMemberPage>, ApiError> {
     let lease = state
         .timelines
         .borrow_by_id(&thread_id, &feed_id, &state.shutdown)?;
     Ok(Json(
         lease
             .feed()?
-            .load_work_group_members(request.after_seq, request.before_seq)
+            .load_work_group_members(
+                request.after_seq,
+                request.before_seq,
+                request.cursor,
+                request.limit.unwrap_or(32),
+            )
             .await?,
     ))
 }
 
-#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/body",
-    operation_id = "thread.readFeedBody",
+#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/work-member",
+    operation_id = "thread.readFeedWorkMember",
     params(("thread_id" = String, Path), ("feed_id" = String, Path)),
-    request_body = FeedBodyRequest,
+    request_body = FeedWorkMemberRequest,
     responses(StudioApiErrors, (status = 200, body = Object)))]
-pub(crate) async fn feed_body(
+pub(crate) async fn feed_work_member(
     State(state): State<AppState>,
     Path((thread_id, feed_id)): Path<(String, String)>,
-    ApiJson(request): ApiJson<FeedBodyRequest>,
-) -> Result<Json<BodyWindow>, ApiError> {
+    ApiJson(request): ApiJson<FeedWorkMemberRequest>,
+) -> Result<Json<WorkMemberDetail>, ApiError> {
     let lease = state
         .timelines
         .borrow_by_id(&thread_id, &feed_id, &state.shutdown)?;
     Ok(Json(
         lease
             .feed()?
-            .read_body_window(&request.reference, request.offset, request.max_bytes)
+            .read_work_member_detail(request.reference, request.cursor)
             .await?,
     ))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FeedBoundaryDetailRequest {
+    event_id: String,
+}
+
+#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/boundary-detail",
+    operation_id = "thread.readFeedBoundaryDetail",
+    params(("thread_id" = String, Path), ("feed_id" = String, Path)),
+    request_body = FeedBoundaryDetailRequest,
+    responses(StudioApiErrors, (status = 200, body = Object)))]
+pub(crate) async fn feed_boundary_detail(
+    State(state): State<AppState>,
+    Path((thread_id, feed_id)): Path<(String, String)>,
+    ApiJson(request): ApiJson<FeedBoundaryDetailRequest>,
+) -> Result<Json<pl_studio_runtime::TimelineItem>, ApiError> {
+    let lease = state
+        .timelines
+        .borrow_by_id(&thread_id, &feed_id, &state.shutdown)?;
+    Ok(Json(
+        lease.feed()?.read_boundary_detail(request.event_id).await?,
+    ))
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ResourceWindowResponse {
+    offset: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes_base64: Option<String>,
+    total_bytes: u64,
+    eof: bool,
+}
+
+#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/resource-window",
+    operation_id = "thread.readFeedResourceWindow",
+    params(("thread_id" = String, Path), ("feed_id" = String, Path)),
+    request_body = ResourceWindowRequest,
+    responses(StudioApiErrors, (status = 200, body = ResourceWindowResponse)))]
+pub(crate) async fn read_resource_window(
+    State(state): State<AppState>,
+    Path((thread_id, feed_id)): Path<(String, String)>,
+    ApiJson(request): ApiJson<ResourceWindowRequest>,
+) -> Result<Json<ResourceWindowResponse>, ApiError> {
+    let lease = state
+        .timelines
+        .borrow_by_id(&thread_id, &feed_id, &state.shutdown)?;
+    let window = lease
+        .feed()?
+        .read_resource_window(&request.resource_id, request.offset, request.max_bytes)
+        .await?;
+    Ok(Json(ResourceWindowResponse {
+        offset: window.offset,
+        text: window.text,
+        bytes_base64: window.bytes_base64,
+        total_bytes: window.total_bytes,
+        eof: window.eof,
+    }))
 }
 
 #[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/detail",
@@ -1277,6 +1312,44 @@ mod tests {
     use std::path::{Path as FsPath, PathBuf};
     use tokio_util::sync::CancellationToken;
 
+    #[test]
+    fn resource_window_wire_shape_is_strict_camel_case() -> serde_json::Result<()> {
+        use serde_json::json;
+
+        let request: ResourceWindowRequest = serde_json::from_value(json!({
+            "resourceId": "fixture", "offset": 4, "maxBytes": 32
+        }))?;
+        assert_eq!(
+            (
+                request.resource_id.as_str(),
+                request.offset,
+                request.max_bytes
+            ),
+            ("fixture", 4, 32)
+        );
+        for invalid in [
+            json!({"resource_id":"fixture","offset":4,"maxBytes":32}),
+            json!({"resourceId":"fixture","offset":4,"max_bytes":32}),
+            json!({"resourceId":"fixture","offset":4,"maxBytes":32,"threadId":"other"}),
+        ] {
+            assert!(serde_json::from_value::<ResourceWindowRequest>(invalid).is_err());
+        }
+        let response = ResourceWindowResponse {
+            offset: 4,
+            text: None,
+            bytes_base64: Some("AQI=".into()),
+            total_bytes: 6,
+            eof: true,
+        };
+        assert_eq!(
+            serde_json::to_value(response)?,
+            json!({
+                "offset":4, "bytesBase64":"AQI=", "totalBytes":6, "eof":true
+            })
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn registered_history_reader_returns_events_and_closes() -> anyhow::Result<()> {
         const FIXTURE: &str = "STUDIO_TIMELINE_READ_TEST_DIR";
@@ -1363,6 +1436,157 @@ mod tests {
         assert_eq!(page.entries[0].event_id, "first");
         assert_eq!(close.map_err(|error| error.0)?, StatusCode::NO_CONTENT);
         tokio::fs::write(directory.join("read-complete"), b"").await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_work_group_pages_preserve_the_cut_and_close_with_the_feed() -> anyhow::Result<()>
+    {
+        use pl_model::{
+            config::{AccountConfig, AccountId, ModelRouteConfig},
+            model::ModelDefinition,
+        };
+        use pl_studio_runtime::{StudioConfig, StudioConfigurationSource};
+
+        let home = tempfile::tempdir()?;
+        let studio_home = home.path().join("studio");
+        let project = home.path().join("project");
+        tokio::fs::create_dir(&project).await?;
+        // The fixture now creates a saved Thread through the product runtime.
+        // Give that preparation a local, credential-free binding; no prompt is submitted.
+        let account_id = AccountId::new("http-page-fixture")?;
+        let model_id = "http-page-fixture";
+        let mut config = StudioConfig::default_config()?;
+        config.models.accounts.clear();
+        config.models.accounts.insert(
+            account_id.clone(),
+            AccountConfig::from_explicit_models(
+                pl_model::protocol::providers::openai::compatible_endpoint(
+                    "http-page-fixture",
+                    "http://127.0.0.1:9",
+                ),
+                vec![ModelDefinition::compatible(model_id)],
+            ),
+        );
+        for route in config
+            .models
+            .routes
+            .values_mut()
+            .chain(config.mode_model_routes.values_mut())
+        {
+            *route = ModelRouteConfig {
+                account_id: account_id.clone(),
+                model_id: model_id.into(),
+                effort: None,
+            };
+        }
+        let options = || StudioRuntimeOptions {
+            host: StudioHostKind::Test,
+            configuration: StudioConfigurationSource::Transient(Box::new(config.clone())),
+            ..StudioRuntimeOptions::http_server(Some(studio_home.clone()))
+        };
+        let runtime = StudioRuntime::initialize(options()).await?;
+        let project = runtime.open_project(project).await?;
+        let thread_id = runtime.create_thread(&project.id, "HTTP page").await?.id;
+        runtime.shutdown_runtime().await?;
+
+        // This isolated Studio home has exactly one Workspace and one Session.
+        // Seed the real saved database with its runtime writer stopped.
+        let only_dir = |parent: &FsPath| -> anyhow::Result<PathBuf> {
+            let mut entries = std::fs::read_dir(parent)?;
+            let entry = entries.next().ok_or_else(|| {
+                anyhow::anyhow!("missing fixture directory in {}", parent.display())
+            })??;
+            anyhow::ensure!(entry.file_type()?.is_dir() && entries.next().is_none());
+            Ok(entry.path())
+        };
+        let workspace_dir = only_dir(&studio_home.join("data/workspaces"))?;
+        let session_dir = only_dir(&workspace_dir.join("sessions"))?;
+        let database = session_dir.join("history.sqlite");
+        let store = HistoryStore::open(&database, &thread_id, HistoryLimits::default()).await?;
+        let work = |id: &str| {
+            HistoryEvent::new(
+                id,
+                HistoryEventKind::LegacyObserved,
+                HistoryTimelineRole::Work,
+                1,
+            )
+        };
+        store.accept_batch(&[work("one"), work("two")]).await?;
+        store.flush().await?;
+        store.close().await?;
+        let runtime = StudioRuntime::initialize(options()).await?;
+        let state = AppState::new(runtime.clone(), CancellationToken::new());
+        let feed = runtime.open_conversation_feed(&thread_id, 1).await?;
+        let owner = TimelineOwner::feed(
+            thread_id.clone(),
+            feed,
+            state.streams.clone().try_acquire_owned()?,
+        );
+        let feed_id = next_owner("feed", &thread_id);
+        state
+            .timelines
+            .register(&state, feed_id.clone(), Arc::new(owner))
+            .map_err(|error| error.0)?;
+        let query = |cursor| {
+            feed_work_group(
+                State(state.clone()),
+                Path((thread_id.clone(), feed_id.clone())),
+                ApiJson(FeedWorkGroupRequest {
+                    limit: Some(1),
+                    cursor,
+                    ..Default::default()
+                }),
+            )
+        };
+
+        let Json(first) = query(None).await.map_err(|error| error.0)?;
+        assert_eq!(first.members[0].id(), "one");
+        assert!(first.next.is_some());
+        let store = HistoryStore::open(&database, &thread_id, HistoryLimits::default()).await?;
+        store.accept_batch(&[work("three")]).await?;
+        store.flush().await?;
+        let Json(second) = query(first.next.clone()).await.map_err(|error| error.0)?;
+        assert_eq!(second.members[0].id(), "two");
+        assert!(second.next.is_none());
+        assert_eq!(
+            query(first.next.clone()).await.map_err(|error| error.0)?.0,
+            second
+        );
+        let detail = |reference| {
+            feed_work_member(
+                State(state.clone()),
+                Path((thread_id.clone(), feed_id.clone())),
+                ApiJson(FeedWorkMemberRequest {
+                    reference,
+                    cursor: None,
+                }),
+            )
+        };
+        let Json(result) = detail(first.members[0].reference.clone())
+            .await
+            .map_err(|error| error.0)?;
+        assert_eq!(
+            result.member.as_ref().expect("initial member card").id(),
+            "one"
+        );
+        assert!(
+            detail(first.next.clone().expect("list cursor"))
+                .await
+                .is_err()
+        );
+
+        close_feed(
+            State(state.clone()),
+            Path((thread_id.clone(), feed_id.clone())),
+        )
+        .await
+        .map_err(|error| error.0)?;
+        assert!(query(first.next).await.is_err());
+        assert!(detail(first.members[0].reference.clone()).await.is_err());
+        state.timelines.shutdown().await?;
+        runtime.shutdown_runtime().await?;
+        store.close().await?;
         Ok(())
     }
 

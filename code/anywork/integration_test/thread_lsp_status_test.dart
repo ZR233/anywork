@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'support/history_turns.dart';
 import 'support/production_studio_harness.dart';
 import 'support/sidebar_fixture.dart';
 
@@ -252,7 +253,8 @@ Future<File> _writeLspConfig({
   final directory = Directory(p.join(project.path, '.anywork', 'lsp'));
   await directory.create(recursive: true);
   final config = File(p.join(directory.path, 'thread-lsp-status-probe.toml'));
-  await config.writeAsString(
+  final pending = File('${config.path}.pending');
+  await pending.writeAsString(
     [
       'schema_version = 1',
       'id = "thread-lsp-status-probe"',
@@ -266,7 +268,7 @@ Future<File> _writeLspConfig({
     ].join('\n'),
     flush: true,
   );
-  return config;
+  return pending.rename(config.path);
 }
 
 Future<StudioThread> _submitRoot(
@@ -291,6 +293,14 @@ Future<StudioThread> _submitRoot(
   if (result == null) {
     throw StateError('The local fixture did not create a Native Thread');
   }
+  // First-input admission can precede its turn finishing and the deferred tool
+  // bundle becoming current. Observe completion before capturing LSP bindings.
+  await waitForCompletedTurn(
+    feeds: graph.client.transport,
+    threadId: result.thread.id,
+    matches: (turn) => turn.inputId == inputId,
+    description: 'first turn of the LSP fixture',
+  );
   return result.thread;
 }
 

@@ -1,4 +1,4 @@
-//! Lease schemas 2/3 retire branch identity and rebuild grants without touching physical Git.
+//! Startup-exclusive lease maintenance: normalize schemas 2–4, then decode current rows.
 use any_agent::context::content_hash;
 use anyhow::{Context, Result, ensure};
 use sea_orm::{
@@ -84,6 +84,41 @@ impl From<LeaseV4> for WorktreeLease {
     }
 }
 
+/// Verify the historical bytes before retiring fields; seal the canonical current payload once.
+fn normalize_historical_row(mut row: studio_object::Model) -> Result<studio_object::Model> {
+    if !matches!(row.schema_version, 2..=4) {
+        return Ok(row);
+    }
+    ensure!(
+        content_hash(row.payload_json.as_bytes()) == row.payload_hash,
+        "worktree lease {} hash mismatch before migration",
+        row.owner_id
+    );
+    let payload: serde_json::Value =
+        serde_json::from_str(&row.payload_json).context("decode historical worktree lease")?;
+    let lease = if row.schema_version == 4 {
+        WorktreeLease::from(
+            serde_json::from_value::<LeaseV4>(payload)
+                .context("decode frozen schema 4 worktree lease")?,
+        )
+    } else {
+        ensure!(
+            row.schema_version == 2 || payload.get("restoreAuthorizedAt").is_none(),
+            "worktree lease contains a retired schema 2 field"
+        );
+        let legacy: LegacyLease =
+            serde_json::from_value(payload).context("decode historical worktree lease fields")?;
+        legacy.upgrade()?
+    };
+    // Current decoding normalizes SSH paths. Do that before sealing so the persisted bytes match
+    // the decoded lease without a second serialization/hash pass. Envelope checks remain below.
+    let lease = WorktreeLease::from_persistence_dto(lease)?;
+    row.payload_json = serde_json::to_string(&lease)?;
+    row.payload_hash = content_hash(row.payload_json.as_bytes());
+    row.schema_version = WorktreeLease::SCHEMA_VERSION;
+    Ok(row)
+}
+
 pub(super) async fn load(db: &DatabaseConnection) -> Result<Vec<WorktreeLease>> {
     let tx = db.begin().await?;
     let rows = studio_object::Entity::find()
@@ -93,45 +128,22 @@ pub(super) async fn load(db: &DatabaseConnection) -> Result<Vec<WorktreeLease>> 
         .all(&tx)
         .await?;
     let mut leases = Vec::with_capacity(rows.len());
-    for mut row in rows {
-        if matches!(row.schema_version, 2..=4) {
-            ensure!(
-                content_hash(row.payload_json.as_bytes()) == row.payload_hash,
-                "worktree lease {} hash mismatch before migration",
-                row.owner_id
-            );
-            let payload: serde_json::Value = serde_json::from_str(&row.payload_json)
-                .context("decode historical worktree lease")?;
-            let lease = if row.schema_version == 4 {
-                WorktreeLease::from(
-                    serde_json::from_value::<LeaseV4>(payload)
-                        .context("decode frozen schema 4 worktree lease")?,
-                )
-            } else {
-                ensure!(
-                    row.schema_version == 2 || payload.get("restoreAuthorizedAt").is_none(),
-                    "worktree lease contains a retired schema 2 field"
-                );
-                let legacy: LegacyLease = serde_json::from_value(payload)
-                    .context("decode historical worktree lease fields")?;
-                legacy.upgrade()?
-            };
-            row.payload_json = serde_json::to_string(&lease)?;
-            row.payload_hash = content_hash(row.payload_json.as_bytes());
-            row.schema_version = WorktreeLease::SCHEMA_VERSION;
-            // Validate owner, identity and revision before writing any upgraded payload. The entire
-            // batch commits atomically; a corrupt later record leaves earlier records untouched.
-            let decoded = decode_object::<WorktreeLease>(row.clone())?;
-            let mut active = row.into_active_model();
-            active.schema_version = Set(WorktreeLease::SCHEMA_VERSION);
-            let payload = serde_json::to_string(&decoded)?;
-            active.payload_hash = Set(content_hash(payload.as_bytes()));
-            active.payload_json = Set(payload);
+    for row in rows {
+        let original_schema = row.schema_version;
+        let row = normalize_historical_row(row)?;
+        let upgrade = (row.schema_version != original_schema).then(|| studio_object::ActiveModel {
+            schema_version: Set(row.schema_version),
+            payload_hash: Set(row.payload_hash.clone()),
+            payload_json: Set(row.payload_json.clone()),
+            ..row.clone().into_active_model()
+        });
+        // All rows use the current decoder, including owner, identity, revision and hash checks.
+        // A corrupt later record rolls back every preceding upgrade in this same transaction.
+        let decoded = decode_object::<WorktreeLease>(row)?;
+        if let Some(active) = upgrade {
             active.update(&tx).await?;
-            leases.push(decoded);
-        } else {
-            leases.push(decode_object::<WorktreeLease>(row)?);
         }
+        leases.push(decoded);
     }
     tx.commit().await?;
     Ok(leases)
@@ -309,8 +321,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssh_upgrades_seal_canonical_bytes_and_leave_current_rows_untouched() -> Result<()> {
+        let store = crate::studio::StudioStore::open_memory().await?;
+        let db = store.database();
+        for version in 2..=5 {
+            let owner = format!("ssh-{version}");
+            insert(db, &owner, "preserved", false).await?;
+            let row = studio_object::Entity::find_by_id((
+                "agent".to_owned(),
+                owner.clone(),
+                "worktreeLease".to_owned(),
+            ))
+            .one(db)
+            .await?
+            .context("SSH lease")?;
+            let mut payload: serde_json::Value = serde_json::from_str(&row.payload_json)?;
+            let object = payload.as_object_mut().context("SSH payload")?;
+            object.insert("sshAlias".into(), "saved-endpoint".into());
+            object.insert("repositoryRoot".into(), r"\repo\.".into());
+            object.insert(
+                "path".into(),
+                format!(r"\repo\.anywork\worktrees\root\{owner}\.").into(),
+            );
+            if version >= 3 {
+                object.remove("restoreAuthorizedAt");
+            }
+            if version >= 4 {
+                object.remove("branch");
+            }
+            if version == 5 {
+                let workspace = object.remove("projectId").context("old owner")?;
+                object.insert("workspaceId".into(), workspace);
+            }
+            let payload = payload.to_string();
+            let mut active = row.into_active_model();
+            active.schema_version = Set(version);
+            active.payload_hash = Set(content_hash(payload.as_bytes()));
+            active.payload_json = Set(payload);
+            active.update(db).await?;
+        }
+        let before = studio_object::Entity::find().all(db).await?;
+        let leases = load(db).await?;
+        assert_eq!(leases.len(), 4);
+        for lease in &leases {
+            assert_eq!(lease.ssh_alias.as_deref(), Some("saved-endpoint"));
+            assert_eq!(lease.repository_root, "/repo");
+            assert_eq!(
+                lease.path,
+                format!("/repo/.anywork/worktrees/root/{}", lease.owner_thread_id)
+            );
+        }
+        for row in studio_object::Entity::find().all(db).await? {
+            let old = before
+                .iter()
+                .find(|old| old.owner_id == row.owner_id)
+                .context("original SSH row")?;
+            if old.schema_version == 5 {
+                assert_eq!(&row, old, "current payload bytes must not be rewritten");
+                continue;
+            }
+            let owner = &row.owner_id;
+            let expected = format!(
+                r#"{{"revision":17,"state":"preserved","ownerKind":"child","ownerThreadId":"{owner}","rootThreadId":"root","workspaceId":"project","sshAlias":"saved-endpoint","repositoryRoot":"/repo","path":"/repo/.anywork/worktrees/root/{owner}","baseCommit":"frozen-base"}}"#
+            );
+            assert_eq!(row.payload_json, expected, "canonical schema 5 bytes");
+            assert_eq!(row.payload_hash, content_hash(expected.as_bytes()));
+            assert_eq!(row.schema_version, 5);
+            assert_eq!(row.revision, old.revision);
+            assert_eq!(row.updated_at, old.updated_at);
+        }
+        assert_eq!(load(db).await?, leases, "mixed-version load is idempotent");
+        store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn corrupt_lease_rolls_back_the_entire_upgrade() -> Result<()> {
-        for fault in ["hash", "unknown-schema", "unpublished-close-draft"] {
+        for fault in [
+            "hash",
+            "unknown-schema",
+            "unpublished-close-draft",
+            "revision",
+            "owner",
+            "path",
+            "retired-grant",
+            "current-hash",
+            "current-revision",
+        ] {
             let store = crate::studio::StudioStore::open_memory().await?;
             let db = store.database().clone();
             insert(&db, "a-valid", "preserved", false).await?;
@@ -331,10 +428,39 @@ mod tests {
                     object.remove("restoreAuthorizedAt");
                     object.insert("closeDisposition".into(), "cleanup".into());
                 }
+                let schema = match fault {
+                    "unknown-schema" => 99,
+                    "unpublished-close-draft" => 4,
+                    "retired-grant" => 3,
+                    "current-hash" | "current-revision" => {
+                        let object = payload.as_object_mut().context("current object")?;
+                        object.remove("branch");
+                        object.remove("restoreAuthorizedAt");
+                        let workspace = object.remove("projectId").context("old owner")?;
+                        object.insert("workspaceId".into(), workspace);
+                        5
+                    }
+                    _ => 2,
+                };
+                match fault {
+                    "owner" => {
+                        payload["ownerThreadId"] = "another-child".into();
+                        payload["path"] = "/repo/.anywork/worktrees/root/another-child".into();
+                    }
+                    "path" => payload["path"] = "/repo/foreign".into(),
+                    _ => {}
+                }
                 let payload = payload.to_string();
                 let mut row = row.into_active_model();
-                row.schema_version = Set(if fault == "unknown-schema" { 99 } else { 4 });
-                row.payload_hash = Set(content_hash(payload.as_bytes()));
+                row.schema_version = Set(schema);
+                row.payload_hash = Set(if fault == "current-hash" {
+                    "broken".into()
+                } else {
+                    content_hash(payload.as_bytes())
+                });
+                if matches!(fault, "revision" | "current-revision") {
+                    row.revision = Set(18);
+                }
                 row.payload_json = Set(payload);
                 row.update(&db).await?;
             }

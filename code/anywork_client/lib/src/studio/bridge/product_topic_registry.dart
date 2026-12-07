@@ -14,7 +14,6 @@ import '../../../studio_ports.dart';
 /// 在 bootstrap 完成后一次性持有；其余 topics 只随可见页面/面板按需租用。
 const List<ProductTopic> bridgeShellTopics = [
   ProjectDirectoryTopic(),
-  AgentDirectoryTopic(),
   SettingsConfigTopic(),
   RecoveryTopic(),
   PersistenceTopic(),
@@ -581,6 +580,7 @@ String describeBridgeProductTopic(ProductTopic topic) {
     ProjectDirectoryTopic() => 'projectDirectory',
     ThreadDirectoryTopic() => 'threadDirectory',
     AgentDirectoryTopic() => 'agentDirectory',
+    SessionAgentsTopic(:final sessionId) => 'sessionAgents:$sessionId',
     SettingsConfigTopic() => 'settingsConfig',
     ModelCatalogTopic() => 'modelCatalog',
     RecoveryTopic() => 'recovery',
@@ -591,7 +591,7 @@ String describeBridgeProductTopic(ProductTopic topic) {
     LspTopic() => 'lsp',
     SkillsTopic(:final workspaceId) => 'skills:$workspaceId',
     ThreadModeCatalogTopic() => 'threadModeCatalog',
-    SessionCostsTopic(:final rootThreadId) => 'sessionCosts:$rootThreadId',
+    SessionCostsTopic(:final sessionId) => 'sessionCosts:$sessionId',
     UpdaterTopic() => 'updater',
     PersistenceTopic() => 'persistence',
     PersistenceQueueTopic() => 'persistenceQueue',

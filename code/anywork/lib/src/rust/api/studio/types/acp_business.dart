@@ -8,7 +8,6 @@ import 'acp.dart';
 import 'acp_business/content.dart';
 import 'acp_business/notification.dart';
 import 'attachment.dart';
-import 'delegation.dart';
 import 'error.dart';
 import 'mode_editor.dart';
 
@@ -521,7 +520,8 @@ class BridgeAcpConfigureRequest {
 }
 
 class BridgeAcpCostSnapshot {
-  final double amount;
+  /// Unclassified peer diagnostic; not an amount in the product ledger.
+  final String amount;
   final String currency;
   final PlatformInt64 updatedAt;
 
@@ -839,12 +839,6 @@ sealed class BridgeAcpOpenIntent with _$BridgeAcpOpenIntent {
   const BridgeAcpOpenIntent._();
 
   const factory BridgeAcpOpenIntent.new_() = BridgeAcpOpenIntent_New;
-  const factory BridgeAcpOpenIntent.draft({
-    required BridgeAcpWorkspaceMode workspaceMode,
-    BridgeDelegationMode? delegationMode,
-    BridgeDelegationPreference? delegationPreference,
-    String? mode,
-  }) = BridgeAcpOpenIntent_Draft;
   const factory BridgeAcpOpenIntent.load({
     required BridgeAcpRemoteSessionId sessionId,
   }) = BridgeAcpOpenIntent_Load;

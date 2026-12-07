@@ -29,7 +29,7 @@ impl LspPathBinding {
         }
     }
     pub fn workspace_root(&self) -> &std::path::Path {
-        self.workspace.root()
+        std::path::Path::new(self.files.canonical_path())
     }
     pub fn workspace(&self) -> &ToolWorkspace {
         &self.workspace
@@ -137,15 +137,21 @@ impl ThreadLspTool {
         cancellation: tokio_util::sync::CancellationToken,
         grant: any_agent::tool::execution_policy::ExecutionGrant,
     ) -> Result<ToolOutput, ToolError> {
-        if input.format() != "application/json" || input.version() != 1 {
-            return Err(ToolError::new(crate::tool_error(
-                "lsp",
-                "unsupported argument encoding",
-            )));
-        }
+        let input = any_agent::binding::json_input_text(&input).map_err(ToolError::new)?;
         if cancellation.is_cancelled() {
             return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
+        let ensure_connected = || {
+            if self.paths.files.executor().is_closed() {
+                Err(ToolError::new(crate::tool_error(
+                    "lsp",
+                    "workspace executor is disconnected",
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        ensure_connected()?;
         let service = ThreadLspPort {
             registry: self.registry.clone(),
             paths: self.paths.clone(),
@@ -159,7 +165,7 @@ impl ThreadLspTool {
             LspToolKind::Status => {
                 let tool = pl_tool_lsp::status::LspStatusTool::new(self.definition.clone());
                 let result = tool
-                    .execute(input.content().to_owned(), domain_context)
+                    .execute(input.to_owned(), domain_context)
                     .await
                     .map_err(|error| match error {
                         pl_tool_lsp::status::StatusError::Cancelled => {
@@ -173,7 +179,7 @@ impl ThreadLspTool {
                 let tool =
                     pl_tool_lsp::capabilities::LspCapabilitiesTool::new(self.definition.clone());
                 let result = tool
-                    .execute(input.content().to_owned(), domain_context)
+                    .execute(input.to_owned(), domain_context)
                     .await
                     .map_err(|error| match error {
                         pl_tool_lsp::capabilities::CapabilitiesError::Cancelled => {
@@ -186,7 +192,7 @@ impl ThreadLspTool {
             LspToolKind::Query => {
                 let tool = pl_tool_lsp::query::LspQueryTool::new(self.definition.clone());
                 let result = tool
-                    .execute(input.content().to_owned(), domain_context)
+                    .execute(input.to_owned(), domain_context)
                     .await
                     .map_err(|error| match error {
                         pl_tool_lsp::query::QueryError::Cancelled => {
@@ -198,6 +204,7 @@ impl ThreadLspTool {
                 result.into_result().map_err(ToolError::new)?
             }
         };
+        ensure_connected()?;
         Ok(ToolOutput::new(result.map_content(|text| {
             ContextContent::Text { text: text.into() }
         })))
@@ -215,7 +222,7 @@ impl StatusReader for ThreadLspPort {
     type Error = ToolError;
 
     async fn status(&self) -> Result<pl_tool_lsp::support::WorkspaceStatus, ToolError> {
-        let root = self.paths.workspace().root();
+        let root = self.paths.workspace_root();
         let servers = self.registry.snapshots_for_workspace(root).await;
         Ok(pl_tool_lsp::support::WorkspaceStatus {
             workspace_root: root.display().to_string(),
@@ -255,7 +262,7 @@ impl CapabilityReader for ThreadLspPort {
     async fn capabilities(&self) -> Result<pl_tool_lsp::support::Capabilities, ToolError> {
         let result = self
             .registry
-            .capabilities_for_workspace(self.paths.workspace().root())
+            .capabilities_for_workspace(self.paths.workspace_root())
             .await;
         Ok(pl_tool_lsp::support::Capabilities {
             servers: result
@@ -289,7 +296,7 @@ impl QueryService for ThreadLspPort {
         let result = self
             .registry
             .query_in_workspace(
-                self.paths.workspace().root(),
+                self.paths.workspace_root(),
                 LspQuery {
                     server_id: request.server_id,
                     operation: host_operation(operation),

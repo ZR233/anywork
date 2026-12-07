@@ -7,8 +7,9 @@ import '../../../../presentation/view_models/timeline_session_owner.dart';
 import '../state/timeline_display_diagnostics.dart';
 import '../state/timeline_display_unit.dart';
 import '../state/timeline_image_resources.dart';
-import '../widgets/timeline_content_range_view.dart';
-import '../work_group/work_group_members_view.dart';
+import '../work_group/work_group_member_view.dart';
+import '../work_group/work_group_presentation.dart';
+import '../widgets/timeline_expanded_items.dart';
 import 'timeline_media_connector.dart';
 
 /// The expanded row lends its producer-defined range to the original feed.
@@ -41,9 +42,10 @@ class CompletionRunConnector extends StatefulWidget {
 class _MembersState extends State<CompletionRunConnector>
     implements TimelineGroupDisplay {
   VoidCallback? _unregister;
-  Future<List<WorkGroupMember>>? _load;
-  AsyncSnapshot<List<WorkGroupMember>> _snapshot =
-      const AsyncSnapshot.nothing();
+  final _previousCursors = <String?>[];
+  String? _cursor;
+  Future<WorkGroupMemberPage>? _load;
+  AsyncSnapshot<WorkGroupMemberPage> _snapshot = const AsyncSnapshot.nothing();
 
   @override
   TimelineWorkGroup? get group => widget.unit.body.feedGroup;
@@ -64,6 +66,8 @@ class _MembersState extends State<CompletionRunConnector>
     }
     final previous = oldWidget.unit.body.feedGroup;
     if (previous != group || !identical(oldWidget.content, widget.content)) {
+      _previousCursors.clear();
+      _cursor = null;
       _request();
     }
   }
@@ -71,7 +75,9 @@ class _MembersState extends State<CompletionRunConnector>
   void _request() {
     final group = this.group;
     _snapshot = const AsyncSnapshot.nothing();
-    _load = group == null ? null : widget.content.loadWorkGroupMembers(group);
+    _load = group == null
+        ? null
+        : widget.content.loadWorkGroupMembers(group, cursor: _cursor);
   }
 
   @override
@@ -90,11 +96,11 @@ class _MembersState extends State<CompletionRunConnector>
   @override
   Object? get error => _snapshot.error;
   @override
-  Iterable<WorkGroupMember> get members =>
-      isCurrent ? _snapshot.data ?? const [] : const [];
+  Iterable<WorkMemberHead> get members =>
+      isCurrent ? _snapshot.data?.members ?? const [] : const [];
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<List<WorkGroupMember>>(
+  Widget build(BuildContext context) => FutureBuilder<WorkGroupMemberPage>(
     future: _load,
     builder: (context, snapshot) {
       _snapshot = snapshot;
@@ -108,30 +114,78 @@ class _MembersState extends State<CompletionRunConnector>
           child: Text(snapshot.error.toString()),
         );
       }
-      return TimelineBodyReadIntent(
-        child: _members(snapshot.data ?? const <WorkGroupMember>[]),
+      final page = snapshot.data;
+      if (page == null) return const SizedBox.shrink();
+      final next = page.next;
+      final localizations = MaterialLocalizations.of(context);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _members(page.members),
+          if (_previousCursors.isNotEmpty || next != null)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconButton(
+                  tooltip: localizations.previousPageTooltip,
+                  onPressed: _previousCursors.isEmpty
+                      ? null
+                      : () => setState(() {
+                          _cursor = _previousCursors.removeLast();
+                          _request();
+                        }),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                IconButton(
+                  tooltip: localizations.nextPageTooltip,
+                  onPressed: next == null
+                      ? null
+                      : () => setState(() {
+                          _previousCursors.add(_cursor);
+                          _cursor = next;
+                          _request();
+                        }),
+                  icon: const Icon(Icons.chevron_right),
+                ),
+              ],
+            ),
+        ],
       );
     },
   );
 
-  Widget _members(List<WorkGroupMember> members) {
-    final read = widget.readAttachment;
-    return WorkGroupMembersView(
-      members: members,
-      isLive: false,
-      bodyBuilder: widget.bodyBuilder,
-      isDisplayActive: () => isCurrent,
-      monotonicMicros: widget.monotonicMicros,
-      onContentLayout: widget.onContentLayout,
-      attachmentBuilder: read == null
-          ? null
-          : (item) => TimelineAttachmentsConnector(
-              item: item,
-              resources: widget.images,
-              readAttachment: read,
-              readLocation: widget.readLocation,
-              isActive: () => isCurrent,
+  Widget _members(List<WorkMemberHead> members) {
+    final readAttachment = widget.readAttachment;
+    return TimelineExpandedItems.list(
+      children: [
+        for (final (head, forwardedCalls) in historicalMemberRows(members))
+          HistoricalWorkMemberView(
+            key: ValueKey(head.id),
+            head: head,
+            initiallyExpanded:
+                readAttachment != null &&
+                historicalToolPresentsFiles(head.kind),
+            forwardedCalls: forwardedCalls,
+            isDisplayActive: () => isCurrent,
+            read: (head, isCurrent, cursor) => widget.content.readWorkMember(
+              head,
+              isCurrent: isCurrent,
+              cursor: cursor,
             ),
+            bodyBuilder: widget.bodyBuilder,
+            monotonicMicros: widget.monotonicMicros,
+            onContentLayout: widget.onContentLayout,
+            attachmentBuilder: readAttachment == null
+                ? null
+                : (item) => TimelineAttachmentsConnector(
+                    item: item,
+                    resources: widget.images,
+                    readAttachment: readAttachment,
+                    readLocation: widget.readLocation,
+                    isActive: () => isCurrent,
+                  ),
+          ),
+      ],
     );
   }
 }

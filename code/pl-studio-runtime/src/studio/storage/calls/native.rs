@@ -4,7 +4,7 @@ use any_agent::thread::ApiCallEventSink;
 
 #[derive(Debug)]
 pub(super) struct NativeCall {
-    root_thread_id: Arc<str>,
+    pub(super) root_thread_id: Arc<str>,
     pub(super) thread_id: Arc<str>,
     run_id: Option<Arc<str>>,
     pub(super) identity: Option<CallIdentity>,
@@ -51,13 +51,7 @@ pub(crate) struct RunLedgerEntry {
 
 impl CallsStore {
     /// 未绑定 Agent 身份的 Native 入口；账本仍写 `kind='native'`，身份列留待回填。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "测试夹具用的无身份入口；生产只经 native_call_sink_for_agent"
-        )
-    )]
+    #[cfg(test)]
     pub(crate) fn native_call_sink(
         &self,
         root: &str,
@@ -88,7 +82,7 @@ impl CallsStore {
         &self,
         thread_id: &str,
     ) -> Result<any_agent::thread::UsageSummary> {
-        read_thread_usage(&self.writer.db, thread_id).await
+        read_thread_usage(&self.reads, thread_id).await
     }
 
     pub(crate) async fn list_run_ledger(
@@ -129,7 +123,7 @@ impl CallsStore {
     }
 }
 
-async fn read_thread_usage(
+pub(super) async fn read_thread_usage(
     db: &impl ConnectionTrait,
     thread_id: &str,
 ) -> Result<any_agent::thread::UsageSummary> {
@@ -151,12 +145,29 @@ async fn read_thread_usage(
 pub(super) async fn add_thread_usage(
     tx: &DatabaseTransaction,
     thread_id: &str,
-    billing: &any_agent::context::OpaquePayload,
+    receipt: &pl_model::runtime::ModelSubAttemptReceipt,
     identity: Option<&CallIdentity>,
-) -> Result<()> {
-    let receipt = pl_model::runtime::model_saved_sub_attempt_receipt(billing)?;
-    let mut summary = read_thread_usage(tx, thread_id).await?;
-    fold_receipt(&mut summary, thread_id, &receipt);
+) -> Result<Option<usage::UsageChange>> {
+    let row = tx
+        .query_one_raw(statement(
+            "SELECT summary_json, session_id FROM call_usage_totals WHERE thread_id=?",
+            vec![thread_id.into()],
+        ))
+        .await?;
+    let (mut summary, attributed) = if let Some(row) = row {
+        (
+            serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?,
+            row.try_get::<Option<String>>("", "session_id")?.is_some(),
+        )
+    } else {
+        (any_agent::thread::UsageSummary::default(), false)
+    };
+    let before = if attributed && identity.is_some() {
+        Some(usage::thread_contribution(&summary)?)
+    } else {
+        None
+    };
+    fold_receipt(&mut summary, thread_id, receipt);
     tx.execute_raw(statement(
         "INSERT INTO call_usage_totals(thread_id,summary_json,session_id,agent_id) VALUES(?,?,?,?)
          ON CONFLICT(thread_id) DO UPDATE SET summary_json=excluded.summary_json,
@@ -174,7 +185,14 @@ pub(super) async fn add_thread_usage(
         ],
     ))
     .await?;
-    Ok(())
+    identity
+        .map(|_| {
+            Ok(usage::UsageChange {
+                before,
+                after: Some(usage::thread_contribution(&summary)?),
+            })
+        })
+        .transpose()
 }
 
 pub(crate) fn fold_receipt(
@@ -230,7 +248,9 @@ impl NativeCall {
         self.receipt.payload.content().len()
     }
 
-    pub(super) fn prepare(&self) -> Result<PreparedRecord> {
+    pub(super) fn prepare(
+        &self,
+    ) -> Result<(PreparedRecord, pl_model::runtime::ModelSubAttemptReceipt)> {
         use pl_model::completion::InferenceAttemptOutcome;
 
         let receipt = pl_model::runtime::model_sub_attempt_receipt(&self.receipt)?;
@@ -260,12 +280,13 @@ impl NativeCall {
             &receipt.billing,
             status,
         );
-        record.turn_id = receipt.turn_id;
-        Ok(PreparedRecord::native(
+        record.turn_id.clone_from(&receipt.turn_id);
+        let prepared = PreparedRecord::native(
             record,
             self.receipt.payload.clone(),
             self.run_id.clone(),
             self.identity.clone(),
-        ))
+        );
+        Ok((prepared, receipt))
     }
 }

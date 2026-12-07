@@ -153,82 +153,93 @@ class AccountUsageView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final refreshing = value.phase == AccountQueryPhase.loading;
+    final hasContent =
+        value.balances.isNotEmpty ||
+        value.quotas.isNotEmpty ||
+        value.levelLabel != null ||
+        value.emptyLabel != null;
     final phaseLabel = switch (value.phase) {
       AccountQueryPhase.idle => l10n.accountsQueryIdle,
-      AccountQueryPhase.loading => l10n.settingsUsageRefreshing,
+      AccountQueryPhase.loading =>
+        hasContent ? null : l10n.settingsUsageRefreshing,
       AccountQueryPhase.unsupported => l10n.accountsQueryUnsupported,
       AccountQueryPhase.missingCredential =>
         value.missingCredentialLabel ?? l10n.settingsUsageApiKeyMissing,
       AccountQueryPhase.failed => l10n.accountsQueryFailed,
       AccountQueryPhase.ready => null,
     };
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (showHealth && value.balanceHealth != AccountBalanceHealth.unknown)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: Text(
-              value.balanceHealth == AccountBalanceHealth.sufficient
-                  ? l10n.settingsUsageBalanceSufficient
-                  : l10n.settingsUsageBalanceInsufficient,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: value.balanceHealth == AccountBalanceHealth.sufficient
-                    ? Theme.of(context)
-                          .extension<StudioSemanticColors>()!
-                          .success
-                    : Theme.of(context).colorScheme.error,
+    return AnimatedOpacity(
+      opacity: refreshing && hasContent ? .62 : 1,
+      duration: const Duration(milliseconds: 180),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (showHealth && value.balanceHealth != AccountBalanceHealth.unknown)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                value.balanceHealth == AccountBalanceHealth.sufficient
+                    ? l10n.settingsUsageBalanceSufficient
+                    : l10n.settingsUsageBalanceInsufficient,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: value.balanceHealth == AccountBalanceHealth.sufficient
+                      ? Theme.of(context)
+                            .extension<StudioSemanticColors>()!
+                            .success
+                      : Theme.of(context).colorScheme.error,
+                ),
               ),
             ),
-          ),
-        if (value.phase == AccountQueryPhase.loading) ...[
-          const LinearProgressIndicator(minHeight: 2),
-          const SizedBox(height: 8),
+          for (final balance in value.balances)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: AccountBalanceMetrics(value: balance, density: density),
+            ),
+          if (value.levelLabel case final level?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(level, style: Theme.of(context).textTheme.labelLarge),
+            ),
+          if (value.emptyLabel case final label?) Text(label),
+          if (value.quotas.isNotEmpty)
+            AccountQuotaMetrics(values: value.quotas, density: density),
+          if (phaseLabel != null && value.phase != AccountQueryPhase.failed)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    phaseLabel,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ],
+              ),
+            ),
+          if (value.phase == AccountQueryPhase.failed)
+            AccountInlineError(
+              message: [
+                l10n.accountsQueryFailed,
+                if (value.hasLastGood) l10n.accountsUsageLastGood,
+                ?value.error,
+              ].join('\n'),
+              onRetry: value.canRetry ? onRetry : null,
+            ),
+          if ((showUpdated ||
+                  value.phase == AccountQueryPhase.failed &&
+                      value.hasLastGood) &&
+              value.updatedLabel != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                l10n.settingsUsageUpdated(value.updatedLabel!),
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(fontSize: 14),
+              ),
+            ),
         ],
-        for (final balance in value.balances)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: AccountBalanceMetrics(value: balance, density: density),
-          ),
-        if (value.levelLabel case final level?)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(level, style: Theme.of(context).textTheme.labelLarge),
-          ),
-        if (value.emptyLabel case final label?) Text(label),
-        if (value.quotas.isNotEmpty)
-          AccountQuotaMetrics(values: value.quotas, density: density),
-        if (phaseLabel != null && value.phase != AccountQueryPhase.failed)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(phaseLabel, style: Theme.of(context).textTheme.bodyMedium),
-              ],
-            ),
-          ),
-        if (value.phase == AccountQueryPhase.failed)
-          AccountInlineError(
-            message: [
-              l10n.accountsQueryFailed,
-              if (value.hasLastGood) l10n.accountsUsageLastGood,
-              ?value.error,
-            ].join('\n'),
-            onRetry: value.canRetry ? onRetry : null,
-          ),
-        if ((showUpdated ||
-                value.phase == AccountQueryPhase.failed && value.hasLastGood) &&
-            value.updatedLabel != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              l10n.settingsUsageUpdated(value.updatedLabel!),
-              style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(fontSize: 14),
-            ),
-          ),
-      ],
+      ),
     );
   }
 }

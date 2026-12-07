@@ -127,12 +127,6 @@ pub enum BridgeAcpWorkspaceMode {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeAcpOpenIntent {
     New,
-    Draft {
-        workspace_mode: BridgeAcpWorkspaceMode,
-        delegation_mode: Option<super::BridgeDelegationMode>,
-        delegation_preference: Option<super::BridgeDelegationPreference>,
-        mode: Option<String>,
-    },
     Load {
         session_id: BridgeAcpRemoteSessionId,
     },
@@ -386,7 +380,8 @@ pub struct BridgeAcpUsageSnapshot {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeAcpCostSnapshot {
-    pub amount: f64,
+    /// Unclassified peer diagnostic; not an amount in the product ledger.
+    pub amount: String,
     pub currency: String,
     pub updated_at: i64,
 }

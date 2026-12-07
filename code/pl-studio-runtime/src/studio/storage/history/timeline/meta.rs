@@ -64,9 +64,7 @@ pub(in crate::studio::storage::history) fn plan_completion(
     if questions.next().is_some() {
         return Err(ChatError::Conflict("duplicate plan confirmation question".into()).into());
     }
-    let document = question
-        .filter(|q| !q.is_secret)
-        .map(|q| q.question.clone());
+    let document = question.map(|q| q.question.clone());
     let identity = input.plan_document();
     if let (Some(document), Some(identity)) = (&document, identity)
         && any_agent::context::content_hash(document.as_bytes()) != identity.content_hash
@@ -83,10 +81,7 @@ pub(in crate::studio::storage::history) fn plan_completion(
                 .iter()
                 .filter(|a| a.question_id() == AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID)
                 .collect();
-            let decision = if question.is_some_and(|q| !q.is_secret)
-                && answers.len() == 1
-                && !answers[0].is_redacted()
-            {
+            let decision = if question.is_some() && answers.len() == 1 {
                 let answer = answers[0];
                 let resolution = UserInputResolution {
                     answers: [(
@@ -359,7 +354,6 @@ fn user_input(input: &ThreadToolUserInput, thread_id: &str) -> Result<TimelineUs
                     id: question.id.clone(),
                     // The frozen metadata format still requires this field.
                     is_other: false,
-                    is_secret: question.is_secret,
                     option_count: question
                         .options
                         .as_ref()
@@ -378,21 +372,7 @@ fn user_input(input: &ThreadToolUserInput, thread_id: &str) -> Result<TimelineUs
                     .map(|answer| {
                         Ok(TimelineAnswerDescriptor {
                             question_id: answer.question_id().to_owned(),
-                            answer_count: if answer.is_redacted()
-                                || input
-                                    .questions()
-                                    .iter()
-                                    .any(|q| q.id == answer.question_id() && q.is_secret)
-                            {
-                                0
-                            } else {
-                                count(answer.answers().len())?
-                            },
-                            redacted: answer.is_redacted()
-                                || input
-                                    .questions()
-                                    .iter()
-                                    .any(|q| q.id == answer.question_id() && q.is_secret),
+                            answer_count: count(answer.answers().len())?,
                         })
                     })
                     .collect::<Result<_>>()?,

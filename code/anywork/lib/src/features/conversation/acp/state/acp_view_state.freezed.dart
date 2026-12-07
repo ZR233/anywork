@@ -15,7 +15,7 @@ T _$identity<T>(T value) => value;
 /// @nodoc
 mixin _$AcpStartComposerViewState {
 
- String get workspaceId; String get text; String? get accountId; String? get serviceName; String? get brandKey; bool get submitting; bool get serviceEnabled; bool get ready; bool get preparing; String? get preparedThreadId; List<AttachmentRef> get stagedAttachments; String? get failureMessage;
+ String get workspaceId; String get text; String? get accountId; String? get serviceName; String? get brandKey; bool get submitting; bool get serviceEnabled; bool get ready; bool get preparing; bool get draftFrozen; bool get configurationStale; bool get authenticationRequired; String? get retryInputId; List<AcpConfigControlPresentation> get configurationControls; List<AttachmentRef> get stagedAttachments; String? get failureMessage;
 /// Create a copy of AcpStartComposerViewState
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -27,20 +27,20 @@ $AcpStartComposerViewStateCopyWith<AcpStartComposerViewState> get copyWith => _$
 @override
 bool operator ==(Object other) {
   final _this = this as AcpStartComposerViewState;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpStartComposerViewState&&(identical(other.workspaceId, _this.workspaceId) || other.workspaceId == _this.workspaceId)&&(identical(other.text, _this.text) || other.text == _this.text)&&(identical(other.accountId, _this.accountId) || other.accountId == _this.accountId)&&(identical(other.serviceName, _this.serviceName) || other.serviceName == _this.serviceName)&&(identical(other.brandKey, _this.brandKey) || other.brandKey == _this.brandKey)&&(identical(other.submitting, _this.submitting) || other.submitting == _this.submitting)&&(identical(other.serviceEnabled, _this.serviceEnabled) || other.serviceEnabled == _this.serviceEnabled)&&(identical(other.ready, _this.ready) || other.ready == _this.ready)&&(identical(other.preparing, _this.preparing) || other.preparing == _this.preparing)&&(identical(other.preparedThreadId, _this.preparedThreadId) || other.preparedThreadId == _this.preparedThreadId)&&const DeepCollectionEquality().equals(other.stagedAttachments, _this.stagedAttachments)&&(identical(other.failureMessage, _this.failureMessage) || other.failureMessage == _this.failureMessage));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpStartComposerViewState&&(identical(other.workspaceId, _this.workspaceId) || other.workspaceId == _this.workspaceId)&&(identical(other.text, _this.text) || other.text == _this.text)&&(identical(other.accountId, _this.accountId) || other.accountId == _this.accountId)&&(identical(other.serviceName, _this.serviceName) || other.serviceName == _this.serviceName)&&(identical(other.brandKey, _this.brandKey) || other.brandKey == _this.brandKey)&&(identical(other.submitting, _this.submitting) || other.submitting == _this.submitting)&&(identical(other.serviceEnabled, _this.serviceEnabled) || other.serviceEnabled == _this.serviceEnabled)&&(identical(other.ready, _this.ready) || other.ready == _this.ready)&&(identical(other.preparing, _this.preparing) || other.preparing == _this.preparing)&&(identical(other.draftFrozen, _this.draftFrozen) || other.draftFrozen == _this.draftFrozen)&&(identical(other.configurationStale, _this.configurationStale) || other.configurationStale == _this.configurationStale)&&(identical(other.authenticationRequired, _this.authenticationRequired) || other.authenticationRequired == _this.authenticationRequired)&&(identical(other.retryInputId, _this.retryInputId) || other.retryInputId == _this.retryInputId)&&const DeepCollectionEquality().equals(other.configurationControls, _this.configurationControls)&&const DeepCollectionEquality().equals(other.stagedAttachments, _this.stagedAttachments)&&(identical(other.failureMessage, _this.failureMessage) || other.failureMessage == _this.failureMessage));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AcpStartComposerViewState;
-  return Object.hash(runtimeType,_this.workspaceId,_this.text,_this.accountId,_this.serviceName,_this.brandKey,_this.submitting,_this.serviceEnabled,_this.ready,_this.preparing,_this.preparedThreadId,const DeepCollectionEquality().hash(_this.stagedAttachments),_this.failureMessage);
+  return Object.hash(runtimeType,_this.workspaceId,_this.text,_this.accountId,_this.serviceName,_this.brandKey,_this.submitting,_this.serviceEnabled,_this.ready,_this.preparing,_this.draftFrozen,_this.configurationStale,_this.authenticationRequired,_this.retryInputId,const DeepCollectionEquality().hash(_this.configurationControls),const DeepCollectionEquality().hash(_this.stagedAttachments),_this.failureMessage);
 }
 
 @override
 String toString() {
   final _this = this as AcpStartComposerViewState;
-  return 'AcpStartComposerViewState(workspaceId: ${_this.workspaceId}, text: ${_this.text}, accountId: ${_this.accountId}, serviceName: ${_this.serviceName}, brandKey: ${_this.brandKey}, submitting: ${_this.submitting}, serviceEnabled: ${_this.serviceEnabled}, ready: ${_this.ready}, preparing: ${_this.preparing}, preparedThreadId: ${_this.preparedThreadId}, stagedAttachments: ${_this.stagedAttachments}, failureMessage: ${_this.failureMessage})';
+  return 'AcpStartComposerViewState(workspaceId: ${_this.workspaceId}, text: ${_this.text}, accountId: ${_this.accountId}, serviceName: ${_this.serviceName}, brandKey: ${_this.brandKey}, submitting: ${_this.submitting}, serviceEnabled: ${_this.serviceEnabled}, ready: ${_this.ready}, preparing: ${_this.preparing}, draftFrozen: ${_this.draftFrozen}, configurationStale: ${_this.configurationStale}, authenticationRequired: ${_this.authenticationRequired}, retryInputId: ${_this.retryInputId}, configurationControls: ${_this.configurationControls}, stagedAttachments: ${_this.stagedAttachments}, failureMessage: ${_this.failureMessage})';
 }
 
 
@@ -51,7 +51,7 @@ abstract mixin class $AcpStartComposerViewStateCopyWith<$Res>  {
   factory $AcpStartComposerViewStateCopyWith(AcpStartComposerViewState value, $Res Function(AcpStartComposerViewState) _then) = _$AcpStartComposerViewStateCopyWithImpl;
 @useResult
 $Res call({
- String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, String? preparedThreadId, List<AttachmentRef> stagedAttachments, String? failureMessage
+ String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, bool draftFrozen, bool configurationStale, bool authenticationRequired, String? retryInputId, List<AcpConfigControlPresentation> configurationControls, List<AttachmentRef> stagedAttachments, String? failureMessage
 });
 
 
@@ -68,7 +68,7 @@ class _$AcpStartComposerViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpStartComposerViewState
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? workspaceId = null,Object? text = null,Object? accountId = freezed,Object? serviceName = freezed,Object? brandKey = freezed,Object? submitting = null,Object? serviceEnabled = null,Object? ready = null,Object? preparing = null,Object? preparedThreadId = freezed,Object? stagedAttachments = null,Object? failureMessage = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? workspaceId = null,Object? text = null,Object? accountId = freezed,Object? serviceName = freezed,Object? brandKey = freezed,Object? submitting = null,Object? serviceEnabled = null,Object? ready = null,Object? preparing = null,Object? draftFrozen = null,Object? configurationStale = null,Object? authenticationRequired = null,Object? retryInputId = freezed,Object? configurationControls = null,Object? stagedAttachments = null,Object? failureMessage = freezed,}) {
   return _then(AcpStartComposerViewState(
 workspaceId: null == workspaceId ? _self.workspaceId : workspaceId // ignore: cast_nullable_to_non_nullable
 as String,text: null == text ? _self.text : text // ignore: cast_nullable_to_non_nullable
@@ -79,8 +79,12 @@ as String?,submitting: null == submitting ? _self.submitting : submitting // ign
 as bool,serviceEnabled: null == serviceEnabled ? _self.serviceEnabled : serviceEnabled // ignore: cast_nullable_to_non_nullable
 as bool,ready: null == ready ? _self.ready : ready // ignore: cast_nullable_to_non_nullable
 as bool,preparing: null == preparing ? _self.preparing : preparing // ignore: cast_nullable_to_non_nullable
-as bool,preparedThreadId: freezed == preparedThreadId ? _self.preparedThreadId : preparedThreadId // ignore: cast_nullable_to_non_nullable
-as String?,stagedAttachments: null == stagedAttachments ? _self.stagedAttachments : stagedAttachments // ignore: cast_nullable_to_non_nullable
+as bool,draftFrozen: null == draftFrozen ? _self.draftFrozen : draftFrozen // ignore: cast_nullable_to_non_nullable
+as bool,configurationStale: null == configurationStale ? _self.configurationStale : configurationStale // ignore: cast_nullable_to_non_nullable
+as bool,authenticationRequired: null == authenticationRequired ? _self.authenticationRequired : authenticationRequired // ignore: cast_nullable_to_non_nullable
+as bool,retryInputId: freezed == retryInputId ? _self.retryInputId : retryInputId // ignore: cast_nullable_to_non_nullable
+as String?,configurationControls: null == configurationControls ? _self.configurationControls : configurationControls // ignore: cast_nullable_to_non_nullable
+as List<AcpConfigControlPresentation>,stagedAttachments: null == stagedAttachments ? _self.stagedAttachments : stagedAttachments // ignore: cast_nullable_to_non_nullable
 as List<AttachmentRef>,failureMessage: freezed == failureMessage ? _self.failureMessage : failureMessage // ignore: cast_nullable_to_non_nullable
 as String?,
   ));
@@ -167,10 +171,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  String? preparedThreadId,  List<AttachmentRef> stagedAttachments,  String? failureMessage)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  bool draftFrozen,  bool configurationStale,  bool authenticationRequired,  String? retryInputId,  List<AcpConfigControlPresentation> configurationControls,  List<AttachmentRef> stagedAttachments,  String? failureMessage)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpStartComposerViewState() when $default != null:
-return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.preparedThreadId,_that.stagedAttachments,_that.failureMessage);case _:
+return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.draftFrozen,_that.configurationStale,_that.authenticationRequired,_that.retryInputId,_that.configurationControls,_that.stagedAttachments,_that.failureMessage);case _:
   return orElse();
 
 }
@@ -188,10 +192,10 @@ return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  String? preparedThreadId,  List<AttachmentRef> stagedAttachments,  String? failureMessage)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  bool draftFrozen,  bool configurationStale,  bool authenticationRequired,  String? retryInputId,  List<AcpConfigControlPresentation> configurationControls,  List<AttachmentRef> stagedAttachments,  String? failureMessage)  $default,) {final _that = this;
 switch (_that) {
 case _AcpStartComposerViewState():
-return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.preparedThreadId,_that.stagedAttachments,_that.failureMessage);case _:
+return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.draftFrozen,_that.configurationStale,_that.authenticationRequired,_that.retryInputId,_that.configurationControls,_that.stagedAttachments,_that.failureMessage);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -208,10 +212,10 @@ return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  String? preparedThreadId,  List<AttachmentRef> stagedAttachments,  String? failureMessage)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  bool draftFrozen,  bool configurationStale,  bool authenticationRequired,  String? retryInputId,  List<AcpConfigControlPresentation> configurationControls,  List<AttachmentRef> stagedAttachments,  String? failureMessage)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpStartComposerViewState() when $default != null:
-return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.preparedThreadId,_that.stagedAttachments,_that.failureMessage);case _:
+return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.draftFrozen,_that.configurationStale,_that.authenticationRequired,_that.retryInputId,_that.configurationControls,_that.stagedAttachments,_that.failureMessage);case _:
   return null;
 
 }
@@ -223,7 +227,7 @@ return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_
 
 
 class _AcpStartComposerViewState extends AcpStartComposerViewState {
-  const _AcpStartComposerViewState({required this.workspaceId, required this.text, this.accountId, this.serviceName, this.brandKey, this.submitting = false, this.serviceEnabled = false, this.ready = false, this.preparing = false, this.preparedThreadId,  List<AttachmentRef> stagedAttachments = const <AttachmentRef>[], this.failureMessage}): _stagedAttachments = stagedAttachments,super._();
+  const _AcpStartComposerViewState({required this.workspaceId, required this.text, this.accountId, this.serviceName, this.brandKey, this.submitting = false, this.serviceEnabled = false, this.ready = false, this.preparing = false, this.draftFrozen = false, this.configurationStale = false, this.authenticationRequired = false, this.retryInputId,  List<AcpConfigControlPresentation> configurationControls = const <AcpConfigControlPresentation>[],  List<AttachmentRef> stagedAttachments = const <AttachmentRef>[], this.failureMessage}): _configurationControls = configurationControls,_stagedAttachments = stagedAttachments,super._();
 
 
 @override final  String workspaceId;
@@ -235,7 +239,17 @@ class _AcpStartComposerViewState extends AcpStartComposerViewState {
 @override@JsonKey() final  bool serviceEnabled;
 @override@JsonKey() final  bool ready;
 @override@JsonKey() final  bool preparing;
-@override final  String? preparedThreadId;
+@override@JsonKey() final  bool draftFrozen;
+@override@JsonKey() final  bool configurationStale;
+@override@JsonKey() final  bool authenticationRequired;
+@override final  String? retryInputId;
+ final  List<AcpConfigControlPresentation> _configurationControls;
+@override@JsonKey() List<AcpConfigControlPresentation> get configurationControls {
+  if (_configurationControls is EqualUnmodifiableListView) return _configurationControls;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_configurationControls);
+}
+
  final  List<AttachmentRef> _stagedAttachments;
 @override@JsonKey() List<AttachmentRef> get stagedAttachments {
   if (_stagedAttachments is EqualUnmodifiableListView) return _stagedAttachments;
@@ -255,18 +269,18 @@ _$AcpStartComposerViewStateCopyWith<_AcpStartComposerViewState> get copyWith => 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpStartComposerViewState&&(identical(other.workspaceId, workspaceId) || other.workspaceId == workspaceId)&&(identical(other.text, text) || other.text == text)&&(identical(other.accountId, accountId) || other.accountId == accountId)&&(identical(other.serviceName, serviceName) || other.serviceName == serviceName)&&(identical(other.brandKey, brandKey) || other.brandKey == brandKey)&&(identical(other.submitting, submitting) || other.submitting == submitting)&&(identical(other.serviceEnabled, serviceEnabled) || other.serviceEnabled == serviceEnabled)&&(identical(other.ready, ready) || other.ready == ready)&&(identical(other.preparing, preparing) || other.preparing == preparing)&&(identical(other.preparedThreadId, preparedThreadId) || other.preparedThreadId == preparedThreadId)&&const DeepCollectionEquality().equals(other.stagedAttachments, _stagedAttachments)&&(identical(other.failureMessage, failureMessage) || other.failureMessage == failureMessage));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpStartComposerViewState&&(identical(other.workspaceId, workspaceId) || other.workspaceId == workspaceId)&&(identical(other.text, text) || other.text == text)&&(identical(other.accountId, accountId) || other.accountId == accountId)&&(identical(other.serviceName, serviceName) || other.serviceName == serviceName)&&(identical(other.brandKey, brandKey) || other.brandKey == brandKey)&&(identical(other.submitting, submitting) || other.submitting == submitting)&&(identical(other.serviceEnabled, serviceEnabled) || other.serviceEnabled == serviceEnabled)&&(identical(other.ready, ready) || other.ready == ready)&&(identical(other.preparing, preparing) || other.preparing == preparing)&&(identical(other.draftFrozen, draftFrozen) || other.draftFrozen == draftFrozen)&&(identical(other.configurationStale, configurationStale) || other.configurationStale == configurationStale)&&(identical(other.authenticationRequired, authenticationRequired) || other.authenticationRequired == authenticationRequired)&&(identical(other.retryInputId, retryInputId) || other.retryInputId == retryInputId)&&const DeepCollectionEquality().equals(other.configurationControls, _configurationControls)&&const DeepCollectionEquality().equals(other.stagedAttachments, _stagedAttachments)&&(identical(other.failureMessage, failureMessage) || other.failureMessage == failureMessage));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,workspaceId,text,accountId,serviceName,brandKey,submitting,serviceEnabled,ready,preparing,preparedThreadId,const DeepCollectionEquality().hash(_stagedAttachments),failureMessage);
+    return Object.hash(runtimeType,workspaceId,text,accountId,serviceName,brandKey,submitting,serviceEnabled,ready,preparing,draftFrozen,configurationStale,authenticationRequired,retryInputId,const DeepCollectionEquality().hash(_configurationControls),const DeepCollectionEquality().hash(_stagedAttachments),failureMessage);
 }
 
 @override
 String toString() {
-    return 'AcpStartComposerViewState(workspaceId: $workspaceId, text: $text, accountId: $accountId, serviceName: $serviceName, brandKey: $brandKey, submitting: $submitting, serviceEnabled: $serviceEnabled, ready: $ready, preparing: $preparing, preparedThreadId: $preparedThreadId, stagedAttachments: $stagedAttachments, failureMessage: $failureMessage)';
+    return 'AcpStartComposerViewState(workspaceId: $workspaceId, text: $text, accountId: $accountId, serviceName: $serviceName, brandKey: $brandKey, submitting: $submitting, serviceEnabled: $serviceEnabled, ready: $ready, preparing: $preparing, draftFrozen: $draftFrozen, configurationStale: $configurationStale, authenticationRequired: $authenticationRequired, retryInputId: $retryInputId, configurationControls: $configurationControls, stagedAttachments: $stagedAttachments, failureMessage: $failureMessage)';
 }
 
 
@@ -277,7 +291,7 @@ abstract mixin class _$AcpStartComposerViewStateCopyWith<$Res> implements $AcpSt
   factory _$AcpStartComposerViewStateCopyWith(_AcpStartComposerViewState value, $Res Function(_AcpStartComposerViewState) _then) = __$AcpStartComposerViewStateCopyWithImpl;
 @override @useResult
 $Res call({
- String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, String? preparedThreadId, List<AttachmentRef> stagedAttachments, String? failureMessage
+ String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, bool draftFrozen, bool configurationStale, bool authenticationRequired, String? retryInputId, List<AcpConfigControlPresentation> configurationControls, List<AttachmentRef> stagedAttachments, String? failureMessage
 });
 
 
@@ -294,7 +308,7 @@ class __$AcpStartComposerViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpStartComposerViewState
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? workspaceId = null,Object? text = null,Object? accountId = freezed,Object? serviceName = freezed,Object? brandKey = freezed,Object? submitting = null,Object? serviceEnabled = null,Object? ready = null,Object? preparing = null,Object? preparedThreadId = freezed,Object? stagedAttachments = null,Object? failureMessage = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? workspaceId = null,Object? text = null,Object? accountId = freezed,Object? serviceName = freezed,Object? brandKey = freezed,Object? submitting = null,Object? serviceEnabled = null,Object? ready = null,Object? preparing = null,Object? draftFrozen = null,Object? configurationStale = null,Object? authenticationRequired = null,Object? retryInputId = freezed,Object? configurationControls = null,Object? stagedAttachments = null,Object? failureMessage = freezed,}) {
   return _then(_AcpStartComposerViewState(
 workspaceId: null == workspaceId ? _self.workspaceId : workspaceId // ignore: cast_nullable_to_non_nullable
 as String,text: null == text ? _self.text : text // ignore: cast_nullable_to_non_nullable
@@ -305,8 +319,12 @@ as String?,submitting: null == submitting ? _self.submitting : submitting // ign
 as bool,serviceEnabled: null == serviceEnabled ? _self.serviceEnabled : serviceEnabled // ignore: cast_nullable_to_non_nullable
 as bool,ready: null == ready ? _self.ready : ready // ignore: cast_nullable_to_non_nullable
 as bool,preparing: null == preparing ? _self.preparing : preparing // ignore: cast_nullable_to_non_nullable
-as bool,preparedThreadId: freezed == preparedThreadId ? _self.preparedThreadId : preparedThreadId // ignore: cast_nullable_to_non_nullable
-as String?,stagedAttachments: null == stagedAttachments ? _self._stagedAttachments : stagedAttachments // ignore: cast_nullable_to_non_nullable
+as bool,draftFrozen: null == draftFrozen ? _self.draftFrozen : draftFrozen // ignore: cast_nullable_to_non_nullable
+as bool,configurationStale: null == configurationStale ? _self.configurationStale : configurationStale // ignore: cast_nullable_to_non_nullable
+as bool,authenticationRequired: null == authenticationRequired ? _self.authenticationRequired : authenticationRequired // ignore: cast_nullable_to_non_nullable
+as bool,retryInputId: freezed == retryInputId ? _self.retryInputId : retryInputId // ignore: cast_nullable_to_non_nullable
+as String?,configurationControls: null == configurationControls ? _self._configurationControls : configurationControls // ignore: cast_nullable_to_non_nullable
+as List<AcpConfigControlPresentation>,stagedAttachments: null == stagedAttachments ? _self._stagedAttachments : stagedAttachments // ignore: cast_nullable_to_non_nullable
 as List<AttachmentRef>,failureMessage: freezed == failureMessage ? _self.failureMessage : failureMessage // ignore: cast_nullable_to_non_nullable
 as String?,
   ));
@@ -7153,7 +7171,7 @@ as bool,
 /// @nodoc
 mixin _$AcpContextDetailViewState {
 
- BigInt? get used; BigInt? get size; BigInt? get previousUsed; bool get isLive; DateTime? get updatedAt;
+ BigInt? get used; BigInt? get size; bool get isLive;
 /// Create a copy of AcpContextDetailViewState
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -7165,20 +7183,20 @@ $AcpContextDetailViewStateCopyWith<AcpContextDetailViewState> get copyWith => _$
 @override
 bool operator ==(Object other) {
   final _this = this as AcpContextDetailViewState;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpContextDetailViewState&&(identical(other.used, _this.used) || other.used == _this.used)&&(identical(other.size, _this.size) || other.size == _this.size)&&(identical(other.previousUsed, _this.previousUsed) || other.previousUsed == _this.previousUsed)&&(identical(other.isLive, _this.isLive) || other.isLive == _this.isLive)&&(identical(other.updatedAt, _this.updatedAt) || other.updatedAt == _this.updatedAt));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpContextDetailViewState&&(identical(other.used, _this.used) || other.used == _this.used)&&(identical(other.size, _this.size) || other.size == _this.size)&&(identical(other.isLive, _this.isLive) || other.isLive == _this.isLive));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AcpContextDetailViewState;
-  return Object.hash(runtimeType,_this.used,_this.size,_this.previousUsed,_this.isLive,_this.updatedAt);
+  return Object.hash(runtimeType,_this.used,_this.size,_this.isLive);
 }
 
 @override
 String toString() {
   final _this = this as AcpContextDetailViewState;
-  return 'AcpContextDetailViewState(used: ${_this.used}, size: ${_this.size}, previousUsed: ${_this.previousUsed}, isLive: ${_this.isLive}, updatedAt: ${_this.updatedAt})';
+  return 'AcpContextDetailViewState(used: ${_this.used}, size: ${_this.size}, isLive: ${_this.isLive})';
 }
 
 
@@ -7189,7 +7207,7 @@ abstract mixin class $AcpContextDetailViewStateCopyWith<$Res>  {
   factory $AcpContextDetailViewStateCopyWith(AcpContextDetailViewState value, $Res Function(AcpContextDetailViewState) _then) = _$AcpContextDetailViewStateCopyWithImpl;
 @useResult
 $Res call({
- BigInt? used, BigInt? size, BigInt? previousUsed, bool isLive, DateTime? updatedAt
+ BigInt? used, BigInt? size, bool isLive
 });
 
 
@@ -7206,14 +7224,12 @@ class _$AcpContextDetailViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpContextDetailViewState
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? used = freezed,Object? size = freezed,Object? previousUsed = freezed,Object? isLive = null,Object? updatedAt = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? used = freezed,Object? size = freezed,Object? isLive = null,}) {
   return _then(AcpContextDetailViewState(
 used: freezed == used ? _self.used : used // ignore: cast_nullable_to_non_nullable
 as BigInt?,size: freezed == size ? _self.size : size // ignore: cast_nullable_to_non_nullable
-as BigInt?,previousUsed: freezed == previousUsed ? _self.previousUsed : previousUsed // ignore: cast_nullable_to_non_nullable
 as BigInt?,isLive: null == isLive ? _self.isLive : isLive // ignore: cast_nullable_to_non_nullable
-as bool,updatedAt: freezed == updatedAt ? _self.updatedAt : updatedAt // ignore: cast_nullable_to_non_nullable
-as DateTime?,
+as bool,
   ));
 }
 
@@ -7298,10 +7314,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( BigInt? used,  BigInt? size,  BigInt? previousUsed,  bool isLive,  DateTime? updatedAt)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( BigInt? used,  BigInt? size,  bool isLive)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpContextDetailViewState() when $default != null:
-return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.updatedAt);case _:
+return $default(_that.used,_that.size,_that.isLive);case _:
   return orElse();
 
 }
@@ -7319,10 +7335,10 @@ return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.upda
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( BigInt? used,  BigInt? size,  BigInt? previousUsed,  bool isLive,  DateTime? updatedAt)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( BigInt? used,  BigInt? size,  bool isLive)  $default,) {final _that = this;
 switch (_that) {
 case _AcpContextDetailViewState():
-return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.updatedAt);case _:
+return $default(_that.used,_that.size,_that.isLive);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -7339,10 +7355,10 @@ return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.upda
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( BigInt? used,  BigInt? size,  BigInt? previousUsed,  bool isLive,  DateTime? updatedAt)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( BigInt? used,  BigInt? size,  bool isLive)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpContextDetailViewState() when $default != null:
-return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.updatedAt);case _:
+return $default(_that.used,_that.size,_that.isLive);case _:
   return null;
 
 }
@@ -7354,14 +7370,12 @@ return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.upda
 
 
 class _AcpContextDetailViewState implements AcpContextDetailViewState {
-  const _AcpContextDetailViewState({this.used, this.size, this.previousUsed, this.isLive = false, this.updatedAt});
+  const _AcpContextDetailViewState({this.used, this.size, this.isLive = false});
 
 
 @override final  BigInt? used;
 @override final  BigInt? size;
-@override final  BigInt? previousUsed;
 @override@JsonKey() final  bool isLive;
-@override final  DateTime? updatedAt;
 
 /// Create a copy of AcpContextDetailViewState
 /// with the given fields replaced by the non-null parameter values.
@@ -7373,18 +7387,18 @@ _$AcpContextDetailViewStateCopyWith<_AcpContextDetailViewState> get copyWith => 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpContextDetailViewState&&(identical(other.used, used) || other.used == used)&&(identical(other.size, size) || other.size == size)&&(identical(other.previousUsed, previousUsed) || other.previousUsed == previousUsed)&&(identical(other.isLive, isLive) || other.isLive == isLive)&&(identical(other.updatedAt, updatedAt) || other.updatedAt == updatedAt));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpContextDetailViewState&&(identical(other.used, used) || other.used == used)&&(identical(other.size, size) || other.size == size)&&(identical(other.isLive, isLive) || other.isLive == isLive));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,used,size,previousUsed,isLive,updatedAt);
+    return Object.hash(runtimeType,used,size,isLive);
 }
 
 @override
 String toString() {
-    return 'AcpContextDetailViewState(used: $used, size: $size, previousUsed: $previousUsed, isLive: $isLive, updatedAt: $updatedAt)';
+    return 'AcpContextDetailViewState(used: $used, size: $size, isLive: $isLive)';
 }
 
 
@@ -7395,7 +7409,7 @@ abstract mixin class _$AcpContextDetailViewStateCopyWith<$Res> implements $AcpCo
   factory _$AcpContextDetailViewStateCopyWith(_AcpContextDetailViewState value, $Res Function(_AcpContextDetailViewState) _then) = __$AcpContextDetailViewStateCopyWithImpl;
 @override @useResult
 $Res call({
- BigInt? used, BigInt? size, BigInt? previousUsed, bool isLive, DateTime? updatedAt
+ BigInt? used, BigInt? size, bool isLive
 });
 
 
@@ -7412,14 +7426,12 @@ class __$AcpContextDetailViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpContextDetailViewState
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? used = freezed,Object? size = freezed,Object? previousUsed = freezed,Object? isLive = null,Object? updatedAt = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? used = freezed,Object? size = freezed,Object? isLive = null,}) {
   return _then(_AcpContextDetailViewState(
 used: freezed == used ? _self.used : used // ignore: cast_nullable_to_non_nullable
 as BigInt?,size: freezed == size ? _self.size : size // ignore: cast_nullable_to_non_nullable
-as BigInt?,previousUsed: freezed == previousUsed ? _self.previousUsed : previousUsed // ignore: cast_nullable_to_non_nullable
 as BigInt?,isLive: null == isLive ? _self.isLive : isLive // ignore: cast_nullable_to_non_nullable
-as bool,updatedAt: freezed == updatedAt ? _self.updatedAt : updatedAt // ignore: cast_nullable_to_non_nullable
-as DateTime?,
+as bool,
   ));
 }
 

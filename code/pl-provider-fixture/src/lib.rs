@@ -54,9 +54,9 @@ pub use provider_usage::{
     STATE_PATH as PROVIDER_USAGE_STATE_PATH, is_provider_usage_owned_reject,
 };
 pub use question_history::{
+    GUI_QUESTION_HISTORY_LABEL_ANSWER, GUI_QUESTION_HISTORY_LABEL_ID,
     GUI_QUESTION_HISTORY_NOTES_ANSWER, GUI_QUESTION_HISTORY_NOTES_ID, GUI_QUESTION_HISTORY_PROMPT,
     GUI_QUESTION_HISTORY_STYLE_ANSWER, GUI_QUESTION_HISTORY_STYLE_ID,
-    GUI_QUESTION_HISTORY_TOKEN_ANSWER, GUI_QUESTION_HISTORY_TOKEN_ID,
     gui_question_history_answers_json, gui_question_history_script,
 };
 pub use skill_activity::{
@@ -157,7 +157,7 @@ pub fn gui_markdown_answer() -> String {
 /// control/observation routes, and it verifies the real requests against them.
 /// The GUI side is driven by the operator runbook. `--delegation-driver`
 /// only records an optional script path in evidence; the harness does not launch it.
-pub const GUI_SCENARIOS: [&str; 37] = [
+pub const GUI_SCENARIOS: [&str; 38] = [
     "gui",
     "markdown-layout",
     "storage-compaction",
@@ -188,6 +188,7 @@ pub const GUI_SCENARIOS: [&str; 37] = [
     "timeline-history-20k",
     "wait-events",
     "conversation-read-work",
+    "sidebar-profile-load",
     "delegation-routing",
     "delegation-lifecycle",
     "delegation-window",
@@ -196,6 +197,31 @@ pub const GUI_SCENARIOS: [&str; 37] = [
     "delegation-review-feedback",
     "delegation-worktree",
 ];
+
+/// Five independent, paced streams. A one-agent run consumes just the first
+/// prompt, while the five-agent run consumes every prompt in order.
+pub fn sidebar_profile_script() -> Vec<Step> {
+    let chunks = vec!["Sidebar profile stream. "; 1_300];
+    (1..=5)
+        .map(|index| {
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                format!("Sidebar profile agent {index}"),
+                index - 1,
+                Reply::PacedEvents {
+                    initial_delay_ms: 0,
+                    step_millis: 200,
+                    events: responses_text_chunks(
+                        &chunks,
+                        &format!("sidebar-profile-{index}"),
+                        "fixture-model",
+                    ),
+                },
+            )
+            .optional()
+        })
+        .collect()
+}
 
 /// Root prompts consumed by the native Mode editor acceptance, in order.
 ///
@@ -5397,9 +5423,6 @@ struct CompletionEvent {
     id: String,
     kind: String,
     status: String,
-    result_ref: String,
-    #[serde(rename = "preview")]
-    _preview: String,
 }
 
 fn completion_event(item: &Value) -> Option<CompletionEvent> {
@@ -5409,7 +5432,6 @@ fn completion_event(item: &Value) -> Option<CompletionEvent> {
     }
     let event: CompletionEvent = serde_json::from_value(header).ok()?;
     (!event.id.is_empty()
-        && event.result_ref == event.id
         && matches!(event.kind.as_str(), "program" | "process")
         && matches!(
             event.status.as_str(),
@@ -5534,7 +5556,7 @@ fn tool_delivery_contains(body: &Value, call_id: &str, _tool_id: &str, marker: &
 
 #[cfg(test)]
 fn test_completion(id: &str, status: &str, result: &str) -> Value {
-    let header = json!({"event":"task_completed","id":id,"kind":"program","status":status,"resultRef":id,"preview":result});
+    let header = json!({"event":"task_completed","id":id,"kind":"program","status":status});
     json!({"role":"user","content":[{"type":"input_text","text":header.to_string()},{"type":"input_text","text":result}]})
 }
 
@@ -6105,6 +6127,33 @@ fn paced_sse_reply(
         Body::from_stream(body),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod sidebar_profile_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sidebar_profile_accepts_all_five_streams_in_order() -> Result<()> {
+        let fixture = FixtureServer::start(sidebar_profile_script()).await?;
+        let client = reqwest::Client::new();
+        let url = format!("{}/responses", fixture.base_url());
+
+        for index in 1..=5 {
+            let response = client
+                .post(&url)
+                .json(&json!({
+                    "stream": true,
+                    "input": [{"role": "user", "content": format!("Sidebar profile agent {index}")}]
+                }))
+                .send()
+                .await?;
+            response.error_for_status()?;
+        }
+
+        assert_eq!(fixture.finish().await?.len(), 5);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

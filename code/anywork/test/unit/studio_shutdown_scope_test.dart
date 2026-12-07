@@ -86,6 +86,31 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
+    'pending draft writes complete before native admission closes',
+    () async {
+      final transport = _Transport();
+      final saved = Completer<void>();
+      final closing = runStudioShutdown(
+        transport,
+        (_) {},
+        remainingMs: 10000,
+        flushDraft: () => saved.future,
+      );
+      expect(transport.beginBudget, isNull);
+      saved.complete();
+      await Future.wait([
+        transport.contentStarted.future,
+        transport.progressStarted.future,
+      ]);
+      expect(transport.beginBudget, isNotNull);
+      transport.contentResult.complete(DartResourceCloseResult());
+      transport.progressResult.complete();
+      await closing;
+      expect(await transport.finalized.future, isEmpty);
+    },
+  );
+
+  test(
     'content and progress cancel concurrently before the native finalizer',
     () async {
       final transport = _Transport();

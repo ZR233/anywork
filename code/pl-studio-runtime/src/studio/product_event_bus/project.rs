@@ -12,7 +12,7 @@ use super::ProductEventBus;
 
 /// Old releases registered the connector's managed workspace as an ordinary project.
 /// Keep its stored project and history readable by identity, outside the ProjectDirectory.
-fn is_public_project(paths: &StudioPaths, project: &crate::WorkspaceRecord) -> bool {
+pub(super) fn is_public_project(paths: &StudioPaths, project: &crate::WorkspaceRecord) -> bool {
     if project.kind != crate::WorkspaceKind::Project || project.ssh_alias.is_some() {
         return true;
     }
@@ -101,7 +101,9 @@ impl ProductEventBus {
                 .thread_index
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if index.update_projects(upserted, removed) {
+            if index.update_projects(upserted, removed, |project| {
+                is_public_project(self.store.paths(), project)
+            }) {
                 self.bump(&self.revisions.thread);
                 self.topics
                     .lock()

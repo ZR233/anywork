@@ -1,22 +1,28 @@
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expanded_items.dart';
+import 'package:anywork_client/acp_sessions.dart';
+import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
+import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
+import 'package:anywork/src/features/conversation/acp/state/acp_timeline_row.dart';
+import 'package:anywork/src/features/conversation/acp/widgets/acp_timeline_process_group_view.dart';
+
 import 'dart:async';
 
-import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/domain/timeline_file_download.dart';
-import 'package:anywork/src/features/conversation/acp/acp_views.dart';
-import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_file_download.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_media_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
-import 'package:anywork/src/features/conversation/timeline/state/tool_data_artifact.dart';
+import 'package:anywork/src/features/conversation/timeline/state/tool_data_value.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_file_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_attachments_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_image_view.dart';
+import 'package:anywork/src/features/conversation/timeline/tools/tool_item_registry.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 
@@ -76,25 +82,54 @@ ThemeData _theme(Brightness brightness) {
 ToolDetailPreviewFixture _fixture(String contract) =>
     toolDetailPreviewFixtures.singleWhere((f) => f.contract == contract);
 
-Widget _tool(String contract, {bool expanded = true}) {
+Widget _tool(
+  String contract, {
+  bool expanded = true,
+  Brightness brightness = Brightness.light,
+}) {
   final fixture = _fixture(contract);
-  final item = fixture.toPresentation('preview-${fixture.name}');
   return _toolHost(
-    TimelineToolItemView(
+    toolDetailPreviewItem(
+      fixture.toPresentation('preview-${fixture.name}'),
+      expanded: expanded,
+    ),
+    brightness: brightness,
+  );
+}
+
+/// Mounts a tool fixture with the preview's resource reader and media slot.
+Widget toolDetailPreviewItem(
+  TimelineToolPresentation item, {
+  bool expanded = true,
+  bool workGroupMember = false,
+}) {
+  final hasFileReceipt =
+      timelineToolItemRegistry
+          .resolveForPresentation(item)
+          .usesFileReceiptMedia &&
+      item.payload['files'] != null;
+  return TimelineResourceScope(
+    reader: TimelinePreviewFixtures.resourceReader(item, () => true),
+    child: TimelineToolItemView(
       item: item,
       initiallyExpanded: expanded,
-      additionalContentBuilder:
-          item.attachments.isEmpty && item.outputArtifacts.isEmpty
+      workGroupMember: workGroupMember,
+      additionalContentBuilder: item.attachments.isEmpty && !hasFileReceipt
           ? null
-          : (_) => toolDetailPreviewMediaSlot(item),
+          : (_) => _toolDetailPreviewMediaSlot(
+              item,
+              hasFileReceipt
+                  ? TimelineFilesPresentation.fromPayload(item.payload)
+                  : null,
+            ),
     ),
   );
 }
 
-Widget toolDetailPreviewMediaSlot(TimelineToolPresentation item) {
-  final files = item.outputArtifacts.isEmpty
-      ? null
-      : TimelineFilesPresentation.fromArtifacts(item.outputArtifacts.single);
+Widget _toolDetailPreviewMediaSlot(
+  TimelineToolPresentation item,
+  TimelineFilesPresentation? files,
+) {
   final attachments = files == null
       ? item.attachments
       : [for (final file in files.files) ?file.attachment];
@@ -115,54 +150,8 @@ Widget toolDetailPreviewMediaSlot(TimelineToolPresentation item) {
 
 @Preview(name: '工具展开 / run_code', group: '工具详情', size: Size(960, 640))
 Widget runCodeToolDetailPreview() => _tool('builtin.run_code@3');
-@Preview(name: '执行项 / 普通会话与 ACP', group: '工具详情', size: Size(740, 700))
-Widget executionItemsComparisonPreview() {
-  const id = AcpToolCallId('preview-acp-run-code');
-  final fields = AcpToolCallUpdateFieldsView(
-    name: 'anywork_run_code',
-    kind: AcpToolKindView.execute,
-    status: AcpToolCallStatusView.completed,
-    rawInput: const AcpJsonString('local count = 3\nreturn count * 2'),
-    rawOutput: AcpJsonString('6'),
-  );
-  final acpTool = AcpTimelineToolCallItem(
-    id: id.value,
-    toolCallId: id.value,
-    tool: mapAcpToolPresentation(id, fields, isHostExecution: true),
-    status: mapAcpToolStatus(fields.status),
-    kindLabel: fields.kind?.name,
-  );
-  return _toolHost(
-    Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 18,
-      children: [
-        CompletionRunView(
-          id: 'preview-native-execution',
-          timing: TimelinePreviewFixtures.workTiming(),
-          location: WorkDisplayLocation.history,
-          initiallyExpanded: true,
-          childBuilder: (_) => TimelineToolItemView(
-            item: _fixture('builtin.run_code@3')
-                .toPresentation('preview-native-run-code'),
-            workGroupMember: true,
-            initiallyExpanded: true,
-          ),
-        ),
-        AcpTimelineProcessGroupView(
-          row: AcpTimelineProcessRow(
-            id: 'preview-acp-execution',
-            items: [acpTool],
-          ),
-          initiallyExpanded: true,
-        ),
-      ],
-    ),
-  );
-}
-
 @Preview(name: '工具展开 / exec', group: '工具详情', size: Size(960, 640))
-Widget execToolDetailPreview() => _tool('builtin.exec@2');
+Widget execToolDetailPreview() => _tool('builtin.exec@3');
 @Preview(name: '工具展开 / exec 失败与退出码', group: '工具详情', size: Size(960, 640))
 Widget failedExecToolDetailPreview() => _toolHost(
   TimelineToolItemView(
@@ -231,17 +220,8 @@ Widget spawnAgentToolDetailPreview() => _tool('builtin.spawn_agent@1');
 @Preview(name: '工具展开 / send_message', group: '工具详情', size: Size(960, 640))
 Widget sendMessageToolDetailPreview() => _tool('builtin.send_message@1');
 @Preview(name: '工具展开 / read_agent_session', group: '工具详情', size: Size(960, 640))
-Widget readAgentSessionToolDetailPreview() => _toolHost(
-  TimelineToolItemView(
-    item: ToolDetailPreviewFixture(
-      name: 'read_agent_session',
-      contract: 'builtin.read_agent_session@1',
-      arguments: const {'target': 'thread-66137cebcce11-a', 'limit': 20},
-      output: '{"items":[{"summary":"已核对历史工作组与实时工作组接口一致","status":"completed"}],"nextCursor":"cursor-2"}',
-    ).toPresentation('preview-read-agent-session'),
-    initiallyExpanded: true,
-  ),
-);
+Widget readAgentSessionToolDetailPreview() =>
+    _tool('builtin.read_agent_session@1');
 @Preview(name: '工具展开 / wait', group: '工具详情', size: Size(960, 640))
 Widget waitToolDetailPreview() => _tool('builtin.wait@1');
 @Preview(name: '工具展开 / sleep', group: '工具详情', size: Size(960, 640))
@@ -400,6 +380,18 @@ Widget planNextToolDetailPreview() => _tool('builtin.plan_next@1');
 Widget planHistoryToolDetailPreview() => _tool('builtin.plan_history@1');
 @Preview(name: '工具展开 / plan_submit', group: '工具详情', size: Size(960, 640))
 Widget planSubmitToolDetailPreview() => _tool('builtin.plan_submit@1');
+@Preview(name: '工具展开 / evaluate_agent', group: '工具详情', size: Size(960, 760))
+Widget evaluateAgentToolDetailPreview() => _tool('builtin.evaluate_agent@1');
+@Preview(name: '工具展开 / list_agents', group: '工具详情', size: Size(960, 760))
+Widget listAgentsToolDetailPreview() => _tool('builtin.list_agents@1');
+@Preview(name: '工具展开 / interrupt_agent', group: '工具详情', size: Size(960, 760))
+Widget interruptAgentToolDetailPreview() => _tool('builtin.interrupt_agent@1');
+@Preview(name: '工具展开 / close_agent', group: '工具详情', size: Size(960, 760))
+Widget closeAgentToolDetailPreview() => _tool('builtin.close_agent@1');
+@Preview(name: '工具展开 / wait_agent', group: '工具详情', size: Size(960, 760))
+Widget waitAgentToolDetailPreview() => _tool('builtin.wait_agent@1');
+@Preview(name: '工具展开 / plan_transition', group: '工具详情', size: Size(960, 760))
+Widget planTransitionToolDetailPreview() => _tool('builtin.plan_transition@1');
 @Preview(name: '工具展开 / plan_restart', group: '工具详情', size: Size(960, 640))
 Widget planRestartToolDetailPreview() => _tool('builtin.plan_restart@1');
 @Preview(name: '工具展开 / workflow_current', group: '工具详情', size: Size(960, 640))
@@ -444,6 +436,37 @@ Widget failedToolDetailPreview() => _toolHost(
     initiallyExpanded: true,
   ),
 );
+@Preview(name: '工具详情 / 动态工具归档 JSON', group: '工具详情', size: Size(960, 760))
+Widget archivedDynamicToolDetailPreview() => _toolHost(
+  toolDetailPreviewItem(
+    ToolDetailPreviewFixture(
+      name: 'mcp__preview__lookup',
+      contract: 'generic@1',
+      arguments: {'query': 'release notes'},
+      output: '查找已完成，附带归档数据。',
+      payload: {
+        'toolDataRef': TimelinePreviewFixtures.resource(
+          'preview-dynamic-archive',
+          '{"found":true,"items":[{"title":"发行说明"}]}',
+          mediaType: 'application/json',
+        ),
+      },
+    ).toPresentation('preview-dynamic-archive'),
+  ),
+);
+
+@Preview(name: '工具详情 / 协作取消', group: '工具详情', size: Size(960, 640))
+Widget cancelledCollaborationToolDetailPreview() => _toolHost(
+  toolDetailPreviewItem(
+    const ToolDetailPreviewFixture(
+      name: 'wait_agent',
+      contract: 'builtin.wait_agent@1',
+      arguments: {'target': 'agent-preview', 'timeoutMs': 15000},
+      status: 'cancelled',
+    ).toPresentation('preview-cancelled-wait-agent'),
+  ),
+);
+
 @Preview(name: '工具详情 / 执行超时', group: '工具详情', size: Size(960, 640))
 Widget timedOutToolDetailPreview() => _toolHost(
   TimelineToolItemView(
@@ -475,13 +498,8 @@ Widget largeTextToolDetailPreview() => _toolHost(
   size: Size(960, 640),
   brightness: Brightness.dark,
 )
-Widget darkToolDetailPreview() => _toolHost(
-  TimelineToolItemView(
-    item: _fixture('builtin.exec@2').toPresentation('preview-dark-exec'),
-    initiallyExpanded: true,
-  ),
-  brightness: Brightness.dark,
-);
+Widget darkToolDetailPreview() =>
+    _tool('builtin.exec@3', brightness: Brightness.dark);
 @Preview(name: '工具详情 / 长结果', group: '工具详情', size: Size(960, 640))
 Widget longToolResultPreview() {
   final base = _fixture('builtin.deepseek_web_search@1');
@@ -528,15 +546,108 @@ Widget expandedWorkGroupScrollToolPreview() => _toolHost(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final fixture in [
-          toolDetailPreviewFixtures.first,
-          _fixture('builtin.exec@2'),
-          toolDetailPreviewFixtures.last,
+          _fixture('builtin.run_code@3'),
+          _fixture('builtin.exec@3'),
+          _fixture('generic@1'),
         ])
-          TimelineToolItemView(
-            item: fixture.toPresentation('preview-group-${fixture.name}'),
-            initiallyExpanded: true,
+          toolDetailPreviewItem(
+            fixture.toPresentation('preview-group-${fixture.name}'),
           ),
       ],
     ),
   ),
 );
+
+const _comparisonLua =
+    'local pid = tools["exec"]({command = "pwd"})\nreturn proc.wait(pid)';
+const _comparisonOutput = '{"code":0,"stdout":"/workspace\\n","stderr":""}';
+
+Widget _runCodeComparison({Brightness brightness = Brightness.light}) {
+  final acpTool = mapAcpToolPresentation(
+    const AcpToolCallId('preview-host-run-code'),
+    AcpToolCallUpdateFieldsView(
+      name: 'anywork_run_code',
+      kind: AcpToolKindView.execute,
+      status: AcpToolCallStatusView.completed,
+      rawInput: AcpJsonString(_comparisonLua),
+      rawOutput: AcpJsonString(_comparisonOutput),
+    ),
+    isHostExecution: true,
+  );
+  return _toolHost(
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('ACP Host'),
+        AcpTimelineProcessGroupView(
+          initiallyExpanded: true,
+          initiallyExpandTools: true,
+          row: AcpTimelineProcessRow(
+            id: 'preview-host-code-group',
+            items: [
+              AcpTimelineToolCallItem(
+                id: acpTool.id,
+                toolCallId: acpTool.toolCallId,
+                status: AcpToolStatusKind.completed,
+                kindLabel: 'execute',
+                rawName: 'anywork_run_code',
+                tool: acpTool,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        const Text('Native'),
+        CompletionRunView(
+          id: 'preview-native-code-group',
+          timing: TimelinePreviewFixtures.workTiming(),
+          executionPresent: true,
+          location: WorkDisplayLocation.history,
+          initiallyExpanded: true,
+          childBuilder: (_) => TimelineExpandedItems(
+            child: toolDetailPreviewItem(
+              TimelineToolPresentation(
+                id: 'preview-native-code',
+                toolCallId: 'preview-native-code',
+                name: 'run_code',
+                presentationContract: 'builtin.run_code@3',
+                statusString: 'succeeded',
+                arguments: '',
+                output: '',
+                payload: {
+                  'language': 'lua',
+                  'codeRef': TimelinePreviewFixtures.resource(
+                    'preview-comparison-lua',
+                    _comparisonLua,
+                  ),
+                  'outputRef': TimelinePreviewFixtures.resource(
+                    'preview-comparison-output',
+                    _comparisonOutput,
+                    mediaType: 'application/json',
+                  ),
+                },
+              ),
+              workGroupMember: true,
+            ),
+          ),
+        ),
+      ],
+    ),
+    brightness: brightness,
+  );
+}
+
+@Preview(
+  name: 'run_code / ACP Host 与 Native 展开对比',
+  group: '工具详情',
+  size: Size(1000, 1000),
+)
+Widget runCodeAcpNativeComparisonPreview() => _runCodeComparison();
+
+@Preview(
+  name: 'run_code / ACP Host 与 Native 展开对比 · 暗色',
+  group: '工具详情',
+  size: Size(1000, 1000),
+)
+Widget runCodeAcpNativeDarkComparisonPreview() =>
+    _runCodeComparison(brightness: Brightness.dark);

@@ -2,37 +2,62 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_code_block.dart';
 import '../state/patch_presentation.dart';
 import 'timeline_copy_path_button.dart';
+import 'timeline_resource_range_view.dart';
 
-/// apply_patch 参数/窗口正文到修改片段的统一入口。
-///
-/// 正文为空时返回 null（沿用普通空态）；无法完整解析时返回明确的不可用
-/// 提示，不回退原始参数或控制标记（design/26 §26.9.1）。
-Widget? timelineApplyPatchBody(String raw) {
-  if (raw.trim().isEmpty) return null;
-  final document = parseTimelinePatch(timelineApplyPatchSource(raw));
-  if (document == null) return const TimelinePatchUnavailableHint();
-  return TimelinePatchDiffView(document: document);
+/// Restores the structured diff where the loaded bytes establish its shape.
+class TimelinePatchWindow extends StatefulWidget {
+  const TimelinePatchWindow(String text, {super.key})
+    : page = null,
+      _inlineText = text;
+
+  const TimelinePatchWindow.page(TimelineResourcePage this.page, {super.key})
+    : _inlineText = null;
+
+  final TimelineResourcePage? page;
+  final String? _inlineText;
+
+  @override
+  State<TimelinePatchWindow> createState() => _TimelinePatchWindowState();
 }
 
-/// 已声明正文窗口（toolArguments 的有界段）适配 TimelineBodyReadIntent：
-/// 窗口已有内容，空段同样按不可完整解析提示，不回退原文。
-Widget timelineApplyPatchWindowBody(String text) {
-  return timelineApplyPatchBody(text) ?? const TimelinePatchUnavailableHint();
-}
+class _TimelinePatchWindowState extends State<TimelinePatchWindow> {
+  late TimelinePatchPage _projection = _project();
 
-/// 截断窗口、缺失片段归属或不支持语法时的统一提示。
-class TimelinePatchUnavailableHint extends StatelessWidget {
-  const TimelinePatchUnavailableHint({super.key});
+  TimelinePatchPage _project([TimelinePatchContinuation? continuation]) =>
+      projectTimelinePatchPage(
+        widget.page?.text ?? widget._inlineText!,
+        first: (widget.page?.start ?? 0) == 0,
+        eof: widget.page?.eof ?? true,
+        previous: continuation,
+      );
+
+  @override
+  void didUpdateWidget(TimelinePatchWindow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.page == widget.page &&
+        oldWidget._inlineText == widget._inlineText) {
+      return;
+    }
+    final contiguous =
+        widget.page != null && oldWidget.page?.end == widget.page?.start;
+    _projection = _project(contiguous ? _projection.continuation : null);
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Text(
-      context.l10n.timelinePatchUnavailableHint,
-      style: context.text.bodySmall?.copyWith(
-        color: context.colors.onSurfaceVariant,
-      ),
+    final (:leading, :document, :trailing, continuation: _) = _projection;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (leading.isNotEmpty)
+          StudioCodeBlock(text: leading, showCopyButton: false),
+        if (document != null) TimelinePatchDiffView(document: document),
+        if (trailing.isNotEmpty)
+          StudioCodeBlock(text: trailing, showCopyButton: false),
+      ],
     );
   }
 }

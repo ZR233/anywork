@@ -57,29 +57,15 @@ impl<A: CommandOutputArchive> FrozenCommandOutputArchive for A {
     }
 }
 
-/// Thread-owned exec registration over a frozen set of authorized execution routes.
+/// Exec registration over a frozen set of routes, borrowing an instance-owned process manager.
 #[derive(Debug)]
 pub struct ThreadExecTool<B: CommandBackend = crate::command::ExecutorCommandBackend> {
     definition: pl_agent_tool::ToolDefinition,
     processes: Arc<CommandProcessManager<B>>,
     domains: Arc<crate::execution_domain::ThreadExecutionDomains<B>>,
-    owns_processes: bool,
 }
 
 impl<B: CommandBackend> ThreadExecTool<B> {
-    /// Owns a fresh process manager for a standalone tool installation.
-    pub fn new(
-        domains: Arc<crate::execution_domain::ThreadExecutionDomains<B>>,
-        definition: pl_agent_tool::ToolDefinition,
-    ) -> Self {
-        Self {
-            definition,
-            processes: Arc::new(CommandProcessManager::unbound()),
-            domains,
-            owns_processes: true,
-        }
-    }
-
     /// Borrows the Thread's process manager across catalog refreshes.
     /// The activation owner closes the manager at the Thread's retirement boundary.
     pub fn from_process_manager(
@@ -91,7 +77,6 @@ impl<B: CommandBackend> ThreadExecTool<B> {
             definition,
             processes,
             domains,
-            owns_processes: false,
         }
     }
 
@@ -158,11 +143,10 @@ impl<B: CommandBackend> ThreadExecTool<B> {
 
     /// Owner uses this pure validator before Process registration and side effects.
     pub fn validate_input(input: &OpaquePayload) -> Result<String, ToolError> {
-        if input.format() != "application/json" || input.version() != 1 {
-            return Err(ToolError::new(ExecFailure::InvalidInput));
-        }
-        let input = super::parse_and_validate_exec_input(input.content())
-            .map_err(super::ExecInputError::into_tool_error)?;
+        let input = super::parse_and_validate_exec_input(
+            any_agent::binding::json_input_text(input).map_err(ToolError::new)?,
+        )
+        .map_err(super::ExecInputError::into_tool_error)?;
         Ok(input
             .as_input()
             .domain
@@ -298,8 +282,6 @@ pub enum ExecFailure {
     /// The process and capture completed; its nonzero status is business output.
     #[error("command did not complete successfully: Command exited with code {exit_code}")]
     NonzeroExit { exit_code: i32 },
-    #[error("exec requires application/json@1 with valid process arguments")]
-    InvalidInput,
     #[error("command did not complete successfully: {0}")]
     Process(String),
     #[error("command output capture failed: {}", .0.message())]
@@ -336,8 +318,10 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
         input: OpaquePayload,
         context: crate::invocation::WorkspaceInvocation,
     ) -> Result<ToolOutput, ToolError> {
-        let validated = super::parse_and_validate_exec_input(input.content())
-            .map_err(super::ExecInputError::into_tool_error)?;
+        let validated = super::parse_and_validate_exec_input(
+            any_agent::binding::json_input_text(&input).map_err(ToolError::new)?,
+        )
+        .map_err(super::ExecInputError::into_tool_error)?;
         let input = validated.as_input();
         let requested = input.domain.as_deref();
         let native = context
@@ -434,7 +418,10 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
             crate::command::CommandCaptureStream::Stderr,
         ] {
             // A disconnected or abandoned stream has no trustworthy prefix to retain.
-            if snapshot.confirmed_bytes(stream).is_none() {
+            if snapshot
+                .confirmed_bytes(stream)
+                .is_none_or(|bytes| bytes == 0)
+            {
                 continue;
             }
             match super::capture_retention::retain(&**archive, &context.owner_id, snapshot, stream)
@@ -466,7 +453,7 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
         }
         let snapshot = &result.snapshot;
         let receipt = super::output::current_receipt(&context);
-        let authored = result
+        let mut authored = result
             .result_with_execution(
                 &resources,
                 receipt.as_deref(),
@@ -478,15 +465,36 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
                 target.output_root.as_deref(),
             )
             .map_err(ToolError::new)?;
+        let capture_retained = [
+            crate::command::CommandCaptureStream::Stdout,
+            crate::command::CommandCaptureStream::Stderr,
+        ]
+        .into_iter()
+        .all(|stream| {
+            snapshot.confirmed_bytes(stream).is_some_and(|bytes| {
+                bytes == 0 || resources.iter().any(|(retained, _)| *retained == stream)
+            })
+        });
+        if capture_retained && let Some(mut details) = authored.details().cloned() {
+            details["command"]["archiveStatus"] = "retained".into();
+            authored = authored.with_details(details);
+        }
         let mut output = ToolOutput::new(
             authored.map_content(|text| ContextContent::Text { text: text.into() }),
         )
         .with_committed_external_effect();
         if let Some(handoff) = handoff {
-            let retained = resources
-                .iter()
-                .map(|(stream, _)| super::capture_retention::process_capture_stream(*stream))
-                .collect::<Vec<_>>();
+            let retained = [
+                crate::command::CommandCaptureStream::Stdout,
+                crate::command::CommandCaptureStream::Stderr,
+            ]
+            .into_iter()
+            .filter(|stream| {
+                snapshot.confirmed_bytes(*stream) == Some(0)
+                    || resources.iter().any(|(retained, _)| retained == stream)
+            })
+            .map(super::capture_retention::process_capture_stream)
+            .collect::<Vec<_>>();
             output =
                 output.with_process_output_handoff(move || handoff.acknowledge_original(&retained));
         }
@@ -544,13 +552,6 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
                 Err(ToolError::new(failure).with_output(output))
             }
         }
-    }
-
-    async fn close(&self) -> Result<(), ToolError> {
-        if self.owns_processes {
-            self.processes.close().await;
-        }
-        Ok(())
     }
 }
 

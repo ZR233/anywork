@@ -1,6 +1,11 @@
 import 'package:anywork/src/features/settings/statistics/state/statistics_view_state.dart';
 import 'package:anywork/src/features/settings/statistics/views/statistics_view.dart';
 import 'package:anywork_client/statistics.dart';
+import 'package:anywork/src/domain/models/cost_ledger.dart';
+import 'package:anywork/src/features/settings/statistics/widgets/cost_statistics_panel.dart';
+
+import '../../../billing/previews/billing_preview_fixtures.dart';
+
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -51,6 +56,42 @@ Widget statisticsPaginationZhWidePreview() => statisticsPaginationPreview();
   size: Size(420, 900),
 )
 Widget statisticsPaginationZhCompactPreview() => statisticsPaginationPreview();
+
+@Preview(
+  name: '调用记录 · AGY 词元明细',
+  group: 'Settings · Statistics',
+  size: Size(1320, 900),
+)
+Widget statisticsUsageDetailsPreview() => accountPreviewHost(
+  (_) => _StatisticsScenario(
+    initialSection: StatisticsSection.history,
+    snapshot: statisticsUsageSnapshot(),
+  ),
+  scenarioIdentity: 'statistics-usage-details',
+);
+
+@Preview(
+  name: '三分页 · 费用默认页 · 多币种与未计价',
+  group: 'Settings · Statistics',
+  size: Size(1320, 1000),
+)
+Widget statisticsCostsPreview() => accountPreviewHost(
+  (_) => const _StatisticsScenario(initialSection: StatisticsSection.costs),
+  scenarioIdentity: 'statistics-costs',
+);
+
+@Preview(
+  name: '三分页 · 按日柱状图 · 窄屏',
+  group: 'Settings · Statistics',
+  size: Size(420, 1000),
+)
+Widget statisticsDailyCostsPreview() => accountPreviewHost(
+  (_) => const _StatisticsScenario(
+    initialSection: StatisticsSection.costs,
+    initialCostGroup: UsageCostGroupBy.utcDay,
+  ),
+  scenarioIdentity: 'statistics-costs-daily',
+);
 
 Widget statisticsServiceTiersPreview({Locale locale = const Locale('zh')}) =>
     accountPreviewHost(
@@ -133,21 +174,31 @@ List<StatisticsSample> _filteredPreviewHistory(
 
 /// Only fixture interaction state lives here; all layout is the production View.
 class _StatisticsScenario extends StatefulWidget {
-  const _StatisticsScenario();
+  const _StatisticsScenario({
+    this.initialSection = StatisticsSection.summaries,
+    this.snapshot,
+    this.initialCostGroup = UsageCostGroupBy.model,
+  });
+
+  final UsageCostGroupBy initialCostGroup;
+  final StatisticsSection initialSection;
+  final StatisticsSnapshot? snapshot;
 
   @override
   State<_StatisticsScenario> createState() => _StatisticsScenarioState();
 }
 
 class _StatisticsScenarioState extends State<_StatisticsScenario> {
-  final _snapshot = statisticsServiceTierSnapshot();
-  StatisticsSection _section = StatisticsSection.summaries;
+  late final _snapshot = widget.snapshot ?? statisticsServiceTierSnapshot();
+  late StatisticsSection _section = widget.initialSection;
   int _summaryPageIndex = 0;
   int _historyPageIndex = 0;
   String? _model;
   String? _effort;
   String? _tier;
   bool _mismatchesOnly = false;
+  var _costPeriod = CostPeriod.lastWeek;
+  late var _costGroup = widget.initialCostGroup;
 
   @override
   Widget build(BuildContext context) => StatisticsView(
@@ -162,6 +213,23 @@ class _StatisticsScenarioState extends State<_StatisticsScenario> {
       summaryPageIndex: _summaryPageIndex,
       historyPageIndex: _historyPageIndex,
     ),
+    costStatistics: CostStatisticsPanel(
+      projection: _previewCostProjection(_costGroup),
+      loading: false,
+      error: false,
+      groupBy: _costGroup,
+      period: _costPeriod,
+      onGroupByChanged: (value) => setState(() => _costGroup = value),
+      onPeriodChanged: (value) => setState(() => _costPeriod = value),
+    ),
+    onOpenHistoryForModel: (key) => setState(() {
+      _model = key;
+      _effort = null;
+      _tier = null;
+      _mismatchesOnly = false;
+      _section = StatisticsSection.history;
+      _historyPageIndex = 0;
+    }),
     visible: true,
     onModelChanged: (value) => setState(() {
       _model = value;
@@ -215,6 +283,8 @@ class _StatisticsPaginationScenarioState
   String? _tier;
   bool _mismatchesOnly = false;
   bool _refreshing = false;
+  var _costPeriod = CostPeriod.lastWeek;
+  var _costGroup = UsageCostGroupBy.model;
 
   Future<void> _refresh() async {
     if (_refreshing) return;
@@ -242,6 +312,23 @@ class _StatisticsPaginationScenarioState
       summaryPageIndex: _summaryPageIndex,
       historyPageIndex: _historyPageIndex,
     ),
+    costStatistics: CostStatisticsPanel(
+      projection: _previewCostProjection(_costGroup),
+      loading: false,
+      error: false,
+      groupBy: _costGroup,
+      period: _costPeriod,
+      onGroupByChanged: (value) => setState(() => _costGroup = value),
+      onPeriodChanged: (value) => setState(() => _costPeriod = value),
+    ),
+    onOpenHistoryForModel: (key) => setState(() {
+      _model = key;
+      _effort = null;
+      _tier = null;
+      _mismatchesOnly = false;
+      _section = StatisticsSection.history;
+      _historyPageIndex = 0;
+    }),
     visible: true,
     onModelChanged: (value) => setState(() {
       _model = value;
@@ -268,5 +355,40 @@ class _StatisticsPaginationScenarioState
         _historyPageIndex = page;
       }
     }),
+  );
+}
+
+// Hand-calculated fixture: USD 7+6+5+4+3=25, actual 1+2+3+4+5=15;
+// CNY stays independent at 2 / 1. Two unknown groups remain unpriced.
+CostLedgerProjection _previewCostProjection(UsageCostGroupBy group) {
+  CostTotals totals(String usd, String? cny) => CostTotals(
+    amounts: [
+      ...previewPriced(usd).amounts,
+      if (cny != null) ...previewPriced(cny, currency: 'CNY').amounts,
+    ],
+    coverage: previewPriced(usd).coverage,
+    completeness: CostCompleteness.partial,
+  );
+  return (
+    revision: BigInt.one,
+    costs: CostSummary(standard: totals('25', '2'), actual: totals('15', '1')),
+    health: const StatisticsHealth(),
+    groups: [
+      for (var i = 0; i < 7; i++)
+        (
+          id: group == UsageCostGroupBy.utcDay ? null : 'model-$i',
+          utcDay: group == UsageCostGroupBy.utcDay ? 20750 + i : null,
+          agent: null,
+          costs: i < 5
+              ? CostSummary(
+                  standard: totals('${7 - i}', i == 0 ? '2' : null),
+                  actual: totals('${i + 1}', i == 0 ? '1' : null),
+                )
+              : const CostSummary(
+                  standard: previewUnknown,
+                  actual: previewUnknown,
+                ),
+        ),
+    ],
   );
 }

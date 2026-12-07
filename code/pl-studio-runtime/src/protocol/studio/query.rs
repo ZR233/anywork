@@ -25,6 +25,11 @@ pub struct ThreadDirectoryQuery {
     /// Membership excluded from the independent ordinary window.
     #[serde(default)]
     pub excluded_thread_ids: Vec<String>,
+    /// Discover matching workspace groups using the same search/filter rules.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub group_by_workspace: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_workspace_ids: Vec<String>,
 }
 
 /// Immutable keyset demand. A boundary is a saved sort key, not a moving row ID.
@@ -57,6 +62,8 @@ pub struct ThreadDirectoryFrame {
     pub window: ThreadDirectoryWindow,
     pub stamp: super::ResourceStamp,
     pub thread_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_ids: Vec<String>,
     pub next_cursor: Option<String>,
 }
 
@@ -67,6 +74,8 @@ pub struct ThreadMetadataFrame {
     pub thread_id: String,
     pub stamp: super::ResourceStamp,
     pub row: Option<crate::SessionDirectoryRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -82,6 +91,20 @@ impl ThreadDirectoryQuery {
     pub const MAX_ID_FILTER_ITEMS: usize = 64;
 
     pub fn normalized(mut self) -> Result<Self, super::StudioError> {
+        if self.group_by_workspace
+            && (self.workspace_id.is_some()
+                || self.thread_ids.is_some()
+                || !self.excluded_thread_ids.is_empty())
+        {
+            return Err(super::StudioError::invalid_argument(
+                "Workspace group queries cannot be scoped to individual threads or workspaces",
+            ));
+        }
+        if !self.group_by_workspace && !self.pinned_workspace_ids.is_empty() {
+            return Err(super::StudioError::invalid_argument(
+                "Workspace pins are only accepted for workspace group queries",
+            ));
+        }
         fn normalize(ids: &mut Vec<String>) -> Result<(), super::StudioError> {
             if ids.len() > ThreadDirectoryQuery::MAX_ID_FILTER_ITEMS
                 || ids.iter().any(|id| id.trim().is_empty())
@@ -98,36 +121,65 @@ impl ThreadDirectoryQuery {
             normalize(ids)?;
         }
         normalize(&mut self.excluded_thread_ids)?;
+        normalize(&mut self.pinned_workspace_ids)?;
         Ok(self)
     }
 
     pub fn matches(&self, row: &crate::SessionDirectoryRow, project_matches: bool) -> bool {
+        self.matches_candidate(
+            DirectoryCandidate {
+                root: row.is_root_row(),
+                archived: row.archived,
+                thread_id: &row.thread_id,
+                workspace_id: &row.workspace_id,
+                title: &row.title,
+                status: row.projected_status(),
+            },
+            &self.normalized_search(),
+            project_matches,
+        )
+    }
+
+    pub(crate) fn normalized_search(&self) -> String {
+        self.search
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase()
+    }
+
+    pub(crate) fn matches_candidate(
+        &self,
+        candidate: DirectoryCandidate<'_>,
+        search: &str,
+        project_matches: bool,
+    ) -> bool {
         use crate::ThreadStatus;
-        row.is_root_row()
-            && row.archived == self.archived
+        candidate.root
+            && candidate.archived == self.archived
             && self
                 .thread_ids
                 .as_ref()
-                .is_none_or(|ids| ids.contains(&row.thread_id))
-            && !self.excluded_thread_ids.contains(&row.thread_id)
+                .is_none_or(|ids| ids.iter().any(|id| id == candidate.thread_id))
+            && !self
+                .excluded_thread_ids
+                .iter()
+                .any(|id| id == candidate.thread_id)
             && self
                 .workspace_id
                 .as_ref()
-                .is_none_or(|id| id.as_str() == row.workspace_id)
+                .is_none_or(|id| id == candidate.workspace_id)
             && (project_matches
-                || self.search.as_ref().is_none_or(|text| {
-                    row.title
-                        .to_lowercase()
-                        .contains(&text.trim().to_lowercase())
-                }))
+                || search.is_empty()
+                || candidate.title.to_lowercase().contains(search))
             && match self.filter {
                 ThreadDirectoryFilter::All => true,
                 ThreadDirectoryFilter::Running => matches!(
-                    row.native_status(),
+                    candidate.status,
                     Some(ThreadStatus::Queued | ThreadStatus::Running | ThreadStatus::Cancelling)
                 ),
                 ThreadDirectoryFilter::Attention => matches!(
-                    row.native_status(),
+                    candidate.status,
                     Some(
                         ThreadStatus::WaitingInteraction
                             | ThreadStatus::Faulted
@@ -136,4 +188,35 @@ impl ThreadDirectoryQuery {
                 ),
             }
     }
+}
+
+pub(crate) struct DirectoryCandidate<'a> {
+    pub root: bool,
+    pub archived: bool,
+    pub thread_id: &'a str,
+    pub workspace_id: &'a str,
+    pub title: &'a str,
+    pub status: Option<crate::ThreadStatus>,
+}
+
+impl crate::SessionDirectoryRow {
+    /// ACP reports activity only while a resident instance is active. Absence
+    /// is unknown (idle or not resident), so do not infer an idle status here.
+    pub(crate) fn projected_status(&self) -> Option<crate::ThreadStatus> {
+        projected_directory_status(self.backend.native_status(), self.acp_activity)
+    }
+}
+
+pub(crate) fn projected_directory_status(
+    native: Option<crate::ThreadStatus>,
+    acp: Option<crate::AcpDirectoryActivity>,
+) -> Option<crate::ThreadStatus> {
+    use crate::{AcpDirectoryActivity, ThreadStatus};
+    native.or_else(|| {
+        acp.map(|activity| match activity {
+            AcpDirectoryActivity::Running => ThreadStatus::Running,
+            AcpDirectoryActivity::WaitingInteraction => ThreadStatus::WaitingInteraction,
+            AcpDirectoryActivity::Cancelling => ThreadStatus::Cancelling,
+        })
+    })
 }

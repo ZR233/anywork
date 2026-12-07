@@ -135,6 +135,31 @@ impl SessionRuntime {
         if record.published {
             return Ok(());
         }
+        if purpose == ClosePurpose::Preserve
+            && record.save == PreparationSave::Unattached
+            && !record.stopped
+            && record.identity.parent_id.is_none()
+            && let Ok(member) = services.factory.directory_member(id)
+            && !member.session.archived
+            && member.session.workspace_id == record.identity.workspace_id
+        {
+            let session = services
+                .store
+                .paths()
+                .session_paths(&record.identity.workspace_id, id)
+                .map_err(preparation_storage_error)?;
+            let first_input = session.root().join("first-input.json");
+            match tokio::fs::symlink_metadata(first_input).await {
+                Ok(metadata) if metadata.is_file() && !metadata.is_symlink() => {
+                    // The formal root still owns this preparation for an explicit retry.
+                    // Runtime producers have joined above, and no checkpoint was attached.
+                    return Ok(());
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(preparation_storage_error(error.into())),
+            }
+        }
         if purpose == ClosePurpose::Delete || record.save == PreparationSave::Unattached {
             // The stopped factory (including an unwound factory) and its scope have now joined.
             // No unconfirmed core/storage producer remains before the durable stop ACK.

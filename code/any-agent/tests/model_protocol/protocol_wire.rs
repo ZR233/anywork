@@ -9,7 +9,7 @@ use any_agent::{
 };
 use pl_model::{
     completion::AttachmentModality,
-    model::{ModelDefinition, ModelTransportProfile, PricingOutcome},
+    model::{CostValue, ModelDefinition, ModelTransportProfile},
     protocol::PromptCacheDialect,
     runtime::CancellationToken,
 };
@@ -1531,7 +1531,7 @@ async fn tool_replay_survives_checkpoint_without_reexecuting_tools_or_failed_out
         endpoint.service_capabilities.prompt_cache.dialect = PromptCacheDialect::ExplicitKey;
         let runtime = pl_model::runtime::new_with_account_id("fixture", endpoint, fixture_model)
             .unwrap()
-            .with_pricing_mode(pl_model::model::PricingMode::NoCharge);
+            .with_billing_policy(pl_model::model::BillingPolicy::NoCharge);
         let factory = ModelFactory::new(pl_model::runtime::ThreadModel::new(runtime, None));
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let contract = any_agent::model::ToolPresentationContract::new(match label {
@@ -1586,7 +1586,7 @@ async fn tool_replay_survives_checkpoint_without_reexecuting_tools_or_failed_out
                 ContextContent::Opaque { payload } if payload.format() == "pl.model.assistant" => {
                     assert_eq!(
                         payload.version(),
-                        7,
+                        8,
                         "the current frame retains source attempt and timing provenance"
                     );
                     let frame: Value = serde_json::from_str(payload.content()).unwrap();
@@ -1601,11 +1601,13 @@ async fn tool_replay_survives_checkpoint_without_reexecuting_tools_or_failed_out
             })
             .collect::<Vec<_>>();
         assert!(!responses.is_empty());
-        assert!(
-            responses
-                .iter()
-                .all(|response| response.accounting.pricing == PricingOutcome::NoCharge)
-        );
+        assert!(responses.iter().all(|response| matches!(
+            response.accounting.costs.actual.value,
+            CostValue::Zero {
+                reason: pl_model::model::ZeroCostReason::NoCharge,
+                ..
+            }
+        )));
         let token = CancellationToken::new();
         let failed = replay_turn(&format!("Replay failed {label}"), token.clone());
         if protocol == Protocol::Chat {
@@ -2146,7 +2148,7 @@ async fn provider_context_overflow_is_typed_and_keeps_the_original_receipt() {
             model("capacity-model", transport),
         )
         .unwrap()
-        .with_pricing_mode(pl_model::model::PricingMode::NoCharge);
+        .with_billing_policy(pl_model::model::BillingPolicy::NoCharge);
         let session = ModelFactory::new(pl_model::runtime::ThreadModel::new(runtime, None))
             .open_session()
             .await
@@ -2177,11 +2179,17 @@ async fn provider_context_overflow_is_typed_and_keeps_the_original_receipt() {
         assert!(primary.context_recovery.is_some());
         assert_eq!(
             primary.details.as_ref().unwrap().version(),
-            7,
+            8,
             "per-attempt settlement provenance requires the current failure receipt version"
         );
         let receipt = decoded.unwrap().unwrap();
-        assert_eq!(receipt.accounting.pricing, PricingOutcome::NoCharge);
+        assert!(matches!(
+            receipt.accounting.costs.actual.value,
+            CostValue::Zero {
+                reason: pl_model::model::ZeroCostReason::NoCharge,
+                ..
+            }
+        ));
         let effects = thread.effects().await.unwrap();
         let effect = effects
             .iter()
@@ -2409,7 +2417,6 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
         .push(ContextContent::Resource {
             reference: any_agent::context::ResourceReference::new(
                 "new-resource".into(),
-                format!("sha256:{}", "0".repeat(64)),
                 16,
                 "image/png".into(),
             )
@@ -2427,7 +2434,6 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
     let bytes = tiny_png();
     let reference = any_agent::context::ResourceReference::new(
         "new-image".into(),
-        any_agent::context::content_hash(&bytes),
         bytes.len() as u64,
         "image/png".into(),
     )

@@ -1,12 +1,12 @@
-//! Independent append-only History store, reader, chunked body codec, and legacy upgrade boundary.
+//! Independent append-only History store, reader, and explicit legacy upgrade boundary.
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
     clippy::module_name_repetitions
 )]
 
-pub mod body;
 mod db;
+pub mod event;
 pub(crate) mod import;
 mod reader;
 mod schema;
@@ -20,15 +20,17 @@ mod writer_lease;
 #[cfg(test)]
 mod reader_regression_tests;
 #[cfg(test)]
+pub(crate) use reader_regression_tests::insert_damaged_stage_fixture;
+#[cfg(test)]
 mod scale;
 
-pub use body::{
-    EventPayloadEnvelope, PendingBody, decode_event_envelope, pack_bodies, read_event_body_bytes,
-    stream_body_reference,
-};
+pub(crate) use event::{BusinessFactEnvelope, public_event};
+pub use event::{EVENT_SCHEMA, EventDisplayHead, EventPayloadEnvelope, decode_event_envelope};
 pub use reader::HistoryReader;
 pub use store::{HistoryStore, HistoryStoreShare};
 pub(crate) use types::milliseconds_from_seconds;
 pub use types::*;
+#[cfg(test)]
 pub(crate) use upgrade::requires_history_upgrade;
+pub(crate) use upgrade::{HistoryMaintenance, history_maintenance};
 pub use upgrade::{UpgradeReport, UpgradeStatus, upgrade_history};

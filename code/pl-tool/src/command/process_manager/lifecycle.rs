@@ -80,16 +80,19 @@ pub(super) fn spawn_lifecycle_task<B: crate::command::CommandBackend>(
                         }
                     };
                     let capture = tokio::select! {
+                        biased;
                         result=child.finish_capture()=>result,
+                        _=lifecycle.manager_cancellation.cancelled()=>{
+                            apply_transition(&entry,CommandProcessTransition::Cancel).await;
+                            // Owner shutdown joins both stream readers through EOF so the host
+                            // can still archive all output that reached the execution side.
+                            child.finish_capture().await
+                        }
                         _=wait_deadline(deadline)=>{
                             apply_transition(&entry,CommandProcessTransition::TimeOut).await;
                             entry.drain_stopped.cancel();child.finish_capture().await
                         }
                         _=cancelled=>{
-                            apply_transition(&entry,CommandProcessTransition::Cancel).await;
-                            entry.drain_stopped.cancel();child.finish_capture().await
-                        }
-                        _=lifecycle.manager_cancellation.cancelled()=>{
                             apply_transition(&entry,CommandProcessTransition::Cancel).await;
                             entry.drain_stopped.cancel();child.finish_capture().await
                         }

@@ -23,7 +23,7 @@ use crate::{
     ThreadActivityToolEntry, ThreadActivityToolState, ThreadActivityTools,
 };
 use any_agent::context::ContextContent;
-use any_agent::model::{ModelProgress, ObservedPart};
+use any_agent::model::ObservedPart;
 use any_agent::thread::{
     AttemptStatus, ExecutionPhase, ModelExecutionPhase, RequestAttempt, ThreadSnapshot, TurnRecord,
     TurnState,
@@ -43,110 +43,11 @@ pub(in crate::studio::thread_projection) struct ModelPartLocation {
     pub index: usize,
 }
 
-#[cfg(test)]
-pub(super) struct ActiveTextPart {
-    pub(super) id: String,
-    pub(super) model_part: Option<ModelPartLocation>,
-}
-
 use super::observation_parts::{ObservedKind, classify};
 use origin::*;
 pub(in crate::studio::thread_projection) use summary::bounded_summary;
 use summary::*;
 use tools::*;
-
-/// A frame-local view of the original current owner's admitted activity and part locations.
-/// It borrows the same immutable observation as current content; it owns no retained history.
-#[cfg(test)]
-struct AdmittedActivity<'a> {
-    atoms: &'a [crate::ChatAtom],
-    parts: Vec<&'a ObservedPart>,
-}
-
-#[cfg(test)]
-impl<'a> AdmittedActivity<'a> {
-    fn new(
-        state: &'a ThreadSnapshot,
-        atoms: &'a [crate::ChatAtom],
-        active: &[ActiveTextPart],
-    ) -> Self {
-        let mut parts = Vec::new();
-        if let Some(progress) = &state.model_progress {
-            for ActiveTextPart {
-                id,
-                model_part: location,
-                ..
-            } in active
-            {
-                let Some(location) = location.filter(|location| {
-                    location.generation == progress.progress.observation().generation
-                }) else {
-                    continue;
-                };
-                let Some(atom) = atoms.iter().find(|atom| {
-                    atom.id == *id
-                        && atom.attempt_id.as_deref() == Some(&progress.attempt_id)
-                        && matches!(atom.lifecycle, crate::ChatAtomLifecycle::Active { .. })
-                }) else {
-                    continue;
-                };
-                let Some(part) = progress.progress.parts().get(location.index) else {
-                    continue;
-                };
-                // A whole-snapshot replacement can reuse a position, length and content version.
-                // A location is only a hint until the typed identity agrees in this generation.
-                let Some((current_id, _, _)) = super::observation_parts::observation_preview(
-                    &progress.attempt_id,
-                    location.generation,
-                    part,
-                    &crate::ThreadContentLifecycle::streaming(),
-                ) else {
-                    continue;
-                };
-                if current_id == atom.id {
-                    parts.push((location.index, part));
-                }
-            }
-        }
-        parts.sort_unstable_by_key(|(index, _)| *index);
-        parts.dedup_by_key(|(index, _)| *index);
-        Self {
-            atoms,
-            parts: parts.into_iter().map(|(_, part)| part).collect(),
-        }
-    }
-}
-
-#[cfg(test)]
-fn activity_parts<'a>(
-    progress: &'a ModelProgress,
-    admitted: Option<&'a AdmittedActivity<'a>>,
-) -> impl DoubleEndedIterator<Item = &'a ObservedPart> {
-    admitted
-        .into_iter()
-        .flat_map(|view| view.parts.iter().copied())
-        .chain(
-            admitted
-                .is_none()
-                .then(|| progress.parts().iter())
-                .into_iter()
-                .flatten(),
-        )
-}
-
-#[cfg(not(test))]
-enum AdmittedActivity<'a> {
-    #[allow(dead_code)]
-    Never(std::marker::PhantomData<&'a ()>),
-}
-
-#[cfg(not(test))]
-fn activity_parts<'a>(
-    progress: &'a ModelProgress,
-    _admitted: Option<&'a AdmittedActivity<'a>>,
-) -> impl DoubleEndedIterator<Item = &'a ObservedPart> {
-    progress.parts().iter()
-}
 
 /// 当前执行活动的权威小摘要；`None` 表示该 Thread 当前没有活动。
 ///
@@ -157,15 +58,6 @@ pub(in crate::studio) fn project_activity(
     thread_id: &str,
     state: &ThreadSnapshot,
     previous: Option<&ThreadActivity>,
-) -> Option<ThreadActivity> {
-    project_activity_using(thread_id, state, previous, None)
-}
-
-fn project_activity_using(
-    thread_id: &str,
-    state: &ThreadSnapshot,
-    previous: Option<&ThreadActivity>,
-    admitted: Option<&AdmittedActivity<'_>>,
 ) -> Option<ThreadActivity> {
     let origin = active_origin(state)?;
     let attempt = origin.turn_id.and_then(|id| turn_attempt(state, id));
@@ -181,25 +73,21 @@ fn project_activity_using(
         origin
             .turn_id
             .map_or(ThreadActivityKind::Preparing, |turn_id| {
-                kind(state, turn_id, attempt, &tasks, admitted)
+                kind(state, turn_id, attempt, &tasks)
             })
     };
     let tools = project_tools(state, &tasks, origin.turn_id, kind);
     let associated = associated_attempt(attempt);
-    let (summary, summary_truncated) =
-        summary(state, associated, origin.turn_id, kind, &tools, admitted);
+    let (summary, summary_truncated) = summary(state, associated, origin.turn_id, kind, &tools);
     let previous_turn = previous.filter(|prev| {
         prev.turn_id.as_deref() == origin.turn_id
             && prev.execution_id.as_deref() == origin.execution_id
+            && prev.attempt_id.as_deref() == associated.map(|attempt| attempt.attempt_id.as_str())
     });
     let thinking_summary = match kind {
         ThreadActivityKind::Responding => None,
-        _ => latest_thinking_summary(state, associated, admitted).or_else(|| {
-            admitted
-                .is_none()
-                .then(|| previous_turn.and_then(|prev| prev.thinking_summary.clone()))
-                .flatten()
-        }),
+        _ => latest_thinking_summary(state, associated)
+            .or_else(|| previous_turn.and_then(|prev| prev.thinking_summary.clone())),
     };
     let thinking_seconds = match kind {
         ThreadActivityKind::Responding => None,
@@ -365,18 +253,16 @@ impl ActivityProjection {
         thread_id: &str,
         state: &ThreadSnapshot,
     ) -> Option<ThreadActivity> {
-        self.observe_using(thread_id, state, None, 0)
+        self.observe_using(thread_id, state, 0)
     }
 
     fn observe_using(
         &mut self,
         thread_id: &str,
         state: &ThreadSnapshot,
-        admitted: Option<&AdmittedActivity<'_>>,
         now: i64,
     ) -> Option<ThreadActivity> {
-        let mut activity =
-            project_activity_using(thread_id, state, self.previous.as_ref(), admitted);
+        let mut activity = project_activity(thread_id, state, self.previous.as_ref());
         if let Some(act) = activity.as_mut() {
             if act.kind == ThreadActivityKind::Thinking {
                 let same_step = self.thinking_started_at.as_ref().is_some_and(|started| {

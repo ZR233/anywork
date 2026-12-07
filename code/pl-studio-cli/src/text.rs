@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use pl_studio_runtime::history::{
-    HISTORY_PROTOCOL_VERSION, HistoryBodyRole, HistoryDemand, HistoryEntityState,
-    HistoryEventsQuery, decode_event_envelope, stream_body_reference,
+    HISTORY_PROTOCOL_VERSION, HistoryDemand, HistoryEntityState, HistoryEventsQuery,
+    decode_event_envelope,
 };
 use pl_studio_runtime::{ChatAtomKind, StudioRuntime, ThreadTextChannel, Turn};
 
@@ -21,7 +21,7 @@ pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<S
         .open_history_reader(&turn.thread_id, HISTORY_PROTOCOL_VERSION)
         .await?;
     let result = async {
-        let cut = reader.capture().await?;
+        let (cut, _) = reader.capture_position().await?;
         let mut parts = Vec::new();
         let mut cursor = None;
         loop {
@@ -36,7 +36,9 @@ pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<S
                 )
                 .await?;
             for detail in &page.entries {
-                if detail.original.is_none() || detail.payload_schema != "anywork.event/1" {
+                if detail.original.is_none()
+                    || detail.payload_schema != pl_studio_runtime::history::EVENT_SCHEMA
+                {
                     continue;
                 }
                 let envelope = decode_event_envelope(detail)?;
@@ -47,29 +49,46 @@ pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<S
                 {
                     continue;
                 }
-                let mut found = Vec::new();
-                for (index, body) in envelope.bodies.iter().enumerate() {
-                    if body.role != HistoryBodyRole::Body.as_str() {
-                        continue;
+                let text = match envelope.fields.get("text") {
+                    Some(serde_json::Value::String(text)) => text.clone(),
+                    Some(reference) => {
+                        let reference: pl_studio_runtime::resource_store::ResourceReference =
+                            serde_json::from_value(reference.clone())?;
+                        let mut text = String::new();
+                        let mut offset = 0;
+                        loop {
+                            let window = runtime
+                                .read_resource_window(
+                                    &turn.thread_id,
+                                    reference.id(),
+                                    offset,
+                                    64 * 1024,
+                                )
+                                .await?;
+                            ensure!(
+                                window.offset == offset
+                                    && window.total_bytes == reference.byte_len(),
+                                "canonical Final resource window differs from its reference"
+                            );
+                            let part = window
+                                .text
+                                .context("canonical Final resource is not UTF-8")?;
+                            text.push_str(&part);
+                            if window.eof {
+                                break;
+                            }
+                            ensure!(
+                                !part.is_empty(),
+                                "canonical Final resource window did not advance"
+                            );
+                            offset += part.len() as u64;
+                        }
+                        text
                     }
-                    let text = if let Some(inline) = &body.inline_text {
-                        inline.clone()
-                    } else if let Some(reference) = &body.reference {
-                        String::from_utf8(stream_body_reference(&reader, reference).await?)
-                            .context("canonical Final is not UTF-8")?
-                    } else if body.byte_length == 0 {
-                        String::new()
-                    } else {
-                        anyhow::bail!("canonical Final body omitted inlineText and reference");
-                    };
-                    found.push((index as u64, text));
-                }
-                if found.is_empty() && head.content_present != Some(false) {
-                    anyhow::bail!("canonical Final omitted its body");
-                }
-                for (ordinal, text) in found {
-                    parts.push((detail.seq, ordinal, text));
-                }
+                    None if head.content_present == Some(false) => continue,
+                    None => anyhow::bail!("canonical Final omitted its text"),
+                };
+                parts.push(text);
             }
             let Some(next) = page.next else {
                 break;
@@ -80,12 +99,7 @@ pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<S
             );
             cursor = Some(next);
         }
-        parts.sort_by_key(|(seq, ordinal, _)| (*seq, *ordinal));
-        Ok(parts
-            .into_iter()
-            .map(|(_, _, text)| text)
-            .collect::<Vec<_>>()
-            .join("\n"))
+        Ok(parts.join("\n"))
     }
     .await;
     reader.close().await;

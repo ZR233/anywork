@@ -6,8 +6,10 @@
 import '../../../frb_generated.dart';
 import 'acp.dart';
 import 'agent_profile.dart';
+import 'billing.dart';
 import 'bots.dart';
 import 'chatgpt_auth.dart';
+import 'cost.dart';
 import 'delegation.dart';
 import 'error.dart';
 import 'event.dart';
@@ -26,7 +28,7 @@ import 'updater.dart';
 part 'product_topic.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `to_runtime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`
 
 class BridgeChildInteractionsData {
   final List<BridgeChildInteractionSummary> items;
@@ -111,6 +113,9 @@ sealed class BridgeProductBaseline with _$BridgeProductBaseline {
   const factory BridgeProductBaseline.agentDirectory(
     BridgeAgentDirectoryState field0,
   ) = BridgeProductBaseline_AgentDirectory;
+  const factory BridgeProductBaseline.sessionAgents(
+    BridgeSessionAgentsState field0,
+  ) = BridgeProductBaseline_SessionAgents;
   const factory BridgeProductBaseline.settingsConfig(
     BridgeSettingsConfigStateSnapshot field0,
   ) = BridgeProductBaseline_SettingsConfig;
@@ -166,6 +171,8 @@ sealed class BridgeProductTopic with _$BridgeProductTopic {
       BridgeProductTopic_ProjectDirectory;
   const factory BridgeProductTopic.agentDirectory() =
       BridgeProductTopic_AgentDirectory;
+  const factory BridgeProductTopic.sessionAgents({required String sessionId}) =
+      BridgeProductTopic_SessionAgents;
   const factory BridgeProductTopic.settingsConfig() =
       BridgeProductTopic_SettingsConfig;
   const factory BridgeProductTopic.modelCatalog() =
@@ -231,4 +238,25 @@ sealed class BridgeProductTopicStreamEnvelope
   }) = BridgeProductTopicStreamEnvelope_Failure;
   const factory BridgeProductTopicStreamEnvelope.closed() =
       BridgeProductTopicStreamEnvelope_Closed;
+}
+
+class BridgeSessionAgentsState {
+  final String sessionId;
+  final BridgeAgentDirectoryState directory;
+
+  const BridgeSessionAgentsState({
+    required this.sessionId,
+    required this.directory,
+  });
+
+  @override
+  int get hashCode => sessionId.hashCode ^ directory.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeSessionAgentsState &&
+          runtimeType == other.runtimeType &&
+          sessionId == other.sessionId &&
+          directory == other.directory;
 }

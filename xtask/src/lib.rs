@@ -9,6 +9,7 @@ mod host_mcp;
 mod release;
 mod release_bundle;
 mod remote_helper;
+mod runtime_source_baseline;
 mod rust_bridge;
 mod studio_acceptance;
 mod studio_tool;
@@ -38,6 +39,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
                 cli::Command::CheckGuiGenerated => flutter::check_gui_generated(),
                 cli::Command::VerifyGui => flutter::verify_gui(),
                 cli::Command::VerifyClient => client::verify(),
+                cli::Command::RuntimeSourceBaseline { rev, worktree } => {
+                    runtime_source_baseline::run(rev.as_deref(), worktree)
+                }
                 cli::Command::TestProject(options) => test_project::run(options),
                 cli::Command::ManualGui(options) => studio_acceptance::run(&options.args),
                 cli::Command::RunGui(options) => flutter::run_gui(options),

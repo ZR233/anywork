@@ -3,12 +3,12 @@
 use super::StudioRuntime;
 use crate::config::AccountId;
 use crate::{SyncAccountModelsReply, SyncAccountModelsRequest};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
+use pl_lifecycle::TaskCompletion;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::sync::CancellationToken;
 
-use super::acp_ops::{RetainedTask, retained_output};
-use super::task_registry::RetainedTaskRegistry;
+use super::task_registry::{RetainedTaskRegistry, business_task_result};
 
 #[derive(Clone, Default)]
 pub(super) struct ModelCatalogTasks(Arc<Mutex<Tasks>>);
@@ -17,7 +17,7 @@ pub(super) struct ModelCatalogTasks(Arc<Mutex<Tasks>>);
 struct Tasks {
     started: bool,
     probes: RetainedTaskRegistry<AccountId, CatalogPayload, Result<()>>,
-    close: Option<Arc<RetainedTask<Result<()>>>>,
+    close: Option<Arc<TaskCompletion<Result<()>>>>,
 }
 
 #[derive(Clone)]
@@ -27,13 +27,8 @@ struct CatalogPayload {
     generation: u64,
 }
 
-async fn wait_probe(task: &RetainedTask<Result<()>>) -> Result<()> {
-    retained_output(
-        task.join().await,
-        |result| result.map_err(|error| format!("{error:#}")),
-        |error| format!("model catalog task failed: {error}"),
-    )
-    .map_err(|error| anyhow!(error))
+async fn wait_probe(task: &TaskCompletion<Result<()>>) -> Result<()> {
+    business_task_result(task.join().await).context("model catalog task failed")
 }
 
 impl StudioRuntime {
@@ -89,17 +84,20 @@ impl StudioRuntime {
         };
         for (key, payload, task) in retired {
             let outcome = wait_probe(&task).await;
+            let mut tasks = self
+                .model_catalog_tasks
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if tasks.probes.payload(key).is_none() {
+                continue;
+            }
             if outcome.is_err()
                 && let Some(account) = &payload.account
             {
                 self.config_runtime
                     .fail_model_catalog_task(account.clone(), payload.generation)?;
             }
-            let mut tasks = self
-                .model_catalog_tasks
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
             tasks.probes.remove(key);
         }
         let mut tasks = self
@@ -118,7 +116,7 @@ impl StudioRuntime {
         // Re-read only after taking the same admission gate used by shutdown and replacement.
         let generation = self.config_runtime.model_catalog_generation(&id)?;
         if let Some(existing) = tasks.probes.get(&id) {
-            if existing.generation == generation && !existing.task.finished() {
+            if existing.generation == generation && !existing.task.is_finished() {
                 return Ok(SyncAccountModelsReply {
                     operation_id: existing.operation_id.clone(),
                     account_id: id.to_string(),
@@ -215,7 +213,7 @@ impl StudioRuntime {
                 let handle = tokio::task::spawn_blocking(move || {
                     owner.close_model_catalogs().map_err(Into::into)
                 });
-                tasks.close = Some(Arc::new(RetainedTask::running(handle)));
+                tasks.close = Some(Arc::new(TaskCompletion::from_join_handle(handle)));
             }
             (tasks.close.as_ref().cloned(), probes)
         };

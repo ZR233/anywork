@@ -4,10 +4,8 @@ use super::memory_budget::{RETAINED_ENTRY_OVERHEAD, RetainedBytes};
 use super::placement_window::PlacementWindow;
 use super::preview_cache::{LivePreview, PreviewCache};
 use super::{LIVE_ITEM_WINDOW, ProjectionError, completion_ready, history_millis};
-use crate::chat::ChatDraft;
-use crate::history::{
-    HistoryEvent, HistoryEventKind, HistoryOriginalInfo, HistoryTimelineRole, PendingBody,
-};
+use crate::history::{HistoryEvent, HistoryEventKind, HistoryOriginalInfo, HistoryTimelineRole};
+use crate::studio::runtime::chat_item::CompletionDraft;
 use crate::studio::runtime::chat_item::static_state;
 use crate::{
     ChatActiveStatus, ChatAtom, ChatAtomKind, ChatAtomLifecycle, ChatDeliveryKind,
@@ -152,10 +150,8 @@ impl HistoryEventStamp {
     fn emit_draft_event(
         self,
         atom: &ChatAtom,
-        draft: &ChatDraft,
-        database_id: &str,
+        draft: &CompletionDraft,
         message_id: Option<&str>,
-        extra_bodies: Vec<PendingBody>,
     ) -> Result<HistoryEvent, ProjectionError> {
         let mut event = HistoryEvent::new(
             draft.item_id.clone(),
@@ -179,14 +175,8 @@ impl HistoryEventStamp {
             original_kind: atom.kind,
             tool_name: atom.tool.as_ref().map(|tool| tool.name.clone()),
         });
-        crate::studio::runtime::chat_item::build_event_from_draft(
-            &mut event,
-            atom,
-            draft,
-            database_id,
-            extra_bodies,
-        )
-        .map_err(|error| ProjectionError::History(error.to_string()))?;
+        crate::studio::runtime::chat_item::build_event_from_draft(&mut event, atom, draft)
+            .map_err(|error| ProjectionError::History(error.to_string()))?;
         Ok(event)
     }
 }
@@ -365,7 +355,6 @@ pub(super) struct ProvenanceWindow<'a> {
     pub(super) placement: &'a mut PlacementWindow,
     pub(super) previews: &'a mut PreviewCache,
     pub(super) current_owner_id: Option<&'a str>,
-    pub(super) history_database_id: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -460,7 +449,6 @@ impl ProvenanceLedger {
             placement,
             previews,
             current_owner_id,
-            ..
         } = window;
         let recorded_at = history_millis(effect.committed_at)?;
         let audit_position = position(effect, 0)?;
@@ -768,7 +756,7 @@ impl ProvenanceLedger {
         effect: &ThreadEffectBatch,
         state: &ThreadSnapshot,
         items: &[ExecutionItem],
-        drafts: &[ChatDraft],
+        drafts: &[CompletionDraft],
         staged_changes: StagedChanges,
         window: ProvenanceWindow<'_>,
     ) -> Result<ProvenanceChanges, ProjectionError> {
@@ -777,14 +765,10 @@ impl ProvenanceLedger {
             placement,
             previews,
             current_owner_id,
-            history_database_id,
         } = window;
         let (mut staged, mut sources) = staged_changes;
         let current_owner_id = current_owner_id
             .ok_or_else(|| ProjectionError::History("missing runtime owner identity".into()))?
-            .to_owned();
-        let history_database_id = history_database_id
-            .ok_or_else(|| ProjectionError::History("missing history database identity".into()))?
             .to_owned();
         let recorded_at = history_millis(effect.committed_at)?;
         let events = HistoryEventStamp { run, recorded_at };
@@ -962,7 +946,6 @@ impl ProvenanceLedger {
                             &atom,
                             item,
                             cancel_requested,
-                            &history_database_id,
                         )
                         .map_err(|error| ProjectionError::History(error.to_string()))?;
                         staged.push((item_pos, history_event));
@@ -974,13 +957,6 @@ impl ProvenanceLedger {
         }
 
         let draft_count = drafts.len();
-        let draft_atoms = drafts
-            .iter()
-            .map(|draft| {
-                serde_json::from_slice::<ChatAtom>(&draft.metadata)
-                    .map_err(|error| ProjectionError::History(error.to_string()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let interrupted_ids = if let Some(attempt) = &effect.attempt
             && matches!(
                 attempt.outcome,
@@ -991,7 +967,7 @@ impl ProvenanceLedger {
                 .filter(|atom| {
                     atom.attempt_id.as_deref() == Some(attempt.attempt_id.as_str())
                         && matches!(atom.kind, ChatAtomKind::Text | ChatAtomKind::Reasoning)
-                        && !draft_atoms.iter().any(|draft| draft.id == atom.id)
+                        && !drafts.iter().any(|draft| draft.atom.id == atom.id)
                 })
                 .map(|atom| atom.id.clone())
                 .collect::<Vec<_>>()
@@ -1003,7 +979,7 @@ impl ProvenanceLedger {
         let receipt_base = slots(&[interruption_base, interrupted_ids.len()])?;
 
         for (index, draft) in drafts.iter().enumerate() {
-            let mut atom = draft_atoms[index].clone();
+            let mut atom = draft.atom.clone();
             let final_turn_receipt = atom.kind == ChatAtomKind::TurnReceipt
                 && effect.turn.as_ref().is_some_and(|turn| {
                     turn_outcome(&turn.state).is_some()
@@ -1044,13 +1020,7 @@ impl ProvenanceLedger {
                     },
                     &mut sources,
                 )?;
-                let history_event = events.emit_draft_event(
-                    &atom,
-                    draft,
-                    &history_database_id,
-                    None,
-                    Vec::new(),
-                )?;
+                let history_event = events.emit_draft_event(&atom, draft, None)?;
                 staged.push((terminal_position, history_event));
                 continue;
             }
@@ -1186,33 +1156,8 @@ impl ProvenanceLedger {
                     self.emitted_tool_stages.remove(&tool.call_id);
                 }
             }
-            let mut extra_bodies = Vec::new();
-            if let Some(tool) = &atom.tool
-                && let Some(task) = effect
-                    .tasks
-                    .iter()
-                    .find(|task| task.call_id == tool.call_id)
-                && let Some(delivery) = effect
-                    .deliveries
-                    .iter()
-                    .find(|delivery| delivery.call_id == tool.call_id)
-            {
-                let saved = crate::studio::storage::tool_task::body(task, delivery)
-                    .map_err(|error| ProjectionError::History(error.to_string()))?;
-                extra_bodies.push(PendingBody::new(
-                    saved.body_key,
-                    saved.role,
-                    saved.media_type,
-                    saved.bytes,
-                ));
-            }
-            let history_event = events.emit_draft_event(
-                &atom,
-                draft,
-                &history_database_id,
-                matched_message_id.as_deref(),
-                extra_bodies,
-            )?;
+            let history_event =
+                events.emit_draft_event(&atom, draft, matched_message_id.as_deref())?;
             staged.push((terminal_position, history_event));
         }
 

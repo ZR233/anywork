@@ -73,6 +73,7 @@ impl AcpTransportFixture {
             operation_id: "save-business-peer".into(),
             expected_document_revision: None,
             account: AcpAccountUpdate {
+                billing_policy: None,
                 account_id: "business-peer".into(),
                 name: "Fixture peer".into(),
                 enabled,

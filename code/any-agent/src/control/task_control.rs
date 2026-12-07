@@ -51,7 +51,9 @@ impl TaskControl {
 
 impl pl_agent_tool::typed::TypedTool for TaskControl {
     const NAME: &'static str = "task";
-    const DESCRIPTION: &'static str = r#"Manage admitted Lua programs through this top-level tool. List, get, read, or request cancellation. For get/read/cancel, use the complete id from the Program receipt. If an event wakes you while a needed result is still pending, call {"op":"wait"} to wait for the next deliverable Thread event."#;
+    const DESCRIPTION: &'static str = r#"Inspect, wait for or cancel a Lua program.
+
+Call this tool directly. list and cancel apply only to top-level Programs. get and read accept a complete Program ID or a nested child task ID (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. Check child status before replaying side effects. If an event wakes you while a needed result is still pending, call {"op":"wait"} to wait for the next deliverable Thread event."#;
     type Args = TaskInput;
     type Context = CallContext;
     type Output = ToolOutput;
@@ -182,8 +184,7 @@ async fn execute(
             let mut tasks = candidates
                 .into_iter()
                 .filter(|task| {
-                    task.kind == TaskKind::Program
-                        && status.is_none_or(|status| task.status == status)
+                    is_top_level_program(task) && status.is_none_or(|status| task.status == status)
                 })
                 .collect::<Vec<_>>();
             tasks.sort_unstable_by(|a, b| task_order(a).cmp(&task_order(b)));
@@ -218,7 +219,7 @@ async fn execute(
             json!({"tasks": tasks[start..end].iter().map(summary).collect::<Vec<_>>(), "nextCursor": next})
         }
         TaskInput::Get { id } => {
-            let (task, delivery) = program(&access, &id).await.map_err(ToolError::new)?;
+            let (task, delivery) = readable_task(&access, &id).await.map_err(ToolError::new)?;
             let mut result = summary(&task);
             let preview = delivery.as_ref().map_or_else(
                 || access.reader().preview(&id),
@@ -235,7 +236,7 @@ async fn execute(
         TaskInput::Read { id, cursor, limit } => {
             let start = cursor.unwrap_or_default();
             let limit = super::page_limit(limit, 32 * 1024, 64 * 1024)?;
-            let (task, delivery) = program(&access, &id).await.map_err(ToolError::new)?;
+            let (task, delivery) = readable_task(&access, &id).await.map_err(ToolError::new)?;
             if task.status.is_terminal() {
                 let delivery =
                     delivery.ok_or_else(|| ToolError::new(ThreadError::TaskNotAvailable))?;
@@ -315,17 +316,11 @@ fn summary(task: &TaskRecord) -> Value {
     json!({"id": task.id, "status": task.status, "elapsedMs": task.elapsed_ms(), "wakeIntervalMs": wake, "cancelRequested": task.cancel_requested})
 }
 
-#[derive(Debug, serde::Serialize)]
-pub struct TaskFailure {
-    pub code: &'static str,
-    pub message: String,
-}
-
 /// The committed execution failure, shared by ordinary and protocol task queries.
 pub fn task_failure(
     task: &TaskRecord,
     delivery: Option<&crate::thread::ToolDelivery>,
-) -> Option<TaskFailure> {
+) -> Option<pl_agent_tool::ToolDiagnostic> {
     let error = match task.status {
         TaskStatus::Cancelled => ThreadError::Cancelled,
         TaskStatus::TimedOut => ThreadError::TaskTimedOut,
@@ -334,10 +329,7 @@ pub fn task_failure(
             let Some(ToolOutcome::Failed(error)) = delivery.map(|item| &item.outcome) else {
                 return None;
             };
-            return Some(TaskFailure {
-                code: error.control_error_code(),
-                message: error.to_string(),
-            });
+            return Some(error.diagnostic());
         }
         TaskStatus::Queued
         | TaskStatus::Running
@@ -346,27 +338,31 @@ pub fn task_failure(
             return None;
         }
     };
-    Some(TaskFailure {
-        code: error.control_error_code(),
-        message: error.to_string(),
-    })
+    Some(error.tool_diagnostic())
 }
 
 async fn program(
     access: &Access<'_>,
     id: &str,
 ) -> Result<(TaskRecord, Option<crate::thread::ToolDelivery>), ThreadError> {
-    if let Access::External { host, .. } = access
-        && !host.owns_external_program(id)
-    {
+    let (task, delivery) = readable_task(access, id).await?;
+    if !is_top_level_program(&task) {
         return Err(ThreadError::TaskNotFound {
             task_id: id.to_owned(),
         });
     }
+    Ok((task, delivery))
+}
+
+async fn readable_task(
+    access: &Access<'_>,
+    id: &str,
+) -> Result<(TaskRecord, Option<crate::thread::ToolDelivery>), ThreadError> {
     match access.reader().get(id) {
         Ok(task)
-            if task.kind != TaskKind::Program
-                || matches!(access, Access::External { host, .. } if task.external_epoch != Some(host.runtime_epoch())) =>
+            if !is_readable_task(&task)
+                || matches!(access, Access::External { host, .. } if task.external_epoch != Some(host.runtime_epoch())
+                || !host.owns_external_program(task.origin_program_id.as_deref().unwrap_or(&task.id))) =>
         {
             return Err(ThreadError::TaskNotFound {
                 task_id: id.to_owned(),
@@ -388,12 +384,24 @@ async fn program(
                 .await
         }
     }?
-    .filter(|fact| fact.task.id == id && fact.task.kind == TaskKind::Program &&
-        !matches!(access, Access::External { host, .. } if fact.task.external_epoch != Some(host.runtime_epoch())))
+    .filter(|fact| fact.task.id == id
+        && is_readable_task(&fact.task)
+        && !matches!(access, Access::External { host, .. } if fact.task.external_epoch != Some(host.runtime_epoch())
+            || !host.owns_external_program(fact.task.origin_program_id.as_deref().unwrap_or(&fact.task.id))))
     .map(|fact| (fact.task, fact.delivery))
     .ok_or_else(|| ThreadError::TaskNotFound {
         task_id: id.to_owned(),
     })
+}
+
+fn is_readable_task(task: &TaskRecord) -> bool {
+    is_top_level_program(task)
+        || (task.origin_program_id.is_some()
+            && matches!(task.kind, TaskKind::Tool | TaskKind::Process))
+}
+
+fn is_top_level_program(task: &TaskRecord) -> bool {
+    task.kind == TaskKind::Program && task.origin_program_id.is_none()
 }
 
 pub fn declaration() -> ToolDefinition {
@@ -407,4 +415,56 @@ pub fn register() -> Result<Registration, BindingError> {
     Ok(super::register_native(TaskControl)?
         .into_inline_control()
         .with_task_cancellation())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(kind: TaskKind, origin_program_id: Option<&str>) -> TaskRecord {
+        TaskRecord {
+            id: "task:test".into(),
+            kind,
+            lifetime_owner: crate::thread::task::LifetimeOwner::Thread,
+            origin_program_id: origin_program_id.map(str::to_owned),
+            process_domain: None,
+            wake_interval: None,
+            started_at_ms: None,
+            finished_at_ms: None,
+            parent_call_id: None,
+            invocation: None,
+            call_id: "test".into(),
+            tool_id: "test_tool".into(),
+            turn_id: "turn".into(),
+            revision: 1,
+            status: TaskStatus::Running,
+            cancel_requested: false,
+            acknowledgement: None,
+            external_epoch: None,
+            started_sequence: Some(1),
+        }
+    }
+
+    #[test]
+    fn readable_task_contract_includes_only_programs_and_program_children() {
+        assert!(is_readable_task(&task(TaskKind::Program, None)));
+        assert!(is_readable_task(&task(
+            TaskKind::Tool,
+            Some("task:program")
+        )));
+        assert!(is_readable_task(&task(
+            TaskKind::Process,
+            Some("task:program")
+        )));
+        assert!(!is_readable_task(&task(TaskKind::Tool, None)));
+        assert!(!is_readable_task(&task(TaskKind::Process, None)));
+        assert!(!is_readable_task(&task(
+            TaskKind::Program,
+            Some("task:program")
+        )));
+        assert!(!is_top_level_program(&task(
+            TaskKind::Program,
+            Some("task:program")
+        )));
+    }
 }

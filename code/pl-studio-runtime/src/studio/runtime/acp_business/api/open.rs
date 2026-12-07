@@ -18,6 +18,19 @@ use crate::{
     AcpSessionTarget, AgentBackend,
 };
 
+mod initial_config;
+
+pub(super) struct InitialRoot {
+    pub(super) draft: Arc<crate::studio::runtime::session_draft::DraftStart>,
+    pub(super) mode: crate::mode::ThreadModeId,
+    pub(super) selections: Vec<crate::studio::DraftAcpSelection>,
+    pub(super) textual_config: Vec<(String, String)>,
+    pub(super) legacy_mode: Option<crate::SessionModeId>,
+    pub(super) lease: Option<crate::studio::worktree::worktree_lease::WorktreeLease>,
+    pub(super) configuration: tokio::sync::oneshot::Sender<Result<(), AcpBusinessFailure>>,
+    pub(super) cached_configuration: Option<(uuid::Uuid, crate::AcpConfigSnapshot)>,
+}
+
 pub(super) struct MemberOpen {
     pub(super) owner: crate::thread_assembler::SessionRuntime,
     pub(super) identity: crate::AgentThreadIdentity,
@@ -32,12 +45,13 @@ pub(super) struct MemberOpen {
     pub(super) title: Option<String>,
     pub(super) usage: Option<crate::studio::WorkspaceUsageLease>,
     pub(super) cancellation: Option<tokio_util::sync::CancellationToken>,
+    pub(super) headless: bool,
 }
 
 pub(super) struct PendingOpen {
     target: AcpSessionTarget,
     resources: std::sync::Arc<AcpResources>,
-    opening: tokio::sync::oneshot::Receiver<Result<sdk::Observer, AcpBusinessFailure>>,
+    opening: tokio::sync::oneshot::Receiver<Result<Option<sdk::Observer>, AcpBusinessFailure>>,
 }
 
 struct MemberProtocol<'a> {
@@ -50,6 +64,10 @@ struct MemberProtocol<'a> {
     requested_mode: Option<crate::mode::ThreadModeId>,
     expected_server_version: Option<String>,
     on_statistics_observation: Option<sdk::OnStatisticsObservation>,
+    frozen_root: Option<(
+        Arc<crate::studio::runtime::session_draft::DraftStart>,
+        SessionDirectoryRecord,
+    )>,
 }
 
 impl PendingOpen {
@@ -63,13 +81,15 @@ impl PendingOpen {
         let active_skills = self.resources.observe_active_skills();
         Ok(AcpSessionOpen {
             target: self.target,
-            observation: Some(AcpSessionObservation::new(
-                observer,
-                self.resources.completion.clone(),
-                workflow_updates,
-                self.resources.program_owner.clone(),
-                active_skills.clone(),
-            )),
+            observation: observer.map(|observer| {
+                AcpSessionObservation::new(
+                    observer,
+                    self.resources.completion.clone(),
+                    workflow_updates,
+                    self.resources.program_owner.clone(),
+                    active_skills.clone(),
+                )
+            }),
             completion: self.resources.completion.clone(),
             history_incomplete: false,
             active_run: None,
@@ -142,13 +162,13 @@ impl AcpBusinessOwner {
             title: member.agent.title,
             usage: Some(usage),
             cancellation: None,
+            headless: true,
         })?;
         let resources = pending.resources.clone();
-        let observer = pending
+        pending
             .opening
             .await
-            .context("ACP child observation stopped")??;
-        resources.retain_observer(observer).await?;
+            .context("ACP child preparation stopped")??;
         resources.completion.wait().await?;
         Ok(resources)
     }
@@ -186,13 +206,13 @@ impl AcpBusinessOwner {
             title: Some(request.task_summary.as_str().to_owned()),
             usage: Some(prepared.workspace_usage),
             cancellation: Some(request.cancellation.clone()),
+            headless: true,
         })?;
         let resources = pending.resources.clone();
-        let observer = pending
+        pending
             .opening
             .await
-            .context("ACP child observation stopped")??;
-        resources.retain_observer(observer).await?;
+            .context("ACP child preparation stopped")??;
         let completion = resources.completion.wait();
         tokio::pin!(completion);
         tokio::select! {
@@ -252,6 +272,14 @@ impl AcpBusinessOwner {
     }
 
     pub(super) fn begin_open(&self, request: MemberOpen) -> Result<PendingOpen> {
+        self.begin_member_open(request, None)
+    }
+
+    pub(super) fn begin_member_open(
+        &self,
+        request: MemberOpen,
+        mut initial: Option<InitialRoot>,
+    ) -> Result<PendingOpen> {
         let MemberOpen {
             owner,
             identity,
@@ -261,42 +289,41 @@ impl AcpBusinessOwner {
             previous,
             intent,
             cwd,
-            mut business_root,
+            business_root,
             role,
             title,
             usage,
             cancellation,
+            headless,
         } = request;
         let agent_id = identity.agent_id.to_string();
         let thread_id = identity.thread_id.to_string();
-        let now = crate::studio::ids::unix_seconds();
+        let now = if initial.is_some() {
+            session_record.created_at
+        } else {
+            crate::studio::ids::unix_seconds()
+        };
         let (publication, published) = tokio::sync::watch::channel(None);
         let completion = AcpSessionCompletion {
             publication: published,
         };
-        let draft = matches!(&intent, AcpOpenIntent::Draft { .. });
         // 远端会话是否为本次新建：只有加载/接管的会话，首个费用报告才可能成为 baseline。
         let session_origin = match &intent {
-            AcpOpenIntent::New | AcpOpenIntent::Draft { .. } => {
-                crate::studio::storage::calls::AcpCostSessionOrigin::Fresh
-            }
+            AcpOpenIntent::New => crate::studio::storage::calls::AcpCostSessionOrigin::Fresh,
             AcpOpenIntent::Load { .. }
             | AcpOpenIntent::Resume { .. }
             | AcpOpenIntent::Recover { .. } => {
                 crate::studio::storage::calls::AcpCostSessionOrigin::Adopted
             }
         };
-        let requested_mode = match &intent {
-            AcpOpenIntent::Draft { mode, .. } => mode.clone(),
-            _ => None,
-        };
+        let requested_mode = initial.as_ref().map(|root| root.mode.clone());
         let resources = AcpResources::new(
             project.id.clone(),
             (&definition).into(),
             completion.clone(),
-            draft,
+            headless,
         );
-        if identity.parent_agent_id.is_some() && previous.is_none() {
+        if initial.is_some() || (identity.parent_agent_id.is_some() && previous.is_none()) {
             resources.begin_initial_configuration();
         }
         let preparation =
@@ -329,20 +356,14 @@ impl AcpBusinessOwner {
                     let workspace_task = MemberWorkspace {
                         project: &project,
                         thread_id: &thread_id,
-                        session: &mut session_record,
-                        business_root: &mut business_root,
+                        session: &session_record,
+                        business_root: &business_root,
                         cwd: cwd.as_deref(),
                         verify_recovery: matches!(intent, AcpOpenIntent::Recover { .. }),
                         usage,
                         config: &business.config,
                     }
-                    .prepare(
-                        &business.factory,
-                        &resources,
-                        &preparation,
-                        draft,
-                        &workspace_cancel,
-                    );
+                    .prepare(&business.factory, &resources, &workspace_cancel);
                     let (usage, cwd, prepared) = prepare_business_connection(
                         &account,
                         workspace_task,
@@ -350,6 +371,13 @@ impl AcpBusinessOwner {
                         &ready_cancel,
                     )
                     .await?;
+                    if let Some(lease) = initial.as_ref().and_then(|root| root.lease.as_ref()) {
+                        business
+                            .factory
+                            .confirm_acp_worktree(lease, &usage, &preparation)
+                            .await
+                            .map_err(|error| projection::preparation(&error.to_string()))?;
+                    }
                     let observer = business
                         .observe_member(MemberProtocol {
                             owner: &owner,
@@ -369,9 +397,12 @@ impl AcpBusinessOwner {
                                 &definition,
                                 session_origin,
                             ),
+                            frozen_root: initial
+                                .as_ref()
+                                .map(|root| (root.draft.clone(), session_record.clone())),
                         })
                         .await?;
-                    // The original SDK window is handed out before any protocol IO starts.
+                    // The original window is owned before protocol IO starts.
                     let _ = started
                         .take()
                         .expect("single observation")
@@ -383,22 +414,30 @@ impl AcpBusinessOwner {
                     let session = resources
                         .session()
                         .map_err(|_| projection::preparation("ACP is not initialized"))?;
-                    let remote_id = tokio::select! {
+                    let mut outcome = tokio::select! {
                         biased;
-                        result = session.opened() => result.map_err(projection::failure)?,
+                        result = session.open_outcome() => result,
                         () = resources.cancellation.cancelled() => {
                             let _ = resources.close().await;
-                            session.opened().await.map_err(projection::failure)?
+                            session.open_outcome().await
                         },
                     };
-                    resources.retain_remote_session(&remote_id.0);
-                    if let Some(source) = prepared.throughput_source {
-                        resources
-                            .start_measurement_worker(source, session, &remote_id.0)
-                            .await;
+                    if matches!(outcome, sdk::OpenOutcome::Unknown(_)) {
+                        let _ = resources.close().await;
+                        outcome = session.open_outcome().await;
                     }
+                    let opened = match outcome {
+                        sdk::OpenOutcome::Opened(response) => response,
+                        sdk::OpenOutcome::NotDispatched(error)
+                        | sdk::OpenOutcome::ExplicitlyRejected(error)
+                        | sdk::OpenOutcome::Unknown(error) => {
+                            return Err(projection::failure(error));
+                        }
+                    };
+                    let remote_id = &opened.session_id;
+                    resources.retain_remote_session(&remote_id.0);
                     let reference = AcpSessionReference {
-                        account_id: definition.id,
+                        account_id: definition.id.clone(),
                         acp_session_id: remote_id.to_string(),
                         cwd: cwd.clone(),
                     };
@@ -426,6 +465,56 @@ impl AcpBusinessOwner {
                     resources
                         .retain_association(session_record, agent, baseline)
                         .await;
+                    let configuration_result = if let Some(root) = initial.as_ref() {
+                        let draft = root.draft.clone();
+                        let journal_reference = reference.clone();
+                        let saved = tokio::task::spawn_blocking(move || {
+                            draft.advance(crate::studio::DraftStartState::BackendReady {
+                                reference: journal_reference,
+                            })
+                        })
+                        .await
+                        .map_err(anyhow::Error::from)
+                        .and_then(|result| result);
+                        let configured = if let Err(error) = saved {
+                            // The association owner above still owes settlement.
+                            tracing::warn!(%error, "ACP open journal write failed");
+                            Err(projection::preparation(
+                                "ACP session opened but its journal could not be saved",
+                            ))
+                        } else {
+                            initial_config::apply(
+                                session,
+                                &root.selections,
+                                &root.textual_config,
+                                root.legacy_mode.clone(),
+                            )
+                            .await
+                            .map_err(projection::failure)
+                        };
+                        if let Some((observation_id, cached)) = &root.cached_configuration
+                            && (opened.config_options != cached.config_options
+                                || opened.modes != cached.modes
+                                || configured.is_err())
+                        {
+                            business
+                                .connections
+                                .expire_initial_configuration(
+                                    &definition.id,
+                                    cached.connection_revision,
+                                    *observation_id,
+                                )
+                                .await;
+                        }
+                        configured
+                    } else {
+                        Ok(())
+                    };
+                    if let Some(source) = prepared.throughput_source {
+                        resources
+                            .start_measurement_worker(source, session, &remote_id.0)
+                            .await;
+                    }
                     resources
                         .settle_association(events)
                         .await
@@ -455,8 +544,11 @@ impl AcpBusinessOwner {
                         .bind_acp_result_delivery(&identity, &resources)
                         .await
                         .map_err(|error| projection::preparation(&error.to_string()))?;
-                    if !draft && identity.parent_agent_id.is_none() {
+                    if identity.parent_agent_id.is_none() {
                         resources.start_interaction_wakeups().await;
+                    }
+                    if let Some(root) = initial.take() {
+                        let _ = root.configuration.send(configuration_result);
                     }
                     Ok::<_, AcpBusinessFailure>(())
                 })
@@ -481,6 +573,30 @@ impl AcpBusinessOwner {
                 let outcome = resources.close().await;
                 if let (Err(error), Some(exit)) = (&mut result, outcome.exit) {
                     error.auth_methods = projection::methods(exit.auth_methods);
+                }
+                if outcome.local_complete
+                    && let (Some(root), Err(error)) = (&initial, &result)
+                {
+                    let known = match resources.session() {
+                        Ok(session) => matches!(
+                            session.open_outcome().await,
+                            sdk::OpenOutcome::NotDispatched(_)
+                                | sdk::OpenOutcome::ExplicitlyRejected(_)
+                        ),
+                        Err(_) => true,
+                    };
+                    if known {
+                        let draft = root.draft.clone();
+                        let failure = error.clone();
+                        if let Err(error) =
+                            tokio::task::spawn_blocking(move || draft.reject_acp_open(failure))
+                                .await
+                                .map_err(anyhow::Error::from)
+                                .and_then(|result| result)
+                        {
+                            tracing::warn!(%error, "unable to record the rejected ACP session open");
+                        }
+                    }
                 }
             }
             // A settled attempt can be retried after its original reservation has drained.
@@ -507,7 +623,7 @@ impl AcpBusinessOwner {
     async fn observe_member(
         &self,
         member: MemberProtocol<'_>,
-    ) -> Result<sdk::Observer, AcpBusinessFailure> {
+    ) -> Result<Option<sdk::Observer>, AcpBusinessFailure> {
         let MemberProtocol {
             owner,
             identity,
@@ -518,6 +634,7 @@ impl AcpBusinessOwner {
             requested_mode,
             expected_server_version,
             on_statistics_observation,
+            frozen_root,
         } = member;
         let res_dir = self
             .store
@@ -532,11 +649,39 @@ impl AcpBusinessOwner {
         )
         .await
         .map_err(|error| projection::preparation(&error.to_string()))?;
+        let prepare = crate::studio::runtime::acp_host_mcp::prepare_open(
+            owner,
+            identity,
+            resources,
+            &self.config,
+            &self.store,
+            cwd,
+            delegation,
+        )
+        .await
+        .map_err(|error| projection::preparation(&error.to_string()))?;
+        let prepare: sdk::PrepareOpen = if let Some((draft, session)) = frozen_root {
+            Arc::new(move |capabilities| {
+                let prepare = prepare(capabilities);
+                let draft = draft.clone();
+                let session = session.clone();
+                Box::pin(async move {
+                    let setup = prepare.await?;
+                    tokio::task::spawn_blocking(move || draft.begin_acp_open(session))
+                        .await
+                        .map_err(|error| sdk::Error::Preparation(error.to_string()))?
+                        .map_err(|error| sdk::Error::Preparation(error.to_string()))?;
+                    Ok(setup)
+                })
+            })
+        } else {
+            prepare
+        };
         resources
             .retain_workflow_plan(wp_owner)
             .map_err(|error| projection::preparation(&error.to_string()))?;
         let intent = match intent {
-            AcpOpenIntent::New | AcpOpenIntent::Draft { .. } => sdk::Open::New,
+            AcpOpenIntent::New => sdk::Open::New,
             AcpOpenIntent::Load { session_id: id } => sdk::Open::Load(id.into()),
             AcpOpenIntent::Resume { session_id: id } => sdk::Open::Resume(id.into()),
             AcpOpenIntent::Recover { session_id: id } => sdk::Open::Recover(id.into()),
@@ -545,19 +690,7 @@ impl AcpBusinessOwner {
             .observe(sdk::OpenRequest {
                 cwd: cwd.to_owned(),
                 intent,
-                prepare: Some(
-                    crate::studio::runtime::acp_host_mcp::prepare_open(
-                        owner,
-                        identity,
-                        resources,
-                        &self.config,
-                        &self.store,
-                        cwd,
-                        delegation,
-                    )
-                    .await
-                    .map_err(|error| projection::preparation(&error.to_string()))?,
-                ),
+                prepare: Some(prepare),
                 expected_server_version,
                 on_text_performance: None,
                 on_statistics_observation,
@@ -571,8 +704,8 @@ impl AcpBusinessOwner {
 struct MemberWorkspace<'a> {
     project: &'a WorkspaceRecord,
     thread_id: &'a str,
-    session: &'a mut SessionDirectoryRecord,
-    business_root: &'a mut String,
+    session: &'a SessionDirectoryRecord,
+    business_root: &'a str,
     cwd: Option<&'a str>,
     verify_recovery: bool,
     usage: Option<WorkspaceUsageLease>,
@@ -584,25 +717,8 @@ impl MemberWorkspace<'_> {
         self,
         factory: &StudioThreadFactory,
         resources: &AcpResources,
-        preparation: &impl crate::thread_assembler::WorkspaceBindingAdmission,
-        draft: bool,
         cancellation: &CancellationToken,
     ) -> Result<(WorkspaceUsageLease, String), AcpBusinessFailure> {
-        let draft_worktree =
-            if draft && self.session.workspace_mode == crate::ThreadWorkspaceMode::Worktree {
-                resources
-                    .retain_draft_worktree(factory.clone(), self.thread_id.to_owned())
-                    .await;
-                let lease = factory
-                    .prepare_acp_root_worktree(self.thread_id, self.project)
-                    .await
-                    .map_err(|error| projection::preparation(&error.to_string()))?;
-                *self.business_root = lease.path.clone();
-                self.session.workspace_path = self.business_root.clone();
-                Some(lease)
-            } else {
-                None
-            };
         let usage = match self.usage {
             Some(usage) => usage,
             None => factory
@@ -646,15 +762,27 @@ impl MemberWorkspace<'_> {
                 .retain_workspace_tools(tools, usage.clone())
                 .await
                 .map_err(|error| projection::preparation(&error.to_string()))?;
+            // The member's own MCP generation is registered on the original resources before the
+            // `required` handshake, so a failed or cancelled open still closes it. Ineligible
+            // members (capability off, write-protected role) never start an upstream process.
+            let workspace_tools = resources
+                .workspace_tools()
+                .ok_or_else(|| projection::preparation("ACP workspace tools are missing"))?;
+            factory
+                .prepare_acp_thread_mcp(
+                    resources,
+                    &workspace_tools,
+                    crate::studio::thread_factory::acp_mcp::AcpMcpRequest {
+                        thread_id: self.thread_id,
+                        project: self.project,
+                        cancellation,
+                    },
+                )
+                .await
+                .map_err(|error| projection::preparation(&error.to_string()))?;
         }
         if cancellation.is_cancelled() {
             return Err(projection::preparation("ACP preparation cancelled"));
-        }
-        if let Some(lease) = &draft_worktree {
-            factory
-                .confirm_acp_worktree(lease, &usage, preparation)
-                .await
-                .map_err(|error| projection::preparation(&error.to_string()))?;
         }
         Ok::<_, AcpBusinessFailure>((usage, cwd))
     }

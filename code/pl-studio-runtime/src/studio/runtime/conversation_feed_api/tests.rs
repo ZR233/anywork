@@ -890,15 +890,42 @@ async fn cold_feed_maintenance_upgrades_current_with_already_current_history() -
     }
     let original = serde_json::to_vec(&legacy)?;
     tokio::fs::write(&saved.current_path, &original).await?;
+    let backup = saved
+        .current_path
+        .parent()
+        .unwrap()
+        .join("migration-backups/current-tool-result-v1/current.original.json");
     let request_count = saved.endpoint.recorded().len();
     let runtime = StudioRuntime::initialize(options(&saved.home)).await?;
+    let error = runtime
+        .open_conversation_feed(&saved.thread_id, 16)
+        .await
+        .expect_err("a combined Feed must not substitute empty Current for an old snapshot");
+    let error = crate::studio_error_from_anyhow(error);
+    assert_eq!(error.code, StudioErrorCode::Storage);
     assert!(
-        runtime
-            .open_conversation_feed(&saved.thread_id, 16)
-            .await
-            .is_err()
+        error
+            .message
+            .contains("Current schema 1 requires explicit maintenance")
+    );
+
+    let reader = runtime
+        .store
+        .open_committed_history_reader(&saved.thread_id)
+        .await?;
+    let page = reader.timeline_page(None, None, Default::default()).await;
+    reader.close().await;
+    assert!(
+        page?.entries.iter().any(|entry| matches!(
+            crate::timeline::decode_boundary_item(&entry.event),
+            TimelineItem::UserMessage { text, .. } if text == "hello"
+        )),
+        "committed History must remain readable independently of Current"
     );
     assert_eq!(tokio::fs::read(&saved.current_path).await?, original);
+    assert!(!backup.exists());
+    assert_eq!(saved.endpoint.recorded().len(), request_count);
+    let mut first_publication = None;
     for _ in 0..2 {
         let feed = runtime
             .open_conversation_feed_with_maintenance(&saved.thread_id, 16)
@@ -915,8 +942,18 @@ async fn cold_feed_maintenance_upgrades_current_with_already_current_history() -
             )
         );
         feed.close().await;
+        let published = tokio::fs::read(&saved.current_path).await?;
+        assert_eq!(tokio::fs::read(&backup).await?, original);
+        if let Some(first) = &first_publication {
+            assert_eq!(
+                &published, first,
+                "maintenance re-entry must not replace Current"
+            );
+        } else {
+            first_publication = Some(published);
+        }
     }
-    let published = tokio::fs::read(&saved.current_path).await?;
+    let published = first_publication.context("maintenance did not publish Current")?;
     let migrated = ThreadCurrent::from_json(&published, &saved.thread_id)?;
     assert_eq!(
         migrated.saved_runtime_epoch,
@@ -928,17 +965,6 @@ async fn cold_feed_maintenance_upgrades_current_with_already_current_history() -
     };
     assert_eq!(tool.tool_id, "legacy-probe");
     assert_eq!(tool.definition.name(), "legacy_probe");
-    assert_eq!(
-        tokio::fs::read(
-            saved
-                .current_path
-                .parent()
-                .unwrap()
-                .join("migration-backups/current-tool-result-v1/current.original.json")
-        )
-        .await?,
-        original
-    );
     assert!(
         runtime
             .session_of(&saved.thread_id)

@@ -5,22 +5,20 @@
 
 import '../../../frb_generated.dart';
 import '../types/acp.dart';
-import '../types/agent_profile.dart';
+import '../types/billing.dart';
 import '../types/chatgpt_auth.dart';
 import '../types/delegation.dart';
 import '../types/error.dart';
-import '../types/mcp.dart';
 import '../types/response.dart';
 import '../types/runtime.dart';
 import '../types/session_directory.dart';
 import '../types/settings.dart';
 import '../types/thread_stream.dart';
-import '../types/updater.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `read_studio_state_inner`
 
-/// Reads the complete canonical Studio state without lifecycle side effects.
+/// Reads the Studio startup state without lifecycle side effects.
 Future<BridgeStudioStateSnapshot> readStudioState() =>
     RustLib.instance.api.crateApiStudioHandlersSnapshotReadStudioState();

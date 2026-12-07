@@ -9,9 +9,7 @@ use crate::studio::startup::{StartupBackup, input_error};
 use crate::{StudioStartupError, StudioStartupErrorKind, StudioStartupStage, StudioStore};
 
 use super::super::StudioRuntime;
-use super::super::observation_lifecycle::{
-    ObservationCloseError, ObserverOpenResult, ObserverTask, RuntimeObserver,
-};
+use super::super::observation_lifecycle::ObservationCloseError;
 
 type Observer = Arc<dyn Fn(StudioStartupStage) + Send + Sync>;
 
@@ -346,12 +344,8 @@ impl StudioRuntime {
             })
             .map_err(|error| internal("begin_initialize", error))?;
         observer(StudioStartupStage::ReadingProjects);
-        let (usage, performance, directory, leases, ssh, skills) = tokio::join!(
+        let (usage, directory, leases, ssh, skills) = tokio::join!(
             timed_step("prepare_account_usage", self.account_usage.load_cache()),
-            timed_step(
-                "prepare_model_performance",
-                self.model_performance.load_cache()
-            ),
             timed_step(
                 "prepare_directories",
                 self.agent_facility.product_events.initialize_directories()
@@ -366,7 +360,6 @@ impl StudioRuntime {
         let mut failures = Vec::new();
         for (step, result) in [
             ("account_usage", usage),
-            ("model_performance", performance),
             ("directories", directory),
             ("system_skills", skills),
         ] {
@@ -389,64 +382,20 @@ impl StudioRuntime {
         if let Some(error) = failures.into_iter().reduce(prefer_environment) {
             return Err(error);
         }
+        if let Err(error) = self.migrate_legacy_draft_scope().await {
+            tracing::warn!(%error, "Legacy first input scope could not be migrated");
+        }
         // 有界展示投影在启动时显式建立一次：已有调用的统计/费用立即成为最新首帧；
         // 查询路径只读该投影，不再承担建立/写盘职责。
-        self.model_performance.initialize_projection().await;
+        self.statistics.global().initialize_projection().await;
         check_cancelled(cancellation)?;
-        self.publish_settings_state()
-            .map_err(|error| internal("publish_settings", error))?;
         observer(StudioStartupStage::StartingServices);
-        // Mode catalog 只在真实注册变化时发布；内置注册是第一次装载事实。
-        let _ = self
-            .agent_facility
-            .product_events
-            .emit_thread_mode_catalog(self.thread_modes.snapshot().catalog().clone());
-        // Agent Profiles 资源由配置 owner 持有；先发布已装载事实，再转发后续命令变更。
-        // 首帧发布失败不让启动失败：订阅者仍可通过查询基线取得当前事实。
-        match self.read_agent_profiles_state() {
-            Ok(state) => {
-                let _ = self
-                    .agent_facility
-                    .product_events
-                    .emit_agent_profiles_state(state);
-            }
-            Err(error) => {
-                tracing::warn!(%error, "Agent Profiles initial publication failed");
-            }
-        }
-        // 配置 watch 转发由 runtime 持有；失败路径由 `dispose_startup` 取消并等待。
-        self.start_agent_profiles_forwarder()
-            .await
-            .map_err(|error| observer_start_error("start_agent_profiles", error))?;
         // 结构升级已完成、权威目录已载入、writer 尚未接纳任何生产者：此时按目录的明确映射
         // 回填旧记录的 Agent 身份。失败只记录（旧记录保持 NULL，下次启动重试），不阻塞启动。
         if let Err(error) = self.statistics.backfill_agent_identity().await {
             tracing::warn!(%error, "agent statistics identity backfill incomplete");
         }
         self.store.calls().start().await;
-        let writer = self
-            .agent_facility
-            .persistence
-            .lock()
-            .await
-            .clone()
-            .ok_or_else(|| {
-                internal(
-                    "start_persistence",
-                    anyhow::anyhow!("missing persistence owner"),
-                )
-            })?;
-        self.start_persistence_observer(writer)
-            .await
-            .map_err(|error| {
-                observer_start_error(
-                    "start_persistence_observer",
-                    super::super::observation_lifecycle::ObservationStartError(error).into(),
-                )
-            })?;
-        self.start_model_refresh()
-            .await
-            .map_err(|error| observer_start_error("start_model_refresh", error))?;
         if purpose == StartupPurpose::Standard && self.config_runtime.uses_user_configuration() {
             self.start_model_catalog_probes()
                 .await
@@ -478,26 +427,6 @@ impl StudioRuntime {
         Ok(())
     }
 
-    fn start_persistence_observer(
-        &self,
-        writer: crate::studio::storage::write_behind::ThreadWriteBehindWriter,
-    ) -> impl std::future::Future<Output = ObserverOpenResult> + Send + 'static {
-        let bus = self.agent_facility.product_events.clone();
-        let threads = self.store.thread_persistence().clone();
-        self.observations.start(
-            RuntimeObserver::Persistence,
-            move |cancellation| async move {
-                // 两个通知接收者都在作用域登记后创建；未启动的 future 不持观察需求。
-                let task = bus.observe_persistence(
-                    writer.subscribe_state(),
-                    threads.subscribe(),
-                    cancellation.clone(),
-                );
-                Ok(ObserverTask::new(cancellation, task))
-            },
-        )
-    }
-
     pub(super) async fn dispose_startup(&self) -> Result<(), StudioStartupError> {
         // 在任何 join 前通知所有独立 owner；投影的当前迭代只能自然收束。
         self.broadcast_cancel().await;
@@ -505,29 +434,17 @@ impl StudioRuntime {
         let (usage, catalogs, results, acp_cleanup, observers, sessions) = tokio::join!(
             self.account_usage.close(),
             self.stop_model_catalog_probes(),
-            async {
-                tokio::join!(
-                    self.stop_recovery_scan(),
-                    self.stop_model_refresh(),
-                    self.stop_tool_refresh(),
-                )
-            },
+            async { tokio::join!(self.stop_recovery_scan(), self.stop_tool_refresh(),) },
             async {
                 tokio::join!(
                     self.acp_accounts.cancel_and_join(),
                     self.acp_install.cancel_and_join(),
                 )
             },
-            async {
-                tokio::join!(
-                    self.observations.close(RuntimeObserver::Lsp, None),
-                    self.observations.close(RuntimeObserver::Profiles, None),
-                    self.observations.close(RuntimeObserver::Persistence, None),
-                )
-            },
+            self.observations.close(None),
             self.shutdown_agent_framework(),
         );
-        let lsp = if sessions.is_ok() && observers.0.is_clean() {
+        let lsp = if sessions.is_ok() && observers.is_clean() {
             self.start_lsp_stop()
                 .await
                 .join()
@@ -575,24 +492,11 @@ impl StudioRuntime {
         };
         catalogs.map_err(|error| internal("stop_model_catalogs", error))?;
         usage.map_err(|error| internal("stop_account_usage", error))?;
-        for result in [
-            results.0,
-            results.1,
-            results.2,
-            acp_cleanup.0,
-            acp_cleanup.1,
-        ] {
+        for result in [results.0, results.1, acp_cleanup.0, acp_cleanup.1] {
             result.map_err(|error| internal("stop_services", error))?;
         }
-        // 保留原有失败优先级：服务（LSP、Profiles）先于 persistence observer。
-        for (step, report) in [
-            ("stop_services", observers.0),
-            ("stop_services", observers.1),
-            ("stop_persistence_observer", observers.2),
-        ] {
-            if !report.is_clean() {
-                return Err(internal(step, ObservationCloseError(report)));
-            }
+        if !observers.is_clean() {
+            return Err(internal("stop_services", ObservationCloseError(observers)));
         }
         sessions.map_err(|error| internal("close_sessions", error))?;
         lsp.map_err(|error| internal("close_lsp", error))?;
@@ -668,9 +572,7 @@ async fn timed_step<F: std::future::Future>(name: &'static str, future: F) -> F:
 #[cfg(test)]
 mod observer_start_tests {
     use super::*;
-    use crate::studio::runtime::observation_lifecycle::{
-        ObservationStartError, RuntimeObservationOwner,
-    };
+    use crate::studio::runtime::observation_lifecycle::ObservationStartError;
 
     #[tokio::test]
     async fn acp_cli_rejects_desktop_options_before_preparing_paths() -> anyhow::Result<()> {
@@ -688,68 +590,6 @@ mod observer_start_tests {
         };
         assert_eq!(error.kind, StudioStartupErrorKind::Configuration);
         assert!(std::fs::read_dir(directory.path())?.next().is_none());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn persistence_receivers_are_created_only_after_scope_admission() -> anyhow::Result<()> {
-        use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
-
-        let temp = tempfile::tempdir()?;
-        let host = BotArchiveTestHost::new(temp.path()).await?;
-        let writer = host
-            .runtime
-            .agent_facility
-            .persistence
-            .lock()
-            .await
-            .clone()
-            .expect("initialized persistence owner");
-        let threads = host.runtime.store.thread_persistence().clone();
-        let counts = || {
-            (
-                writer.state_subscriber_count_for_test(),
-                threads.state_subscriber_count_for_test(),
-            )
-        };
-        let baseline = counts();
-        let mut runtime = host.runtime.as_ref().clone();
-        runtime.observations = Arc::new(RuntimeObservationOwner::new());
-
-        let unpolled = runtime.start_persistence_observer(writer.clone());
-        assert_eq!(counts(), baseline);
-        runtime.observations.request_close();
-        assert!(
-            runtime
-                .observations
-                .close(RuntimeObserver::Persistence, None)
-                .await
-                .is_clean()
-        );
-        assert!(matches!(
-            unpolled.await,
-            Err(error) if matches!(error.as_ref(), pl_lifecycle::OpenError::ScopeClosed)
-        ));
-        assert_eq!(counts(), baseline);
-
-        runtime.observations = Arc::new(RuntimeObservationOwner::new());
-        let started = runtime
-            .start_persistence_observer(writer.clone())
-            .await
-            .map_err(ObservationStartError)?;
-        assert_eq!(counts(), (baseline.0 + 1, baseline.1 + 1));
-        runtime.observations.request_close();
-        assert!(
-            runtime
-                .observations
-                .close(RuntimeObserver::Persistence, None)
-                .await
-                .is_clean()
-        );
-        assert_eq!(counts(), baseline);
-        drop(started);
-        drop(runtime);
-        host.runtime.shutdown_runtime().await?;
         Ok(())
     }
 

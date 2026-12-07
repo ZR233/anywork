@@ -20,12 +20,28 @@ abstract interface class ConversationFeedHandle {
   SessionMetaSnapshot get sessionMetaSnapshot;
   Stream<ConversationFeedEvent> get events;
   Future<TimelinePatch> loadOlder({required String cursor, int limit = 50});
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
+    String? cursor,
+    int limit = 32,
   });
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  });
+  Future<TimelineItem> readBoundaryDetail({required String eventId});
+
+  /// Reads one bounded window of a thread-visible resource.
+  ///
+  /// Native FRB resolves this operation by [threadId], not by the feed handle;
+  /// closing the feed does not revoke it while the runtime remains open.
+  ///
+  /// The resource ID is the only input identity: callers cannot supply a media type, size or
+  /// path. Advance the cursor by the actually returned byte length, never by [maxBytes].
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
   });

@@ -48,6 +48,19 @@ final class AgentDirectoryTopic extends ProductTopic {
   int get hashCode => 0x0103;
 }
 
+final class SessionAgentsTopic extends ProductTopic {
+  const SessionAgentsTopic({required this.sessionId});
+
+  final String sessionId;
+
+  @override
+  bool operator ==(Object other) =>
+      other is SessionAgentsTopic && other.sessionId == sessionId;
+
+  @override
+  int get hashCode => Object.hash(SessionAgentsTopic, sessionId);
+}
+
 final class SettingsConfigTopic extends ProductTopic {
   const SettingsConfigTopic();
 
@@ -151,16 +164,16 @@ final class ThreadModeCatalogTopic extends ProductTopic {
 }
 
 final class SessionCostsTopic extends ProductTopic {
-  const SessionCostsTopic({required this.rootThreadId});
+  const SessionCostsTopic({required this.sessionId});
 
-  final String rootThreadId;
+  final String sessionId;
 
   @override
   bool operator ==(Object other) =>
-      other is SessionCostsTopic && rootThreadId == other.rootThreadId;
+      other is SessionCostsTopic && sessionId == other.sessionId;
 
   @override
-  int get hashCode => Object.hash(0x0112, rootThreadId);
+  int get hashCode => Object.hash(0x0112, sessionId);
 }
 
 final class UpdaterTopic extends ProductTopic {
@@ -252,6 +265,13 @@ final class ThreadDirectoryBaseline extends ProductTopicBaselineState {
 final class AgentDirectoryBaseline extends ProductTopicBaselineState {
   const AgentDirectoryBaseline(this.state);
 
+  final AgentDirectoryState state;
+}
+
+final class SessionAgentsBaseline extends ProductTopicBaselineState {
+  const SessionAgentsBaseline(this.sessionId, this.state);
+
+  final String sessionId;
   final AgentDirectoryState state;
 }
 
@@ -458,6 +478,9 @@ sealed class ProductTopicEventPayload {
     ProjectDirectoryChangedPayload() => const ProjectDirectoryTopic(),
     ThreadDirectoryChangedPayload() => const ThreadDirectoryTopic(),
     AgentDirectoryChangedPayload() => const AgentDirectoryTopic(),
+    SessionAgentsChangedPayload(:final sessionId) => SessionAgentsTopic(
+      sessionId: sessionId,
+    ),
     SettingsConfigStateChangedPayload() => const SettingsConfigTopic(),
     ModelCatalogStateChangedPayload() => const ModelCatalogTopic(),
     RecoveryStateChangedPayload() => const RecoveryTopic(),
@@ -476,7 +499,7 @@ sealed class ProductTopicEventPayload {
     ),
     ThreadModeCatalogChangedPayload() => const ThreadModeCatalogTopic(),
     SessionCostsChangedPayload(:final state) => SessionCostsTopic(
-      rootThreadId: state.rootThreadId,
+      sessionId: state.sessionId,
     ),
     UpdaterStateChangedPayload() => const UpdaterTopic(),
     PersistenceStateChangedPayload() => const PersistenceTopic(),
@@ -512,6 +535,13 @@ final class ThreadDirectoryChangedPayload extends ProductTopicEventPayload {
 final class AgentDirectoryChangedPayload extends ProductTopicEventPayload {
   const AgentDirectoryChangedPayload(this.state);
 
+  final AgentDirectoryState state;
+}
+
+final class SessionAgentsChangedPayload extends ProductTopicEventPayload {
+  const SessionAgentsChangedPayload(this.sessionId, this.state);
+
+  final String sessionId;
   final AgentDirectoryState state;
 }
 
@@ -617,49 +647,64 @@ final class ChildInteractionsChangedPayload extends ProductTopicEventPayload {
   final ChildInteractionsStateView state;
 }
 
+typedef SessionCostsSource = ({
+  String ownerEpoch,
+  String? sessionId,
+  bool archived,
+  BigInt ledgerRevision,
+  BigInt directoryRevision,
+  BigInt admittedTicket,
+  BigInt processedTicket,
+  BigInt writerStatusRevision,
+});
+
 /// 单个 root 会话的作用域费用状态。
 ///
-/// `cost == null` 是显式清除（例如归档后），调用方必须与“零费用”区分展示。
+/// `cost == null` 表示没有费用材料。相关会话是否存在可由源身份判断。
 class SessionCostsStateView {
   const SessionCostsStateView({
-    required this.rootThreadId,
+    required this.sessionId,
     required this.revision,
     this.updatedAt,
     this.statisticsPending = false,
     this.statisticsGap = false,
     this.readFailed = false,
     this.cost,
+    this.source,
   });
 
-  final String rootThreadId;
+  final String sessionId;
   final int revision;
   final DateTime? updatedAt;
   final bool statisticsPending;
   final bool statisticsGap;
   final bool readFailed;
   final SessionCostView? cost;
+  final SessionCostsSource? source;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is SessionCostsStateView &&
-          rootThreadId == other.rootThreadId &&
+          sessionId == other.sessionId &&
           revision == other.revision &&
           updatedAt == other.updatedAt &&
           statisticsPending == other.statisticsPending &&
           statisticsGap == other.statisticsGap &&
           readFailed == other.readFailed &&
+          source == other.source &&
           cost == other.cost;
 
   @override
   int get hashCode => Object.hash(
-    rootThreadId,
+    sessionId,
     revision,
     updatedAt,
     statisticsPending,
     statisticsGap,
     readFailed,
     cost,
+    source,
   );
 }
 

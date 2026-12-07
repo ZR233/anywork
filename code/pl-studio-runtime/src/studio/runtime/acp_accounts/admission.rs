@@ -12,7 +12,7 @@ use crate::{
 };
 use anyhow::Result;
 
-use super::super::acp_ops::{LedgerCheck, RetainedJoin, RetainedTask};
+use super::super::acp_ops::{AcpTaskSlot, LedgerCheck};
 use super::super::acp_worker::PROCESS_CLEANUP_LIMIT;
 use super::mapping::{acp_error, ensure_operation_id, ledger_rejection};
 use super::operation::{self, OperationPlan};
@@ -64,6 +64,154 @@ impl AcpAccountRuntime {
     /// 当前 canonical 认证快照；纯读取，不启动程序、不检查凭据。
     pub(crate) fn read_state(&self) -> AcpAuthSnapshot {
         self.inner.lock().snapshot()
+    }
+
+    pub(crate) async fn initial_configuration(
+        &self,
+        account_id: &str,
+        expected_connection_revision: u64,
+        force_refresh: bool,
+    ) -> Result<crate::AcpConfigCacheState> {
+        self.load_configuration_cache(account_id, expected_connection_revision)
+            .await?;
+        let request = StartAcpAuthRequest {
+            operation_id: format!("configuration-{}", uuid::Uuid::new_v4()),
+            account_id: account_id.into(),
+            expected_connection_revision,
+            action: crate::AcpAuthAction::Check,
+        };
+        let requested = self.inner.clone();
+        self.inner.config.with_acp_snapshot(|revision, config| {
+            AcpAccountInner::admit_operation(
+                requested,
+                revision,
+                config,
+                request,
+                true,
+                Some(force_refresh),
+            )
+        })??;
+        let registry = self.inner.lock();
+        let slot = configuration_slot(&registry, account_id, expected_connection_revision)?;
+        Ok(configuration_state(slot))
+    }
+
+    async fn load_configuration_cache(
+        &self,
+        account_id: &str,
+        expected_connection_revision: u64,
+    ) -> Result<()> {
+        let load_disk = {
+            let registry = self.inner.lock();
+            !configuration_slot(&registry, account_id, expected_connection_revision)?
+                .config_cache_loaded
+        };
+        if load_disk {
+            let definition = self
+                .inner
+                .config
+                .resolve_acp_definition(account_id, expected_connection_revision)?;
+            let paths = self.inner.store.paths().clone();
+            let installation_id = match definition.launch {
+                crate::config::AcpLaunch::Command { .. } => Ok(None),
+                crate::config::AcpLaunch::Template(template) => {
+                    let cancellation = tokio_util::sync::CancellationToken::new();
+                    super::super::acp_install::verified_install(
+                        &self.inner.store,
+                        template,
+                        &cancellation,
+                    )
+                    .await
+                    .map(|installation| Some(installation.installation_id))
+                }
+            };
+            let snapshot = tokio::task::spawn_blocking(move || {
+                installation_id.ok().and_then(|installation_id| {
+                    super::config_cache::restore(
+                        &paths,
+                        &definition,
+                        expected_connection_revision,
+                        installation_id,
+                    )
+                    .ok()
+                    .flatten()
+                })
+            })
+            .await?;
+            let mut registry = self.inner.lock();
+            configuration_slot(&registry, account_id, expected_connection_revision)?;
+            if let Some(slot) = registry.slots.get_mut(account_id)
+                && !slot.config_cache_loaded
+            {
+                if let Some((snapshot, stale)) = snapshot {
+                    slot.initial_configuration = Some(snapshot);
+                    slot.configuration_stale = stale;
+                }
+                slot.config_cache_loaded = true;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::studio::runtime) async fn configuration_observation(
+        &self,
+        account_id: &str,
+        revision: u64,
+    ) -> Result<Option<(uuid::Uuid, crate::AcpConfigSnapshot)>> {
+        self.load_configuration_cache(account_id, revision).await?;
+        let registry = self.inner.lock();
+        let slot = configuration_slot(&registry, account_id, revision)?;
+        Ok(slot
+            .initial_configuration
+            .as_ref()
+            .map(|entry| (entry.observation_id, entry.snapshot.clone())))
+    }
+
+    pub(in crate::studio::runtime) async fn expire_initial_configuration(
+        &self,
+        account_id: &str,
+        revision: u64,
+        observation_id: uuid::Uuid,
+    ) {
+        let result = {
+            let mut registry = self.inner.lock();
+            let Some(slot) = registry
+                .slots
+                .get_mut(account_id)
+                .filter(|slot| !slot.retired && slot.revision == revision)
+            else {
+                return;
+            };
+            if slot.configuration_stale
+                || slot
+                    .initial_configuration
+                    .as_ref()
+                    .is_none_or(|entry| entry.observation_id != observation_id)
+            {
+                return;
+            }
+            slot.configuration_stale = true;
+            registry.bump();
+            registry.snapshot()
+        };
+        self.inner.emit(result);
+        let Ok(definition) = self
+            .inner
+            .config
+            .resolve_acp_definition(account_id, revision)
+        else {
+            return;
+        };
+        let inner = self.inner.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            inner.config.with_acp_snapshot(|_, _| {
+                super::config_cache::expire(inner.store.paths(), &definition, observation_id)
+            })?
+        })
+        .await;
+        if !matches!(result, Ok(Ok(()))) {
+            tracing::warn!("unable to expire ACP configuration cache");
+        }
     }
 
     /// 受理一次认证操作；命令立即返回受理身份，不等待人工登录或进程退出。
@@ -238,19 +386,19 @@ impl AcpAccountRuntime {
             futures::future::join_all(operations.into_iter().map(|operation| async move {
                 // 超时和取消只丢掉这个 waiter。句柄留在 owner 槽里，已观察的 join 错误
                 // 不会在重试时变成“没有句柄”。
-                match operation.join.join_until(deadline).await {
-                    RetainedJoin::Observed(Ok(())) | RetainedJoin::Settled(Ok(())) => None,
-                    RetainedJoin::Observed(Err(_)) | RetainedJoin::Settled(Err(_)) => {
-                        Some(format!(
-                            "ACP auth operation {} ended without a clean join",
-                            operation.operation_id
-                        ))
-                    }
-                    RetainedJoin::Absent => Some(format!(
+                let Some(task) = operation.join.completion() else {
+                    return Some(format!(
                         "ACP auth operation {} has no join handle",
                         operation.operation_id
+                    ));
+                };
+                match task.join_until(deadline).await {
+                    Some(Ok(_)) => None,
+                    Some(Err(_)) => Some(format!(
+                        "ACP auth operation {} ended without a clean join",
+                        operation.operation_id
                     )),
-                    RetainedJoin::TimedOut => Some(format!(
+                    None => Some(format!(
                         "ACP auth operation {} did not finish within the shutdown budget",
                         operation.operation_id
                     )),
@@ -298,6 +446,73 @@ impl SettingsCommitObserver for AcpSettingsObserver {
     }
 }
 
+fn configuration_slot<'a>(
+    registry: &'a super::registry::Registry,
+    account_id: &str,
+    revision: u64,
+) -> Result<&'a super::registry::Slot> {
+    let slot = registry
+        .slots
+        .get(account_id)
+        .filter(|slot| !registry.closed && !slot.retired && slot.identity.enabled)
+        .ok_or_else(|| crate::StudioError::not_found("ACP account"))?;
+    if slot.revision != revision {
+        return Err(crate::StudioError::new(
+            StudioErrorCode::StaleRevision,
+            "ACP connection revision changed",
+            false,
+        )
+        .into());
+    }
+    Ok(slot)
+}
+
+fn configuration_fresh(slot: &super::registry::Slot) -> bool {
+    !slot.configuration_stale
+        && slot.initial_configuration.as_ref().is_some_and(|snapshot| {
+            let age = crate::studio::unix_seconds().saturating_sub(snapshot.snapshot.fetched_at);
+            (0..super::config_cache::FRESH_SECONDS).contains(&age)
+        })
+}
+
+fn configuration_state(slot: &super::registry::Slot) -> crate::AcpConfigCacheState {
+    use crate::AcpConfigCacheState as State;
+    if matches!(
+        slot.state,
+        AcpAuthState::Required { .. } | AcpAuthState::Authenticating { .. }
+    ) {
+        return State::AuthenticationRequired;
+    }
+    let failure = match &slot.state {
+        AcpAuthState::Failed { failure } => Some(failure.clone()),
+        _ => None,
+    };
+    if failure
+        .as_ref()
+        .is_some_and(|failure| failure.code == crate::AcpAuthFailureCode::Authentication)
+    {
+        return State::AuthenticationRequired;
+    }
+    let refreshing = slot.operation.is_some();
+    match slot
+        .initial_configuration
+        .as_ref()
+        .map(|entry| entry.snapshot.clone())
+    {
+        Some(snapshot) if configuration_fresh(slot) && !refreshing && failure.is_none() => {
+            State::Ready {
+                snapshot: Box::new(snapshot),
+            }
+        }
+        Some(snapshot) => State::Stale {
+            snapshot: Box::new(snapshot),
+            refreshing,
+            failure,
+        },
+        None => failure.map_or(State::Loading, |failure| State::Failed { failure }),
+    }
+}
+
 impl AcpAccountInner {
     /// 在 Settings command 边界内完成一次准入。
     ///
@@ -309,7 +524,7 @@ impl AcpAccountInner {
         config: &AcpDefinitionsSnapshot,
         request: StartAcpAuthRequest,
     ) -> Result<AcpAccountAcceptance> {
-        Self::admit_operation(inner, settings_revision, config, request, false)
+        Self::admit_operation(inner, settings_revision, config, request, false, None)
     }
 
     pub(super) fn admit_background(
@@ -318,7 +533,7 @@ impl AcpAccountInner {
         config: &AcpDefinitionsSnapshot,
         request: StartAcpAuthRequest,
     ) -> Result<AcpAccountAcceptance> {
-        Self::admit_operation(inner, settings_revision, config, request, true)
+        Self::admit_operation(inner, settings_revision, config, request, true, None)
     }
 
     fn admit_operation(
@@ -327,6 +542,7 @@ impl AcpAccountInner {
         config: &AcpDefinitionsSnapshot,
         request: StartAcpAuthRequest,
         background: bool,
+        configuration_refresh: Option<bool>,
     ) -> Result<AcpAccountAcceptance> {
         let Some(account) = config.definitions.get(&request.account_id).cloned() else {
             return Err(acp_error(
@@ -362,6 +578,7 @@ impl AcpAccountInner {
         let plan = OperationPlan {
             definition: account.definition.clone(),
             action: request.action.clone(),
+            read_configuration: configuration_refresh.is_some(),
             commands,
         };
 
@@ -445,6 +662,17 @@ impl AcpAccountInner {
                     false,
                 ));
             }
+            if let Some(force) = configuration_refresh
+                && (slot.operation.is_some()
+                    || (!force
+                        && (configuration_fresh(slot)
+                            || slot.configuration_retry_at > crate::studio::unix_seconds())))
+            {
+                return Ok(AcpAccountAcceptance {
+                    snapshot: registry.snapshot(),
+                    changed: false,
+                });
+            }
             // 忙碌切面与拒绝裁决同锁捕获：账号当前修订、快照修订与占用操作身份
             // 描述同一时刻，不能在解锁后重读或拼接较新修订（design/28 §28.9）。
             let busy = slot
@@ -475,7 +703,7 @@ impl AcpAccountInner {
             cancel: tokio_util::sync::CancellationToken::new(),
             cancel_requested: AtomicBool::new(false),
             authentication,
-            join: RetainedTask::empty(),
+            join: AcpTaskSlot::default(),
         });
         let initial = super::mapping::initial_state(&request.action, &request.operation_id);
         {
@@ -490,6 +718,7 @@ impl AcpAccountInner {
                 && matches!(slot.state, AcpAuthState::Verified { .. })
                 && matches!(slot.lifecycle.state, crate::AcpConnectionState::Ready);
             slot.operation = Some(Arc::clone(&operation));
+            slot.connection_requested = true;
             if !preserve_verified {
                 slot.state = initial;
             }
@@ -579,7 +808,7 @@ mod tests {
             cancel: CancellationToken::new(),
             cancel_requested: AtomicBool::new(false),
             authentication: sender,
-            join: RetainedTask::empty(),
+            join: AcpTaskSlot::default(),
         }));
         slot.state = AcpAuthState::Checking {
             operation_id: "flow".into(),
@@ -649,6 +878,7 @@ mod tests {
                     server: None,
                 },
                 None,
+                None,
             );
             runtime.shutdown_runtime().await?;
             drop(home);
@@ -700,6 +930,7 @@ mod tests {
                 server: None,
             },
             None,
+            None,
         );
         runtime.shutdown_runtime().await?;
         Ok(())
@@ -720,6 +951,7 @@ mod tests {
                 checked_at: 20,
                 server: None,
             },
+            None,
             None,
         );
         let advanced = runtime.acp_accounts.inner.lock().revision;

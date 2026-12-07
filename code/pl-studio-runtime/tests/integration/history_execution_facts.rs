@@ -4,8 +4,8 @@ use anyhow::{Context, Result, ensure};
 use pl_studio_runtime::{
     ChatAtomKind, ChatScope, ThreadWorkspaceMode,
     history::{
-        HistoryBusinessRowHead, HistoryDemand, HistoryEventsQuery, decode_event_envelope,
-        read_event_body_bytes,
+        HISTORY_SCHEMA_VERSION, HistoryBusinessRowHead, HistoryDemand, HistoryEventsQuery,
+        decode_event_envelope,
     },
 };
 use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
@@ -69,11 +69,11 @@ async fn durable_reopen_uses_original_records_without_execution_or_run_copies() 
             };
             saw_inference |= original.original_kind == ChatAtomKind::Inference;
             let envelope = decode_event_envelope(&event)?;
-            ensure!(envelope.contract == "anywork.event/1");
+            ensure!(envelope.contract == pl_studio_runtime::history::EVENT_SCHEMA);
             if original.original_kind != ChatAtomKind::Text {
                 continue;
             }
-            let Some(bytes) = read_event_body_bytes(&reader, &event, "body", None).await? else {
+            let Some(bytes) = support::public_event_material(&env.runtime, id, &envelope.fields["text"]).await? else {
                 anyhow::bail!("text original has no body");
             };
             if bytes == "真实原件与恢复🧭".as_bytes() {
@@ -111,7 +111,7 @@ async fn durable_reopen_uses_original_records_without_execution_or_run_copies() 
                 ))
                 .await?
                 .context("history identity")?;
-            ensure!(identity.try_get::<i64>("", "schema_version")? == 27);
+            ensure!(identity.try_get::<i64>("", "schema_version")? == i64::from(HISTORY_SCHEMA_VERSION));
             ensure!(identity.try_get::<String>("", "thread_id")?.as_str() == id.as_str());
             Ok(())
         }

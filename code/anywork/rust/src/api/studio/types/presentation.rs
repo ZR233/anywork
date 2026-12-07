@@ -1,14 +1,15 @@
 //! FRB DTOs for the Native conversation feed and shared thread snapshot references.
 
+use super::cost::BridgeMoney;
 use serde::Deserialize;
 
 use super::{
-    BridgeInteractionRequest, BridgePlanRuntimeSnapshot, BridgeRuntimeCostAmount,
-    BridgeThreadActivity, BridgeThreadModelRouteSnapshot, BridgeThreadRuntimeSnapshot,
-    BridgeThreadRuntimeUsage, BridgeThreadStatus, BridgeThreadStorageState, BridgeTurn,
-    BridgeTurnFailureDto, BridgeUsageGapIssue, BridgeUsageIssueCountSnapshot,
-    BridgeUsageOutcomeCountSnapshot, BridgeUsagePurposeCountSnapshot, BridgeUsageReport,
-    BridgeUsageReportStatus, BridgeUsageTerminalStatus,
+    BridgeInteractionRequest, BridgePlanRuntimeSnapshot, BridgeThreadActivity,
+    BridgeThreadModelRouteSnapshot, BridgeThreadRuntimeSnapshot, BridgeThreadRuntimeUsage,
+    BridgeThreadStatus, BridgeThreadStorageState, BridgeTurn, BridgeTurnFailureDto,
+    BridgeUsageGapIssue, BridgeUsageIssueCountSnapshot, BridgeUsageOutcomeCountSnapshot,
+    BridgeUsagePurposeCountSnapshot, BridgeUsageReport, BridgeUsageReportStatus,
+    BridgeUsageTerminalStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,20 +64,17 @@ pub struct BridgeModelRecoveryNotice {
     pub failure: Option<BridgeTurnFailureDto>,
 }
 
+/// A session-local resource identity. No filesystem or database identity is on the wire.
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub struct BridgeBodyRef {
-    pub database_id: String,
-    pub body_id: String,
-    pub owner_event_id: String,
-    pub body_key: String,
-    pub role: String,
-    pub byte_length: u64,
-    pub media_type: Option<String>,
-    pub inline_text: Option<String>,
+pub struct BridgeResourceContentRef {
+    pub resource_id: String,
+    pub bytes: u64,
+    pub media_type: String,
 }
 
+/// One bounded window of a resource. Rust decides text versus Base64; both are exclusive.
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub struct BridgeBodyWindow {
+pub struct BridgeResourceWindow {
     pub offset: u64,
     pub text: Option<String>,
     pub bytes_base64: Option<String>,
@@ -121,6 +119,7 @@ pub enum BridgeTimelineItem {
         input_id: Option<String>,
         channel: String,
         text: String,
+        content_ref: Option<BridgeResourceContentRef>,
         attachments_json: String,
         occurred_at_ms: Option<i64>,
     },
@@ -131,10 +130,11 @@ pub enum BridgeTimelineItem {
         attempt_id: Option<String>,
         channel: String,
         text: String,
-        body_ref: Option<BridgeBodyRef>,
+        content_ref: Option<BridgeResourceContentRef>,
         is_final_turn_delivery: bool,
         outcome: String,
         model_recovery: Option<Box<BridgeModelRecoveryNotice>>,
+        model_recovery_failure_ref: Option<BridgeResourceContentRef>,
         occurred_at_ms: Option<i64>,
     },
     WorkGroup {
@@ -165,8 +165,9 @@ pub enum BridgeTimelineItem {
         turn_id: Option<String>,
         decision: String,
         document: Option<String>,
-        document_ref: Option<BridgeBodyRef>,
+        document_ref: Option<BridgeResourceContentRef>,
         feedback: Option<String>,
+        feedback_ref: Option<BridgeResourceContentRef>,
         occurred_at_ms: Option<i64>,
     },
     ConnectionNotice {
@@ -181,6 +182,7 @@ pub enum BridgeTimelineItem {
         max_attempts: u32,
         recoverable: bool,
         reason: Option<String>,
+        reason_ref: Option<BridgeResourceContentRef>,
         duration_ms: Option<u64>,
         occurred_at_ms: Option<i64>,
     },
@@ -192,6 +194,7 @@ pub enum BridgeTimelineItem {
         outcome: String,
         message: Option<String>,
         turn_failure: Option<Box<BridgeTurnFailureDto>>,
+        message_ref: Option<BridgeResourceContentRef>,
         occurred_at_ms: Option<i64>,
     },
     StandaloneTool {
@@ -204,7 +207,6 @@ pub enum BridgeTimelineItem {
         state: String,
         summary: String,
         payload_json: String,
-        bodies: Vec<BridgeBodyRef>,
         occurred_at_ms: Option<i64>,
     },
     Fallback {
@@ -228,13 +230,81 @@ pub struct BridgeToolExecutionMetadata {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BridgeWorkGroupMemberPage {
+    pub members: Vec<BridgeWorkMemberHead>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BridgeWorkMemberHead {
+    pub reference: String,
+    pub id: String,
+    pub first_seq: u64,
+    pub started_at_ms: Option<i64>,
+    pub finished_at_ms: Option<i64>,
+    pub kind: BridgeMemberHeadKind,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum BridgeMemberHeadKind {
+    ToolCall {
+        call_id: String,
+        tool_name: String,
+        status: String,
+        presentation_contract: Option<String>,
+        preview_json: Option<String>,
+    },
+    Reasoning {
+        outcome: String,
+        preview: String,
+        has_detail: bool,
+    },
+    Agent {
+        agent_id: String,
+        name: String,
+        status: String,
+        preview: String,
+    },
+    FileChange {
+        preview: String,
+    },
+    Skill {
+        name: String,
+        preview: String,
+    },
+    Fallback {
+        event_id: String,
+        event_kind: String,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BridgeWorkMemberDetail {
+    pub member: Option<BridgeWorkGroupMember>,
+    pub start: Option<BridgeWorkMemberStage>,
+    pub latest: Option<BridgeWorkMemberStage>,
+    pub stages: Vec<BridgeWorkMemberStage>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BridgeWorkMemberStage {
+    pub seq: u64,
+    pub event_id: String,
+    pub contract: String,
+    pub payload_json: String,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum BridgeWorkGroupMember {
     Reasoning {
         id: String,
         seq: u64,
         text: String,
         summary: String,
-        body_ref: Option<BridgeBodyRef>,
+        payload_json: String,
+        content_ref: Option<BridgeResourceContentRef>,
         outcome: String,
         started_at_ms: Option<i64>,
         finished_at_ms: Option<i64>,
@@ -252,7 +322,6 @@ pub enum BridgeWorkGroupMember {
         arguments: Option<String>,
         result_preview: Option<String>,
         payload_json: String,
-        bodies: Vec<BridgeBodyRef>,
         wait_json: Option<String>,
         started_at_ms: Option<i64>,
         finished_at_ms: Option<i64>,
@@ -273,7 +342,6 @@ pub enum BridgeWorkGroupMember {
         seq: u64,
         summary: String,
         payload_json: String,
-        bodies: Vec<BridgeBodyRef>,
         occurred_at_ms: Option<i64>,
     },
     Skill {
@@ -448,9 +516,19 @@ pub struct BridgeUsageSource {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeUsagePricingSummary {
+    pub standard: BridgeUsageCostSummary,
+    pub actual: BridgeUsageCostSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeUsageCostSummary {
     pub incomplete: bool,
-    pub estimated_costs: Vec<BridgeRuntimeCostAmount>,
-    pub estimated_cache_savings: Vec<BridgeRuntimeCostAmount>,
+    pub known_calls: u64,
+    pub unknown_calls: u64,
+    pub zero_calls: u64,
+    pub estimates: Vec<BridgeMoney>,
+    pub confirmations: Vec<BridgeMoney>,
+    pub cache_savings: Vec<BridgeMoney>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

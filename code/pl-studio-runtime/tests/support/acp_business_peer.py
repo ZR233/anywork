@@ -1,7 +1,11 @@
 
 import json, os, pathlib, subprocess, sys, time
+import urllib.request
 root = pathlib.Path(os.environ['ACP_FIXTURE_ROOT'])
-(root / 'pid').write_text(str(os.getpid()))
+pid = os.getpid()
+pid_file = root / f'pid-{pid}.tmp'
+pid_file.write_text(str(pid))
+pid_file.replace(root / 'pid')
 with (root / 'spawns').open('a') as log:
     log.write(str(os.getpid()) + '\n')
 (root / 'process-cwd').write_text(os.getcwd())
@@ -12,6 +16,11 @@ stdio_endpoints = set()
 stdio_capabilities = set()
 stdio_sessions = 0
 permission_prompts = {}
+mcp_http_sessions = {}
+def format_config(current):
+    return [{'id':'format','name':'Output format','type':'select',
+        'currentValue':current,'options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]
+
 def emit(value):
     sys.stdout.write(json.dumps(value) + '\n')
     sys.stdout.flush()
@@ -25,6 +34,60 @@ def interaction_echo(sid):
     for notification in json.loads((root / 'interaction-echo.json').read_text()):
         emit({'jsonrpc':'2.0','method':'session/update','params':{
             'sessionId':sid, **notification}})
+
+def run_mcp_program(server):
+    headers = {entry['name']: entry['value'] for entry in server['headers']}
+    headers.update({'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'})
+
+    def request(method, params=None, request_id=None):
+        body = {'jsonrpc': '2.0', 'method': method}
+        if params is not None:
+            body['params'] = params
+        if request_id is not None:
+            body['id'] = request_id
+        req = urllib.request.Request(server['url'], json.dumps(body).encode(), headers)
+        with urllib.request.urlopen(req, timeout=5) as response:
+            if session_id := response.headers.get('mcp-session-id'):
+                headers['mcp-session-id'] = session_id
+            if request_id is None:
+                return None
+            if response.headers.get_content_type() == 'text/event-stream':
+                for line in response:
+                    if not line.startswith(b'data:') or not line[5:].strip():
+                        continue
+                    message = json.loads(line[5:])
+                    if message.get('id') == request_id:
+                        result = message
+                        break
+                else:
+                    raise AssertionError(f'Missing MCP response for {method}')
+            else:
+                result = json.load(response)
+            assert result['id'] == request_id and 'error' not in result, method
+            return result['result']
+
+    request('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {},
+                           'clientInfo': {'name': 'acp-program-fixture', 'version': '1'}}, 1)
+    request('notifications/initialized')
+    receipt = request('tools/call', {'name': 'anywork_run_code', 'arguments': {
+        'input': "return 'ACP original Program result'",
+        'clientRequestId': 'first-acp-program',
+    }}, 2)
+    assert not receipt.get('isError'), 'Host MCP rejected the Program'
+    task_id = receipt['structuredContent']['id']
+    deadline = time.monotonic() + 5
+    for request_id in range(3, 1000):
+        result = request('tools/call', {'name': 'anywork_task', 'arguments': {
+            'op': 'read', 'id': task_id,
+        }}, request_id)
+        page = result.get('structuredContent') or {}
+        content = page.get('content')
+        if page.get('terminal') is True and isinstance(content, str) and 'ACP original Program result' in content:
+            return task_id
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.02)
+    raise AssertionError('Host MCP Program result was not readable during the prompt')
 for line in sys.stdin:
     msg=json.loads(line)
     if 'method' not in msg and msg.get('id') in permission_prompts:
@@ -48,6 +111,9 @@ for line in sys.stdin:
     rid=msg['id']
     if method == 'initialize':
         mode=(root / 'mode').read_text()
+        if mode == 'initialize-rejected':
+            emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32602,'message':'fixture rejected initialize'}})
+            continue
         if mode == 'initialize-hold':
             (root / 'initializing').write_text('received')
             while not (root / 'release-init').exists():
@@ -59,8 +125,10 @@ for line in sys.stdin:
         if mode == 'resume-only':
             capabilities['loadSession'] = False
             capabilities['sessionCapabilities']['resume'] = {}
-        if mode == 'session-titles':
+        if mode in ['session-titles', 'probe-no-close']:
             capabilities['sessionCapabilities']['list'] = {}
+        if mode == 'probe-no-close':
+            capabilities['sessionCapabilities'].pop('close')
         if mode == 'composer-submit':
             capabilities['promptCapabilities'] = {'embeddedContext': True, 'image': True}
         if mode == 'agent-info-append':
@@ -76,6 +144,15 @@ for line in sys.stdin:
             emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32000,'message':'Authentication required',
                   'data':{'instruction':'Use server login'}}})
             continue
+        if mode == 'held-open-rejection' and method == 'session/new' and msg['params'].get('mcpServers', []):
+            (root / 'opening').write_text('received')
+            while not (root / 'release-rejection').exists():
+                time.sleep(0.002)
+            emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32602,'message':'fixture rejected the held business open'}})
+            continue
+        if mode == 'first-open-rejected' and method == 'session/new' and msg['params'].get('mcpServers', []):
+            emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32602,'message':'fixture rejected business open'}})
+            continue
         # Auth probes use an empty MCP list and a private cwd. Business fault modes
         # target the session with Host MCP; they must not block the account's probe.
         if method == 'session/new' and not msg['params'].get('mcpServers', []):
@@ -84,9 +161,15 @@ for line in sys.stdin:
             probe_sessions.add(sid)
             with (root / 'sessions').open('a') as log:
                 log.write(json.dumps({'id':sid, 'cwd':msg['params']['cwd'], 'mcp':False}) + '\n')
-            emit({'jsonrpc':'2.0','id':rid,'result':{'sessionId':sid}})
+            result = {'sessionId':sid}
+            if mode == 'probe-empty':
+                result['configOptions'] = []
+            elif mode == 'config':
+                default = root / 'probe-format'
+                result['configOptions'] = format_config(default.read_text() if default.exists() else 'plain')
+            emit({'jsonrpc':'2.0','id':rid,'result':result})
             continue
-        if mode == 'mcp-http':
+        if mode in ['mcp-http', 'mcp-http-program']:
             servers=msg['params'].get('mcpServers', [])
             http_servers=[server for server in servers if server.get('type') == 'http']
             valid=(len(http_servers) == 1
@@ -123,8 +206,19 @@ for line in sys.stdin:
         if method == 'session/new':
             next_session += 1
         sid=msg['params'].get('sessionId', 'remote-one' if next_session == 1 else 'remote-' + str(next_session))
+        if mode == 'mcp-http-program':
+            mcp_http_sessions[sid] = http_servers[0]
         with (root / 'sessions').open('a') as log:
             log.write(json.dumps({'id':sid, 'cwd':msg['params']['cwd'], 'mcp':bool(msg['params'].get('mcpServers', []))}) + '\n')
+        if mode == 'session-tools-recovery-rejected' and method != 'session/new':
+            emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32602,'message':'existing remote session missing'}})
+            continue
+        if mode == 'session-tools-history' and method == 'session/load':
+            emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':sid,
+                'update':{'sessionUpdate':'user_message_chunk','content':{'type':'text','text':'older input'}}}})
+            update(sid, 'a' * (32 * 1024 - 3) + '跨项目文本')
+        if mode == 'first-open-reply-lost':
+            os._exit(88)
         if mode in ['replay', 'load-hold']:
             update(sid, 'history before ready')
         if mode == 'interaction-echo' and method == 'session/load':
@@ -183,12 +277,11 @@ for line in sys.stdin:
                     'options':[{'value':token, 'name':f'peer: {url} {authorization} {token}'}],
                 })
         if mode == 'config':
-            result['configOptions']=[{'id':'format','name':'Output format','type':'select',
-                'currentValue':'plain','options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]
+            default = root / 'business-format'
+            result['configOptions'] = format_config(default.read_text() if default.exists() else 'plain')
     elif method == 'session/set_config_option':
         assert msg['params']['configId'] == 'format'
-        result={'configOptions':[{'id':'format','name':'Output format','type':'select',
-            'currentValue':msg['params']['value'],'options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]}
+        result={'configOptions':format_config(msg['params']['value'])}
     elif method == 'session/prompt':
         sid=msg['params']['sessionId']
         assert sid
@@ -196,6 +289,14 @@ for line in sys.stdin:
             with (root / 'business-prompts.jsonl').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')
         prompt_mode = (root / 'mode').read_text()
+        if prompt_mode == 'mcp-http-program':
+            try:
+                task_id = run_mcp_program(mcp_http_sessions[sid])
+                (root / 'program-task-id').write_text(task_id)
+            except (AssertionError, KeyError, OSError, TypeError, ValueError) as error:
+                emit({'jsonrpc':'2.0','id':rid,'error':{
+                    'code':-32603,'message':f'Host MCP fixture: {type(error).__name__}: {error}'}})
+                continue
         if prompt_mode == 'composer-submit':
             with (root / 'composer-prompts').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')
@@ -244,7 +345,7 @@ for line in sys.stdin:
                 log.write(sid + '\n')
         update(sid, '### Quota Limits\n- No quota limits reported.' if usage else 'actual answer')
         result={'stopReason':'end_turn'}
-    elif method == 'session/list' and (root / 'mode').read_text() == 'session-titles':
+    elif method == 'session/list' and (root / 'mode').read_text() in ['session-titles', 'probe-no-close']:
         result={'sessions':json.loads((root / 'listed.json').read_text())}
     elif method == 'authenticate':
         assert msg['params']['methodId'] == 'login'

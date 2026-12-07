@@ -38,17 +38,6 @@ impl From<pl_studio_runtime::DelegationPreference> for BridgeDelegationPreferenc
     }
 }
 
-impl From<BridgeBillingKind> for pl_studio_runtime::BillingKind {
-    fn from(value: BridgeBillingKind) -> Self {
-        match value {
-            BridgeBillingKind::Metered => Self::Metered,
-            BridgeBillingKind::Subscription => Self::Subscription,
-            BridgeBillingKind::NoCharge => Self::NoCharge,
-            BridgeBillingKind::Unknown => Self::Unknown,
-        }
-    }
-}
-
 impl From<pl_studio_runtime::BillingKind> for BridgeBillingKind {
     fn from(value: pl_studio_runtime::BillingKind) -> Self {
         match value {

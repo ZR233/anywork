@@ -40,6 +40,8 @@ pub(crate) fn bridge_persistence_state(
     BridgePersistenceStateSnapshot {
         revision: snapshot.revision,
         state,
+        pressure_paused: snapshot.pressure_paused,
+        history_fault: snapshot.history_fault,
     }
 }
 

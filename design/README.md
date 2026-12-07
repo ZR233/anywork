@@ -40,11 +40,18 @@
 | 26 | [时间线内容源与原生列表](./26-timeline-content.md) | `MetaEventBus`、`timeline_role` 天然封组、双状态机与 Flyer Chat 增量接入（唯一权威源） |
 | 27 | [外部机器人与飞书接入](./27-bots.md) | 原生飞书协议、扫码首配、可信联系人与群组、会话工具、统一发送与连接生命周期（唯一权威源） |
 | 28 | [ACP 接入、服务器准备与认证](./28-acp.md) | 受管 Antigravity `1.x`（`>= 1.5.2, < 2.0.0`）自动安装、接入、认证检查、统计观测 hook、费用归属、AGY 测量与资源生命周期（独立于原生模型协议） |
-| 29 | [命令行宿主与 Harbor 接入](./29-cli-harbor.md) | anywk 单任务执行、V3/schema 3 归档、Harbor 本地评测、桌面分发与 PATH |
+| 29 | [命令行宿主与 Harbor 接入](./29-cli-harbor.md) | anywk 单任务执行、Run Export v4 归档、Harbor 本地评测、桌面分发与 PATH |
+
+[Studio Runtime 重构台账](./audits/studio-runtime-baseline.md) 记录 #727 的计量、调用链与已验证清理，供后续阶段复用，不另行定义契约。
+[Studio Runtime 旧格式迁移台账](./audits/studio-runtime-migrations.md) 记录 #728 的维护入口、原件保留和正常读写仍依赖的兼容边界。
+[Studio Runtime 生命周期重构台账](./audits/studio-runtime-lifecycle.md) 记录 #729 的任务所有者和关闭边界。
+[Studio Runtime 会话流程重构台账](./audits/studio-runtime-session.md) 记录 #730 的首发、成员装配、恢复与关闭对照。
 
 配套资产：`concepts/` 保存产品概念设计（如项目侧栏），`prototypes/` 保存视觉原型（HTML 静态稿，不作为架构契约），`assets/` 保存文档引用的图像资源。
 
 - [实施计划](./prototypes/plan-workspace/index.html) 补齐起草、等待确认、请求修改、已批准四态，以及反馈、在途、失败、只读历史、全宽、窄窗、大字与短窗工况。沿用现有暹罗主题变量，浏览器直接打开，无远程依赖；导航与实现注解位于组件外，不作为产品文案。对应领域边界见 [13](./13-plan.md)，复现尺寸与组件级对照范围见 [原型说明](./prototypes/plan-workspace/README.md)。
+
+- [费用、统计与账号刷新](./prototypes/cost-statistics/index.html) 覆盖会话顶栏纯文字定宽金额、会话详情双维对照与子智能体费用条形图、统计页「费用 / 性能 / 调用记录」语义三分页（含按日柱状图与折叠未计价区），以及账号用量刷新零跳动叠层加载态对比。使用原生 HTML/CSS/JS 与暹罗浅色主题，无外部依赖；设计规范与分步实施方案见 [cost-statistics-layout](./concepts/cost-statistics-layout.md)，复现参数见 [原型说明](./prototypes/cost-statistics/README.md)（对应原生界面尚待重构落地）。
 
 - Material 3 账号设计稿按界面分目录：[账号列表](./prototypes/accounts-list/index.html)、[账号详情](./prototypes/account-details/index.html)、[模型详情、价格与评价](./prototypes/model-details/index.html)。对应 [#168](https://github.com/ZR233/anywork/issues/168)，包含 62 个账户场景、计费方式选择后保存及带评价模型标识的模拟评价。三个入口共用 `prototypes/accounts-shared/` 中的样式、示例数据与交互代码，分别从对应界面打开；维护时修改共享文件，避免页面间漂移。浏览器直接打开即可交互，需要联网加载固定版本的 MDUI 和图标库；金额、价格、性能和评价均为设计样例，不连接真实账户，也不作为原生实现或验收证据。
 - Material 3 SSH 远程开发与服务器专属配置设计稿按界面分目录：[SSH 服务器列表与添加向导](./prototypes/ssh-servers/index.html)、[服务器配置中心与扩展模块](./prototypes/ssh-server-details/index.html)、[服务器专属 MCP 服务创建与维护专页](./prototypes/ssh-server-mcp/index.html)。三个入口共用 `prototypes/ssh-shared/` 中的暹罗浅色主题样式、18 个交互场景与模拟数据，覆盖 `~/.ssh/config` 受管块与手写只读条目、五态连接状态机；原型中的旧辅助进程租约展示仅为历史设计参考，当前连接契约以 [22](./22-ssh-remote.md) 为准、服务器专属 MCP 服务的创建/编辑/删除/工具检视与全局 MCP 按机覆盖，以及面向未来的服务器级环境变量、工具链路径覆盖、远端 LSP 监督、共享技能源与 SSH 端口转发。

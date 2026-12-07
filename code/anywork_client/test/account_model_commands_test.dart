@@ -30,7 +30,7 @@ const _account = AccountSettingsView(
   models: [_model, _manual],
   status: 'ready',
   usageLabel: '',
-  billingKind: BillingKind.subscription,
+  billingPolicy: BillingPolicy.subscription(OveragePolicy.unknown()),
 );
 SettingsStateSnapshot _snapshot(int revision, AccountSettingsView account) =>
     SettingsStateSnapshot(
@@ -55,14 +55,14 @@ final class _Call {
     this.operationId, {
     this.modelId,
     this.enabled,
-    this.billingKind,
+    this.billingPolicy,
   });
   final String kind;
   final int? revision;
   final String accountId;
   final String? modelId;
   final bool? enabled;
-  final BillingKind? billingKind;
+  final BillingPolicy? billingPolicy;
   final OperationId operationId;
   final reply = Completer<SettingsCommandReply>();
   void complete(
@@ -115,9 +115,9 @@ final class _Transport extends AccountsTestTransport {
   }
 
   @override
-  Future<SettingsCommandReply> setAccountBillingKind(
+  Future<SettingsCommandReply> setAccountBillingPolicy(
     String accountId,
-    BillingKind? billingKind, {
+    BillingPolicy? billingPolicy, {
     required OperationId operationId,
   }) {
     final call = _Call(
@@ -125,7 +125,7 @@ final class _Transport extends AccountsTestTransport {
       null,
       accountId,
       operationId,
-      billingKind: billingKind,
+      billingPolicy: billingPolicy,
     );
     calls.add(call);
     return call.reply.future;
@@ -252,12 +252,12 @@ void main() {
     final transport = _Transport();
     final client = _client(transport);
     var entered = transport.calls.stream.first;
-    var pending = client.domains.accounts.setBillingKind(
+    var pending = client.domains.accounts.setBillingPolicy(
       _identity,
-      BillingKind.noCharge,
+      const BillingPolicy.noCharge(),
     );
     var call = await entered;
-    expect(call.billingKind, BillingKind.noCharge);
+    expect(call.billingPolicy, const BillingPolicy.noCharge());
     expect(
       _summary(client).billingKind,
       BillingKind.subscription,
@@ -271,29 +271,29 @@ void main() {
       _snapshot(
         2,
         _account.copyWith(
-          billingKind: BillingKind.noCharge,
-          billingKindOverride: BillingKind.noCharge,
+          billingPolicy: const BillingPolicy.noCharge(),
+          billingPolicyOverride: const BillingPolicy.noCharge(),
         ),
       ),
     );
     await pending;
     expect(_summary(client).billingKind, BillingKind.noCharge);
     entered = transport.calls.stream.first;
-    pending = client.domains.accounts.setBillingKind(_identity, null);
+    pending = client.domains.accounts.setBillingPolicy(_identity, null);
     call = await entered;
     expect(
-      call.billingKind,
+      call.billingPolicy,
       isNull,
       reason: 'Clear must not replay the effective classification',
     );
     call.complete(_snapshot(3, _account));
     await pending;
     expect(_summary(client).billingKind, BillingKind.subscription);
-    expect(_summary(client).billingKindOverride, isNull);
+    expect(_summary(client).billingPolicyOverride, isNull);
     entered = transport.calls.stream.first;
-    pending = client.domains.accounts.setBillingKind(
+    pending = client.domains.accounts.setBillingPolicy(
       _identity,
-      BillingKind.noCharge,
+      const BillingPolicy.noCharge(),
     );
     call = await entered;
     const billingError = StudioFailure(
@@ -309,7 +309,7 @@ void main() {
     expect(billingFailure.error, same(billingError));
     expect(billingFailure.receipt, isNull);
     expect(_summary(client).billingKind, BillingKind.subscription);
-    expect(_summary(client).billingKindOverride, isNull);
+    expect(_summary(client).billingPolicyOverride, isNull);
     entered = transport.calls.stream.first;
     pending = client.domains.models.removeManual(
       modelIdentity('account', 'manual'),

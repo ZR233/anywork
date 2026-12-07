@@ -20,7 +20,7 @@ const PREVIEW_PART: &str = "command-output";
 ///
 /// Appends stay at or below it, and a chunk that would cross it rolls the window over instead. The
 /// canonical result is unaffected: the complete capture is archived and reported separately.
-const MAX_PREVIEW_BYTES: usize = 64 * 1024;
+const MAX_PREVIEW_BYTES: usize = 32 * 1024;
 /// Bytes kept when the window rolls over.
 ///
 /// Half the ceiling leaves room for the next appends, so a rollover materializes the tail once per

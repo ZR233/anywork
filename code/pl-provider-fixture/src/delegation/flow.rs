@@ -383,7 +383,8 @@ impl<'a> Flow<'a> {
             #[serde(rename = "nextCursor")]
             next_cursor: Option<String>,
         }
-        let candidates: Candidates = self.read(label, "discover_tools", json!({"query":query}))?;
+        let candidates: Candidates =
+            self.read(label, "discover_tools", json!({"op":"list","query":query}))?;
         require(
             candidates.next_cursor.is_none(),
             "discovery candidates were truncated; narrow the query",
@@ -406,7 +407,7 @@ impl<'a> Flow<'a> {
         )
         .context("decode discovery query arguments")?;
         require(
-            arguments == json!({"query":query}),
+            arguments == json!({"op":"list","query":query}),
             "discovery call used a different query",
         )?;
         let mut identities = std::collections::BTreeSet::new();
@@ -440,7 +441,11 @@ impl<'a> Flow<'a> {
             tools: Vec<Selected>,
             unavailable_ids: Vec<String>,
         }
-        let selected: Selection = self.read(label, "discover_tools", json!({"ids":missing}))?;
+        let selected: Selection = self.read(
+            label,
+            "discover_tools",
+            json!({"op":"details","ids":missing}),
+        )?;
         require(
             selected.unavailable_ids.is_empty(),
             "required fixture tools were unavailable",
@@ -643,13 +648,13 @@ impl<'a> Flow<'a> {
             },
         )?;
         let mut arguments = evaluation_arguments(child, report, revision, comment);
-        arguments["outcome"] = outcome.into();
+        arguments["evaluation"]["outcome"] = outcome.into();
         if outcome == "notRated" {
-            arguments
+            arguments["evaluation"]
                 .as_object_mut()
                 .context("evaluation arguments must be an object")?
                 .remove("quality");
-            arguments
+            arguments["evaluation"]
                 .as_object_mut()
                 .context("evaluation arguments must be an object")?
                 .remove("instructionFollowing");
@@ -731,7 +736,11 @@ impl<'a> Flow<'a> {
     }
 
     pub fn close(&self, label: &str, child: &Spawn) -> Progress<Closed> {
-        let receipt: Closed = self.read(label, "close_agent", json!({"target":child.agent_id}))?;
+        let receipt: Closed = self.read(
+            label,
+            "close_agent",
+            json!({"target":child.agent_id,"skipEvaluation":true}),
+        )?;
         if let Some(error) = &receipt.error {
             return Err(anyhow::anyhow!(
                 "close returned partial failure {} (retryable={}): {}",
@@ -1077,7 +1086,7 @@ pub(super) fn evaluation_arguments(
     revision: u64,
     comment: &str,
 ) -> Value {
-    json!({"target":child.agent_id,"expectedTurnId":report.turn.turn_id,"expectedRevision":revision,"taskCategory":"general","outcome":"passed","quality":4,"instructionFollowing":5,"comment":comment})
+    json!({"target":child.agent_id,"evaluation":{"expectedTurnId":report.turn.turn_id,"expectedRevision":revision,"taskCategory":"general","outcome":"passed","quality":4,"instructionFollowing":5,"comment":comment}})
 }
 
 pub(super) fn select(models: &[Model], suffix: &str, model_id: &str) -> Result<Route> {

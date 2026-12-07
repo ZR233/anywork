@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use pl_lifecycle::TaskCompletion;
 use pl_model::completion::ReasoningConfig;
 use pl_model::model::ResponsesMaxTokensField;
 use pl_model::runtime::{ModelTurnOptions, ModelTurnRequest};
 
 use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
@@ -42,19 +42,18 @@ const TITLE_USER_TASK: &str =
 
 #[derive(Clone, Default)]
 pub(super) struct ThreadTitleTasks {
-    handles: Arc<Mutex<HashMap<String, ThreadTitleTask>>>,
+    handles: Arc<Mutex<HashMap<String, Arc<ThreadTitleTask>>>>,
 }
 
 struct ThreadTitleTask {
     cancellation: CancellationToken,
-    handle: JoinHandle<()>,
+    completion: TaskCompletion<()>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ThreadTitleCancellationCause {
     ManualRename,
     ThreadArchive,
-    NewThreadCompensation,
     ProjectArchive,
 }
 
@@ -66,15 +65,8 @@ impl ThreadTitleTasks {
         provisional_title: String,
         prompt: String,
     ) {
-        let mut handles = self.handles.lock().await;
-        handles.retain(|_, task| !task.handle.is_finished());
-        if handles.contains_key(&thread_id) {
-            return;
-        }
         let task_thread_id = thread_id.clone();
-        let cancellation = CancellationToken::new();
-        let task_cancellation = cancellation.clone();
-        let task = tokio::spawn(async move {
+        self.spawn_if_absent(thread_id, |task_cancellation| async move {
             let result = async {
                 wait_for_initial_turn(&runtime, &task_thread_id, &task_cancellation).await?;
                 generate_title(&runtime, &task_thread_id, &prompt, &task_cancellation).await
@@ -106,24 +98,42 @@ impl ThreadTitleTasks {
                     );
                 }
             }
-        });
+        })
+        .await;
+    }
+
+    /// Creates and registers a task under the same lock that decides same-key admission.
+    async fn spawn_if_absent<Fut>(
+        &self,
+        thread_id: String,
+        create: impl FnOnce(CancellationToken) -> Fut + Send,
+    ) where
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let mut handles = self.handles.lock().await;
+        handles.retain(|_, task| !task.completion.is_finished());
+        if handles.contains_key(&thread_id) {
+            return;
+        }
+        let cancellation = CancellationToken::new();
+        let task = tokio::spawn(create(cancellation.clone()));
         handles.insert(
             thread_id,
-            ThreadTitleTask {
+            Arc::new(ThreadTitleTask {
                 cancellation,
-                handle: task,
-            },
+                completion: TaskCompletion::from_join_handle(task),
+            }),
         );
     }
 
     /// Cancels and waits for one thread's hidden title request.
     pub(super) async fn cancel(&self, thread_id: &str, cause: ThreadTitleCancellationCause) {
-        let Some(task) = self.handles.lock().await.remove(thread_id) else {
+        let Some(task) = self.handles.lock().await.get(thread_id).cloned() else {
             return;
         };
         tracing::debug!(thread_id, ?cause, "cancelling automatic Thread title task");
         task.cancellation.cancel();
-        let _ = task.handle.await;
+        self.join_and_remove(thread_id, &task).await;
     }
 
     /// Broadcasts cancellation to every in-flight title task without waiting.
@@ -144,8 +154,11 @@ impl ThreadTitleTasks {
 
     pub(super) async fn cancel_and_wait(&self) {
         let handles = {
-            let mut handles = self.handles.lock().await;
-            handles.drain().map(|(_, task)| task).collect::<Vec<_>>()
+            let handles = self.handles.lock().await;
+            handles
+                .iter()
+                .map(|(id, task)| (id.clone(), task.clone()))
+                .collect::<Vec<_>>()
         };
         tracing::debug!(
             task_count = handles.len(),
@@ -153,10 +166,28 @@ impl ThreadTitleTasks {
         );
         // Signal every task first (no wait), then join them **concurrently**: a
         // single stalled title request must not hold up settling the remaining tasks.
-        for task in &handles {
+        for (_, task) in &handles {
             task.cancellation.cancel();
         }
-        futures::future::join_all(handles.into_iter().map(|task| task.handle)).await;
+        futures::future::join_all(
+            handles
+                .into_iter()
+                .map(|(id, task)| async move { self.join_and_remove(&id, &task).await }),
+        )
+        .await;
+    }
+
+    async fn join_and_remove(&self, thread_id: &str, task: &Arc<ThreadTitleTask>) {
+        // Keep the original owner entry across cancelled waiters, but never hold the table lock
+        // across projection/model work. A completed old waiter must not remove a later title task.
+        let _ = task.completion.join().await;
+        let mut handles = self.handles.lock().await;
+        if handles
+            .get(thread_id)
+            .is_some_and(|current| Arc::ptr_eq(current, task))
+        {
+            handles.remove(thread_id);
+        }
     }
 }
 
@@ -311,4 +342,118 @@ async fn generate_title(
         .filter_map(|item| item.as_message())
         .collect::<String>();
     truncate_generated_title(&text)
+}
+
+#[cfg(test)]
+mod task_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::oneshot;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_title_waiters_retain_the_original_task_until_shutdown_join() {
+        let owner = ThreadTitleTasks::default();
+        let (release, released) = oneshot::channel();
+        owner
+            .spawn_if_absent("thread".into(), |_| async move {
+                released.await.unwrap();
+            })
+            .await;
+        let task = owner.handles.lock().await.get("thread").unwrap().clone();
+        let mut cancel =
+            Box::pin(owner.cancel("thread", ThreadTitleCancellationCause::ManualRename));
+        assert!(futures::poll!(&mut cancel).is_pending());
+        // Admission must be immediately accessible while cancel is still awaiting the old worker.
+        // Deleting the same-key guard would invoke this factory, not merely alter test bookkeeping.
+        let duplicate_creations = AtomicUsize::new(0);
+        let mut duplicate = Box::pin(owner.spawn_if_absent("thread".into(), |_| {
+            duplicate_creations.fetch_add(1, Ordering::SeqCst);
+            async {}
+        }));
+        assert!(futures::poll!(&mut duplicate).is_ready());
+        drop(duplicate);
+        assert_eq!(
+            duplicate_creations.load(Ordering::SeqCst),
+            0,
+            "a running same-key task must not be replaced"
+        );
+        let mut other = Box::pin(owner.spawn_if_absent("other".into(), |cancel| async move {
+            cancel.cancelled().await;
+        }));
+        assert!(
+            futures::poll!(&mut other).is_ready(),
+            "cancel held the title table lock across the worker await"
+        );
+        drop(other);
+        assert!(task.cancellation.is_cancelled());
+        assert!(Arc::ptr_eq(
+            owner.handles.try_lock().unwrap().get("thread").unwrap(),
+            &task,
+        ));
+        drop(cancel);
+        let mut shutdown = Box::pin(owner.cancel_and_wait());
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        assert!(Arc::ptr_eq(
+            owner.handles.try_lock().unwrap().get("thread").unwrap(),
+            &task,
+        ));
+        drop(shutdown);
+        assert!(
+            !task.completion.is_finished(),
+            "cancellation is not an abort"
+        );
+        release.send(()).unwrap();
+        timeout(Duration::from_secs(1), owner.cancel_and_wait())
+            .await
+            .expect("retained title tasks did not join");
+        assert!(owner.handles.lock().await.is_empty());
+        assert!(task.completion.is_finished());
+    }
+
+    #[tokio::test]
+    async fn completed_title_waiter_does_not_remove_a_successor() {
+        let owner = ThreadTitleTasks::default();
+        let (release, released) = oneshot::channel();
+        owner
+            .spawn_if_absent("thread".into(), |_| async move {
+                released.await.unwrap();
+            })
+            .await;
+        let original = owner.handles.lock().await.get("thread").unwrap().clone();
+        let mut cancel =
+            Box::pin(owner.cancel("thread", ThreadTitleCancellationCause::ThreadArchive));
+        assert!(futures::poll!(&mut cancel).is_pending());
+        release.send(()).unwrap();
+        timeout(Duration::from_secs(1), original.completion.join())
+            .await
+            .unwrap()
+            .unwrap();
+        // Enter the actual admission/prune path while the completed old waiter remains unpolled.
+        let admitted = AtomicUsize::new(0);
+        let mut spawn = Box::pin(owner.spawn_if_absent("thread".into(), |cancel| {
+            admitted.fetch_add(1, Ordering::SeqCst);
+            async move { cancel.cancelled().await }
+        }));
+        assert!(futures::poll!(&mut spawn).is_ready());
+        drop(spawn);
+        assert_eq!(
+            admitted.load(Ordering::SeqCst),
+            1,
+            "finished task was not pruned"
+        );
+        let successor = owner.handles.lock().await.get("thread").unwrap().clone();
+        assert!(!Arc::ptr_eq(&original, &successor));
+        timeout(Duration::from_secs(1), cancel)
+            .await
+            .expect("old waiter could not observe completion");
+        assert!(Arc::ptr_eq(
+            owner.handles.lock().await.get("thread").unwrap(),
+            &successor,
+        ));
+        timeout(Duration::from_secs(1), owner.cancel_and_wait())
+            .await
+            .expect("successor was not retained for shutdown");
+        assert!(owner.handles.lock().await.is_empty());
+    }
 }

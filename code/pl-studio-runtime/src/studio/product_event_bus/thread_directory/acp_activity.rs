@@ -90,6 +90,17 @@ impl ProductEventBus {
     fn notify_acp_activity(&self, index: &mut ThreadDirectoryIndex, thread_id: &str) {
         self.bump(&self.revisions.thread);
         index.metadata_signals.wake(thread_id);
+        // Root activity can now put a member into (or out of) a filtered window.
+        // Wake pull observers without publishing a structural upsert or persisting activity.
+        if index
+            .directory_facts(thread_id)
+            .is_some_and(|(_, agent)| agent.is_root_agent())
+        {
+            self.topics
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .notify(&crate::StudioProductTopic::ThreadDirectory);
+        }
     }
 }
 

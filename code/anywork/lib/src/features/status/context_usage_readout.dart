@@ -17,12 +17,14 @@ class ContextUsageReadout extends StatelessWidget {
   const ContextUsageReadout({
     required this.projection,
     this.onCompact,
+    this.summaryBuilder,
     this.compacting = false,
     this.compactionFailed = false,
     super.key,
   });
 
   final StudioContextProjection projection;
+  final WidgetBuilder? summaryBuilder;
   final VoidCallback? onCompact;
   final bool compacting;
   final bool compactionFailed;
@@ -37,11 +39,18 @@ class ContextUsageReadout extends StatelessWidget {
         semanticsValue: _contextSemanticsValue(projection),
         detailBuilder: (context) => KeyedSubtree(
           key: StudioDriverKeys.contextUsageDetail(),
-          child: _ContextDetail(
-            projection: projection,
-            onCompact: onCompact,
-            compacting: compacting,
-            compactionFailed: compactionFailed,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _ContextDetail(
+                projection: projection,
+                onCompact: onCompact,
+                compacting: compacting,
+                compactionFailed: compactionFailed,
+              ),
+              if (summaryBuilder case final builder?) Builder(builder: builder),
+            ],
           ),
         ),
         child: SizedBox.square(
@@ -76,244 +85,79 @@ class _ContextDetail extends StatelessWidget {
   Widget build(BuildContext context) {
     final limit = _compactLimitOf(projection);
     final maxWindow = _knownTokens(projection.maxContextWindow);
-    final effectiveWindow = _knownTokens(projection.contextWindow);
-    final percentLabel = _percentLabel(projection);
-    final cache = projection.cacheUsage;
-    // 没有任何有效样本时，累计计数保持未知而不是伪装成真实的零。
-    final hasSamples = projection.hasUsage;
-    final hasNonTerminalSample = projection.usageDiagnostics.byIssue.any(
-      (entry) => entry.issue.reason == UsageGapReason.nonTerminalSample,
-    );
-    final cacheRateLabel = cache.hitRate == null
-        ? tokenCountUnknown
-        : '${(cache.hitRate! * 100).round()}%';
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return StatusDetailPanel(
+      title: context.l10n.statusContextLabel,
       children: [
-        StatusDetailPanel(
-          title: context.l10n.statusContextLabel,
+        _ContextHero(
+          used: projection.contextTokens,
+          limit: limit,
+          percentLabel: _percentLabel(projection),
+          emphasize: limit != null && (projection.contextTokens ?? -1) >= limit,
+        ),
+        const SizedBox(height: 8),
+        _ContextProgressBar(
+          progress: _clampedProgress(projection),
+          color: _progressColor(context, projection),
+          trackColor: context.colors.outlineVariant,
+        ),
+        const SizedBox(height: 4),
+        OverflowBar(
+          spacing: 8,
+          alignment: MainAxisAlignment.spaceBetween,
+          overflowAlignment: OverflowBarAlignment.end,
           children: [
-            _ContextHero(
-              used: projection.contextTokens,
-              limit: limit,
-              percentLabel: percentLabel,
-              emphasize: limit != null && projection.contextTokens >= limit,
-            ),
-            const SizedBox(height: 8),
-            _ContextProgressBar(
-              progress: _clampedProgress(projection),
-              color: _progressColor(context, projection),
-              trackColor: context.colors.outlineVariant,
-            ),
-            const SizedBox(height: 4),
-            OverflowBar(
-              spacing: 8,
-              alignment: MainAxisAlignment.spaceBetween,
-              overflowAlignment: OverflowBarAlignment.end,
-              children: [
-                Text(
-                  '${context.l10n.statusContextRemainingLabel} ${_remainingLabel(context, projection, limit)}',
-                  textAlign: TextAlign.end,
-                  style: context.text.bodySmall?.copyWith(
-                    color: context.colors.onSurfaceVariant,
-                  ),
-                ),
-                TextButton.icon(
-                  key: StudioDriverKeys.compactContext(),
-                  onPressed: onCompact,
-                  icon: compacting
-                      ? const SizedBox.square(
-                          dimension: 14,
-                          child: CircularProgressIndicator(strokeWidth: 1.5),
-                        )
-                      : null,
-                  label: Text(
-                    compacting
-                        ? context.l10n.statusCompacting
-                        : context.l10n.statusCompactNow,
-                  ),
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(0, 32),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    visualDensity: VisualDensity.standard,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (compactionFailed)
-              Semantics(
-                liveRegion: true,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    context.l10n.statusCompactionFailed,
-                    style: context.text.bodySmall?.copyWith(
-                      color: context.colors.error,
-                    ),
-                  ),
+            if (limit != null && projection.contextTokens != null)
+              Text(
+                '${context.l10n.statusContextRemainingLabel} ${_remainingLabel(context, projection.contextTokens!, limit)}',
+                textAlign: TextAlign.end,
+                style: context.text.bodySmall?.copyWith(
+                  color: context.colors.onSurfaceVariant,
                 ),
               ),
-          ],
-        ),
-        const StatusDetailDivider(),
-        StatusDetailPanel(
-          title: context.l10n.statusModelLabel,
-          children: [
-            _ModelIdentityLine(modelId: projection.modelId),
-            _ContextMetricRow(
-              label: context.l10n.statusModelMaxContextLabel,
-              value: formatTokenCount(maxWindow),
-            ),
-            if (effectiveWindow != null && effectiveWindow != maxWindow)
-              _ContextMetricRow(
-                label: context.l10n.statusModelEffectiveWindowLabel,
-                value: formatTokenCount(effectiveWindow),
-              ),
-          ],
-        ),
-        const StatusDetailDivider(),
-        StatusDetailPanel(
-          title: context.l10n.statusSessionUsageSection,
-          children: [
-            _ContextMetricRow(
-              label: context.l10n.statusInputTokensLabel,
-              value: formatTokenCount(
-                hasSamples ? projection.promptTokens : null,
-              ),
-            ),
-            _ContextMetricRow(
-              label: context.l10n.statusOutputTokensLabel,
-              value: formatTokenCount(
-                hasSamples ? projection.completionTokens : null,
-              ),
-            ),
-            _ContextMetricRow(
-              label: context.l10n.statusTotalTokensLabel,
-              value: _withIncompleteMarker(
-                context,
-                formatTokenCount(hasSamples ? projection.totalTokens : null),
-                projection.hasIncompleteUsage,
-                marker: hasNonTerminalSample
-                    ? context.l10n.statusUsageNonTerminalSampleLabel
-                    : null,
-              ),
-            ),
-            if (hasSamples)
-              _ContextMetricRow(
-                label: context.l10n.statusInferenceCountLabel,
-                value: _formatCount(projection.inferenceCount),
-              ),
-            if (projection.reasoningTokens > 0)
-              _ContextMetricRow(
-                label: context.l10n.statusReasoningTokensLabel,
-                value: formatTokenCount(projection.reasoningTokens),
-              ),
-            const SizedBox(height: 6),
-            _ContextMetricRow(
-              label: context.l10n.statusCacheLabel,
-              value: _withIncompleteMarker(
-                context,
-                cacheRateLabel,
-                cache.hasIncompleteUsage,
-              ),
-            ),
-            if (cache.hasPositiveDenominator) ...[
-              _ContextMetricRow(
-                label: context.l10n.statusCacheHitTokensLabel,
-                value: formatTokenCount(cache.cacheReadTokens),
-              ),
-              _ContextMetricRow(
-                label: context.l10n.statusCacheMissTokensLabel,
-                value: formatTokenCount(cache.missTokens),
-              ),
-            ],
-            if (projection.cacheWriteTokens > 0)
-              _ContextMetricRow(
-                label: context.l10n.statusCacheWriteTokensLabel,
-                value: formatTokenCount(projection.cacheWriteTokens),
-              ),
-          ],
-        ),
-        const StatusDetailDivider(),
-        StatusDetailPanel(
-          title: context.l10n.statusCost,
-          children: [
-            _CostRows(
-              label: context.l10n.statusCostEstimateLabel,
-              costs: projection.estimatedCosts,
-              unpricedMarker: projection.hasUnpricedUsage
-                  ? context.l10n.statusUnpricedUsageLabel
+            TextButton.icon(
+              key: StudioDriverKeys.compactContext(),
+              onPressed: onCompact,
+              icon: compacting
+                  ? const SizedBox.square(
+                      dimension: 14,
+                      child: CircularProgressIndicator(strokeWidth: 1.5),
+                    )
                   : null,
-            ),
-            if (projection.estimatedCacheSavings.isNotEmpty)
-              _CostRows(
-                label: context.l10n.statusCacheSavingsLabel,
-                costs: projection.estimatedCacheSavings,
+              label: Text(
+                compacting
+                    ? context.l10n.statusCompacting
+                    : context.l10n.statusCompactNow,
               ),
+              style: TextButton.styleFrom(
+                textStyle: context.text.labelLarge,
+                minimumSize: const Size(0, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: VisualDensity.standard,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+              ),
+            ),
           ],
         ),
-      ],
-    );
-  }
-}
-
-class _ContextMetricRow extends StatelessWidget {
-  const _ContextMetricRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) => StatusDetailRow(
-    label: label,
-    value: value,
-    labelMaxLines: null,
-    valueMaxLines: null,
-  );
-}
-
-/// 费用按币种分行：每个金额完整可见，不用 `+` 拼成可能被省略的一行。
-///
-/// 金额只来自 canonical 费用事实，这里只做格式化，不换算币种、不重算价格。
-class _CostRows extends StatelessWidget {
-  const _CostRows({
-    required this.label,
-    required this.costs,
-    this.unpricedMarker,
-  });
-
-  final String label;
-  final List<RuntimeCostView> costs;
-
-  /// 存在未计价用量时附加在最后一行金额后的简短标记。
-  final String? unpricedMarker;
-
-  @override
-  Widget build(BuildContext context) {
-    final marker = unpricedMarker;
-    if (costs.isEmpty) {
-      return _ContextMetricRow(
-        label: label,
-        value: marker == null
-            ? tokenCountUnknown
-            : '$tokenCountUnknown · $marker',
-      );
-    }
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final (index, cost) in costs.indexed)
-          _ContextMetricRow(
-            label: index == 0 ? label : '',
-            value: [
-              formatRuntimeCostAmount(cost.currency, cost.amount),
-              if (marker != null && index == costs.length - 1) marker,
-            ].join(' · '),
+        if (compactionFailed)
+          Semantics(
+            liveRegion: true,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                context.l10n.statusCompactionFailed,
+                style: context.text.bodySmall?.copyWith(
+                  color: context.colors.error,
+                ),
+              ),
+            ),
+          ),
+        if (maxWindow != null && maxWindow != limit)
+          StatusDetailRow(
+            label: context.l10n.statusModelMaxContextLabel,
+            value: formatTokenCount(maxWindow),
           ),
       ],
     );
@@ -329,7 +173,7 @@ class _ContextHero extends StatelessWidget {
     required this.emphasize,
   });
 
-  final int used;
+  final int? used;
   final int? limit;
   final String percentLabel;
   final bool emphasize;
@@ -392,51 +236,6 @@ class _ContextProgressBar extends StatelessWidget {
   }
 }
 
-class _ModelIdentityLine extends StatelessWidget {
-  const _ModelIdentityLine({required this.modelId});
-
-  final String modelId;
-
-  @override
-  Widget build(BuildContext context) {
-    final style = context.text.bodySmall?.copyWith(
-      color: context.colors.onSurface,
-      fontWeight: FontWeight.w600,
-    );
-    if (modelId.isEmpty) {
-      return Text(tokenCountUnknown, style: style);
-    }
-    final tooltip = GlobalObjectKey<TooltipState>(context);
-    return TextButton(
-      onPressed: () => tooltip.currentState?.ensureTooltipVisible(),
-      style: TextButton.styleFrom(
-        alignment: AlignmentDirectional.centerStart,
-        foregroundColor: context.colors.onSurface,
-        minimumSize: Size.zero,
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        visualDensity: VisualDensity.standard,
-      ),
-      // 嵌套的悬停 Tooltip 会抢占外层详情。用按钮激活提示，保留外层的悬停区域。
-      child: IgnorePointer(
-        child: Tooltip(
-          key: tooltip,
-          message: modelId,
-          preferBelow: false,
-          triggerMode: TooltipTriggerMode.manual,
-          excludeFromSemantics: true,
-          child: Text(
-            modelId,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: style,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 /// 最终生效的压缩阈值；非正值与缺失都表示未知，不能当作零分母。
 int? _compactLimitOf(StudioContextProjection projection) {
   return _knownTokens(projection.autoCompactLimit);
@@ -449,10 +248,9 @@ int? _knownTokens(int? value) {
 /// footer 图形的填充比例；阈值未知时为 `null`，超过阈值时截断为满格。
 double? _clampedProgress(StudioContextProjection projection) {
   final limit = _compactLimitOf(projection);
-  if (limit == null) {
-    return null;
-  }
-  return (projection.contextTokens / limit).clamp(0.0, 1.0);
+  final used = projection.contextTokens;
+  if (limit == null || used == null) return null;
+  return (used / limit).clamp(0.0, 1.0);
 }
 
 Color _progressColor(BuildContext context, StudioContextProjection projection) {
@@ -474,10 +272,8 @@ const _belowOnePercentLabel = '<1%';
 
 String _percentLabel(StudioContextProjection projection) {
   final limit = _compactLimitOf(projection);
-  if (limit == null) {
-    return tokenCountUnknown;
-  }
   final used = projection.contextTokens;
+  if (limit == null || used == null) return tokenCountUnknown;
   if (used <= 0) {
     return '0%';
   }
@@ -487,15 +283,8 @@ String _percentLabel(StudioContextProjection projection) {
   return percent == 0 ? _belowOnePercentLabel : '$percent%';
 }
 
-String _remainingLabel(
-  BuildContext context,
-  StudioContextProjection projection,
-  int? limit,
-) {
-  if (limit == null) {
-    return tokenCountUnknown;
-  }
-  final remaining = limit - projection.contextTokens;
+String _remainingLabel(BuildContext context, int used, int limit) {
+  final remaining = limit - used;
   if (remaining < 0) {
     return context.l10n.statusContextOverLimitValue(
       formatTokenCount(-remaining),
@@ -507,33 +296,9 @@ String _remainingLabel(
 /// 可访问性读数：详情只在悬停时出现，因此触发控件自己报告已用与阈值。
 String _contextSemanticsValue(StudioContextProjection projection) {
   final limit = _compactLimitOf(projection);
-  final used = formatTokenCount(projection.contextTokens);
+  final used = projection.contextTokens?.toString() ?? tokenCountUnknown;
   if (limit == null) {
     return '$used / $tokenCountUnknown';
   }
-  return '$used / ${formatTokenCount(limit)} · ${_percentLabel(projection)}';
-}
-
-String _withIncompleteMarker(
-  BuildContext context,
-  String value,
-  bool incomplete, {
-  String? marker,
-}) {
-  if (!incomplete) {
-    return value;
-  }
-  return '$value · ${marker ?? context.l10n.statusUsageIncompleteLabel}';
-}
-
-String _formatCount(int value) {
-  final text = value.toString();
-  final buffer = StringBuffer();
-  for (var index = 0; index < text.length; index++) {
-    if (index > 0 && (text.length - index) % 3 == 0) {
-      buffer.write(',');
-    }
-    buffer.write(text[index]);
-  }
-  return buffer.toString();
+  return '$used / $limit · ${_percentLabel(projection)}';
 }

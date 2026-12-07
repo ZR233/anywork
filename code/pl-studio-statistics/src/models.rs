@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Evidence, ObservationUnit, Source};
+use crate::{CostSummary, Evidence, ObservationUnit, Source};
 
 /// Global performance projection retained for the existing HTTP product API.
 ///
@@ -18,6 +18,8 @@ pub struct StudioModelPerformanceSnapshot {
     pub statistics_gap: bool,
     #[serde(default)]
     pub read_failed: bool,
+    /// Global effective costs from the same committed publication.
+    pub costs: Arc<CostSummary>,
     /// Frozen by the owner and shared with product events and feed read scopes.
     /// Serde still encodes the inner array; pointer identity is process-local only.
     pub summaries: Arc<Vec<StudioModelPerformanceSummary>>,
@@ -26,14 +28,16 @@ pub struct StudioModelPerformanceSnapshot {
 
 /// One `(account_id, model_id)` aggregate; effort is a group-local breakdown.
 ///
-/// Identity comes only from frozen account and configured model identifiers. Display names and
-/// provider-reported aliases are diagnostic and do not split an aggregate.
+/// Native samples use the frozen configured model; verified AGY measurements use the model
+/// reported by the archive. Display names are not keys, and Native sent or reported aliases
+/// do not split an aggregate.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioModelPerformanceSummary {
     pub account_id: String,
     pub account_display_name: String,
     pub model_id: String,
+    /// Eligible performance samples, not the number of internal calls in ACP prompts.
     pub sample_count: u64,
     pub completion_tokens: u64,
     /// Total first-token latency over the independent `ttft_sample_count` denominator.
@@ -87,6 +91,9 @@ pub struct StudioModelPerformanceSample {
     pub unit: Option<ObservationUnit>,
     /// Verified internal model calls within this prompt, when measured.
     pub call_count: Option<u64>,
+    /// Verified AGY usage details from the retained ledger, not a second sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::UsageCounters>,
     pub first_output_source: pl_protocol::FirstOutputSource,
     pub usage_status: UsageReportStatus,
     pub ttft_availability: MetricAvailability,

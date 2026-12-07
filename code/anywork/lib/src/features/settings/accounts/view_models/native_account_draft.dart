@@ -29,7 +29,7 @@ final class NativeAccountDraft {
   final String protocol;
   final String? templateId;
   final List<ManualModelDraft> rows;
-  final BillingKind? billing;
+  final BillingPolicy? billing;
   final account_domain.AccountAuthenticationMethod authentication;
   final String? loginId;
   final String? apiEndpoint;
@@ -135,7 +135,7 @@ final class NativeAccountDraft {
         apiEndpoint: apiEndpoint,
         mustEnterApiKey: mustEnterApiKey,
       );
-  NativeAccountDraft withBilling(BillingKind? value) => NativeAccountDraft(
+  NativeAccountDraft withBilling(BillingPolicy? value) => NativeAccountDraft(
     name: name,
     endpoint: endpoint,
     credential: credential,
@@ -214,7 +214,7 @@ final class NativeAccountDraft {
     secret: credential.trim().isEmpty
         ? const AccountSecretCommand.preserve()
         : AccountSecretCommand.replace(credential.trim()),
-    initialBillingKind: billing,
+    initialBillingPolicy: billing,
     customModels: commands,
     modelConnectionModes: [
       for (final row in rows)

@@ -17,7 +17,7 @@
 
 ### 流式归一化与历史推理回放
 
-智谱 Responses 可能把 `discover_tools` 的 `ids` 数组编码为 JSON 字符串。适配器在唯一字段为 `ids` 且其内容为字符串数组时规范化，随后继续常规参数与授权校验。流结束回放沿用同一次规范化结果。
+智谱 Responses 可能把字符串数组编码为 JSON 字符串。适配器依据本次实际发送的工具参数声明，只规范化明确声明为字符串数组的字段。重复参数键和无法按数组解析的值交回常规参数处理。流结束回放与流中完成事件使用相同规则。
 
 - **统一流式事件**：OpenAI Responses WebSocket、Responses HTTP/SSE、OpenAI Chat Completions、DeepSeek 及智谱/GLM 等兼容接口，在进入唯一累积器（accumulator）前必须先归一化为统一的规范事件：响应开始及 ID、正文增量、思考内容、推理概要（reasoning summary）、工具参数增量、工具就绪/完成、用量报告以及完成/失败终态。`any-agent`、Studio 时间线与外部集成方均不解析厂商原始 JSON。
 - **单点类型化归一化**：同一协议族的用量字段别名、缓存明细、推理明细与工具身份只能由共享的类型化归一化器（normalizer）解析一次；SSE、WebSocket 与非流式测试解析器仅负责提取各自的外层传输信封（envelope），不得各自维护字段优先级或回退逻辑——相同的用量或工具报文无论经由哪种传输通道进入，都必须产出完全一致的规范用量与工具身份。底层事件流、解码器与累积器仅服务于单模型运行时及只读诊断投影，不作为宿主公共 API；外部宿主通过运行时的路由构造入口获取模型绑定或辅助请求客户端，执行器接收已构造的运行时及冻结的推理参数。
@@ -123,6 +123,8 @@ ChatGPT 订阅请求在既有协议编解码与唯一模型运行时中适配，
 ### 供应商错误扩展与归一化
 
 `Adapter` 将 `WireCodec`、`ProviderErrorPolicy` 与 `ProtocolFiles` 组合绑定。codec 解释外层格式；`ProtocolFiles` 负责按端点与模型声明组装有序文件交付候选表（`FileMethod<NativeFileIo, WirePart>`，采用原生 RPITIT + `Send` 与库内私有擦除，禁用 `#[async_trait]`）；供应商策略使用本地类型化错误解释业务语义；运行时独占重放资格、预算及恢复决定。新增协议的附件方式（如自定义 Files API、内联编码、外部上传或私有 wire 片段）只需实现对应 trait 并在 `Adapter` / `ProtocolRegistry` 登记一次，附件规划器、执行管线与回退引擎零中央分支。共享 Chat/Responses 结构在 `pl-model-openai-wire` 复用，供应商业务码留在各协议 crate；上层不枚举供应商。
+
+发送前，运行时先用绑定 codec 的 `preflight` 执行无需网络或附件物化的请求约束校验。像 MiniMax 的推理控制和协议保留字段等可预先拒绝的错误，不得等到托管上传已发生才报错。若账号有专用凭据约束，校验覆盖实际选中的请求头；模型级覆盖不能使公开 SDK 调用或托管上传绕过账号约束。
 
 策略区分已识别错误、未识别结构和已确认结构损坏。明确失败的 HTTP 状态或流事件即使未识别业务结构也须产生通用失败；完整坏帧不得退化成 EOF。已识别的业务原因优先于宽泛 HTTP 状态，未知原因保持未知；不按消息文案、模型名或 URL 猜测。供应商数字码、字符串码、错误类型、状态和安全诊断保留来源。
 
@@ -243,9 +245,10 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 `show_files` 按 [09](./09-tool-runtime.md) 保存用户展示事实，并向模型提供有界的逐项结果摘要。归档项保留精确字节和原资源引用。待下载项和网络图片保留来源元数据，分别由桌面下载操作和图片呈现读取。上述来源信息归展示回执所有，文件内容和来源定位都不会作为模型多模态输入或随文件名发送至外部渠道。
 
-### 各厂商图像传输路线
+### 各厂商媒体传输路线
 
 - **OpenAI**：Responses 协议使用 `input_image`，Chat Completions 协议使用 `image_url`。
+- **MiniMax（OpenAI Chat Completions）**：图片使用 `image_url`，视频使用 `video_url`。官方端点的本地视频可使用 `POST /v1/files/upload`，其 `purpose` 固定为 `video_understanding`，聊天引用为 `video_url.url = "mm_file://{file_id}"`。上传引用是有期限的账号内优化，不是历史事实；重放保留资源快照，按该账号当前能力重新准备，已知过期的引用不再复用。上传结果不明时遵循统一的副作用保护，不换表示盲目重发。远程媒体必须符合对应 URL 限制，自定义端点不继承托管上传；实际限制取宿主、传输和模型约束的交集。其他 Files API 用途不属于聊天输入。
 - **智谱（GLM-5.3-Flash）**：当前声明支持 `text` 与 `image`。通用 Chat API 下远程图片首发优先使用 URL，本地图片及历史重放统一使用 Data URL；Coding Plan 的 Responses 端点则使用 `input_image`。
 - **DeepSeek（DeepSeek V4.1 Flash）**：声明支持 `text` 与 `image`，通过 Responses `input_image` 发送。首发优先级依次为「账号文件上传（`file_id`） → 远程 URL → Data URL」，历史重放优先级为「账号文件上传 → Data URL」。受支持的快照格式固定为 JPEG、PNG、GIF、WebP；针对官方对图片数量与边长的分档限制，规范档案统一采用全批次通用的 4096 像素最大边长与 32 MiB 单批快照总字节上限，确保转换为 Data URL 重放时不会突破接口的 48 MiB 请求体上限。
 
@@ -264,6 +267,8 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 | `observation` | 在线缓存中记录哪些字段由服务端声明、获取顺序及独立的参数默认值。用户配置只保存声明的 `base`、`extra` 和账号上的独立覆盖。 |
 
 默认向每个 OpenAI 兼容账号的模型列表端点发送 `GET /models?client_version=0.170.0`。服务端以 400 或 422 拒绝扩展查询时，在同一时限内重试标准 `GET /models`。已配置的模型调用独立于同步结果。同一账号的手填字段优先，其次是在线明确声明的字段和内置值。成功观察整体替换在线成员，保留手填和内置成员。同步失败继续使用上次成功缓存；首次失败仍可用本地声明。HTTP 304 复用同一查询的缓存，目录格式升级后重新获取 ETag。
+
+MiniMax 使用官方标准 `GET /models`。该目录只提供模型标识等基础元数据，不声明推理、输入限制或费率。内置定义与官方标准费率按账号绑定的区域提供，接入地址与该区域一致时费率生效。M Plan 默认保留标准估算，超额策略和用量未经确认时实际费用保持未知；官网标为旧款的模型可作为在线成员保留，并不因此成为内置或推荐项。聊天使用 `max_completion_tokens`，同一轮工具回传时重放该轮的 `reasoning_content` 与工具调用。其官方缓存自动命中，`prompt_tokens` 已含 `prompt_tokens_details.cached_tokens`，命中部分单独按缓存读取价格计算。
 
 模型基础提示词可由同账号的手填模型定义或内置目录提供。账号应用在线目录时忽略 `model_messages.instructions_template`，实时查询和已保存的在线目录缓存遵循同一规则。基础提示词的选用顺序见 [20.6 提示词配置](./20-config.md#206-提示词配置)。
 
@@ -288,7 +293,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 ### 选模参考资料与账号计费类别
 
 - **只读选模资料**：模型目录可附带与协议能力及系统提示词分离的只读参考资料（包含简短定位、适用任务、局限性，以及来自官方文档、独立基准测试或社区反馈的出处、核验日期与测量条件）。内置参考资料严格绑定具体目录型号，不按名称模糊匹配，也不作为系统提示词发送给模型。带有数值分数的基准测试必须同时注明非空的评测集版本与推理强度档位，不将不同口径拼凑为综合总分。
-- **账号计费类别（`billing_kind`）**：取值为按量计费（`metered`）、订阅制（`subscription`）、不计费（`noCharge`）与未知（`unknown`），是账号计费意图的唯一事实源。当用户配置省略该字段时，仅在账号模板与官方规范端点完全匹配时自动推导，自定义端点地址默认保持为 `unknown`；用户的显式选择始终优先。仅当生效类别为显式 `noCharge` 时，后续调用才按零费用记账（但仍完整保留词元用量与性能统计）；模型目录中的参考单价仍按规范计价定义展示，用于跨模型资源成本横向对比，不因订阅制或不计费而隐藏或清零。
+- **双维计费与账号实际计费策略（`billing_policy`）**：每次模型调用独立求值两个正交维度——**标准费用（`Standard`）**与**实际费用（`Actual`）**，所有单价与金额均采用精确十进制 `Decimal` 表示，绝不跨币种换算，也不允许标准与实际互为 fallback 或将 `Unknown` 静默视为零。标准费用始终依据模型目录官方标准费率（`StandardTariff`）与用量评估，用于跨模型/跨账号横向资源消耗对比，不受订阅制或不计费影响；实际费用依据账号实际计费策略 `AccountBillingPolicy`（`metered` 含可选 `tariff` 费率来源、`subscription` 含显式超额策略 `overage: unknown | included | metered`、`noCharge`、`unknown`）与服务商上报费用联合评估。Native 与 ACP 账号均支持省略字段时的自动推导（仅官方规范模板与规范端点匹配时自动推导，自定义端点保持 `unknown`）及手动显式覆盖，且「清除覆盖恢复自动」与「显式设为 `unknown`」严格区分。订阅制在 `overage = unknown` 时实际费用保持 `Unknown`，仅在显式 `overage = included` 时记为已知零（`Zero`）；原生线程累计读数通过 `UsagePricingSummary` 独立暴露 `standard` 与 `actual`（含单次分项及独立反事实 `cache_savings` 参考值）。
 
 ### 上下文窗口、自动压缩阈值与远程压缩
 
@@ -331,6 +336,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 | `GLM-5.3` / `GLM-5.3-Flash`（通用 Chat API） | `low` / `high` / `max` | 三档均设置 `reasoning_effort` + `thinking.type = enabled` + `thinking.clear_thinking = false` | — |
 | `GLM-5.3` / `GLM-5.3-Flash`（Coding Plan Responses） | `low` / `high` / `max` | `reasoning.effort` = 选中值 | — |
 | MiMo | `disabled` / `enabled` | `thinking.type` = 选中值 | — |
+| MiniMax 内置聊天模型 | `low` / `medium` / `high` / `xhigh` / `max`（默认 `max`） | `reasoning_effort` = 选中值，保持 adaptive thinking；推理输出使用 `reasoning_content` | — |
 
 内置模型的候选值按思考强度从弱到强排列，在线发现的候选集保持服务端返回的原始顺序。内部摘要类辅助请求（如会话自动生成标题）复用探索智能体（`explorer`）路由所绑定的模型，并固定选取该模型候选列表的首项（最轻量档位）。
 
@@ -420,7 +426,7 @@ DeepSeek 搜索与抓取客户端位于公开模块 `pl_model::protocol::deepsee
   $$\text{TPS} = \frac{\text{输出词元数} \times 1000}{\text{总响应毫秒数}}$$
   多样本聚合吞吐率必须使用成对加权公式 $\frac{\sum \text{输出词元数} \times 1000}{\sum \text{总响应毫秒数}}$，禁止对单次速率做算术平均或单侧累加。平均 TTFT 仅在已知首字延迟的有效样本上独立求均值。
 
-统计服务是这些计量事实的消费者而不是第二个解释者：Native 终态直接由原始回执派生，用量、完整性、计时、模型身份与请求速度档位原样取自回执，`record_id` 即物理传输子尝试的 `inference_id`（同一 domain request 的多次重试各有独立账本行）；协议字段、用量校验与 `service_tier` 归属由 `pl-model` 决定，统计服务不重新解析协议，也不按当前价目表重新定价。费用来源沿用 `PricingOutcome`：只有「已估算费用」携带币种与金额作为价格估算进入单条终态；显式不计费、估算被禁用与未计价在单条终态上保持未知而不是零，而按 Agent 的累计费用直接读取已冻结的线程费用摘要（其中声明的零费用是真实零）。Native 样本进入实测证据总体，上述吞吐率与聚合公式由与 ACP 共用的纯 reducer 实现；ACP 正文估算永远进入独立的估算总体，不参与模型排行。
+统计服务是这些计量事实的消费者而不是第二个解释者：Native 终态直接由原始回执派生，用量、完整性、计时、模型身份与请求速度档位原样取自回执，`record_id` 即物理传输子尝试的 `inference_id`（同一 domain request 的多次重试各有独立账本行）；协议字段、用量校验与 `service_tier` 归属由 `pl-model` 决定，统计服务不重新解析协议，也不按当前价目表重新定价。费用来源统一采用双维 `UsageCosts`（独立承载 `standard: CostAssessment` 与 `actual: CostAssessment`，区分 `Amount`、`Zero(reason)` 与 `Unknown(reason)`，以及 `Estimated` / `Confirmed` 证据语义）：单条终态完整冻结当次请求期的标准与实际评估结果，显式不计费或订阅套餐内含记为已知零（`Zero`），未定价、缺少用量或未知策略保持 `Unknown` 而不是零；按 Agent／会话／全局的账本累计费用统一由 `pl-studio-statistics` 的 `CostSummary` 投影提供，与线程实时读数 `UsagePricingSummary` 保持边界分离，互不回填。Native 样本进入实测证据总体，上述吞吐率与聚合公式由与 ACP 共用的纯 reducer 实现；ACP 正文估算永远进入独立的估算总体，不参与模型排行。
 
 主推理、标题和压缩共用模型执行器产生的计量事实，辅助结果转换不得丢弃已测得的计时，也不得在产品层重新包围投影或保存过程计时。成功、失败、取消、拒绝与中断保留真实终态及已收到的用量；原始报告中的总量不能被推导值覆盖，只有缺少总量时才允许另行派生。辅助调用的费用与调用身份同样进入所属 Agent 的统计，不覆盖前台执行的实时速度。通用用量分析与累计边界见 [16.7](./16-core-contracts.md#167-用量计量与调用回执)，统计身份与终态幂等见 [16.7](./16-core-contracts.md#统计身份与终态幂等)，持久化与来源诊断见 [15](./15-session-storage.md)，按 Agent 的费用读模型见 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取)。
 
@@ -452,4 +458,4 @@ DeepSeek 搜索与抓取客户端位于公开模块 `pl_model::protocol::deepsee
 
 图像生成作为线程后台任务运行：调用受理后立即返回运行中回执，生成完毕后将图像经由工具媒体归档写入资源库与时间线，并通过邮箱在后续轮次准入时交付终态结果。配套的**图像展示工具**仅从当前冻结上下文已有的类型化附件或 `image/*` 资源引用中提取已归档图片，生成带说明文案的独立时间线卡片（这是唯一不依赖当前对话模型具备图像输入能力的界面图片附件来源）。
 
-Native 的 `run_code` 声明为文本。支持自由文本工具的 Responses 使用 Custom，其他端点通过唯一字符串字段 `input` 传输。重放使用原始调用种类、标识及载荷。
+Native 的 `run_code` 声明为文本（含可选 `--! args=raw` 与 `--! arg NAME` 原始文本参数段）。支持自由文本工具的 Responses 使用 Custom，其他端点通过唯一字符串字段 `input` 原样传输，不经额外 JSON 解码。重放使用原始调用种类、标识及载荷。

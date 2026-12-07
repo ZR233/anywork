@@ -3,8 +3,8 @@ use pl_lsp::runtime::{LspRuntimeRegistry, LspServerSnapshot};
 use std::{future::Future, path::Path};
 
 use super::super::StudioRuntime;
-use super::super::observation_lifecycle::{ObservationStartError, ObserverTask, RuntimeObserver};
-use super::state::{LspOperation, execution_endpoint, health, project_servers};
+use super::super::observation_lifecycle::{ObservationStartError, ObserverTask};
+use super::state::{LspOperation, health, project_servers};
 
 #[derive(Clone)]
 pub(in crate::studio::runtime) struct LspObservationServices {
@@ -20,16 +20,14 @@ pub(in crate::studio::runtime) trait WorkspaceLspSnapshots:
 {
     fn read(
         &self,
-        endpoint: &str,
+        registry: &LspRuntimeRegistry,
         root: &Path,
     ) -> impl Future<Output = Vec<LspServerSnapshot>> + Send;
 }
 
 impl WorkspaceLspSnapshots for LspRuntimeRegistry {
-    async fn read(&self, endpoint: &str, root: &Path) -> Vec<LspServerSnapshot> {
-        self.execution_scope(endpoint)
-            .snapshots_for_workspace(root)
-            .await
+    async fn read(&self, registry: &LspRuntimeRegistry, root: &Path) -> Vec<LspServerSnapshot> {
+        registry.snapshots_for_workspace(root).await
     }
 }
 
@@ -46,17 +44,16 @@ impl LspObservationServices {
             .collect::<std::collections::BTreeSet<_>>();
         for (thread_id, binding) in bindings {
             let lease = binding.lsp_lease.as_ref();
-            let endpoint = execution_endpoint(binding.project.ssh_alias.as_deref());
-            let root = lease.map(|lease| lease.workspace_root().to_path_buf());
             let captured_binding_id = binding.lsp_binding_id.as_deref();
-            let should_read = captured_binding_id.is_some()
-                && !binding.lifetime.target_invalidated()
-                && !binding.lifetime.cancellation.is_cancelled()
-                && lease.is_some_and(|lease| !lease.is_closed());
-            let servers = if should_read {
-                let snapshots = source
-                    .read(&endpoint, root.as_deref().expect("lease root"))
-                    .await;
+            let active_lease = lease.filter(|lease| {
+                captured_binding_id.is_some()
+                    && !binding.lifetime.target_invalidated()
+                    && !binding.lifetime.cancellation.is_cancelled()
+                    && binding.lsp_transport_active()
+                    && !lease.is_closed()
+            });
+            let servers = if let Some(lease) = active_lease {
+                let snapshots = source.read(lease.registry(), lease.workspace_root()).await;
                 let previous = self.state.read_thread(&thread_id);
                 project_servers(snapshots, &previous.servers)
             } else {
@@ -65,8 +62,7 @@ impl LspObservationServices {
             let expected = crate::studio::thread_factory::LspProjectionBinding {
                 incarnation: &binding.incarnation,
                 binding_id: captured_binding_id,
-                endpoint: Some(endpoint.as_str()),
-                root: root.as_deref(),
+                lease,
             };
             self.threads
                 .commit_lsp_projection(&thread_id, Some(expected), |valid| {
@@ -159,9 +155,7 @@ impl StudioRuntime {
         let services = self.lsp_observation_services();
         let source = services.registry.clone();
         self.observations
-            .start(RuntimeObserver::Lsp, move |cancellation| {
-                services.create_observer(cancellation, source)
-            })
+            .start(move |cancellation| services.create_observer(cancellation, source))
             .await
             .map(|_| ())
             .map_err(|error| ObservationStartError(error).into())

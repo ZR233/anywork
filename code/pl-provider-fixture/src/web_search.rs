@@ -621,7 +621,7 @@ pub(super) async fn responses(
                         item_id: &id,
                         call_id: &id,
                         name: "discover_tools",
-                        arguments: json!({"query":name}).to_string(),
+                        arguments: json!({"op":"list","query":name}).to_string(),
                     }],
                 );
                 record(
@@ -746,7 +746,7 @@ pub(super) async fn responses(
                 // MCP tools are deferred; discover the fixture server's tool first.
                 tool_call = Some(planned(
                     "discover_tools",
-                    json!({"query": MCP_DISCOVER_QUERY}),
+                    json!({"op":"list","query": MCP_DISCOVER_QUERY}),
                     "discover",
                     generation("discover_tools"),
                 ));
@@ -913,7 +913,7 @@ pub(super) async fn responses(
                     if discovery {
                         tool_call = Some(planned(
                             "discover_tools",
-                            json!({"query": MCP_DISCOVER_QUERY}),
+                            json!({"op":"list","query": MCP_DISCOVER_QUERY}),
                             "child-discover",
                             generation("discover_tools"),
                         ));

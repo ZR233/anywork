@@ -1,27 +1,25 @@
-use std::collections::BTreeSet;
+use serde_json::Value;
 
-use super::{body::decode_business_head_raw, *};
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PayloadValidationProbe {
-    #[serde(default)]
-    meta: Option<PayloadMetaProbe>,
-    #[serde(default)]
-    bodies: Vec<HistoryBodyManifestEntry>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PayloadMetaProbe {
-    #[serde(default)]
-    wait: Option<HistoryWaitHead>,
-}
+use super::{
+    event::{
+        decode_business_head_raw, decode_product_payload, is_resource_candidate,
+        visit_product_resource_slots,
+    },
+    *,
+};
 
 pub(super) fn event(event: &HistoryEvent) -> Result<usize> {
     if event.seq != 0 {
         return Err(HistoryError::InvalidEvent(
             "caller must not assign event sequence".into(),
+        ));
+    }
+    if matches!(
+        event.payload_schema.as_str(),
+        "anywork.event/1" | "anywork.event/2"
+    ) {
+        return Err(HistoryError::InvalidEvent(
+            "legacy product event requires explicit maintenance".into(),
         ));
     }
     validate_common(event)
@@ -43,13 +41,27 @@ pub(super) fn validate_common(event: &HistoryEvent) -> Result<usize> {
             "payload_schema must not be empty".into(),
         ));
     }
-    let parsed: serde_json::Value = serde_json::from_str(&event.payload_json).map_err(|error| {
+    let parsed: Value = serde_json::from_str(&event.payload_json).map_err(|error| {
         HistoryError::InvalidEvent(format!("payload_json is not valid JSON: {error}"))
     })?;
     if !parsed.is_object() {
         return Err(HistoryError::InvalidEvent(
             "payload_json must be a JSON object".into(),
         ));
+    }
+    if ["bodies", "dataRef", "contentCatalog"]
+        .iter()
+        .any(|key| parsed.get(*key).is_some())
+    {
+        return Err(HistoryError::InvalidEvent(
+            "legacy body fields are not accepted".into(),
+        ));
+    }
+    if event.payload_schema == EVENT_SCHEMA {
+        visit_product_resource_slots(&parsed, true, |_, value| validate_resource_ref(value))?;
+        validate_product_envelope(event)?;
+    } else {
+        validate_business_resource_slots(event, &parsed)?;
     }
 
     match (event.row_scope, &event.row_key) {
@@ -133,36 +145,82 @@ pub(super) fn validate_common(event: &HistoryEvent) -> Result<usize> {
         }
     }
 
-    let mut body_ids = BTreeSet::new();
-    let mut body_keys = BTreeSet::new();
-    let mut retained_bytes = event.event_id.len()
+    Ok(event.event_id.len()
         + event.kind.as_str().len()
         + event.payload_schema.len()
         + event.payload_json.len()
-        + 256;
-    for body in &event.bodies {
-        if body.body_id.is_empty() || body.body_key.is_empty() {
-            return Err(HistoryError::InvalidEvent(
-                "body_id and body_key must not be empty".into(),
-            ));
+        + 256)
+}
+
+fn validate_resource_ref(value: &Value) -> Result<()> {
+    let reference =
+        <crate::resource_store::ResourceReference as serde::Deserialize>::deserialize(value)
+            .map_err(|error| {
+                HistoryError::InvalidEvent(format!("invalid resource reference: {error}"))
+            })?;
+    reference
+        .validate()
+        .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
+    validate_resource_id(reference.id())
+}
+
+fn validate_resource_id(id: &str) -> Result<()> {
+    crate::resource_store::resource_key(id).map_err(|error| {
+        HistoryError::InvalidEvent(format!("invalid resource reference: {error}"))
+    })?;
+    Ok(())
+}
+
+fn validate_business_resource_slots(event: &HistoryEvent, value: &Value) -> Result<()> {
+    let slots: &[&str] = match (event.payload_schema.as_str(), &event.kind) {
+        ("anywork.business/1", HistoryEventKind::RetainedResourceRecorded) => {
+            let id = event.entity_id.as_deref().unwrap_or_default();
+            validate_resource_id(id)?;
+            &["/resource", "/captureRepair"]
         }
-        if body.role.as_str().is_empty() {
-            return Err(HistoryError::InvalidEvent(
-                "body role must not be empty".into(),
-            ));
+        (
+            "anywork.business/1",
+            HistoryEventKind::ParentReportRecorded | HistoryEventKind::ReviewDeliveryRecorded,
+        ) => &["/deliveryRef"],
+        ("anywork.business/1", HistoryEventKind::BackgroundDeliveryRecorded) => {
+            &["/canonicalPayload"]
         }
-        if !body_ids.insert(body.body_id.as_str()) || !body_keys.insert(body.body_key.as_str()) {
-            return Err(HistoryError::InvalidEvent(
-                "duplicate body_id or body_key in event".into(),
-            ));
+        ("anywork.turn/1", _) => &["/content/turn_detail"],
+        ("anywork.source/1", _) => &["/content/payload"],
+        _ => &[],
+    };
+    for slot in slots {
+        if let Some(field) = value
+            .pointer(slot)
+            .filter(|field| is_resource_candidate(field))
+        {
+            validate_resource_ref(field)?;
         }
-        retained_bytes = retained_bytes
-            .saturating_add(body.body_id.len())
-            .saturating_add(body.body_key.len())
-            .saturating_add(body.bytes.len())
-            .saturating_add(128);
     }
-    Ok(retained_bytes)
+    Ok(())
+}
+
+fn validate_product_envelope(event: &HistoryEvent) -> Result<()> {
+    let envelope = decode_product_payload(&event.payload_json)
+        .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
+    let meta = &envelope.meta;
+    if meta.entity_id.is_empty()
+        || event.entity_id.as_deref() != Some(meta.entity_id.as_str())
+        || meta.tool.as_ref().is_some_and(|tool| {
+            tool.call_id.is_empty() || event.call_id.as_deref() != Some(tool.call_id.as_str())
+        })
+        || envelope.item_type.is_empty()
+    {
+        return Err(HistoryError::InvalidEvent(
+            "product envelope identity differs from its indexes".into(),
+        ));
+    }
+    if event.timeline_role == HistoryTimelineRole::Work && envelope.head.is_none() {
+        return Err(HistoryError::InvalidEvent(
+            "work event lacks a public head".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn query(query: &HistoryEventsQuery) -> Result<()> {
@@ -190,9 +248,8 @@ pub(super) fn query(query: &HistoryEventsQuery) -> Result<()> {
     }
 }
 
-pub(super) fn references(event: &HistoryEvent) -> (Vec<String>, Vec<HistoryEventBodyRef>) {
+pub(super) fn event_references(event: &HistoryEvent) -> Vec<String> {
     let mut events = Vec::new();
-    let mut bodies = Vec::new();
     if let Some(scope) = event.row_scope
         && let Ok(head) = decode_business_head_raw(scope, &event.payload_json)
     {
@@ -219,17 +276,5 @@ pub(super) fn references(event: &HistoryEvent) -> (Vec<String>, Vec<HistoryEvent
             }
         }
     }
-    if let Ok(probe) = serde_json::from_str::<PayloadValidationProbe>(&event.payload_json) {
-        for entry in probe.bodies {
-            if let Some(reference) = entry.reference {
-                bodies.push(reference);
-            }
-        }
-        if let Some(HistoryWaitHead::Deferred { presentation, .. }) =
-            probe.meta.and_then(|meta| meta.wait)
-        {
-            bodies.push(presentation);
-        }
-    }
-    (events, bodies)
+    events
 }

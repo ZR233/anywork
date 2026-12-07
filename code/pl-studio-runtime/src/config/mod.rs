@@ -10,12 +10,15 @@ mod bot_credentials;
 mod chatgpt;
 mod credential;
 pub(crate) mod credential_commit;
+mod current_document;
 mod document_migration;
+mod document_wire;
 mod fs_util;
 pub mod mcp;
 pub mod mcp_document;
 pub mod mcp_resource;
 pub use fs_util::document_revision;
+pub(crate) use fs_util::read_optional_file;
 pub(crate) mod model_catalog;
 mod profiles_resource;
 mod runtime;
@@ -87,7 +90,7 @@ pub use runtime::{
 };
 pub use store::{ConfigPaths, ConfigStore};
 
-pub const STUDIO_CONFIG_SCHEMA_VERSION: u32 = 35;
+pub const STUDIO_CONFIG_SCHEMA_VERSION: u32 = 36;
 pub const STUDIO_CONFIG_DIR_NAME: &str = ".anywork";
 pub const STUDIO_CONFIG_FILE_NAME: &str = "config.toml";
 

@@ -19,8 +19,7 @@ UserQuestionView? _demoPlanQuestion(PendingInteraction interaction) {
     return null;
   }
   final question = payload.questions.single;
-  return question.id == agentSessionPlanConfirmationQuestionId &&
-          !question.isSecret
+  return question.id == agentSessionPlanConfirmationQuestionId
       ? question
       : null;
 }
@@ -196,6 +195,9 @@ _DemoContent _demoTool({
   Map<String, Object?>? outcome,
   String arguments = '',
   String? result,
+  String? stdout,
+  String? stderr,
+  List<Map<String, Object?>>? files,
 }) => (
   kind: _DemoContentKind.tool,
   contentPresent: null,
@@ -204,6 +206,7 @@ _DemoContent _demoTool({
       ? null
       : {
           'type': 'tool',
+          'files': ?files,
           'data': {
             'invocation': invocation.toJson(),
             'state': outcome,
@@ -211,7 +214,12 @@ _DemoContent _demoTool({
             'wait': null,
           },
         },
-  fields: {'tool.arguments': arguments, 'tool.result': ?result},
+  fields: {
+    'tool.arguments': arguments,
+    'tool.result': ?result,
+    'stdout': ?stdout,
+    'stderr': ?stderr,
+  },
   invocation: invocation,
 );
 
@@ -364,13 +372,15 @@ StudioFailure _demoMissing() => const StudioFailure(
 );
 
 // The script is the producer of Demo facts. Its completed rows and member
-// details share the same sequence and body identities across open handles.
+// details share the same sequence and resource identities across open handles.
 final class _DemoHistory {
   final String epoch = newStudioCorrelationId();
   final Map<String, _DemoDisplayScript> displayScripts = {};
   final Map<String, String> displayMembership = {};
   final List<_DemoSealedBlock> displayBlocks = [];
   final Map<String, _DemoItem> completed = {};
+  final Map<String, List<int>> resources = {};
+  final Map<String, String> resourceIdsByText = {};
   final Map<String, int> itemSequences = {};
   final Set<void Function(ThreadWorkspace)> changes = {};
   final Set<void Function()> retiring = {};
@@ -514,7 +524,7 @@ Map<String, Object?> _demoInteractionDetail(
               'id': question.id,
               'header': question.header,
               'question': question.question,
-              'isSecret': question.isSecret,
+
               if (question.options.isNotEmpty)
                 'options': [
                   for (final option in question.options)

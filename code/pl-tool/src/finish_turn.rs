@@ -31,7 +31,7 @@ use any_agent::control::submit_report::{SubmitReportInput as OrdinaryReportInput
 pub fn review_declaration() -> ToolDefinition {
     ToolDefinition::json(
         TOOL_SUBMIT_REPORT,
-        "Submit a complete review report. Include disposition, summary and the actual reviewed commit or diff identity in review.",
+        const { pl_agent_tool::checked_tool_description("Submit a complete review report. Include disposition, summary and the actual reviewed commit or diff identity in review.") },
         pl_agent_tool::typed::input_schema_for::<FinishTurnInput>(),
     ).expect("valid tool definition")
     .with_output_schema(crate::binding::program_schema::<String>())

@@ -10,7 +10,7 @@
 //! Current streaming nor restart reads or replays History into a new runtime epoch.
 
 use super::ProjectionError;
-use crate::chat::ChatDraft;
+use crate::studio::runtime::chat_item::CompletionDraft;
 use crate::studio::storage::thread_writer::RuntimeOrderIndex;
 use crate::{ExecutionItem, ExecutionShape};
 use any_agent::thread::{ThreadEffectBatch, ThreadSnapshot, current::RuntimeEpoch};
@@ -195,6 +195,7 @@ impl LiveProjection {
         let run = self
             .run
             .ok_or_else(|| ProjectionError::History("runtime epoch is not bound".into()))?;
+        let retained_resources = retained_resources(effect)?;
         self.previews.stage_history_model_previews(
             &mut self.placement,
             state,
@@ -214,7 +215,6 @@ impl LiveProjection {
                 placement: &mut self.placement,
                 previews: &mut self.previews,
                 current_owner_id: self.owner_id.as_deref(),
-                history_database_id: self.database_id.as_deref(),
             },
         )?;
         let ProjectedContent {
@@ -233,7 +233,6 @@ impl LiveProjection {
                 placement: &mut self.placement,
                 previews: &mut self.previews,
                 current_owner_id: self.owner_id.as_deref(),
-                history_database_id: self.database_id.as_deref(),
             },
         )?;
         self.retire_effect_source(effect)?;
@@ -251,7 +250,7 @@ impl LiveProjection {
             history_turns: history_turns.into(),
             history_turn_details: Arc::new(history_turn_details),
             history_sources: history_sources(&history_sources_raw).into(),
-            retained_resources: retained_resources(effect)?.into(),
+            retained_resources: retained_resources.into(),
             terminal_turn_id,
             parent_report: None,
             parent_finish: None,
@@ -263,7 +262,7 @@ impl LiveProjection {
         Ok(prepared)
     }
 
-    fn mark_completed_drafts(&self, drafts: &[ChatDraft]) {
+    fn mark_completed_drafts(&self, drafts: &[CompletionDraft]) {
         if let Ok(index) = self.placement.order_index_of() {
             for draft in drafts {
                 index.mark_completion(&draft.item_id, true);

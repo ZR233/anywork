@@ -12,6 +12,8 @@ struct SlotState {
 /// Passive per-thread handle slot linking resident `MetaEventBus` instances and active
 /// `ConversationFeed` handles for seamless cold->live attachment, deletion, and shutdown.
 pub(in crate::studio::runtime) struct ObservationSlot {
+    #[cfg(test)]
+    pub(super) fail_initial_display: std::sync::atomic::AtomicBool,
     state: Mutex<SlotState>,
     bus_tx: watch::Sender<Option<crate::timeline::MetaEventBus>>,
 }
@@ -20,6 +22,8 @@ impl Default for ObservationSlot {
     fn default() -> Self {
         let (bus_tx, _) = watch::channel(None);
         Self {
+            #[cfg(test)]
+            fail_initial_display: Default::default(),
             state: Mutex::new(SlotState {
                 bus: None,
                 last_turn: None,
@@ -100,11 +104,16 @@ impl ObservationSlot {
         self.bus_tx.subscribe()
     }
 
-    pub(in crate::studio::runtime) fn set_last_turn(&self, turn: Arc<crate::Turn>) {
-        self.state
+    pub(super) fn set_last_turn(&self, turn: crate::Turn) -> bool {
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .last_turn = Some(turn);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.last_turn.as_deref() == Some(&turn) {
+            return false;
+        }
+        state.last_turn = Some(Arc::new(turn));
+        true
     }
 
     pub(in crate::studio::runtime) fn last_turn(&self) -> Option<Arc<crate::Turn>> {

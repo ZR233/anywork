@@ -4,6 +4,7 @@ mod bridge_runtime;
 mod convert;
 pub mod directory;
 pub mod handlers;
+pub mod session_draft;
 pub mod statistics;
 pub mod subscription;
 pub mod types;
@@ -46,7 +47,7 @@ pub use self::handlers::{
     restore_thread, resume_thread_history, retry_bot_connection, retry_persistence, retry_recovery,
     retry_thread_history, save_acp_account, save_bot, save_runtime_permission_mode,
     save_ssh_server, save_thread_mode_definition, save_user_agent_profile, search_skills,
-    send_bot_message, set_account_billing_kind, set_account_model_enabled, set_bot_enabled,
+    send_bot_message, set_account_billing_policy, set_account_model_enabled, set_bot_enabled,
     set_bot_trusted_chat, set_bot_trusted_user, set_default_account, set_system_agent_enabled,
     set_thread_mode, set_thread_model_route, shutdown_runtime, start_acp_auth, start_acp_install,
     start_acp_local_detection, start_bot_registration, start_new_thread, start_studio_runtime,

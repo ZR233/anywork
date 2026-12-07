@@ -1,9 +1,11 @@
 //! Immutable terminal reports contain submitted conclusions, never later delivery outcomes.
+use std::borrow::Cow;
+
 use crate::Thread;
 use crate::studio::thread_projection::TurnResult;
 use any_agent::{
     context::{ContextContent, OpaquePayload},
-    thread::{ThreadSnapshot, TurnRecord},
+    thread::{ThreadSnapshot, TurnRecord, TurnState},
 };
 use anyhow::Result;
 use pl_tool::finish_turn::ReviewDisposition;
@@ -13,7 +15,7 @@ use pl_tool::finish_turn::ReviewDisposition;
 struct TurnReport<'a> {
     child_id: &'a str,
     commit_sequence: u64,
-    turn: &'a TurnRecord,
+    turn: Cow<'a, TurnRecord>,
     turn_id: &'a str,
     input_id: Option<&'a str>,
     message: String,
@@ -172,6 +174,7 @@ fn report<'a>(
     snapshot: &'a ThreadSnapshot,
     result: &'a TurnResult,
 ) -> Result<TurnReport<'a>> {
+    let turn_summary = summarize_turn(turn);
     let mut message = result.final_text().unwrap_or_default();
     let last_tool = if message.is_empty() {
         result.last_tool().cloned()
@@ -181,7 +184,7 @@ fn report<'a>(
     if message.is_empty() {
         message = format!(
             "本轮已停止，未提交最终总结。实际状态：{:?}。\n\n本轮已有可见输出：\n{}",
-            turn,
+            turn_summary.state,
             result.commentary()
         );
     }
@@ -208,7 +211,7 @@ fn report<'a>(
     Ok(TurnReport {
         child_id: &thread.id,
         commit_sequence: snapshot.commit_sequence,
-        turn,
+        turn: turn_summary,
         turn_id: &turn.turn_id,
         input_id: turn.input_id.as_deref(),
         message,
@@ -236,4 +239,80 @@ fn report<'a>(
             .collect(),
         review: None,
     })
+}
+
+fn summarize_turn(turn: &TurnRecord) -> Cow<'_, TurnRecord> {
+    let TurnState::Failed {
+        model_failure: Some(failure),
+        description,
+    } = &turn.state
+    else {
+        return Cow::Borrowed(turn);
+    };
+    if failure.details.is_none() {
+        return Cow::Borrowed(turn);
+    }
+    // The durable child history owns the provider payload. The parent report
+    // carries the failure classification without duplicating that payload in
+    // both its JSON facts and context text.
+    Cow::Owned(TurnRecord {
+        elapsed_ms: turn.elapsed_ms,
+        input_id: turn.input_id.clone(),
+        turn_id: turn.turn_id.clone(),
+        state: TurnState::Failed {
+            description: description.clone(),
+            model_failure: Some(Box::new(any_agent::model::ModelFailureFacts {
+                kind: failure.kind,
+                details: None,
+                usage: failure.usage.clone(),
+                repair: failure.repair.clone(),
+            })),
+        },
+        model_steps: turn.model_steps,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use any_agent::model::{ModelFailureFacts, ModelFailureKind};
+
+    #[test]
+    fn parent_turn_summary_omits_large_provider_payload_with_failure_identity_intact() -> Result<()>
+    {
+        let turn = TurnRecord {
+            elapsed_ms: Some(100),
+            input_id: None,
+            turn_id: "child-turn".into(),
+            state: TurnState::Failed {
+                description: "Provider could not run the model".into(),
+                model_failure: Some(Box::new(ModelFailureFacts {
+                    kind: ModelFailureKind::Unavailable,
+                    details: Some(Box::new(OpaquePayload::new(
+                        "provider.failure",
+                        1,
+                        "x".repeat(70_000),
+                    )?)),
+                    usage: Default::default(),
+                    repair: None,
+                })),
+            },
+            model_steps: 1,
+        };
+        let summary = serde_json::to_value(summarize_turn(&turn))?;
+        assert_eq!(summary["turnId"], "child-turn");
+        assert_eq!(summary["state"]["kind"], "failed");
+        assert_eq!(
+            summary["state"]["value"]["description"],
+            "Provider could not run the model"
+        );
+        assert_eq!(
+            summary["state"]["value"]["modelFailure"]["kind"],
+            "unavailable"
+        );
+        assert!(summary["state"]["value"]["modelFailure"]["details"].is_null());
+        assert!(serde_json::to_vec(&turn)?.len() > 64 * 1024);
+        assert!(serde_json::to_vec(&summary)?.len() < 1024);
+        Ok(())
+    }
 }

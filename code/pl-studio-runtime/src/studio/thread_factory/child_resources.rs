@@ -2,7 +2,7 @@
 use super::StudioThreadFactory;
 use super::errors::resource_error;
 use crate::thread_assembler::{
-    ChildThreadRequest, StudioChildResources, StudioThreadSpec, ThreadAssemblyError,
+    ChildThreadRequest, StudioChildFactory, StudioThreadSpec, ThreadAssemblyError,
 };
 use any_agent::context::{ContextContent, ContextRecord, ContextSource};
 use pl_tool::workspace::{AgentWorkspace, ToolWorkspace};
@@ -387,6 +387,11 @@ impl StudioThreadFactory {
                     spawn_tool_call_id: Some(request.call_id.clone()),
                     initial_effect_seq: 0,
                     history: export_history,
+                    resources: self
+                        .services
+                        .store
+                        .session_resources(&request.id)
+                        .map_err(|error| resource_error("open export resources", error))?,
                 },
                 prepared_tools.catalog.as_deref(),
             )
@@ -417,15 +422,79 @@ impl StudioThreadFactory {
     }
 }
 
-impl StudioChildResources for StudioThreadFactory {
+// Admission freezes the Profile/config/route once, before the session reserves a child.
+// Preparation consumes that snapshot without rereading current settings.
+impl StudioChildFactory for StudioThreadFactory {
+    type Admission = crate::config::ResolvedAgentProfile;
+
+    async fn admit(
+        &self,
+        profile_id: &str,
+        delegation: crate::DelegationSettings,
+        selection: Option<crate::NewThreadModelRoute>,
+    ) -> Result<Self::Admission, ThreadAssemblyError> {
+        let config = self.services.config_runtime.clone();
+        let profile_id = profile_id.to_owned();
+        let profile = tokio::task::spawn_blocking(move || {
+            config.resolve_delegated_profile(&profile_id, delegation.mode, selection)
+        })
+        .await??;
+        if matches!(&profile.binding, crate::AgentBinding::Acp(_)) {
+            return Err(ThreadAssemblyError::UnsupportedBackend {
+                backend: crate::AgentBackendKind::Acp,
+            });
+        }
+        Ok(profile)
+    }
+
     async fn prepare(
         &self,
-        request: &ChildThreadRequest,
-        profile: &crate::config::ResolvedAgentProfile,
+        request: ChildThreadRequest,
+        profile: Self::Admission,
     ) -> Result<StudioThreadSpec, ThreadAssemblyError> {
-        super::native_assembly::NativeThreadAssemblyBuilder::new_child(self, request, profile)
-            .assemble()
-            .await
+        if request.cancellation.is_cancelled() {
+            return Err(any_agent::thread::ThreadError::Cancelled.into());
+        }
+        if request.writable_paths.is_some()
+            && profile.profile.workspace_mode != crate::AgentWorkspaceMode::Directory
+        {
+            return Err(ThreadAssemblyError::WorkspaceScope(
+                request.profile_id.clone(),
+            ));
+        }
+        if request.review_feedback.is_some()
+            && profile.profile.workspace_mode != crate::AgentWorkspaceMode::Review
+        {
+            return Err(ThreadAssemblyError::ReviewTargetScope(
+                request.profile_id.clone(),
+            ));
+        }
+        match (
+            request.review_target_agent_id.as_ref(),
+            profile.profile.workspace_mode,
+        ) {
+            (Some(_), crate::AgentWorkspaceMode::Review) => {}
+            (Some(_), _) => {
+                return Err(ThreadAssemblyError::ReviewTargetScope(
+                    request.profile_id.clone(),
+                ));
+            }
+            (None, crate::AgentWorkspaceMode::Review) => {
+                return Err(ThreadAssemblyError::ReviewTargetMissing(
+                    request.profile_id.clone(),
+                ));
+            }
+            (None, _) => {}
+        }
+        let mut spec = self.assemble_native_new_child(&request, &profile).await?;
+        if spec.id != request.id
+            || spec.current.is_some()
+            || spec.parent_id.as_deref() != Some(request.caller.as_str())
+        {
+            return Err(ThreadAssemblyError::Identity(spec.id));
+        }
+        spec.route = profile.route;
+        Ok(spec)
     }
 
     async fn close_published(
@@ -473,7 +542,7 @@ impl StudioChildResources for StudioThreadFactory {
         disposition: pl_tool::collaboration::thread::WorkspaceRelease,
     ) -> Result<(), ThreadAssemblyError> {
         if disposition == pl_tool::collaboration::thread::WorkspaceRelease::Preserve {
-            StudioChildResources::close_published(self, id, disposition).await?;
+            StudioChildFactory::close_published(self, id, disposition).await?;
         } else {
             self.discard_prepared_workspace(id, usage)
                 .await
@@ -484,7 +553,7 @@ impl StudioChildResources for StudioThreadFactory {
             .product_events
             .thread_snapshot(id)
             .map_err(|error| resource_error("read Native child directory", error))?
-            .is_some()
+            .is_some_and(|thread| thread.parent_thread_id.is_some())
         {
             self.services
                 .product_events
@@ -620,14 +689,14 @@ impl StudioThreadFactory {
         if purpose == crate::thread_assembler::ClosePurpose::Delete {
             // Deletion already owns the frozen identity. Release the original resources without
             // publishing spawn-failure compensation for a member that is about to be removed.
-            StudioChildResources::close_published(
+            StudioChildFactory::close_published(
                 self,
                 &record.identity.thread_id,
                 pl_tool::collaboration::thread::WorkspaceRelease::Preserve,
             )
             .await?;
         } else {
-            StudioChildResources::discard_unpublished(
+            StudioChildFactory::discard_unpublished(
                 self,
                 &record.identity.thread_id,
                 None,

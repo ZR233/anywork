@@ -182,13 +182,8 @@ final class AcpContextUsageViewModelFamily extends $Family
 final acpCostViewModelProvider = AcpCostViewModelFamily._();
 
 final class AcpCostViewModelProvider
-    extends
-        $FunctionalProvider<
-          AcpCostViewState?,
-          AcpCostViewState?,
-          AcpCostViewState?
-        >
-    with $Provider<AcpCostViewState?> {
+    extends $FunctionalProvider<CostSummary?, CostSummary?, CostSummary?>
+    with $Provider<CostSummary?> {
   AcpCostViewModelProvider._({
     required AcpCostViewModelFamily super.from,
     required String super.argument,
@@ -212,21 +207,20 @@ final class AcpCostViewModelProvider
 
   @$internal
   @override
-  $ProviderElement<AcpCostViewState?> $createElement(
-    $ProviderPointer pointer,
-  ) => $ProviderElement(pointer);
+  $ProviderElement<CostSummary?> $createElement($ProviderPointer pointer) =>
+      $ProviderElement(pointer);
 
   @override
-  AcpCostViewState? create(Ref ref) {
+  CostSummary? create(Ref ref) {
     final argument = this.argument as String;
     return acpCostViewModel(ref, argument);
   }
 
   /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(AcpCostViewState? value) {
+  Override overrideWithValue(CostSummary? value) {
     return $ProviderOverride(
       origin: this,
-      providerOverride: $SyncValueProvider<AcpCostViewState?>(value),
+      providerOverride: $SyncValueProvider<CostSummary?>(value),
     );
   }
 
@@ -241,10 +235,10 @@ final class AcpCostViewModelProvider
   }
 }
 
-String _$acpCostViewModelHash() => r'b0b309462c420c9d5f682d49b0564efcca92da6c';
+String _$acpCostViewModelHash() => r'f137d08847d46e685e25b8a54f0e2dcf8e4c85e1';
 
 final class AcpCostViewModelFamily extends $Family
-    with $FunctionalFamilyOverride<AcpCostViewState?, String> {
+    with $FunctionalFamilyOverride<CostSummary?, String> {
   AcpCostViewModelFamily._()
     : super(
         retry: null,
@@ -326,7 +320,7 @@ final class AcpContextDetailViewModelProvider
 }
 
 String _$acpContextDetailViewModelHash() =>
-    r'07e879cad6bcc278cc68005a24886146b25eac85';
+    r'd19a3493de5e85cfb265bdbd2297ec04b6dc1b79';
 
 final class AcpContextDetailViewModelFamily extends $Family
     with $FunctionalFamilyOverride<AcpContextDetailViewState, String> {

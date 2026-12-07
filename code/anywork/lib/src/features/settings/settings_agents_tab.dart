@@ -118,7 +118,7 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
       child: ListView(
         key: const ValueKey('settings-pane-scroll'),
         children: [
-          if (agents.profilesLoading && profilesState == null)
+          if (visible && agents.profilesLoading && profilesState == null)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 16),
               child: Center(child: CircularProgressIndicator()),

@@ -70,6 +70,33 @@ impl DirectoryDelta {
     pub(in crate::studio) fn register_session(
         upsert: SessionDirectoryUpsert<'_>,
     ) -> (Self, SessionDirectoryRecord, AgentDirectoryRecord) {
+        let id = upsert.session_id.clone();
+        Self::register_root(upsert, id.clone(), id, unix_seconds())
+    }
+
+    pub(in crate::studio) fn register_session_with_identity(
+        upsert: SessionDirectoryUpsert<'_>,
+        identity: crate::AgentThreadIdentity,
+        created_at: i64,
+    ) -> Result<(Self, SessionDirectoryRecord, AgentDirectoryRecord)> {
+        anyhow::ensure!(
+            identity.parent_agent_id.is_none() && identity.session_id.as_str() == upsert.session_id,
+            "root session identity does not match directory registration"
+        );
+        Ok(Self::register_root(
+            upsert,
+            identity.agent_id.into_string(),
+            identity.thread_id.into_string(),
+            created_at,
+        ))
+    }
+
+    fn register_root(
+        upsert: SessionDirectoryUpsert<'_>,
+        agent_id: String,
+        thread_id: String,
+        now: i64,
+    ) -> (Self, SessionDirectoryRecord, AgentDirectoryRecord) {
         let SessionDirectoryUpsert {
             session_id,
             workspace_id,
@@ -79,10 +106,9 @@ impl DirectoryDelta {
             workspace_path,
             role,
         } = upsert;
-        let now = unix_seconds();
         let session = SessionDirectoryRecord {
             session_id: session_id.clone(),
-            root_agent_id: session_id.clone(),
+            root_agent_id: agent_id.clone(),
             workspace_id: workspace_id.to_string(),
             title: non_empty_title(title),
             acp_title: None,
@@ -97,10 +123,10 @@ impl DirectoryDelta {
             archived: false,
         };
         let agent = AgentDirectoryRecord {
-            agent_id: session_id.clone(),
-            session_id: session_id.clone(),
+            agent_id,
+            session_id,
             parent_agent_id: None,
-            thread_id: session_id,
+            thread_id,
             role: role.to_string(),
             title: None,
             backend: crate::AgentBackend::Native {
@@ -267,6 +293,41 @@ impl ThreadDirectoryCursor {
         Some(Self {
             sort_time: sort_time.parse().ok()?,
             id: id.to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::studio) struct WorkspaceDirectoryCursor {
+    pub(in crate::studio) pinned: bool,
+    pub(in crate::studio) updated_at: i64,
+    pub(in crate::studio) id: String,
+}
+
+impl WorkspaceDirectoryCursor {
+    pub(in crate::studio) fn encode(&self) -> String {
+        format!(
+            "workspaces-v1:{}:{}:{}",
+            u8::from(self.pinned),
+            self.updated_at,
+            self.id
+        )
+    }
+
+    pub(in crate::studio) fn decode(value: &str) -> Option<Self> {
+        let (pinned, rest) = value.strip_prefix("workspaces-v1:")?.split_once(':')?;
+        let (updated_at, id) = rest.split_once(':')?;
+        if id.trim().is_empty() {
+            return None;
+        }
+        Some(Self {
+            pinned: match pinned {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            },
+            updated_at: updated_at.parse().ok()?,
+            id: id.to_owned(),
         })
     }
 }

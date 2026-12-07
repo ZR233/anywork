@@ -43,37 +43,23 @@ CurrentCollectionRef _currentCollectionRefFromFrb(
   revision: exactTimelineInt(value.revision, 'current collection revision'),
 );
 
-BodyRef _bodyRefFromFrb(frb_presentation.BridgeBodyRef value) => BodyRef(
-  databaseId: value.databaseId,
-  bodyId: value.bodyId,
-  ownerEventId: value.ownerEventId,
-  bodyKey: value.bodyKey,
-  role: value.role,
-  byteLength: exactTimelineInt(value.byteLength, 'body length'),
+ResourceContentRef _resourceContentRefFromFrb(
+  frb_presentation.BridgeResourceContentRef value,
+) => ResourceContentRef(
+  resourceId: value.resourceId,
+  bytes: exactTimelineInt(value.bytes, 'resource length'),
   mediaType: value.mediaType,
-  inlineText: value.inlineText,
 );
 
-frb_presentation.BridgeBodyRef _bodyRefToFrb(BodyRef value) =>
-    frb_presentation.BridgeBodyRef(
-      databaseId: value.databaseId,
-      bodyId: value.bodyId,
-      ownerEventId: value.ownerEventId,
-      bodyKey: value.bodyKey,
-      role: value.role,
-      byteLength: BigInt.from(value.byteLength),
-      mediaType: value.mediaType,
-      inlineText: value.inlineText,
-    );
-
-BodyWindow _bodyWindowFromFrb(frb_presentation.BridgeBodyWindow value) =>
-    BodyWindow(
-      offset: exactTimelineInt(value.offset, 'body offset'),
-      text: value.text,
-      bytesBase64: value.bytesBase64,
-      totalBytes: exactTimelineInt(value.totalBytes, 'body length'),
-      eof: value.eof,
-    );
+ResourceWindow _resourceWindowFromFrb(
+  frb_presentation.BridgeResourceWindow value,
+) => ResourceWindow(
+  offset: exactTimelineInt(value.offset, 'resource window offset'),
+  text: value.text,
+  bytesBase64: value.bytesBase64,
+  totalBytes: exactTimelineInt(value.totalBytes, 'resource total length'),
+  eof: value.eof,
+);
 
 frb_presentation.BridgeSessionDetailKind _sessionDetailKindToFrb(
   SessionDetailKind kind,
@@ -128,6 +114,9 @@ TimelineItem _timelineItemFromFrb(
       inputId: row.inputId,
       channel: row.channel,
       text: row.text,
+      contentRef: row.contentRef == null
+          ? null
+          : _resourceContentRefFromFrb(row.contentRef!),
       attachments: jsonDecode(row.attachmentsJson) as List<Object?>,
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
@@ -139,12 +128,17 @@ TimelineItem _timelineItemFromFrb(
       attemptId: row.attemptId,
       channel: row.channel,
       text: row.text,
-      bodyRef: row.bodyRef == null ? null : _bodyRefFromFrb(row.bodyRef!),
+      contentRef: row.contentRef == null
+          ? null
+          : _resourceContentRefFromFrb(row.contentRef!),
       isFinalTurnDelivery: row.isFinalTurnDelivery,
       outcome: row.outcome,
       modelRecovery: row.modelRecovery == null
           ? null
           : _recoveryNoticeFromFrb(row.modelRecovery!),
+      modelRecoveryFailureRef: row.modelRecoveryFailureRef == null
+          ? null
+          : _resourceContentRefFromFrb(row.modelRecoveryFailureRef!),
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_WorkGroup row => TimelineWorkGroup(
@@ -191,8 +185,11 @@ TimelineItem _timelineItemFromFrb(
       document: row.document,
       documentRef: row.documentRef == null
           ? null
-          : _bodyRefFromFrb(row.documentRef!),
+          : _resourceContentRefFromFrb(row.documentRef!),
       feedback: row.feedback,
+      feedbackRef: row.feedbackRef == null
+          ? null
+          : _resourceContentRefFromFrb(row.feedbackRef!),
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_ConnectionNotice row =>
@@ -208,6 +205,9 @@ TimelineItem _timelineItemFromFrb(
       maxAttempts: row.maxAttempts,
       recoverable: row.recoverable,
       reason: row.reason,
+      reasonRef: row.reasonRef == null
+          ? null
+          : _resourceContentRefFromFrb(row.reasonRef!),
       durationMs: _exactNullableTimelineInt(
         row.durationMs,
         'connection duration',
@@ -225,6 +225,9 @@ TimelineItem _timelineItemFromFrb(
       turnFailure: row.turnFailure == null
           ? null
           : _turnFailureFromFrb(row.turnFailure!),
+      messageRef: row.messageRef == null
+          ? null
+          : _resourceContentRefFromFrb(row.messageRef!),
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_StandaloneTool row =>
@@ -238,7 +241,6 @@ TimelineItem _timelineItemFromFrb(
       state: row.state,
       summary: row.summary,
       payloadJson: row.payloadJson,
-      bodies: row.bodies.map(_bodyRefFromFrb),
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_Fallback row => TimelineFallback(
@@ -264,6 +266,89 @@ ToolExecutionMetadata? _toolExecutionFromFrb(
         cwd: value.cwd,
       );
 
+WorkMemberHead _workMemberHeadFromFrb(
+  frb_presentation.BridgeWorkMemberHead value,
+) => WorkMemberHead(
+  reference: value.reference,
+  id: value.id,
+  firstSeq: value.firstSeq.toInt(),
+  startedAtMs: value.startedAtMs?.toInt(),
+  finishedAtMs: value.finishedAtMs?.toInt(),
+  kind: switch (value.kind) {
+    frb_presentation.BridgeMemberHeadKind_ToolCall(
+      :final callId,
+      :final toolName,
+      :final status,
+      :final presentationContract,
+      :final previewJson,
+    ) =>
+      ToolMemberHead(
+        callId: callId,
+        toolName: toolName,
+        status: status,
+        presentationContract: presentationContract,
+        preview: previewJson == null ? null : jsonDecode(previewJson),
+      ),
+    frb_presentation.BridgeMemberHeadKind_Reasoning(
+      :final outcome,
+      :final preview,
+      :final hasDetail,
+    ) =>
+      ReasoningMemberHead(
+        outcome: outcome,
+        preview: preview,
+        hasDetail: hasDetail,
+      ),
+    frb_presentation.BridgeMemberHeadKind_Agent(
+      :final agentId,
+      :final name,
+      :final status,
+      :final preview,
+    ) =>
+      AgentMemberHead(
+        agentId: agentId,
+        name: name,
+        status: status,
+        preview: preview,
+      ),
+    frb_presentation.BridgeMemberHeadKind_FileChange(:final preview) =>
+      FileChangeMemberHead(preview: preview),
+    frb_presentation.BridgeMemberHeadKind_Skill(:final name, :final preview) =>
+      SkillMemberHead(name: name, preview: preview),
+    frb_presentation.BridgeMemberHeadKind_Fallback(
+      :final eventId,
+      :final eventKind,
+      :final reason,
+    ) =>
+      FallbackMemberHead(
+        eventId: eventId,
+        eventKind: eventKind,
+        reason: reason,
+      ),
+  },
+);
+
+WorkMemberDetail _workMemberDetailFromFrb(
+  frb_presentation.BridgeWorkMemberDetail value,
+) => WorkMemberDetail(
+  value.member == null ? null : _workGroupMemberFromFrb(value.member!),
+  start: _workMemberStageFromFrb(value.start),
+  latest: _workMemberStageFromFrb(value.latest),
+  stages: [for (final stage in value.stages) _workMemberStageFromFrb(stage)!],
+  next: value.next,
+);
+
+WorkMemberStage? _workMemberStageFromFrb(
+  frb_presentation.BridgeWorkMemberStage? stage,
+) => stage == null
+    ? null
+    : WorkMemberStage(
+        seq: exactTimelineInt(stage.seq, 'stage sequence'),
+        eventId: stage.eventId,
+        contract: stage.contract,
+        payloadJson: stage.payloadJson,
+      );
+
 WorkGroupMember _workGroupMemberFromFrb(
   frb_presentation.BridgeWorkGroupMember value,
 ) => switch (value) {
@@ -273,7 +358,10 @@ WorkGroupMember _workGroupMemberFromFrb(
       seq: exactTimelineInt(row.seq, 'sequence'),
       text: row.text,
       summary: row.summary,
-      bodyRef: row.bodyRef == null ? null : _bodyRefFromFrb(row.bodyRef!),
+      payloadJson: row.payloadJson,
+      contentRef: row.contentRef == null
+          ? null
+          : _resourceContentRefFromFrb(row.contentRef!),
       outcome: row.outcome,
       startedAtMs: _timelineMillisFromFrb(row.startedAtMs),
       finishedAtMs: _timelineMillisFromFrb(row.finishedAtMs),
@@ -292,7 +380,6 @@ WorkGroupMember _workGroupMemberFromFrb(
       arguments: row.arguments,
       resultPreview: row.resultPreview,
       payloadJson: row.payloadJson,
-      bodies: row.bodies.map(_bodyRefFromFrb),
       waitJson: row.waitJson,
       startedAtMs: _timelineMillisFromFrb(row.startedAtMs),
       finishedAtMs: _timelineMillisFromFrb(row.finishedAtMs),
@@ -314,7 +401,6 @@ WorkGroupMember _workGroupMemberFromFrb(
       seq: exactTimelineInt(row.seq, 'sequence'),
       summary: row.summary,
       payloadJson: row.payloadJson,
-      bodies: row.bodies.map(_bodyRefFromFrb),
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeWorkGroupMember_Skill row => WorkGroupSkill(
@@ -544,13 +630,7 @@ SessionUsageSummary _sessionUsageFromFrb(
       ),
     ),
     diagnostics: _sessionUsageDiagnosticsFromFrb(value.diagnostics),
-    pricing: SessionUsagePricing(
-      incomplete: pricing.incomplete,
-      estimatedCosts: pricing.estimatedCosts.map(_runtimeCostFromFrb),
-      estimatedCacheSavings: pricing.estimatedCacheSavings.map(
-        _runtimeCostFromFrb,
-      ),
-    ),
+    pricing: usagePricingFromFrb(pricing),
   );
 }
 

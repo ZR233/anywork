@@ -44,20 +44,15 @@ impl StudioThreadFactory {
             .confirm_prepared_binding(write)
             .await?;
         preparation.with_binding_admission(&verified.owner_thread_id, || {
-            self.services.recovery.confirm_worktree(
-                verified,
-                &confirmed,
-                || {
+            self.services
+                .recovery
+                .confirm_worktree(verified, &confirmed, || {
                     self.services
                         .worktrees
                         .get(&confirmed.owner_thread_id)
                         .as_ref()
                         == Some(&confirmed)
-                },
-                |state| {
-                    self.services.product_events.emit_recovery_state(state);
-                },
-            );
+                });
             Ok(())
         })
     }

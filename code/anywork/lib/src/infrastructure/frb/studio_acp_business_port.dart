@@ -35,21 +35,6 @@ class FrbAcpBusinessPort implements acp_business.AcpBusinessPort {
   }
 
   @override
-  Future<void> commitDraft(
-    acp_business.AcpSessionTargetView target, {
-    required String firstPromptText,
-  }) async {
-    await ensureReady();
-    await _acpBusinessCall(
-      () => frb_acp_business.commitAcpDraft(
-        target: acp_mapper.acpTargetToFrb(target),
-        firstPromptText: firstPromptText,
-      ),
-      command: 'commitDraft',
-    );
-  }
-
-  @override
   Future<acp_business.AcpPreparedComposer> prepareComposer(
     acp_business.AcpComposerRequest request,
   ) async {
@@ -269,39 +254,21 @@ final class _FrbAcpPreparedComposer
     }
     _submitting = true;
     try {
+      final attachments = await Future.wait(
+        _request.attachments.map(_bridgeAttachment),
+      );
+      final expectedRun = _request.expectedActiveRun;
       final receipt = await _acpBusinessCall(
-        () => handle.submit(
+        () => handle.submitWithExpectedRun(
           text: _request.text,
-          attachments: _request.attachments.map(_bridgeAttachment).toList(),
+          attachments: attachments,
+          expectedActiveRun: expectedRun == null
+              ? null
+              : acp_mapper.acpRunToFrb(expectedRun),
         ),
         command: 'submitComposer',
       );
-      return acp_business.AcpComposerReceipt(
-        operationId: receipt.operationId,
-        targetInstance: receipt.targetInstance,
-        run: acp_mapper.acpRunFromFrb(receipt.run),
-        submittedPresentation: [
-          for (final item in receipt.submittedPresentation)
-            acp_business.AcpSubmittedAttachment(
-              slot: item.slot,
-              filename: item.filename,
-              mediaType: item.mediaType,
-              delivery: acp_business
-                  .AcpAttachmentDelivery
-                  .values[item.delivery.index],
-              fallbackReason: item.fallbackReason == null
-                  ? null
-                  : acp_business.AcpAttachmentFallbackReason.values[item
-                        .fallbackReason!
-                        .index],
-              previewAttachmentId: item.previewAttachmentId,
-              domain: item.domain == null
-                  ? null
-                  : AttachmentDomain.values[item.domain!.index],
-              location: item.location,
-            ),
-        ],
-      );
+      return _acpComposerReceiptFromFrb(receipt);
     } finally {
       _dispose();
     }
@@ -376,3 +343,31 @@ class _FrbAcpBusinessObservation
   @override
   Future<void> close() => _acpBusinessCall(_handle.close);
 }
+
+acp_business.AcpComposerReceipt _acpComposerReceiptFromFrb(
+  frb_acp_types.BridgeAcpComposerReceipt receipt,
+) => acp_business.AcpComposerReceipt(
+  operationId: receipt.operationId,
+  targetInstance: receipt.targetInstance,
+  run: acp_mapper.acpRunFromFrb(receipt.run),
+  submittedPresentation: [
+    for (final item in receipt.submittedPresentation)
+      acp_business.AcpSubmittedAttachment(
+        slot: item.slot,
+        filename: item.filename,
+        mediaType: item.mediaType,
+        delivery:
+            acp_business.AcpAttachmentDelivery.values[item.delivery.index],
+        fallbackReason: item.fallbackReason == null
+            ? null
+            : acp_business.AcpAttachmentFallbackReason.values[item
+                  .fallbackReason!
+                  .index],
+        previewAttachmentId: item.previewAttachmentId,
+        domain: item.domain == null
+            ? null
+            : AttachmentDomain.values[item.domain!.index],
+        location: item.location,
+      ),
+  ],
+);

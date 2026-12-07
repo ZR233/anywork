@@ -16,7 +16,7 @@ class StatisticsViewModel extends _$StatisticsViewModel {
   String? _serviceTierFilter;
   StatisticsObservationFilters _observationFilters = emptyObservationFilters;
   bool _mismatchesOnly = false;
-  StatisticsSection _section = StatisticsSection.summaries;
+  StatisticsSection _section = StatisticsSection.costs;
   int _summaryPageIndex = 0;
   int _historyPageIndex = 0;
   StatisticsSnapshot? _reconciledSnapshot;
@@ -99,7 +99,20 @@ class StatisticsViewModel extends _$StatisticsViewModel {
     state = _derive(_repository.state);
   }
 
+  void openHistoryForModel(String filterKey) {
+    _modelFilter = filterKey;
+    _effortFilter = null;
+    _serviceTierFilter = null;
+    _observationFilters = emptyObservationFilters;
+    _mismatchesOnly = false;
+    _section = StatisticsSection.history;
+    _historyPageIndex = 0;
+    _reconciledSnapshot = null;
+    state = _derive(_repository.state);
+  }
+
   void selectPage(int pageIndex) {
+    if (_section == StatisticsSection.costs) return;
     final next = pageIndex.clamp(0, state.pageCount - 1);
     if (next == state.pageIndex) return;
     if (_section == StatisticsSection.summaries) {

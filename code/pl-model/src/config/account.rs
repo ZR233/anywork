@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use pl_protocol::{PureError, Result};
+use pl_protocol::{
+    PureError, Result,
+    credential::{BearerCredential, TokenFuture},
+};
 use serde::{Deserialize, Serialize};
 
 use super::AccountModelOverride;
@@ -10,8 +13,10 @@ use super::{
 };
 use crate::model::{ModelDefinition, ModelMetadataField, observation};
 use crate::protocol::{
-    ApplyPatchToolType, ConnectionMode, ImageGenerationCapabilities, ProtocolEndpoint,
-    ProtocolServiceCapabilities, ToolWirePolicy, WireApi,
+    ApplyPatchToolType, BearerKeyGuard, ConnectionMode, EndpointAuthorization,
+    ImageGenerationCapabilities, ProtocolEndpoint, ProtocolServiceCapabilities, ToolWirePolicy,
+    WireApi,
+    providers::minimax::{self, AccountKind as MiniMaxAccountKind},
 };
 use pl_model_auth::chatgpt::ChatGptAccountInfo;
 
@@ -66,6 +71,8 @@ pub enum AccountModelOrigin {
 /// 唯一有效目录中的一条成员，携带来源供投影与 GUI 区分。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountModelEntry {
+    pub billing_policy: crate::model::BillingPolicy,
+    pub billing_policy_explicit: bool,
     pub model: ModelDefinition,
     pub origin: AccountModelOrigin,
     pub context: crate::model::ModelContextResolution,
@@ -95,6 +102,8 @@ impl AccountModelEntry {
             }
         };
         Self {
+            billing_policy: crate::model::BillingPolicy::Unknown,
+            billing_policy_explicit: false,
             context: model.resolve_context(None, default_policy),
             model,
             origin,
@@ -146,6 +155,7 @@ impl AccountModelEntry {
 ///
 /// 具体默认模型不属于 Account；调用方必须通过角色路由选择模型。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct AccountConfig {
     #[serde(default)]
     pub authentication: AccountAuthenticationMethod,
@@ -160,13 +170,11 @@ pub struct AccountConfig {
     pub delegated_authorization: Option<crate::protocol::EndpointAuthorization>,
     #[serde(default = "default_protocol")]
     pub protocol: crate::protocol::ProtocolId,
-    /// 显式设置的计费类别；`None` 表示未显式配置，由 [`Self::billing_kind`] 按明确模板与
-    /// canonical endpoint 推导。
-    ///
-    /// 分开保存「用户显式意图」与「模板推导」：修改 endpoint 时只有推导值会变化，用户显式
-    /// 选择的类别必须保留。`subscription` 不证明订阅有效、额度充足或实际零费用。
+    /// Explicit actual-billing intent; None keeps template/endpoint inference dynamic.
+    /// The display category is derived, never stored as a second mutable fact.
+    /// Subscription authentication alone does not prove included overage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing_kind: Option<crate::config::BillingKind>,
+    pub billing_policy: Option<crate::model::BillingPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<AccountTemplateId>,
     pub name: String,
@@ -251,7 +259,7 @@ impl AccountConfig {
             delegated_authorization: info.authorization,
             protocol: info.protocol,
             template: None,
-            billing_kind: None,
+            billing_policy: None,
             name: info.name,
             base_url: info.base_url,
             bearer_token: info.bearer_token,
@@ -427,7 +435,9 @@ impl AccountConfig {
         registry: crate::protocol::ProtocolRegistry<'_>,
     ) -> Result<Vec<AccountModelEntry>> {
         if let Some(catalog) = &self.resolved_catalog {
-            return Ok(catalog.clone());
+            let mut entries = catalog.clone();
+            self.resolve_entries_billing(&mut entries)?;
+            return Ok(entries);
         }
         let mut entries = apply_connection_overrides(
             self.catalog_membership(registry)?,
@@ -436,7 +446,16 @@ impl AccountConfig {
             self.model_overrides(),
         )?;
         self.resolve_entries_context(&mut entries)?;
+        self.resolve_entries_billing(&mut entries)?;
         Ok(entries)
+    }
+
+    fn resolve_entries_billing(&self, entries: &mut [AccountModelEntry]) -> Result<()> {
+        for entry in entries {
+            entry.billing_policy = self.model_billing_policy(&entry.model)?;
+            entry.billing_policy_explicit = self.billing_policy.is_some();
+        }
+        Ok(())
     }
 
     /// 会话、固定 Profile 与自动子代理共用的选择资格入口。
@@ -519,10 +538,43 @@ impl AccountConfig {
     /// # Errors
     /// 引用未知模板时返回配置定义错误。
     pub fn billing_kind(&self) -> Result<crate::config::BillingKind> {
-        match self.billing_kind {
-            Some(kind) => Ok(kind),
-            None => self.inferred_billing_kind(),
+        Ok(self.billing_policy()?.billing_kind())
+    }
+
+    /// Template inference is separate from explicit account intent and may change with endpoint.
+    pub fn inferred_billing_policy(&self) -> Result<crate::model::BillingPolicy> {
+        Ok(super::legacy_billing_policy(
+            self.inferred_billing_kind()?,
+            true,
+            None,
+        ))
+    }
+
+    /// The sole effective actual-billing policy. Explicit Unknown remains an override.
+    pub fn billing_policy(&self) -> Result<crate::model::BillingPolicy> {
+        self.billing_policy
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(|| self.inferred_billing_policy())
+    }
+
+    /// Resolves the account/model-specific actual tariff without touching the standard directory.
+    pub fn model_billing_policy(
+        &self,
+        model: &ModelDefinition,
+    ) -> Result<crate::model::BillingPolicy> {
+        use crate::model::{AccountTariff, AccountTariffDefinition, BillingPolicy};
+        let mut policy = self.billing_policy()?;
+        if let BillingPolicy::Metered { tariff } = &mut policy
+            && (self.billing_policy.is_none() || matches!(tariff, AccountTariff::Unknown))
+            && let Some(source) = &model.extra.account_pricing_source
+        {
+            *tariff = AccountTariff::Custom(Box::new(AccountTariffDefinition {
+                pricing: model.extra.pricing.clone(),
+                source: source.clone(),
+            }));
         }
+        Ok(policy)
     }
 
     /// 按本账号绑定的精确内置目录查找只读选模资料。
@@ -557,6 +609,21 @@ impl AccountConfig {
         ))
     }
 
+    pub(crate) fn bundled_models(&self, catalog: &ModelCatalogId) -> Result<Vec<ModelDefinition>> {
+        let mut models = builtin_model_catalog(catalog)?.models;
+        if let Some(region) = minimax_catalog_region(catalog)
+            && (self.protocol != crate::protocol::providers::minimax::ID
+                || !region.matches_base_url(&self.base_url))
+        {
+            // The catalog remains useful for model limits, but a gateway (or a differently
+            // priced region) cannot inherit the template's official token rates.
+            for model in &mut models {
+                model.extra.standard_tariff = None;
+            }
+        }
+        Ok(models)
+    }
+
     fn catalog_membership(
         &self,
         registry: crate::protocol::ProtocolRegistry<'_>,
@@ -566,10 +633,7 @@ impl AccountConfig {
                 catalog,
                 additional_models,
                 ..
-            } => (
-                builtin_model_catalog(catalog)?.models,
-                additional_models.as_slice(),
-            ),
+            } => (self.bundled_models(catalog)?, additional_models.as_slice()),
             AccountModelCatalogConfig::Explicit { models, .. } => (Vec::new(), models.as_slice()),
         };
         let mut local = defaults
@@ -645,14 +709,13 @@ impl AccountConfig {
             }
             model.base.display_name =
                 observation::resolve_display_name(observed, declared.map(|entry| &entry.model));
-            if !matches!(observed.extra.pricing, crate::model::ModelPricing::Unknown) {
-                model.extra.pricing = observed.extra.pricing.clone();
-            }
-            if matches!(model.extra.pricing, crate::model::ModelPricing::Unknown) {
-                model.extra.pricing = local
-                    .get(&model.base.slug)
-                    .map(|entry| entry.model.extra.pricing.clone())
-                    .unwrap_or_default();
+            model.extra.standard_tariff =
+                declared.and_then(|entry| entry.model.extra.standard_tariff.clone());
+            if self.protocol == minimax::ID {
+                // The online list has no price evidence. Resolve rates under the current
+                // endpoint and region, independently of when the overlay was collected.
+                model.extra.pricing = Default::default();
+                model.extra.account_pricing_source = None;
             }
             if let Some(manual) = additional
                 .iter()
@@ -1073,23 +1136,46 @@ impl AccountConfig {
             .map_err(|error| PureError::ConfigError(error.to_string()))?;
         }
         let adapter = registry.resolve(&self.protocol)?;
-        Ok(ProtocolEndpoint {
+        let mut endpoint = ProtocolEndpoint {
             protocol: self.protocol.clone(),
             responses_instruction_role: adapter.responses_instruction_role,
             api_key_header: adapter.api_key_header,
             name: self.name.clone(),
             base_url: self.base_url.clone(),
             bearer_token: self.resolved_bearer_token(),
-            authorization: self
-                .chatgpt_session
-                .clone()
-                .map(crate::protocol::EndpointAuthorization::new)
-                .or_else(|| self.delegated_authorization.clone()),
+            authorization: None,
             http_headers: self.http_headers.clone(),
             tool_wire_policy: self.tool_wire_policy,
             apply_patch_tool_type: self.apply_patch_tool_type,
             service_capabilities: self.service_capabilities_with_registry(registry)?,
-        })
+        };
+        let authorization = self
+            .chatgpt_session
+            .clone()
+            .map(EndpointAuthorization::new)
+            .or_else(|| self.delegated_authorization.clone());
+        let guard = self
+            .minimax_template()
+            .map(|(_, kind)| kind.bearer_key_guard());
+        endpoint.service_capabilities.bearer_key_guard = guard;
+        endpoint.authorization = if let Some(guard) = guard {
+            // An account service may use the resolved key separately from custom headers.
+            let token = endpoint.bearer_token.as_deref();
+            if let Some(token) = token {
+                guard.validate_key(token)?;
+            }
+            endpoint.request_headers(token, &HashMap::new())?;
+            authorization
+                .map(|inner| EndpointAuthorization::new(GuardedAuthorization { inner, guard }))
+        } else {
+            authorization
+        };
+        Ok(endpoint)
+    }
+
+    pub(super) fn minimax_template(&self) -> Option<(minimax::Region, MiniMaxAccountKind)> {
+        self.template_id()
+            .and_then(|id| minimax::account_template(id.as_str()))
     }
 
     /// 解析运行时凭证；配置中的显式 secret 优先于环境变量。
@@ -1343,14 +1429,53 @@ fn apply_connection_overrides(
     Ok(entries)
 }
 
+fn minimax_catalog_region(
+    catalog: &ModelCatalogId,
+) -> Option<crate::protocol::providers::minimax::Region> {
+    use crate::protocol::providers::minimax::Region;
+    [Region::Global, Region::China]
+        .into_iter()
+        .find(|region| region.catalog_id() == catalog.as_str())
+}
+
 /// 模板默认计费类别。
 ///
 /// 只有订阅制模板预置 `subscription`，品牌 API 模板是 `metered`，自定义兼容入口保持未知。
 fn template_billing_kind(template: &AccountTemplateId) -> crate::config::BillingKind {
+    use crate::config::BillingKind;
+    if let Some((_, kind)) = minimax::account_template(template.as_str()) {
+        return match kind {
+            MiniMaxAccountKind::Api => BillingKind::Metered,
+            MiniMaxAccountKind::MPlan => BillingKind::Subscription,
+        };
+    }
     match template.as_str() {
-        "zhipu-coding-plan" | "mimo-token-plan" => crate::config::BillingKind::Subscription,
-        "openai-compatible" => crate::config::BillingKind::Unknown,
-        _ => crate::config::BillingKind::Metered,
+        "zhipu-coding-plan" | "mimo-token-plan" => BillingKind::Subscription,
+        "openai-compatible" => BillingKind::Unknown,
+        _ => BillingKind::Metered,
+    }
+}
+
+struct GuardedAuthorization {
+    inner: EndpointAuthorization,
+    guard: BearerKeyGuard,
+}
+
+impl BearerCredential for GuardedAuthorization {
+    fn registration_id(&self) -> &str {
+        self.inner.registration_id()
+    }
+
+    fn workspace_id(&self) -> Option<&str> {
+        self.inner.workspace_id()
+    }
+
+    fn token<'a>(&'a self, resource: &'a str) -> TokenFuture<'a> {
+        Box::pin(async move {
+            let token = self.inner.token(resource).await?;
+            self.guard.validate_key(&token)?;
+            Ok(token)
+        })
     }
 }
 

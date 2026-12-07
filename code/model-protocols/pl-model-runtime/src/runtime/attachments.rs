@@ -1,7 +1,6 @@
 //! Builds pure occurrence facts and opens only the streams chosen by the protocol.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::{StreamExt, future::BoxFuture};
-use pl_model_types::context::ResourceReference;
 use pl_model_wire::files::{
     CancellationToken, LocationResolver, NativeFileIo, NativeFileSources, VerifiedSource, WirePart,
     attachment_delivery::{
@@ -338,13 +337,7 @@ impl FileSources {
         }
 
         // Probe only a bounded header and prepend it to the same lease used for delivery.
-        let reference = ResourceReference::new(
-            input.attachment_id.clone(),
-            source.digest().into(),
-            source.byte_len(),
-            input.media_type.clone(),
-        )
-        .map_err(|error| config(&error.to_string()))?;
+        let reference = source.reference().clone();
         let mut reader = source.into_reader();
         let mut prefix = Vec::new();
         (&mut reader)
@@ -400,7 +393,10 @@ impl FileSources {
 }
 
 fn buffer_source(input: &AttachmentInput, bytes: Arc<[u8]>) -> Result<VerifiedSource> {
-    VerifiedSource::from_bytes(input.attachment_id.clone(), input.media_type.clone(), bytes)
+    // Direct inputs are mutable across requests and have no retained-resource ID.
+    // This digest is only the provider upload cache identity for the buffered input.
+    let cache_identity = pl_model_types::context::content_hash(&bytes);
+    VerifiedSource::from_bytes(cache_identity, input.media_type.clone(), bytes)
         .map_err(|error| config(&error.to_string()))
 }
 

@@ -153,7 +153,10 @@ pub(super) struct CallLogRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) usage_is_terminal: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) cost: Option<RuntimeCostAmount>,
+    pub(super) cost: Option<LegacyCostAmount>,
+    /// Frozen current fees; `cost` is only the old diagnostic field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) costs: Option<Box<pl_studio_statistics::UsageCosts>>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(super) has_unpriced_usage: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,6 +246,7 @@ impl CallLogRecord {
             usage_status: self.usage_status,
             usage_is_terminal: None,
             cost: None,
+            costs: None,
             has_unpriced_usage: self.has_unpriced_usage,
             timing: None,
             throughput_epoch: self.throughput_epoch,
@@ -329,6 +333,7 @@ pub(super) fn attempt_record(
             .map(|usage| any_agent::usage::analyze_usage(usage).status),
         usage_is_terminal: None,
         cost: None,
+        costs: None,
         has_unpriced_usage: false,
         timing: None,
         throughput_epoch: 0,
@@ -355,7 +360,6 @@ pub(super) fn billing_record(
         ),
         None => (None, None),
     };
-    let cost = billing.accounting.estimated_costs().into_iter().next();
     let timing = billing.timing.map(CallTimingRecord::measured);
     CallLogRecord {
         version: CALL_LOG_RECORD_VERSION,
@@ -392,8 +396,9 @@ pub(super) fn billing_record(
             .attempt
             .as_ref()
             .map(|attempt| attempt.usage_is_terminal),
-        cost,
-        has_unpriced_usage: billing.accounting.has_unpriced_usage(),
+        cost: None,
+        costs: Some(Box::new(billing.accounting.costs.clone())),
+        has_unpriced_usage: false,
         timing,
         throughput_epoch: THROUGHPUT_EPOCH,
         truncated: false,

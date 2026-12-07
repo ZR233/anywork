@@ -200,6 +200,7 @@ class StudioExitCoordinator {
     this._onProgress, {
     this.onFailure,
     this.shutdownOverride,
+    this.flushDraft,
     this.closeClient,
     this.closeRoot,
     this.onBeginExit,
@@ -214,6 +215,7 @@ class StudioExitCoordinator {
 
   /// 注入式清理（测试/自定义），成功即视为 Clean；默认走 [runStudioShutdown]。
   final Future<void> Function()? shutdownOverride;
+  final Future<void>? Function()? flushDraft;
   final Future<CloseReport> Function(ClientCloseBudget budget)? closeClient;
   final Future<CloseReport> Function(ClientCloseBudget budget)? closeRoot;
   final void Function(String? version, bool restart)? onBeginExit;
@@ -547,6 +549,7 @@ class StudioExitCoordinator {
       remainingMs: budget,
       intent: _intent ?? StudioExitIntent.exit,
       updateVersion: _updateVersion,
+      flushDraft: flushDraft,
       closeClient: closeClient,
       closeRoot: closeRoot,
     );

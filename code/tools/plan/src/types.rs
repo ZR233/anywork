@@ -204,10 +204,10 @@ pub struct PlanTransitionArgs {
     /// Revision feedback, required when transitioning to `revisionRequested` (unless `reason` is supplied).
     #[serde(default)]
     pub feedback: Option<String>,
-    /// Concise reason explaining this state transition.
+    /// Concise reason for this transition; explain why user confirmation is necessary when requesting it.
     #[serde(default)]
     pub reason: Option<String>,
-    /// Bypass Plan transition graph restrictions and force jump to `targetState` (default: false).
+    /// Bypass ordinary graph restrictions when appropriate (default: false). Never grants user approval or substitutes for a real confirmation.
     #[serde(default)]
     pub force: bool,
     /// Optional optimistic CAS revision returned by `plan_current`. When present, must match current revision.

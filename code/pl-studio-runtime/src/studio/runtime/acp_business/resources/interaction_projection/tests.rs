@@ -29,10 +29,10 @@ fn opaque_question_echo(task: &str) -> Value {
 fn structured_task_echo(id: &str) -> [Value; 5] {
     let receipt = json!({
         "resultType":"complete", "status":"completed", "result":{
-            "resultType":"complete", "structuredContent":{"result":{
+            "resultType":"complete", "structuredContent":{
                 "interactionId":id, "kind":"question", "status":"resolved", "decision":"answered",
                 "answers":{"private":{"answers":[SECRET]}}
-            }}
+            }
         }
     });
     [
@@ -119,7 +119,6 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
                     id: "private".into(),
                     header: "Private".into(),
                     question: "Which confidential value?".into(),
-                    is_secret: true,
                     options: None,
                 }],
                 super::ASK.into(),
@@ -389,10 +388,10 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
         {"update": {
             "sessionUpdate": "tool_call_update", "toolCallId": "question-page",
             "name": "anywork_get_tool_task",
-            "rawOutput":{"structuredContent":{"result":{
+            "rawOutput":{"structuredContent":{
                 "task":{"taskId":"task:acp-call-question","toolId":"anywork_request_user_input"},
                 "result":{"content":SECRET,"nextCursor":100}
-            }}}
+            }}
         }}
     ]);
     let mut updates = updates.as_array().unwrap().clone();

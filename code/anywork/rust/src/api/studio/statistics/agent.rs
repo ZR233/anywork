@@ -2,6 +2,7 @@
 //! the active runtime; the feed is a managed latest-value subscription retained by the
 //! observation scope until close confirms that its producer and sink tasks have stopped.
 
+use crate::api::studio::types::cost::BridgeCostSummary;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pl_lifecycle::{Managed, ManagedResource};
@@ -9,12 +10,11 @@ use tokio::sync::{Mutex, MutexGuard, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::convert::{
-    agent_key, bridge_agent_history, bridge_agent_key, bridge_agent_snapshot, bridge_cost_summary,
-    history_query,
+    agent_key, bridge_agent_history, bridge_agent_key, bridge_agent_snapshot, history_query,
 };
 use super::types::agent::{
-    BridgeAgentCostSummary, BridgeAgentKey, BridgeAgentStatisticsFeedEvent,
-    BridgeAgentStatisticsPage, BridgeAgentStatisticsSnapshot, BridgeHistoryCursor,
+    BridgeAgentKey, BridgeAgentStatisticsFeedEvent, BridgeAgentStatisticsPage,
+    BridgeAgentStatisticsSnapshot, BridgeHistoryCursor,
 };
 use crate::api::studio::bridge_runtime::active_bridge;
 use crate::api::studio::subscription::{
@@ -48,9 +48,7 @@ pub(crate) async fn query_agent_statistics_on(
 }
 
 /// 只读已保存的费用事实，按币种分组；不访问供应商、不按当前价目表重算。
-pub async fn query_agent_cost(
-    agent: BridgeAgentKey,
-) -> Result<BridgeAgentCostSummary, BridgeError> {
+pub async fn query_agent_cost(agent: BridgeAgentKey) -> Result<BridgeCostSummary, BridgeError> {
     let bridge = active_bridge().await?;
     query_agent_cost_on(&bridge.studio, agent).await
 }
@@ -58,9 +56,9 @@ pub async fn query_agent_cost(
 pub(crate) async fn query_agent_cost_on(
     runtime: &StudioRuntime,
     agent: BridgeAgentKey,
-) -> Result<BridgeAgentCostSummary, BridgeError> {
+) -> Result<BridgeCostSummary, BridgeError> {
     let cost = runtime.query_agent_cost(agent_key(agent)?).await?;
-    Ok(bridge_cost_summary(&cost))
+    Ok((&cost).into())
 }
 
 /// 按 Agent 的 keyset 历史页：最新在前，`cursor` 为上一页最后一条，`limit` 默认 64、上限 128。
@@ -362,12 +360,17 @@ mod tests {
     use pl_lifecycle::ScopeOwner;
     use std::time::Duration;
 
-    /// 目录首版：成员 id 复用其 thread id 字节，会话 id 复用 root thread id 字节。
-    fn root_agent(thread_id: &str) -> BridgeAgentKey {
-        BridgeAgentKey {
-            session_id: thread_id.into(),
-            agent_id: thread_id.into(),
-        }
+    async fn root_agent(env: &Environment) -> Result<BridgeAgentKey> {
+        let metadata = env.runtime.observe_thread(env.thread_id.clone())?;
+        let frame = metadata.next().await;
+        metadata.close().await?;
+        let row = frame?
+            .and_then(|frame| frame.row)
+            .context("fixture root is missing from the thread directory")?;
+        Ok(BridgeAgentKey {
+            session_id: row.session_id,
+            agent_id: row.agent_id,
+        })
     }
 
     #[tokio::test]
@@ -375,7 +378,7 @@ mod tests {
     -> Result<()> {
         let env = Environment::new().await?;
         let result = async {
-            let agent = root_agent(&env.thread_id);
+            let agent = root_agent(&env).await?;
             let snapshot = query_agent_statistics_on(&env.runtime, agent.clone()).await?;
             ensure!(snapshot.agent == agent);
             ensure!(!snapshot.owner_epoch.is_empty());
@@ -393,7 +396,36 @@ mod tests {
             ensure!(completed.evidence == BridgeStatisticsEvidence::Measured);
 
             let cost = query_agent_cost_on(&env.runtime, agent.clone()).await?;
-            ensure!(cost.observations_without_cost <= succeeded);
+            ensure!(cost.standard.coverage.native_attempts.unknown_records <= succeeded);
+
+            use super::super::costs::{
+                BridgeCostGroupBy, BridgeCostScope, BridgeCostTimeRange, query_usage_costs_on,
+            };
+            use crate::api::studio::types::cost::BridgeCostGroupKey;
+            let read_costs = |start_utc, end_utc| {
+                query_usage_costs_on(
+                    &env.runtime,
+                    BridgeCostScope::Agent {
+                        agent: agent.clone(),
+                    },
+                    Some(BridgeCostTimeRange { start_utc, end_utc }),
+                    Some(BridgeCostGroupBy::Agent),
+                )
+            };
+            let completed_at = completed.completed_at;
+            let included = read_costs(completed_at, completed_at + 1).await?;
+            assert_eq!(included.groups.len(), 1);
+            assert_eq!(
+                included.groups[0].key,
+                BridgeCostGroupKey::Agent {
+                    agent: agent.clone()
+                }
+            );
+            assert_eq!(included.groups[0].costs, included.costs);
+            let excluded = read_costs(completed_at - 60, completed_at).await?;
+            assert!(excluded.groups.is_empty());
+            let invalid = read_costs(completed_at, completed_at).await.unwrap_err();
+            assert_eq!(invalid.code, BridgeErrorCode::InvalidArgument);
 
             // keyset 分页：limit 1 逐页读完，页与页之间无重复；满页总带下一游标，游标之后
             // 没有记录时以空页结束。
@@ -428,7 +460,7 @@ mod tests {
             let unknown = query_agent_statistics_on(
                 &env.runtime,
                 BridgeAgentKey {
-                    session_id: env.thread_id.clone(),
+                    session_id: agent.session_id.clone(),
                     agent_id: "unknown-agent".into(),
                 },
             )
@@ -440,7 +472,7 @@ mod tests {
                 &env.runtime,
                 BridgeAgentKey {
                     session_id: " ".into(),
-                    agent_id: env.thread_id.clone(),
+                    agent_id: agent.agent_id.clone(),
                 },
             )
             .await
@@ -472,7 +504,7 @@ mod tests {
         let result = async {
             let scope = ScopeOwner::new("bridge", tokio::runtime::Handle::current());
             let factory = BridgeObservationFactory::new(env.runtime.clone(), scope.handle());
-            let agent = root_agent(&env.thread_id);
+            let agent = root_agent(&env).await?;
             let feed = open_agent_statistics_feed_on(&factory, agent.clone()).await?;
             ensure!(feed.agent() == agent);
             let queried = env
@@ -497,7 +529,7 @@ mod tests {
             let unknown = match open_agent_statistics_feed_on(
                 &factory,
                 BridgeAgentKey {
-                    session_id: env.thread_id.clone(),
+                    session_id: agent.session_id.clone(),
                     agent_id: "unknown-agent".into(),
                 },
             )

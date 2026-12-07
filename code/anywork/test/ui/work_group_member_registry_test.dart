@@ -2,9 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
-import 'package:anywork/src/features/conversation/timeline/state/tool_data_artifact.dart';
+import 'package:anywork/src/features/conversation/timeline/state/tool_data_value.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_reasoning_view.dart';
@@ -40,7 +40,7 @@ Widget _host(Widget child, {Locale locale = const Locale('zh')}) => MaterialApp(
 );
 
 String _showFilesEnvelope() => jsonEncode({
-  'contract': 'anywork.event/1',
+  'contract': 'anywork.event/3',
   'type': 'tool',
   'meta': {'presentationContract': 'builtin.show_files@1'},
   'data': {
@@ -55,20 +55,16 @@ String _showFilesEnvelope() => jsonEncode({
       'output': {'attachments': []},
     },
   },
-  'bodies': const [],
 });
 
 void main() {
   testWidgets(
     'execution summary precedes large argument reads and survives a failed window',
     (tester) async {
-      const reference = BodyRef(
-        databaseId: 'db',
-        bodyId: 'args',
-        ownerEventId: 'command',
-        bodyKey: 'tool.arguments',
-        role: 'toolArguments',
-        byteLength: 70000,
+      const reference = ResourceContentRef(
+        resourceId: 'args',
+        bytes: 70000,
+        mediaType: 'text/plain',
       );
       final call = WorkGroupToolCall(
         id: 'call:command',
@@ -78,10 +74,13 @@ void main() {
         status: 'succeeded',
         summary: 'exec_command',
         presentationContract: 'builtin.exec@2',
-        bodies: const [reference],
         payloadJson: jsonEncode({
-          'contract': 'anywork.event/1',
+          'contract': 'anywork.event/3',
+          'meta': {},
           'type': 'tool',
+          'command': resourceFields(reference),
+          'domain': 'host',
+          'cwd': '/host/probe',
           'data': {
             'invocation': {
               'toolCallId': 'command',
@@ -96,14 +95,18 @@ void main() {
       var reads = 0;
       await tester.pumpWidget(
         _host(
-          TimelineFeedContent(
-            identity: call,
-            isActive: () => true,
-            readBodyWindow: (ref, {required offset, required maxBytes}) async {
-              reads++;
-              expect(ref, reference);
-              throw StateError('argument storage offline');
-            },
+          TimelineResourceScope(
+            reader: (
+              generation: null,
+              identity: call,
+              isActive: () => true,
+              readResourceWindow:
+                  (ref, {required offset, required maxBytes}) async {
+                    reads++;
+                    expect(ref, reference.resourceId);
+                    throw StateError('argument storage offline');
+                  },
+            ),
             child: WorkGroupMemberView(member: call),
           ),
         ),
@@ -111,6 +114,13 @@ void main() {
       expect(reads, 0);
       expect(find.textContaining('/host/probe'), findsOneWidget);
       await tester.tap(find.textContaining('host · '));
+      await tester.pumpAndSettle();
+      final command = find.descendant(
+        of: find.byKey(const ValueKey(('call:command', 'command'))),
+        matching: find.byType(TimelineActivityRow),
+      );
+      await tester.ensureVisible(command);
+      await tester.tap(command);
       await tester.pumpAndSettle();
       expect(reads, 1);
       expect(find.textContaining('argument storage offline'), findsOneWidget);
@@ -145,10 +155,12 @@ void main() {
               summary: 'pwd',
               arguments: requested,
               execution: execution,
-              bodies: const [],
               payloadJson: jsonEncode({
-                'contract': 'anywork.event/1',
+                'contract': 'anywork.event/3',
                 'type': 'tool',
+                'meta': {'entityId': 'pwd'},
+                'domain': ?saved?['domain'],
+                'cwd': ?saved?['cwd'],
                 'data': {
                   'invocation': {
                     'toolCallId': 'pwd',
@@ -158,7 +170,7 @@ void main() {
                   'state': {'kind': status},
                   'execution': ?saved,
                 },
-                'bodies': [inlineBody('tool.arguments', requested)],
+                'arguments': requested,
               }),
             ),
           ),
@@ -190,23 +202,19 @@ void main() {
   );
 
   testWidgets(
-    'stopped work-group tool keeps authored result, reason, and BodyRef data',
+    'stopped work-group tool keeps authored result, reason, and external tool data',
     (tester) async {
       const data = {'messageAccepted': false};
-      final artifacts = jsonEncode([
-        {'toolData': data},
-      ]);
+      final artifacts = jsonEncode(data);
       final artifactBytes = utf8.encode(artifacts);
-      final artifactRef = BodyRef(
-        databaseId: 'history-db',
-        ownerEventId: 'stopped-member',
-        bodyKey: 'tool.output-artifacts',
-        bodyId: 'stopped-member:tool.output-artifacts',
-        role: 'attachment',
-        byteLength: artifactBytes.length,
+      final artifactRef = ResourceContentRef(
+        resourceId: 'stopped-member:tool.output-artifacts',
+        bytes: artifactBytes.length,
+        mediaType: 'application/json',
       );
       final payload = jsonEncode({
-        'contract': 'anywork.chat/1',
+        'contract': 'anywork.event/3',
+        'meta': {},
         'type': 'tool',
         'data': {
           'invocation': {
@@ -220,10 +228,9 @@ void main() {
             'output': {'attachments': <Object?>[]},
           },
         },
-        'bodies': [
-          inlineBody('tool.arguments', '{"taskSummary":"Inspect files"}'),
-          inlineBody('tool.result', 'Author result kept intact.'),
-        ],
+        'arguments': '{"taskSummary":"Inspect files"}',
+        'result': 'Author result kept intact.',
+        'toolDataRef': resourceFields(artifactRef),
       });
       final member = WorkGroupToolCall(
         id: 'stopped-member',
@@ -234,31 +241,38 @@ void main() {
         status: 'cancelled',
         summary: 'Inspect files',
         payloadJson: payload,
-        bodies: [artifactRef],
       );
-      final reads = <BodyRef>[];
+      final reads = <String>[];
       await tester.pumpWidget(
         _host(
-          TimelineFeedContent(
-            identity: member,
-            isActive: () => true,
-            readBodyWindow: (reference, {required offset, required maxBytes}) {
-              reads.add(reference);
-              return Future.value(
-                BodyWindow(
-                  offset: offset,
-                  text: utf8.decode(
-                    artifactBytes.skip(offset).take(maxBytes).toList(),
-                  ),
-                  totalBytes: artifactBytes.length,
-                  eof: offset + maxBytes >= artifactBytes.length,
-                ),
-              );
-            },
+          TimelineResourceScope(
+            reader: (
+              generation: null,
+              identity: member,
+              isActive: () => true,
+              readResourceWindow:
+                  (reference, {required offset, required maxBytes}) {
+                    reads.add(reference);
+                    return Future.value(
+                      ResourceWindow(
+                        offset: offset,
+                        text: utf8.decode(
+                          artifactBytes.skip(offset).take(maxBytes).toList(),
+                        ),
+                        totalBytes: artifactBytes.length,
+                        eof: offset + maxBytes >= artifactBytes.length,
+                      ),
+                    );
+                  },
+            ),
             child: WorkGroupMemberView(member: member, initiallyExpanded: true),
           ),
         ),
       );
+      await tester.pumpAndSettle();
+      expect(reads, isEmpty);
+      await tester.ensureVisible(find.text('JSON'));
+      await tester.tap(find.text('JSON'));
       await tester.pumpAndSettle();
       final row = tester.widget<TimelineActivityRow>(
         find.byType(TimelineActivityRow).first,
@@ -266,7 +280,7 @@ void main() {
       expect(row.label, contains('取消'));
       expect(row.label, isNot(contains('未接纳')));
       expect(reads, hasLength(1));
-      expect(reads.single, artifactRef);
+      expect(reads.single, artifactRef.resourceId);
       expect(
         workGroupToolPresentationFromMember(member).output,
         'Author result kept intact.',
@@ -287,7 +301,8 @@ void main() {
     final output = exec['output'] as Map<String, Object?>;
     final artifacts = output['outputArtifacts'] as List<Object?>;
     final payload = jsonEncode({
-      'contract': 'anywork.chat/1',
+      'contract': 'anywork.event/3',
+      'meta': {},
       'type': 'tool',
       'data': {
         'invocation': {
@@ -301,11 +316,9 @@ void main() {
           'output': {'attachments': <Object?>[]},
         },
       },
-      'bodies': [
-        inlineBody('tool.arguments', '{"command":"fixture"}'),
-        inlineBody('tool.result', output['result'] as String),
-        inlineBody('tool.output-artifacts', jsonEncode(artifacts)),
-      ],
+      'command': 'fixture',
+      'result': output['result'],
+      'toolData': (artifacts as List).single['toolData'],
     });
     final member = WorkGroupToolCall(
       id: 'exec-member',
@@ -316,7 +329,6 @@ void main() {
       status: 'failed',
       summary: 'exec_command',
       payloadJson: payload,
-      bodies: const [],
       startedAtMs: 1,
       finishedAtMs: 2,
     );
@@ -365,6 +377,7 @@ void main() {
     expect(
       workGroupMemberRegistry.resolveForMember(
         const WorkGroupReasoning(
+          payloadJson: '{}',
           id: 'r1',
           seq: 1,
           text: '',
@@ -384,7 +397,6 @@ void main() {
           status: 'running',
           summary: 'exec',
           payloadJson: '{}',
-          bodies: const [],
         ),
       ),
       isA<ToolMemberItem>(),
@@ -400,7 +412,6 @@ void main() {
           status: 'succeeded',
           summary: 'show_files',
           payloadJson: _showFilesEnvelope(),
-          bodies: const [],
         ),
       ),
       isA<MediaToolMemberItem>(),
@@ -426,7 +437,6 @@ void main() {
           seq: 5,
           summary: 'lib/main.dart',
           payloadJson: '{}',
-          bodies: const [],
         ),
       ),
       isA<FileChangeMemberItem>(),
@@ -465,6 +475,7 @@ void main() {
           WorkGroupMemberView(
             isLive: true,
             member: const WorkGroupReasoning(
+              payloadJson: '{}',
               id: 'r1',
               seq: 1,
               text: 'Body **details**',
@@ -505,7 +516,8 @@ void main() {
   for (final payload in [
     '{}',
     jsonEncode({
-      'contract': 'anywork.chat/1',
+      'contract': 'anywork.event/3',
+      'meta': {},
       'type': 'tool',
       'data': {
         'invocation': {
@@ -515,7 +527,6 @@ void main() {
         },
         'state': {'kind': 'running'},
       },
-      'bodies': const [],
     }),
   ]) {
     testWidgets(
@@ -537,7 +548,6 @@ void main() {
                 arguments: '{"command":"cargo test"}',
                 resultPreview: '[stderr] compiling crate',
                 payloadJson: payload,
-                bodies: const [],
                 startedAtMs: 1000,
               ),
             ),
@@ -578,7 +588,6 @@ void main() {
             status: 'succeeded',
             summary: 'show_files',
             payloadJson: _showFilesEnvelope(),
-            bodies: const [],
           ),
           attachmentBuilder: (item) {
             captured = item;
@@ -608,7 +617,7 @@ void main() {
                   status: 'completed',
                   summary: '审查阶段 B 变更',
                   payloadJson: jsonEncode({
-                    'contract': 'anywork.event/1',
+                    'contract': 'anywork.event/3',
                     'type': 'agent',
                     'data': {
                       'identity': {
@@ -651,6 +660,152 @@ void main() {
     },
   );
 
+  testWidgets(
+    'historical adapters read real details using their shared Data scope',
+    (tester) async {
+      const agent = WorkGroupAgent(
+        id: 'agent',
+        seq: 1,
+        agentId: 'agent-id',
+        name: 'Actual reviewer',
+        status: 'failed',
+        summary: 'Public preview',
+        payloadJson: '{"data":null}',
+      );
+      const skill = WorkGroupSkill(
+        id: 'skill',
+        seq: 2,
+        name: 'Actual skill',
+        summary: 'Public preview',
+        payloadJson: '{"data":null}',
+      );
+      final file = WorkGroupFileChange(
+        id: 'file',
+        seq: 3,
+        summary: 'src/main.rs',
+        payloadJson: '{"data":null}',
+      );
+      final cases = <(WorkGroupMember, Map<String, Object?>, List<String>)>[
+        (
+          agent,
+          {
+            'identity': {
+              'role': 'reviewer-role',
+              'taskSummary': 'real delegated task',
+            },
+            'outcome': {
+              'kind': 'failed',
+              'data': {'reason': 'real explanation'},
+            },
+          },
+          ['reviewer-role', 'real delegated task', 'real explanation'],
+        ),
+        (
+          skill,
+          {
+            'activation': {
+              'name': 'Actual skill',
+              'source': 'project scope',
+              'description': 'real skill description',
+            },
+          },
+          ['Actual skill', 'project scope', 'real skill description'],
+        ),
+        (
+          file,
+          {'path': 'src/main.rs', 'action': 'replaced'},
+          ['src/main.rs', 'replaced'],
+        ),
+      ];
+      for (final (member, data, details) in cases) {
+        final original = 'x' * 5130;
+        final reference = ResourceContentRef(
+          resourceId: 'extension',
+          bytes: original.length,
+          mediaType: 'text/plain',
+        );
+        for (final extension in [original, resourceFields(reference)]) {
+          final payload = jsonEncode({
+            'contract': 'anywork.event/3',
+            'meta': {},
+            'type': 'raw',
+            'data': data,
+            'content': {'extension': extension},
+          });
+          await tester.pumpWidget(
+            _host(
+              WorkGroupMemberView(
+                key: ValueKey(extension),
+                member: member,
+                latestData: jsonDecode(payload) as Map<String, Object?>,
+                detailsOnly: true,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          for (final expected in details) {
+            expect(find.textContaining(expected), findsWidgets);
+          }
+          expect(tester.takeException(), isNull);
+        }
+      }
+    },
+  );
+
+  testWidgets('file change opens the published body window on demand', (
+    tester,
+  ) async {
+    const changeBody = 'Original file change';
+    final reference = ResourceContentRef(
+      resourceId: 'file-body',
+      bytes: changeBody.length,
+      mediaType: 'text/plain',
+    );
+    final member = WorkGroupFileChange(
+      id: 'file-member',
+      seq: 1,
+      summary: 'src/main.rs',
+      payloadJson: jsonEncode({
+        'text': resourceFields(reference),
+        'data': {
+          'path': 'src/main.rs',
+          'mediaType': 'text/x-rust',
+          'completedAt': 1000500,
+          'action': 'modified',
+        },
+      }),
+    );
+    final reads = <String>[];
+    await tester.pumpWidget(
+      _host(
+        TimelineResourceScope(
+          reader: (
+            generation: null,
+            identity: member,
+            isActive: () => true,
+            readResourceWindow:
+                (ref, {required offset, required maxBytes}) async {
+                  reads.add(ref);
+                  return ResourceWindow(
+                    offset: offset,
+                    text: changeBody,
+                    totalBytes: reference.bytes,
+                    eof: true,
+                  );
+                },
+          ),
+          child: WorkGroupMemberView(member: member),
+        ),
+      ),
+    );
+    expect(reads, isEmpty);
+    await tester.tap(find.text('修改文件 · src/main.rs'));
+    await tester.pumpAndSettle();
+    expect(reads, [reference.resourceId]);
+    expect(find.text('modified'), findsOneWidget);
+    expect(find.text(changeBody), findsOneWidget);
+  });
+
   testWidgets('FileChange, Skill, and Fallback render clean single-line rows', (
     tester,
   ) async {
@@ -664,7 +819,6 @@ void main() {
                 seq: 1,
                 summary: 'lib/foo.dart',
                 payloadJson: '{}',
-                bodies: const [],
               ),
             ),
             const WorkGroupMemberView(

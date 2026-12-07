@@ -28,6 +28,16 @@ impl CallMutation {
         }
     }
 
+    pub(super) fn cost_session(&self) -> Option<&str> {
+        self.agent()
+            .map(|agent| agent.session_id.as_str())
+            .or_else(|| match self {
+                Self::Native(event) => Some(&event.root_thread_id),
+                Self::Billing(record) => record.root_thread_id.as_deref(),
+                _ => None,
+            })
+    }
+
     /// 估算条目保留字节，用于队列与批次的压力预算；只序列化轻量记录。
     pub(super) fn estimated_bytes(&self) -> usize {
         match self {
@@ -188,6 +198,7 @@ impl MutationQueue {
 pub(super) struct QueuedCallMutation {
     pub(super) ticket: u64,
     pub(super) accepted_at: tokio::time::Instant,
+    pub(super) accepted_at_millis: i64,
     pub(super) bytes: usize,
     pub(super) mutation: CallMutation,
 }
@@ -225,13 +236,14 @@ pub(super) fn take_batch(shared: &CallsWriter, reserve: bool) -> Vec<QueuedCallM
         shared.observation.dequeued(front.accepted_at.elapsed());
         entries.push(queue.pop_front().expect("front entry checked"));
     }
-    if reserve {
+    if reserve && !entries.is_empty() {
         shared
             .in_flight_mutations
             .store(entries.len() as u64, Ordering::Release);
         shared
             .in_flight_bytes
             .store(bytes as u64, Ordering::Release);
+        shared.queue_changed();
     }
     entries
 }
@@ -242,15 +254,22 @@ pub(super) fn requeue(shared: &CallsWriter, entries: VecDeque<QueuedCallMutation
         .queue
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    clear_reservation(shared);
+    shared.in_flight_bytes.store(0, Ordering::Release);
+    shared.in_flight_mutations.store(0, Ordering::Release);
     for entry in entries.into_iter().rev() {
         queue.push_front(entry);
     }
+    shared.queue_changed();
 }
 
 pub(super) fn clear_reservation(shared: &CallsWriter) {
+    let _queue = shared
+        .queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     shared.in_flight_bytes.store(0, Ordering::Release);
     shared.in_flight_mutations.store(0, Ordering::Release);
+    shared.queue_changed();
 }
 
 pub(super) fn queue_pressure(shared: &CallsWriter) -> QueuePressure {

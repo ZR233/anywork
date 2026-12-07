@@ -383,6 +383,73 @@ async fn start_turn(
 }
 
 #[tokio::test]
+async fn native_close_releases_operation_gate_and_joins_retained_producer() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let owner = SessionRuntime::default();
+        let id = "gate-repair";
+        let thread = AgentHost::start_current(id.into(), None).unwrap();
+        register_member(&owner, id, None, thread.clone());
+        let operation = owner.agent_operation(id).await;
+        let (entered, acquired) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        let producer_owner = owner.clone();
+        owner
+            .review_dispatcher()
+            .start(id.into(), "storage-repair".into(), || Ok(()), async move {
+                // A retained terminal producer may need this exact gate for storage repair.
+                let operation = producer_owner.agent_operation(id).await;
+                drop(operation);
+                entered.send(()).unwrap();
+                resume.await.expect("test retains the producer release");
+                Err(anyhow::anyhow!("controlled first-stage producer failure"))
+            })
+            .await
+            .unwrap();
+        let close = owner.close_thread_for_purpose(id, operation, ClosePurpose::Preserve);
+        tokio::pin!(close);
+        tokio::select! {
+            result = &mut close => panic!("close escaped retained producer: {result:?}"),
+            () = async { acquired.await.unwrap() } => {},
+        }
+        assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Open);
+        assert!(owner.observed_thread(id).unwrap().same_instance(&thread));
+        assert!(futures::poll!(&mut close).is_pending());
+        release.send(()).unwrap();
+        let error = close
+            .await
+            .expect_err("the original producer failure must block close");
+        match error {
+            ThreadAssemblyError::Resource { operation, source } => {
+                assert_eq!(operation, "join review producers before core shutdown");
+                assert!(
+                    source
+                        .to_string()
+                        .contains("controlled first-stage producer failure"),
+                    "{source}"
+                );
+            }
+            other => panic!("unexpected close error: {other:?}"),
+        }
+        // A later Join can report the same failure, but it cannot undo core shutdown.
+        // These post-error assertions therefore distinguish an omitted first-stage Join.
+        assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Open);
+        assert!(owner.observed_thread(id).unwrap().same_instance(&thread));
+
+        // Acknowledge the fixture's injected failure, then really join its retained task
+        // before retrying the original owner's close and joining the session driver.
+        let dispatcher = owner.review_dispatcher();
+        dispatcher.resume_terminal(id, "storage-repair");
+        dispatcher.join_root(id).await.unwrap();
+        owner.close(id).await.unwrap();
+        assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closed);
+        assert!(owner.observed_thread(id).is_none());
+        assert!(owner.close_session().await.is_empty());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn s2_close_cancels_parent_before_child_shutdown_and_preserves_other_session() {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let owner = SessionRuntime::open(crate::SessionId::new("session-a").unwrap());

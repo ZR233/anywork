@@ -3,11 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resource_reader.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_payload_reading.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_display_unit.dart';
-import 'package:anywork/src/features/conversation/timeline/state/tool_data_artifact.dart';
+import 'package:anywork/src/features/conversation/timeline/state/tool_data_value.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/items/acp/acp_tool_details_scope.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/support/tool_detail_panel.dart';
@@ -22,11 +22,13 @@ import 'package:anywork/src/l10n/app_localizations_en.dart';
 import 'package:anywork/src/l10n/app_localizations_zh.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/studio_code_block.dart';
-import 'package:anywork/src/shared/markdown/studio_markdown_code_field.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_patch_diff_view.dart';
+import 'package:gpt_markdown/custom_widgets/code_field.dart';
 import 'package:anywork_client/models.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import '../support/chat_fixtures.dart';
 
 Widget _host(Widget child, {Locale locale = const Locale('zh')}) => MaterialApp(
   theme: pureStudioTheme(),
@@ -49,6 +51,8 @@ TimelineToolPresentation _tool(
   String status = 'succeeded',
   String name = 'exec',
   ToolDataArtifact toolData = const ToolDataArtifactAbsent(),
+  Map<String, Object?> payload = const {},
+  int? exitCode,
 }) => TimelineToolPresentation(
   id: 'semantic-tool',
   toolCallId: 'call',
@@ -58,6 +62,8 @@ TimelineToolPresentation _tool(
   arguments: arguments,
   output: output,
   toolData: toolData,
+  payload: payload,
+  exitCode: exitCode,
   taskId: 'private-task',
   workingDirectory: '/private/cwd',
 );
@@ -75,78 +81,43 @@ ChatItemPresentation _historyToolCard({
   int? outputExitCode,
   bool includeArtifact = true,
   bool deferResult = false,
-  bool deferArguments = false,
+  Map<String, Object?> fields = const {},
 }) {
-  final encodedArtifacts = jsonEncode([
-    {'toolData': toolData},
-  ]);
-  final bytes = utf8.encode(encodedArtifacts);
-  final reference = BodyRef(
-    databaseId: 'history-db',
-    ownerEventId: id,
-    bodyKey: 'tool.output-artifacts',
-    bodyId: '$id:tool.output-artifacts',
-    role: 'attachment',
-    byteLength: bytes.length,
+  final reference = ResourceContentRef(
+    resourceId: '$id:toolData',
+    bytes: utf8.encode(jsonEncode(toolData)).length,
+    mediaType: 'application/json',
   );
-  final argumentBytes = utf8.encode(arguments);
-  final resultBytes = utf8.encode(result);
-  return ChatItemPresentation(
-    id: id,
-    compatibility: ChatItemCompatibility.current,
-    type: 'tool',
-    data: {
-      'invocation': {
-        'toolCallId': '$id-call',
-        'name': name,
-        'presentationContract': contract,
-      },
-      'wait': ?wait,
-      'state': {
-        'kind': status,
-        'reason': ?reason,
-        'output': {'attachments': <Object?>[], 'exitCode': ?outputExitCode},
-      },
+  final resultRef = ResourceContentRef(
+    resourceId: '$id:result',
+    bytes: utf8.encode(result).length,
+    mediaType: 'text/plain',
+  );
+  final data = <String, Object?>{
+    'invocation': {
+      'toolCallId': '$id-call',
+      'name': name,
+      'presentationContract': contract,
     },
-    bodies: [
-      ChatBodyPresentation(
-        key: 'tool.arguments',
-        byteLength: argumentBytes.length,
-        inline: deferArguments ? null : Uint8List.fromList(argumentBytes),
-        feedReference: deferArguments
-            ? BodyRef(
-                databaseId: 'history-db',
-                ownerEventId: id,
-                bodyKey: 'tool.arguments',
-                bodyId: '$id:tool.arguments',
-                role: 'input',
-                byteLength: argumentBytes.length,
-              )
-            : null,
-      ),
-      ChatBodyPresentation(
-        key: 'tool.result',
-        byteLength: resultBytes.length,
-        inline: deferResult ? null : Uint8List.fromList(resultBytes),
-        feedReference: deferResult
-            ? BodyRef(
-                databaseId: 'history-db',
-                ownerEventId: id,
-                bodyKey: 'tool.result',
-                bodyId: '$id:tool.result',
-                role: 'output',
-                byteLength: resultBytes.length,
-              )
-            : null,
-      ),
-      if (includeArtifact)
-        ChatBodyPresentation(
-          key: 'tool.output-artifacts',
-          byteLength: bytes.length,
-          feedReference: reference,
-        ),
-    ],
-    presentationContract: contract,
+    'wait': ?wait,
+    'state': {
+      'kind': status,
+      'reason': ?reason,
+      'output': {'attachments': <Object?>[], 'exitCode': ?outputExitCode},
+    },
+  };
+  return ChatItemPresentation.decodePayloadJson(
+    id,
+    jsonEncode({
+      'contract': 'anywork.event/3',
+      'type': 'tool',
+      'meta': {'entityId': id},
+      'data': data,
+      'arguments': arguments,
+      'result': deferResult ? resourceFields(resultRef) : result,
+      if (includeArtifact) 'toolDataRef': resourceFields(reference),
+      ...fields,
+    }),
   );
 }
 
@@ -167,14 +138,54 @@ Widget _titleView(TimelineToolPresentation item, {required Locale locale}) =>
     );
 
 TimelineActivityRow _row(WidgetTester tester) =>
-    tester.widget<TimelineActivityRow>(find.byType(TimelineActivityRow));
+    tester.widget<TimelineActivityRow>(find.byType(TimelineActivityRow).first);
 
-BodyWindow _fullWindow(String text) => BodyWindow(
+ResourceWindow _fullWindow(String text) => ResourceWindow(
   offset: 0,
   text: text,
   totalBytes: utf8.encode(text).length,
   eof: true,
 );
+
+Map<String, Object?> _resource(String id, String text) => resourceFields(
+  ResourceContentRef(
+    resourceId: id,
+    bytes: utf8.encode(text).length,
+    mediaType: 'text/plain',
+  ),
+);
+
+Widget _windows(
+  Widget child,
+  Map<String, String> bodies, {
+  List<(String, int)>? reads,
+}) => TimelineResourceScope(
+  reader: (
+    generation: null,
+    identity: bodies,
+    isActive: () => true,
+    readResourceWindow: (id, {required offset, required maxBytes}) async {
+      expect(maxBytes, timelineResourcePageBytes);
+      reads?.add((id, offset));
+      final bytes = utf8.encode(bodies[id]!);
+      final part = bytes.skip(offset).take(maxBytes).toList();
+      return ResourceWindow(
+        offset: offset,
+        text: utf8.decode(part),
+        totalBytes: bytes.length,
+        eof: offset + part.length == bytes.length,
+      );
+    },
+  ),
+  child: child,
+);
+
+Future<void> _expandResource(WidgetTester tester, String label) async {
+  final row = find.text(label);
+  await tester.ensureVisible(row);
+  await tester.tap(row);
+  await tester.pump();
+}
 
 final class _StatefulSlotIcon extends StatefulWidget {
   const _StatefulSlotIcon();
@@ -232,14 +243,6 @@ class _StatefulWidgetIconAdapter extends TimelineToolItemAdapter {
     TimelineToolItemContext context, {
     ToolAcceptanceProjection? acceptance,
   }) => const Text('Stateful icon body');
-
-  @override
-  Widget buildWindowBody(
-    TimelineToolItemContext context,
-    String windowText, {
-    required bool isInput,
-    ToolAcceptanceProjection? acceptance,
-  }) => Text(windowText);
 }
 
 class _ScopeIconAdapter extends TimelineToolItemAdapter {
@@ -295,137 +298,9 @@ class _ScopeIconAdapter extends TimelineToolItemAdapter {
     TimelineToolItemContext context, {
     ToolAcceptanceProjection? acceptance,
   }) => null;
-
-  @override
-  Widget buildWindowBody(
-    TimelineToolItemContext context,
-    String windowText, {
-    required bool isInput,
-    ToolAcceptanceProjection? acceptance,
-  }) => Text(windowText);
 }
 
 void main() {
-  testWidgets('deferred Lua source first reads on row expansion', (
-    tester,
-  ) async {
-    const source = '  return 42  ';
-    final item = _historyToolCard(
-      id: 'deferred-lua',
-      name: 'run_code',
-      contract: 'builtin.run_code@3',
-      status: 'succeeded',
-      arguments: source,
-      result: '42',
-      toolData: null,
-      includeArtifact: false,
-      deferArguments: true,
-    );
-    final reads = <String>[];
-    await tester.pumpWidget(
-      _host(
-        TimelineFeedContent(
-          identity: item,
-          isActive: () => true,
-          readBodyWindow: (ref, {required offset, required maxBytes}) async {
-            reads.add(ref.bodyKey);
-            return _fullWindow(source);
-          },
-          child: ChatItemView(item: item),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(reads, isEmpty);
-    expect(find.text(source), findsNothing);
-    await tester.tap(find.byType(TimelineActivityRow));
-    await tester.pumpAndSettle();
-    expect(reads, ['tool.arguments']);
-    expect(find.text(source), findsOneWidget);
-    expect(find.text('42'), findsOneWidget);
-  });
-
-  testWidgets(
-    'long Lua is visible on first expansion and full text opens on demand',
-    (tester) async {
-      final source = List.generate(21, (line) => '  print($line)  ').join('\n');
-      final item = _tool('builtin.run_code@3', source, '');
-      final copied = <String>[];
-      final messenger = tester.binding.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-        if (call.method == 'Clipboard.setData') {
-          copied.add((call.arguments as Map)['text'] as String);
-        }
-        return null;
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-      );
-      await tester.pumpWidget(
-        _host(
-          MediaQuery(
-            data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
-            child: TimelineToolItemView(item: item),
-          ),
-        ),
-      );
-      expect(find.text('lua'), findsNothing);
-      await tester.tap(find.byType(TimelineActivityRow));
-      await tester.pumpAndSettle();
-      final sourceField = tester.widget<StudioMarkdownCodeField>(
-        find.byType(StudioMarkdownCodeField),
-      );
-      expect(sourceField.code, startsWith('  print(0)'));
-      expect(sourceField.code, endsWith('…'));
-      expect(sourceField.name, 'lua');
-      expect(find.byTooltip(_zh.markdownCopyCode), findsNothing);
-      final renderedCode = tester.widget<RichText>(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is RichText &&
-              widget.text.toPlainText().contains('print(0)'),
-        ),
-      );
-      expect(renderedCode.textScaler.scale(10), 15);
-      expect(find.text('lua'), findsOneWidget);
-      expect(find.textContaining('  print(0)'), findsOneWidget);
-      expect(find.textContaining('  print(20)'), findsNothing);
-      await tester.tap(find.text(_zh.timelineOutcomeShowMore));
-      await tester.pumpAndSettle();
-      expect(find.text(source), findsOneWidget);
-      expect(find.byTooltip(_zh.markdownCopyCode), findsOneWidget);
-      await tester.tap(find.byTooltip(_zh.markdownCopyCode));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(copied, [source]);
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
-      final dialog = find.byType(AlertDialog);
-      final closeLabel = MaterialLocalizations.of(tester.element(dialog))
-          .closeButtonLabel;
-      await tester.tap(find.widgetWithText(TextButton, closeLabel));
-      await tester.pumpAndSettle();
-
-      const shortSource = '  return 7  ';
-      await tester.pumpWidget(
-        _host(
-          TimelineToolItemView(
-            item: _tool('builtin.run_code@3', shortSource, ''),
-            initiallyExpanded: true,
-          ),
-        ),
-      );
-      expect(find.byTooltip(_zh.markdownCopyCode), findsOneWidget);
-      await tester.tap(find.byTooltip(_zh.markdownCopyCode));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(copied, [source, shortSource]);
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
-    },
-  );
-
   testWidgets(
     'terminal commands preserve whitespace and report zero exit code',
     (tester) async {
@@ -436,23 +311,17 @@ void main() {
             item: _tool(
               'builtin.exec@2',
               jsonEncode({'command': command}),
-              '[exit 0]',
-              toolData: const ToolDataArtifactPresent({
-                'stdout': '',
-                'stderr': '',
-                'exitCode': 0,
-              }),
+              '',
+              exitCode: 0,
             ),
             initiallyExpanded: true,
           ),
         ),
       );
       await tester.pumpAndSettle();
-      final sourceField = tester.widget<StudioMarkdownCodeField>(
-        find.byType(StudioMarkdownCodeField),
-      );
-      expect(sourceField.code, command);
-      expect(sourceField.name, 'text');
+      final block = tester.widget<CodeField>(find.byType(CodeField));
+      expect(block.codes, command);
+      expect(block.name, 'plaintext');
       expect(_visible(tester), isNot(contains('程序')));
       expect(_visible(tester), isNot(contains('结果')));
       expect(_visible(tester), contains('退出码 0'));
@@ -469,247 +338,130 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       const stdout = '{"exitCode":0,"stdout":"not a receipt"}\n  literal';
       final item = _tool(
-        'builtin.exec@2',
-        '{"command":"printf a very long command"}',
-        '[exit 7]\n$stdout\n[stderr]\nwarning',
+        'builtin.exec@3',
+        '',
+        '',
         status: 'failed',
-        toolData: const ToolDataArtifactPresent({
-          'stdout': stdout,
-          'stderr': 'warning',
-          'exitCode': 7,
-          'diagnostic': {'detail': 'warning'},
-          'stdoutWasTruncated': true,
-          'stdoutOmittedBytes': 12,
+        exitCode: 7,
+        payload: {
+          'command': 'printf a very long command',
+          'stdoutRef': _resource('out', stdout),
+          'stderrRef': _resource('err', 'warning'),
           'captureStatus': 'partial',
-        }),
-      );
-      await tester.pumpWidget(_host(TimelineToolItemView(item: item)));
-      await tester.pumpAndSettle();
-      expect(find.text('退出码 7'), findsOneWidget);
-      await tester.tap(find.byType(TimelineActivityRow));
-      await tester.pumpAndSettle();
-      final sourceField = tester.widget<StudioMarkdownCodeField>(
-        find.byType(StudioMarkdownCodeField),
-      );
-      expect(sourceField.code, 'printf a very long command');
-      final blocks = tester
-          .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
-          .toList();
-      expect(blocks.map((block) => block.text), [stdout, 'warning']);
-      expect(blocks[0].language, isNull);
-      expect(blocks[1].language, _zh.timelineToolDetailStderr);
-      expect(
-        blocks.map((block) => block.backgroundColor).toSet(),
-        hasLength(2),
-      );
-      expect(blocks[1].borderColor, isNotNull);
-      final outputScrollbar = tester.widget<Scrollbar>(
-        find.descendant(
-          of: find.byWidget(blocks[0]),
-          matching: find.byType(Scrollbar),
-        ),
-      );
-      expect(outputScrollbar.thumbVisibility, isTrue);
-      final outputScroll = outputScrollbar.controller!;
-      final end = outputScroll.position.maxScrollExtent;
-      expect(end, greaterThan(0));
-      outputScroll.jumpTo(end);
-      await tester.pumpAndSettle();
-      expect(outputScroll.offset, end);
-      expect(find.text('warning'), findsOneWidget);
-      expect(_visible(tester), contains(_zh.timelineLspPreviewTruncated('12')));
-      expect(find.text('partial'), findsOneWidget);
-      expect(find.text('退出码 7'), findsOneWidget);
-      expect(find.textContaining('[exit 7]'), findsNothing);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'history deferred artifact replaces the receipt window and survives reopening',
-    (tester) async {
-      final fixture =
-          (jsonDecode(
-            File('test/fixtures/tool_data_rust.json').readAsStringSync(),
-          ) as List).cast<Map<String, Object?>>().singleWhere(
-            (entry) => entry['name'] == 'exec_nonzero',
-          );
-      final output = fixture['output'] as Map<String, Object?>;
-      final data =
-          ((output['outputArtifacts'] as List).single as Map)['toolData'];
-      final artifacts = jsonEncode(output['outputArtifacts']);
-      final item = _historyToolCard(
-        id: 'terminal-history',
-        name: 'exec_command',
-        contract: 'builtin.exec@2',
-        status: 'failed',
-        arguments: jsonEncode({'command': '  fixture\n  second'}),
-        result: output['result'] as String,
-        toolData: data,
-        deferResult: true,
-      );
-      final gate = Completer<BodyWindow>();
-      final reads = <BodyRef>[];
-      await tester.pumpWidget(
-        _host(
-          TimelineFeedContent(
-            identity: item,
-            isActive: () => true,
-            readBodyWindow: (ref, {required offset, required maxBytes}) {
-              reads.add(ref);
-              return ref.bodyKey == 'tool.result'
-                  ? Future.value(_fullWindow(output['result'] as String))
-                  : reads
-                            .where(
-                              (ref) => ref.bodyKey == 'tool.output-artifacts',
-                            )
-                            .length ==
-                        1
-                  ? gate.future
-                  : Future.value(_fullWindow(artifacts));
-            },
-            child: ChatItemView(item: item, initiallyExpanded: true),
-          ),
-        ),
-      );
-      await tester.pump();
-      await tester.pump();
-      expect(_visible(tester), contains('[exit 7]'));
-      gate.complete(_fullWindow(artifacts));
-      await tester.pumpAndSettle();
-      expect(_visible(tester), isNot(contains('[exit 7]')));
-      expect(find.text('hello\n'), findsOneWidget);
-      expect(find.text('failure\n'), findsOneWidget);
-      expect(reads, hasLength(2));
-      await tester.tap(find.byType(TimelineActivityRow).first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byType(TimelineActivityRow).first);
-      await tester.pumpAndSettle();
-      expect(find.text('hello\n'), findsOneWidget);
-      expect(find.text('failure\n'), findsOneWidget);
-      expect(reads, hasLength(4));
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'oversized shell artifacts keep bounded text paging and parse failure visible',
-    (tester) async {
-      const tail = '{"exitCode":0,"stdout":"literal tail"}';
-      final stdout = '${'line\n' * 14000}$tail';
-      final copied = <String>[];
-      final messenger = tester.binding.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-        if (call.method == 'Clipboard.setData') {
-          copied.add((call.arguments as Map)['text'] as String);
-        }
-        return null;
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-      );
-      final data = {'stdout': stdout, 'stderr': '', 'exitCode': 0};
-      final artifacts = jsonEncode([
-        {'toolData': data},
-      ]);
-      final item = _historyToolCard(
-        id: 'large-terminal',
-        name: 'exec_command',
-        contract: 'builtin.exec@2',
-        status: 'succeeded',
-        arguments: '{"command":"large output"}',
-        result: stdout,
-        toolData: data,
-        deferResult: true,
+        },
       );
       final reads = <(String, int)>[];
       await tester.pumpWidget(
         _host(
-          TimelineFeedContent(
-            identity: item,
-            isActive: () => true,
-            readBodyWindow: (ref, {required offset, required maxBytes}) async {
-              expect(maxBytes, 64 * 1024);
-              reads.add((ref.bodyKey, offset));
-              final source = utf8.encode(
-                ref.bodyKey == 'tool.result' ? stdout : artifacts,
-              );
-              final bytes = source.skip(offset).take(maxBytes).toList();
-              return BodyWindow(
-                offset: offset,
-                text: utf8.decode(bytes),
-                totalBytes: source.length,
-                eof: offset + bytes.length == source.length,
-              );
-            },
-            child: ChatItemView(item: item, initiallyExpanded: true),
-          ),
+          _windows(TimelineToolItemView(item: item), {
+            'out': stdout,
+            'err': 'warning',
+          }, reads: reads),
         ),
       );
+      expect(find.text('退出码 7'), findsOneWidget);
+      await tester.tap(find.byType(TimelineActivityRow).first);
       await tester.pumpAndSettle();
-      expect(_visible(tester), contains('超过 64 KiB 解析上限'));
-      expect(find.textContaining('literal tail'), findsNothing);
-      expect(
-        reads,
-        containsAll([('tool.result', 0), ('tool.output-artifacts', 0)]),
-      );
-      final next = find.byKey(
-        StudioDriverKeys.timelineContentNextWindow(
-          'large-terminal',
-          'tool.result',
-        ),
-      );
-      await tester.ensureVisible(next);
-      await tester.tap(next);
+      expect(reads, isEmpty);
+      await _expandResource(tester, _zh.timelineToolDetailStdout);
+      await _expandResource(tester, _zh.timelineToolDetailStderr);
       await tester.pumpAndSettle();
-      expect(reads.where((request) => request.$1 == 'tool.result'), [
-        ('tool.result', 0),
-        ('tool.result', 64 * 1024),
-      ]);
-      expect(next, findsNothing);
-      expect(_visible(tester), contains('超过 64 KiB 解析上限'));
-      expect(find.textContaining(tail), findsNothing);
-
-      final resultWindow = find.byKey(
-        StudioDriverKeys.timelineContentWindow('large-terminal', 'tool.result'),
-      );
-      final showFull = find.descendant(
-        of: resultWindow,
-        matching: find.widgetWithText(TextButton, _zh.timelineOutcomeShowMore),
-      );
-      await tester.ensureVisible(showFull);
-      await tester.pumpAndSettle();
-      await tester.tap(showFull.hitTestable());
-      await tester.pumpAndSettle();
-      final dialog = find.byType(AlertDialog);
-      expect(dialog, findsOneWidget);
-      final secondWindow = stdout.substring(64 * 1024);
-      expect(secondWindow, endsWith(tail));
-      expect(
-        find.descendant(of: dialog, matching: find.text(secondWindow)),
-        findsOneWidget,
-      );
-      final material = MaterialLocalizations.of(tester.element(dialog));
-      await tester.tap(
-        find.descendant(
-          of: dialog,
-          matching: find.widgetWithText(TextButton, material.copyButtonLabel),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(copied, [secondWindow]);
-      await tester.tap(
-        find.descendant(
-          of: dialog,
-          matching: find.widgetWithText(TextButton, material.closeButtonLabel),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(dialog, findsNothing);
-      expect(_visible(tester), contains('超过 64 KiB 解析上限'));
+      expect(reads, [('out', 0), ('err', 0)]);
+      expect(find.text(stdout), findsOneWidget);
+      expect(find.text('warning'), findsOneWidget);
+      expect(find.text('partial'), findsOneWidget);
+      expect(find.text('退出码 7'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'history keeps command preview and reads each published stream on demand',
+    (tester) async {
+      const stdout = 'hello\n';
+      const stderr = 'failure\n';
+      final item = _historyToolCard(
+        id: 'terminal-history',
+        name: 'exec',
+        contract: 'builtin.exec@3',
+        status: 'failed',
+        arguments: '',
+        result: 'compact preview',
+        toolData: null,
+        includeArtifact: false,
+        fields: {
+          'command': '  fixture\n  second',
+          'exitCode': 7,
+          'stdoutRef': _resource('history:stdout', stdout),
+          'stderrRef': _resource('history:stderr', stderr),
+        },
+      );
+      final reads = <(String, int)>[];
+      await tester.pumpWidget(
+        _host(
+          _windows(ChatItemView(item: item, initiallyExpanded: true), {
+            'history:stdout': stdout,
+            'history:stderr': stderr,
+          }, reads: reads),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('compact preview'), findsOneWidget);
+      expect(reads, isEmpty);
+      await _expandResource(tester, _zh.timelineToolDetailStdout);
+      await _expandResource(tester, _zh.timelineToolDetailStderr);
+      await tester.pumpAndSettle();
+      expect(find.text(stdout), findsOneWidget);
+      expect(find.text(stderr), findsOneWidget);
+      expect(reads, [('history:stdout', 0), ('history:stderr', 0)]);
+      expect(find.text('退出码 7'), findsOneWidget);
+    },
+  );
+
+  testWidgets('oversized stdout pages as literal text without JSON decoding', (
+    tester,
+  ) async {
+    const tail = '{"exitCode":0,"stdout":"literal tail"}';
+    final stdout = '${'a' * timelineResourcePageBytes}$tail';
+    final item = _historyToolCard(
+      id: 'large-terminal',
+      name: 'exec',
+      contract: 'builtin.exec@3',
+      status: 'succeeded',
+      arguments: '',
+      result: '',
+      toolData: null,
+      includeArtifact: false,
+      fields: {
+        'command': 'large output',
+        'stdoutRef': _resource('large:stdout', stdout),
+      },
+    );
+    final reads = <(String, int)>[];
+    await tester.pumpWidget(
+      _host(
+        _windows(ChatItemView(item: item, initiallyExpanded: true), {
+          'large:stdout': stdout,
+        }, reads: reads),
+      ),
+    );
+    await _expandResource(tester, _zh.timelineToolDetailStdout);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('literal tail'), findsNothing);
+    expect(reads, [('large:stdout', 0)]);
+    final next = find.byKey(
+      StudioDriverKeys.timelineContentNextWindow('large-terminal', 'stdoutRef'),
+    );
+    await tester.ensureVisible(next);
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(find.text(tail), findsOneWidget);
+    expect(reads, [
+      ('large:stdout', 0),
+      ('large:stdout', timelineResourcePageBytes),
+    ]);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'Lua exec uses its explicit output and diagnostic without compact envelope duplication',
@@ -740,70 +492,69 @@ void main() {
     },
   );
 
-  testWidgets('cold acceptance artifact reports its budget and keeps paging', (
-    tester,
-  ) async {
-    final data = {'messageAccepted': false, 'padding': 'x' * (64 * 1024)};
-    final encoded = jsonEncode([
-      {'toolData': data},
-    ]);
-    final bytes = utf8.encode(encoded);
-    final offsets = <int>[];
-    final item = _historyToolCard(
-      id: 'large-acceptance',
-      name: 'spawn_agent',
-      contract: 'builtin.spawn_agent@1',
-      status: 'cancelled',
-      arguments: '{"taskSummary":"Inspect files","profileId":"reviewer","message":"Check the change"}',
-      result: 'Observed before cancellation.',
-      toolData: data,
-    );
-    await tester.pumpWidget(
-      _host(
-        TimelineFeedContent(
-          identity: Object(),
-          isActive: () => true,
-          readBodyWindow: (reference, {required offset, required maxBytes}) {
-            offsets.add(offset);
-            final window = bytes.skip(offset).take(maxBytes).toList();
-            return Future.value(
-              BodyWindow(
-                offset: offset,
-                bytesBase64: base64Encode(window),
-                totalBytes: bytes.length,
-                eof: offset + window.length == bytes.length,
-              ),
-            );
-          },
-          child: ChatItemView(item: item, initiallyExpanded: true),
+  testWidgets(
+    'archived acceptance JSON pages as data without changing card semantics',
+    (tester) async {
+      final data = {
+        'messageAccepted': false,
+        'padding': 'x' * timelineResourcePageBytes,
+        'tail': 'last',
+      };
+      final encoded = jsonEncode(data);
+      final reads = <(String, int)>[];
+      final item = _historyToolCard(
+        id: 'large-acceptance',
+        name: 'spawn_agent',
+        contract: 'builtin.spawn_agent@1',
+        status: 'succeeded',
+        arguments: '{"taskSummary":"Inspect"}',
+        result: 'Author result',
+        toolData: data,
+      );
+      await tester.pumpWidget(
+        _host(
+          _windows(ChatItemView(item: item, initiallyExpanded: true), {
+            'large-acceptance:toolData': encoded,
+          }, reads: reads),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(_visible(tester), contains('64 KiB'));
-    expect(_visible(tester), contains('结构化数据未显示'));
-    final next = find.byKey(
-      StudioDriverKeys.timelineContentNextWindow(
-        'large-acceptance',
-        'tool.output-artifacts',
-      ),
-    );
-    await tester.ensureVisible(next);
-    await tester.tap(next);
-    await tester.pumpAndSettle();
-    expect(offsets, [0, 64 * 1024]);
-    expect(_visible(tester), contains('64 KiB'));
-    expect(tester.takeException(), isNull);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(reads, isEmpty);
+      expect(_row(tester).isIssue, isFalse);
+      await _expandResource(tester, 'JSON');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('"messageAccepted":false'), findsOneWidget);
+      expect(find.textContaining('"tail":"last"'), findsNothing);
+      final next = find.byKey(
+        StudioDriverKeys.timelineContentNextWindow(
+          'large-acceptance',
+          'toolDataRef',
+        ),
+      );
+      await tester.ensureVisible(next);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(reads, [
+        ('large-acceptance:toolData', 0),
+        ('large-acceptance:toolData', timelineResourcePageBytes),
+      ]);
+      expect(find.textContaining('"tail":"last"'), findsOneWidget);
+      expect(
+        tester
+            .widget<TimelineActivityRow>(find.byType(TimelineActivityRow).first)
+            .isIssue,
+        isFalse,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'cold artifact reloads after a local fold and ignores old reads',
     (tester) async {
       const data = {'value': 'body from the current read'};
-      final encoded = jsonEncode([
-        {'toolData': data},
-      ]);
-      final reads = <Completer<BodyWindow>>[];
+      final encoded = jsonEncode(data);
+      final reads = <Completer<ResourceWindow>>[];
       final item = _historyToolCard(
         id: 'reopened-artifact',
         name: 'unknown_tool',
@@ -815,24 +566,31 @@ void main() {
       );
       await tester.pumpWidget(
         _host(
-          TimelineFeedContent(
-            identity: Object(),
-            isActive: () => true,
-            readBodyWindow: (reference, {required offset, required maxBytes}) {
-              final completion = Completer<BodyWindow>();
-              reads.add(completion);
-              return completion.future;
-            },
+          TimelineResourceScope(
+            reader: (
+              generation: null,
+              identity: Object(),
+              isActive: () => true,
+              readResourceWindow:
+                  (reference, {required offset, required maxBytes}) {
+                    final completion = Completer<ResourceWindow>();
+                    reads.add(completion);
+                    return completion.future;
+                  },
+            ),
             child: ChatItemView(item: item, initiallyExpanded: true),
           ),
         ),
       );
       await tester.pump();
+      expect(reads, isEmpty);
+      await _expandResource(tester, 'JSON');
       expect(reads, hasLength(1));
-      await tester.tap(find.byType(TimelineActivityRow));
+      await tester.tap(find.byType(TimelineActivityRow).first);
       await tester.pumpAndSettle();
-      await tester.tap(find.byType(TimelineActivityRow));
-      await tester.pump();
+      await tester.tap(find.byType(TimelineActivityRow).first);
+      await tester.pumpAndSettle();
+      await _expandResource(tester, 'JSON');
       expect(reads, hasLength(2));
       reads.first.complete(_fullWindow(encoded));
       await tester.pump();
@@ -846,86 +604,46 @@ void main() {
   );
 
   testWidgets(
-    'ChatItemView reads LSP and generic toolData through the feed BodyRef',
+    'LSP and generic inline toolData drive adapters, not archived JSON',
     (tester) async {
-      final cases = [
+      for (final (name, contract, data, visible) in [
         (
-          name: 'lsp_query',
-          contract: 'builtin.lsp_query@1',
-          arguments: '{"operation":"hover","languageId":"dart"}',
-          result: 'author text differs from LSP data',
-          data: {
-            'operation': 'hover',
-            'result': 'semantic result from feed body',
-            'resultCount': 1,
-          },
-          visible: 'semantic result from feed body',
+          'lsp_query',
+          'builtin.lsp_query@1',
+          {'operation': 'hover', 'result': 'semantic result', 'resultCount': 1},
+          'semantic result',
         ),
         (
-          name: 'unknown_tool',
-          contract: 'generic@1',
-          arguments: '{}',
-          result: 'author text differs from generic data',
-          data: {'value': 'generic result from feed body'},
-          visible: 'generic result from feed body',
+          'unknown_tool',
+          'generic@1',
+          {'value': 'generic result'},
+          'generic result',
         ),
         (
-          name: 'spawn_agent',
-          contract: 'builtin.spawn_agent@1',
-          arguments: '{"taskSummary":"Inspect files","profileId":"reviewer","message":"Check the change"}',
-          result: 'success output is intentionally omitted',
-          data: {'messageAccepted': false},
-          visible: '未接纳',
+          'spawn_agent',
+          'builtin.spawn_agent@1',
+          {'messageAccepted': false},
+          '未接纳',
         ),
-      ];
-      for (final scenario in cases) {
-        final encoded = jsonEncode([
-          {'toolData': scenario.data},
-        ]);
+      ]) {
         final item = _historyToolCard(
-          id: scenario.name,
-          name: scenario.name,
-          contract: scenario.contract,
+          id: name,
+          name: name,
+          contract: contract,
           status: 'succeeded',
-          arguments: scenario.arguments,
-          result: scenario.result,
-          toolData: scenario.data,
+          arguments: '{}',
+          result: 'authored result',
+          toolData: null,
+          includeArtifact: false,
+          fields: {'toolData': data},
         );
-        final reads = <BodyRef>[];
         await tester.pumpWidget(
-          _host(
-            TimelineFeedContent(
-              identity: item,
-              isActive: () => true,
-              readBodyWindow:
-                  (reference, {required offset, required maxBytes}) {
-                    reads.add(reference);
-                    final bytes = utf8.encode(encoded);
-                    return Future.value(
-                      BodyWindow(
-                        offset: offset,
-                        text: utf8.decode(
-                          bytes.skip(offset).take(maxBytes).toList(),
-                        ),
-                        totalBytes: bytes.length,
-                        eof: offset + maxBytes >= bytes.length,
-                      ),
-                    );
-                  },
-              child: ChatItemView(item: item, initiallyExpanded: true),
-            ),
-          ),
+          _host(ChatItemView(item: item, initiallyExpanded: true)),
         );
         await tester.pumpAndSettle();
-        expect(reads, hasLength(1));
-        expect(reads.single.bodyKey, 'tool.output-artifacts');
-        if (scenario.contract == 'generic@1') {
-          expect(_visible(tester), contains(scenario.result));
-        }
-        expect(_visible(tester), contains(scenario.visible));
-        if (scenario.contract == 'builtin.spawn_agent@1') {
-          expect(_visible(tester), isNot(contains(scenario.result)));
-        }
+        expect(_visible(tester), contains(visible), reason: name);
+        expect(find.text('JSON'), findsNothing);
+        expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       }
     },
@@ -1028,169 +746,65 @@ void main() {
       final reading = readToolCard(item);
       expect(reading, isA<DecodedToolCard>());
       expect((reading as DecodedToolCard).value.exitCode, 23);
-      expect(reading.value.toolData, isA<ToolDataArtifactPending>());
+      expect(reading.value.toolData, isA<ToolDataArtifactAbsent>());
     },
   );
 
   testWidgets(
-    'acceptance owner ignores incomplete and retired callbacks across local identity generations',
+    'archived JSON ignores a response from a retired resource generation',
     (tester) async {
       const rejected =
-          '[{"toolData":{"accepted":false,"code":"staleRevision","recoveryAction":"Qualified rejection"}}]';
-      final bytes = utf8.encode(rejected);
-      final group = TimelineExpansionIntent();
-      final display = Object();
-      group.setBodyVisible(display, true);
-      TimelineToolDataWindowRead? callback;
-      Widget owner(String reference, String contract, String id) => _host(
-        TimelineGroupBodyIntent(
-          intent: group,
-          child: TimelineToolItemView(
-            item: TimelineToolPresentation(
-              id: id,
-              toolCallId: 'call',
-              name: 'tool',
-              presentationContract: contract,
-              statusString: 'succeeded',
-              arguments: '{"completion":{"reason":"ready","summary":"finished","evidence":[]}}',
-              output: 'authored result text',
-              toolData: const ToolDataArtifactPending(),
-            ),
-            declaredContentIdentity: reference,
-            declaredContentBuilder: (_, onToolDataRead, _) {
-              callback = onToolDataRead;
-              return const [Text('Declared range')];
+          '{"accepted":false,"code":"staleRevision","recoveryAction":"Qualified rejection"}';
+      final requests = <(String, Completer<ResourceWindow>)>[];
+      Widget owner(Object identity, String id) => _host(
+        TimelineResourceScope(
+          reader: (
+            identity: identity,
+            generation: null,
+            isActive: () => true,
+            readResourceWindow: (id, {required offset, required maxBytes}) {
+              final reply = Completer<ResourceWindow>();
+              requests.add((id, reply));
+              return reply.future;
             },
+          ),
+          child: ChatItemView(
+            initiallyExpanded: true,
+            item: _historyToolCard(
+              id: id,
+              name: 'workflow_transition',
+              contract: 'builtin.workflow_transition@1',
+              status: 'succeeded',
+              arguments: '{}',
+              result: 'authored result text',
+              toolData: jsonDecode(rejected),
+            ),
           ),
         ),
       );
-      await tester.pumpWidget(
-        owner('ref-a', 'builtin.workflow_transition@1', 'item-a'),
+      await tester.pumpWidget(owner(Object(), 'first'));
+      await tester.pump();
+      await _expandResource(tester, 'JSON');
+      expect(requests.single.$1, 'first:toolData');
+      await tester.pumpWidget(owner(Object(), 'next'));
+      await tester.pump();
+      await _expandResource(tester, 'JSON');
+      expect(requests.last.$1, 'next:toolData');
+      requests.first.$2.complete(_fullWindow(rejected));
+      await tester.pump();
+      expect(find.textContaining('Qualified rejection'), findsNothing);
+      requests.last.$2.complete(_fullWindow(rejected));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Qualified rejection'), findsOneWidget);
+      expect(
+        tester
+            .widget<TimelineActivityRow>(find.byType(TimelineActivityRow).first)
+            .isIssue,
+        isFalse,
       );
-      await tester.pumpAndSettle();
-      final first = callback!;
-      void deliver(TimelineToolDataWindowRead reader, BodyWindow window) =>
-          reader('tool.output-artifacts', bytes.length, window);
-      for (final window in [
-        BodyWindow(
-          offset: 2,
-          text: rejected,
-          totalBytes: bytes.length + 2,
-          eof: true,
-        ),
-        BodyWindow(
-          offset: 0,
-          text: rejected,
-          totalBytes: bytes.length + 10,
-          eof: false,
-        ),
-      ]) {
-        deliver(first, window);
-        await tester.pumpAndSettle();
-        expect(_row(tester).label, contains('结果待确认'));
-        expect(_row(tester).isIssue, isFalse);
-      }
-      deliver(first, _fullWindow(rejected));
-      await tester.pumpAndSettle();
-      expect(_row(tester).isIssue, isTrue);
-      for (final (ref, contract, id) in [
-        ('ref-b', 'builtin.workflow_transition@1', 'item-a'),
-        ('ref-b', 'builtin.workflow_restart@1', 'item-a'),
-        ('ref-b', 'builtin.workflow_restart@1', 'item-b'),
-      ]) {
-        final previous = callback!;
-        await tester.pumpWidget(owner(ref, contract, id));
-        await tester.pumpAndSettle();
-        expect(_row(tester).label, contains('结果待确认'));
-        deliver(previous, _fullWindow(rejected));
-        await tester.pumpAndSettle();
-        expect(_row(tester).isIssue, isFalse);
-      }
-      final active = callback!;
-      deliver(active, _fullWindow(rejected));
-      await tester.pumpAndSettle();
-      expect(_row(tester).isIssue, isTrue);
-      group.setBodyVisible(display, false);
-      group.setBodyVisible(display, true);
-      await tester.pumpAndSettle();
-      expect(_row(tester).label, contains('结果待确认'));
-      deliver(active, _fullWindow(rejected));
-      await tester.pumpAndSettle();
-      expect(_row(tester).isIssue, isFalse);
-      group.setBodyVisible(display, false);
-      deliver(callback!, _fullWindow(rejected));
-      await tester.pumpAndSettle();
-      expect(_row(tester).isIssue, isFalse);
-      await tester.pumpWidget(const SizedBox.shrink());
-      group.dispose();
       expect(tester.takeException(), isNull);
     },
   );
-
-  testWidgets('structured output waits for the complete artifact body window', (
-    tester,
-  ) async {
-    const artifacts =
-        '[{"toolData":{"taskId":"task:command","exitCode":7,"stdout":"window output\\n","stderr":""}}]';
-    final bytes = utf8.encode(artifacts);
-    TimelineToolDataWindowRead? onToolDataRead;
-    await tester.pumpWidget(
-      _host(
-        TimelineToolItemView(
-          item: TimelineToolPresentation(
-            id: 'deferred-exec',
-            toolCallId: 'deferred-exec-call',
-            name: 'exec_command',
-            presentationContract: 'builtin.exec@2',
-            statusString: 'failed',
-            arguments: '{"command":"fixture"}',
-            output: 'The authored result stays separate from artifact data.',
-            toolData: const ToolDataArtifactPending(),
-          ),
-          declaredContentIdentity: 'artifact-ref',
-          initiallyExpanded: true,
-          declaredContentBuilder: (_, callback, _) {
-            onToolDataRead = callback;
-            return const [SizedBox.shrink()];
-          },
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final split = bytes.length ~/ 2;
-    onToolDataRead!(
-      'tool.output-artifacts',
-      bytes.length,
-      BodyWindow(
-        offset: 0,
-        text: utf8.decode(bytes.sublist(0, split)),
-        totalBytes: bytes.length,
-        eof: false,
-      ),
-    );
-    await tester.pump();
-    expect(_visible(tester), isNot(contains('7')));
-    expect(
-      _visible(tester),
-      contains('The authored result stays separate from artifact data.'),
-    );
-    await tester.tap(find.byType(TimelineActivityRow));
-    await tester.pumpAndSettle();
-    onToolDataRead!(
-      'tool.output-artifacts',
-      bytes.length,
-      BodyWindow(
-        offset: split,
-        text: utf8.decode(bytes.sublist(split)),
-        totalBytes: bytes.length,
-        eof: true,
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(_visible(tester), isNot(contains('window output')));
-    expect(_visible(tester), isNot(contains('task:command')));
-    expect(tester.takeException(), isNull);
-  });
 
   test('tool result JSON remains authored text without explicit toolData', () {
     for (final (contract, complete) in [
@@ -1410,17 +1024,25 @@ return [=[雪\n"quoted"]=]''';
   });
 
   testWidgets(
-    'saved run_code wraps the source and result without changing the text',
+    'saved run_code uses the original code blocks for resource source and output',
     (tester) async {
-      final source = 'return "${List.filled(36, '雪').join()}"\n';
-      final result = List.filled(8, 'saved Lua output').join(' ');
+      final source =
+          'local result = "${'雪' * 36}"\n'
+          'if result then\n  return result\nend\n';
+      const result = '{\n  "status": "saved Lua output"\n}\n';
+      final reads = <(String, int)>[];
       final saved = _historyToolCard(
         id: 'history-lua',
         name: 'run_code',
         contract: 'builtin.run_code@3',
         status: 'succeeded',
-        arguments: source,
-        result: result,
+        arguments: '',
+        result: '',
+        fields: {
+          'language': 'lua',
+          'codeRef': _resource('lua:source', source),
+          'outputRef': _resource('lua:output', result),
+        },
         toolData: null,
         includeArtifact: false,
       );
@@ -1430,29 +1052,185 @@ return [=[雪\n"quoted"]=]''';
           Center(
             child: SizedBox(
               width: 280,
-              child: ChatItemView(item: saved, initiallyExpanded: true),
+              child: _windows(
+                ChatItemView(item: saved, initiallyExpanded: true),
+                {'lua:source': source, 'lua:output': result},
+                reads: reads,
+              ),
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      final sourceField = tester.widget<StudioMarkdownCodeField>(
-        find.byType(StudioMarkdownCodeField),
+      expect(reads, containsAll([('lua:source', 0), ('lua:output', 0)]));
+      expect(reads, hasLength(2));
+      final fields = tester.widgetList<CodeField>(find.byType(CodeField));
+      expect(fields.map((block) => (block.name, block.codes)), [
+        ('lua', source),
+      ]);
+      expect(
+        tester
+            .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
+            .map((block) => block.text),
+        contains(result),
       );
-      expect(sourceField.code, source);
-      expect(sourceField.name, 'lua');
-      final block = find.byWidgetPredicate(
-        (widget) => widget is StudioCodeBlock && widget.text == result,
+      final block = find.byType(CodeField).first;
+      expect(
+        find.descendant(
+          of: block,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is SingleChildScrollView &&
+                widget.scrollDirection == Axis.horizontal,
+          ),
+        ),
+        findsWidgets,
       );
-      expect(block, findsOneWidget);
-      expect(tester.widget<StudioCodeBlock>(block).horizontalScroll, isFalse);
-      final paragraph = find.descendant(
-        of: block,
-        matching: find.byWidgetPredicate(
-          (widget) => widget is RichText && widget.text.toPlainText() == result,
+      final parent = tester.getRect(find.byType(ChatItemView));
+      final rect = tester.getRect(block);
+      expect(rect.left, greaterThanOrEqualTo(parent.left));
+      expect(rect.right, lessThanOrEqualTo(parent.right));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('saved Lua paginates without copying partial pages', (
+    tester,
+  ) async {
+    final prefix = '-- ${'x' * (timelineResourcePageBytes - 4)}\n';
+    const tail = 'return 42\n';
+    final source = '$prefix$tail';
+    final reads = <(String, int)>[];
+    final item = _historyToolCard(
+      id: 'paged-lua',
+      name: 'run_code',
+      contract: 'builtin.run_code@3',
+      status: 'succeeded',
+      arguments: '',
+      result: '',
+      fields: {'codeRef': _resource('source-resource', source)},
+      toolData: null,
+      includeArtifact: false,
+    );
+    await tester.pumpWidget(
+      _host(
+        _windows(ChatItemView(item: item, initiallyExpanded: true), {
+          'source-resource': source,
+        }, reads: reads),
+      ),
+    );
+    await tester.pumpAndSettle();
+    CodeField block() => tester.widget<CodeField>(find.byType(CodeField));
+    expect(reads, [('source-resource', 0)]);
+    expect(block().codes, prefix);
+    expect(block().style.showCopyButton, isFalse);
+    final next = find.byKey(
+      StudioDriverKeys.timelineContentNextWindow('paged-lua', 'codeRef'),
+    );
+    await tester.ensureVisible(next);
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(reads, [
+      ('source-resource', 0),
+      ('source-resource', timelineResourcePageBytes),
+    ]);
+    expect(block().codes, tail);
+    expect(block().style.showCopyButton, isFalse);
+  });
+
+  testWidgets(
+    'saved apply_patch keeps diff rows and split fragments on bounded pages',
+    (tester) async {
+      const prefix =
+          '*** Begin Patch\n'
+          '*** Update File: sample.lua\n'
+          '@@ result\n'
+          '-  before()\n'
+          '+  after()\n'
+          '+';
+      final firstPage =
+          prefix + 'x' * (timelineResourcePageBytes - prefix.length);
+      const splitSuffix = '+ continuation, not an added row\n';
+      const secondPage =
+          '$splitSuffix'
+          '   unchanged()\n'
+          '-  laterBefore()\n'
+          '+  laterAfter()\n'
+          '*** End Patch\n';
+      final patch = firstPage + secondPage;
+      final reads = <(String, int)>[];
+      final saved = _historyToolCard(
+        id: 'history-patch',
+        name: 'apply_patch',
+        contract: 'builtin.apply_patch@1',
+        status: 'succeeded',
+        arguments: '',
+        result: '',
+        fields: {
+          'files': [
+            {
+              'path': 'sample.lua',
+              'op': 'update',
+              'addedLines': 3,
+              'removedLines': 2,
+            },
+          ],
+          'patchRef': _resource('patch:source', patch),
+        },
+        toolData: null,
+        includeArtifact: false,
+      );
+      await tester.pumpWidget(
+        _host(
+          _windows(ChatItemView(item: saved, initiallyExpanded: true), {
+            'patch:source': patch,
+          }, reads: reads),
         ),
       );
-      expect(tester.getSize(paragraph).height, greaterThan(28));
+      await tester.pumpAndSettle();
+      expect(reads, isEmpty);
+      expect(find.byType(TimelinePatchDiffView), findsNothing);
+      await _expandResource(tester, _zh.timelineToolDetailPatch);
+      await tester.pumpAndSettle();
+      expect(reads, [('patch:source', 0)]);
+      Finder diffLine(String text) => find.descendant(
+        of: find.byType(TimelinePatchDiffView),
+        matching: find.textContaining(text, findRichText: true),
+      );
+      expect(diffLine('  before()'), findsWidgets);
+      expect(diffLine('  after()'), findsWidgets);
+      expect(diffLine('laterAfter()'), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is StudioCodeBlock &&
+              widget.text == firstPage.substring(prefix.length - 1),
+        ),
+        findsOneWidget,
+      );
+      final next = find.byKey(
+        StudioDriverKeys.timelineContentNextWindow('history-patch', 'patchRef'),
+      );
+      await tester.ensureVisible(next);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(reads, [
+        ('patch:source', 0),
+        ('patch:source', timelineResourcePageBytes),
+      ]);
+      expect(diffLine('sample.lua'), findsWidgets);
+      expect(diffLine('  unchanged()'), findsWidgets);
+      expect(diffLine('  laterBefore()'), findsWidgets);
+      expect(diffLine('  laterAfter()'), findsWidgets);
+      expect(diffLine('continuation, not an added row'), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is StudioCodeBlock && widget.text == splitSuffix,
+        ),
+        findsOneWidget,
+      );
+      expect(next, findsNothing);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -1514,12 +1292,8 @@ return [=[雪\n"quoted"]=]''';
           statusString: status,
           arguments: '{"command":"failing program"}',
           output: '[exit 7]',
-          toolData: const ToolDataArtifactPresent({
-            'stderr': 'original stderr',
-            'exitCode': 7,
-            'diagnostic': {'detail': 'original diagnostic'},
-          }),
-          error: 'original reason',
+          payload: {'stderrRef': _resource('stderr', 'original stderr')},
+          error: 'original reason: original diagnostic',
           exitCode: 7,
           timedOut: status == 'failed',
           taskId: 'private-task',
@@ -1527,13 +1301,17 @@ return [=[雪\n"quoted"]=]''';
         );
         await tester.pumpWidget(
           _host(
-            TimelineToolItemView(
-              key: ValueKey(status),
-              item: item,
-              initiallyExpanded: true,
+            _windows(
+              TimelineToolItemView(
+                key: ValueKey(status),
+                item: item,
+                initiallyExpanded: true,
+              ),
+              {'stderr': 'original stderr'},
             ),
           ),
         );
+        await _expandResource(tester, _zh.timelineToolDetailStderr);
         await tester.pumpAndSettle();
         final text = _visible(tester);
         expect(text, contains('original reason'), reason: status);
@@ -1621,7 +1399,7 @@ return [=[雪\n"quoted"]=]''';
         reason: contract,
       );
       expect(
-        () => adapter.decodeArtifacts(_zh, ''),
+        () => adapter.decodeOutputArtifacts(_zh, const []),
         returnsNormally,
         reason: contract,
       );
@@ -1919,227 +1697,235 @@ return [=[雪\n"quoted"]=]''';
     );
   });
 
-  test('execution result preserves streams, numeric signal and structured denial instead of its transport envelope', () {
-    final values = timelineToolItemRegistry
-        .lookupExact('builtin.exec@2')!
-        .decodeOutputData(
-          _zh,
-          'authored result text',
-          ToolDataArtifactPresent({
-            'stdout': 'out',
-            'stderr': 'err',
-            'exitCode': 7,
-            'signal': 9,
-            'taskId': 'private',
-            'diagnostic': {'code': 'exec.permission_denied', 'detail': '真实拒绝'},
-          }),
-        );
-    final texts = values
-        .whereType<ToolDetailText>()
-        .map((value) => value.text)
-        .toList();
-    expect(
-      texts,
-      containsAll(['out', 'err', '7', '9', 'exec.permission_denied', '真实拒绝']),
-    );
-    expect(texts, isNot(contains('private')));
-    expect(values.whereType<ToolDetailUnavailable>(), isEmpty);
-  });
-
-  testWidgets('exec shows a PID receipt and renders the later process result', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(220, 750);
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    const pid = 'task:process';
-    final spawned = _tool(
-      'builtin.exec@3',
-      '{"command":"fixture"}',
-      '',
-      toolData: const ToolDataArtifactPresent(pid),
-    );
-    await tester.pumpWidget(_host(TimelineToolItemView(item: spawned)));
-    expect(find.text('fixture').hitTestable(), findsOneWidget);
-    expect(find.text(_zh.promptAccepted).hitTestable(), findsOneWidget);
-    expect(find.textContaining(_zh.timelineToolStateCompleted), findsNothing);
-    expect(find.textContaining('退出码'), findsNothing);
-    expect(find.text(pid), findsNothing);
-    await tester.tap(find.text('fixture').hitTestable());
-    await tester.pumpAndSettle();
-    expect(find.text(pid).hitTestable(), findsOneWidget);
-    expect(find.text(_zh.promptAccepted).hitTestable(), findsOneWidget);
-    expect(find.textContaining(_zh.timelineToolStateCompleted), findsNothing);
-
-    final completed = _tool(
-      'builtin.exec@3',
-      '{"command":"fixture"}',
-      '',
-      status: 'failed',
-      toolData: const ToolDataArtifactPresent({
-        'pid': pid,
-        'domain': 'workspace',
-        'status': 'exited',
-        'code': 7,
-        'signal': null,
-        'stdout': 'captured output',
-        'stderr': 'captured error',
-      }),
-    );
-    await tester.pumpWidget(_host(TimelineToolItemView(item: completed)));
-    await tester.pumpAndSettle();
-    expect(find.textContaining(_zh.timelineToolCommandFailed), findsOneWidget);
-    expect(find.text(_zh.promptAccepted), findsNothing);
-    expect(find.text(pid), findsNothing);
-    expect(
-      find.text(_zh.timelineToolExitCode(7)).hitTestable(),
-      findsOneWidget,
-    );
-    expect(_visible(tester), contains('captured output'));
-    expect(_visible(tester), contains('captured error'));
-  });
-
-  testWidgets('Rust-produced toolData drives exec and terminal result cards', (
-    tester,
-  ) async {
-    final fixture = jsonDecode(
-      File('test/fixtures/tool_data_rust.json').readAsStringSync(),
-    ) as List<Object?>;
-    Map<String, Object?> sample(String name) => fixture
-        .cast<Map<String, Object?>>()
-        .singleWhere((entry) => entry['name'] == name);
-    ToolDataArtifact artifactData(Map<String, Object?> entry) {
-      final output = entry['output'] as Map<String, Object?>;
-      final artifacts = output['outputArtifacts'];
-      return ToolDataArtifact.parseArtifacts(
-        artifacts == null ? const <String>[] : [jsonEncode(artifacts)],
-      );
-    }
-
-    final exec = sample('exec_nonzero');
-    final execOutput = exec['output'] as Map<String, Object?>;
-    final execItem = TimelineToolPresentation(
-      id: 'exec-fixture',
-      toolCallId: 'exec-fixture-call',
-      name: 'exec_command',
-      presentationContract: 'builtin.exec@2',
-      statusString: exec['outcome'] as String,
-      arguments: '{"command":"fixture"}',
-      output: execOutput['result'] as String,
-      toolData: artifactData(exec),
-    );
-    await tester.pumpWidget(
-      _host(TimelineToolItemView(item: execItem, initiallyExpanded: true)),
-    );
-    await tester.pumpAndSettle();
-    final execText = _visible(tester);
-    expect(execText, contains('hello'));
-    expect(execText, contains('failure'));
-    expect(execText, contains('7'));
-    expect(execText, isNot(contains('task:command')));
-    expect(tester.takeException(), isNull);
-
-    final stdin = sample('stdin_terminal');
-    final stdinOutput = stdin['output'] as Map<String, Object?>;
-    final stdinItem = TimelineToolPresentation(
-      id: 'stdin-fixture',
-      toolCallId: 'stdin-fixture-call',
-      name: 'write_stdin',
-      presentationContract: 'builtin.write_stdin@1',
-      statusString: stdin['outcome'] as String,
-      arguments: '{"chars":"continue"}',
-      output: stdinOutput['result'] as String,
-      toolData: artifactData(stdin),
-    );
-    await tester.pumpWidget(
-      _host(TimelineToolItemView(item: stdinItem, initiallyExpanded: true)),
-    );
-    await tester.pumpAndSettle();
-    expect(_visible(tester), contains('Target is terminal.'));
-    expect(
-      timelineToolItemRegistry.resolveForPresentation(stdinItem).id,
-      'builtin.write_stdin@1',
-    );
-    expect(_visible(tester), contains('notSent'));
-    expect(tester.takeException(), isNull);
-
-    final cancelledData = artifactData(sample('exec_nonzero'));
-    for (final status in ['cancelled', 'interrupted']) {
-      final item = TimelineToolPresentation(
-        id: 'exec-$status',
-        toolCallId: 'exec-$status-call',
-        name: 'exec_command',
-        presentationContract: 'builtin.exec@2',
-        statusString: status,
-        arguments: '{"command":"fixture"}',
-        output: 'Observed terminal text body',
-        error: 'The operator stopped execution',
-        toolData: cancelledData,
+  testWidgets(
+    'structured exec diagnostics keep numeric signal and denial separate from streams',
+    (tester) async {
+      final item = _tool(
+        'builtin.exec@3',
+        '',
+        '',
+        status: 'denied',
+        exitCode: 7,
+        payload: {
+          'command': 'fixture',
+          'stdoutRef': _resource('out', 'out'),
+          'stderrRef': _resource('err', 'err'),
+          'signal': 9,
+        },
+        toolData: const ToolDataArtifactPresent({
+          'diagnostic': {'code': 'exec.permission_denied', 'detail': '真实拒绝'},
+          'taskId': 'private',
+        }),
       );
       await tester.pumpWidget(
-        _host(TimelineToolItemView(item: item, initiallyExpanded: true)),
+        _host(
+          _windows(TimelineToolItemView(item: item, initiallyExpanded: true), {
+            'out': 'out',
+            'err': 'err',
+          }),
+        ),
       );
+      await _expandResource(tester, _zh.timelineToolDetailStdout);
+      await _expandResource(tester, _zh.timelineToolDetailStderr);
       await tester.pumpAndSettle();
-      final visible = _visible(tester);
-      expect(visible, contains('hello'));
-      expect(visible, contains('Observed terminal text body'));
-      expect(visible, contains('The operator stopped execution'));
+      expect(_visible(tester), contains('退出码 7'));
+      for (final text in [
+        '9',
+        'out',
+        'err',
+        'exec.permission_denied',
+        '真实拒绝',
+      ]) {
+        expect(find.text(text), findsOneWidget);
+      }
+      expect(_visible(tester), isNot(contains('private')));
+    },
+  );
+
+  testWidgets(
+    'exec starts in background and renders the later process result',
+    (tester) async {
+      final spawned = _tool(
+        'builtin.exec@3',
+        '',
+        '',
+        status: 'backgroundStarted',
+        payload: {'command': 'fixture'},
+      );
+      await tester.pumpWidget(_host(TimelineToolItemView(item: spawned)));
       expect(
         _row(tester).label,
-        contains(status == 'cancelled' ? '已取消' : '已停止'),
+        contains(_zh.timelineToolStateBackgroundStarted),
       );
-      expect(
-        item.outcome,
-        status == 'cancelled'
-            ? TimelineToolOutcome.cancelled
-            : TimelineToolOutcome.interrupted,
+      expect(_visible(tester), isNot(contains('退出码')));
+      final completed = _tool(
+        'builtin.exec@3',
+        '',
+        '',
+        status: 'failed',
+        exitCode: 7,
+        payload: {
+          'command': 'fixture',
+          'stdoutRef': _resource('out', 'captured output'),
+          'stderrRef': _resource('err', 'captured error'),
+        },
       );
+      await tester.pumpWidget(
+        _host(
+          _windows(TimelineToolItemView(item: completed), {
+            'out': 'captured output',
+            'err': 'captured error',
+          }),
+        ),
+      );
+      await tester.tap(find.byType(TimelineActivityRow).first);
+      await tester.pumpAndSettle();
+      await _expandResource(tester, _zh.timelineToolDetailStdout);
+      await _expandResource(tester, _zh.timelineToolDetailStderr);
+      await tester.pumpAndSettle();
+      expect(_visible(tester), contains('退出码 7'));
+      expect(find.text('captured output'), findsOneWidget);
+      expect(find.text('captured error'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Rust tool fixtures preserve compact text and the stdin and generic adapters',
+    (tester) async {
+      final fixture = jsonDecode(
+        File('test/fixtures/tool_data_rust.json').readAsStringSync(),
+      ) as List<Object?>;
+      Map<String, Object?> sample(String name) => fixture
+          .cast<Map<String, Object?>>()
+          .singleWhere((entry) => entry['name'] == name);
+      ToolDataArtifact artifactData(Map<String, Object?> entry) {
+        final output = entry['output'] as Map<String, Object?>;
+        final artifacts = output['outputArtifacts'];
+        if (artifacts case [{'toolData': final value}]) {
+          return ToolDataArtifactPresent(value);
+        }
+        return const ToolDataArtifactAbsent();
+      }
+
+      final exec = sample('exec_nonzero');
+      final execOutput = exec['output'] as Map<String, Object?>;
+      final execItem = TimelineToolPresentation(
+        id: 'exec-fixture',
+        toolCallId: 'exec-fixture-call',
+        name: 'exec_command',
+        presentationContract: 'builtin.exec@2',
+        statusString: exec['outcome'] as String,
+        arguments: '{"command":"fixture"}',
+        output: execOutput['result'] as String,
+        exitCode: 7,
+      );
+      await tester.pumpWidget(
+        _host(TimelineToolItemView(item: execItem, initiallyExpanded: true)),
+      );
+      await tester.pumpAndSettle();
+      final execText = _visible(tester);
+      expect(execText, contains(execOutput['result'] as String));
+      expect(execText, contains('7'));
+      expect(execText, isNot(contains('task:command')));
       expect(tester.takeException(), isNull);
-    }
 
-    final generic = timelineToolItemRegistry.lookupExact('generic@1')!;
-    final nullCase = sample('null');
-    final emptyArray = sample('empty_array');
-    final emptyObject = sample('empty_object');
-    final textCase = sample('text');
-    List<String> visibleData(Map<String, Object?> entry) {
-      final result =
-          (entry['output'] as Map<String, Object?>)['result'] as String;
-      return generic
-          .decodeOutputData(_zh, result, artifactData(entry))
-          .whereType<ToolDetailText>()
-          .map((value) => value.text)
-          .toList();
-    }
+      final stdin = sample('stdin_terminal');
+      final stdinOutput = stdin['output'] as Map<String, Object?>;
+      final stdinItem = TimelineToolPresentation(
+        id: 'stdin-fixture',
+        toolCallId: 'stdin-fixture-call',
+        name: 'write_stdin',
+        presentationContract: 'builtin.write_stdin@1',
+        statusString: stdin['outcome'] as String,
+        arguments: '{"chars":"continue"}',
+        output: stdinOutput['result'] as String,
+        toolData: artifactData(stdin),
+      );
+      await tester.pumpWidget(
+        _host(TimelineToolItemView(item: stdinItem, initiallyExpanded: true)),
+      );
+      await tester.pumpAndSettle();
+      expect(_visible(tester), contains('Target is terminal.'));
+      expect(
+        timelineToolItemRegistry.resolveForPresentation(stdinItem).id,
+        'builtin.write_stdin@1',
+      );
+      expect(_visible(tester), contains('notSent'));
+      expect(tester.takeException(), isNull);
 
-    final absentText =
-        (sample('absent')['output'] as Map<String, Object?>)['result']
-            as String;
-    final absent = generic.decodeOutput(_zh, absentText);
-    expect(visibleData(nullCase), ['null']);
-    expect(visibleData(emptyArray), ['[]']);
-    expect(visibleData(emptyObject), ['{}']);
-    expect(visibleData(textCase), ['{"only":"text"}']);
-    expect(absent.whereType<ToolDetailText>().map((value) => value.text), [
-      '{"pretend":"data"}',
-    ]);
-  });
+      for (final status in ['cancelled', 'interrupted']) {
+        final item = TimelineToolPresentation(
+          id: 'exec-$status',
+          toolCallId: 'exec-$status-call',
+          name: 'exec_command',
+          presentationContract: 'builtin.exec@2',
+          statusString: status,
+          arguments: '{"command":"fixture"}',
+          output: 'Observed terminal text body',
+          error: 'The operator stopped execution',
+        );
+        await tester.pumpWidget(
+          _host(TimelineToolItemView(item: item, initiallyExpanded: true)),
+        );
+        await tester.pumpAndSettle();
+        final visible = _visible(tester);
+        expect(visible, contains('Observed terminal text body'));
+        expect(visible, contains('The operator stopped execution'));
+        expect(
+          _row(tester).label,
+          contains(status == 'cancelled' ? '已取消' : '已停止'),
+        );
+        expect(
+          item.outcome,
+          status == 'cancelled'
+              ? TimelineToolOutcome.cancelled
+              : TimelineToolOutcome.interrupted,
+        );
+        expect(tester.takeException(), isNull);
+      }
+
+      final generic = timelineToolItemRegistry.lookupExact('generic@1')!;
+      final nullCase = sample('null');
+      final emptyArray = sample('empty_array');
+      final emptyObject = sample('empty_object');
+      final textCase = sample('text');
+      List<String> visibleData(Map<String, Object?> entry) {
+        final result =
+            (entry['output'] as Map<String, Object?>)['result'] as String;
+        return generic
+            .decodeOutputData(_zh, result, artifactData(entry))
+            .whereType<ToolDetailText>()
+            .map((value) => value.text)
+            .toList();
+      }
+
+      final absentText =
+          (sample('absent')['output'] as Map<String, Object?>)['result']
+              as String;
+      final absent = generic.decodeOutput(_zh, absentText);
+      expect(visibleData(nullCase), ['null']);
+      expect(visibleData(emptyArray), ['[]']);
+      expect(visibleData(emptyObject), ['{}']);
+      expect(visibleData(textCase), ['{"only":"text"}']);
+      expect(absent.whereType<ToolDetailText>().map((value) => value.text), [
+        '{"pretend":"data"}',
+      ]);
+    },
+  );
 
   testWidgets('run_code renders Lua source and ACP retains its own display', (
     tester,
   ) async {
-    const firstLine = 'local out = proc.wait(tools.exec{command="ls"})';
-    const source = '$firstLine\nreturn out.stdout';
     final runCodeItem = TimelineToolPresentation(
       id: 'run-code-1',
       toolCallId: 'call-run-code-1',
       name: 'run_code',
       presentationContract: 'builtin.run_code@3',
       statusString: 'succeeded',
-      arguments: source,
-      output: 'notes.txt\n',
+      arguments:
+          'local out = proc.wait(tools.exec{command="ls"})\nreturn out.stdout',
+      output: '',
+      livePreview: 'notes.txt\n',
     );
     expect(
       timelineToolItemRegistry
@@ -2183,12 +1969,13 @@ return [=[雪\n"quoted"]=]''';
     final acpCodeHistory = TimelineToolPresentation(
       id: 'acp-run-code-history',
       toolCallId: 'call-acp-lua',
-      name: 'anywork_run_code',
-      acpHostToolName: 'anywork_run_code',
+      name: 'mcp_anywork_anywork_run_code',
       presentationContract: 'acp.tool.execute',
       statusString: 'succeeded',
-      arguments: 'return "from-acp-lua"',
-      acpProgram: (ownerObservation: true, source: 'return "from-acp-lua"'),
+      arguments: jsonEncode({
+        'code': 'return "from-acp-lua"',
+        'args': {'env': 'prod'},
+      }),
       output: jsonEncode({'output': 'from-acp-lua', 'error': null}),
     );
     final acpLegacyRemoved = TimelineToolPresentation(
@@ -2217,10 +2004,7 @@ return [=[雪\n"quoted"]=]''';
       _host(
         Column(
           children: [
-            TimelineToolItemView(
-              key: const ValueKey("native-lua"),
-              item: runCodeItem,
-            ),
+            TimelineToolItemView(item: runCodeItem, initiallyExpanded: true),
             TimelineToolItemView(item: acpCodeHistory, initiallyExpanded: true),
           ],
         ),
@@ -2228,65 +2012,13 @@ return [=[雪\n"quoted"]=]''';
     );
     await tester.pumpAndSettle();
 
-    final native = find.byKey(const ValueKey('native-lua'));
-    Finder inNative(Finder matching) =>
-        find.descendant(of: native, matching: matching);
-    final title = inNative(find.text(_zh.timelineToolNameRunCode));
-    final state = inNative(find.text(_zh.timelineToolStateCompleted));
-    expect(title, findsOneWidget);
-    expect(state, findsOneWidget);
-    expect(
-      tester.getTopLeft(state).dx,
-      greaterThan(tester.getTopLeft(title).dx),
-    );
-    expect(tester.getCenter(state).dy, closeTo(tester.getCenter(title).dy, 2));
-    expect(find.textContaining(firstLine), findsNothing);
-    await tester.tap(title);
-    await tester.pumpAndSettle();
-    expect(title, findsOneWidget);
-    expect(state, findsOneWidget);
-    expect(find.textContaining(firstLine), findsOneWidget);
-    expect(find.text(source), findsOneWidget);
-    expect(find.text(_zh.timelineToolNameRunCode), findsNWidgets(2));
-    expect(find.text(_zh.timelineToolStateCompleted), findsNWidgets(2));
-
     expect(find.text('lua'), findsNWidgets(2));
+    expect(find.text('参数'), findsOneWidget);
     expect(find.textContaining('notes.txt'), findsOneWidget);
     expect(find.textContaining('from-acp-lua'), findsWidgets);
     expect(find.textContaining('nestedCallIds'), findsNothing);
     expect(find.textContaining('modelOutputBytes'), findsNothing);
-    expect(find.text(acpCodeHistory.output), findsOneWidget);
-
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(220, 720);
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(
-      _host(
-        TimelineToolItemView(
-          item: _tool(
-            'builtin.run_code@3',
-            source,
-            '',
-            name: 'run_code',
-            toolData: const ToolDataArtifactPresent({
-              'id': 'task:accepted-program',
-              'status': 'queued',
-            }),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text(_zh.promptAccepted).hitTestable(), findsOneWidget);
-    expect(find.text(_zh.timelineToolStateCompleted), findsNothing);
-    expect(find.textContaining(firstLine), findsNothing);
-    await tester.tap(find.text(_zh.timelineToolNameRunCode));
-    await tester.pumpAndSettle();
-    expect(find.text(_zh.promptAccepted).hitTestable(), findsOneWidget);
-    expect(find.text(_zh.timelineToolStateCompleted), findsNothing);
-    expect(find.textContaining(firstLine), findsOneWidget);
-    expect(find.textContaining('task:accepted-program'), findsOneWidget);
+    expect(find.textContaining('"error":null'), findsNothing);
   });
 
   testWidgets(
@@ -2361,9 +2093,11 @@ return [=[雪\n"quoted"]=]''';
         statusString: 'succeeded',
         arguments: '{"search_query":[{"q":"semantic query"}]}',
         output: 'A source (https://example.com)\nUseful result',
-        outputArtifacts: const [
-          '{"url":"https://source.example","taskId":"private"}',
-        ],
+        payload: const {
+          'outputArtifacts': [
+            {'url': 'https://source.example', 'taskId': 'private'},
+          ],
+        },
       );
       await tester.pumpWidget(
         _host(TimelineToolItemView(item: tool, initiallyExpanded: true)),
@@ -2655,8 +2389,6 @@ return [=[雪\n"quoted"]=]''';
       if (spec.kind == 'edit') {
         expect(row.meta, '${spec.zh} · 失败');
         expect(row.isIssue, isTrue);
-      } else if (spec.kind == 'execute') {
-        expect(find.text(_zh.timelineToolStateCompleted), findsOneWidget);
       } else {
         expect(row.meta, spec.zh);
       }
@@ -2678,40 +2410,7 @@ return [=[雪\n"quoted"]=]''';
           ),
         ),
       );
-      if (spec.kind == 'execute') {
-        expect(find.byIcon(spec.icon), findsOneWidget);
-        expect(find.text(_en.timelineToolStateCompleted), findsOneWidget);
-        await tester.tap(find.text('Peer execute'));
-        await tester.pumpAndSettle();
-        expect(find.text('plain peer input'), findsOneWidget);
-        expect(find.text('plain peer output'), findsOneWidget);
-      } else {
-        expect(_row(tester).meta, spec.en);
-      }
-    }
-
-    for (final (status, display) in [
-      ('pending', _zh.timelineToolStateQueued),
-      ('running', _zh.timelineToolStateRunning),
-      ('failed', _zh.toolStatusFailed),
-      ('unknown', null),
-    ]) {
-      await tester.pumpWidget(
-        _host(
-          TimelineToolItemView(
-            item: _tool('acp.tool.execute', '', '', status: status, name: ''),
-          ),
-        ),
-      );
-      expect(find.text(_zh.acpToolKindExecute), findsOneWidget, reason: status);
-      expect(find.text(_zh.timelineToolStateCompleted), findsNothing);
-      if (display != null) {
-        expect(find.text(display), findsOneWidget, reason: status);
-      } else {
-        expect(find.text(_zh.timelineToolStateQueued), findsNothing);
-        expect(find.text(_zh.timelineToolStateRunning), findsNothing);
-        expect(find.text(_zh.toolStatusFailed), findsNothing);
-      }
+      expect(_row(tester).meta, spec.en);
     }
 
     expect(
@@ -2805,9 +2504,7 @@ return [=[雪\n"quoted"]=]''';
                   {
                     'payloadJson': jsonEncode({
                       'data': {'summary': '已完成日志核对'},
-                      'bodies': [
-                        {'inlineText': '共检查 4 个文件'},
-                      ],
+                      'text': '共检查 4 个文件',
                     }),
                   },
                 ],
@@ -2883,7 +2580,9 @@ return [=[雪\n"quoted"]=]''';
       );
       await tester.pumpAndSettle();
       expect(_row(tester).label, '已评估子智能体 rust-worker · 全部契约与单测通过');
-      expect(_visible(tester), contains('5/5 · 5/5'));
+      expect(_visible(tester), contains(_zh.modelDetailQuality));
+      expect(_visible(tester), contains(_zh.modelDetailInstructionFollowing));
+      expect(_visible(tester), contains('5/5'));
     },
   );
 

@@ -4,6 +4,7 @@ pub mod agent;
 
 use agent::{
     BridgeAgentKey, BridgeStatisticsEvidence, BridgeStatisticsSource, BridgeStatisticsUnit,
+    BridgeUsageCounters,
 };
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +97,7 @@ pub struct BridgeStatisticsSample {
     pub evidence: BridgeStatisticsEvidence,
     pub unit: Option<BridgeStatisticsUnit>,
     pub call_count: Option<u64>,
+    pub usage: Option<BridgeUsageCounters>,
     pub first_output_source: BridgeFirstOutputSource,
     pub usage_status: BridgeUsageReportStatus,
     pub ttft_availability: BridgeMetricAvailability,

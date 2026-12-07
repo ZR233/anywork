@@ -3,6 +3,19 @@
 Profiles select child Agent behavior and backend. Work modes define the root
 Thread's workflow. They are separate file types, not interchangeable role settings.
 
+Built-in root roles own user communication, architecture, delegation and the final
+delivery decision. Concrete engineering work, including small changes, is delegated.
+Native and ACP roots share these semantics; backend-specific instructions only adapt
+the tool, channel and runtime contracts. Implementers default to quick scoped static
+or compile checks and necessary critical-logic black-box tests. Once the whole change
+is stable, an independent reviewer performs change-related tests and, where feasible
+and useful, hands-on checks. This does not disable CI or override explicit user requests.
+
+In automatic delegation, roles do not prescribe model tiers. Use the current catalog
+and `subagent-workflow`; simple exploration should compare suitable lightweight models,
+with concrete reasons for a more expensive model or higher effort. Existing child
+routes remain frozen. These defaults do not require a new configuration key.
+
 ## User Agent Profiles
 
 Store each UTF-8 TOML file at `<studio-home>/agents/<profile-id>.toml`.

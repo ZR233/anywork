@@ -11,7 +11,7 @@ use super::BillingKind;
 use crate::model::{AgentTaskCategory, ModelContextResolution, ModelPricingDto, ModelTypeSupport};
 
 /// Account/模型目录跨产品传输协议版本。
-pub const ACCOUNT_CATALOG_SCHEMA_VERSION: u32 = 19;
+pub const ACCOUNT_CATALOG_SCHEMA_VERSION: u32 = 20;
 
 /// 无敏感信息、可供 Web 与桌面端直接渲染的账号模板目录快照。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
@@ -36,6 +36,8 @@ pub struct AccountTemplateDescriptor {
     /// 模板默认的厂商协议选择；与 `ProtocolId` 的 wire 值一致，不从模板 ID/URL 推断。
     pub protocol: String,
     pub default_billing_kind: BillingKind,
+    #[schema(schema_with = billing_policy_schema)]
+    pub default_billing_policy: crate::model::BillingPolicy,
     pub supports_model_discovery: bool,
     /// None means this catalog publisher does not provide runtime usage-query capability.
     pub supports_usage_query: Option<bool>,
@@ -124,17 +126,29 @@ pub struct ModelDescriptor {
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
     pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_context_window: Option<u64>,
     pub context: ModelContextResolution,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
     pub transport: ModelTransportDescriptor,
     pub capabilities: ModelCapabilitiesDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<ModelReasoningDescriptor>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_tiers: Option<ModelServiceTierParameterDescriptor>,
-    pub pricing: Option<ModelPricingDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standard_pricing: Option<ModelPricingDto>,
+    #[schemars(with = "serde_json::Value")]
+    #[schema(schema_with = billing_policy_schema)]
+    pub billing_policy: crate::model::BillingPolicy,
+    pub billing_policy_explicit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_pricing: Option<ModelPricingDto>,
 }
 
 const fn enabled_by_default() -> bool {
@@ -324,4 +338,99 @@ pub struct ModelReasoningDescriptor {
     pub label: String,
     pub default: Option<String>,
     pub candidates: Vec<String>,
+}
+
+/// OpenAPI-only view of the canonical serde policy. The policy itself belongs to
+/// the model types crate and does not use the HTTP schema types as wire DTOs.
+fn billing_policy_schema() -> utoipa::openapi::schema::Schema {
+    use serde_json::{Value, json};
+
+    fn object(properties: Value, required: &[&str]) -> Value {
+        json!({"type": "object", "properties": properties, "required": required})
+    }
+
+    fn variant(kind: &str, field: Option<(&str, Value)>) -> Value {
+        let mut properties = json!({"kind": {"type": "string", "enum": [kind]}});
+        let mut required = vec!["kind"];
+        if let Some((name, schema)) = field {
+            properties[name] = schema;
+            required.push(name);
+        }
+        object(properties, &required)
+    }
+
+    let text = json!({"type": "string"});
+    let optional_text = json!({"type": ["string", "null"]});
+    let unsigned = json!({"type": "integer", "minimum": 0});
+    let decimal = json!({"type": "string", "pattern": "^(0|[1-9][0-9]*)([.][0-9]*[1-9])?$"});
+    let tier = object(
+        json!({
+            "serviceTier": optional_text,
+            "inputFrom": unsigned,
+            "inputUntil": {"type": ["integer", "null"], "minimum": 0},
+            "outputFrom": unsigned,
+            "outputUntil": {"type": ["integer", "null"], "minimum": 0},
+            "inputPerMtok": decimal,
+            "outputPerMtok": decimal,
+            "cacheReadPerMtok": {"anyOf": [decimal, {"type": "null"}]},
+            "cacheWritePerMtok": {"anyOf": [decimal, {"type": "null"}]}
+        }),
+        &["inputFrom", "outputFrom", "inputPerMtok", "outputPerMtok"],
+    );
+    let window = object(
+        json!({"startMinute": unsigned, "endMinute": unsigned}),
+        &["startMinute", "endMinute"],
+    );
+    let adjustment = object(
+        json!({
+            "utcOffsetMinutes": {"type": "integer"},
+            "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 7}},
+            "windows": {"type": "array", "items": window},
+            "multiplier": decimal
+        }),
+        &["utcOffsetMinutes", "weekdays", "windows", "multiplier"],
+    );
+    let rates = object(
+        json!({
+            "kind": {"type": "string", "enum": ["rates"]},
+            "currency": text,
+            "tiers": {"type": "array", "items": tier},
+            "weeklyAdjustment": {"anyOf": [adjustment, {"type": "null"}]}
+        }),
+        &["kind", "currency", "tiers"],
+    );
+    let source = object(
+        json!({
+            "kind": {"type": "string", "enum": ["official", "accountConfiguration", "providerDiscovery", "accountContract"]},
+            "reference": text,
+            "verifiedAt": {"type": "integer"},
+            "serviceTier": optional_text,
+            "version": optional_text
+        }),
+        &["kind", "reference", "verifiedAt"],
+    );
+    let custom = object(
+        json!({
+            "pricing": {"oneOf": [variant("unknown", None), rates]},
+            "source": source
+        }),
+        &["pricing", "source"],
+    );
+    let tariff = json!({"oneOf": [
+        variant("standard", None),
+        variant("custom", Some(("value", custom))),
+        variant("unknown", None)
+    ]});
+    let overage = json!({"oneOf": [
+        variant("included", None),
+        variant("metered", Some(("value", tariff.clone()))),
+        variant("unknown", None)
+    ]});
+    serde_json::from_value(json!({"oneOf": [
+        variant("metered", Some(("tariff", tariff))),
+        variant("subscription", Some(("overage", overage))),
+        variant("noCharge", None),
+        variant("unknown", None)
+    ]}))
+    .expect("static billing policy OpenAPI schema")
 }

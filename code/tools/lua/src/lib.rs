@@ -1,15 +1,18 @@
 //! Bounded Lua orchestration. Hosts retain all tool admission and side-effect ownership.
+mod diagnostic;
 mod forwarding;
 mod input;
 mod process;
 #[cfg(test)]
 mod tests;
 
+pub use diagnostic::ProgramDiagnostic;
 pub use input::{DEFAULT_WAKE_INTERVAL_MS, ExecInput, ValidatedRunCodeInput};
 pub use process::{ProcessCall, ProcessError, ProcessOutput, ReadEncoding};
 
 use forwarding::Forwarding;
 use futures::{StreamExt, stream::FuturesUnordered};
+use input::{InputSource, RAW_ARGUMENT_EXAMPLE};
 use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, StdLib, Value, VmState};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -34,6 +37,16 @@ const COMMAND_EXAMPLE: &str =
 const HOOK_INSTRUCTIONS: u32 = 10_000;
 const MAX_INSTRUCTION_HOOKS: usize = 10_000;
 
+#[derive(Debug, thiserror::Error)]
+enum ExecutionStop {
+    #[error("Lua execution cancelled")]
+    Cancelled,
+    #[error("Lua execution timed out")]
+    Deadline,
+    #[error("Lua instruction budget exhausted")]
+    InstructionBudget,
+}
+
 struct AdmissionPause(Arc<AtomicUsize>);
 impl AdmissionPause {
     fn new(admission: &Arc<AtomicUsize>) -> Self {
@@ -47,20 +60,15 @@ impl Drop for AdmissionPause {
     }
 }
 
-async fn invoke_function(index: usize, function: Function) -> (usize, mlua::Result<Value>) {
-    (index, function.call_async::<Value>(()).await)
+async fn invoke_function(
+    protected: Function,
+    index: usize,
+    function: Function,
+) -> (usize, mlua::Result<Value>) {
+    (index, diagnostic::invoke(&protected, function).await)
 }
 
-/// Wire and Lua conversion contract for a nested host tool binding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BindingKind {
-    /// Standard JSON-input tool exposed on `tools.<name>(args)` using Lua value <-> JSON conversion.
-    JsonValue,
-    /// Raw UTF-8 text-input tool exposed on `tools.<name>(text)` returning structured program values.
-    Text,
-    /// External MCP tool exposed via `mcp.call(name, json_text) -> json_text | nil` with raw UTF-8 JSON strings.
-    McpJson,
-}
+pub use pl_agent_tool::BindingKind;
 
 #[derive(Debug, Clone)]
 pub struct Binding {
@@ -72,17 +80,15 @@ pub struct Binding {
 /// A failed tool can carry its already-observed result without becoming successful.
 #[derive(Debug, Clone, Serialize)]
 pub struct CallFailure {
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub code: Option<&'static str>,
+    #[serde(flatten)]
+    pub diagnostic: pl_agent_tool::ToolDiagnostic,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<serde_json::Value>,
 }
 impl From<String> for CallFailure {
     fn from(message: String) -> Self {
         Self {
-            message,
-            code: None,
+            diagnostic: pl_agent_tool::ToolDiagnostic::new("execution_failed", message),
             output: None,
         }
     }
@@ -96,16 +102,14 @@ impl From<&str> for CallFailure {
 /// A capability scoped to a single program. The host authorizes and retains every call.
 pub trait ToolHost: Send + Sync + 'static {
     fn bindings(&self) -> Vec<Binding>;
+
     fn call(
         &self,
         name: String,
         arguments: String,
     ) -> impl Future<Output = Result<Option<serde_json::Value>, CallFailure>> + Send;
 
-    /// Optionally observes the latest bounded tail of accepted prints while Lua is running.
-    ///
-    /// Use a channel initialized with empty text and copy the shared value out of the receiver
-    /// before awaiting. Publication never waits for the host to deliver a preview.
+    /// Publishes accepted print output without waiting for a host observer.
     fn output_preview(&self) -> Option<watch::Sender<Arc<str>>> {
         None
     }
@@ -131,6 +135,49 @@ fn lua_error_value(lua: &Lua, error: &impl Serialize) -> mlua::Result<Value> {
     Ok(value)
 }
 
+fn lua_to_json(value: Value, raw: bool) -> mlua::Result<serde_json::Value> {
+    pl_agent_tool::typed::decode_with_path(mlua::serde::Deserializer::new(value))
+        .map_err(|(path, source)| diagnostic::json_conversion_error(path, source, raw))
+}
+
+/// Convert JSON values without routing numbers through serde_json's arbitrary-precision
+/// private map representation.
+pub(crate) fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
+    match value {
+        serde_json::Value::Null => Ok(lua.null()),
+        serde_json::Value::Bool(value) => Ok(Value::Boolean(*value)),
+        serde_json::Value::String(value) => Ok(Value::String(lua.create_string(value)?)),
+        serde_json::Value::Number(value) => {
+            if let Some(value) = value.as_i64() {
+                Ok(Value::Integer(value))
+            } else if let Some(value) = value.as_u64().filter(|value| *value <= i64::MAX as u64) {
+                Ok(Value::Integer(value as i64))
+            } else if let Some(value) = value.as_f64() {
+                Ok(Value::Number(value))
+            } else {
+                Err(mlua::Error::external(
+                    "JSON number is outside Lua's numeric range",
+                ))
+            }
+        }
+        serde_json::Value::Array(values) => {
+            let table = lua.create_table_with_capacity(values.len(), 0)?;
+            table.set_metatable(Some(lua.array_metatable()))?;
+            for (index, value) in values.iter().enumerate() {
+                table.raw_set(index + 1, json_to_lua(lua, value)?)?;
+            }
+            Ok(Value::Table(table))
+        }
+        serde_json::Value::Object(values) => {
+            let table = lua.create_table_with_capacity(0, values.len())?;
+            for (key, value) in values {
+                table.raw_set(key.as_str(), json_to_lua(lua, value)?)?;
+            }
+            Ok(Value::Table(table))
+        }
+    }
+}
+
 fn set_error_metatable(lua: &Lua, table: &mlua::Table) -> mlua::Result<()> {
     let meta = lua.create_table()?;
     meta.set(
@@ -146,6 +193,8 @@ pub struct ExecOutput {
     pub output: String,
     pub model_output_bytes: usize,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<ProgramDiagnostic>,
     /// Number of observed nested calls whose results cover the entire program output.
     #[serde(skip)]
     pub forwarded_nested_count: usize,
@@ -173,27 +222,61 @@ fn input_schema() -> serde_json::Value {
     schema
 }
 
+/// Renders the canonical `run_code` description for a specific top-level tool surface
+/// (e.g., Native `discover_tools`/`task` or ACP `anywork_discover_tools`/`anywork_task`).
+pub fn run_code_description_for_entry(discover_tool: &str, task_tool: &str) -> String {
+    const SUMMARY: &str = pl_agent_tool::checked_tool_description(
+        "Run one Lua program that can call authorized tools.",
+    );
+    format!(
+        r#"{SUMMARY}
+
+Call {discover_tool} and {task_tool} directly, outside the program. Copy the Lua call and argument shape returned by {discover_tool}. Submit source without Markdown fences. Use awaited results directly. Use plain Lua for tables, simple text and ordinary tool calls. Add --! args=raw only when the program reads a named raw text block.
+
+For a shell process, pass the PID from tools.exec to proc.wait:
+```lua
+return proc.wait(tools.exec{{command="ls -la"}})
+```
+
+For text with escaping or multiple lines, pass it as a named raw argument:
+```lua
+--! args=raw
+return proc.wait(tools.exec{{command=args.cmd}})
+--! arg cmd
+grep -nE 'fn\s+update\(' src/main.rs
+```
+
+Named raw arguments: enable with --! args=raw in the leading directives. After the Lua code, place --! arg NAME on its own line at column 1, followed by raw text. Access the text as args.NAME without Lua quoting or escaping. Names must be distinct ASCII Lua identifiers, not keywords; do not add trailing spaces. A separator consumes the preceding line break; add a blank line if that argument must end with a newline. The last argument extends to EOF. In argument text, add one backslash before a literal --! arg separator line (or before its existing leading backslashes). Arguments are strings; use json.encode/decode for dynamic JSON.
+
+The host provides tools, proc, json and mcp without require. Use mcp.call(name, json_text) for external MCP bindings, with json.encode for dynamic inputs and json.decode to read a non-nil result.
+Use authorized tools for file and shell operations; the Lua VM has no io or os library. tools.exec returns a PID. With proc.wait and proc.ps, check status first: code is available on normal exit and signal when a terminating signal was observed. Absent optional fields are Lua nil. A proc.wait observation timeout returns timedOut=true and does not stop the process.
+For parallel commands: local results = parallel({{function() return proc.wait(tools.exec{{command="cat a.txt"}}) end, function() return proc.wait(tools.exec{{command="cat b.txt"}}) end}}). Use results[1].stdout and results[2].stdout in the original order. Use print or return for selected output; pcall can catch errors and expose observed output.
+For stdin, start the process with tools.exec{{command=..., interactive=true}}, then use proc.write(pid,0,data) and check writtenBytes. Call proc.close(pid,0) to send EOF before proc.wait(pid).
+Use proc.ps() or tools.list_commands{{}} to find commands opened by this agent, including their pid, original command, resolved cwd, interactive flag, and status. Both accept filters pid, domain, and activeOnly. proc.ps returns an array unless pid is supplied, then it returns one command.
+Pass the returned pid to proc.wait(pid,{{domain?,timeoutMs?}}?), proc.kill(pid,{{domain?}}?), proc.read(pid,fd,{{domain?,cursor?,limit?,encoding?}}?), proc.write(pid,0,data,{{domain?}}?), or proc.close(pid,0,{{domain?}}?). Read fd 1 for stdout or 2 for stderr. Process PIDs retain their original domain. sleep(ms) takes a positive integer.
+Submit each interactive plan confirmation or user question in its own run_code call. While it awaits the answer, the host pauses this Program’s deadline and periodic wakeups. The answer resumes the same Lua script.
+The receipt identifies an asynchronous Program. The terminal result is delivered automatically; use top-level {task_tool} to read a retained Program result by its receipt ID. To change defaults, add leading directives: --! wake_ms=300000 (-1 disables intermediate wakeups), --! timeout_ms=600000 (optional deadline), --! max_output_bytes=32768."#
+    )
+}
+
 /// Native submission declaration. The Thread Owner returns its receipt before running the worker.
 pub fn run_code_definition() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::text(TOOL_RUN_CODE, r#"Submit one Lua 5.4 script without Markdown fences. Use self-contained local values and Lua tables with key=value. Use authorized tools for file and shell operations; the Lua VM has no io or os library. A long string's closing delimiter must be absent from its contents (for text containing ]=], use [==[...]==]). Decode a long JSON string with json.decode for deeply nested inputs. Lua string.format('%q', value) quotes Lua literals. For shell data with special characters, follow the shell quoting rules in exec or send bytes over stdin.
-Use the exact Lua call returned by discover_tools. The host already provides the tools, proc, json and mcp globals. Use them directly without require. Native bindings use tools. External MCP bindings use mcp.call(name, json_text), with json.encode for dynamic inputs and json.decode to read a non-nil result. Call discover_tools and task at the top level, outside Lua.
-For a command: local r = proc.wait(tools.exec{command="pwd"}); assert(r.code == 0, r.stderr); return r.stdout. tools.exec returns a PID. proc.wait returns the process result table, including code, stdout and stderr. Other business tools such as apply_patch return their own results directly.
-For parallel commands: local results = parallel({function() return proc.wait(tools.exec{command="cat a.txt"}) end, function() return proc.wait(tools.exec{command="cat b.txt"}) end}). Use results[1].stdout and results[2].stdout in the original order. Use print or return for selected output; pcall can catch errors and expose observed output.
-For stdin, start the process with tools.exec{command=..., interactive=true}, then use proc.write(pid,0,data) and check writtenBytes. Call proc.close(pid,0) to send EOF before proc.wait(pid).
-proc.ps({pid?,domain?}?), proc.wait(pid,{domain?,timeoutMs?}?), proc.kill(pid,{domain?}?), proc.read(pid,fd,{domain?,cursor?,limit?,encoding?}?), proc.write(pid,0,data,{domain?}?), proc.close(pid,0,{domain?}?). Read fd 1 for stdout or 2 for stderr. Process PIDs retain their original domain. sleep(ms) takes a positive integer.
-Submit each interactive plan confirmation or user question in its own run_code call. While it awaits the answer, the host pauses this Program’s deadline and periodic wakeups. The answer resumes the same Lua script.
-The receipt identifies an asynchronous Program. The terminal result is delivered automatically; use top-level task to read a retained Program result by its receipt ID. To change defaults, add leading directives: --! wake_ms=300000 (-1 disables intermediate wakeups), --! timeout_ms=600000 (optional deadline), --! max_output_bytes=32768."#).expect("static Lua declaration")
-        .with_output_schema(serde_json::json!({"type":"object","properties":{
+    pl_agent_tool::ToolDefinition::text(
+        TOOL_RUN_CODE,
+        run_code_description_for_entry("discover_tools", "task"),
+    )
+    .expect("static Lua declaration")
+    .with_output_schema(serde_json::json!({"type":"object","properties":{
             "id":{"type":"string"},"status":{"enum":["queued","running"]}
         },"required":["id","status"],"additionalProperties":false}))
-        .expect("static Lua receipt schema")
+    .expect("static Lua receipt schema")
 }
 
 /// Declaration for the standalone worker's terminal result.
 pub fn definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::json(
         TOOL_RUN_CODE,
-        "Execute Lua 5.4 using the supplied host capabilities and return the worker's result.",
+        const { pl_agent_tool::checked_tool_description("Execute Lua 5.4 using the supplied host capabilities and return the worker's result.") },
         input_schema(),
     )
     .expect("static Lua declaration")
@@ -270,11 +353,10 @@ async fn run<H: ToolHost>(
 ) -> Result<ExecOutput, ExecError> {
     let ValidatedRunCodeInput {
         code,
-        worker_args,
+        source,
         max_output_bytes,
         ..
     } = input;
-    let structured_worker_input = worker_args.is_some();
     let logs = Arc::new(Mutex::new(Capture::default()));
     let forwarding = Arc::new(Mutex::new(Forwarding::default()));
     let lua = Lua::new_with(
@@ -286,28 +368,54 @@ async fn run<H: ToolHost>(
         .map_err(|e| ExecError::Worker(e.to_string()))?;
     let instruction_budget_exhausted = CancellationToken::new();
     let hook_exhausted = instruction_budget_exhausted.clone();
+    let hook_cancellation = cancellation.clone();
     let hook_count = AtomicUsize::new(0);
-    // A budget exhausted inside Lua cannot be reset by pcall.
     lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(HOOK_INSTRUCTIONS),
         move |_, _| {
-            if hook_count.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_INSTRUCTION_HOOKS {
+            let exhausted = hook_count.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_INSTRUCTION_HOOKS;
+            if exhausted {
                 hook_exhausted.cancel();
             }
-            Ok(VmState::Yield)
+            // A hook yield can interrupt the resumption of an async callback.
+            // Hand control to the outer stop handler only when a limit is reached.
+            let stopped = exhausted
+                || hook_cancellation.is_cancelled()
+                || deadline.is_some_and(|deadline| Instant::now() >= deadline);
+            Ok(if stopped {
+                VmState::Yield
+            } else {
+                VmState::Continue
+            })
         },
     )
     .map_err(|e| ExecError::Worker(e.to_string()))?;
+    let raw = matches!(&source, InputSource::RawText(Some(_)));
     let result: mlua::Result<usize> = async {
+        let protected = diagnostic::protector(&lua, raw)?;
         let globals = lua.globals();
-        if let Some(args) = worker_args {
-            globals.set("args", lua.to_value(&args.value)?)?;
-            globals.set("args_json", lua.create_string(&args.raw.whole)?)?;
-            let raw_table = lua.create_table()?;
-            for (key, raw_value) in args.raw.fields {
-                raw_table.set(key, lua.create_string(&raw_value)?)?;
+        match &source {
+            InputSource::RawText(Some(args)) => {
+                let table = lua.create_table_with_capacity(0, args.len())?;
+                for (name, text) in args {
+                    table.raw_set(name.as_str(), lua.create_string(text)?)?;
+                }
+                globals.set("args", table)?;
             }
-            globals.set("raw_args", raw_table)?;
+            InputSource::RawText(None) => {}
+            InputSource::StructuredWorker { value, raw } => {
+                let args = lua.create_table_with_capacity(0, value.len())?;
+                for (name, value) in value {
+                    args.raw_set(name.as_str(), json_to_lua(&lua, value)?)?;
+                }
+                globals.set("args", args)?;
+                globals.set("args_json", lua.create_string(&raw.whole)?)?;
+                let raw_table = lua.create_table()?;
+                for (key, raw_value) in &raw.fields {
+                    raw_table.set(key.as_str(), lua.create_string(raw_value)?)?;
+                }
+                globals.set("raw_args", raw_table)?;
+            }
         }
         for name in ["dofile", "loadfile", "load"] { globals.set(name, Value::Nil)?; }
         let tools = lua.create_table()?;
@@ -335,7 +443,7 @@ async fn run<H: ToolHost>(
                 async move {
                     let arguments = match kind {
                         BindingKind::JsonValue => {
-                            let value: serde_json::Value = lua.from_value(value)?;
+                            let value = lua_to_json(value, raw)?;
                             serde_json::to_string(&value).map_err(mlua::Error::external)?
                         }
                         BindingKind::Text | BindingKind::McpJson => {
@@ -370,41 +478,40 @@ async fn run<H: ToolHost>(
                     let result = if binding.parallel {
                         let _guard = gate.read().await;
                         if admission.load(Ordering::Acquire) != 0 { Err("parallel batch stopped after an unhandled error".into()) }
-                        else { host.call(name, arguments).await }
+                        else { host.call(name.clone(), arguments).await }
                     } else {
                         let _guard = gate.write().await;
                         if admission.load(Ordering::Acquire) != 0 { Err("parallel batch stopped after an unhandled error".into()) }
-                        else { host.call(name, arguments).await }
+                        else { host.call(name.clone(), arguments).await }
                     };
                     match result {
                         Ok(value) => {
-                            let (lua_value, original) = match value {
+                            let (lua_value, lua_view) = match value {
                                 Some(value) if kind == BindingKind::McpJson => {
                                     let raw = serde_json::to_string(&value).map_err(mlua::Error::external)?;
                                     (Value::String(lua.create_string(&raw)?), Some(serde_json::Value::String(raw)))
                                 }
-                                Some(value) => (lua.to_value(&value)?, Some(value)),
+                                Some(value) => {
+                                    (json_to_lua(&lua, &value)?, Some(value))
+                                }
                                 None => (Value::Nil, None),
                             };
                             if let Some(index) = index {
-                                forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).complete(index, original);
+                                forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).complete(index, lua_view);
                             }
                             Ok((true, lua_value))
                         }
-                        Err(error) => {
-                            let value = if kind == BindingKind::McpJson {
-                                let table = lua.create_table()?;
-                                table.set("message", error.message.clone())?;
-                                table.set("code", error.code)?;
-                                if let Some(output) = error.output {
-                                    let raw = serde_json::to_string(&output).map_err(mlua::Error::external)?;
-                                    table.set("output", lua.create_string(&raw)?)?;
-                                }
-                                set_error_metatable(&lua, &table)?;
-                                Value::Table(table)
-                            } else {
-                                lua_error_value(&lua, &error)?
-                            };
+                        Err(mut error) => {
+                            let report =
+                                diagnostic::host_failure(&name, error.diagnostic.clone(), raw);
+                            if kind == BindingKind::McpJson && let Some(output) = &mut error.output {
+                                let raw = serde_json::to_string(output).map_err(mlua::Error::external)?;
+                                *output = serde_json::Value::String(raw);
+                            }
+                            let value = lua_error_value(&lua, &error)?;
+                            if let Value::Table(table) = &value {
+                                diagnostic::remember(&lua, table, report)?;
+                            }
                             Ok((false, value))
                         }
                     }
@@ -430,7 +537,7 @@ async fn run<H: ToolHost>(
         globals.set("tools", tools.clone())?;
         let handoffs = Arc::new(tokio::sync::RwLock::new(()));
         let running = Arc::new(tokio::sync::RwLock::new(true));
-        process::install(&lua, host.clone(), handoffs.clone(), running.clone(), cancellation.clone())?;
+        process::install(&lua, host.clone(), handoffs.clone(), running.clone(), cancellation.clone(), raw)?;
         globals.set("sleep", lua.create_async_function(|_, mut args: mlua::MultiValue| async move {
             if args.len() != 1 {
                 return Err(mlua::Error::external("sleep requires one millisecond argument"));
@@ -475,22 +582,24 @@ async fn run<H: ToolHost>(
         let json = lua.create_table()?;
         json.set("decode", lua.create_function(|lua, text: String| {
             let value: serde_json::Value = serde_json::from_str(&text).map_err(mlua::Error::external)?;
-            lua.to_value(&value)
+            json_to_lua(lua, &value)
         })?)?;
-        json.set("encode", lua.create_function(|lua, value: Value| {
-            let value: serde_json::Value = lua.from_value(value)?;
+        json.set("encode", lua.create_function(move |_, value: Value| {
+            let value = lua_to_json(value, raw)?;
             serde_json::to_string(&value).map_err(mlua::Error::external)
         })?)?;
         json.set("null", lua.null())?;
         json.set("array", lua.create_function(|lua, table: mlua::Table| { table.set_metatable(Some(lua.array_metatable()))?; Ok(table) })?)?;
         globals.set("json", json)?;
+        let protected_child = protected.clone();
         globals.set("parallel", lua.create_async_function(move |lua, functions: Vec<Function>| {
             let admission = admission.clone();
+            let protected = protected_child.clone();
             async move {
             let mut values = vec![None; functions.len()];
             let mut queued = functions.into_iter().enumerate();
             let mut running = FuturesUnordered::new();
-            for (index, function) in queued.by_ref().take(4) { running.push(invoke_function(index, function)); }
+            for (index, function) in queued.by_ref().take(4) { running.push(invoke_function(protected.clone(), index, function)); }
             let mut failure = None;
             let mut pause = None;
             while let Some((index, result)) = running.next().await {
@@ -502,7 +611,7 @@ async fn run<H: ToolHost>(
                     }
                     Err(_) => {},
                 }
-                if failure.is_none() && let Some((index, function)) = queued.next() { running.push(invoke_function(index, function)); }
+                if failure.is_none() && let Some((index, function)) = queued.next() { running.push(invoke_function(protected.clone(), index, function)); }
             }
             drop(pause);
             if let Some(error) = failure { return Err(error); }
@@ -521,14 +630,15 @@ async fn run<H: ToolHost>(
             for value in values {
                 if !line.is_empty() { line.push('\t'); }
                 if matches!(value, Value::Table(_)) || value == lua.null() {
-                    let value: serde_json::Value = lua.from_value(value)?;
+                    let value = lua_to_json(value, raw)?;
                     line.push_str(&serde_json::to_string(&value).map_err(mlua::Error::external)?);
                 } else { line.push_str(&tostring.call::<String>(value)?); }
             }
             line.push('\n');
             append(&print_logs, &line)
         })?)?;
-        let evaluation = lua.load(&code).set_name(TOOL_RUN_CODE).set_mode(mlua::chunk::ChunkMode::Text).eval_async::<Value>();
+        let program = lua.load(&code).set_name(TOOL_RUN_CODE).set_mode(mlua::chunk::ChunkMode::Text).into_function()?;
+        let evaluation = diagnostic::invoke(&protected, program);
         tokio::pin!(evaluation);
         let preview = host.output_preview();
         let preview_bytes = max_output_bytes.min(MAX_LIVE_PREVIEW_BYTES);
@@ -543,9 +653,9 @@ async fn run<H: ToolHost>(
         let stopped = async {
             let reason = tokio::select! {
                 biased;
-                _ = cancellation.cancelled() => "Lua execution cancelled",
-                _ = timeout => "Lua execution timed out",
-                _ = instruction_budget_exhausted.cancelled() => "Lua instruction budget exhausted",
+                _ = cancellation.cancelled() => ExecutionStop::Cancelled,
+                _ = timeout => ExecutionStop::Deadline,
+                _ = instruction_budget_exhausted.cancelled() => ExecutionStop::InstructionBudget,
             };
             mlua::Error::external(reason)
         };
@@ -581,12 +691,12 @@ async fn run<H: ToolHost>(
             }
         };
         if instruction_budget_exhausted.is_cancelled() {
-            return Err(mlua::Error::external("Lua instruction budget exhausted"));
+            return Err(mlua::Error::external(ExecutionStop::InstructionBudget));
         }
         let value: Option<serde_json::Value> = if value.is_nil() {
             None
         } else {
-            Some(lua.from_value(value)?)
+            Some(lua_to_json(value, raw)?)
         };
         let forwarded_nested_count = if logs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).text.is_empty() {
             forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).count(value.as_ref())
@@ -599,6 +709,14 @@ async fn run<H: ToolHost>(
         }
         Ok(forwarded_nested_count)
     }.await;
+    let forwarded_nested_count = result.as_ref().copied().unwrap_or_default();
+    let (error, diagnostic) = result
+        .err()
+        .map(|error| {
+            let (text, diagnostic) = diagnostic::capture(&code, error, &source);
+            (Some(text), diagnostic)
+        })
+        .unwrap_or_default();
     Ok(ExecOutput {
         output: logs
             .lock()
@@ -606,91 +724,42 @@ async fn run<H: ToolHost>(
             .text
             .clone(),
         model_output_bytes: DEFAULT_MODEL_OUTPUT_BYTES,
-        forwarded_nested_count: result.as_ref().copied().unwrap_or_default(),
-        error: result
-            .err()
-            .map(|error| diagnostic(&code, error, structured_worker_input)),
+        forwarded_nested_count,
+        error,
+        diagnostic,
     })
 }
 
-fn diagnostic(code: &str, error: mlua::Error, structured_worker_input: bool) -> String {
-    let mlua::Error::SyntaxError { message, .. } = &error else {
-        if let mlua::Error::RuntimeError(message) = &error
-            && let Some((_, detail)) = message
-                .lines()
-                .next()
-                .and_then(|line| line.strip_prefix("[string \"run_code\"]:"))
-                .and_then(|line| line.split_once(": "))
-        {
-            let guidance = match detail {
-                "attempt to call a nil value (global 'task')" => "Call task as a top-level tool.",
-                "attempt to call a nil value (global 'discover_tools')" => {
-                    "Call discover_tools as a top-level tool."
-                }
-                "attempt to index a nil value (global 'io')"
-                | "attempt to index a nil value (global 'os')" => {
-                    "The Lua VM provides no io or os library. Use an authorized file tool or proc.wait(tools.exec{command=...}) to access your workspace."
-                }
-                "attempt to call a nil value (global 'require')" => {
-                    "Remove require and use the preloaded tools, proc, json or mcp global directly. Call discover_tools at the top level if you need the exact call signature."
-                }
-                _ => return error.to_string(),
-            };
-            return format!(
-                "{error}\n{guidance} Inspect earlier results before resubmitting the Program."
-            );
-        }
-        return error.to_string();
-    };
-    let mut text = format!(
-        "{error}\nLua parsing failed before any tool started. No child calls or side effects ran.\nRepair the Lua syntax locally, preserving the intended tool calls and data, then resubmit explicitly."
-    );
-    // Read only the location emitted by our named Lua chunk, not Lua source tokens.
-    // MLua exposes the native parser message, without a separate line/column field.
-    let chunk_prefix = format!("[string \"{TOOL_RUN_CODE}\"]:");
-    if let Some((line, detail)) = message
-        .strip_prefix(&chunk_prefix)
-        .and_then(|message| message.split_once(':'))
-        .and_then(|(line, detail)| line.parse::<usize>().ok().map(|line| (line, detail)))
-        .filter(|(line, _)| *line > 0)
-    {
-        let detail = detail.trim();
-        if detail == "function arguments expected near '.'"
-            || detail == "'}' expected near ':'"
-            || detail.starts_with("<name> expected near")
-        {
-            // This is conditional guidance, not a claim that every colon is a bad field.
-            text.push_str(
-                "\nIf this is a result table, Lua fields use key=value: write stderr=r.stderr, not stderr:r.stderr. Keep valid obj:method(...) calls and colons inside strings unchanged."
-            );
-        }
-        if detail.starts_with("'}' expected near") {
-            text.push_str("\nCheck the innermost Lua table before the reported token for a missing }. For example: tools.example({options = {enabled = true}}).");
-        }
-        if detail.starts_with("unfinished long string") {
-            text.push_str("\nCheck that the Lua long string ends with the same number of = signs as it opens.");
-        }
-        text.push_str("\nSource excerpt (quoted data, numbered; long lines keep head/tail):");
-        let start = line.saturating_sub(1).max(1);
-        for (index, source) in code.split('\n').enumerate().skip(start - 1).take(3) {
-            let excerpt =
-                pl_output::OutputExcerpt::from_parts(source.as_bytes().to_vec(), Vec::new(), 0)
-                    .project(256);
-            let quoted =
-                serde_json::to_string(&excerpt.content).expect("source text encodes as JSON");
-            text.push_str(&format!("\n{} | {quoted}", index + 1));
-        }
+// MLua exposes a native parser/traceback message rather than a separate line field.
+fn chunk_location(text: &str) -> Option<(usize, &str)> {
+    let (line, detail) = text
+        .strip_prefix("[string \"")?
+        .strip_prefix(TOOL_RUN_CODE)?
+        .strip_prefix("\"]:")?
+        .split_once(':')?;
+    let line = line.parse::<usize>().ok().filter(|line| *line > 0)?;
+    Some((line, detail.trim()))
+}
+
+fn append_source_excerpt(text: &mut String, code: &str, line: usize) {
+    let start = line.saturating_sub(1).max(1);
+    let mut lines = code
+        .split('\n')
+        .enumerate()
+        .skip(start - 1)
+        .take(3)
+        .peekable();
+    if lines.peek().is_none() {
+        return;
     }
-    if structured_worker_input {
-        text.push_str(&format!(
-            "\nTo avoid Lua table syntax errors, pass structured tool arguments in the JSON args object instead of hand-building nested Lua tables in code:\n- Any single tool: {{\"code\":\"return tools.<name>(args)\",\"args\":{{...}}}}\n- Shell command: {COMMAND_EXAMPLE}"
-        ));
-    } else {
-        text.push_str(
-            "\nResubmit the corrected Lua source. For deeply nested data, use json.decode with a Lua long string, for example: local values = json.decode([=[{\"n\":1}]=]). Use a closing delimiter absent from the embedded text.",
-        );
+    text.push_str("\nSource excerpt (quoted data, numbered; long lines keep head/tail):");
+    for (index, source) in lines {
+        let excerpt =
+            pl_output::OutputExcerpt::from_parts(source.as_bytes().to_vec(), Vec::new(), 0)
+                .project(256);
+        let quoted = serde_json::to_string(&excerpt.content).expect("source text encodes as JSON");
+        text.push_str(&format!("\n{} | {quoted}", index + 1));
     }
-    text
 }
 
 #[derive(Default)]

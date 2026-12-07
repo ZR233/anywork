@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/theme/studio_tokens.dart';
 
-/// 状态栏共用的详情悬浮表面。
+/// 侧栏和状态栏共用的详情悬浮表面。
 ///
 /// 内容由官方 [Tooltip.richMessage] 承载：悬停打开、跟随所属控件的 canonical 重建刷新、长内容在
 /// 浮层内滚动，并被限制在窗口安全区域内。这里没有第二套菜单状态：点击、长按和键盘激活都不打开、
@@ -17,12 +17,13 @@ class StudioHoverDetail extends StatelessWidget {
     required this.child,
     required this.detailBuilder,
     this.maxWidth = 356,
+    this.positionDelegate,
     this.semanticsLabel,
     this.semanticsValue,
     super.key,
   });
 
-  /// 触发悬浮的只读读数；不得是需要点击或持有焦点的控件。
+  /// 浮层触发区域，其自身的点击和焦点行为由调用方保持。
   final Widget child;
 
   /// 详情内容，在浮层内按可用宽度与高度布局。
@@ -30,6 +31,7 @@ class StudioHoverDetail extends StatelessWidget {
 
   /// 详情卡片可见宽度上限（含内边距与边框，不含透明外边距）；窄窗口下按安全边距收窄。
   final double maxWidth;
+  final TooltipPositionDelegate? positionDelegate;
 
   final String? semanticsLabel;
   final String? semanticsValue;
@@ -90,14 +92,19 @@ class StudioHoverDetail extends StatelessWidget {
           richMessage: WidgetSpan(
             child: MediaQuery(
               data: media,
-              child: Builder(
-                builder: (context) => ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minWidth: contentWidth,
-                    maxWidth: contentWidth,
-                    maxHeight: availableHeight,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: contentWidth,
+                  maxWidth: contentWidth,
+                  maxHeight: availableHeight,
+                ),
+                child: SingleChildScrollView(
+                  // 卡片不是反色提示条；详情正文与下方的卡片背景使用同一主题配色。
+                  child: DefaultTextStyle(
+                    style: (context.text.bodySmall ?? const TextStyle())
+                        .copyWith(color: colors.onSurface),
+                    child: Builder(builder: detailBuilder),
                   ),
-                  child: SingleChildScrollView(child: detailBuilder(context)),
                 ),
               ),
             ),
@@ -118,14 +125,16 @@ class StudioHoverDetail extends StatelessWidget {
             boxShadow: StudioShadows.soft(colors.shadow),
           ),
           preferBelow: true,
+          positionDelegate: positionDelegate,
           verticalOffset: 10,
           waitDuration: const Duration(milliseconds: 120),
-          exitDuration: const Duration(milliseconds: 80),
+          exitDuration: Duration(
+            milliseconds: positionDelegate == null ? 80 : 160,
+          ),
           // 只读读数：长按和点击都不展开，也不会因点击而关闭别的输入上下文。
           triggerMode: TooltipTriggerMode.manual,
           enableTapToDismiss: false,
           // 富详情需要原生指针命中才能在浮层内滚动，并由官方悬浮区域保持展开；
-          // 短文本提示与侧栏提示仍使用各自的原生默认。
           ignorePointer: false,
           excludeFromSemantics: true,
           child: MediaQuery(data: media, child: child),

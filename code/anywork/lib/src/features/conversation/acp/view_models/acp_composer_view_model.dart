@@ -20,8 +20,6 @@ AcpComposerBlocker? _computeBlocker({
   required bool ready,
   required bool configPending,
   required Object? configError,
-  required bool sendPending,
-  required bool isRunning,
 }) {
   if (!hasState) {
     return const AcpComposerBlocker(kind: AcpComposerBlockerKind.opening);
@@ -48,12 +46,6 @@ AcpComposerBlocker? _computeBlocker({
       kind: AcpComposerBlockerKind.configError,
       detail: formatAcpError(configError),
     );
-  }
-  if (sendPending) {
-    return const AcpComposerBlocker(kind: AcpComposerBlockerKind.sending);
-  }
-  if (isRunning) {
-    return const AcpComposerBlocker(kind: AcpComposerBlockerKind.running);
   }
   return null;
 }
@@ -99,7 +91,9 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       embeddedCap: caps?.embeddedContext ?? false,
     );
 
-    final blocker = draft.isSubmissionPending && canRecover
+    final blocker = session.sendPending
+        ? const AcpComposerBlocker(kind: AcpComposerBlockerKind.sending)
+        : draft.isSubmissionPending && canRecover
         ? const AcpComposerBlocker(kind: AcpComposerBlockerKind.initializing)
         : _computeBlocker(
             hasState: session.hasState || asyncState.hasError,
@@ -109,8 +103,6 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
             ready: session.ready,
             configPending: session.configPending,
             configError: session.configError,
-            sendPending: session.sendPending,
-            isRunning: session.isRunning,
           );
     final canAttach =
         session.ready && !session.disconnected && !session.observationEnded;
@@ -144,12 +136,15 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       supportsImagePaste: canAttach,
       canSend:
           (blocker == null || canRecover) &&
+          !session.sendPending &&
           !draft.isSubmissionPending &&
           !interrupting,
       isRunning: session.isRunning && !canRecover,
       interrupting: interrupting,
       canInterrupt:
           session.isRunning &&
+          !session.sendPending &&
+          !draft.isSubmissionPending &&
           !interrupting &&
           !session.disconnected &&
           !session.observationEnded,

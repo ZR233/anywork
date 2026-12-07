@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex, Weak},
 };
 
@@ -12,9 +12,9 @@ use crate::studio::records::AttachmentRecord;
 use crate::studio::store::StudioStore;
 
 pub(in crate::studio) mod authority;
-mod catalog_schema;
+pub(in crate::studio) mod catalog_schema;
 
-pub(in crate::studio) const ATTACHMENT_CATALOG_SCHEMA_VERSION: u32 = 3;
+pub(in crate::studio) const ATTACHMENT_CATALOG_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Default)]
 pub(super) struct AttachmentCatalogLocks {
@@ -248,57 +248,38 @@ impl StudioStore {
         Ok(ordered)
     }
 
+    pub(crate) async fn attachment_resource(
+        &self,
+        thread_id: &str,
+        resource_id: &str,
+    ) -> Result<Option<crate::resource_store::ResourceReference>> {
+        Ok(self
+            .list_thread_attachments(thread_id)
+            .await?
+            .iter()
+            .filter_map(attachment_content_ref)
+            .find(|reference| reference.id() == resource_id))
+    }
+
     pub(crate) async fn read_attachment_bytes(
         &self,
         thread_id: &str,
         attachment_id: &str,
     ) -> Result<(Vec<u8>, String)> {
-        use tokio::io::AsyncReadExt;
+        use any_agent::context::ResourceReader;
         let record = self
             .load_attachments(thread_id, &[attachment_id.into()])
             .await?
             .pop()
             .context("attachment is unavailable")?;
-        let (content_sha256, byte_size, media_type) = match record.storage {
-            AttachmentStorage::Snapshot {
-                content_sha256,
-                byte_size,
-                ..
-            } => (content_sha256, byte_size, record.media_type),
-            AttachmentStorage::Location {
-                preview: Some(preview),
-                ..
-            } => (
-                preview.content_sha256,
-                preview.byte_size,
-                preview.media_type,
-            ),
-            AttachmentStorage::Location { preview: None, .. } => {
-                return Err(crate::StudioError::invalid_argument("位置附件没有归档预览。").into());
-            }
-        };
-        let store =
-            crate::resource_store::FileResourceStore::new(self.session_resources_dir(thread_id)?);
-        let reference = any_agent::context::ResourceReference::new(
-            format!(
-                "{}{content_sha256}",
-                crate::resource_store::RESOURCE_ID_PREFIX
-            ),
-            format!("sha256:{content_sha256}"),
-            byte_size,
-            media_type.clone(),
-        )?;
-        let cancellation = tokio_util::sync::CancellationToken::new();
-        // Verify the regular file and its declared length before buffering any bytes.
-        // Keep the read bounded if that same file grows after verification.
-        let file = store.verified_file(reference.clone(), cancellation).await?;
-        let mut bytes = Vec::with_capacity(usize::try_from(byte_size)?);
-        tokio::fs::File::from_std(file)
-            .take(byte_size.saturating_add(1))
-            .read_to_end(&mut bytes)
+        let reference = attachment_content_ref(&record)
+            .ok_or_else(|| crate::StudioError::invalid_argument("位置附件没有归档预览。"))?;
+        let media_type = reference.media_type().to_owned();
+        let bytes = self
+            .session_resources(thread_id)?
+            .read(reference, Default::default())
             .await?;
-        reference.verify(&bytes)?;
-        Ok((bytes, media_type))
+        Ok((bytes.to_vec(), media_type))
     }
 
     async fn load_attachment_catalog(&self, thread_id: &str) -> Result<AttachmentCatalog> {
@@ -307,7 +288,13 @@ impl StudioStore {
         super::session_layout::safe_path(&self.paths, &path).await?;
         match tokio::fs::read_to_string(&path).await {
             Ok(content) => {
-                let catalog = catalog_schema::decode(&path, &content)?;
+                let upgraded =
+                    catalog_schema::prepare_v3(&path, &content, &session.resources_dir())?;
+                let catalog = if let Some(catalog) = &upgraded {
+                    catalog.clone()
+                } else {
+                    catalog_schema::decode(&path, &content)?
+                };
                 self.validate_attachments(&session, &catalog)
                     .await
                     .map_err(|error| {
@@ -320,6 +307,10 @@ impl StudioStore {
                             error,
                         )
                     })?;
+                if upgraded.is_some() {
+                    catalog_schema::backup_v3(&path, content.as_bytes())?;
+                    write_migrated_attachment_catalog(&path, &catalog).await?;
+                }
                 Ok(catalog)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(AttachmentCatalog {
@@ -369,12 +360,8 @@ impl StudioStore {
                 "attachment identity mismatch"
             );
             match &record.storage {
-                AttachmentStorage::Snapshot {
-                    storage_path,
-                    content_sha256,
-                    ..
-                } => {
-                    self.validate_attachment_resource(session, storage_path, content_sha256)
+                AttachmentStorage::Snapshot { resource_id, .. } => {
+                    self.validate_attachment_resource(session, resource_id)
                         .await?;
                 }
                 AttachmentStorage::Location {
@@ -394,12 +381,8 @@ impl StudioStore {
                                 && is_common_image_media_type(&preview.media_type),
                             "invalid attachment preview metadata"
                         );
-                        self.validate_attachment_resource(
-                            session,
-                            &preview.storage_path,
-                            &preview.content_sha256,
-                        )
-                        .await?;
+                        self.validate_attachment_resource(session, &preview.resource_id)
+                            .await?;
                     }
                 }
             }
@@ -410,14 +393,11 @@ impl StudioStore {
     async fn validate_attachment_resource(
         &self,
         session: &crate::studio::paths::SessionPaths,
-        storage_path: &str,
-        content_sha256: &str,
+        resource_id: &str,
     ) -> Result<()> {
-        let path = resolve_attachment_host_path(session, storage_path)?;
-        anyhow::ensure!(
-            storage_path == format!("resources/{content_sha256}"),
-            "attachment resource/digest mismatch"
-        );
+        let path = session
+            .resources_dir()
+            .join(crate::resource_store::resource_key(resource_id)?);
         super::session_layout::safe_path(&self.paths, &path).await
     }
 
@@ -463,43 +443,6 @@ impl StudioStore {
         }
         Some(fault)
     }
-}
-
-fn resolve_attachment_host_path(
-    session: &crate::studio::paths::SessionPaths,
-    stored: &str,
-) -> Result<PathBuf> {
-    let recorded = PathBuf::from(stored);
-    anyhow::ensure!(
-        !recorded.is_absolute(),
-        "persistent attachments must use session-relative blob paths"
-    );
-    let relative = crate::studio::paths::posix_relative(&recorded)?;
-    anyhow::ensure!(
-        stored == relative,
-        "attachment reference must use canonical POSIX form"
-    );
-    let resolved = session.root().join(Path::new(&relative));
-    anyhow::ensure!(
-        resolved.parent() == Some(session.resources_dir().as_path()),
-        "attachment is outside its Thread blob root"
-    );
-    let hash = resolved
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("missing resource digest")?;
-    anyhow::ensure!(
-        crate::studio::paths::is_sha256_hex(hash),
-        "invalid resource digest"
-    );
-    Ok(resolved)
-}
-
-pub(in crate::studio) fn decode_attachment_catalog(
-    path: &Path,
-    content: &str,
-) -> Result<AttachmentCatalog> {
-    catalog_schema::decode_v2(path, content)
 }
 
 pub(in crate::studio) async fn write_migrated_attachment_catalog(
@@ -657,9 +600,27 @@ fn encode_jpeg(rgb: &image::RgbImage, quality: u8) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn attachment_content_ref(
+    record: &AttachmentRecord,
+) -> Option<crate::resource_store::ResourceReference> {
+    let (id, bytes, media_type) = match &record.storage {
+        AttachmentStorage::Snapshot {
+            resource_id,
+            byte_size,
+        } => (resource_id, *byte_size, &record.media_type),
+        AttachmentStorage::Location {
+            preview: Some(preview),
+            ..
+        } => (&preview.resource_id, preview.byte_size, &preview.media_type),
+        AttachmentStorage::Location { preview: None, .. } => return None,
+    };
+    crate::ResourceReference::new(id.clone(), bytes, media_type.clone()).ok()
+}
+
 pub(crate) fn thread_attachment(record: &AttachmentRecord) -> ThreadAttachment {
     ThreadAttachment {
         id: record.id.clone(),
+        resource_ref: attachment_content_ref(record),
         modality: record.modality.into(),
         media_type: record.media_type.clone(),
         filename: record.filename.clone(),

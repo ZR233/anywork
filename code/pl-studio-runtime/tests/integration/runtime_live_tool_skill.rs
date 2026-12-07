@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use pl_provider_fixture::{Protocol, ReplyStage, Step};
 use pl_studio_runtime::{
     ChatScope, StopThreadRequest, StudioRuntime, ThreadWorkspaceMode, TurnState,
-    history::{HistoryDemand, HistoryEventsQuery, read_event_body_bytes},
+    history::{HistoryDemand, HistoryEventsQuery},
     timeline::SessionMetaSnapshot,
 };
 use serde_json::Value;
@@ -74,7 +74,7 @@ async fn public_tool(
                     )
                     .await?;
                 for event in originals.entries {
-                    if event.payload_schema != "anywork.event/1" {
+                    if event.payload_schema != pl_studio_runtime::history::EVENT_SCHEMA {
                         continue;
                     }
                     let value: Value = serde_json::from_str(&event.payload_json)?;
@@ -85,7 +85,7 @@ async fn public_tool(
                         continue;
                     }
                     ensure!(event.turn_id.as_deref() == Some(turn));
-                    let bytes = read_event_body_bytes(&reader, &event, "tool.result", None)
+                    let bytes = support::public_event_material(runtime, thread, &value["result"])
                         .await?
                         .context("original tool result")?;
                     return Ok((event.event_id.clone(), value, bytes));

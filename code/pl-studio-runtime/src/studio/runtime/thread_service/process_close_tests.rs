@@ -7,7 +7,7 @@ use crate::studio::{
     storage::tool_task,
 };
 use any_agent::{
-    context::ContextContent,
+    context::{ContextContent, ResourceReader, ResourceReference},
     thread::{
         AgentHost, CoreEvent, ModelStepLimit, ThreadError, ToolOutcome, TurnInput, TurnOutcome,
         TurnState,
@@ -21,6 +21,7 @@ use pl_provider_fixture::{
 };
 use pl_tool::command::ProcessManagerLifecycle;
 use sea_orm::{ConnectionTrait, Database, Statement};
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -29,7 +30,8 @@ const DROP_GATE: &str = "DROP TRIGGER IF EXISTS hold_original_exec_terminal";
 const MODEL: &str = "standalone-model";
 const START_COMMAND: &str = r#"
     local pid = tools.exec({command="printf stdout; printf stderr >&2"})
-    assert(proc.wait(pid).code == 0)
+    local waited = proc.wait(pid)
+    assert(waited.code == 0, "process wait receipt: " .. json.encode(waited))
     return 'original command observed'
 "#;
 
@@ -101,6 +103,7 @@ async fn submit_read_program(
 ) -> Result<TaskRecord> {
     let mut events = owner.subscribe_events().receiver;
     let mut programs = Vec::new();
+    let mut program_deliveries = Vec::new();
     runtime
         .submit_prompt(StudioSubmitPromptRequest {
             thread_id: thread_id.into(),
@@ -120,6 +123,13 @@ async fn submit_read_program(
                 continue;
             };
             let effect = &commit.export.effect;
+            program_deliveries.extend(
+                effect
+                    .deliveries
+                    .iter()
+                    .filter(|delivery| delivery.tool_id == "run_code")
+                    .cloned(),
+            );
             programs.extend(
                 effect
                     .tasks
@@ -142,8 +152,8 @@ async fn submit_read_program(
             };
             ensure!(
                 turn.state == TurnState::Finished(TurnOutcome::Completed),
-                "explicit PID query {input_id} did not finish: {:?}",
-                turn.state
+                "explicit PID query {input_id} did not finish: {:?}; Program deliveries: {program_deliveries:?}",
+                turn.state,
             );
             let mut matching = programs
                 .into_iter()
@@ -198,6 +208,7 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
         .clone();
     let history = runtime.store.history(id).await?;
     let reader = history.reader();
+    let resources = runtime.store.session_resources(id)?;
     let channel = session
         .projection_storage_binding(id)?
         .context("original History writer")?
@@ -277,7 +288,9 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             }
         };
         ensure!(
-            tool_task::read(&reader, &task.id).await?.is_none(),
+            tool_task::read(&reader, &resources, &task.id)
+                .await?
+                .is_none(),
             "terminal receipt escaped the SQL gate"
         );
         ensure!(
@@ -325,7 +338,7 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             .context("finish the same preserve-close after History ACK")?;
         assert_eq!(processes.lifecycle(), ProcessManagerLifecycle::Closed);
         assert!(session.observed_thread(id).is_none());
-        let saved = tool_task::read(&reader, &task.id)
+        let saved = tool_task::read(&reader, &resources, &task.id)
             .await?
             .context("durable original PID")?;
         assert_eq!(saved.task.id, task.id);
@@ -333,6 +346,18 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             .delivery
             .context("durable original terminal delivery")?;
         assert!(matches!(delivery.outcome, ToolOutcome::Succeeded));
+        let data = delivery.output.data().context("original process result")?;
+        let details = delivery
+            .output
+            .details()
+            .context("original capture details")?;
+        for (id_key, ref_key) in [
+            ("stdoutRef", "stdoutResource"),
+            ("stderrRef", "stderrResource"),
+        ] {
+            let reference = ResourceReference::deserialize(&details["command"][ref_key])?;
+            assert_eq!(data[id_key].as_str(), Some(reference.id()), "{id_key}");
+        }
         let count = db
             .query_one_raw(Statement::from_sql_and_values(
                 sea_orm::DbBackend::Sqlite,
@@ -360,11 +385,13 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             r#"
             local pid = args.pid
             assert(proc.ps({pid=pid}).pid == pid)
-            assert(proc.wait(pid).code == 0)
+            local waited = proc.wait(pid)
+            assert(waited.code == 0, "process wait receipt: " .. json.encode(waited))
             for fd, expected in ipairs({'stdout', 'stderr'}) do
                 local first = proc.read(pid, fd, {limit=2})
                 local rest = proc.read(pid, fd, {cursor=first.nextCursor})
-                assert(first.data .. rest.data == expected and rest.eof)
+                assert(first.data .. rest.data == expected and rest.eof,
+                       "fd " .. fd .. ": " .. json.encode({first, rest}))
             end
             return 'original dual streams'
         "#,
@@ -375,7 +402,7 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
         let program = submit_read_program(&runtime, id, &cold, "cold-turn")
             .await
             .context("read the original PID after explicit cold input")?;
-        let cold_receipt = tool_task::read(&reader, &program.id)
+        let cold_receipt = tool_task::read(&reader, &resources, &program.id)
             .await?
             .and_then(|fact| fact.delivery)
             .with_context(|| format!("durable cold Lua result for {}", program.id))?;
@@ -407,10 +434,17 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
 #[tokio::test]
 async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -> Result<()> {
     use any_agent::thread::cold::ProcessCaptureStream;
-    use sha2::{Digest, Sha256};
-    use std::os::unix::fs::symlink;
 
     const DROP_REPAIR_GATE: &str = "DROP TRIGGER IF EXISTS hold_descriptor_repair";
+    const GATED_COMMAND: &str = r#"
+        local pid = tools.exec({
+            command="printf stdout; printf stderr >&2; read -r release",
+            interactive=true
+        })
+        local waited = proc.wait(pid)
+        assert(waited.code == 0, "process wait receipt: " .. json.encode(waited))
+        return 'original command observed'
+    "#;
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("home");
     let mut endpoint = configure_provider(&home).await?;
@@ -442,6 +476,7 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
         .clone();
     let history = runtime.store.history(id).await?;
     let reader = history.reader();
+    let resources = runtime.store.session_resources(id)?;
     let paths = runtime.store.session_paths(&workspace.id, id)?;
     let db = Database::connect(
         sqlite_file_options(
@@ -452,50 +487,71 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
         .await?,
     )
     .await?;
-    let stdout_path = paths
-        .resources_dir()
-        .join(hex::encode(Sha256::digest(b"stdout")));
-    tokio::fs::create_dir_all(paths.resources_dir()).await?;
-    symlink("missing-fixture-target", &stdout_path)?;
+    let mut parked_stdout = None;
 
     let exercise = async {
         queue_program(
             &mut endpoint,
             "archive-fault-turn",
             "archive-fault-program",
-            START_COMMAND,
+            GATED_COMMAND,
             json!({}),
             "original command observed",
             true,
         );
         let mut commits = owner.subscribe_events().receiver;
-        let terminal = async {
-            loop {
-                let batch = commits.recv().await?;
-                for event in batch.events.iter() {
-                    if let CoreEvent::Durable(commit) = event
-                        && let Some(task) = commit.export.effect.tasks.iter().find(|task| {
-                            task.kind == TaskKind::Process && task.status.is_terminal()
-                        })
-                    {
-                        return Ok::<_, anyhow::Error>((task.clone(), commit.sequence));
-                    }
-                }
-            }
-        };
-        tokio::pin!(terminal);
         let invocation = owner.run_turn(turn("archive-fault-turn"));
         tokio::pin!(invocation);
         let mut observed_turn = None;
-        let (task, sequence) = tokio::select! {
-            terminal = &mut terminal => terminal?,
-            result = &mut invocation => {
-                observed_turn = Some(result);
-                terminal.await?
+        let (task, sequence) = {
+            let terminal = async {
+                loop {
+                    let batch = commits.recv().await?;
+                    for event in batch.events.iter() {
+                        let CoreEvent::Durable(commit) = event else {
+                            continue;
+                        };
+                        for task in commit
+                            .export
+                            .effect
+                            .tasks
+                            .iter()
+                            .filter(|task| task.kind == TaskKind::Process)
+                        {
+                            if task.status.is_terminal() {
+                                return Ok::<_, anyhow::Error>((task.clone(), commit.sequence));
+                            }
+                            if parked_stdout.is_none() {
+                                processes.wait_for_registration(&task.id).await?;
+                                let snapshot = processes
+                                    .snapshot(&task.id, 0)
+                                    .await
+                                    .context("original capture paths")?;
+                                let path = snapshot.capture_file;
+                                let parked = path.with_extension("fixture-parked");
+                                // The local executor opened both capture files before registration.
+                                // Keep fd 1's inode intact but make its later archive open fail.
+                                std::fs::rename(&path, &parked)?;
+                                parked_stdout = Some((path, parked));
+                                processes
+                                    .write(&task.id, 0, b"release\n", None, Default::default())
+                                    .await?;
+                            }
+                        }
+                    }
+                }
+            };
+            tokio::pin!(terminal);
+            tokio::select! {
+                terminal = &mut terminal => terminal?,
+                result = &mut invocation => {
+                    observed_turn = Some(result);
+                    terminal.await?
+                }
             }
         };
         channel.await_admitted_durable(id, sequence).await?;
-        let original = tool_task::read(&reader, &task.id)
+        let original = tool_task::read(&reader, &resources, &task.id)
             .await?
             .context("original terminal")?;
         let original_delivery = original.delivery.context("original failed delivery")?;
@@ -506,7 +562,16 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             .context("original process result")?;
         assert_eq!(original_data["pid"], task.id);
         assert!(original_data["stdoutRef"].is_null());
-        assert!(original_data["stderrRef"].is_string());
+        let details = original_delivery
+            .output
+            .details()
+            .context("original capture details")?;
+        let stderr = ResourceReference::deserialize(&details["command"]["stderrResource"])?;
+        assert_eq!(original_data["stderrRef"].as_str(), Some(stderr.id()));
+        assert_eq!(
+            resources.read(stderr, Default::default()).await?.as_ref(),
+            b"stderr"
+        );
         let original_bytes = serde_json::to_vec(&original_delivery)?;
         ensure!(
             processes.process_metadata(&task.id).await.is_some(),
@@ -516,11 +581,16 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
         db.execute_unprepared(
             "CREATE TRIGGER hold_descriptor_repair BEFORE INSERT ON history_events
              WHEN NEW.kind = 'retained_resource_recorded'
-              AND instr(NEW.payload_json, 'native.process-capture-repair.v1') > 0
+              AND json_type(NEW.payload_json, '$.captureRepair') = 'object'
              BEGIN SELECT RAISE(ABORT, 'hold committed capture supplement'); END",
         )
         .await?;
-        tokio::fs::remove_file(&stdout_path).await?;
+        let (stdout_path, parked) = parked_stdout
+            .as_ref()
+            .context("fixture did not park stdout")?;
+        assert_eq!(tokio::fs::read(parked).await?, b"stdout");
+        std::fs::rename(parked, stdout_path)?;
+        parked_stdout = None;
         let mut updates = channel.subscribe();
         match owner.retry_output_storage().await {
             Ok(()) | Err(ThreadError::Storage(_)) => {}
@@ -540,11 +610,15 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             }
             updates.changed().await?;
         };
-        assert_eq!(tokio::fs::read(&stdout_path).await?, b"stdout");
         assert!(
-            tool_task::read_capture_repair(&reader, &task.call_id, ProcessCaptureStream::Stdout)
-                .await?
-                .is_none()
+            tool_task::read_capture_repair(
+                &reader,
+                &resources,
+                &task.call_id,
+                ProcessCaptureStream::Stdout
+            )
+            .await?
+            .is_none()
         );
         ensure!(
             processes.process_metadata(&task.id).await.is_some(),
@@ -556,20 +630,36 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             .retry_thread_history(id, generation)
             .await
             .context("retry the frozen SQLite supplement")?;
-        let saved =
-            tool_task::read_capture_repair(&reader, &task.call_id, ProcessCaptureStream::Stdout)
-                .await?
-                .context("committed stdout supplement")?;
+        let saved = tool_task::read_capture_repair(
+            &reader,
+            &resources,
+            &task.call_id,
+            ProcessCaptureStream::Stdout,
+        )
+        .await?
+        .context("committed stdout supplement")?;
         assert_eq!(saved.pid, task.id);
         assert_eq!(saved.domain, "workspace");
         assert_eq!(saved.stream.fd(), 1);
         assert_eq!(saved.confirmed_bytes, 6);
-        assert!(
-            tool_task::read_capture_repair(&reader, &task.call_id, ProcessCaptureStream::Stderr)
+        assert_eq!(
+            resources
+                .read(saved.reference, Default::default())
                 .await?
-                .is_none()
+                .as_ref(),
+            b"stdout"
         );
-        let reread = tool_task::read(&reader, &task.id)
+        assert!(
+            tool_task::read_capture_repair(
+                &reader,
+                &resources,
+                &task.call_id,
+                ProcessCaptureStream::Stderr
+            )
+            .await?
+            .is_none()
+        );
+        let reread = tool_task::read(&reader, &resources, &task.id)
             .await?
             .and_then(|original| original.delivery)
             .context("original terminal after repair")?;
@@ -577,7 +667,7 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
         let committed = db.query_one_raw(Statement::from_sql_and_values(
             sea_orm::DbBackend::Sqlite,
             "SELECT COUNT(*) AS n FROM history_events WHERE call_id = ? AND kind = 'retained_resource_recorded'
-             AND instr(payload_json, 'native.process-capture-repair.v1') > 0",
+             AND json_type(payload_json, '$.captureRepair') = 'object'",
             [task.call_id.clone().into()],
         )).await?.context("capture supplement count")?.try_get::<i64>("", "n")?;
         assert_eq!(committed, 1);
@@ -606,7 +696,8 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             for fd, expected in ipairs({'stdout', 'stderr'}) do
                 local first = proc.read(pid, fd, {limit=2})
                 local rest = proc.read(pid, fd, {cursor=first.nextCursor})
-                assert(first.data .. rest.data == expected and rest.eof)
+                assert(first.data .. rest.data == expected and rest.eof,
+                       "fd " .. fd .. ": " .. json.encode({first, rest}))
             end
             return 'repaired dual streams'
         "#;
@@ -638,7 +729,7 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             let program = submit_read_program(&runtime, id, &target, &call)
                 .await
                 .with_context(|| format!("read the repaired PID in the {phase} owner"))?;
-            let receipt = tool_task::read(&reader, &program.id)
+            let receipt = tool_task::read(&reader, &resources, &program.id)
                 .await?
                 .and_then(|fact| fact.delivery)
                 .with_context(|| format!("durable {phase} read result for {}", program.id))?;
@@ -655,11 +746,8 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
     };
     let result = tokio::time::timeout(TIMEOUT, exercise).await;
     db.execute_unprepared(DROP_REPAIR_GATE).await?;
-    if stdout_path
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.is_symlink())
-    {
-        tokio::fs::remove_file(&stdout_path).await?;
+    if let Some((stdout_path, parked)) = parked_stdout {
+        std::fs::rename(parked, stdout_path)?;
     }
     reader.close().await;
     db.close().await?;

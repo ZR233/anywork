@@ -1,5 +1,5 @@
 use crate::api::studio::types::{
-    BridgePurposeCostSnapshot, BridgeRuntimeCostAmount, BridgeSessionCostSnapshot,
+    BridgePurposeCostSnapshot, BridgeSessionCostSnapshot, BridgeSessionCostsSource,
     BridgeSessionCostsState,
 };
 
@@ -13,42 +13,27 @@ pub(crate) fn bridge_session_costs_state(
         statistics_pending: value.statistics_pending,
         statistics_gap: value.statistics_gap,
         read_failed: value.read_failed,
+        source: value.source.map(|source| BridgeSessionCostsSource {
+            owner_epoch: source.owner_epoch,
+            session_id: source.session_id,
+            archived: source.archived,
+            ledger_revision: source.ledger_revision,
+            directory_revision: source.directory_revision,
+            admitted_ticket: source.admitted_ticket,
+            processed_ticket: source.processed_ticket,
+            writer_status_revision: source.writer_status_revision,
+        }),
         cost: value.cost.map(|cost| BridgeSessionCostSnapshot {
             root_thread_id: cost.root_thread_id,
             purpose_costs: cost
                 .purpose_costs
                 .into_iter()
-                .map(|cost| BridgePurposeCostSnapshot {
-                    purpose: cost.purpose,
-                    estimated_costs: cost
-                        .estimated_costs
-                        .into_iter()
-                        .map(|amount| BridgeRuntimeCostAmount {
-                            currency: amount.currency,
-                            amount: amount.amount,
-                        })
-                        .collect(),
-                    has_unpriced_usage: cost.has_unpriced_usage,
+                .map(|purpose| BridgePurposeCostSnapshot {
+                    purpose: purpose.purpose,
+                    costs: (&purpose.costs).into(),
                 })
                 .collect(),
-            estimated_costs: cost
-                .estimated_costs
-                .into_iter()
-                .map(|cost| BridgeRuntimeCostAmount {
-                    currency: cost.currency,
-                    amount: cost.amount,
-                })
-                .collect(),
-            known_attributed_costs: cost
-                .known_attributed_costs
-                .into_iter()
-                .map(|cost| BridgeRuntimeCostAmount {
-                    currency: cost.currency,
-                    amount: cost.amount,
-                })
-                .collect(),
-            has_unpriced_usage: cost.has_unpriced_usage,
-            has_incomplete_usage: cost.has_incomplete_usage,
+            costs: (&cost.costs).into(),
         }),
     }
 }
@@ -56,65 +41,65 @@ pub(crate) fn bridge_session_costs_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pl_studio_runtime::{
-        RuntimeCostAmount, StudioPurposeCostSnapshot, StudioSessionCostSnapshot,
-        StudioSessionCostsState,
-    };
+    use crate::api::studio::types::cost::BridgeCostCompleteness;
+    use pl_studio_runtime::{StudioSessionCostSnapshot, StudioSessionCostsState};
 
     #[test]
-    fn priced_incomplete_session_cost_matches_product_json_and_bridge() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+    fn session_cost_preserves_currency_precision_and_uncertainty_per_dimension() {
+        let cost: StudioSessionCostSnapshot = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../test/fixtures/session_cost_snapshot.json"
         )))
         .unwrap();
-        let amount = RuntimeCostAmount {
-            currency: "USD".into(),
-            amount: 0.25,
-        };
-        let cost = StudioSessionCostSnapshot {
-            root_thread_id: "root".into(),
-            purpose_costs: vec![StudioPurposeCostSnapshot {
-                purpose: Some("main".into()),
-                estimated_costs: vec![amount.clone()],
-                has_unpriced_usage: false,
-            }],
-            estimated_costs: vec![amount],
-            known_attributed_costs: vec![RuntimeCostAmount {
-                currency: "USD".into(),
-                amount: 0.4,
-            }],
-            has_unpriced_usage: false,
-            has_incomplete_usage: true,
-        };
-        assert_eq!(serde_json::to_value(&cost).unwrap(), fixture);
-        assert_eq!(
-            serde_json::from_value::<StudioSessionCostSnapshot>(fixture.clone()).unwrap(),
-            cost
-        );
 
         let bridge = bridge_session_costs_state(StudioSessionCostsState {
             root_thread_id: "root".into(),
             revision: u64::MAX,
             updated_at: 1000,
             statistics_pending: false,
-            statistics_gap: false,
+            statistics_gap: true,
             read_failed: false,
             cost: Some(cost),
+            source: None,
         });
         assert_eq!(bridge.revision, u64::MAX);
-        assert!(!bridge.statistics_pending);
-        assert!(!bridge.statistics_gap);
-        assert!(!bridge.read_failed);
-        assert_eq!(serde_json::to_value(bridge.cost.unwrap()).unwrap(), fixture);
-
-        let mut missing_completeness = fixture;
-        missing_completeness
-            .as_object_mut()
-            .unwrap()
-            .remove("hasIncompleteUsage");
-        let error =
-            serde_json::from_value::<StudioSessionCostSnapshot>(missing_completeness).unwrap_err();
-        assert!(error.to_string().contains("hasIncompleteUsage"), "{error}");
+        assert!(bridge.statistics_gap);
+        let snapshot = bridge.cost.unwrap();
+        let standard = &snapshot.costs.standard;
+        assert_eq!(standard.completeness, BridgeCostCompleteness::Complete);
+        let [eur, usd] = standard.amounts.as_slice() else {
+            panic!("expected separate currencies")
+        };
+        assert_eq!(
+            (eur.currency.as_str(), eur.known_amount.as_str()),
+            ("EUR", "0.0000000000000000000000000001")
+        );
+        assert_eq!(
+            (usd.currency.as_str(), usd.known_amount.as_str()),
+            ("USD", "0.25")
+        );
+        assert_eq!(usd.estimated_amount.as_deref(), Some("0.25"));
+        assert_eq!(usd.confirmed_amount, None);
+        assert_eq!(
+            snapshot.costs.actual.completeness,
+            BridgeCostCompleteness::Partial
+        );
+        assert_eq!(
+            snapshot.costs.actual.amounts[0].confirmed_amount.as_deref(),
+            Some("0.4")
+        );
+        assert_eq!(
+            snapshot.costs.actual.coverage.acp_prompts.unknown_records,
+            1
+        );
+        let [purpose] = snapshot.purpose_costs.as_slice() else {
+            panic!("expected the main purpose")
+        };
+        assert_eq!(purpose.purpose.as_deref(), Some("main"));
+        assert_eq!(
+            purpose.costs.actual.completeness,
+            BridgeCostCompleteness::Unknown
+        );
+        assert!(purpose.costs.actual.amounts.is_empty());
     }
 }

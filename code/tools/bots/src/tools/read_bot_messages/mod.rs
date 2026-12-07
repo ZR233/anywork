@@ -69,11 +69,3 @@ impl<H: BotSessionHost> TypedTool for ReadBotMessages<H> {
 
 pub const NAME: &str = "read_bot_messages";
 pub const DESCRIPTION: &str = "Read typed bot messages for one chat. Unsupported media is reported explicitly and is not treated as an attachment.";
-pub fn declaration() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::json(
-        NAME,
-        DESCRIPTION,
-        pl_agent_tool::typed::input_schema_for::<Args>(),
-    )
-    .expect("static bot definition")
-}

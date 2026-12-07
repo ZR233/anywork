@@ -14,7 +14,6 @@ pub use health::{
     McpAvailabilityDescriptor, McpAvailabilityKind, McpAvailabilitySnapshot, McpHealthSnapshot,
     McpServerDescriptor,
 };
-pub(crate) use naming::is_external_mcp_name;
 pub use refresh::{McpServerToolRefresh, McpToolRefreshReport, McpToolRefreshStatus};
 
 pub use runtime::{

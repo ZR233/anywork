@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use super::test_support::{wait_account_state, wait_retired};
+use super::test_support::{request_fixture_configuration, wait_account_state, wait_retired};
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 use crate::config::{AcpLaunch, AcpProvider as ConfigAcpProvider};
 use crate::studio::runtime::acp_install::seed_synthetic_install_version;
@@ -50,6 +50,7 @@ async fn managed_upgrade_when_idle_retires_old_process_and_reconnects_cleanly() 
             .config_runtime
             .save_acp_definition(&definition, Some(entry.document_revision))?;
 
+        request_fixture_configuration(&fixture.runtime).await?;
         let ready_v1 = wait_account_state(&fixture.runtime, "business-peer", |account| {
             matches!(account.connection, AcpConnectionState::Ready)
                 && matches!(
@@ -140,6 +141,7 @@ async fn managed_upgrade_defers_while_active_session_runs_then_switches_on_close
             .config_runtime
             .save_acp_definition(&definition, Some(entry.document_revision))?;
 
+        request_fixture_configuration(&fixture.runtime).await?;
         let ready_v1 = wait_account_state(&fixture.runtime, "business-peer", |account| {
             matches!(account.connection, AcpConnectionState::Ready)
                 && matches!(

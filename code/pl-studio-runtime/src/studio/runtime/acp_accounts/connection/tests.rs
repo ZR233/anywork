@@ -1,4 +1,4 @@
-use super::super::test_support::{wait_account_state, wait_retired};
+use super::super::test_support::{request_fixture_configuration, wait_account_state, wait_retired};
 use super::*;
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 use crate::protocol::*;
@@ -293,6 +293,10 @@ fn pending_account(
 ) -> (Arc<AccountConnection>, tokio::sync::oneshot::Sender<()>) {
     let (_, ready) = watch::channel(None);
     let (release, blocked) = tokio::sync::oneshot::channel();
+    let join = AcpTaskSlot::default();
+    join.install(tokio::spawn(async move {
+        let _ = blocked.await;
+    }));
     let account = Arc::new(AccountConnection {
         account_id: "synthetic-retirement".into(),
         revision: 1,
@@ -303,9 +307,7 @@ fn pending_account(
         members: Mutex::new(Vec::new()),
         mcp_source: crate::HostMcpSource::External,
         frontend: tokio::sync::Mutex::new(Frontend::default()),
-        join: RetainedTask::running(tokio::spawn(async move {
-            let _ = blocked.await;
-        })),
+        join,
         // Deliberately announce cleanup before task return: only awaiting the original
         // JoinHandle, never these flags alone, is proof that it is safe to deregister.
         settled: AtomicBool::new(true),
@@ -328,17 +330,12 @@ async fn repair_retirement_preserves_pending_original_join_when_waiter_is_cancel
     let fixture = Fixture::new("replay").await?;
     with_cleanup(&fixture.runtime, async {
         let (account, release) = pending_account(&fixture.runtime);
-        let waiting = account.clone();
-        let waiter = tokio::spawn(async move { waiting.wait().await });
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !account.join.join_wait_in_progress() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        waiter.abort();
-        assert!(waiter.await.unwrap_err().is_cancelled());
-        assert_eq!(account.join.running_handle_retained(), Some(true));
+        // Discard the observer only after it has waited on the original task.
+        {
+            let mut waiter = std::pin::pin!(account.wait());
+            assert!(futures::poll!(waiter.as_mut()).is_pending());
+        }
+        assert!(!account.join.completion().unwrap().is_finished());
         fixture
             .runtime
             .acp_accounts
@@ -353,7 +350,8 @@ async fn repair_retirement_preserves_pending_original_join_when_waiter_is_cancel
             .retirement_wake
             .notify_one();
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !account.join.join_wait_in_progress() {
+            // Local reference + registry entry + the retirement driver's snapshot.
+            while Arc::strong_count(&account) < 3 {
                 tokio::task::yield_now().await;
             }
         })
@@ -427,8 +425,10 @@ async fn repair_retirement_errors_are_bounded_without_retaining_historical_owner
             .acp_accounts
             .inner
             .retirement_join
-            .slot_is_empty()
-            .await
+            .completion()
+            .unwrap()
+            .try_join()
+            .is_some_and(|outcome| outcome.is_ok())
     );
     Ok(())
 }
@@ -437,6 +437,7 @@ async fn repair_retirement_errors_are_bounded_without_retaining_historical_owner
 async fn acp_account_reuses_check_and_business_sessions_and_retires_configuration() -> Result<()> {
     let fixture = Fixture::new("replay").await?;
     with_cleanup(&fixture.runtime, async {
+        request_fixture_configuration(&fixture.runtime).await?;
         wait_account_state(&fixture.runtime, "business-peer", |account| {
             account.active_operation.is_none()
                 && matches!(account.state, AcpAuthState::Verified { .. })
@@ -494,6 +495,16 @@ async fn acp_account_reuses_check_and_business_sessions_and_retires_configuratio
                 && matches!(account.state, AcpAuthState::Verified { .. })
         })
         .await;
+        let probe_log = fixture.home.path().join("probe-calls");
+        let calls = std::fs::read_to_string(&probe_log)?;
+        assert!(matches!(
+            fixture
+                .runtime
+                .read_acp_initial_configuration("business-peer", fixture.revision, false)
+                .await?,
+            crate::AcpConfigCacheState::Ready { .. }
+        ));
+        assert_eq!(std::fs::read_to_string(probe_log)?, calls);
         assert!(
             fixture
                 .runtime
@@ -648,6 +659,7 @@ async fn acp_template_background_prepare_is_shared_nonblocking_and_never_autoaut
             .runtime
             .config_runtime
             .save_acp_definition(&definition, Some(entry.document_revision))?;
+        request_fixture_configuration(&fixture.runtime).await?;
         marker(&fixture.home.path().join("initializing")).await;
         let one = fixture.runtime.acp_accounts.connection(&definition)?;
         let two = fixture.runtime.acp_accounts.connection(&definition)?;
@@ -735,7 +747,7 @@ async fn acp_template_background_prepare_is_shared_nonblocking_and_never_autoaut
         );
         fixture.runtime.shutdown_runtime().await?;
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
-        // Startup consumes the saved template definition and validated synthetic install, not a GUI read.
+        // Startup restores the account without starting the peer before demand.
         let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
             studio_home: Some(fixture.home.path().join("studio")),
             host: StudioHostKind::Test,
@@ -743,6 +755,13 @@ async fn acp_template_background_prepare_is_shared_nonblocking_and_never_autoaut
         })
         .await?;
         with_cleanup(&runtime, async {
+            assert_eq!(
+                std::fs::read_to_string(fixture.home.path().join("spawns"))?
+                    .lines()
+                    .count(),
+                1
+            );
+            request_fixture_configuration(&runtime).await?;
             wait_account_state(&runtime, "business-peer", |account| {
                 account.active_operation.is_none()
                     && matches!(account.state, AcpAuthState::Verified { .. })
@@ -879,6 +898,7 @@ async fn generic_background_connection_restarts_without_replaying_sessions_or_pr
 {
     let fixture = Fixture::new("replay").await?;
     with_cleanup(&fixture.runtime, async {
+        request_fixture_configuration(&fixture.runtime).await?;
         wait_account_state(&fixture.runtime, "business-peer", |account| {
             matches!(account.connection, AcpConnectionState::Ready)
                 && matches!(account.state, AcpAuthState::Verified { .. })
@@ -1031,6 +1051,7 @@ async fn generic_background_connection_restarts_without_replaying_sessions_or_pr
 async fn disabling_during_reconnect_cancels_the_original_deadline() -> Result<()> {
     let fixture = Fixture::new("replay").await?;
     with_cleanup(&fixture.runtime, async {
+        request_fixture_configuration(&fixture.runtime).await?;
         wait_account_state(&fixture.runtime, "business-peer", |account| {
             matches!(account.state, AcpAuthState::Verified { .. })
                 && account.active_operation.is_none()
@@ -1092,6 +1113,7 @@ async fn invalid_enabled_command_is_blocked_without_retry_or_command_ledger_grow
         };
         fixture.runtime.config_runtime.save_acp_definition(&invalid, Some(entry.document_revision),
         )?;
+        request_fixture_configuration(&fixture.runtime).await?;
         wait_account_state(&fixture.runtime, "business-peer", |account| {
             matches!(&account.connection, AcpConnectionState::Blocked { failure } if failure.code == AcpAuthFailureCode::MissingExecutable)
                 && account.active_operation.is_none()
@@ -1140,9 +1162,10 @@ async fn exit_reports_acp_cleanup_failure_after_the_active_connection_retires() 
 }
 
 #[tokio::test]
-async fn exit_reclaims_startup_acp_peer_with_unanswered_initialize() -> Result<()> {
+async fn exit_reclaims_demanded_acp_peer_with_unanswered_initialize() -> Result<()> {
     let fixture = Fixture::new("replay").await?;
     with_cleanup(&fixture.runtime, async {
+        request_fixture_configuration(&fixture.runtime).await?;
         wait_account_state(&fixture.runtime, "business-peer", |account| {
             account.active_operation.is_none()
                 && matches!(account.state, AcpAuthState::Verified { .. })
@@ -1164,7 +1187,8 @@ async fn exit_reclaims_startup_acp_peer_with_unanswered_initialize() -> Result<(
     };
     let runtime = StudioRuntime::initialize(options()).await?;
     with_cleanup(&runtime, async {
-        // No check or session command triggers this request. Startup warms the saved account.
+        assert_eq!(std::fs::read_to_string(&calls)?, previous_calls);
+        request_fixture_configuration(&runtime).await?;
         marker(&fixture.home.path().join("initializing")).await;
         let pid = fixture.pid("pid")?;
         let peer = PathBuf::from(format!("/proc/{pid}"));
@@ -1208,6 +1232,7 @@ async fn exit_reclaims_startup_acp_peer_with_unanswered_initialize() -> Result<(
                 .rows
                 .is_empty()
         );
+        request_fixture_configuration(&reopened).await?;
         wait_account_state(&reopened, "business-peer", |account| {
             account.active_operation.is_none()
                 && matches!(account.state, AcpAuthState::Verified { .. })
@@ -1275,6 +1300,7 @@ async fn query_usage_on_ready_verified_connection_keeps_verified_and_single_proc
             .runtime
             .config_runtime
             .save_acp_definition(&template, Some(entry.document_revision))?;
+        request_fixture_configuration(&fixture.runtime).await?;
         let ready = wait_account_state(&fixture.runtime, "business-peer", |account| {
             account.active_operation.is_none()
                 && matches!(account.connection, AcpConnectionState::Ready)
@@ -1378,6 +1404,7 @@ async fn query_usage_on_ready_verified_connection_keeps_verified_and_single_proc
 async fn business_open_wakes_retrying_backoff_immediately() -> Result<()> {
     let fixture = Fixture::new("replay").await?;
     with_cleanup(&fixture.runtime, async {
+        request_fixture_configuration(&fixture.runtime).await?;
         wait_account_state(&fixture.runtime, "business-peer", |account| {
             matches!(account.connection, AcpConnectionState::Ready)
                 && matches!(account.state, AcpAuthState::Verified { .. })
@@ -1414,16 +1441,7 @@ async fn business_open_wakes_retrying_backoff_immediately() -> Result<()> {
                     |deadline| deadline > tokio::time::Instant::now() + Duration::from_secs(10)
                 )
         );
-        let mut open = tokio::time::timeout(
-            Duration::from_secs(5),
-            fixture.open_intent(AcpOpenIntent::Draft {
-                workspace_mode: crate::ThreadWorkspaceMode::Local,
-                delegation_mode: None,
-                delegation_preference: None,
-                mode: None,
-            }),
-        )
-        .await??;
+        let mut open = tokio::time::timeout(Duration::from_secs(5), fixture.open()).await??;
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
         assert_eq!(

@@ -4,13 +4,13 @@ TimelineAssistantText feedAssistant(
   String id,
   int seq,
   String text, {
-  BodyRef? bodyRef,
+  ResourceContentRef? contentRef,
   String? turnId,
 }) => TimelineAssistantText(
   id: id,
   seq: seq,
   text: text,
-  bodyRef: bodyRef,
+  contentRef: contentRef,
   turnId: turnId,
   channel: 'assistant',
   isFinalTurnDelivery: true,

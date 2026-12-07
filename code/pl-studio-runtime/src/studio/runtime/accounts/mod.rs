@@ -62,6 +62,32 @@ mod tests {
         })
         .await?;
         let baseline = runtime.read_account_domain(&AccountObservationTarget::Summaries)?;
+        let summaries = runtime.open_account_observation(AccountObservationTarget::Summaries)?;
+        assert_eq!(summaries.next().await?, Some(baseline.clone()));
+        let removed = runtime.open_account_observation(AccountObservationTarget::Detail {
+            identity: AccountIdentity::Acp {
+                account_id: "disabled".into(),
+            },
+        })?;
+        let kept = runtime.open_account_observation(AccountObservationTarget::Detail {
+            identity: AccountIdentity::Acp {
+                account_id: "enabled".into(),
+            },
+        })?;
+        assert!(matches!(
+            removed.next().await?,
+            Some(AccountDomainFrame::Detail {
+                account: Some(_),
+                ..
+            })
+        ));
+        assert!(matches!(
+            kept.next().await?,
+            Some(AccountDomainFrame::Detail {
+                account: Some(_),
+                ..
+            })
+        ));
         let AccountDomainFrame::Summaries {
             accounts,
             acp_diagnostics,
@@ -115,15 +141,24 @@ mod tests {
             runtime.read_account_domain(&AccountObservationTarget::Summaries)?,
             baseline
         );
-        runtime.config_runtime.reload_acp_definitions()?;
+        let committed = runtime.config_runtime.reload_acp_definitions()?;
         let AccountDomainFrame::Summaries {
+            stamp,
             accounts,
             acp_diagnostics,
-            ..
-        } = runtime.read_account_domain(&AccountObservationTarget::Summaries)?
+        } = summaries.next().await?.expect("ACP reload wakes summaries")
         else {
             panic!("expected summaries");
         };
+        assert_eq!(stamp.revision, committed.revision);
+        assert!(matches!(
+            removed.next().await?,
+            Some(AccountDomainFrame::Detail { stamp, account: None, .. })
+                if stamp.revision == committed.revision
+        ));
+        let projections = projection::TARGET_PROJECTIONS.get();
+        assert!(futures::poll!(Box::pin(kept.next())).is_pending());
+        assert_eq!(projection::TARGET_PROJECTIONS.get(), projections);
         assert!(acp_diagnostics.is_empty());
         assert_eq!(
             accounts
@@ -132,7 +167,77 @@ mod tests {
                 .count(),
             1
         );
+        summaries.close().await?;
+        removed.close().await?;
+        kept.close().await?;
         runtime.shutdown_runtime().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn configuration_account_observations_close_independently_and_with_the_runtime()
+    -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = crate::ConfigStore::new(crate::ConfigPaths::from_config_dir(home.path()));
+        store.save(&crate::StudioConfig::default_config()?)?;
+        let runtime = StudioRuntime::initialize_acp_cli(StudioRuntimeOptions {
+            studio_home: Some(home.path().to_owned()),
+            host: StudioHostKind::Cli,
+            ..StudioRuntimeOptions::desktop()
+        })
+        .await?;
+        let config = runtime.config_runtime.read()?;
+        let (id, _) = config.config.models.accounts.first_key_value().unwrap();
+        let summaries = runtime.open_account_observation(AccountObservationTarget::Summaries)?;
+        let detail = runtime.open_account_observation(AccountObservationTarget::Detail {
+            identity: AccountIdentity::Native {
+                account_id: id.to_string(),
+            },
+        })?;
+        let models = runtime.open_account_observation(AccountObservationTarget::Models {
+            account_id: id.to_string(),
+        })?;
+        let independent = runtime.open_account_observation(AccountObservationTarget::Summaries)?;
+        independent.close().await?;
+        assert!(independent.next().await?.is_none());
+        assert!(summaries.next().await?.is_some());
+        assert!(detail.next().await?.is_some());
+        assert!(models.next().await?.is_some());
+
+        runtime.config_runtime.update(config.revision, |desired| {
+            let mut next = desired.clone();
+            next.models.accounts.insert(
+                crate::AccountId::new("unrelated-fixture")?,
+                pl_model::config::AccountConfig::from_explicit_models(
+                    pl_model::protocol::providers::openai::compatible_endpoint(
+                        "Unrelated fixture",
+                        "http://127.0.0.1:1",
+                    ),
+                    vec![pl_model::model::ModelDefinition::compatible("manual-model")],
+                ),
+            );
+            Ok(next)
+        })?;
+        assert!(summaries.next().await?.is_some());
+        let projections = projection::TARGET_PROJECTIONS.get();
+        let mut summaries_next = Box::pin(summaries.next());
+        let mut detail_next = Box::pin(detail.next());
+        let mut models_next = Box::pin(models.next());
+        assert!(futures::poll!(&mut summaries_next).is_pending());
+        assert!(futures::poll!(&mut detail_next).is_pending());
+        assert!(futures::poll!(&mut models_next).is_pending());
+        assert_eq!(projection::TARGET_PROJECTIONS.get(), projections);
+        runtime.shutdown_runtime().await?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            assert!(summaries_next.await?.is_none());
+            assert!(detail_next.await?.is_none());
+            assert!(models_next.await?.is_none());
+            anyhow::Ok(())
+        })
+        .await??;
+        summaries.close().await?;
+        detail.close().await?;
+        models.close().await?;
         Ok(())
     }
 
@@ -162,6 +267,7 @@ mod tests {
             template_disabled.encode()?,
         )?;
         let generic_enabled = crate::config::AcpServiceDefinition {
+            billing_policy: None,
             id: "generic-enabled".into(),
             display_name: "agy".into(),
             enabled: true,

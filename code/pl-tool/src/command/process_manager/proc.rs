@@ -94,6 +94,23 @@ impl<B: CommandBackend> CommandProcessManager<B> {
         self.entry(pid).await.map(|entry| entry.execution.clone())
     }
 
+    /// Original invocation facts survive physical capture retirement as long as the manager
+    /// retains the command's access record. The caller still needs the corresponding Task grant.
+    pub async fn process_invocation(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+    ) -> Result<Option<Arc<CommandInvocationFacts>>, ProcessError> {
+        if let Some(entry) = self.find_proc_entry(pid, domain).await? {
+            return Ok(Some(entry.invocation.clone()));
+        }
+        match self.retired_pipe_access(pid, domain) {
+            Ok(access) => Ok(Some(access.invocation)),
+            Err(error) if error.code == ProcessErrorCode::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Prepares an acknowledgement for an original terminal result that can serve both raw fds.
     /// The result owner holds the capability until reliable storage and terminal publication.
     pub async fn prepare_terminal_handoff(
@@ -179,7 +196,7 @@ impl<B: CommandBackend> CommandProcessManager<B> {
             domain: entry.execution.domain.clone(),
             authorization: entry.target.authorization().cloned(),
             executor: entry.target.observe_executor_lease(),
-            interactive: entry.interactive,
+            invocation: entry.invocation.clone(),
             stdin_closed: entry.stdin.lock().await.close_state
                 == crate::command::StdinCloseState::Closed,
         };
@@ -351,43 +368,8 @@ impl<B: CommandBackend> CommandProcessManager<B> {
     }
 }
 
-impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
-    async fn ps(
-        &self,
-        pid: Option<&str>,
-        domain: Option<&str>,
-    ) -> Result<Vec<ProcessInfo>, ProcessError> {
-        if let Some(pid) = pid {
-            return Ok(vec![self.process_result(pid, domain, 0).await?.info]);
-        }
-        let mut entries: Vec<_> = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entries
-            .values()
-            .cloned()
-            .collect();
-        entries.sort_by_key(|entry| entry.started_sequence);
-        let mut results = Vec::new();
-        for entry in entries {
-            if domain.is_some_and(|domain| domain != entry.execution.domain) {
-                continue;
-            }
-            // Revoked entries must not leak through broad listing.
-            if entry.target.check_authority().is_err() {
-                continue;
-            }
-            let (snapshot, _) = entry.snapshot(0).await;
-            results.push(
-                ProcessResult::from_snapshot(&entry.process_id, &entry.execution.domain, &snapshot)
-                    .info,
-            );
-        }
-        Ok(results)
-    }
-
-    async fn read(
+impl<B: CommandBackend> CommandProcessManager<B> {
+    pub async fn read(
         &self,
         pid: &str,
         fd: u8,
@@ -398,7 +380,7 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
             .ok_or_else(Self::missing_process)
     }
 
-    async fn write(
+    pub async fn write(
         &self,
         pid: &str,
         fd: u8,
@@ -441,7 +423,7 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
             }
             return Err(ProcessError::new(
                 ProcessErrorCode::NotAvailable,
-                if access.interactive {
+                if access.invocation.interactive {
                     "process has exited and cannot accept stdin"
                 } else {
                     "process was started without interactive stdin; a new process needs interactive=true for proc.write"
@@ -456,7 +438,7 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
         entry.target.check_available().map_err(|error| {
             ProcessError::new(ProcessErrorCode::DomainUnavailable, error.to_string())
         })?;
-        if !entry.interactive {
+        if !entry.invocation.interactive {
             return Err(ProcessError::new(
                 ProcessErrorCode::NotAvailable,
                 "process was started without interactive stdin; a new process needs interactive=true for proc.write",
@@ -486,7 +468,7 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
         Ok(ProcessWriteReceipt { written_bytes })
     }
 
-    async fn close(
+    pub async fn close_stdin(
         &self,
         pid: &str,
         fd: u8,
@@ -507,7 +489,7 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
                     "stdin close cancelled",
                 ));
             }
-            return match (access.stdin_closed, access.interactive) {
+            return match (access.stdin_closed, access.invocation.interactive) {
                 (true, true) => Ok(ProcessCloseReceipt { closed: true }),
                 (true, false) => Err(ProcessError::new(
                     ProcessErrorCode::NotAvailable,
@@ -525,7 +507,7 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
             input = entry.stdin.lock() => input,
         };
         if input.close_state == crate::command::StdinCloseState::Closed {
-            if entry.interactive {
+            if entry.invocation.interactive {
                 return Ok(ProcessCloseReceipt { closed: true });
             }
             return Err(ProcessError::new(
@@ -547,24 +529,7 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
         Ok(ProcessCloseReceipt { closed: true })
     }
 
-    async fn kill(
-        &self,
-        pid: &str,
-        domain: Option<&str>,
-    ) -> Result<ProcessCancelReceipt, ProcessError> {
-        let entry = self.proc_entry(pid, domain).await?;
-        // A terminal observation wins over a late kill; do not rewrite a completed fact.
-        let state = entry.state.lock().await;
-        if !state.is_final() {
-            entry.cancellation.cancel();
-        }
-        Ok(ProcessCancelReceipt {
-            id: pid.into(),
-            cancel_requested: entry.cancellation.is_cancelled(),
-        })
-    }
-
-    async fn wait(
+    pub async fn wait(
         &self,
         pid: &str,
         domain: Option<&str>,

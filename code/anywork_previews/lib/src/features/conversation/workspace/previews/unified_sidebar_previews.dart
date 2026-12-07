@@ -1,3 +1,5 @@
+import '../../../billing/previews/billing_preview_fixtures.dart';
+
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -32,7 +34,7 @@ const _planMarkdown = '''
 
 - 底部 `38px` 状态栏横贯工作区全宽，不受边栏展开影响。
 - 并排模式（`>= 701px`）右侧边栏向下延伸至状态栏顶部，把时间线、实时状态与输入区／确认栏一并压缩到左列。
-- **待确认 Plan** 默认采用全展开 + 下方确认栏（`expanded` + `keepFooterBelow`），其余面板默认右侧并排（`split` + `coverAll`）。
+- **待确认 Plan** 宽屏默认并排、窄屏默认紧凑入口，手动全展开时使用 `keepFooterBelow` 保留确认栏；其余面板默认右侧并排（`split` + `coverAll`）。
 - 清理重复面板标题与二级说明段落，用单行页签、状态徽章与进度图标直接传达状态。
 
 ## 验证清单
@@ -186,25 +188,10 @@ final _nativeStatus = StatusBarView(
 );
 
 const _contextProjection = StudioContextProjection(
-  threadId: 'preview-native-thread',
-  modelId: 'claude-sonnet-4',
   contextTokens: 38400,
-  contextWindow: 200000,
   maxContextWindow: 200000,
   autoCompactLimit: 160000,
-  totalTokens: 52100,
-  costLabel: '',
-  promptTokens: 32000,
-  completionTokens: 20100,
-  cachedPromptTokens: 0,
-  cacheWriteTokens: 0,
-  reasoningTokens: 0,
-  inferenceCount: 4,
-  cacheUsage: CacheUsageView(),
-  estimatedCosts: [],
-  estimatedCacheSavings: [],
-  hasUnpricedUsage: false,
-  hasIncompleteUsage: false,
+  hasUsage: true,
 );
 
 Widget _host(Widget child) => MaterialApp(
@@ -709,14 +696,7 @@ Widget unifiedSidebar08AcpUnifiedSidebar() => _host(
                 throughput: const AcpThroughputReadoutView(
                   tokensPerSecond: 64.0,
                 ),
-                cost: AcpCostReadoutView(
-                  state: (
-                    currencies: [
-                      (currency: 'USD', attributed: 0.18, reported: 0.18),
-                    ],
-                    incomplete: false,
-                  ),
-                ),
+                cost: AcpCostReadoutView(state: previewAcpCosts('0.18')),
                 externalHistory: const SizedBox.shrink(),
                 sidebarToggle: ConversationSidebarToggleButton(
                   available: sidebar.hasPanels,

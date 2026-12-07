@@ -29,7 +29,7 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 核心依赖约束如下：
 - `pl-model` 不依赖 `pl-tool`；`pl-tool` 消费 `pl-model` 已解析的账号能力与模型路由。
 - `pl-agent-tool` 拥有供应商无关的可执行工具声明、消费接口及作者结果容器；程序值、模型内容和可选详情分别表达，内容元素由实际领域实例化，不引入 Core、产品或存储依赖。基础特性不依赖其他 Anywork crate、RMCP、Tokio 或网络运行时；可选 `typed` 特性增加 Serde/Schemars 作者适配，可选 `macros` 特性增加薄过程宏。`pl-agent-tool-macros` 不反向依赖接口库。模型协议层消费基础契约。`any-agent` 同时提供原生工具编写入口，重导出对应的 typed 契约和过程宏。
-- `pl-lifecycle` 只负责作用域、资源构造交接、取消、清理完成观察与原实例重试，不依赖业务 crate、产品协议、存储或界面；调用方仍负责领域资源的关闭顺序。同步解绑回调须快速、非阻塞，截止时刻不能中断已经开始的同步回调；可能耗时的清理使用异步资源。
+- `pl-lifecycle` 只负责作用域、资源构造交接、取消、单任务真实退出结果的保留、清理完成观察与原实例重试，不依赖业务 crate、产品协议、存储或界面；调用方仍负责任务的准入、代次、业务收尾和领域资源的关闭顺序。同步解绑回调须快速、非阻塞，截止时刻不能中断已经开始的同步回调；可能耗时的清理使用异步资源。
 - 独立工具按能力家族组成 crate，同家族工具用模块组织，拥有各自声明、参数校验、领域执行编排与结果；不机械按每个工具名称拆包。MCP 动态工具与资源门面同属 MCP 家族，不按远端目录名称创建静态包。家族及其独立支持层不得直接或传递依赖 `pl-tool`、`any-agent`、`pl-model` 或 Studio；必要的算法、SDK 与领域能力接口不属于宿主依赖。产品 DTO、注册、授权、任务交付与历史保存不进入独立工具的公开契约。
 - `pl-tool` 是 Anywork 工具宿主适配及运行基础设施，不是独立工具的依赖入口。它将冻结的调用事实和受限能力传给工具，并将领域结果适配为内核输出；配置、凭据解析、工作区选择、持久化及产品事件仍归 Studio。共享支持只承载实际复用的文件、进程、媒体或服务能力，不建立通用产品上下文、第二套状态、注册表或调度器。
 - `any-agent` 拥有唯一的 Tokio 执行所有者，负责冻结工具声明、授权、暴露面、运行配置和执行租约。默认纯内存运行。Native SDK 装配三项固定控制，Lua 作者和业务工具由实际宿主提供。Studio 和外部宿主沿用同一 Thread 所有者，协议投影由模型适配层完成。
@@ -67,7 +67,7 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 | `pl-remote-helper` | 统一执行机器、受管进程、目标文件（含私有 staging 顺序分片写、检查点与同卷排他发布原语）与 HTTP 字节接口；本地执行与 Linux 前台服务共用原生所有者。私有执行协议不依赖产品 DTO，不持有工作区、Thread、凭据、业务授权或可脱离宿主自行运行的业务任务（仅允许目标端文件传输事务元数据） |
 | `pl-studio-mcp` | 传输无关的 Host MCP 服务、工具消费投影与领域调用端口、本地 IPC 契约及客户端，以及宿主原生 stdio 服务程序；不依赖 Studio runtime、Flutter/FRB、`any-agent`、`pl-model` 或 `pl-tool`，不拥有产品存储、成员目录或业务调度。Studio 实现该端口并持有原实例 IPC 服务 |
 | `pl-studio-update` | 稳定更新清单与来源校验、可信下载、安装缓存锁、长度/摘要/签名流式验证、只读安装包租约和安装器交接；不依赖 Studio runtime、模型、工具、配置或数据库，不持有产品更新状态机，也不决定应用退出 |
-| `pl-studio-statistics` | 来源无关的统计合同与纯计算：Agent 身份（`AgentKey`、`AgentExecutionKey`）、显式枚举的输入事实（`StatisticsInput`）、归一化终态、按 Agent 的绝对快照与 keyset 历史分页合同，以及 Live 差分速率、加权性能、累计用量与费用的纯 reducer；另含全局模型性能快照与分页契约、同源不可变统计材料的发布、读取信用及关闭生命周期。只依赖 `pl-protocol` 的身份类型，不依赖 Studio runtime、模型、工具或数据库，不执行 IO、不拥有任务，不聚合计费事实，也不读取调用库。Runtime 唯一统计服务负责身份绑定、持久化、查询与发布 |
+| `pl-studio-statistics` | 来源无关的统计合同与纯计算：Agent 身份（`AgentKey`、`AgentExecutionKey`）、显式枚举的输入事实（`StatisticsInput`）、归一化终态、按 Agent 的绝对快照与 keyset 历史分页合同，以及 Live 差分速率、加权性能、累计用量与费用的纯 reducer；另含全局模型性能快照与分页契约、同源不可变统计材料的发布、读取信用及关闭生命周期。同时承接与来源无关的双维费用纯归约器（`CostReducer`、`CostQuery`、`CostProjection`、`CostSummary`，独立维护 `Standard` 与 `Actual` 两个正交维度、多币种精确 `Decimal` 分组、覆盖率与 ACP 防重归属）。不依赖 Studio runtime、模型、工具或数据库，不执行 IO、不拥有任务，也不直接读取调用库。Runtime 唯一统计服务负责身份绑定、持久化、查询与发布 |
 | `pl-studio-runtime` | Studio 传输无关产品协议、会话目录与成员定义（`SessionDirectoryRow`、`AgentDefinitionSnapshot`、`AgentBinding`）、TOML/SQLite 持久化与完成历史存储适配、产品完成事实及真实来源生命周期、唯一 Native 读取分类与活动快照、每个运行时唯一的统计服务（绑定执行实例的写端、按 Agent 的快照/查询/订阅与全局性能/费用投影）、项目管理、智能体预设、工作模式（`mode`）/工作流（`workflow_tool`）/计划（`plan_tool`）状态机、子智能体协调、外部连接器及独立原生会话装配，以及会话作用域内的成员资源所有权、Native 统一装配和关闭（见 [14](./14-runtime-host.md)）。公开签名引用的下层类型由本 crate 重导出，供上层适配器直接使用。 |
 | `pl-studio-bridge` / `pl-studio-server` | 同一 Studio 运行时的 FRB 桌面桥接适配与本地 HTTP 服务端适配 |
 | `pl-studio-cli` | `anywk` 非交互式生产宿主；命令参数、输入预检、原生任务终态观察与退出编排，不拥有第二套智能体循环，见 [29](./29-cli-harbor.md) |

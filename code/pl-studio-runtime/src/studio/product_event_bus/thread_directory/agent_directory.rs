@@ -22,11 +22,40 @@ pub(super) fn cold_native_activity(agent: &AgentDirectoryRecord) -> StudioAgentA
 impl ProductEventBus {
     /// Membership, runtime projection and revision belong to this same published RAM slice.
     pub async fn read_agent_directory(&self) -> StudioAgentDirectoryState {
+        self.read_agent_directory_if_changed(None)
+            .expect("no prior agent directory revision")
+    }
+
+    pub(in crate::studio) fn read_agent_directory_if_changed(
+        &self,
+        previous: Option<u64>,
+    ) -> Option<StudioAgentDirectoryState> {
         let index = self
             .thread_index
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.agent_directory_state_locked(index.agent_directory_entries())
+        if previous == Some(self.revision(&self.revisions.agent).0) {
+            return None;
+        }
+        Some(self.agent_directory_state_locked(index.agent_directory_entries()))
+    }
+
+    pub(in crate::studio) fn read_session_agents(
+        &self,
+        session_id: &str,
+        previous: Option<u64>,
+    ) -> Option<crate::StudioSessionAgentsState> {
+        let index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if previous == Some(self.revision(&self.revisions.agent).0) {
+            return None;
+        }
+        Some(crate::StudioSessionAgentsState {
+            session_id: session_id.to_owned(),
+            directory: self.agent_directory_state_locked(index.session_agent_entries(session_id)),
+        })
     }
 
     pub(super) fn agent_directory_state_locked(
@@ -67,31 +96,28 @@ impl ProductEventBus {
                     ),
                 }
             };
-            // Existing full internal observers receive their exact envelope before typed
-            // dispatch. Keep that ordering even while another thread holds the topic registry.
-            if self.internal.receiver_count() > 0 {
-                self.bump(&self.revisions.agent);
-                let publication = publication();
-                let _ = self.internal.send(publication.clone());
-                self.topics
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .dispatch_publication(&publication);
-                return;
-            }
+            self.bump(&self.revisions.agent);
             let topic = crate::StudioProductTopic::AgentDirectory;
             let mut topics = self
                 .topics
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.bump(&self.revisions.agent);
-            if topics.has_value_receivers(&topic) || self.internal.receiver_count() > 0 {
+            let affected: BTreeSet<_> = changes
+                .previous
+                .values()
+                .flatten()
+                .chain(changes.upserted.iter())
+                .map(|agent| agent.session_id.as_str())
+                .collect();
+            for session_id in affected {
+                topics.notify(&crate::StudioProductTopic::SessionAgents {
+                    session_id: session_id.to_owned(),
+                });
+            }
+            if topics.has_value_receivers(&topic) {
                 // Queue a revision lease, not a collection. Dequeue/materialization retains
                 // that lease even if subsequent writes overwrite the broadcast ring.
                 let publication = publication();
-                if self.internal.receiver_count() > 0 {
-                    let _ = self.internal.send(publication.clone());
-                }
                 topics.dispatch_publication(&publication);
             } else {
                 // Registration, revision and wake commit together. No receiver can register in

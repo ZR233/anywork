@@ -82,37 +82,61 @@ impl WorkflowOperationKind {
         let (name, description, input_schema, output_schema) = match self {
             Self::Current => (
                 super::TOOL_WORKFLOW_CURRENT,
-                "Read the current workflow run, state and CAS revision.",
+                const {
+                    pl_agent_tool::checked_tool_description(
+                        "Read the current workflow run, state and CAS revision.",
+                    )
+                },
                 input_schema_for::<EmptyInput>(),
                 output_schema_for::<WorkflowCurrentSnapshot>(),
             ),
             Self::Next => (
                 super::TOOL_WORKFLOW_NEXT,
-                "Read direct next workflow transitions and their guards.",
+                const {
+                    pl_agent_tool::checked_tool_description(
+                        "Read direct next workflow transitions and their guards.",
+                    )
+                },
                 input_schema_for::<EmptyInput>(),
                 output_schema_for::<WorkflowNextSnapshot<'_>>(),
             ),
             Self::Graph => (
                 super::TOOL_WORKFLOW_GRAPH,
-                "Read the frozen workflow graph used by this Thread's tools.",
+                const {
+                    pl_agent_tool::checked_tool_description(
+                        "Read the frozen workflow graph used by this Thread's tools.",
+                    )
+                },
                 input_schema_for::<EmptyInput>(),
                 output_schema_for::<WorkflowGraphSnapshot<'_>>(),
             ),
             Self::History => (
                 super::TOOL_WORKFLOW_HISTORY,
-                "Read saved workflow transitions and archive receipts.",
+                const {
+                    pl_agent_tool::checked_tool_description(
+                        "Read saved workflow transitions and archive receipts.",
+                    )
+                },
                 input_schema_for::<EmptyInput>(),
                 output_schema_for::<WorkflowHistorySnapshot<'_>>(),
             ),
             Self::Transition => (
                 super::TOOL_WORKFLOW_TRANSITION,
-                "Complete the current workflow state and transition along a valid edge. Set expectedRunId, expectedRevision and expectedStateId from the current workflow snapshot, and targetStateId from the selected outgoing edge. Supply completion={reason=..., summary=..., evidence={...}} with the guard justification and completed result. Call this tool alone. Use force=true only for an intentional override.",
+                const {
+                    pl_agent_tool::checked_tool_description(
+                        "Advance the workflow along an allowed transition.\n\nSet expectedRunId, expectedRevision and expectedStateId from the current workflow snapshot, and targetStateId from the selected outgoing edge. Supply completion={reason=..., summary=..., evidence={...}} with the guard justification and completed result. Call this tool alone. Use force=true only for an intentional override.",
+                    )
+                },
                 input_schema_for::<TransitionInput>(),
                 output_schema_for::<WorkflowMutationResponse>(),
             ),
             Self::Restart => (
                 super::TOOL_WORKFLOW_RESTART,
-                "Archive the current run and begin a new lineage using run, revision and state CAS. Call this tool alone.",
+                const {
+                    pl_agent_tool::checked_tool_description(
+                        "Archive the current workflow run and begin a new one.\n\nCall this tool alone.",
+                    )
+                },
                 input_schema_for::<RestartInput>(),
                 output_schema_for::<WorkflowMutationResponse>(),
             ),

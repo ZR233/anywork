@@ -13,6 +13,7 @@ mod workflow_plan;
 pub(crate) use api::AcpBusinessOwner;
 pub use api::{AcpSessionOpen, PreparedAcpComposer};
 pub use observation::{AcpSessionCompletion, AcpSessionObservation};
+pub(in crate::studio::runtime) use resources::PermissionDecision;
 pub(crate) use resources::{AcpCloseOutcome, AcpResources};
 pub(super) use workflow_plan::{AcpInteractionRun, AcpPlanConfirmation, InteractionStatus};
 pub(crate) use workflow_plan::{AcpPlanToolContext, AcpWorkflowPlanOwner};

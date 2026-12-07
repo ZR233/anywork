@@ -13,10 +13,10 @@ DirectoryObservation<ThreadMetadataFrame> threadMetadataDemand(
   Ref ref,
   String threadId,
 ) {
+  final client = ref.watch(anyworkClientProvider);
   return useClientResource(
     ref,
-    () =>
-        ref.read(anyworkClientProvider).threadDirectory.observeThread(threadId),
+    () => client.threadDirectory.observeThread(threadId),
     owner: 'thread-metadata-demand',
   );
 }

@@ -27,11 +27,16 @@ impl ThreadSubscription {
     /// Returns the current snapshot first, then newer snapshots until the owner closes.
     /// Cancellation of this wait does not consume a snapshot that has not been returned.
     pub async fn next(&mut self) -> Option<ThreadSnapshot> {
+        self.next_shared().await.map(|snapshot| (*snapshot).clone())
+    }
+
+    /// Follows the same publication without cloning the immutable snapshot's contents.
+    pub async fn next_shared(&mut self) -> Option<Arc<ThreadSnapshot>> {
         if self.initial {
             self.initial = false;
-            return Some(self.snapshots.borrow_and_update().snapshot.as_ref().clone());
+            return Some(self.snapshots.borrow_and_update().snapshot.clone());
         }
         self.snapshots.changed().await.ok()?;
-        Some(self.snapshots.borrow_and_update().snapshot.as_ref().clone())
+        Some(self.snapshots.borrow_and_update().snapshot.clone())
     }
 }

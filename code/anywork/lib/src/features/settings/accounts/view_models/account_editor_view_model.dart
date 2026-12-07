@@ -63,6 +63,15 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
   List<AcpEnvironmentEntry> _acpEnvironment = [];
   bool _acpEnabled = true;
   AcpAccountUpdateView? _baselineAcpDefinition;
+  BillingPolicy? _acpBillingPolicy;
+
+  void changeAcpBilling(BillingPolicy? policy) {
+    if (_finished || _saving) return;
+    _acpBillingPolicy = policy;
+    _revision++;
+    _publish();
+  }
+
   AcpAccountSource? _baselineAcpSource;
   AccountDemand? _detectionDemand;
   Observation? _detectionWatch;
@@ -240,11 +249,12 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
               ).withBilling(
                 _accounts.state.value
                     .account(native.identity)
-                    ?.billingKindOverride,
+                    ?.billingPolicyOverride,
               );
           _baseline = _raw;
         case AcpAccountDetails(:final account):
           _initialAcp = account;
+          _acpBillingPolicy = account.billingPolicy;
           _acpSource = account.template != null
               ? AcpAccountSource.managed
               : account.command == 'agy' &&
@@ -577,6 +587,9 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
       for (final entry in _acpEnvironment) entry.key: entry.value,
     }),
     enabled: _acpEnabled,
+    billingPolicy: _acpBillingPolicy == _initialAcp?.billingPolicy
+        ? null
+        : (value: _acpBillingPolicy),
   );
 
   String? get _acpValidation {
@@ -753,9 +766,9 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
     }
   }
 
-  void changeBilling(AccountBilling? value) {
+  void changeBilling(BillingPolicy? value) {
     if (_raw == null || _finished) return;
-    _raw = _raw!.withBilling(value == null ? null : domainBilling(value));
+    _raw = _raw!.withBilling(value);
     _revision++;
     _publish();
   }
@@ -1029,7 +1042,7 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
             }
             if (raw.billing != baseline.billing) {
               if (!await _accept(
-                await _accounts.setBillingKind(identity, raw.billing),
+                await _accounts.setBillingPolicy(identity, raw.billing),
               )) {
                 return false;
               }
@@ -1069,9 +1082,9 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
           final saved = result.saved!;
           _created = true;
           _baselineAcpName = acpName;
-          _baselineAcpDefinition = command;
           _baselineAcpSource = acpSource;
           _initialAcp = saved;
+          _baselineAcpDefinition = _acpDefinition;
           _observeCreatedDetails();
           _acpKey = AccountAcpKey(
             target: _key.target,
@@ -1096,11 +1109,11 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
             return false;
           }
           _baselineAcpName = acpName;
-          _baselineAcpDefinition = command;
           _baselineAcpSource = acpSource;
           final saved = _details?.value.value;
           if (saved is AcpAccountDetails) {
             _initialAcp = saved.account;
+            _baselineAcpDefinition = _acpDefinition;
             _acpKey = _acpKey?.copyWith(
               connectionRevision: saved.account.connectionRevision,
             );
@@ -1320,6 +1333,15 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                   ? _strings['unknownTemplate']
                   : null) ??
               _details?.value.failure?.message;
+    final inferredBilling =
+        summary?.billingPolicyOverride == null && summary?.billingPolicy != null
+        ? summary!.billingPolicy!
+        : _key.creating &&
+              !_created &&
+              template != null &&
+              draft?.endpoint == template.baseUrl
+        ? template.defaultBillingPolicy
+        : null;
     return AccountEditorViewState(
       key: _key,
       acpKey: acpKey,
@@ -1441,19 +1463,12 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                     ),
               ],
               billing: AccountBillingPresentation(
-                effective: draft.billing != null
-                    ? displayBilling(draft.billing)
-                    : summary != null
-                    ? displayBilling(summary.billingKind)
-                    : _key.creating &&
-                          !_created &&
-                          template != null &&
-                          draft.endpoint == template.baseUrl
-                    ? displayBilling(template.defaultBillingKind)
-                    : AccountBilling.unknown,
-                billingKindOverride: draft.billing == null
-                    ? null
-                    : displayBilling(draft.billing),
+                effective:
+                    draft.billing ??
+                    inferredBilling ??
+                    const BillingPolicy.unknown(),
+                inferred: inferredBilling,
+                billingPolicyOverride: draft.billing,
                 allowedOverrides: AccountBilling.values,
               ),
               error: error ?? validation ?? authenticationValidation,
@@ -1475,6 +1490,12 @@ class AccountEditorViewModel extends _$AccountEditorViewModel {
                         _initialAcp?.template?.wire ??
                         '',
               name: AccountTextPresentation(raw: _acpName!),
+              billing: AccountBillingPresentation(
+                effective: _acpBillingPolicy ?? const BillingPolicy.unknown(),
+                billingPolicyOverride: _acpBillingPolicy,
+                allowedOverrides: AccountBilling.values,
+                saving: _saving,
+              ),
               source: _acpSource,
               command: _acpCommand,
               args: List.unmodifiable(_acpArgs),

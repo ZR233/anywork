@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../app/theme/studio_tokens.dart';
@@ -8,7 +10,6 @@ import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_activity_row.dart';
 import '../../../widgets/timeline_patch_diff_view.dart';
 import '../../../widgets/timeline_copy_path_button.dart';
-import '../../support/run_code_detail_body.dart';
 import '../../support/structured_tool_adapter.dart';
 import '../../support/terminal_detail_body.dart';
 import '../../support/tool_detail_values.dart';
@@ -116,7 +117,9 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final kind = _resolveKind(scope, item);
     final kindLabel = acpToolKindLocalizedLabel(l10n, kind);
     final style = _hostStyle(item);
-    final label = item.name.trim().isNotEmpty
+    final label = item.acpProgram != null
+        ? l10n.timelineToolNameRunCode
+        : item.name.trim().isNotEmpty
         ? displayName(l10n, item)
         : (kindLabel ?? l10n.acpToolKindOther);
 
@@ -126,7 +129,7 @@ class AcpToolItem extends TimelineToolItemAdapter {
         item.statusString == 'inProgress';
     final isIssue = item.statusString == 'failed';
 
-    final execution = _isExecution(kind, style);
+    final execution = item.acpProgram != null || _isExecution(kind, style);
     final state = execution
         ? switch (item.statusString) {
             'pending' => l10n.timelineToolStateQueued,
@@ -158,7 +161,9 @@ class AcpToolItem extends TimelineToolItemAdapter {
     return TimelineToolRowSummary(
       icon: _rowIcon(context, style, kind),
       label: label,
-      meta: meta,
+      meta: execution ? null : meta,
+      essentialMeta: execution ? state : null,
+      keepEssentialMetaExpanded: execution,
       active: active,
       isIssue: isIssue,
       cardKey: cardKey,
@@ -207,12 +212,20 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final hasArguments = item.arguments.trim().isNotEmpty;
     final hasOutput = item.output.trim().isNotEmpty;
     final host = _hostStyle(item);
-    final execution = _isExecution(_resolveKind(scope, item), host);
+    final execution =
+        item.acpProgram != null ||
+        _isExecution(_resolveKind(scope, item), host);
     final programSource = item.acpProgram?.source;
+    // The owner publishes at most 4096 UTF-8 bytes without a completeness bit.
+    // A four-byte character can leave the last three bytes of that cap unused.
+    final mayBeClipped =
+        item.acpProgram?.ownerObservation == true &&
+        programSource != null &&
+        utf8.encode(programSource).length >= 4093;
     final arguments = switch (host) {
-      RunCodeToolItem() when programSource != null => runCodeSourceValues(
-        programSource,
-      ),
+      _ when programSource != null && programSource.trim().isNotEmpty => [
+        ToolDetailText(luaSourceLabel, programSource, code: true),
+      ],
       ExecToolItem() when hasArguments => host.commandValues(
         l10n,
         item.arguments,
@@ -231,15 +244,10 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final isFailure = item.statusString == 'failed';
     final executionValues = <ToolDetailValue>[
       if (isFailure) ?result,
-      if (hasArguments)
-        if (arguments.isNotEmpty)
-          ...arguments
-        else
-          ToolDetailText(
-            l10n.timelineToolArguments,
-            item.arguments,
-            code: true,
-          ),
+      if (arguments.isNotEmpty)
+        ...arguments
+      else if (hasArguments)
+        ToolDetailText(l10n.timelineToolArguments, item.arguments, code: true),
       if (!isFailure) ?result,
     ];
 
@@ -247,6 +255,7 @@ class AcpToolItem extends TimelineToolItemAdapter {
         terminals.isEmpty &&
         diffs.isEmpty &&
         contentBlocks.isEmpty &&
+        arguments.isEmpty &&
         !hasArguments &&
         !hasOutput) {
       return null;
@@ -267,7 +276,8 @@ class AcpToolItem extends TimelineToolItemAdapter {
         if (execution && executionValues.isNotEmpty)
           TerminalDetailBody(
             values: executionValues,
-            wrap: host is RunCodeToolItem,
+            wrap: item.acpProgram != null,
+            copySource: !mayBeClipped,
           ),
         if (locations.isNotEmpty || terminals.isNotEmpty)
           Column(
@@ -315,21 +325,6 @@ class AcpToolItem extends TimelineToolItemAdapter {
       ],
     );
   }
-
-  @override
-  Widget buildWindowBody(
-    TimelineToolItemContext context,
-    String windowText, {
-    required bool isInput,
-    ToolAcceptanceProjection? acceptance,
-  }) => StudioCodeBlock(
-    text: windowText,
-    language: isInput
-        ? context.l10n.timelineToolArguments
-        : context.l10n.timelineToolOutput,
-    horizontalScroll: false,
-    backgroundColor: context.buildContext.colors.surfaceContainerLowest,
-  );
 }
 
 class _AcpToolMetaRow extends StatelessWidget {

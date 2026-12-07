@@ -2,6 +2,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/studio_tokens.dart';
+import '../../app/theme/material3_theme.dart';
 import '../../l10n/app_localizations.dart';
 import 'studio_markdown_policy.dart';
 import 'studio_markdown_variant.dart';
@@ -28,25 +29,6 @@ bool studioMarkdownNeedsRichRenderer(String text) =>
     text.contains('://') ||
     RegExp(r'www\.', caseSensitive: false).hasMatch(text) ||
     text.indexOf(r'$') != text.lastIndexOf(r'$');
-
-/// Code-block overrides shared by Markdown fences and explicitly authored
-/// execution source. Keep theme resolution and localized copy labels here.
-CodeBlockStyle studioMarkdownCodeBlockStyle(
-  BuildContext context, {
-  required TextStyle? style,
-  required StudioMarkdownVariant variant,
-}) {
-  final textStyle =
-      style ?? StudioMarkdownTheme.defaultBodyStyle(context, variant);
-  final l10n = Localizations.of<AppLocalizations>(context, AppLocalizations);
-  return CodeBlockStyle(
-    fontSize:
-        style?.fontSize ??
-        (variant == StudioMarkdownVariant.compact ? textStyle?.fontSize : null),
-    copyLabel: l10n?.markdownCopyCode,
-    copiedLabel: l10n?.markdownCodeCopied,
-  );
-}
 
 class StudioMarkdown extends StatelessWidget {
   const StudioMarkdown({
@@ -99,6 +81,7 @@ class StudioMarkdown extends StatelessWidget {
         onLink ??
         (singleLine ? (_) {} : (String url) => policy.onLink(context, url));
     final effectiveImageBuilder = imageBuilder ?? policy.imageBuilder;
+    final l10n = Localizations.of<AppLocalizations>(context, AppLocalizations);
 
     Widget rendered = DefaultTextStyle.merge(
       softWrap: !singleLine,
@@ -141,11 +124,16 @@ class StudioMarkdown extends StatelessWidget {
         imageBuilder: (context, url, _, _) =>
             effectiveImageBuilder(context, url),
         styleSheet: GptMarkdownStyleSheet(
-          codeBlock: studioMarkdownCodeBlockStyle(
-            context,
-            style: style,
-            variant: variant,
-          ),
+          codeBlock: studioMarkdownCodeBlockStyle(Theme.of(context).colorScheme)
+              .copyWith(
+                fontSize:
+                    style?.fontSize ??
+                    (variant == StudioMarkdownVariant.compact
+                        ? textStyle?.fontSize
+                        : null),
+                copyLabel: l10n?.markdownCopyCode,
+                copiedLabel: l10n?.markdownCodeCopied,
+              ),
           table: TableStyle(
             overflow: TableOverflow.wrap,
             borderColor: context.colors.outlineVariant,

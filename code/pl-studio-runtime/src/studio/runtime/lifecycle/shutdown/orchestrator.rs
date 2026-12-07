@@ -10,7 +10,6 @@ use super::stages::{
     drain_stage_branches, ensure_service_stop, join_service_outcome, run_observer_stage,
     run_stage_owned, stage_order,
 };
-use crate::studio::runtime::observation_lifecycle::RuntimeObserver;
 use crate::studio::{
     StudioRuntime, StudioRuntimeCommand, StudioRuntimeSnapshot, StudioRuntimeStateKind,
     unix_seconds,
@@ -469,13 +468,6 @@ impl StudioRuntime {
         ));
         producers.push(self.stage_branch(
             budget,
-            stage_order::MODEL_REFRESH,
-            "modelRefresh",
-            Some(SERVICE_STAGE_LIMIT),
-            |runtime| async move { runtime.stop_model_refresh().await },
-        ));
-        producers.push(self.stage_branch(
-            budget,
             stage_order::TITLE,
             "title",
             Some(SERVICE_STAGE_LIMIT),
@@ -581,32 +573,13 @@ impl StudioRuntime {
         let observations = self.observations.clone();
         independent.push(
             async move {
-                let outcome = run_observer_stage(
-                    observations,
-                    RuntimeObserver::Lsp,
-                    budget,
-                    stage_order::LSP_STATE,
-                )
-                .await;
+                let outcome =
+                    run_observer_stage(observations, budget, stage_order::LSP_STATE).await;
                 let _ = lsp_projection_tx.send(outcome.is_done());
                 vec![outcome]
             }
             .boxed(),
         );
-        for (observer, order) in [
-            (
-                RuntimeObserver::Persistence,
-                stage_order::PERSISTENCE_OBSERVER,
-            ),
-            (RuntimeObserver::Profiles, stage_order::AGENT_PROFILES),
-        ] {
-            independent.push(
-                run_observer_stage(self.observations.clone(), observer, budget, order)
-                    .map(|outcome| vec![outcome])
-                    .boxed(),
-            );
-        }
-
         independent.push(self.stage_branch(
             budget,
             stage_order::BOTS,
@@ -714,12 +687,11 @@ impl StudioRuntime {
             let progress = progress.clone();
             let runtime = self.clone();
             async move {
-                // 先并发收束全部写入生产者；无论成功、失败还是有界超时，都在它们的收束观测结束后才
-                // 推进持久化 drain/writer——持久化不早于生产者停止观测，但也不会因个别生产者不可用而
-                // 永久阻塞其余安全清理（缺 ACK 会作为 issue 阻止最终 Clean，不在此处伪成功）。
+                // Acknowledge all producers before stopping their writer. Independent cleanup
+                // continues if one of these waits reaches its deadline.
                 let mut outcomes = drain_stage_branches(&mut producers).await;
                 // 放行 SSH 依赖闸门并如实携带「实际是否全部成功 ACK」：写入链仍是 outcome 唯一记录方，
-                // 这里只传事实、不复制诊断。成功与有界失败都照样请求 SSH 回收。
+                // 这里只传事实、不复制诊断。
                 let producers_acked = outcomes.iter().all(StageOutcome::is_done);
                 let _ = producers_settled_tx.send(producers_acked);
                 let agent_ok = outcomes
@@ -737,17 +709,22 @@ impl StudioRuntime {
                     ));
                 }
                 // 可靠保存在严格路径真实等待（大量历史 drain 不是失败）；退出路径共享同一期限。
-                let persistence = run_stage_owned(
-                    runtime.clone(),
-                    budget,
-                    stage_order::PERSISTENCE,
-                    "persistence",
-                    None,
-                    |runtime| async move { runtime.flush_persistence().await },
-                )
-                .await;
-                let flush_ok = persistence.is_done();
-                outcomes.push(persistence);
+                let flush_ok = if producers_acked {
+                    let persistence = run_stage_owned(
+                        runtime.clone(),
+                        budget,
+                        stage_order::PERSISTENCE,
+                        "persistence",
+                        None,
+                        |runtime| async move { runtime.flush_persistence().await },
+                    )
+                    .await;
+                    let confirmed = persistence.is_done();
+                    outcomes.push(persistence);
+                    confirmed
+                } else {
+                    false
+                };
                 // 观测真实剩余待保存事实；有界只读，未知即 Unknown，绝不用 0 冒充。
                 let pending_after = runtime.observe_pending(budget).await;
                 if let Some(exporter) = &runtime.agent_facility.run_export {

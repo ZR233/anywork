@@ -57,6 +57,7 @@ impl ModelRuntime {
         let transport = self.active_transport(&session, purpose);
         async move {
             let expected_sent_model = prepared.sent_model.clone();
+            let decoder = codec.new_stream_decoder(wire_api, &prepared.body);
             if endpoint.authorization.is_some()
                 && (transport != OpenAiTransport::Http || wire_api != WireApi::Responses)
             {
@@ -89,7 +90,7 @@ impl ModelRuntime {
                         trace,
                         endpoint: &endpoint,
                         error_policy,
-                        decoder: codec.new_stream_decoder(wire_api),
+                        decoder,
                         visible_output: prepared.visible_output,
                         cancellation,
                         dispatch,
@@ -141,7 +142,7 @@ impl ModelRuntime {
             let raw_stream = wire_capture::observe_http_stream(stream, capture);
             Ok(OpenedCompletionStream {
                 events: crate::stream::decode_wire_stream(
-                    codec.new_stream_decoder(wire_api),
+                    decoder,
                     raw_stream,
                     prepared.visible_output,
                     prepared.close_on_terminal,

@@ -135,6 +135,12 @@ void main() {
       await tester.tap(find.byKey(StudioDriverKeys.statusAgentInfoButton));
       await tester.pump();
       late ThreadActivityToolEntry process;
+      final statusActivity = find.descendant(
+        of: find.byType(LiveStatusSurfaceView),
+        matching: find.byKey(const ValueKey('conversation-activity')),
+      );
+      Finder backgroundTaskRow(String? taskId) =>
+          find.byKey(ValueKey('agent-info-background-task:$taskId'));
       await _until(
         tester,
         () {
@@ -149,30 +155,45 @@ void main() {
             return false;
           }
           process = running;
-          return find
-                  .byKey(
-                    ValueKey('agent-info-background-task:${process.taskId}'),
-                  )
-                  .evaluate()
-                  .length ==
-              1;
+          return backgroundTaskRow(process.taskId).evaluate().length == 1 &&
+              statusActivity.evaluate().isEmpty;
         },
         'Idle hides detached process in status bar and shows it in Agent Info sidebar',
+        diagnostic: () {
+          final current = activity();
+          final tasks = current?.tools.active
+              .map(
+                (task) => '${task.kind.name}/${task.state.name}/${task.taskId}',
+              )
+              .join(', ');
+          final sections = find
+              .byKey(const ValueKey('agent-info-background-tasks'))
+              .evaluate()
+              .length;
+          final processRows = current?.tools.active
+              .where((task) => task.kind == ThreadActivityTaskKind.process)
+              .map((task) => backgroundTaskRow(task.taskId).evaluate().length)
+              .join(', ');
+          final live = graph.timeline.liveStatus.value;
+          final presented = tester
+              .widgetList<LiveStatusSurfaceView>(
+                find.byType(LiveStatusSurfaceView),
+              )
+              .map((surface) => surface.state.runtimeType)
+              .join(', ');
+          return 'activity=${current?.kind.name} tasks=[$tasks] '
+              'sidebarSections=$sections processRows=[$processRows] '
+              'livePhase=${live?.snapshot.phase.runtimeType} '
+              'liveRevision=${live?.snapshot.revision} '
+              'presented=[$presented] statusBars=${statusActivity.evaluate().length}';
+        },
       );
       expect(process.originTurnId, started.turnId);
       expect(process.originProgramId, isNotEmpty);
       expect(process.domain, 'workspace');
-      final processRow = find.byKey(
-        ValueKey('agent-info-background-task:${process.taskId}'),
-      );
+      final processRow = backgroundTaskRow(process.taskId);
       expect(processRow, findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.byType(LiveStatusSurfaceView),
-          matching: find.byKey(const ValueKey('conversation-activity')),
-        ),
-        findsNothing,
-      );
+      expect(statusActivity, findsNothing);
 
       await send('[[process_across_turns_close]]');
       final finished = await waitForCompletedTurn(
@@ -207,14 +228,16 @@ void main() {
         );
         final matches = <WorkGroupToolCall>[];
         for (final work in groups) {
-          final members = await lease.loadWorkGroupMembers(work);
-          matches.addAll(
-            members.whereType<WorkGroupToolCall>().where(
-              // Earlier work groups can still show this call as running.
-              (call) =>
-                  call.callId == process.callId && call.finishedAtMs != null,
-            ),
-          );
+          final members = (await lease.loadWorkGroupMembers(work)).members;
+          for (final head in members) {
+            if (head.kind case ToolMemberHead(callId: final id)
+                when id == process.callId && head.finishedAtMs != null) {
+              matches.add(
+                (await lease.readWorkMember(head, isCurrent: () => true)).member
+                    as WorkGroupToolCall,
+              );
+            }
+          }
         }
         if (matches.isEmpty) return false;
         original = matches.single;

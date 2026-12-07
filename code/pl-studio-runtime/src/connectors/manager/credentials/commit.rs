@@ -278,28 +278,18 @@ fn applied_commit(
 ) -> CredentialCommit {
     let inspected = inspect_decided(credentials, &config, config.selected_ref.as_ref());
     let operation_id = journal.operation_id.clone();
-    if let Some(error) = journal_error {
-        return CredentialCommit {
-            decision: CredentialDecision::Applied,
-            config,
-            availability: inspected.availability,
-            operation: BotCredentialOperation::CleanupPending {
-                operation_id: operation_id.clone(),
-                config_committed: true,
-            },
-            secret: inspected.secret,
-            invalidate,
-            diagnostic: inspected.diagnostic.or(Some(error.diagnostic())),
-            operation_id,
-            publishable: true,
-        };
-    }
-    let cleanup = finish_cleanup(
-        dir,
-        credentials,
-        &journal,
-        config.selected_ref.as_ref(),
-        true,
+    // A failed journal write leaves the selected credential protected for recovery.
+    let cleanup = journal_error.map_or_else(
+        || {
+            finish_cleanup(
+                dir,
+                credentials,
+                &journal,
+                config.selected_ref.as_ref(),
+                true,
+            )
+        },
+        Err,
     );
     CredentialCommit {
         decision: CredentialDecision::Applied,
@@ -412,36 +402,15 @@ fn decided_applied_with_fs(
         }
     }
     let config = journal.target.clone();
-    let inspected = inspect_decided(credentials, &config, config.selected_ref.as_ref());
-    let cleanup = finish_cleanup(
+    let invalidate = auth_invalidate(journal.previous.as_ref(), &config);
+    Ok(applied_commit(
         dir,
         credentials,
-        &journal,
-        config.selected_ref.as_ref(),
-        true,
-    );
-    let operation_id = journal.operation_id.clone();
-    let operation = if cleanup.is_err() {
-        BotCredentialOperation::CleanupPending {
-            operation_id: operation_id.clone(),
-            config_committed: true,
-        }
-    } else {
-        BotCredentialOperation::Idle
-    };
-    Ok(CredentialCommit {
-        decision: CredentialDecision::Applied,
+        journal,
         config,
-        availability: inspected.availability,
-        operation,
-        secret: inspected.secret,
-        invalidate: auth_invalidate(journal.previous.as_ref(), &journal.target),
-        diagnostic: inspected
-            .diagnostic
-            .or_else(|| cleanup.err().map(|error| error.diagnostic())),
-        operation_id,
-        publishable: true,
-    })
+        invalidate,
+        None,
+    ))
 }
 
 fn decided_not_applied_with_fs(

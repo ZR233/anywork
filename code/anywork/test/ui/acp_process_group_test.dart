@@ -1,3 +1,5 @@
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expanded_items.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expandable_item.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_timeline_connector.dart';
@@ -13,7 +15,6 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_work
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_chrome.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
-import 'package:anywork/src/shared/markdown/studio_markdown_code_field.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_previews/src/features/conversation/acp/previews/acp_process_group_previews.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -68,14 +69,84 @@ AcpTimelineToolCallItem _tool({
   ),
   diffs: patch
       ? [
-          parseTimelinePatch(
-            '*** Begin Patch\n*** Add File: sample.txt\n+new\n*** End Patch',
-          )!,
+          const TimelinePatchDocument(
+            files: [
+              TimelinePatchFile(
+                op: TimelinePatchFileOp.add,
+                path: 'sample.txt',
+                chunks: [
+                  TimelinePatchChunk(
+                    context: null,
+                    lines: [
+                      TimelinePatchLine(
+                        kind: TimelinePatchLineKind.addition,
+                        text: 'new',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
         ]
       : const [],
 );
 
 void main() {
+  testWidgets(
+    'active Host code group localizes its header and uses shared member disclosure',
+    (tester) async {
+      final tool = mapAcpToolPresentation(
+        const AcpToolCallId('host-code'),
+        AcpToolCallUpdateFieldsView(
+          name: 'anywork_run_code',
+          kind: AcpToolKindView.execute,
+          status: AcpToolCallStatusView.inProgress,
+          rawInput: AcpJsonString('return 42'),
+        ),
+        isHostExecution: true,
+      );
+      await tester.pumpWidget(
+        acpTestApp(
+          AcpTimelineProcessGroupView(
+            initiallyExpanded: true,
+            initiallyExpandTools: true,
+            row: AcpTimelineProcessRow(
+              id: 'host-code-group',
+              items: [
+                AcpTimelineToolCallItem(
+                  id: tool.id,
+                  toolCallId: tool.toolCallId,
+                  tool: tool,
+                  status: AcpToolStatusKind.inProgress,
+                  kindLabel: 'execute',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final rows = tester
+          .widgetList<TimelineActivityRow>(find.byType(TimelineActivityRow))
+          .toList();
+      expect(rows.first.label, '运行代码');
+      expect(rows.first.icon, Icons.code);
+      expect(rows.last.label, '运行代码 运行中 · return 42');
+      expect(rows.last.icon, Icons.code);
+      expect(
+        tester
+            .widget<TimelineToolItemView>(find.byType(TimelineToolItemView))
+            .workGroupMember,
+        isTrue,
+      );
+      expect(find.byType(TimelineExpandedItems), findsOneWidget);
+      expect(find.byType(TimelineExpandableItem), findsOneWidget);
+      expect(find.byType(SelectionArea), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final status in [
     AcpToolStatusKind.inProgress,
     AcpToolStatusKind.failed,
@@ -335,11 +406,9 @@ void main() {
         ),
       ),
     );
-    final field = tester.widget<StudioMarkdownCodeField>(
-      find.byType(StudioMarkdownCodeField),
-    );
+    final field = tester.widget<CodeField>(find.byType(CodeField));
     expect(field.name, 'lua');
-    expect(field.code, source);
+    expect(field.codes, source);
     expect(find.byType(CodeField), findsOneWidget);
   });
 

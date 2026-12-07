@@ -4,29 +4,31 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{
-    InferenceAccounting, InferenceBillingRecord, PricingOutcome, RuntimeCostAmount, UsageReport,
-};
+use crate::{InferenceAccounting, InferenceBillingRecord, UsageReport};
 use any_agent::thread::UsageSummary;
 use anyhow::{Context, Result, ensure};
-use pl_model::model::UnpricedReason;
+use pl_model::model::{
+    CostAssessment, CostEvidence, CostUnknownReason, CostValue, Currency, Money, UsageCosts,
+    ZeroCostReason, parse_decimal,
+};
 use sha2::{Digest, Sha256};
 
 use super::blob_sink::FsContentBlobSink;
 use super::manifest::{validate_output_dir_preflight, write_run_manifest};
 use super::reader::export_history_originals_window;
 use super::types::{
-    ChatItemHeaderExportV3, EventBodyV3, EventSourceV3, EventV3, ExportedBlobV3, ExportedContentV3,
-    RunExportOptions, RunManifestV3, UsageCoverage, UsageMetricKey,
+    ChatItemHeaderExportV4, EventBodyV4, EventSourceV4, EventV4, ExportedBlobV4, ExportedContentV4,
+    RunExportOptions, RunManifestV4, UsageCoverage, UsageMetricKey,
 };
 use super::usage::UsageAccumulator;
 use super::{NewMemberRegistration, RetiredThreadCut, RunExporter};
 use crate::history::{
-    EventPayloadEnvelope, HistoryBody, HistoryBodyRole, HistoryEntityState, HistoryEvent,
-    HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryOriginalInfo,
-    HistorySingleVisibility, HistoryStore, HistoryTimelineRole, PendingBody, decode_event_envelope,
-    pack_bodies,
+    EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityState, HistoryEvent, HistoryEventKind,
+    HistoryEventMeta, HistoryLimits, HistoryOriginalInfo, HistorySingleVisibility, HistoryStore,
+    HistoryTimelineRole, decode_event_envelope,
 };
+
+use crate::resource_store::{FileResourceStore, spill_oversized_json_leaves};
 
 fn export_options(
     cwd: &std::path::Path,
@@ -52,8 +54,8 @@ fn export_options(
 
 fn read_contents_manifest(
     root: &std::path::Path,
-    manifest: &ExportedBlobV3,
-) -> Result<Vec<ExportedContentV3>> {
+    manifest: &ExportedBlobV4,
+) -> Result<Vec<ExportedContentV4>> {
     let bytes = std::fs::read(root.join(&manifest.path))?;
     ensure!(
         bytes.len() as u64 == manifest.byte_length,
@@ -63,24 +65,29 @@ fn read_contents_manifest(
         super::sha256_hex(&bytes) == manifest.sha256,
         "contents manifest hash mismatch"
     );
-    String::from_utf8(bytes)?
-        .lines()
-        .map(|line| serde_json::from_str(line).map_err(Into::into))
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let records = bytes
+        .strip_suffix(b"\n")
+        .context("contents manifest does not end with LF")?;
+    records
+        .split(|byte| *byte == b'\n')
+        .map(|line| serde_json::from_slice(line).map_err(Into::into))
         .collect()
 }
 
 async fn history_checkpoint(
     history: &crate::history::HistoryReader,
-) -> Result<super::types::CompletionCursorV3> {
+) -> Result<super::types::CompletionCursorV4> {
     let (cut, history_seq) = history.capture_position().await?;
-    Ok(super::types::CompletionCursorV3 { cut, history_seq })
+    Ok(super::types::CompletionCursorV4 { cut, history_seq })
 }
 
 fn text_original(
     index: u64,
     channel: crate::ThreadTextChannel,
     text: &str,
-    database_id: &str,
 ) -> Result<HistoryEvent> {
     let event_id = format!("event-{index}");
     let entity_id = format!("msg-{index}");
@@ -127,54 +134,45 @@ fn text_original(
         tool_name: None,
     });
     event.occurred_at = Some(index as i64);
-    let manifest = pack_bodies(
-        &mut event,
-        vec![PendingBody::new(
-            "body",
-            HistoryBodyRole::Body,
-            Some("text/plain".into()),
-            text.as_bytes().to_vec(),
-        )],
-        database_id,
-    )?;
     let envelope = EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
+        head: None,
+        contract: EVENT_SCHEMA.into(),
         item_type: "text".into(),
         meta,
         data: serde_json::json!({
             "channel": channel,
             "inputId": input_id,
         }),
-        bodies: manifest,
+        fields: serde_json::Map::from_iter([("text".into(), text.into())]),
+        receipt_ref: None,
         source_order: None,
         turn_id: Some(turn_id),
         captured_at: None,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    crate::studio::runtime::chat_item::prepare_product_history(&mut event, envelope)?;
     Ok(event)
 }
 
 #[test]
-fn event_v3_writer_reader_is_independent_of_object_field_order() -> Result<()> {
-    let history = text_original(1, crate::ThreadTextChannel::Final, "original", "fixture-db")?;
+fn event_v4_writer_reader_is_independent_of_object_field_order() -> Result<()> {
+    let history = text_original(1, crate::ThreadTextChannel::Final, "original")?;
     let record = history.to_record();
     let envelope = decode_event_envelope(&record)?;
-    let event = EventV3 {
+    let event = EventV4 {
         schema_version: super::types::EVENTS_SCHEMA_VERSION,
         run_id: "field-order-run".into(),
         event_seq: 1,
-        body: EventBodyV3::Completion {
-            header: Box::new(ChatItemHeaderExportV3::from_history(&record)),
+        body: EventBodyV4::Completion {
+            header: Box::new(ChatItemHeaderExportV4::from_history(&record)),
             atom: Box::new(envelope.meta),
-            payload: ExportedBlobV3 {
+            payload: ExportedBlobV4 {
                 path: "contents/payload.bin".into(),
                 byte_length: 7,
                 sha256: "payload-sha".into(),
                 media_type: Some("application/json".into()),
                 encoding: "utf-8".into(),
             },
-            contents_manifest: ExportedBlobV3 {
+            contents_manifest: ExportedBlobV4 {
                 path: "contents/manifest.bin".into(),
                 byte_length: 8,
                 sha256: "manifest-sha".into(),
@@ -184,7 +182,7 @@ fn event_v3_writer_reader_is_independent_of_object_field_order() -> Result<()> {
         },
         emitted_at: "2026-11-13T15:00:00.020Z".into(),
         thread_id: Some("thread-root".into()),
-        source: EventSourceV3 {
+        source: EventSourceV4 {
             history_event_id: Some("event-1".into()),
             history_event_seq: Some(1),
             effect_seq: None,
@@ -196,12 +194,12 @@ fn event_v3_writer_reader_is_independent_of_object_field_order() -> Result<()> {
         },
     };
     let encoded = serde_json::to_string(&event)?;
-    assert_eq!(serde_json::from_str::<EventV3>(&encoded)?, event);
+    assert_eq!(serde_json::from_str::<EventV4>(&encoded)?, event);
 
-    let body_first = r#"{"schemaVersion":3,"runId":"order-run","eventSeq":1,"type":"runStarted","data":{"runId":"order-run","build":{"version":"1.0.0","gitCommit":null,"target":"test"},"manifestSha256":"manifest"},"emittedAt":"2026-11-13T15:00:00.010Z","threadId":null,"source":{"historyEventId":null,"historyEventSeq":null,"effectSeq":null,"turnId":null,"attemptId":null,"toolCallId":null,"currentOwnerId":null,"currentRevision":null}}"#;
-    let metadata_first = r#"{"emittedAt":"2026-11-13T15:00:00.010Z","source":{"historyEventId":null,"historyEventSeq":null,"effectSeq":null,"turnId":null,"attemptId":null,"toolCallId":null,"currentOwnerId":null,"currentRevision":null},"threadId":null,"data":{"manifestSha256":"manifest","build":{"target":"test","gitCommit":null,"version":"1.0.0"},"runId":"order-run"},"type":"runStarted","eventSeq":1,"runId":"order-run","schemaVersion":3}"#;
-    let decoded_body_first: EventV3 = serde_json::from_str(body_first)?;
-    let decoded_metadata_first: EventV3 = serde_json::from_str(metadata_first)?;
+    let body_first = r#"{"schemaVersion":4,"runId":"order-run","eventSeq":1,"type":"runStarted","data":{"runId":"order-run","build":{"version":"1.0.0","gitCommit":null,"target":"test"},"manifestSha256":"manifest"},"emittedAt":"2026-11-13T15:00:00.010Z","threadId":null,"source":{"historyEventId":null,"historyEventSeq":null,"effectSeq":null,"turnId":null,"attemptId":null,"toolCallId":null,"currentOwnerId":null,"currentRevision":null}}"#;
+    let metadata_first = r#"{"emittedAt":"2026-11-13T15:00:00.010Z","source":{"historyEventId":null,"historyEventSeq":null,"effectSeq":null,"turnId":null,"attemptId":null,"toolCallId":null,"currentOwnerId":null,"currentRevision":null},"threadId":null,"data":{"manifestSha256":"manifest","build":{"target":"test","gitCommit":null,"version":"1.0.0"},"runId":"order-run"},"type":"runStarted","eventSeq":1,"runId":"order-run","schemaVersion":4}"#;
+    let decoded_body_first: EventV4 = serde_json::from_str(body_first)?;
+    let decoded_metadata_first: EventV4 = serde_json::from_str(metadata_first)?;
     assert_eq!(decoded_body_first, decoded_metadata_first);
     Ok(())
 }
@@ -216,41 +214,42 @@ async fn history_export_streams_body_directories_larger_than_one_page() -> Resul
     )
     .await?;
     let reader = history.reader();
-    let mut event = text_original(
-        1,
-        crate::ThreadTextChannel::Final,
-        "manifest original",
-        reader.database_id(),
+    let resources = FileResourceStore::new(temp.path().join("resources"));
+    let mut event = text_original(1, crate::ThreadTextChannel::Final, "manifest original")?;
+    let mut document: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+    let reference = resources
+        .store_bytes_if_non_empty(b"x", "text/plain")?
+        .context("fixture resource")?;
+    document["content"] = serde_json::to_value(
+        (0..260)
+            .map(|i| (format!("part.outputText.{i}"), &reference))
+            .collect::<std::collections::BTreeMap<_, _>>(),
     )?;
-    for index in 0..260 {
-        event.bodies.push(HistoryBody::new(
-            format!("item:part.outputText.{index}"),
-            HistoryBodyRole::Body,
-            b"x".to_vec(),
-        ));
-    }
+    event.payload_json = serde_json::to_string(&document)?;
     let events = [event];
     history.accept_batch(&events).await?;
     history.flush().await?;
     let (cut, history_seq) = reader.capture_position().await?;
     let mut sink = FsContentBlobSink::new(temp.path().join("manifest-export"));
-    let page = export_history_originals_window(&reader, history_seq, 0, &mut sink).await?;
+    let page =
+        export_history_originals_window(&reader, &resources, history_seq, 0, &mut sink).await?;
     assert_eq!(page.records.len(), 1);
     assert!(!page.has_more);
     let manifest = read_contents_manifest(
         &temp.path().join("manifest-export"),
         &page.records[0].contents_manifest,
     )?;
-    assert_eq!(manifest.len(), 261);
+    assert_eq!(manifest.len(), 260);
     assert!(
         manifest
             .iter()
-            .any(|entry| entry.body_key == "body" && entry.native_ref.is_none())
+            .all(|entry| entry.resource_ref == reference && entry.byte_length == 1)
     );
+    assert!(!manifest.iter().any(|entry| entry.json_pointer == "/text"));
     assert!(
         manifest
             .iter()
-            .any(|entry| entry.body_key == "item:part.outputText.259" && entry.native_ref.is_some())
+            .any(|entry| entry.json_pointer == "/content/part.outputText.259")
     );
     assert!(!cut.token.is_empty());
     Ok(())
@@ -266,13 +265,42 @@ fn aggregate(
     acc.finish(true, None, &[])
 }
 
+fn no_charge() -> UsageCosts {
+    UsageCosts {
+        standard: CostAssessment::unknown(CostUnknownReason::MissingPrice),
+        actual: CostAssessment {
+            value: CostValue::Zero {
+                currency: None,
+                reason: ZeroCostReason::NoCharge,
+                evidence: CostEvidence::BillingPolicy,
+            },
+            tariff_snapshot: None,
+            breakdown: None,
+        },
+    }
+}
+
+fn known_standard(currency: &str, amount: &str) -> CostAssessment {
+    CostAssessment {
+        value: CostValue::Known {
+            amount: Money {
+                currency: Currency::new(currency).unwrap(),
+                amount: parse_decimal(amount).unwrap(),
+            },
+            evidence: CostEvidence::OfficialTariff,
+        },
+        tariff_snapshot: None,
+        breakdown: None,
+    }
+}
+
 fn aux_effect(
     sequence: u64,
     inference_id: &str,
     account_id: &str,
     model_id: Option<&str>,
     usage: UsageReport,
-    pricing: PricingOutcome,
+    costs: UsageCosts,
 ) -> Result<pl_model::runtime::ModelSubAttemptReceipt> {
     aux_accounting_effect(
         sequence,
@@ -281,8 +309,7 @@ fn aux_effect(
         model_id,
         InferenceAccounting {
             usage,
-            pricing,
-            price_snapshot: None,
+            costs,
             request_started_at: Some(1_763_000_000_000),
         },
         pl_model::completion::InferenceAttemptOutcome::Succeeded,
@@ -307,6 +334,8 @@ fn aux_accounting_effect(
         provider_failure: None,
         message: None,
         billing: InferenceBillingRecord {
+            billing_context: None,
+            legacy_accounting: None,
             attempt: Some(InferenceAttemptMetadata {
                 logical_request_id: inference_id.into(),
                 core_attempt_id: inference_id.into(),
@@ -363,6 +392,7 @@ async fn export_reads_committed_retry_receipts_for_its_run() -> Result<()> {
             spawn_tool_call_id: None,
             initial_effect_seq: 0,
             history: history.clone(),
+            resources: FileResourceStore::new(dir.path().join("resources")),
         })
         .await;
     coordinator.record_thread_final_cut(RetiredThreadCut {
@@ -393,7 +423,7 @@ async fn export_reads_committed_retry_receipts_for_its_run() -> Result<()> {
                     output_tokens: Some(output),
                     ..Default::default()
                 },
-                pricing: PricingOutcome::NoCharge,
+                costs: no_charge(),
                 ..Default::default()
             },
             outcome,
@@ -404,7 +434,7 @@ async fn export_reads_committed_retry_receipts_for_its_run() -> Result<()> {
             generation: 0,
             payload: any_agent::context::OpaquePayload::new(
                 "pl.model.sub-attempt-settlement",
-                2,
+                pl_model::runtime::SETTLEMENT_VERSION,
                 serde_json::to_string(&receipt)?,
             )?,
         })
@@ -444,8 +474,9 @@ fn unknown_usage_and_no_charge_preserve_frozen_model_identity() -> Result<()> {
             reasoning_tokens: Some(0),
             total_tokens: Some(100),
         },
-        PricingOutcome::Unpriced {
-            reason: UnpricedReason::MissingPrice,
+        UsageCosts {
+            standard: CostAssessment::unknown(CostUnknownReason::MissingPrice),
+            actual: CostAssessment::unknown(CostUnknownReason::UnknownBillingPolicy),
         },
     )?;
     let r2 = aux_effect(
@@ -461,7 +492,7 @@ fn unknown_usage_and_no_charge_preserve_frozen_model_identity() -> Result<()> {
             reasoning_tokens: Some(0),
             total_tokens: Some(0),
         },
-        PricingOutcome::NoCharge,
+        no_charge(),
     )?;
     let receipts = vec![r1, r2];
     let built = aggregate(&receipts);
@@ -474,9 +505,11 @@ fn unknown_usage_and_no_charge_preserve_frozen_model_identity() -> Result<()> {
     assert_eq!(built.export.totals.input_tokens, Some(100));
     assert_eq!(built.export.totals.output_tokens, None);
     assert_eq!(built.export.known_totals.output_tokens, 0);
-    assert_eq!(built.export.totals.estimated_cost_usd, None);
+    assert_eq!(built.export.costs.standard.unknown_calls, 2);
+    assert_eq!(built.export.costs.actual.unknown_calls, 1);
+    assert_eq!(built.export.costs.actual.zero_calls, 1);
     assert_eq!(built.export.by_model.len(), 2);
-    // Model 2 (vendor/m2) retains frozen identity & NoCharge => 0.0 USD and complete!
+    // Model 2 (vendor/m2) retains frozen identity & NoCharge proves actual zero without assigning a currency.
     let m2 = built
         .export
         .by_model
@@ -484,7 +517,9 @@ fn unknown_usage_and_no_charge_preserve_frozen_model_identity() -> Result<()> {
         .find(|m| m.model_id.as_deref() == Some("vendor/m2"))
         .expect("vendor/m2 entry");
     assert_eq!(m2.totals.output_tokens, Some(0));
-    assert_eq!(m2.totals.estimated_cost_usd, Some(0.0));
+    assert_eq!(m2.costs.actual.zero_calls, 1);
+    assert!(!m2.costs.actual.incomplete);
+    assert!(m2.costs.actual.estimated_costs.is_empty());
     assert!(m2.unknown_fields.is_empty());
     let m1 = built
         .export
@@ -493,15 +528,12 @@ fn unknown_usage_and_no_charge_preserve_frozen_model_identity() -> Result<()> {
         .find(|m| m.model_id.as_deref() == Some("vendor/m1"))
         .expect("vendor/m1 entry");
     assert!(m1.unknown_fields.contains(&UsageMetricKey::OutputTokens));
-    assert!(
-        m1.unknown_fields
-            .contains(&UsageMetricKey::EstimatedCostUsd)
-    );
+    assert!(m1.costs.standard.incomplete);
     Ok(())
 }
 
 #[test]
-fn non_usd_pricing_does_not_yield_usd_totals() -> Result<()> {
+fn export_preserves_non_usd_and_decimal_precision() -> Result<()> {
     let r_eur = aux_effect(
         1,
         "inf-eur",
@@ -515,19 +547,20 @@ fn non_usd_pricing_does_not_yield_usd_totals() -> Result<()> {
             reasoning_tokens: Some(0),
             total_tokens: Some(15),
         },
-        PricingOutcome::Estimated {
-            cost: RuntimeCostAmount {
-                currency: "EUR".to_string(),
-                amount: 1.5,
-            },
-            cache_savings: None,
+        UsageCosts {
+            standard: known_standard("EUR", "0.1234567890123456789012345678"),
+            ..no_charge()
         },
     )?;
     let built_eur = aggregate(&[r_eur]);
     assert!(built_eur.reconciled);
     assert!(built_eur.usage_complete);
-    assert!(!built_eur.cost_complete);
-    assert_eq!(built_eur.export.totals.estimated_cost_usd, None);
+    assert!(built_eur.cost_complete);
+    let wire = serde_json::to_value(&built_eur.export)?;
+    let known = &wire["costs"]["standard"]["estimatedCosts"][0];
+    assert_eq!(known["currency"], "EUR");
+    assert_eq!(known["amount"], "0.1234567890123456789012345678");
+    assert!(wire["totals"].get("estimatedCostUsd").is_none());
     Ok(())
 }
 
@@ -546,7 +579,7 @@ fn contradictory_explicit_total_makes_usage_incomplete() -> Result<()> {
             reasoning_tokens: Some(0),
             total_tokens: Some(999),
         },
-        PricingOutcome::NoCharge,
+        no_charge(),
     )?;
     let built_contradict = aggregate(&[r_contradict]);
     assert!(built_contradict.reconciled);
@@ -570,7 +603,7 @@ fn token_overflow_does_not_invalidate_known_cost() -> Result<()> {
             reasoning_tokens: Some(0),
             total_tokens: Some(u64::MAX),
         },
-        PricingOutcome::NoCharge,
+        no_charge(),
     )?;
     let r_big2 = aux_effect(
         2,
@@ -585,14 +618,14 @@ fn token_overflow_does_not_invalidate_known_cost() -> Result<()> {
             reasoning_tokens: Some(0),
             total_tokens: Some(1),
         },
-        PricingOutcome::NoCharge,
+        no_charge(),
     )?;
     let built_big = aggregate(&[r_big1, r_big2]);
     assert!(built_big.reconciled);
     assert!(!built_big.usage_complete);
     assert!(
-        built_big.cost_complete,
-        "token overflow must not invalidate known NoCharge costs"
+        !built_big.export.costs.actual.incomplete,
+        "token overflow must not invalidate known actual zero"
     );
     assert_eq!(built_big.export.totals.input_tokens, None);
     Ok(())
@@ -605,7 +638,8 @@ fn empty_run_has_complete_zero_totals() -> Result<()> {
     assert!(built_empty.usage_complete);
     assert!(built_empty.cost_complete);
     assert_eq!(built_empty.export.totals.inference_count, Some(0));
-    assert_eq!(built_empty.export.totals.estimated_cost_usd, Some(0.0));
+    assert_eq!(built_empty.export.costs.actual.zero_calls, 0);
+    assert!(built_empty.export.costs.actual.estimated_costs.is_empty());
     Ok(())
 }
 
@@ -677,6 +711,7 @@ async fn producer_timeout_reclaims_writer_and_retained_history() -> Result<()> {
             spawn_tool_call_id: None,
             initial_effect_seq: 0,
             history,
+            resources: FileResourceStore::new(dir.path().join("resources")),
         })
         .await;
     assert_eq!(coordinator.shared_members.lock().unwrap().members.len(), 1);
@@ -787,6 +822,13 @@ http_headers = { "Authorization" = "Bearer secret", "X-Custom" = "val" }
 
 #[tokio::test]
 async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -> Result<()> {
+    use crate::studio::storage::tool_task;
+    use any_agent::{
+        thread::{ToolDelivery, ToolDeliveryTarget, ToolOutcome, task::TaskRecord},
+        tool::ToolOutput,
+    };
+    use serde_json::json;
+
     let dir = tempfile::tempdir()?;
     let studio_home = dir.path().join("home");
     std::fs::create_dir_all(&studio_home)?;
@@ -801,6 +843,7 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
     )
     .await?;
     let history_reader = history.reader();
+    let resources = FileResourceStore::new(dir.path().join("closed-resources"));
     let exporter = RunExporter::start(export_options(
         &workspace,
         studio_home,
@@ -821,6 +864,7 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
             spawn_tool_call_id: Some("spawn".into()),
             initial_effect_seq: 0,
             history: history_reader.clone(),
+            resources: resources.clone(),
         })
         .await;
     let huge_text = "中".repeat(320 * 1024);
@@ -831,13 +875,46 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
         } else {
             format!("message-{idx}")
         };
-        events.push(text_original(
-            idx,
-            crate::ThreadTextChannel::ParentAgent,
-            &content,
-            history_reader.database_id(),
-        )?);
+        let mut event = text_original(idx, crate::ThreadTextChannel::ParentAgent, &content)?;
+        let mut document = serde_json::from_str(&event.payload_json)?;
+        spill_oversized_json_leaves(&mut document, &resources)?;
+        event.payload_json = serde_json::to_string(&document)?;
+        events.push(event);
     }
+    let task: TaskRecord = serde_json::from_value(json!({
+        "id": "task:export-tool", "callId": "export-tool", "toolId": "probe",
+        "turnId": "turn-258", "revision": 2, "status": "succeeded", "startedSequence": 258
+    }))?;
+    let delivery = ToolDelivery {
+        target: ToolDeliveryTarget::CallResult,
+        call_id: task.call_id.clone(),
+        tool_id: task.tool_id.clone(),
+        output: ToolOutput::json(json!({"body": "private original tool result"})),
+        delivered_context: Vec::new(),
+        outcome: ToolOutcome::Succeeded,
+        cancellation_cause: None,
+    };
+    let expected_receipt = tool_task::encode_receipt(&task, &delivery)?;
+    let receipt = tool_task::store_receipt(&resources, &task, &delivery)?;
+    let mut tool = text_original(258, crate::ThreadTextChannel::Final, "public tool result")?;
+    let mut envelope = decode_event_envelope(&tool.to_record())?;
+    tool.kind = HistoryEventKind::ToolCompleted;
+    tool.timeline_role = HistoryTimelineRole::Work;
+    tool.call_id = Some(task.call_id.clone());
+    tool.tool_name = Some(task.tool_id.clone());
+    let original = tool.original.as_mut().expect("original fixture");
+    original.original_kind = crate::ChatAtomKind::ToolCall;
+    original.tool_name = tool.tool_name.clone();
+    envelope.item_type = "tool".into();
+    envelope.meta.entity_kind = crate::ChatAtomKind::ToolCall;
+    envelope.meta.text_channel = None;
+    envelope.meta.single_visibility = None;
+    envelope.fields = serde_json::Map::from_iter([("result".into(), "public tool result".into())]);
+    envelope.receipt_ref = Some(receipt.clone());
+    crate::studio::runtime::chat_item::prepare_product_history(&mut tool, envelope)?;
+    let tool_event_id = tool.event_id.clone();
+    let expected_payload = tool.payload_json.clone();
+    events.push(tool);
     history.accept_batch(&events).await?;
     history.flush().await?;
     let final_history = history_checkpoint(&history_reader).await?;
@@ -863,14 +940,14 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
     calls.close().await?;
     assert!(report.trace_complete, "{:?}", report.failure);
     let out_dir = exporter.output_dir().to_path_buf();
-    let exported: Vec<EventV3> = std::fs::read_to_string(out_dir.join("events.jsonl"))?
+    let exported: Vec<EventV4> = std::fs::read_to_string(out_dir.join("events.jsonl"))?
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
     let completions = exported
         .iter()
         .filter_map(|event| match &event.body {
-            EventBodyV3::Completion {
+            EventBodyV4::Completion {
                 atom,
                 payload,
                 contents_manifest,
@@ -879,10 +956,11 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(completions.len(), 257);
+    assert_eq!(completions.len(), 258);
     assert!(
         completions
             .iter()
+            .filter(|(event, ..)| event.source.history_event_id.as_deref() != Some(&tool_event_id))
             .all(|(event, atom, ..)| event.source.history_event_id.is_some()
                 && event.source.history_event_seq.is_some()
                 && atom.entity_kind == crate::ChatAtomKind::Text
@@ -913,23 +991,50 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
     );
     let payload_bytes = std::fs::read(out_dir.join(&payload.path))?;
     let payload: serde_json::Value = serde_json::from_slice(&payload_bytes)?;
-    assert_eq!(payload["contract"], "anywork.event/1");
+    assert_eq!(payload["contract"], EVENT_SCHEMA);
+    let text: crate::resource_store::ResourceReference =
+        serde_json::from_value(payload["text"].clone())?;
+    assert!(
+        contents
+            .iter()
+            .any(|content| { content.json_pointer == "/text" && content.resource_ref == text })
+    );
+    let (event, atom, payload, manifest) = completions
+        .iter()
+        .find(|(event, ..)| event.source.history_event_id.as_deref() == Some(&tool_event_id))
+        .context("completed tool original was not exported")?;
+    assert_eq!(event.source.history_event_seq, Some(258));
+    assert_eq!(atom.entity_kind, crate::ChatAtomKind::ToolCall);
+    let payload_bytes = std::fs::read(out_dir.join(&payload.path))?;
+    assert_eq!(payload_bytes, expected_payload.as_bytes());
+    let document: serde_json::Value = serde_json::from_slice(&payload_bytes)?;
+    let entries = read_contents_manifest(&out_dir, manifest)?;
+    let entry = entries
+        .iter()
+        .find(|entry| entry.json_pointer == "/receiptRef")
+        .context("tool receipt is missing from the contents manifest")?;
+    assert_eq!(document.pointer(&entry.json_pointer), Some(&json!(receipt)));
+    assert_eq!(entry.resource_ref, receipt);
+    let receipt_bytes = std::fs::read(out_dir.join(&entry.path))?;
+    assert_eq!(receipt_bytes, expected_receipt);
+    assert_eq!(entry.byte_length, receipt_bytes.len() as u64);
+    assert_eq!(entry.sha256, super::sha256_hex(&receipt_bytes));
     Ok(())
 }
 
 #[test]
 fn golden_fixtures_roundtrip_and_sha256_integrity() -> Result<()> {
     let fixture_root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-export/v3");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-export/v4");
     let run_bytes = std::fs::read(fixture_root.join("run.json"))?;
-    let manifest: RunManifestV3 = serde_json::from_slice(&run_bytes)?;
-    assert_eq!(manifest.schema_version, 3);
+    let manifest: RunManifestV4 = serde_json::from_slice(&run_bytes)?;
+    assert_eq!(manifest.schema_version, 4);
     let expected_manifest_sha = hex::encode(Sha256::digest(&run_bytes));
 
     let events_bytes = std::fs::read(fixture_root.join("events.jsonl"))?;
     let expected_events_sha = hex::encode(Sha256::digest(&events_bytes));
     let events_text = String::from_utf8(events_bytes)?;
-    let events: Vec<EventV3> = events_text
+    let events: Vec<EventV4> = events_text
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<Vec<_>, _>>()?;
@@ -939,7 +1044,7 @@ fn golden_fixtures_roundtrip_and_sha256_integrity() -> Result<()> {
     }
 
     match &events[0].body {
-        super::types::EventBodyV3::RunStarted {
+        super::types::EventBodyV4::RunStarted {
             manifest_sha256, ..
         } => assert_eq!(manifest_sha256, &expected_manifest_sha),
         other => anyhow::bail!("expected runStarted first, got {other:?}"),
@@ -947,7 +1052,7 @@ fn golden_fixtures_roundtrip_and_sha256_integrity() -> Result<()> {
 
     // Verify all referenced payload + content blobs exist with matching SHA-256 and byte length.
     for event in &events {
-        if let super::types::EventBodyV3::Completion {
+        if let super::types::EventBodyV4::Completion {
             payload,
             contents_manifest,
             ..
@@ -956,7 +1061,15 @@ fn golden_fixtures_roundtrip_and_sha256_integrity() -> Result<()> {
             let p_bytes = std::fs::read(fixture_root.join(&payload.path))?;
             assert_eq!(p_bytes.len() as u64, payload.byte_length);
             assert_eq!(hex::encode(Sha256::digest(&p_bytes)), payload.sha256);
-            for content in read_contents_manifest(&fixture_root, contents_manifest)? {
+            let document: serde_json::Value = serde_json::from_slice(&p_bytes)?;
+            assert_eq!(document["contract"], EVENT_SCHEMA);
+            let contents = read_contents_manifest(&fixture_root, contents_manifest)?;
+            assert!(!contents.is_empty());
+            for content in contents {
+                assert_eq!(
+                    document.pointer(&content.json_pointer),
+                    Some(&serde_json::to_value(&content.resource_ref)?)
+                );
                 let c_bytes = std::fs::read(fixture_root.join(&content.path))?;
                 assert_eq!(c_bytes.len() as u64, content.byte_length);
                 assert_eq!(hex::encode(Sha256::digest(&c_bytes)), content.sha256);
@@ -964,7 +1077,7 @@ fn golden_fixtures_roundtrip_and_sha256_integrity() -> Result<()> {
         }
     }
 
-    let result: super::types::ResultV3 =
+    let result: super::types::ResultV4 =
         serde_json::from_slice(&std::fs::read(fixture_root.join("result.json"))?)?;
     assert!(result.trace_complete);
     assert!(result.usage_complete);

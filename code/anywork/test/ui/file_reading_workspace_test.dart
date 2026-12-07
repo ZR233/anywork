@@ -24,6 +24,8 @@ import '../support/pump_client_future.dart';
 import '../support/recording_demo_transport.dart';
 import '../support/test_statistics_feed.dart';
 
+const _document = '# Read after row unmount';
+
 class _AttachmentTransport extends RecordingDemoTransport {
   final reads = <(String, String)>[];
   final bytes = Completer<Uint8List>();
@@ -44,6 +46,17 @@ class _AttachmentTransport extends RecordingDemoTransport {
       initialLimit: initialLimit,
     ) as RecordingConversationFeed;
     if (threadId == 'thread-main') {
+      feed.onReadResource = (owner, id, offset, maxBytes) async {
+        reads.add((owner, id));
+        final text = utf8.decode(await bytes.future);
+        expect(offset, 0);
+        return ResourceWindow(
+          offset: offset,
+          text: text,
+          totalBytes: utf8.encode(text).length,
+          eof: true,
+        );
+      };
       feed.mapReset = (reset) => TimelineReset(
         items: [
           TimelineStandaloneTool(
@@ -54,9 +67,8 @@ class _AttachmentTransport extends RecordingDemoTransport {
             presentationContract: 'builtin.show_files@1',
             state: 'succeeded',
             summary: 'Show files',
-            bodies: const [],
             payloadJson: jsonEncode({
-              'contract': 'anywork.event/1',
+              'contract': 'anywork.event/3',
               'type': 'tool',
               'meta': {
                 'entityId': 'files-call',
@@ -77,18 +89,18 @@ class _AttachmentTransport extends RecordingDemoTransport {
                   'output': {'attachments': <Object?>[]},
                 },
               },
-              'bodies': [
+              'arguments': '{"files":[]}',
+              'files': [
                 {
-                  'key': 'tool.arguments',
-                  'role': 'toolArguments',
-                  'byteLength': 12,
-                  'inlineText': '{"files":[]}',
-                },
-                {
-                  'key': 'tool.output-artifacts',
-                  'role': 'attachment',
-                  'byteLength': _artifactsJson.length,
-                  'inlineText': _artifactsJson,
+                  'status': 'ready',
+                  'filename': 'notes.md',
+                  'modality': 'file',
+                  'resource': {
+                    'resourceId': 'notes',
+                    'bytes': utf8.encode(_document).length,
+                    'mediaType': 'text/markdown',
+                  },
+                  'origin': {'kind': 'archive'},
                 },
               ],
             }),
@@ -100,27 +112,6 @@ class _AttachmentTransport extends RecordingDemoTransport {
     }
     return feed;
   }
-
-  static final String _artifactsJson = jsonEncode([
-    {
-      'fileDisplay': {
-        'files': [
-          {
-            'status': 'ready',
-            'filename': 'notes.md',
-            'modality': 'file',
-            'resource': {
-              'id': 'notes',
-              'contentDigest': 'sha256:${'0' * 64}',
-              'byteLen': 8,
-              'mediaType': 'text/markdown',
-            },
-            'origin': {'kind': 'archive'},
-          },
-        ],
-      },
-    },
-  ]);
 }
 
 void main() {
@@ -266,9 +257,7 @@ void main() {
           await tester.pump();
           expect(find.byType(FileReadingPanel), findsNothing);
         }
-        transport.bytes.complete(
-          Uint8List.fromList(utf8.encode('# Read after row unmount')),
-        );
+        transport.bytes.complete(Uint8List.fromList(utf8.encode(_document)));
         await tester.pump();
         await tester.pump();
         if (revokedRead != null) {

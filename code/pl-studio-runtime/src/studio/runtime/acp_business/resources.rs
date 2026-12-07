@@ -1,5 +1,6 @@
 mod close;
 mod interaction_projection;
+mod permission_decisions;
 mod statistics;
 mod throughput;
 mod wakeup;
@@ -22,9 +23,14 @@ use crate::studio::WorkspaceUsageLease;
 use crate::studio::runtime::acp_accounts::AccountConnection;
 use crate::studio::runtime::acp_host_mcp::HostMcp;
 use crate::studio::storage::calls::AcpCostSessionOrigin;
+use crate::studio::thread_factory::StudioThreadFactory;
+use crate::studio::thread_factory::mcp::ThreadMcpOwner;
+use crate::studio::thread_factory::mcp_index::ThreadMcpSlot;
 use crate::{
     AcpHostMcpSummary, AcpLatestTurnHostState, AcpSessionReference, studio::records::AcpPeerTitle,
 };
+pub(in crate::studio::runtime) use permission_decisions::PermissionDecision;
+use permission_decisions::{PermissionDecisions, TerminalPermission};
 use statistics::AcpStatistics;
 
 /// A thin delivery into the original parent's inbox, bound by the Session owner.
@@ -47,8 +53,6 @@ pub(crate) struct AcpCloseOutcome {
 }
 
 struct Owned {
-    draft: bool,
-    draft_worktree: Option<(crate::studio::StudioThreadFactory, String)>,
     driver: Option<Driver>,
     join: Option<JoinHandle<Exit>>,
     exit: Option<Exit>,
@@ -146,8 +150,11 @@ pub(crate) struct AcpResources {
     pub(super) protocol_cwd: OnceLock<String>,
     turn_host_states: Arc<std::sync::Mutex<VecDeque<AcpLatestTurnHostState>>>,
     pub(crate) completion: super::AcpSessionCompletion,
+    /// Whether preparation starts parked, with no initiating display consumer.
+    pub(super) opens_headless: bool,
     session: OnceLock<Session>,
     pub(crate) cancellation: CancellationToken,
+    permission_decisions: Arc<PermissionDecisions>,
     initial_configuration: AtomicBool,
     cleanup: pl_acp::auth::CleanupBudget,
     owned: Mutex<Owned>,
@@ -157,6 +164,11 @@ pub(crate) struct AcpResources {
     association_gate: Mutex<()>,
     obligations: AtomicBool,
     host_mcp: Mutex<Option<HostMcp>>,
+    /// This member's own MCP owner. Sibling ACP sessions sharing one account process each keep a
+    /// separate slot, so their upstream connections never mix.
+    mcp: ThreadMcpSlot,
+    /// The factory that published the owner's observations; it also owns its close completion.
+    mcp_factory: OnceLock<StudioThreadFactory>,
     pub(crate) program_owner: Arc<OnceLock<any_agent::thread::AgentHost>>,
     pub(in crate::studio::runtime) workspace_tools:
         OnceLock<Arc<super::super::acp_workspace_tools::WorkspaceTools>>,
@@ -169,7 +181,8 @@ pub(crate) struct AcpResources {
     report_delivery: OnceLock<AcpReportDelivery>,
     delivered_sequence: Arc<AtomicU64>,
     delivery_error: Arc<std::sync::Mutex<Option<String>>>,
-    retained_observation: Mutex<Option<Observer>>,
+    /// Serializes Composer publication transactions, not SDK run admission.
+    pub(super) composer_publication: Mutex<()>,
     pub(super) composer_receipts:
         std::sync::Mutex<std::collections::VecDeque<(String, crate::AcpComposerReceipt)>>,
     #[cfg(test)]
@@ -191,9 +204,10 @@ impl AcpResources {
         workspace_id: String,
         account_summary: AcpAccountSummary,
         completion: super::AcpSessionCompletion,
-        draft: bool,
+        opens_headless: bool,
     ) -> Arc<Self> {
         let cleanup = pl_acp::auth::CleanupBudget::new(Duration::from_secs(5));
+        let cancellation = CancellationToken::new();
         Arc::new(Self {
             instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             generation: uuid::Uuid::new_v4().to_string(),
@@ -202,13 +216,13 @@ impl AcpResources {
             protocol_cwd: OnceLock::new(),
             turn_host_states: Arc::default(),
             completion,
+            opens_headless,
             session: OnceLock::new(),
-            cancellation: CancellationToken::new(),
+            permission_decisions: Arc::new(PermissionDecisions::new(cancellation.clone())),
+            cancellation,
             initial_configuration: AtomicBool::new(false),
             cleanup,
             owned: Mutex::new(Owned {
-                draft,
-                draft_worktree: None,
                 driver: None,
                 join: None,
                 exit: None,
@@ -231,6 +245,8 @@ impl AcpResources {
             obligations: AtomicBool::new(true),
             association_gate: Mutex::new(()),
             host_mcp: Mutex::new(None),
+            mcp: ThreadMcpSlot::default(),
+            mcp_factory: OnceLock::new(),
             program_owner: Arc::new(OnceLock::new()),
             workspace_tools: OnceLock::new(),
             workflow_plan: OnceLock::new(),
@@ -240,7 +256,7 @@ impl AcpResources {
             report_delivery: OnceLock::new(),
             delivered_sequence: Arc::new(AtomicU64::new(0)),
             delivery_error: Arc::new(std::sync::Mutex::new(None)),
-            retained_observation: Mutex::new(None),
+            composer_publication: Mutex::new(()),
             composer_receipts: Default::default(),
             #[cfg(test)]
             composer_prepare_pause: Default::default(),
@@ -264,8 +280,7 @@ impl AcpResources {
         let adapter = AcpStatistics::bind(
             service,
             identity,
-            &definition.id,
-            &definition.display_name,
+            definition,
             &self.generation,
             session_origin,
             self.cancellation.clone(),
@@ -311,9 +326,7 @@ impl AcpResources {
 
     pub(super) async fn association_published(&self) -> bool {
         let owned = self.owned.lock().await;
-        // `draft` ends when commit takes on publication responsibility, not
-        // when the write succeeds. A failed write still retains its association.
-        !owned.draft && owned.association.is_none()
+        owned.association.is_none()
     }
 
     /// Order a title directory write against this exact generation's close.
@@ -372,15 +385,6 @@ impl AcpResources {
         }));
     }
 
-    pub(crate) async fn retain_draft_worktree(
-        &self,
-        factory: crate::studio::StudioThreadFactory,
-        id: String,
-    ) {
-        self.owned.lock().await.draft_worktree = Some((factory, id));
-        self.obligations.store(true, Ordering::Release);
-    }
-
     pub(crate) async fn prepare_host_mcp(
         &self,
         host: crate::thread_assembler::StudioAgentHost,
@@ -434,6 +438,7 @@ impl AcpResources {
             })
             .map_err(|_| anyhow::anyhow!("ACP Host MCP metrics already bound"))?;
         service.append_tool_instructions(&mut instructions);
+        let decisions = self.permission_decisions.clone();
         Ok(OpenSetup {
             mcp_servers: vec![definition],
             allow_once_for_tool: Some(service.permission_filter()),
@@ -442,6 +447,9 @@ impl AcpResources {
                 self.workflow_plan.get().map(Arc::downgrade),
                 service.ordinary_task_observation(),
             )),
+            on_permission_cancelled: Some(Box::new(move |id| {
+                decisions.record(id, TerminalPermission::Cancelled);
+            })),
         })
     }
 
@@ -523,22 +531,6 @@ impl AcpResources {
             .cloned()
     }
 
-    /// Keep the original SDK observation for a child opened later by the UI.
-    /// Its content cursor reads the resident model without copying a transcript.
-    pub(crate) async fn retain_observer(&self, observer: Observer) -> Result<()> {
-        let mut current = self.retained_observation.lock().await;
-        ensure!(
-            current.is_none() && !self.cancellation.is_cancelled(),
-            "ACP observation is already bound or closed"
-        );
-        *current = Some(observer);
-        Ok(())
-    }
-
-    pub(crate) async fn take_observation(&self) -> Option<Observer> {
-        self.retained_observation.lock().await.take()
-    }
-
     async fn deliver(&self, completed: pl_acp::session::Completed) {
         let Some(delivery) = self.report_delivery.get() else {
             return;
@@ -614,17 +606,23 @@ impl AcpResources {
         Ok(())
     }
 
-    pub(crate) async fn observe(&self, mut request: OpenRequest) -> Result<Observer> {
+    pub(super) async fn observe(&self, mut request: OpenRequest) -> Result<Option<Observer>> {
         let mut owned = self.owned.lock().await;
         ensure!(
-            self.session.get().is_none(),
-            "ACP preparation already initialized"
+            self.session.get().is_none() && !self.cancellation.is_cancelled(),
+            "ACP preparation already initialized or closed"
         );
         request.cleanup = self.cleanup.clone();
         self.protocol_cwd
             .set(request.cwd.clone())
             .map_err(|_| anyhow::anyhow!("ACP protocol cwd already bound"))?;
-        let (session, observer, driver) = pl_acp::session::channel(request);
+        let (session, observer, driver) = if self.opens_headless {
+            let (session, driver) = pl_acp::session::headless_channel(request);
+            (session, None, driver)
+        } else {
+            let (session, observer, driver) = pl_acp::session::channel(request);
+            (session, Some(observer), driver)
+        };
         if let Some(owner) = self.workflow_plan.get() {
             owner.bind_session(session.clone())?;
         }
@@ -684,23 +682,121 @@ impl AcpResources {
             .map_err(|_| Error::NotReady)?
             .interrupt(run)
             .await?;
-        if let Some(owner) = self.program_owner.get() {
-            owner
-                .stop_external_scope(format!("acp:{}:{}", run.instance, run.sequence))
-                .await
-                .map_err(|error| Error::Preparation(error.to_string()))?;
+        stop_external_run_scope(self.program_owner.get().cloned(), run).await
+    }
+
+    pub(super) fn replacement_options(
+        &self,
+        run: pl_acp::session::RunId,
+        client_input_id: Option<String>,
+        admission: Option<pl_acp::session::UserPromptAdmission>,
+    ) -> pl_acp::session::ReplaceOptions {
+        pl_acp::session::ReplaceOptions {
+            client_input_id,
+            admission,
+            cancel_cleanup: Some(Box::pin(stop_external_run_scope(
+                self.program_owner.get().cloned(),
+                run,
+            ))),
         }
-        Ok(())
     }
 
     pub(crate) fn cancel(&self) {
         self.cancellation.cancel();
+        self.permission_decisions.clear();
         if let Some(owner) = self.program_owner.get() {
             owner.request_shutdown();
         }
+        // Producer admission and the catalog installer close with the same cancellation that
+        // stops new work; the ordered join happens in the close path.
+        self.mcp.cancel_producers();
         if let Some(tools) = self.workspace_tools.get() {
             tools.stop();
         }
+    }
+
+    /// The slot owned by this physical member; only this instance may attach its MCP owner.
+    pub(in crate::studio) fn mcp_slot(&self) -> &ThreadMcpSlot {
+        &self.mcp
+    }
+
+    /// The workspace authors this member installed before its MCP generation was prepared.
+    pub(in crate::studio) fn workspace_tools(
+        &self,
+    ) -> Option<Arc<super::super::acp_workspace_tools::WorkspaceTools>> {
+        self.workspace_tools.get().cloned()
+    }
+
+    /// Binds the factory that publishes and later closes this member's MCP owner.
+    pub(in crate::studio) fn attach_mcp_owner(
+        &self,
+        factory: StudioThreadFactory,
+        owner: &Arc<ThreadMcpOwner>,
+    ) {
+        self.mcp.attach(owner);
+        if self.mcp_factory.set(factory).is_err() {
+            tracing::error!(
+                instance = self.instance,
+                "ACP member attached a second MCP factory; the original keeps closing authority"
+            );
+        }
+    }
+
+    pub(super) async fn answer_permission(
+        &self,
+        id: pl_acp::session::PermissionId,
+        option: Option<sdk::PermissionOptionId>,
+        tool_decision: Option<PermissionDecision>,
+    ) -> Result<(), pl_acp::session::Error> {
+        let decisions = self.permission_decisions.clone();
+        self.session()
+            .map_err(|_| pl_acp::session::Error::NotReady)?
+            .answer_permission_with_receipt(id, option, move |wire| {
+                use pl_acp::session::AcceptedPermission::Selected;
+                use sdk::PermissionOptionKind::{AllowAlways, AllowOnce, RejectAlways, RejectOnce};
+                // Only the tool path may deliberately use wire cancellation
+                // to refuse a permission that offers no one-shot rejection.
+                let terminal = match (tool_decision, wire) {
+                    (Some(decision), _) => TerminalPermission::Resolved(decision),
+                    (None, Selected(AllowOnce | AllowAlways)) => {
+                        TerminalPermission::Resolved(PermissionDecision {
+                            approved: true,
+                            reason: None,
+                        })
+                    }
+                    (None, Selected(RejectOnce | RejectAlways)) => {
+                        TerminalPermission::Resolved(PermissionDecision {
+                            approved: false,
+                            reason: None,
+                        })
+                    }
+                    (None, _) => TerminalPermission::Cancelled,
+                };
+                decisions.record(id, terminal);
+            })
+            .await
+    }
+
+    pub(in crate::studio::runtime) fn replay_permission(
+        &self,
+        id: pl_acp::session::PermissionId,
+        decision: Option<&PermissionDecision>,
+    ) -> Result<crate::InteractionStatus> {
+        self.permission_decisions.replay(id, decision)
+    }
+
+    pub(in crate::studio::runtime) fn replay_host_interaction(
+        &self,
+        id: &str,
+        answer: Option<&crate::AcpHostInteractionAnswer>,
+    ) -> Result<Option<crate::InteractionStatus>> {
+        // The workflow owner already keeps a bounded, canonical decision record
+        // for each host interaction and retains secret answers only in memory.
+        ensure!(!self.cancellation.is_cancelled(), "ACP session is closed");
+        self.workflow_plan
+            .get()
+            .context("ACP workflow owner is unavailable")?
+            .replay_interaction(id, answer)
     }
 
     pub(in crate::studio::runtime) async fn retain_workspace_tools(
@@ -774,34 +870,6 @@ impl AcpResources {
         events: &crate::studio::ProductEventBus,
     ) -> Result<()> {
         let _gate = self.association_gate.lock().await;
-        if self.owned.lock().await.draft {
-            return Ok(());
-        }
-        self.publish_association(events).await
-    }
-
-    /// Explicit first-submission boundary; ordinary shutdown never publishes an unused draft.
-    pub(super) async fn commit_draft(
-        &self,
-        events: &crate::studio::ProductEventBus,
-        first_prompt_text: &str,
-    ) -> Result<()> {
-        let _gate = self.association_gate.lock().await;
-        ensure!(!self.cancellation.is_cancelled(), "ACP draft is closed");
-        {
-            let mut owned = self.owned.lock().await;
-            if owned.draft {
-                let association = owned
-                    .association
-                    .as_mut()
-                    .context("ACP draft association is missing")?;
-                association.session.title =
-                    super::super::thread_title::provisional_title(first_prompt_text);
-                // Freeze the title before the first publication attempt, including
-                // when an unsuccessful commit must settle this same association later.
-                owned.draft = false;
-            }
-        }
         self.publish_association(events).await
     }
 
@@ -896,9 +964,6 @@ impl AcpResources {
                 }));
             }
             owned.association = None;
-            if let Some((factory, id)) = owned.draft_worktree.take() {
-                factory.complete_acp_draft_worktree(&id);
-            }
         }
         Ok(())
     }
@@ -911,6 +976,19 @@ impl AcpResources {
             driver_error: owned.driver_error.clone(),
         }
     }
+}
+
+async fn stop_external_run_scope(
+    owner: Option<any_agent::thread::AgentHost>,
+    run: pl_acp::session::RunId,
+) -> Result<(), pl_acp::session::Error> {
+    if let Some(owner) = owner {
+        owner
+            .stop_external_scope(format!("acp:{}:{}", run.instance, run.sequence))
+            .await
+            .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))?;
+    }
+    Ok(())
 }
 
 fn pushed_title(update: &SessionTitleUpdate) -> AcpPeerTitle {

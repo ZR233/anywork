@@ -1,11 +1,14 @@
 import 'dart:convert';
 
+import '../../widgets/timeline_expandable_item.dart';
+
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../shared/studio_code_block.dart';
 import '../../../../../shared/studio_markdown.dart';
-import '../../connectors/timeline_feed_body_connector.dart';
+import '../../state/chat_payload_reading.dart';
+import '../../widgets/timeline_resource_range_view.dart';
 import '../../tools/support/tool_detail_panel.dart';
 import '../../tools/support/tool_detail_values.dart';
 import '../../widgets/content_layout_witness.dart';
@@ -27,7 +30,7 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
   Widget build(WorkGroupMemberContext context) {
     final l10n = context.l10n;
     final member = context.member as WorkGroupFileChange;
-    final parsed = _parseFileChangePayload(member);
+    final parsed = _parseFileChangePayload(context, member);
     final path = parsed.path;
     final label = path != null
         ? l10n.workGroupFileChanged(path)
@@ -40,7 +43,10 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
     ];
 
     final bodyWidgets = <Widget>[
-      for (final ref in member.bodies) _buildBodyRef(context, member, ref),
+      for (final leaf in chatResourceLeaves(
+        context.latestData ?? _payload(member.payloadJson),
+      ))
+        _buildResource(context, member, leaf.path, leaf.resource),
     ];
 
     final expandedChildren = <Widget>[
@@ -54,22 +60,26 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
       else
         ...bodyWidgets,
       if (parsed.formattedJson != null && parsed.formattedJson != '{}')
-        TimelineActivityTileTheme(
-          child: TimelineActivityDisclosure(
-            titleBuilder: (_, expanded) => TimelineActivityRow(
-              icon: Icons.data_object_outlined,
-              label: l10n.timelineOutcomeRawRecord,
-              expanded: expanded,
-            ),
-            children: [
-              StudioCodeBlock(
-                text: parsed.formattedJson!,
-                horizontalScroll: false,
-              ),
-            ],
+        TimelineExpandableItem(
+          titleBuilder: (_, expanded) => TimelineActivityRow(
+            icon: Icons.data_object_outlined,
+            label: l10n.timelineOutcomeRawRecord,
+            expanded: expanded,
           ),
+          children: [
+            StudioCodeBlock(
+              text: parsed.formattedJson!,
+              horizontalScroll: false,
+            ),
+          ],
         ),
     ];
+    if (context.detailsOnly) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: expandedChildren,
+      );
+    }
     final expandable = expandedChildren.isNotEmpty;
 
     if (!expandable) {
@@ -80,27 +90,26 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
       );
     }
 
-    return TimelineActivityTileTheme(
-      child: TimelineActivityDisclosure(
-        initiallyExpanded: context.initiallyExpanded,
-        onExpansionChanged: context.onExpansionChanged,
-        titleBuilder: (_, expanded) => TimelineActivityRow(
-          icon: Icons.description_outlined,
-          label: label,
-          expanded: expanded,
-          expandable: true,
-        ),
-        children: expandedChildren,
+    return TimelineExpandableItem(
+      initiallyExpanded: context.initiallyExpanded,
+      onExpansionChanged: context.onExpansionChanged,
+      titleBuilder: (_, expanded) => TimelineActivityRow(
+        icon: Icons.description_outlined,
+        label: label,
+        expanded: expanded,
+        expandable: true,
       ),
+      children: expandedChildren,
     );
   }
 
-  Widget _buildBodyRef(
+  Widget _buildResource(
     WorkGroupMemberContext context,
     WorkGroupFileChange member,
-    BodyRef ref,
+    String key,
+    ResourceContentRef ref,
   ) {
-    final id = '${member.id}:${ref.bodyKey}';
+    final id = '${member.id}:$key';
     Widget render(String text) =>
         context.bodyBuilder?.call(id, text) ??
         StudioPlainText(id: id, text: text);
@@ -119,13 +128,12 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
       );
     }
 
-    if (ref.inlineText != null) {
-      return witness(ref.inlineText!, render(ref.inlineText!));
-    }
-    return TimelineFeedBodyConnector(
+    return TimelineResourceRangeView(
+      key: ValueKey((member.id, key)),
       itemId: member.id,
-      reference: ref,
-      label: '${ref.bodyKey} · ${ref.byteLength} 字节',
+      field: key,
+      resource: ref,
+      label: key,
       disclosed: true,
       bodyBuilder: render,
       witness: witness,
@@ -141,24 +149,11 @@ class _ParsedFileChange {
   final String? formattedJson;
 }
 
-_ParsedFileChange _parseFileChangePayload(WorkGroupFileChange member) {
-  Map<String, dynamic>? root;
-  String? formattedJson;
-  final raw = member.payloadJson.trim();
-  if (raw.isNotEmpty) {
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        root = decoded;
-        formattedJson = const JsonEncoder.withIndent('  ').convert(decoded);
-      }
-    } on FormatException {
-      // Ignore malformed payload and fall back to member summary.
-    }
-  }
-  final data = root?['data'] is Map<String, dynamic>
-      ? root!['data'] as Map<String, dynamic>
-      : root;
+_ParsedFileChange _parseFileChangePayload(
+  WorkGroupMemberContext context,
+  WorkGroupFileChange member,
+) {
+  final (:data, :formattedJson) = context.readPayload(member.payloadJson);
   final path =
       _nonEmpty(data?['path']) ??
       _nonEmpty(data?['summary']) ??
@@ -182,4 +177,12 @@ String? _nonEmpty(Object? value) {
   if (value is! String) return null;
   final trimmed = value.trim();
   return trimmed.isEmpty ? null : trimmed;
+}
+
+Object? _payload(String raw) {
+  try {
+    return jsonDecode(raw);
+  } on FormatException {
+    return null;
+  }
 }

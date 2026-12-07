@@ -6,20 +6,20 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use any_agent::thread::UsageSummary;
 #[cfg(test)]
 use pl_studio_statistics::ActiveStatistics;
 use pl_studio_statistics::{
-    AgentCostSummary, AgentKey, AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics,
-    ContextObservation, ContextStatistics, CostObservation, CostSource, LiveIgnoredReason,
-    LiveObservation, LiveRateReducer, LiveSampleOutcome, StatisticsGapKind, StatisticsHealth,
-    StatisticsRecordKind,
+    AgentKey, AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics, ContextObservation,
+    ContextStatistics, CostSummary, LiveIgnoredReason, LiveObservation, LiveRateReducer,
+    LiveSampleOutcome, StatisticsGapKind, StatisticsHealth, StatisticsRecordKind,
 };
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
-use crate::studio::storage::calls::{AgentCostMaterial, AgentMaterial, CallAgentKey, CallsStore};
+use crate::studio::storage::calls::{AgentMaterial, CallAgentKey, CallsStore};
 use crate::studio::unix_seconds;
 
 /// 同一 Agent 的 Live 快照最少发布间隔；终态/错误/删除不受节流。
@@ -28,15 +28,40 @@ pub(super) const LIVE_PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
 /// 槽向订阅者发布的最新值；`Deleted` 之后流结束。
 #[derive(Clone)]
 pub(super) enum Publication {
-    Snapshot(Arc<AgentStatisticsSnapshot>),
+    Snapshot(Arc<AgentStatisticsSnapshot>, Option<NativeUsage>),
     Deleted(u64),
+}
+
+#[derive(Clone)]
+pub(super) struct NativeUsage {
+    pub(super) demand: Weak<ThreadUsageDemand>,
+    pub(super) value: Arc<UsageSummary>,
+}
+
+#[derive(Clone)]
+struct NativeRead {
+    thread_id: String,
+    demand: Weak<ThreadUsageDemand>,
+}
+
+pub(super) struct ThreadUsageDemand {
+    thread_id: String,
+    wake: Arc<Notify>,
+}
+
+impl Drop for ThreadUsageDemand {
+    fn drop(&mut self) {
+        self.wake.notify_one();
+    }
 }
 
 /// 最近一次读事务得到的已提交材料。
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Committed {
+    revision: u64,
     totals: AgentUsageTotals,
-    cost: AgentCostSummary,
+    statistics_gap: bool,
+    cost: CostSummary,
     last_completed: Option<CompletedStatistics>,
     completed_run: Option<CompletedRun>,
 }
@@ -102,6 +127,10 @@ struct AgentSlot {
     committed: Committed,
     health: StatisticsHealth,
     storage_key: CallAgentKey,
+    /// 只有 Thread 观察句柄持有强引用。旧读即使完成，也不能写进重新打开的观察代次。
+    native_thread: Option<Weak<ThreadUsageDemand>>,
+    native_usage: Option<Arc<UsageSummary>>,
+    read_retry_at: Option<Instant>,
     loaded_commit: u64,
     revision: u64,
     published: Option<Arc<AgentStatisticsSnapshot>>,
@@ -115,6 +144,51 @@ struct AgentSlot {
 }
 
 impl AgentSlot {
+    fn native_read(&self) -> Option<NativeRead> {
+        let demand = self.native_thread.as_ref()?;
+        Some(NativeRead {
+            thread_id: demand.upgrade()?.thread_id.clone(),
+            demand: demand.clone(),
+        })
+    }
+
+    fn native_observed(&self) -> bool {
+        self.native_thread
+            .as_ref()
+            .is_some_and(|demand| demand.strong_count() > 0)
+    }
+
+    fn release_expired_thread_usage(&mut self) {
+        if self.native_thread.is_none() || self.native_observed() {
+            return;
+        }
+        self.native_thread = None;
+        self.native_usage = None;
+        if self.read_retry_at.take().is_some() {
+            self.loaded_commit = self.committed.revision;
+        }
+        // 公开统计快照没有变化，只释放无接收者的 Thread 明细。
+        self.watch.send_if_modified(|published| {
+            if let Publication::Snapshot(_, native) = published {
+                *native = None;
+            }
+            false
+        });
+    }
+
+    fn accepts_read(&self, read: Option<&NativeRead>) -> bool {
+        match read {
+            Some(read) => {
+                self.native_observed()
+                    && self
+                        .native_thread
+                        .as_ref()
+                        .is_some_and(|demand| demand.ptr_eq(&read.demand))
+            }
+            None => !self.native_observed(),
+        }
+    }
+
     fn new(agent: &AgentKey, owner_epoch: &str, instance_id: &str) -> Self {
         let mut live = LiveRateReducer::default();
         live.start_execution(instance_id);
@@ -131,6 +205,9 @@ impl AgentSlot {
                 agent_id: agent.agent_id.as_str().to_owned(),
             },
             loaded_commit: 0,
+            native_thread: None,
+            native_usage: None,
+            read_retry_at: None,
             revision: 0,
             refreshed: false,
             published: Some(Arc::new(AgentStatisticsSnapshot::empty(
@@ -138,9 +215,14 @@ impl AgentSlot {
                 owner_epoch,
                 unix_seconds(),
             ))),
-            watch: watch::channel(Publication::Snapshot(Arc::new(
-                AgentStatisticsSnapshot::empty(agent.clone(), owner_epoch, unix_seconds()),
-            )))
+            watch: watch::channel(Publication::Snapshot(
+                Arc::new(AgentStatisticsSnapshot::empty(
+                    agent.clone(),
+                    owner_epoch,
+                    unix_seconds(),
+                )),
+                None,
+            ))
             .0,
             leases: 0,
             live_dirty: false,
@@ -154,13 +236,17 @@ impl AgentSlot {
             agent: agent.clone(),
             owner_epoch: owner_epoch.to_owned(),
             revision: self.revision,
+            committed_revision: self.committed.revision,
             updated_at: now,
             active: self.live.active().cloned(),
             context: self.context.map(ContextState::snapshot),
             last_completed: self.committed.last_completed.clone(),
             totals: self.committed.totals,
-            cost: self.committed.cost.clone(),
-            health: self.health,
+            costs: self.committed.cost.clone(),
+            health: StatisticsHealth {
+                statistics_gap: self.health.statistics_gap || self.committed.statistics_gap,
+                ..self.health
+            },
         }
     }
 
@@ -180,6 +266,8 @@ pub(super) struct AgentProjection {
     slots: Mutex<HashMap<AgentKey, AgentSlot>>,
     /// 测试观测：实际发生的按 Agent 读事务次数。
     reads: AtomicU64,
+    #[cfg(test)]
+    native_reads: AtomicU64,
 }
 
 impl AgentProjection {
@@ -189,6 +277,8 @@ impl AgentProjection {
             owner_epoch,
             slots: Mutex::new(HashMap::new()),
             reads: AtomicU64::new(0),
+            #[cfg(test)]
+            native_reads: AtomicU64::new(0),
         }
     }
 
@@ -204,9 +294,34 @@ impl AgentProjection {
 
     /// 冷查询和槽刷新都从一次按 Agent 的读事务取得完整材料。
     pub(super) async fn read_material(&self, agent: &AgentKey) -> anyhow::Result<AgentMaterial> {
+        self.read_scoped_material(agent, None).await
+    }
+
+    async fn read_scoped_material(
+        &self,
+        agent: &AgentKey,
+        native: Option<NativeRead>,
+    ) -> anyhow::Result<AgentMaterial> {
         let key = storage_key(agent)?;
         self.reads.fetch_add(1, AtomicOrdering::AcqRel);
-        self.calls.read_agent_material(&key).await
+        let native_thread = native.as_ref().map(|read| read.thread_id.as_str());
+        #[cfg(test)]
+        if native_thread.is_some() {
+            self.native_reads.fetch_add(1, AtomicOrdering::AcqRel);
+        }
+        match native_thread {
+            Some(thread) => {
+                self.calls
+                    .read_agent_material_for_thread(&key, Some(thread))
+                    .await
+            }
+            None => self.calls.read_agent_material(&key).await,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn native_reads(&self) -> u64 {
+        self.native_reads.load(AtomicOrdering::Acquire)
     }
 
     /// 测试观测：reducer 当前的前台状态，不经过节流发布。
@@ -395,11 +510,45 @@ impl AgentProjection {
 
     /// 订阅前登记接收者；槽不存在时按空快照建立（基线由随后的刷新产生）。
     pub(super) fn subscribe(&self, agent: &AgentKey) -> watch::Receiver<Publication> {
+        self.register(agent, None).0
+    }
+
+    pub(super) fn subscribe_thread(
+        &self,
+        agent: &AgentKey,
+        thread_id: &str,
+        wake: &Arc<Notify>,
+    ) -> (watch::Receiver<Publication>, Arc<ThreadUsageDemand>) {
+        let (receiver, demand) = self.register(agent, Some((thread_id, wake)));
+        (
+            receiver,
+            demand.expect("Thread registration creates a demand"),
+        )
+    }
+
+    fn register(
+        &self,
+        agent: &AgentKey,
+        thread: Option<(&str, &Arc<Notify>)>,
+    ) -> (watch::Receiver<Publication>, Option<Arc<ThreadUsageDemand>>) {
         let mut slots = self.lock();
         let slot = slots
             .entry(agent.clone())
             .or_insert_with(|| AgentSlot::new(agent, &self.owner_epoch, ""));
         let receiver = slot.watch.subscribe();
+        let demand = thread.map(|(thread_id, wake)| {
+            if let Some(demand) = slot.native_thread.as_ref().and_then(Weak::upgrade) {
+                debug_assert_eq!(demand.thread_id, thread_id);
+                return demand;
+            }
+            slot.release_expired_thread_usage();
+            let demand = Arc::new(ThreadUsageDemand {
+                thread_id: thread_id.to_owned(),
+                wake: wake.clone(),
+            });
+            slot.native_thread = Some(Arc::downgrade(&demand));
+            demand
+        });
         // 无观察者期间收集的 Live 状态从未发布：新订阅者的基线必须带上当前前台状态，而不是
         // 等到下一条传输层样本。
         if slot.live.active().is_some()
@@ -410,54 +559,40 @@ impl AgentProjection {
         {
             self.publish(slot, agent, true);
         }
-        receiver
+        (receiver, demand)
     }
 
     fn apply(&self, slot: &mut AgentSlot, agent: &AgentKey, material: &AgentMaterial) {
-        if !material.exists {
-            // 已知但尚无账本行，或删除通知尚未到达。读成功可恢复健康标记，保留最后已知材料。
+        let native_changed = material.native_thread_usage.is_some()
+            && material.native_thread_usage != slot.native_usage;
+        if native_changed && let Some(usage) = &material.native_thread_usage {
+            slot.native_usage = Some(Arc::clone(usage));
+        }
+        if !material.exists && material.committed_revision == 0 {
+            // A first empty query leaves the unobserved live baseline in memory.
             slot.refreshed = true;
+            let health = slot.health;
             slot.health.read_failed = false;
-            if slot
-                .published
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.health != slot.health)
-            {
+            if health != slot.health || native_changed {
                 self.publish(slot, agent, true);
             }
             return;
         }
-        let mut overflow = false;
-        let (totals, cost) = fold_material(&material.totals, &material.cost, &mut overflow);
-        if overflow {
-            slot.health.mark(StatisticsGapKind::Overflow);
-        }
-        let mut completed_run = None;
-        if let Some(latest) = &material.completed {
-            completed_run = latest
-                .instance_id
-                .clone()
-                .zip(latest.observation.correlation.run_id.clone())
-                .map(|(instance_id, run_id)| CompletedRun {
-                    kind: latest.kind,
-                    instance_id,
-                    run_id,
-                });
-            match &slot.committed.last_completed {
-                Some(current) => {
-                    if current.superseded_by(&latest.observation) {
-                        slot.committed.last_completed =
-                            Some(CompletedStatistics::from_terminal(&latest.observation));
-                    }
-                }
-                None => {
-                    slot.committed.last_completed =
-                        Some(CompletedStatistics::from_terminal(&latest.observation))
-                }
-            }
-        }
-        slot.committed.totals = totals;
-        slot.committed.cost = cost;
+        let completed_run = material.completed.as_ref().and_then(|latest| {
+            Some(CompletedRun {
+                kind: latest.kind,
+                instance_id: latest.instance_id.clone()?,
+                run_id: latest.observation.correlation.run_id.clone()?,
+            })
+        });
+        slot.committed.last_completed = material
+            .completed
+            .as_ref()
+            .map(|latest| CompletedStatistics::from_terminal(&latest.observation));
+        slot.committed.revision = material.committed_revision;
+        slot.committed.totals = material.totals;
+        slot.committed.statistics_gap = committed_gap(material);
+        slot.committed.cost = material.cost.clone();
         slot.health.read_failed = false;
         slot.refreshed = true;
         if let (Some(active), Some(run)) = (slot.live.active().cloned(), completed_run.as_ref())
@@ -475,12 +610,13 @@ impl AgentProjection {
     fn sync_progress(&self, slot: &mut AgentSlot) -> bool {
         let processed = self.calls.processed_ticket();
         let progress = self.calls.agent_progress(&slot.storage_key);
-        let pending = progress.admitted > processed || progress.committed > slot.loaded_commit;
+        let pending =
+            progress.admitted > processed || progress.committed_revision > slot.loaded_commit;
         if progress.gap {
             slot.health.mark(StatisticsGapKind::StatisticsGap);
         }
         slot.health.statistics_pending = pending;
-        progress.committed > slot.loaded_commit
+        progress.committed_revision > slot.loaded_commit
     }
 
     pub(super) fn take_dirty(&self) -> Vec<AgentKey> {
@@ -489,14 +625,31 @@ impl AgentProjection {
         slots
             .iter_mut()
             .filter_map(|(agent, slot)| {
+                slot.release_expired_thread_usage();
                 let health = slot.health;
                 let dirty = self.sync_progress(slot);
                 if health != slot.health {
                     self.publish(slot, agent, true);
                 }
-                (slot.observed() && dirty).then(|| agent.clone())
+                let native_baseline = slot.native_observed()
+                    && slot.native_usage.is_none()
+                    && slot.read_retry_at.is_none();
+                let retry_due = slot.native_observed()
+                    && slot.read_retry_at.is_some_and(|at| at <= Instant::now());
+                (slot.observed() && (dirty || native_baseline || retry_due)).then(|| agent.clone())
             })
             .collect()
+    }
+
+    pub(super) fn next_read_retry(
+        &self,
+        refreshing: &std::collections::HashSet<AgentKey>,
+    ) -> Option<Instant> {
+        self.lock()
+            .iter()
+            .filter(|(agent, slot)| slot.native_observed() && !refreshing.contains(*agent))
+            .filter_map(|(_, slot)| slot.read_retry_at)
+            .min()
     }
 
     /// 查询使用同一槽与已提交水位，且可以重试之前失败的读取。
@@ -586,14 +739,27 @@ impl AgentProjection {
         let now = unix_seconds();
         let mut snapshot = slot.snapshot(agent, &self.owner_epoch, now);
         let unchanged = slot.published.as_ref().is_some_and(|published| {
-            published.active == snapshot.active
+            published.committed_revision == snapshot.committed_revision
+                && published.active == snapshot.active
                 && published.context == snapshot.context
                 && published.last_completed == snapshot.last_completed
                 && published.totals == snapshot.totals
-                && published.cost == snapshot.cost
+                && published.costs == snapshot.costs
                 && published.health == snapshot.health
         });
-        if unchanged {
+        let native = slot
+            .native_thread
+            .as_ref()
+            .zip(slot.native_usage.as_ref())
+            .filter(|(demand, _)| demand.strong_count() > 0);
+        let same_native_usage = match (&*slot.watch.borrow(), native) {
+            (Publication::Snapshot(_, None), None) => true,
+            (Publication::Snapshot(_, Some(previous)), Some((demand, usage))) => {
+                previous.demand.ptr_eq(demand) && previous.value == *usage
+            }
+            _ => false,
+        };
+        if unchanged && same_native_usage {
             return;
         }
         slot.revision += 1;
@@ -602,172 +768,113 @@ impl AgentProjection {
         slot.published = Some(Arc::clone(&snapshot));
         slot.flush_due = false;
         slot.last_live_publish = Some(Instant::now());
-        slot.watch.send_replace(Publication::Snapshot(snapshot));
+        slot.watch.send_replace(Publication::Snapshot(
+            snapshot,
+            native.map(|(demand, value)| NativeUsage {
+                demand: demand.clone(),
+                value: value.clone(),
+            }),
+        ));
     }
 
     /// 返回事务内的身份存在性，供订阅基线与冷查询使用同一套身份判断。
     pub(super) async fn refresh(&self, agent: &AgentKey) -> anyhow::Result<bool> {
-        self.refresh_with(agent, self.read_material(agent)).await
+        self.refresh_slot(agent, false).await
     }
 
+    pub(super) async fn refresh_observed(&self, agent: &AgentKey) -> anyhow::Result<bool> {
+        self.refresh_slot(agent, true).await
+    }
+
+    async fn refresh_slot(&self, agent: &AgentKey, observed: bool) -> anyhow::Result<bool> {
+        loop {
+            if let Some(exists) = self
+                .refresh_scoped(agent, observed, |native| {
+                    self.read_scoped_material(agent, native)
+                })
+                .await?
+            {
+                return Ok(exists);
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(super) async fn refresh_with(
         &self,
         agent: &AgentKey,
         read: impl Future<Output = anyhow::Result<AgentMaterial>>,
     ) -> anyhow::Result<bool> {
+        self.refresh_scoped(agent, false, |_| read)
+            .await
+            .map(Option::unwrap_or_default)
+    }
+
+    async fn refresh_scoped<F>(
+        &self,
+        agent: &AgentKey,
+        observed: bool,
+        read: impl FnOnce(Option<NativeRead>) -> F,
+    ) -> anyhow::Result<Option<bool>>
+    where
+        F: Future<Output = anyhow::Result<AgentMaterial>>,
+    {
         let Some(refresh_lock) = self.lock().get(agent).map(|slot| slot.refresh_lock.clone())
         else {
-            return Ok(false);
+            return Ok(Some(false));
         };
         // 先取得本槽的发布权，再启动读事务。同一终态的补证或费用变化也按快照顺序生效。
         let _guard = refresh_lock.lock().await;
+        let native = {
+            let slots = self.lock();
+            let Some(slot) = slots.get(agent).filter(|slot| {
+                Arc::ptr_eq(&slot.refresh_lock, &refresh_lock) && (!observed || slot.observed())
+            }) else {
+                return Ok(Some(false));
+            };
+            slot.native_read()
+        };
         // Capture the watermark before starting the read. A commit during the read stays dirty.
-        let commit = self.calls.agent_progress(&storage_key(agent)?).committed;
-        let result = read.await;
+        let commit = self
+            .calls
+            .agent_progress(&storage_key(agent)?)
+            .committed_revision;
+        let result = read(native.clone()).await;
         let mut slots = self.lock();
         // 删除或释放后即使同键已重新建槽，旧读取的成功和失败都只属于原槽。
         if let Some(slot) = slots.get_mut(agent)
             && Arc::ptr_eq(&slot.refresh_lock, &refresh_lock)
         {
-            slot.loaded_commit = commit;
+            if !slot.accepts_read(native.as_ref()) {
+                return Ok(None);
+            }
+            slot.loaded_commit = result
+                .as_ref()
+                .map_or(commit, |material| material.committed_revision);
             self.sync_progress(slot);
             match &result {
-                Ok(material) => self.apply(slot, agent, material),
+                Ok(material) => {
+                    slot.read_retry_at = None;
+                    self.apply(slot, agent, material);
+                }
                 Err(_) => {
                     slot.health.mark(StatisticsGapKind::ReadFailed);
+                    if native.is_some() {
+                        slot.read_retry_at = Some(Instant::now() + Duration::from_secs(1));
+                    }
                     self.publish(slot, agent, true);
                 }
             }
         }
-        result.map(|material| material.exists)
+        result.map(|material| Some(material.exists))
     }
 }
 
-/// 把一次读事务的材料折叠为快照字段；溢出只标记，不饱和、不猜测。
-pub(super) fn fold_material(
-    totals: &crate::studio::storage::calls::AgentTotalsRow,
-    cost: &AgentCostMaterial,
-    overflow: &mut bool,
-) -> (AgentUsageTotals, AgentCostSummary) {
-    let mut usage = AgentUsageTotals::default();
-    for terminal in &totals.acp_terminals {
-        if usage.record(terminal).is_err() {
-            *overflow = true;
-        }
-    }
-    for thread in &totals.native_threads {
-        record_native_thread(&mut usage, thread, overflow);
-    }
-    let mut summary = AgentCostSummary::default();
-    for row in &cost.rows {
-        if let Some(native) = row.native_estimated
-            && summary
-                .record_terminal(Some(&CostObservation {
-                    amount: Some(native),
-                    currency: row.currency.clone(),
-                    source: CostSource::PriceEstimate,
-                }))
-                .is_err()
-        {
-            *overflow = true;
-        }
-        if let (Some(attributed), Some(lifetime)) = (row.acp_attributed, row.acp_lifetime)
-            && summary
-                .record_acp_attributed(&row.currency, attributed, lifetime)
-                .is_err()
-        {
-            *overflow = true;
-        }
-        if row.acp_incomplete {
-            summary.mark_partial(&row.currency);
-        }
-    }
-    if cost.native_unpriced {
-        // 累计摘要只保留"存在未定价调用"的标记；它至少是一条没有费用的终态。
-        for row in &cost.rows {
-            if row.native_estimated.is_some() {
-                summary.mark_partial(&row.currency);
-            }
-        }
-        match summary.observations_without_cost.checked_add(1) {
-            Some(count) => summary.observations_without_cost = count,
-            None => *overflow = true,
-        }
-    }
-    match summary
-        .observations_without_cost
-        .checked_add(cost.acp_terminals_without_cost)
-    {
-        Some(count) => summary.observations_without_cost = count,
-        None => *overflow = true,
-    }
-    (usage, summary)
-}
-
-/// Native 线程累计用量：全部是实测 API 报告；用量不完整的调用让计数成为已知部分。
-fn record_native_thread(
-    usage: &mut AgentUsageTotals,
-    thread: &any_agent::thread::UsageSummary,
-    overflow: &mut bool,
-) {
-    let totals = &thread.totals;
-    let calls = totals.inference_count;
-    let complete = !thread.diagnostics.legacy_unknown
-        && !thread.diagnostics.legacy_incomplete
-        && !thread.diagnostics.counts_overflowed
-        && thread.diagnostics.incomplete_calls == 0
-        && thread.diagnostics.missing_calls == 0
-        && thread.diagnostics.partial_calls == 0
-        && thread.diagnostics.invalid_calls == 0;
-    let measured = &mut usage.measured;
-    let mut record = |counter: &mut pl_studio_statistics::KnownCounter,
-                      value: u64,
-                      name: pl_studio_statistics::StatisticsCounter| {
-        let result = counter.record((calls > 0).then_some(value), name);
-        if result.is_err() {
-            *overflow = true;
-        } else if calls > 0 && !complete {
-            counter.completeness = pl_studio_statistics::Completeness::Partial;
-        }
-    };
-    record(
-        &mut measured.input_tokens,
-        totals.prompt_tokens,
-        pl_studio_statistics::StatisticsCounter::InputTokens,
-    );
-    record(
-        &mut measured.output_tokens,
-        totals.completion_tokens,
-        pl_studio_statistics::StatisticsCounter::OutputTokens,
-    );
-    record(
-        &mut measured.cache_read_tokens,
-        totals.cached_prompt_tokens,
-        pl_studio_statistics::StatisticsCounter::CacheReadTokens,
-    );
-    record(
-        &mut measured.cache_write_tokens,
-        totals.cache_write_tokens,
-        pl_studio_statistics::StatisticsCounter::CacheWriteTokens,
-    );
-    record(
-        &mut measured.reasoning_tokens,
-        totals.reasoning_tokens,
-        pl_studio_statistics::StatisticsCounter::ReasoningTokens,
-    );
-    for outcome in &thread.diagnostics.by_outcome {
-        let target = match outcome.outcome {
-            any_agent::usage::UsageOutcome::Succeeded => &mut usage.native_api_attempts.succeeded,
-            any_agent::usage::UsageOutcome::Failed => &mut usage.native_api_attempts.failed,
-            any_agent::usage::UsageOutcome::Cancelled => &mut usage.native_api_attempts.cancelled,
-            any_agent::usage::UsageOutcome::Rejected
-            | any_agent::usage::UsageOutcome::Interrupted => &mut usage.native_api_attempts.unknown,
-        };
-        match target.checked_add(outcome.calls) {
-            Some(sum) => *target = sum,
-            None => *overflow = true,
-        }
-    }
+fn committed_gap(material: &AgentMaterial) -> bool {
+    material.usage_overflow
+        || material.cost_source_gap
+        || material.cost.standard.coverage.arithmetic_gap
+        || material.cost.actual.coverage.arithmetic_gap
 }
 
 /// 冷查询：没有槽时直接从读事务材料构建快照；`revision` 为 0，不建立缓存。
@@ -777,19 +884,11 @@ pub(super) fn cold_snapshot(
     material: &AgentMaterial,
 ) -> AgentStatisticsSnapshot {
     let now = unix_seconds();
-    if !material.exists {
-        return AgentStatisticsSnapshot::empty(agent.clone(), owner_epoch, now);
-    }
-    let mut overflow = false;
-    let (totals, cost) = fold_material(&material.totals, &material.cost, &mut overflow);
-    let mut health = StatisticsHealth::default();
-    if overflow {
-        health.mark(StatisticsGapKind::Overflow);
-    }
     AgentStatisticsSnapshot {
         agent: agent.clone(),
         owner_epoch: owner_epoch.to_owned(),
         revision: 0,
+        committed_revision: material.committed_revision,
         updated_at: now,
         active: None,
         context: None,
@@ -797,9 +896,12 @@ pub(super) fn cold_snapshot(
             .completed
             .as_ref()
             .map(|latest| CompletedStatistics::from_terminal(&latest.observation)),
-        totals,
-        cost,
-        health,
+        totals: material.totals,
+        costs: material.cost.clone(),
+        health: StatisticsHealth {
+            statistics_gap: committed_gap(material),
+            ..StatisticsHealth::default()
+        },
     }
 }
 

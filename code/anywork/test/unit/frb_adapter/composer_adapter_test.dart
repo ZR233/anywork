@@ -18,6 +18,7 @@ final class _Api implements RustLibApi {
   final wire.BridgeAttachmentDomain domain;
   wire.BridgeStudioPromptInput? input;
   List<wire.BridgeComposerAttachmentSource>? acpSources;
+  final acpExpectedRuns = <acp.BridgeAcpRunId?>[];
   String? operationId;
   String? cancelled;
   String? cancelledAcp;
@@ -127,13 +128,15 @@ final class _PreparedComposer implements BridgeAcpPreparedComposer {
   bool _disposed = false;
 
   @override
-  Future<acp.BridgeAcpComposerReceipt> submit({
+  Future<acp.BridgeAcpComposerReceipt> submitWithExpectedRun({
     required String text,
     required List<wire.BridgeComposerAttachmentSource> attachments,
+    acp.BridgeAcpRunId? expectedActiveRun,
   }) async {
     expect(_disposed, isFalse);
     expect(text, 'question');
     api.acpSources = attachments;
+    api.acpExpectedRuns.add(expectedActiveRun);
     return api.acpReceipt(target, operationId);
   }
 
@@ -174,6 +177,7 @@ void main() {
           ),
         );
     final receipt = await prepared.submit();
+    expect(api.acpExpectedRuns, [null]);
     expect(receipt.submittedPresentation.single.domain, AttachmentDomain.host);
     expect(receipt.submittedPresentation.single.location, '/host/file.png');
   });
@@ -248,6 +252,10 @@ void main() {
           instance: BigInt.from(91),
         ),
         operationId: 'acp-operation',
+        expectedActiveRun: AcpRunIdView(
+          instance: BigInt.from(8),
+          sequence: BigInt.from(12),
+        ),
         text: 'question',
         attachments: refs,
       ),
@@ -255,6 +263,9 @@ void main() {
     final receipt = await prepared.submit();
     expect(api.operationId, 'acp-operation');
     expect(api.acpSources, sources);
+    expect(api.acpExpectedRuns, [
+      acp.BridgeAcpRunId(instance: BigInt.from(8), sequence: BigInt.from(12)),
+    ]);
     expect(receipt.targetInstance, BigInt.from(91));
     expect(receipt.run.instance, BigInt.from(8));
     expect(receipt.submittedPresentation.single.previewAttachmentId, 'preview');

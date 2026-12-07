@@ -249,7 +249,7 @@ mod tests {
         use super::super::super::session_tests::enter_acp_planning;
         use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
         use crate::plan_tool::AgentSessionPlanPhase;
-        use crate::{AcpHostInteractionAnswer, AcpOpenIntent, SessionId, ThreadWorkspaceMode};
+        use crate::{AcpHostInteractionAnswer, SessionId};
 
         const ID: &str = "late-approval";
         let fixture = Fixture::new("prompt-hold").await?;
@@ -258,12 +258,7 @@ mod tests {
         let mut blocked_owner = None;
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             let mut opened = fixture
-                .open_intent(AcpOpenIntent::Draft {
-                    workspace_mode: ThreadWorkspaceMode::Local,
-                    delegation_mode: None,
-                    delegation_preference: None,
-                    mode: None,
-                })
+                .open()
                 .await?;
             Fixture::ready(&mut opened).await?;
             opened.completion.wait().await?;
@@ -271,12 +266,10 @@ mod tests {
             let resources = runtime
                 .sessions
                 .get(&SessionId::new(target.session_id.clone())?)
-                .context("draft membership")?
+                .context("published membership")?
                 .resident_acp(&target.thread_id)?
-                .context("draft resources")?;
-            resources
-                .commit_draft(&runtime.agent_facility.product_events, "Start")
-                .await?;
+                .context("published resources")?;
+            stop_idle_wakeup(&resources).await?;
             resources
                 .start_wakeup_driver(|resources, content| async move {
                     assert!(matches!(
@@ -420,12 +413,35 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    async fn stop_idle_wakeup(resources: &AcpResources) -> Result<()> {
+        use anyhow::Context;
+
+        // The ordinary published session owns a driver. These fixtures replace
+        // it before any prompt or interaction can queue a wakeup.
+        let handle = resources
+            .owned
+            .lock()
+            .await
+            .interaction_wakeup_join
+            .take()
+            .context("published session's idle wakeup driver")?;
+        handle.abort();
+        assert!(
+            handle
+                .await
+                .expect_err("the idle driver stopped")
+                .is_cancelled()
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     async fn exercise_busy_recovery(close_during_repair: bool) -> Result<()> {
         use anyhow::Context;
 
         use super::super::super::session_tests::{enter_acp_planning, restore_acp_plan_file};
         use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
-        use crate::{AcpHostInteractionAnswer, AcpOpenIntent, SessionId, ThreadWorkspaceMode};
+        use crate::{AcpHostInteractionAnswer, SessionId};
 
         let fixture = Fixture::new("prompt-hold").await?;
         let runtime = &fixture.runtime;
@@ -433,12 +449,7 @@ mod tests {
         let mut plan_backup = None;
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             let mut opened = fixture
-                .open_intent(AcpOpenIntent::Draft {
-                    workspace_mode: ThreadWorkspaceMode::Local,
-                    delegation_mode: None,
-                    delegation_preference: None,
-                    mode: None,
-                })
+                .open()
                 .await?;
             Fixture::ready(&mut opened).await?;
             opened.completion.wait().await?;
@@ -446,14 +457,10 @@ mod tests {
             let resources = runtime
                 .sessions
                 .get(&SessionId::new(target.session_id.clone())?)
-                .context("draft membership")?
+                .context("published membership")?
                 .resident_acp(&target.thread_id)?
-                .context("draft resources")?;
-            // Publish the same draft. Install the production drive with a
-            // deterministic handoff before the SDK admission it normally uses.
-            resources
-                .commit_draft(&runtime.agent_facility.product_events, "Start")
-                .await?;
+                .context("published resources")?;
+            stop_idle_wakeup(&resources).await?;
             let plan = resources.workflow_plan.get().context("workflow owner")?;
             let plan_file = runtime
                 .store
@@ -523,7 +530,6 @@ mod tests {
                         id: "choice".into(),
                         header: "Choice".into(),
                         question: "Continue?".into(),
-                        is_secret: false,
                         options: None,
                     }],
                     "ask".into(),

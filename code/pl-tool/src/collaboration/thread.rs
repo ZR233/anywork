@@ -205,11 +205,26 @@ pub enum WorkspaceRelease {
 
 /// Explicit final child close. Force only permits discarding dirty or unmerged child content;
 /// identity, locks, borrowers, process exit and durable storage acknowledgements remain required.
-#[derive(Debug, Clone, Copy, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct AgentCloseOptions {
-    #[serde(default)]
     pub force: bool,
+    pub evaluation: CloseEvaluation,
+}
+
+impl AgentCloseOptions {
+    pub fn skip_evaluation(force: bool) -> Self {
+        Self {
+            force,
+            evaluation: CloseEvaluation::Skip,
+        }
+    }
+}
+
+/// The caller must either supply a final evaluation or explicitly skip it.
+#[derive(Debug, Clone, serde::Serialize)]
+pub enum CloseEvaluation {
+    Record(pl_protocol::AgentEvaluationInput),
+    Skip,
 }
 
 /// Product coordinator ports. Native encoding belongs to the frontend, not the owner.
@@ -264,9 +279,63 @@ struct Target {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CloseInput {
+    /// Child agent ID from the spawn receipt.
     target: String,
+    /// Allow worktree cleanup even when its changes are dirty or unmerged.
     #[serde(default)]
     force: bool,
+    /// Final evaluation for the target's latest terminal report.
+    evaluation: Option<pl_protocol::AgentEvaluationInput>,
+    /// Explicitly close without writing an evaluation. Mutually exclusive with evaluation.
+    #[serde(default)]
+    skip_evaluation: bool,
+}
+
+impl CloseInput {
+    fn into_options(self) -> Result<(String, AgentCloseOptions), ToolError> {
+        use pl_agent_tool::ToolDiagnostic;
+        let evaluation = match (self.evaluation, self.skip_evaluation) {
+            (Some(evaluation), false) => {
+                evaluation.validate().map_err(|error| {
+                    let mut diagnostic = ToolDiagnostic::new("invalid_argument", error.to_string());
+                    diagnostic.path = Some("evaluation".into());
+                    diagnostic.suggestion = Some(
+                        "Check the fields of the final evaluation and resubmit the close request."
+                            .into(),
+                    );
+                    ToolError::new(diagnostic)
+                })?;
+                CloseEvaluation::Record(evaluation)
+            }
+            (None, true) => CloseEvaluation::Skip,
+            (evaluation, _) => {
+                let (code, message) = if evaluation.is_none() {
+                    (
+                        "missing_evaluation",
+                        "Closing a child requires a final evaluation or an explicit choice to skip evaluation.",
+                    )
+                } else {
+                    (
+                        "invalid_argument",
+                        "evaluation and skipEvaluation are mutually exclusive.",
+                    )
+                };
+                let mut diagnostic = ToolDiagnostic::new(code, message);
+                diagnostic.path = Some("evaluation".into());
+                diagnostic.suggestion = Some(
+                    "Provide evaluation for the accepted terminal report, or set skipEvaluation to true.".into(),
+                );
+                return Err(ToolError::new(diagnostic));
+            }
+        };
+        Ok((
+            self.target,
+            AgentCloseOptions {
+                force: self.force,
+                evaluation,
+            },
+        ))
+    }
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -293,28 +362,30 @@ impl AgentControlKind {
             Self::Spawn => return super::spawn_schema::declaration(profiles, mode),
             Self::Send => pl_agent_tool::ToolDefinition::json(
                 "send_message",
-                "Send a prompt to a direct child. Interrupt its active turn and continue with this message after tool cleanup; start it if idle. The receipt confirms acceptance, not completion.",
+                const { pl_agent_tool::checked_tool_description("Send a prompt to a direct child.\n\nInterrupt its active turn and continue with this message after tool cleanup; start it if idle. The receipt confirms acceptance, not completion.") },
                 pl_agent_tool::typed::input_schema_for::<SendInput>(),
             ).expect("valid tool definition")
                 .with_output_schema(crate::binding::program_schema::<AgentSendResult>())
                 .expect("static send message schema"),
             Self::List => pl_agent_tool::ToolDefinition::json(
                 "list_agents",
-                "List agents visible within the caller's thread tree.",
+                const { pl_agent_tool::checked_tool_description("List agents visible within the caller's thread tree.\n\nIn Lua, guard optional fields before indexing, for example: if agent.lastTurn then print(agent.lastTurn.state.kind) end.") },
                 pl_agent_tool::typed::input_schema_for::<Empty>(),
             ).expect("valid tool definition"),
             Self::Interrupt => pl_agent_tool::ToolDefinition::json(
                 "interrupt_agent",
-                "Pause queued execution and interrupt a descendant agent's active turn.",
+                const { pl_agent_tool::checked_tool_description("Pause queued execution and interrupt a descendant agent's active turn.") },
                 pl_agent_tool::typed::input_schema_for::<Target>(),
             ).expect("valid tool definition")
                 .with_output_schema(crate::binding::program_schema::<AgentInterruptResult>())
                 .expect("static interrupt result schema"),
             Self::Close => pl_agent_tool::ToolDefinition::json(
                 "close_agent",
-                "If you are a Native root retiring a direct Native child after final acceptance, call evaluate_agent separately and check its successful receipt before calling close_agent. Permanently close a descendant and its descendants: stop and join execution, tools and processes, await existing save acknowledgements, and remove only each child's own existing bound Git worktree. Full history, checkpoints, reliable attachments, reports, statistics, evaluations, independent session files and branch refs are retained. Finish review and integration first; otherwise keep it idle or interrupt it. By default dirty/untracked changes or a child HEAD not contained in the actual root delivery HEAD block worktree cleanup. force=true permits discarding only that content, never bypassing ownership, Git identity or locks, active borrowers, process exit or save acknowledgements. The result reports executionClosed and worktreeCleanup per agent; partial failure retains all member facts and may be retried only against the original binding.",
+                const { pl_agent_tool::checked_tool_description("Close a child agent after its work is settled.\n\nFor a direct Native child, provide the final evaluation from the accepted terminal report. Use skipEvaluation when intentionally closing without a rating or when the target cannot be evaluated. The evaluation receipt is retained if later cleanup fails. Closing waits for execution and saved results, then removes owned worktrees. History and evaluation records remain available. Finish follow-up work before closing.") },
                 pl_agent_tool::typed::input_schema_for::<CloseInput>(),
-            ).expect("valid tool definition"),
+            ).expect("valid tool definition")
+                .with_output_schema(crate::binding::program_schema::<AgentCloseOutcome>())
+                .expect("static close result schema"),
         }))
     }
 }
@@ -371,7 +442,9 @@ impl<H: AgentControlHost> ThreadAgentControl<H> {
         let contract = match kind {
             AgentControlKind::Spawn => Some("builtin.spawn_agent@1"),
             AgentControlKind::Send => Some("builtin.send_message@1"),
-            AgentControlKind::List | AgentControlKind::Interrupt | AgentControlKind::Close => None,
+            AgentControlKind::List => Some("builtin.list_agents@1"),
+            AgentControlKind::Close => Some("builtin.close_agent@1"),
+            AgentControlKind::Interrupt => None,
         };
         let mut registration = prepared.attach(pl_agent_tool::ToolHandle::new(self));
         if let Some(contract) = contract {
@@ -394,11 +467,7 @@ impl<H: AgentControlHost, C: AgentToolContext> pl_agent_tool::Tool for ThreadAge
     }
 
     async fn execute(&self, input: OpaquePayload, context: C) -> Result<ToolOutput, ToolError> {
-        if input.format() != "application/json" || input.version() != 1 {
-            return Err(ToolError::new(std::io::Error::other(
-                "unsupported agent control encoding",
-            )));
-        }
+        let input = any_agent::binding::json_input_text(&input).map_err(ToolError::new)?;
         let invocation = context.bind(&self.caller).map_err(ToolError::new)?;
         let call = invocation.call;
         if call.cancellation.is_cancelled() {
@@ -408,7 +477,7 @@ impl<H: AgentControlHost, C: AgentToolContext> pl_agent_tool::Tool for ThreadAge
         match self.kind {
             AgentControlKind::Spawn => {
                 let request: AgentSpawn =
-                    pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
+                    pl_agent_tool::typed::decode_json(input).map_err(ToolError::new)?;
                 let result = self
                     .host
                     .spawn(call, request)
@@ -422,7 +491,7 @@ impl<H: AgentControlHost, C: AgentToolContext> pl_agent_tool::Tool for ThreadAge
             }
             AgentControlKind::Send => {
                 let input: SendInput =
-                    pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
+                    pl_agent_tool::typed::decode_json(input).map_err(ToolError::new)?;
                 let result = self
                     .host
                     .send(
@@ -438,13 +507,12 @@ impl<H: AgentControlHost, C: AgentToolContext> pl_agent_tool::Tool for ThreadAge
                 output(result)
             }
             AgentControlKind::List => {
-                let _: Empty =
-                    pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
+                let _: Empty = pl_agent_tool::typed::decode_json(input).map_err(ToolError::new)?;
                 output(self.host.list(call).await.map_err(ToolError::new)?)
             }
             AgentControlKind::Interrupt => {
                 let target: Target =
-                    pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
+                    pl_agent_tool::typed::decode_json(input).map_err(ToolError::new)?;
                 output(
                     self.host
                         .interrupt(call, &target.target)
@@ -454,16 +522,11 @@ impl<H: AgentControlHost, C: AgentToolContext> pl_agent_tool::Tool for ThreadAge
             }
             AgentControlKind::Close => {
                 let target: CloseInput =
-                    pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
+                    pl_agent_tool::typed::decode_json(input).map_err(ToolError::new)?;
+                let (target, options) = target.into_options()?;
                 let outcome = self
                     .host
-                    .close(
-                        call,
-                        &target.target,
-                        AgentCloseOptions {
-                            force: target.force,
-                        },
-                    )
+                    .close(call, &target, options)
                     .await
                     .map_err(ToolError::new)?;
                 let receipt = output(&outcome)?;

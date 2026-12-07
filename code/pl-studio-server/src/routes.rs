@@ -21,14 +21,15 @@ use pl_studio_runtime::{
     McpCatalogSnapshot, McpDocumentCommitReceipt, McpDocumentContent, McpDocumentRef, McpScope,
     NativeAgentInfoSnapshot, OpenProjectRequest, PatchAccountRequest, ReconnectThreadMcpRequest,
     RemoveAccountModelRequest, RemoveAccountRequest, RemoveAcpAccountRequest,
-    ResolveInteractionRequest, SetAccountBillingKindRequest, SetAccountModelAutoCompactRequest,
-    SetAccountModelConnectionRequest, SetAccountModelEnabledRequest, SetDefaultAccountRequest,
-    SetThreadModeRequest, SetThreadModelRouteRequest, SettingsCommandReply, SettingsStateResponse,
-    StagedAttachmentRef, StartAcpAuthRequest, StartAcpInstallRequest,
-    StartAcpLocalDetectionRequest, StopThreadRequest, StopThreadResponse, StudioError,
-    SubmitPromptRequest, SyncAccountModelsReply, SyncAccountModelsRequest, ThreadLspResetRequest,
-    ThreadMcpStateSnapshot, ThreadModelRouteCommandReply, UpdateAcpAccountRequest,
-    UpdateMcpDocumentRequest, UpdatePermissionSettingsRequest, UpdateSettingsFieldRequest,
+    ResolveInteractionRequest, SessionDraft, SessionDraftContent, SetAccountBillingPolicyRequest,
+    SetAccountModelAutoCompactRequest, SetAccountModelConnectionRequest,
+    SetAccountModelEnabledRequest, SetDefaultAccountRequest, SetThreadModeRequest,
+    SetThreadModelRouteRequest, SettingsCommandReply, SettingsStateResponse, StagedAttachmentRef,
+    StartAcpAuthRequest, StartAcpInstallRequest, StartAcpLocalDetectionRequest, StopThreadRequest,
+    StopThreadResponse, StudioError, SubmitPromptRequest, SyncAccountModelsReply,
+    SyncAccountModelsRequest, ThreadLspResetRequest, ThreadMcpStateSnapshot,
+    ThreadModelRouteCommandReply, UpdateAcpAccountRequest, UpdateMcpDocumentRequest,
+    UpdatePermissionSettingsRequest, UpdateSettingsFieldRequest,
 };
 use utoipa::{IntoResponses, OpenApi};
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -48,7 +49,11 @@ use pl_studio_runtime::{
         version = "0.1.0",
         description = "Loopback adapter over the canonical StudioRuntime"
     ),
-    components(schemas(StudioError, pl_studio_runtime::ChatScope))
+    components(schemas(
+        StudioError,
+        pl_studio_runtime::ChatScope,
+        pl_studio_runtime::ModelDescriptor
+    ))
 )]
 struct StudioApi;
 
@@ -96,6 +101,29 @@ struct RenameThreadRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExpectedRevisionRequest {
     expected_revision: u64,
+}
+
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveSessionDraftRequest {
+    expected_revision: u64,
+    content: SessionDraftContent,
+}
+
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddSessionDraftAttachmentsRequest {
+    expected_revision: u64,
+    upload_operation: String,
+    inputs: Vec<pl_studio_runtime::ComposerAttachmentSource>,
+}
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AcpInitialConfigurationQuery {
+    expected_connection_revision: u64,
+    #[serde(default)]
+    refresh: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, utoipa::ToSchema)]
@@ -201,6 +229,7 @@ fn query_rejection(rejection: QueryRejection) -> ApiError {
 pub(crate) struct ProductTopicQuery {
     pub(crate) topic: String,
     pub(crate) workspace_id: Option<String>,
+    pub(crate) session_id: Option<String>,
     pub(crate) root_thread_id: Option<String>,
     pub(crate) host_thread_id: Option<String>,
     pub(crate) scope: Option<String>,
@@ -221,6 +250,9 @@ pub(crate) fn parse_product_topic(
         "projectDirectory" => StudioProductTopic::ProjectDirectory,
         "threadDirectory" => StudioProductTopic::ThreadDirectory,
         "agentDirectory" => StudioProductTopic::AgentDirectory,
+        "sessionAgents" => StudioProductTopic::SessionAgents {
+            session_id: query.session_id.clone().unwrap_or_default(),
+        },
         "settingsConfig" => StudioProductTopic::SettingsConfig,
         "modelCatalog" => StudioProductTopic::ModelCatalog,
         "recovery" => StudioProductTopic::Recovery,
@@ -271,43 +303,31 @@ pub(crate) fn parse_product_topic(
         }
     };
     let has_mcp_scope = query.scope.is_some() || query.ssh_alias.is_some();
-    match (
-        &topic,
+    let expected_scopes = match &topic {
+        StudioProductTopic::Skills { .. } => [true, false, false, false, false, false],
+        StudioProductTopic::SessionCosts { .. } => [false, true, false, false, false, false],
+        StudioProductTopic::ChildInteractions { .. } => [false, false, true, false, false, false],
+        StudioProductTopic::McpCatalog { .. } => [false, false, false, true, false, false],
+        StudioProductTopic::ThreadMcp { .. } | StudioProductTopic::ThreadLsp { .. } => {
+            [false, false, false, false, true, false]
+        }
+        StudioProductTopic::SessionAgents { .. } => [false, false, false, false, false, true],
+        _ => [false; 6],
+    };
+    let query_scopes = [
         query.workspace_id.is_some(),
         query.root_thread_id.is_some(),
         query.host_thread_id.is_some(),
         has_mcp_scope,
         query.thread_id.is_some(),
-    ) {
-        (StudioProductTopic::Skills { .. }, true, false, false, false, false) => {}
-        (StudioProductTopic::SessionCosts { .. }, false, true, false, false, false) => {}
-        (StudioProductTopic::ChildInteractions { .. }, false, false, true, false, false) => {}
-        (StudioProductTopic::McpCatalog { .. }, false, false, false, true, false) => {}
-        (StudioProductTopic::ThreadMcp { .. }, false, false, false, false, true) => {}
-        (StudioProductTopic::ThreadLsp { .. }, false, false, false, false, true) => {}
-        (
-            StudioProductTopic::Skills { .. }
-            | StudioProductTopic::SessionCosts { .. }
-            | StudioProductTopic::ChildInteractions { .. }
-            | StudioProductTopic::McpCatalog { .. }
-            | StudioProductTopic::ThreadMcp { .. }
-            | StudioProductTopic::ThreadLsp { .. },
-            _,
-            _,
-            _,
-            _,
-            _,
-        ) => {
-            return Err(invalid(
-                "scoped product topic requires only its matching scope parameters",
-            ));
-        }
-        (_, false, false, false, false, false) => {}
-        _ => {
-            return Err(invalid(
-                "global product topics do not accept scope parameters",
-            ));
-        }
+        query.session_id.is_some(),
+    ];
+    if query_scopes != expected_scopes {
+        return Err(invalid(if expected_scopes.iter().any(|present| *present) {
+            "scoped product topic requires only its matching scope parameters"
+        } else {
+            "global product topics do not accept scope parameters"
+        }));
     }
     if topic.validate().is_err() {
         return Err(invalid("product topic scope must be a non-empty identity"));
@@ -319,7 +339,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
     let attachment_upload = OpenApiRouter::new()
         .routes(routes!(stage_composer_attachment))
         .layer(DefaultBodyLimit::max(MAX_COMPOSER_UPLOAD_BYTES));
-    OpenApiRouter::with_openapi(StudioApi::openapi())
+    let mut router = OpenApiRouter::with_openapi(StudioApi::openapi())
         .routes(routes!(health))
         .routes(routes!(read_state))
         .routes(routes!(read_product_baseline))
@@ -330,6 +350,19 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(rename_project))
         .routes(routes!(list_threads))
         .routes(routes!(create_thread))
+        .routes(routes!(get_or_create_session_draft))
+        .routes(routes!(read_session_retry_input))
+        .routes(routes!(discard_session_retry_input))
+        .routes(routes!(submit_session_draft))
+        .routes(routes!(read_session_draft_start))
+        .routes(routes!(cancel_session_draft_start))
+        .routes(routes!(save_session_draft, discard_session_draft))
+        .routes(routes!(reopen_session_draft))
+        .routes(routes!(add_session_draft_attachments))
+        .routes(routes!(
+            read_session_draft_attachment,
+            remove_session_draft_attachment
+        ))
         .routes(routes!(read_thread))
         .routes(routes!(read_thread_agent_info))
         .routes(routes!(archive_thread))
@@ -353,9 +386,6 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(timeline::turns))
         .routes(routes!(timeline::events))
         .routes(routes!(timeline::event))
-        .routes(routes!(timeline::bodies))
-        .routes(routes!(timeline::body))
-        .routes(routes!(timeline::costs))
         .routes(routes!(timeline::accounting))
         .routes(routes!(timeline::changed))
         .routes(routes!(timeline::close_history))
@@ -363,7 +393,9 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(timeline::feed_events))
         .routes(routes!(timeline::feed_older))
         .routes(routes!(timeline::feed_work_group))
-        .routes(routes!(timeline::feed_body))
+        .routes(routes!(timeline::feed_work_member))
+        .routes(routes!(timeline::feed_boundary_detail))
+        .routes(routes!(timeline::read_resource_window))
         .routes(routes!(timeline::feed_detail))
         .routes(routes!(timeline::feed_reset))
         .routes(routes!(timeline::feed_meta))
@@ -385,7 +417,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(reload_settings))
         .routes(routes!(remove_account_model))
         .routes(routes!(set_account_model_enabled))
-        .routes(routes!(set_account_billing_kind))
+        .routes(routes!(set_account_billing_policy))
         .routes(routes!(save_permission_settings))
         .routes(routes!(create_account))
         .routes(routes!(patch_account))
@@ -402,6 +434,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(read_account_usage))
         .routes(routes!(check_account_usage))
         .routes(routes!(read_acp_auth))
+        .routes(routes!(read_acp_initial_configuration))
         .routes(routes!(start_acp_auth))
         .routes(routes!(continue_acp_auth))
         .routes(routes!(cancel_acp_auth))
@@ -439,7 +472,9 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .merge(crate::bots::bot_routes())
         .merge(crate::acp_business::routes())
         .merge(crate::statistics::routes())
-        .merge(attachment_upload)
+        .merge(attachment_upload);
+    crate::billing_schema::complete(router.get_openapi_mut());
+    router
 }
 
 #[utoipa::path(get, path = "/health", operation_id = "health", responses(StudioApiErrors, (status = 200, body = HealthResponse)))]
@@ -449,7 +484,7 @@ async fn health(State(_state): State<AppState>) -> Result<Json<HealthResponse>, 
     }))
 }
 
-#[utoipa::path(get, path = "/api/v1/state", operation_id = "studio.readState", responses(StudioApiErrors, (status = 200, description = "Canonical Studio state")))]
+#[utoipa::path(get, path = "/api/v1/state", operation_id = "studio.readState", responses(StudioApiErrors, (status = 200, description = "Canonical Studio state with optional sessionCostErrors for failed session cost reads")))]
 async fn read_state(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(
         state.runtime.read_state().await.map_err(ApiError::from)?,
@@ -464,7 +499,7 @@ async fn read_state(State(state): State<AppState>) -> Result<impl IntoResponse, 
     params(
         ("topic" = String, Query, description = "typed 产品 topic（camelCase 标签）"),
         ("workspaceId" = Option<String>, Query, description = "Skills topic 的项目作用域"),
-        ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的根会话作用域"),
+        ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的会话身份（兼容字段名）"),
         ("hostThreadId" = Option<String>, Query, description = "ChildInteractions topic 的宿主会话作用域")
     ),
     responses(StudioApiErrors, (status = 200, description = "Canonical topic baseline"))
@@ -608,6 +643,167 @@ async fn create_thread(
             .await
             .map_err(ApiError::from)?,
     ))
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts", operation_id = "sessionDraft.open", responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn get_or_create_session_draft(
+    State(state): State<AppState>,
+) -> Result<Json<SessionDraft>, ApiError> {
+    Ok(Json(state.runtime.get_or_create_session_draft().await?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threads/{thread_id}/retry-input", operation_id = "sessionDraft.retryInput", params(("thread_id" = String, Path)), responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn read_session_retry_input(
+    State(state): State<AppState>,
+    Path(thread_id): Path<String>,
+) -> Result<Json<Option<SessionDraft>>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .read_session_retry_input(
+                pl_studio_runtime::ThreadId::new(thread_id)
+                    .map_err(|error| StudioError::invalid_argument(error.to_string()))?,
+            )
+            .await?,
+    ))
+}
+
+#[utoipa::path(delete, path = "/api/v1/threads/{thread_id}/retry-input/{operation_id}", operation_id = "sessionDraft.discardRetryInput", params(("thread_id" = String, Path), ("operation_id" = String, Path)), responses(StudioApiErrors, (status = 204)))]
+async fn discard_session_retry_input(
+    State(state): State<AppState>,
+    Path((thread_id, operation_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .runtime
+        .discard_session_retry_input(
+            pl_studio_runtime::ThreadId::new(thread_id)
+                .map_err(|error| StudioError::invalid_argument(error.to_string()))?,
+            operation_id,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts/start", operation_id = "sessionDraft.start", request_body = pl_studio_runtime::DraftStartRequest, responses(StudioApiErrors, (status = 200, body = Object)))]
+async fn submit_session_draft(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<pl_studio_runtime::DraftStartRequest>,
+) -> Result<Json<pl_studio_runtime::DraftStartState>, ApiError> {
+    Ok(Json(
+        state.runtime.submit_session_draft(request, None).await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts/start/status", operation_id = "sessionDraft.startStatus", request_body = pl_studio_runtime::DraftStartRequest, responses(StudioApiErrors, (status = 200, body = Object)))]
+async fn read_session_draft_start(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<pl_studio_runtime::DraftStartRequest>,
+) -> Result<Json<Option<pl_studio_runtime::DraftStartState>>, ApiError> {
+    Ok(Json(state.runtime.read_draft_start(request).await?))
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts/start/cancel", operation_id = "sessionDraft.cancelStart", request_body = pl_studio_runtime::DraftStartRequest, responses(StudioApiErrors, (status = 200, body = bool)))]
+async fn cancel_session_draft_start(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<pl_studio_runtime::DraftStartRequest>,
+) -> Json<bool> {
+    Json(state.runtime.cancel_session_draft_start(&request))
+}
+
+#[utoipa::path(put, path = "/api/v1/session-drafts/{thread_id}", operation_id = "sessionDraft.save", params(("thread_id" = String, Path)), request_body = SaveSessionDraftRequest, responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn save_session_draft(
+    State(state): State<AppState>,
+    Path(thread_id): Path<String>,
+    ApiJson(request): ApiJson<SaveSessionDraftRequest>,
+) -> Result<Json<SessionDraft>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .save_session_draft(
+                parse_draft_thread_id(thread_id)?,
+                request.expected_revision,
+                request.content,
+            )
+            .await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts/reopen", operation_id = "sessionDraft.reopen", request_body = pl_studio_runtime::DraftStartRequest, responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn reopen_session_draft(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<pl_studio_runtime::DraftStartRequest>,
+) -> Result<Json<SessionDraft>, ApiError> {
+    Ok(Json(state.runtime.reopen_session_draft(request).await?))
+}
+
+#[utoipa::path(delete, path = "/api/v1/session-drafts/{thread_id}", operation_id = "sessionDraft.discard", params(("thread_id" = String, Path)), request_body = ExpectedRevisionRequest, responses(StudioApiErrors, (status = 204)))]
+async fn discard_session_draft(
+    State(state): State<AppState>,
+    Path(thread_id): Path<String>,
+    ApiJson(request): ApiJson<ExpectedRevisionRequest>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .runtime
+        .discard_session_draft(parse_draft_thread_id(thread_id)?, request.expected_revision)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts/{thread_id}/attachments", operation_id = "sessionDraft.addAttachments", params(("thread_id" = String, Path)), request_body = AddSessionDraftAttachmentsRequest, responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn add_session_draft_attachments(
+    State(state): State<AppState>,
+    Path(thread_id): Path<String>,
+    ApiJson(request): ApiJson<AddSessionDraftAttachmentsRequest>,
+) -> Result<Json<SessionDraft>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .add_session_draft_attachments(
+                parse_draft_thread_id(thread_id)?,
+                request.expected_revision,
+                request.upload_operation,
+                request.inputs,
+            )
+            .await?,
+    ))
+}
+
+#[utoipa::path(delete, path = "/api/v1/session-drafts/{thread_id}/attachments/{attachment_id}", operation_id = "sessionDraft.removeAttachment", params(("thread_id" = String, Path), ("attachment_id" = String, Path)), request_body = ExpectedRevisionRequest, responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn remove_session_draft_attachment(
+    State(state): State<AppState>,
+    Path((thread_id, attachment_id)): Path<(String, String)>,
+    ApiJson(request): ApiJson<ExpectedRevisionRequest>,
+) -> Result<Json<SessionDraft>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .remove_session_draft_attachment(
+                parse_draft_thread_id(thread_id)?,
+                request.expected_revision,
+                attachment_id,
+            )
+            .await?,
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/session-drafts/{thread_id}/attachments/{attachment_id}", operation_id = "sessionDraft.readAttachment", params(("thread_id" = String, Path), ("attachment_id" = String, Path)), responses(StudioApiErrors, (status = 200, content_type = "application/octet-stream")))]
+async fn read_session_draft_attachment(
+    State(state): State<AppState>,
+    Path((thread_id, attachment_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, ApiError> {
+    let bytes = state
+        .runtime
+        .read_session_draft_attachment(parse_draft_thread_id(thread_id)?, attachment_id)
+        .await?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
+}
+
+fn parse_draft_thread_id(value: String) -> Result<pl_studio_runtime::ThreadId, ApiError> {
+    pl_studio_runtime::ThreadId::new(value).map_err(|_| {
+        ApiError(StudioError::invalid_argument(
+            "invalid draft Thread identity",
+        ))
+    })
 }
 
 #[utoipa::path(get, path = "/api/v1/threads/{thread_id}", operation_id = "thread.read", params(("thread_id" = String, Path)), responses(StudioApiErrors, (status = 200)))]
@@ -1133,15 +1329,15 @@ async fn set_account_model_enabled(
     ))
 }
 
-#[utoipa::path(put, path = "/api/v1/settings/account-billing-kind", operation_id = "settings.setAccountBillingKind", request_body = SetAccountBillingKindRequest, responses(StudioApiErrors, (status = 200, body = SettingsCommandReply)))]
-async fn set_account_billing_kind(
+#[utoipa::path(put, path = "/api/v1/settings/account-billing-policy", operation_id = "settings.setAccountBillingPolicy", request_body = SetAccountBillingPolicyRequest, responses(StudioApiErrors, (status = 200, body = SettingsCommandReply)))]
+async fn set_account_billing_policy(
     State(state): State<AppState>,
-    ApiJson(request): ApiJson<SetAccountBillingKindRequest>,
+    ApiJson(request): ApiJson<SetAccountBillingPolicyRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(
         state
             .runtime
-            .set_account_billing_kind(request)
+            .set_account_billing_policy(request)
             .map_err(ApiError::from)?,
     ))
 }
@@ -1293,6 +1489,24 @@ async fn remove_acp_account(
 #[utoipa::path(get, path = "/api/v1/runtime/acp-auth", operation_id = "acpAuth.read", responses(StudioApiErrors, (status = 200, body = AcpAuthSnapshot)))]
 async fn read_acp_auth(State(state): State<AppState>) -> Result<Json<AcpAuthSnapshot>, ApiError> {
     Ok(Json(state.runtime.read_acp_auth_state()))
+}
+
+#[utoipa::path(post, path = "/api/v1/runtime/acp-configuration/{account_id}", operation_id = "acpConfig.read", params(("account_id" = String, Path), AcpInitialConfigurationQuery), responses(StudioApiErrors, (status = 200, body = pl_studio_runtime::AcpConfigCacheState)))]
+async fn read_acp_initial_configuration(
+    State(state): State<AppState>,
+    Path(account_id): Path<String>,
+    ApiQuery(query): ApiQuery<AcpInitialConfigurationQuery>,
+) -> Result<Json<pl_studio_runtime::AcpConfigCacheState>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .read_acp_initial_configuration(
+                &account_id,
+                query.expected_connection_revision,
+                query.refresh,
+            )
+            .await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/runtime/acp-auth/start", operation_id = "acpAuth.start", request_body = StartAcpAuthRequest, responses(StudioApiErrors, (status = 200, body = AcpAuthCommandReply)))]
@@ -1868,6 +2082,123 @@ mod tests {
         ApiJson::<T>::from_request(request, &())
             .await
             .map(|ApiJson(value)| value)
+    }
+
+    #[tokio::test]
+    async fn billing_policy_http_intent_distinguishes_missing_null_and_unknown() {
+        use pl_studio_runtime::BillingPolicy;
+        use serde_json::json;
+
+        let mut request = json!({"operationId": "billing", "accountId": "account-a"});
+        assert!(
+            extract::<SetAccountBillingPolicyRequest>(request.clone())
+                .await
+                .is_err()
+        );
+        request["billingPolicy"] = json!({"kind": "unknown"});
+        let set = extract::<SetAccountBillingPolicyRequest>(request.clone())
+            .await
+            .unwrap_or_else(|error| panic!("{:?}", error.0));
+        assert_eq!(set.billing_policy.value(), Some(BillingPolicy::Unknown));
+        request["billingPolicy"] = serde_json::Value::Null;
+        let clear = extract::<SetAccountBillingPolicyRequest>(request)
+            .await
+            .unwrap_or_else(|error| panic!("{:?}", error.0));
+        assert_eq!(clear.billing_policy.value(), None);
+    }
+
+    #[tokio::test]
+    async fn billing_policy_clear_restores_runtime_inference() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+        use pl_studio_runtime::{
+            BillingPolicy, StudioHostKind, StudioRuntime, StudioRuntimeOptions,
+        };
+        use tower::ServiceExt;
+
+        let home = tempfile::tempdir()?;
+        let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
+            host: StudioHostKind::Test,
+            ..StudioRuntimeOptions::http_server(Some(home.path().to_path_buf()))
+        })
+        .await?;
+        let result: anyhow::Result<()> = async {
+            let account = runtime
+                .read_settings()?
+                .config
+                .settings
+                .accounts
+                .into_iter()
+                .next()
+                .context("the test runtime needs its bundled account")?;
+            assert!(account.billing_policy_override.is_none());
+            assert_ne!(account.inferred_billing_policy, BillingPolicy::Unknown);
+            let (router, _) = api_router()
+                .with_state(AppState::new(
+                    runtime.clone(),
+                    tokio_util::sync::CancellationToken::new(),
+                ))
+                .split_for_parts();
+            for (operation, policy, expected_override) in [
+                (
+                    "override",
+                    serde_json::json!({"kind": "unknown"}),
+                    Some(BillingPolicy::Unknown),
+                ),
+                ("restore", serde_json::Value::Null, None),
+            ] {
+                let response = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("PUT")
+                            .uri("/api/v1/settings/account-billing-policy")
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(
+                                serde_json::json!({
+                                    "operationId": operation,
+                                    "accountId": account.account_id,
+                                    "billingPolicy": policy,
+                                })
+                                .to_string(),
+                            ))?,
+                    )
+                    .await?;
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 2_097_152).await?;
+                assert_eq!(
+                    status,
+                    StatusCode::OK,
+                    "{}",
+                    String::from_utf8_lossy(&bytes)
+                );
+                let reply: SettingsCommandReply = serde_json::from_slice(&bytes)?;
+                let saved = reply
+                    .snapshot
+                    .config
+                    .settings
+                    .accounts
+                    .into_iter()
+                    .find(|item| item.account_id == account.account_id)
+                    .context("missing saved account")?;
+                assert_eq!(
+                    saved.inferred_billing_policy,
+                    account.inferred_billing_policy
+                );
+                assert_eq!(
+                    saved.billing_policy,
+                    expected_override
+                        .clone()
+                        .unwrap_or_else(|| account.inferred_billing_policy.clone())
+                );
+                assert_eq!(saved.billing_policy_override, expected_override);
+            }
+            Ok(())
+        }
+        .await;
+        let shutdown = runtime.shutdown_runtime().await;
+        result?;
+        shutdown?;
+        Ok(())
     }
 
     #[tokio::test]

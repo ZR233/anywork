@@ -1,3 +1,4 @@
+import 'package:anywork_client/models.dart' show BillingPolicy;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';
@@ -20,6 +21,7 @@ class AcpAccountEditorView extends StatelessWidget {
     this.onArgsChanged,
     this.onEnvironmentChanged,
     this.onEnabledChanged,
+    this.onBillingChanged,
     this.onRefreshDetection,
     this.scrollController,
     this.templateSelector,
@@ -34,6 +36,7 @@ class AcpAccountEditorView extends StatelessWidget {
   final ValueChanged<List<String>>? onArgsChanged;
   final ValueChanged<List<AcpEnvironmentEntry>>? onEnvironmentChanged;
   final ValueChanged<bool>? onEnabledChanged;
+  final ValueChanged<BillingPolicy?>? onBillingChanged;
   final VoidCallback? onRefreshDetection;
   final VoidCallback onSave;
   final VoidCallback onCancel;
@@ -73,6 +76,14 @@ class AcpAccountEditorView extends StatelessWidget {
         if (templateSelector != null) ...[
           templateSelector!,
           const SizedBox(height: 24),
+        ],
+        if (onBillingChanged case final edit?) ...[
+          AccountBillingControl(
+            value: value.billing,
+            onChanged: edit,
+            onReset: () => edit(null),
+          ),
+          const SizedBox(height: 16),
         ],
         DropdownButtonFormField<AcpAccountSource>(
           key: ValueKey('acp-source:${value.editorId}:${value.source.name}'),

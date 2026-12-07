@@ -351,7 +351,11 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     });
   }
 
-  /// Creates a new root thread through the single progress/terminal transport.
+  /// Submits the current Rust-owned new-session draft.
+  Future<bool> submitSessionDraft(String workspaceId) =>
+      _client.drafts.startDraft.submit(workspaceId);
+
+  /// Explicit headless Native start. Desktop creation uses the persisted draft command.
   ///
   /// A Client rejection before transport invocation throws
   /// [SubmissionNotSent]. A backend-emitted [NewThreadStartFailed] remains its
@@ -1132,6 +1136,10 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     });
   }
 
+  /// A snapshot of the roots with in-flight archive or delete operations.
+  Set<String> get pendingThreadRemovals =>
+      Set.unmodifiable(_pendingThreadRemovals);
+
   /// True while an archive or delete call is still settling for this root.
   bool isThreadRemovalPending(String threadId) =>
       _pendingThreadRemovals.contains(threadId);
@@ -1394,14 +1402,8 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
   }
 
   /// 智能体目录里该成员行的唯一事实；未装载时为空，不据旧摘要假造成员。
-  StudioAgentView? _agentEntry(String threadId) {
-    final agents = _client.project.state.agents?.values;
-    if (agents == null) return null;
-    for (final agent in agents) {
-      if (agent.threadId == threadId) return agent;
-    }
-    return null;
-  }
+  StudioAgentView? _agentEntry(String threadId) =>
+      _client.observedAgent(threadId);
 
   /// 子会话身份只读目录行/智能体目录的 `parentAgentId`，不从 Thread 快照或
   /// 界面选择推导。

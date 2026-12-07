@@ -48,3 +48,35 @@ export 'src/models/token_format.dart';
 export 'src/models/turn_models.dart';
 export 'src/models/conversation_feed_models.dart';
 export 'src/models/session_detail_models.dart';
+
+export 'src/statistics/agent/domain/agent_statistics_models.dart'
+    show
+        KnownCounter,
+        StatisticsCompleteness,
+        CostSummary,
+        CostTotals,
+        CostCoverage,
+        CostRecordCoverage,
+        CostCompleteness,
+        CurrencyTotal,
+        UsagePricingSummary,
+        UsageCostSummary,
+        UsageCosts,
+        Money,
+        BillingKind,
+        BillingPolicy,
+        AccountTariff,
+        AccountTariffKind,
+        AccountTariffDefinition,
+        OveragePolicy,
+        OveragePolicyKind,
+        ModelPricing,
+        ModelPricingView,
+        ModelPriceTierView,
+        TokenPriceTier,
+        WeeklyPriceAdjustment,
+        DailyPriceWindow,
+        TariffSource,
+        TariffSourceKind;
+
+export 'src/statistics/domain/statistics_models.dart' show UsageCostGroupBy;

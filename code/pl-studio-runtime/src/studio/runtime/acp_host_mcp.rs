@@ -33,12 +33,15 @@ use super::acp_business::{
     AcpInteractionRun, AcpPlanConfirmation, AcpResources, InteractionStatus,
 };
 use crate::{
+    agent::catalog::MAIN_ROLE_INSTRUCTIONS,
     config::ConfigRuntime,
+    instruction::{render_default_base, trim_agent_skill_guidance},
     thread_assembler::{SessionRuntime, StudioAgentHost},
 };
 use interactions::{Disposition, InteractionCalls};
 
 const SERVER_NAME: &str = "anywork";
+const ACP_INSTRUCTIONS: &str = include_str!("../../prompts/acp.md");
 const MCP_NAME_SEPARATORS: [&str; 6] = ["__", "_", ":", "/", ".", "-"];
 pub(crate) async fn prepare_open(
     owner: &SessionRuntime,
@@ -52,10 +55,23 @@ pub(crate) async fn prepare_open(
     let snapshot = config.read()?;
     let profiles = config.agent_profiles_snapshot()?;
     let host = owner.acp_agent_host(identity, resources, &profiles, selection)?;
+    let delegation_available = host.spawn_enabled()? && !host.spawn_profiles().is_empty();
     let instructions = if let Some(tools) = resources.workspace_tools.get() {
-        workspace_instructions(&snapshot.config.instructions, identity, cwd, tools).await?
+        workspace_instructions(
+            &snapshot.config.instructions,
+            identity,
+            cwd,
+            tools,
+            delegation_available,
+        )
+        .await?
     } else {
-        instructions(&snapshot.config.instructions, identity, cwd)?
+        instructions(
+            &snapshot.config.instructions,
+            identity,
+            cwd,
+            delegation_available,
+        )?
     };
     let caller = identity.agent_id.clone();
     let is_root = identity.parent_agent_id.is_none();
@@ -93,8 +109,9 @@ fn instructions(
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
+    delegation_available: bool,
 ) -> Result<String> {
-    let mut text = instruction_base(config, identity, cwd);
+    let mut text = instruction_base(config, identity, cwd, None, delegation_available);
     let path = std::path::Path::new(cwd);
     let documents = pl_tool::workspace::load_workspace_instruction_documents(
         path,
@@ -110,34 +127,30 @@ fn instruction_base(
     config: &crate::config::InstructionsConfig,
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
+    skill_catalog: Option<&pl_tool::skill::SkillCatalog>,
+    delegation_available: bool,
 ) -> String {
     let mut text = format!(
-        "You are an agent managed by anywork. ACP host protocol cwd: {cwd}\nAgent: {}\nRole: {}\n\
-         Both root and child agents must proactively send concise progress updates as ordinary \
-         user-visible ACP messages while working. For a nontrivial task, send an update before \
-         the first tool call and at important findings, phase changes, blockers, and before and \
-         after long operations. Do not leave ongoing work without an informative update for \
-         more than one minute. Each update should use 1-3 natural sentences to explain what is \
-         complete, the important result or blocker, and what comes next; avoid repetitive status \
-         messages or a tool-by-tool transcript. Hidden thoughts do not replace visible progress. \
-         Never reveal hidden reasoning, drafts, or chain of thought. Use normal visible messages, \
-         not Native phase tags or invented commentary/final markers. End with a self-contained \
-         report of actual outcomes, verification, limitations, and unfinished work. \
-         Host tool receipts describe acceptance, not success.\n",
+        "ACP host protocol cwd: {cwd}\nAgent: {}\nRole: {}\n\n{}",
         identity.agent_id,
         if identity.parent_agent_id.is_some() {
             "child"
         } else {
             "root"
         },
+        render_default_base(ACP_INSTRUCTIONS, delegation_available),
     );
     if identity.parent_agent_id.is_none() {
-        text.push('\n');
-        text.push_str(include_str!("../../agent/prompts/main_role.md"));
+        text.push_str("\n\n");
+        text.push_str(&trim_agent_skill_guidance(
+            MAIN_ROLE_INSTRUCTIONS,
+            skill_catalog,
+            delegation_available,
+        ));
     }
     for block in [&config.base_override, &config.developer, &config.user] {
         if !block.trim().is_empty() {
-            text.push('\n');
+            text.push_str("\n\n");
             text.push_str(block);
         }
     }
@@ -159,9 +172,14 @@ async fn workspace_instructions(
     identity: &crate::AgentThreadIdentity,
     cwd: &str,
     tools: &super::acp_workspace_tools::WorkspaceTools,
+    delegation_available: bool,
 ) -> Result<String> {
-    let mut text = instruction_base(config, identity, cwd);
     let binding = &tools.binding;
+    let skill_catalog = binding
+        .skills
+        .as_ref()
+        .map(|(catalog, _)| catalog.snapshot());
+    let mut text = instruction_base(config, identity, cwd, skill_catalog, delegation_available);
     let environment = &binding.environment;
     let files = binding
         .workspace
@@ -169,22 +187,19 @@ async fn workspace_instructions(
         .session_files()
         .context("missing session files")?;
     text.push_str(&format!(
-        "\nACP and its login state run on the Studio host. Host protocol cwd: {cwd}\n\
+        "\nACP and its login state run on the Studio host.\n\
          Business execution domain: workspace (the only registered domain; host is unavailable).\n\
          Business execution target: {}; OS: {}; arch: {}; shell dialect: {}; shell executable: {}\n\
          Business workspace root: {}\n\
          Execution-side session files, relative to that business root:\n\
          scratch: {}\nartifacts: {}\ncommands: {}\nuploads: {}\nPython environment: {}\n\
-         Discover workspace tools through anywork_discover_tools and invoke them in anywork_run_code. \
-         These host tools retain the real execution identity, permissions, captures and cleanup owner. \
+         Workspace host tools retain the real execution identity, permissions, captures and cleanup owner. \
          Do not infer business paths from host cwd or use local tools for an SSH workspace. \
          When presenting or delivering workspace files, reports, exports, or images to the user, proactively call tools.show_files within a single Lua Program so interactive file/image cards appear directly in the timeline without waiting to be asked (do not merely list paths in prose). \
          Use your own image capabilities to inspect local images when available. \
          For an SSH workspace, a remote image path is not a local path. If transfer_file is enabled and authorized, first transfer the image to an authorized Studio host session directory, then inspect the transferred file using your own capabilities. \
          Use tools.exec and the Lua proc functions for directory listing, file reading, and search when enabled. \
-         Absent commands grant no execution capability. Accepted executions remain owned by this instance. \
-         Use anywork_wait to observe events and anywork_task to read the original Program result. \
-         Tool permissions are not an OS sandbox and cannot disable the external agent's own host tools.\n",
+         Absent commands grant no execution capability. Accepted executions remain owned by this instance.\n",
         if binding.remote.is_some() { "SSH" } else { "local" },
         environment.os.as_str(), binding.execution.executor().target_info().arch,
         environment.shell.as_str(), environment.shell_path_display(),
@@ -198,11 +213,10 @@ async fn workspace_instructions(
     )
     .await?;
     append_documents(&mut text, documents);
-    if binding.skills.is_some() {
+    if skill_catalog.is_some() {
         text.push_str(
             "\nDiscover skills_list and skill_view for host skills, including support files. \
-            Use skill_manage in Lua only when present. Unprefixed skill tool names in the index or \
-            documents refer to these host tools, not the external agent's own skill catalog.\n",
+            Use skill_manage in Lua only when present.\n",
         );
         text.push_str(pl_tool::skill::SKILLS_USAGE_INSTRUCTION);
     }
@@ -289,6 +303,79 @@ fn matches_host_mcp_tool_call(
 }
 
 /// Held directly by AcpResources. Debug deliberately omits its bearer and URL.
+/// The complete Program catalog of one ACP member.
+///
+/// The first install and every later MCP generation use this one author list: the member's own
+/// workspace authors (including its MCP tools), delegation and discovery. Nothing here reaches
+/// another Thread's catalog or another member's MCP owner.
+pub(super) async fn program_catalog(
+    host: std::sync::Arc<crate::thread_assembler::StudioAgentHost>,
+    has_children: bool,
+    workspace: Option<&std::sync::Arc<super::acp_workspace_tools::WorkspaceTools>>,
+) -> Result<Vec<any_agent::tool::opaque::Registration>> {
+    let mut registrations = match workspace {
+        Some(workspace) => workspace.registrations().await?,
+        None => vec![pl_tool::lua::LuaTool::new().registration()?],
+    };
+    let mut agents = crate::thread_assembler::host_agent_tools::NativeAgentTools(Vec::new());
+    crate::thread_assembler::host_agent_tools::register(host, has_children, true, &mut agents)?;
+    registrations.extend(agents.0.into_iter().map(|registration| {
+        registration
+            .with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false })
+    }));
+    registrations.push(crate::agent_host::tools::discovery()?);
+    Ok(registrations)
+}
+
+/// Joins one catalog installer before its Program closes.
+///
+/// The installer is aborted first, so no catalog replacement can race the Program shutdown and an
+/// interrupted build installs nothing. Its `JoinHandle` is then awaited on the shared cleanup
+/// deadline: an installer that has not exited keeps the same handle here and this call fails, so
+/// the caller must not continue to the Program close and must not mark the member's local state
+/// complete or release its workspace, SSH and account usage. The next close attempt waits for the
+/// same handle again.
+///
+/// The handle is borrowed in place, never taken, until the installer really reached its terminal
+/// state. A `JoinHandle` is `Unpin`, so the reborrow polls that same task without moving ownership
+/// out of its owner: cancelling this future (or the whole close) while it waits leaves the handle
+/// where the next close attempt and `Drop` still find it.
+async fn join_installer(
+    installer: &mut Option<JoinHandle<()>>,
+    deadline: tokio::time::Instant,
+) -> Result<()> {
+    let joined = {
+        let Some(installer) = installer.as_mut() else {
+            return Ok(());
+        };
+        installer.abort();
+        tokio::time::timeout_at(deadline, &mut *installer).await
+    };
+    match joined {
+        // Exited on its own after the close cancellation, or was aborted here.
+        Ok(Ok(())) => {
+            *installer = None;
+            Ok(())
+        }
+        // A cancelled task is terminal: nothing of it can still replace the catalog.
+        Ok(Err(join)) if join.is_cancelled() => {
+            *installer = None;
+            Ok(())
+        }
+        // The task is gone and can no longer replace the catalog; a panic stays a visible close
+        // failure rather than an unreported lost installer.
+        Ok(Err(join)) => {
+            *installer = None;
+            Err(anyhow::Error::from(join).context("ACP Program catalog installer failed"))
+        }
+        // Not exited yet: the same handle keeps the responsibility for the next close, so this
+        // reports a pending close instead of a joined installer.
+        Err(_) => Err(anyhow::anyhow!(
+            "ACP Program catalog installer shutdown remains pending"
+        )),
+    }
+}
+
 pub(crate) struct HostMcp {
     shutdown: CancellationToken,
     join: Option<JoinHandle<std::io::Result<()>>>,
@@ -304,6 +391,8 @@ pub(crate) struct HostMcp {
     protocol_closed: bool,
     program_owner: Option<any_agent::thread::AgentHost>,
     program_history: Option<Arc<crate::studio::storage::thread_writer::HistoryChannel>>,
+    /// The single catalog installer of this physical instance, joined before the Program closes.
+    catalog_installer: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl HostMcp {
@@ -328,6 +417,7 @@ impl HostMcp {
             protocol_closed: false,
             program_owner: None,
             program_history: None,
+            catalog_installer: None,
         }
     }
 
@@ -350,42 +440,62 @@ impl HostMcp {
         let program_owner = any_agent::thread::AgentHost::start_external(
             self.host.identity.thread_id.as_str().to_owned(),
         )?;
+        if let Some(workspace) = &workspace {
+            program_owner.register_owned_resource(workspace.commands.clone())?;
+        }
         self.program_owner = Some(program_owner.clone());
         if let Some(history) = history {
+            // Initial opens own the prepared resource store before the catalog publishes the
+            // member. Program history and tool results use that same resource store.
+            let resources = workspace
+                .as_ref()
+                .context("ACP Program workspace resources are unavailable")?
+                .binding
+                .store
+                .clone();
             self.program_history = Some(
                 crate::studio::storage::thread_writer::ThreadStorageSink::attach_external(
                     history,
+                    resources,
                     &program_owner,
                 )
                 .await?,
             );
         }
-        let mut registrations = if let Some(workspace) = workspace.as_ref() {
-            workspace.attach_program_resources(&program_owner).await?;
-            workspace.registrations().await?
-        } else {
-            vec![pl_tool::lua::LuaTool::new().registration()?]
-        };
-        let mut agents = crate::thread_assembler::host_agent_tools::NativeAgentTools(Vec::new());
-        crate::thread_assembler::host_agent_tools::register(
-            self.host.clone(),
-            has_children,
-            true,
-            &mut agents,
-        )?;
-        registrations.extend(agents.0.into_iter().map(|registration| {
-            registration
-                .with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false })
-        }));
-        registrations.push(crate::agent_host::tools::discovery()?);
+        let resources = workspace.as_ref().map(|workspace| {
+            any_agent::context::ResourceAccess::new(workspace.binding.store.clone())
+        });
+        if let Some(resources) = &resources {
+            program_owner.set_resources(resources.clone()).await?;
+        }
+        // Subscribe before the first catalog build reads the member's MCP lease: a generation
+        // published during that build must still wake the installer.
+        let mcp_catalog = workspace
+            .as_deref()
+            .and_then(super::acp_workspace_tools::WorkspaceTools::mcp_catalog)
+            .map(|(catalog, _)| catalog);
+        let registrations =
+            program_catalog(self.host.clone(), has_children, workspace.as_ref()).await?;
         program_owner.register_tools(registrations).await?;
-        program::attach(
-            tools,
-            program_owner.clone(),
-            workspace
-                .as_ref()
-                .map(|w| any_agent::context::ResourceAccess::new(w.binding.store.clone())),
-        )?;
+        program::attach(tools, program_owner.clone(), resources)?;
+        if let (Some(workspace), Some(catalog)) = (workspace.as_ref(), mcp_catalog) {
+            let changes = catalog.changes.clone();
+            // One installer per physical instance: a replaced handle must not keep running.
+            if let Some(previous) = self.catalog_installer.take() {
+                previous.abort();
+            }
+            self.catalog_installer = Some(
+                super::acp_mcp_catalog::AcpCatalogInstaller::new(
+                    workspace.clone(),
+                    catalog,
+                    self.host.clone(),
+                    has_children,
+                    program_owner.clone(),
+                    self.domain_closed.clone(),
+                )
+                .spawn(changes),
+            );
+        }
         let allow_interaction = is_root
             && workspace
                 .as_deref()
@@ -498,11 +608,11 @@ impl HostMcp {
              A completed Program does not start a new prompt.\n",
         );
         instructions.push_str(
-            "\nDiscover host-managed agent delegation, member queries, report waiting, \
-             interruption and closing with `anywork_discover_tools`. Call the discovered \
+            "\nDiscover available host-managed agent operations with `anywork_discover_tools`. Call the discovered \
              tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
              confirms acceptance; use `tools.wait_agent` and its report cursor to observe \
-             the child's actual completion.\n",
+             the child's actual completion. In Lua, check optional result fields before use; \
+             absent optional fields are nil.\n",
         );
         if self.tools.contains_key("anywork_plan_current") {
             instructions.push_str(
@@ -510,12 +620,25 @@ impl HostMcp {
                  to inspect your own Plan.\n",
             );
         }
+        if self.tools.contains_key("anywork_refresh_mcp") {
+            instructions.push_str(
+                "\nThis Thread's registered MCP tools are discovered with \
+                 `anywork_discover_tools` and called inside a Program with \
+                 `mcp.call(name, json_text)`. Only structured output reaches Lua: a tool that \
+                 answers with plain text or media returns nil. Read that original result from \
+                 the parent Program with `anywork_task` op=read, take the call ID from \
+                 `details.nestedCallIds`, and read the child with `anywork_task` op=get or op=read \
+                 and an id prefixed with `task:`. Use `anywork_refresh_mcp` after a configuration \
+                 change and `anywork_reconnect_mcp` after a transport failure; neither replays a \
+                 business call.\n",
+            );
+        }
         if self.tools.contains_key("anywork_request_user_input") {
             instructions.push_str(
-                "\nCall `anywork_request_user_input` for questions requiring the user's answer. \
-                 Submit a Plan with `anywork_plan_transition`: set `targetState` to \
+                "\nFor a necessary local question, call `anywork_request_user_input`. \
+                 To request overall Plan approval, call `anywork_plan_transition`: set `targetState` to \
                  `awaitingConfirmation` and send Markdown `content` and the current \
-                 `expectedRevision`. Submit each interaction once, on its own. A pending \
+                 `expectedRevision`. For an internal draft use targetState=drafting without requesting approval. Submit each interaction once, on its own. A pending \
                  receipt means Studio is showing the card. End this turn and wait for Studio \
                  to notify this session when the user responds. On notification, read \
                  `anywork_interaction_status` with the interaction ID. If submission timed out \
@@ -530,6 +653,14 @@ impl HostMcp {
         {
             instructions.push_str(preference);
         }
+    }
+
+    /// Joins this instance's single catalog installer before its Program is closed.
+    pub(super) async fn join_catalog_installer(
+        &mut self,
+        deadline: tokio::time::Instant,
+    ) -> Result<()> {
+        join_installer(&mut self.catalog_installer, deadline).await
     }
 
     pub(super) async fn close_program(
@@ -555,6 +686,7 @@ impl HostMcp {
                     ClosePurpose::Delete => history.stop_and_join_for_deletion().await?,
                 }
             }
+            owner.release_owned_resources().await;
         }
         Ok(())
     }
@@ -631,6 +763,11 @@ impl HostMcp {
 impl Drop for HostMcp {
     fn drop(&mut self) {
         self.shutdown.cancel();
+        // A close path that never reached `join_catalog_installer` must not leave the installer
+        // holding this Program and workspace after its owner is gone.
+        if let Some(installer) = self.catalog_installer.take() {
+            installer.abort();
+        }
     }
 }
 
@@ -875,8 +1012,9 @@ pub(super) fn host_result(
             }
         }
     }
-    if let Err(error) = &result {
-        content.push(HostContent::Text(error.to_string()));
+    let diagnostic = result.as_ref().err().map(|error| error.diagnostic());
+    if let Some(diagnostic) = &diagnostic {
+        content.push(HostContent::Text(diagnostic.to_string()));
     }
     let data = observed.map_or(ToolData::Absent, |output| {
         output.result().tool_data().clone()
@@ -888,6 +1026,7 @@ pub(super) fn host_result(
     HostResult {
         result,
         is_error,
+        diagnostic,
         interaction_id: None,
     }
 }
@@ -940,7 +1079,7 @@ fn compact_workflow_transition_declaration(definition: &ToolDefinition) -> Resul
         .context("workflow transition output schema")?;
     Ok(ToolDefinition::json(
         definition.name(),
-        "Complete the current stage and follow an allowed next edge. Use the current run, revision and state from anywork_workflow_current. Call alone.",
+        const { pl_agent_tool::checked_tool_description("Complete the current workflow stage and follow an allowed next edge.\n\nRead the current run, revision and state from anywork_workflow_current. Call alone.") },
         compact_input_schema(definition)?.to_value(),
     )?
     .with_output_schema(output.clone())?)
@@ -1295,9 +1434,9 @@ fn attach_workflow_and_plan_tools(
     let transition = ToolDefinition::json(
         PlanTransitionTool::<Owner>::NAME,
         if allow_interaction {
-            "Submit Markdown with targetState=awaitingConfirmation and content. End the turn after a pending receipt. Read the decision with anywork_interaction_status. Use targetState=drafting to withdraw."
+            "Save/update an optional internal draft with targetState=drafting and content. Submit targetState=awaitingConfirmation only for a necessary overall user decision, with Markdown explaining why approval is needed. End the turn after a pending receipt; read the actual decision with anywork_interaction_status. Do not repeat answered decisions. Use targetState=drafting to withdraw."
         } else {
-            "Record or update this agent's Plan. User confirmation is unavailable in this session."
+            "Record or update an optional internal Plan with targetState=drafting and content. User confirmation is unavailable; do not assume approval or perform unauthorized work."
         },
         input_schema_for::<AcpPlanTransitionInput>(),
     )?;
@@ -1619,10 +1758,7 @@ impl Handler {
         let Value::Object(arguments) = arguments else {
             return Err(HostError::InvalidRequest);
         };
-        let input = binding
-            .projection
-            .decode(arguments)
-            .map_err(|_| HostError::InvalidRequest)?;
+        let input = binding.projection.decode(arguments)?;
         if let Err(error) = self.host.authorize_workspace_call(&context).await {
             return Ok(HostCallOutcome::Direct(control_result(error)));
         }
@@ -1974,7 +2110,7 @@ mod tests {
                 response["result"]["isError"] != true,
                 "MCP tool failed: {response}"
             );
-            Ok(response["result"]["structuredContent"]["result"].clone())
+            Ok(response["result"]["structuredContent"].clone())
         }
     }
 
@@ -2028,10 +2164,6 @@ mod tests {
 
         async fn authorize_transfer_source(&self, path: &std::path::Path) -> Result<String> {
             use crate::studio::store::attachment::authority::FileVersion;
-            self.fixture
-                .runtime
-                .commit_acp_draft(self.target.clone(), "Transfer test")
-                .await?;
             let path = tokio::fs::canonicalize(path).await?;
             let file = tokio::fs::File::open(&path).await?;
             let version = FileVersion::read(&file).await?;
@@ -2253,10 +2385,25 @@ mod tests {
             pl_tool::workspace::prepare_session_files(&execution.files(), &files).await?;
             let mut config = fixture.runtime.config_runtime.read()?.config;
             config.runtime.tool_capabilities.git = true;
+            let profile = Arc::new(SshServerProfile {
+                alias: "in-process-helper".into(),
+                host_name: "fixture".into(),
+                port: 22,
+                username: "fixture".into(),
+                identity_file: None,
+            });
+            let workspace_identity =
+                crate::studio::worktree::worktree_lease::WorkspaceIdentity::canonical(
+                    crate::studio::worktree::worktree_lease::WorkspaceEndpoint::from_profile(Some(
+                        &profile,
+                    )),
+                    execution.root().into(),
+                )?;
             let binding = PreparedAcpWorkspace {
                 workspace: ToolWorkspace::new(
                     AgentWorkspace::local(&root).with_session_files(files),
                 ),
+                identity: workspace_identity,
                 execution: execution.clone(),
                 environment: ExecutionEnvironment::for_ssh(
                     ExecutionOs::Linux,
@@ -2266,13 +2413,7 @@ mod tests {
                 skills: None,
                 lsp: None,
                 remote: Some(SshWorkspaceBinding {
-                    profile: Arc::new(SshServerProfile {
-                        alias: "in-process-helper".into(),
-                        host_name: "fixture".into(),
-                        port: 22,
-                        username: "fixture".into(),
-                        identity_file: None,
-                    }),
+                    profile,
                     execution: execution.clone(),
                     execution_environment: ExecutionEnvironment::for_ssh(
                         ExecutionOs::Linux,
@@ -2341,14 +2482,127 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lsp_tools_stay_with_their_frozen_executor_when_the_ssh_profile_rebinds() -> Result<()>
+    {
+        with_ssh_workspace(|fixture| Box::pin(async move {
+            use pl_agent_tool::Tool as _;
+            use pl_tool::lsp::{LspToolKind, ThreadLspTool};
+
+            let factory = &fixture.fixture.runtime.thread_factory;
+            let workspace = &fixture.binding.workspace;
+            let first = &fixture.binding.execution;
+            let (pipe, helper) = tokio::io::duplex(64 * 1024);
+            let replacement_helper = tokio::spawn(pl_remote_helper::serve_connection(helper));
+            let replacement_executor = pl_remote_helper::Executor::remote(pipe).await?;
+            let second = WorkspaceExecutionBinding::new(replacement_executor.clone(), first.root())?;
+            let (returning_pipe, returning_peer) = tokio::io::duplex(64 * 1024);
+            let returning_helper = tokio::spawn(pl_remote_helper::serve_connection(returning_peer));
+            let returning_executor = pl_remote_helper::Executor::remote(returning_pipe).await?;
+            let third = WorkspaceExecutionBinding::new(returning_executor.clone(), first.root())?;
+            // Both physical connections resolve the very same path and inherit the same profile
+            // selection. Publishing B after A must never change A's view of that directory.
+            let configuration = fixture.root.join(".anywork/lsp/fixture.toml");
+            tokio::fs::create_dir_all(configuration.parent().unwrap()).await?;
+            let file = fixture.root.join("source.fixture");
+            tokio::fs::write(&file, "source\n").await?;
+            let peer = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../pl-tool/tests/support/lsp_fixture.py");
+            let input = |json: serde_json::Value| any_agent::context::OpaquePayload::new("application/json", 1, json.to_string());
+            let invocation = || any_agent::tool::opaque::CallContext {
+                thread_id: fixture.target.thread_id.clone(),
+                turn_id: "lsp-test".into(),
+                call_id: "query".into(),
+                cancellation: Default::default(),
+                extensions: Default::default(),
+                catalog: Arc::from([]),
+                extension_sequence: 0,
+                grant: Default::default(),
+                context: Default::default(),
+                history_fence: 0,
+                model_projection: None,
+                tasks: None,
+            }.into();
+            let write_config = |label: &str| {
+                let content = format!(
+                    "schema_version = 1
+id = 'fixture'
+display_name = '{label}'
+command = 'python3'
+args = {}
+language_ids = ['fixture']
+extensions = ['fixture']
+operations = ['hover']
+[env]
+LSP_FIXTURE_HOVER = '{label}'
+",
+                    serde_json::to_string(&["-u", peer.to_str().unwrap(), "{workspaceRoot}/lsp-requests.jsonl"]).unwrap(),
+                );
+                tokio::fs::write(&configuration, content)
+            };
+            let tool = |lsp: &crate::studio::thread_factory::PreparedAcpLsp, kind: LspToolKind| {
+                ThreadLspTool::new(lsp.registry.clone(), lsp.paths.clone(), kind, kind.declaration())
+            };
+            let request = || input(json!({"languageId":"fixture","operation":"hover","filePath":"source.fixture","line":1,"character":1}));
+            let result = async {
+                write_config("first host").await?;
+                let acp = factory.prepare_acp_lsp(workspace, first).await?;
+                tokio::time::timeout(Duration::from_secs(10), acp.lease.wait_initialized()).await??;
+                let original = tool(&acp, LspToolKind::Query);
+                let first_data = original.execute(request()?, invocation()).await?;
+                ensure!(first_data.data().unwrap()["result"].as_str().unwrap().contains("first host"));
+
+                write_config("replacement host").await?;
+                let replacement = factory.prepare_acp_lsp(workspace, &second).await?;
+                tokio::time::timeout(Duration::from_secs(10), replacement.lease.wait_initialized()).await??;
+                for (lsp, name) in [(&acp, "first host"), (&replacement, "replacement host")] {
+                    for kind in [LspToolKind::Status, LspToolKind::Capabilities] {
+                        let data = tool(lsp, kind).execute(input(json!({}))?, invocation()).await?;
+                        assert_eq!(data.data().unwrap()["servers"][0]["displayName"], name);
+                    }
+                    let data = tool(lsp, LspToolKind::Query).execute(request()?, invocation()).await?;
+                    ensure!(data.data().unwrap()["result"].as_str().unwrap().contains(name));
+                }
+                acp.lease.close().await?;
+                first.executor().close().await?;
+                for kind in [LspToolKind::Status, LspToolKind::Capabilities, LspToolKind::Query] {
+                    let args = if matches!(kind, LspToolKind::Query) { request()? } else { input(json!({}))? };
+                    assert!(tool(&acp, kind).execute(args, invocation()).await.is_err());
+                }
+                let after_old_close = tool(&replacement, LspToolKind::Query).execute(request()?, invocation()).await?;
+                ensure!(after_old_close.data().unwrap()["result"].as_str().unwrap().contains("replacement host"));
+                write_config("first host reconnected").await?;
+                let returning = factory.prepare_acp_lsp(workspace, &third).await?;
+                tokio::time::timeout(Duration::from_secs(10), returning.lease.wait_initialized()).await??;
+                let again = tool(&returning, LspToolKind::Query).execute(request()?, invocation()).await?;
+                ensure!(again.data().unwrap()["result"].as_str().unwrap().contains("first host reconnected"));
+                assert!(original.execute(request()?, invocation()).await.is_err());
+                replacement.lease.close().await?;
+                let returned_after_close = tool(&returning, LspToolKind::Status)
+                    .execute(input(json!({}))?, invocation()).await?;
+                assert_eq!(returned_after_close.data().unwrap()["servers"][0]["displayName"], "first host reconnected");
+                returning.lease.close().await?;
+                Ok::<(), anyhow::Error>(())
+            }.await;
+            let (replacement_closed, returning_closed) =
+                tokio::join!(replacement_executor.close(), returning_executor.close());
+            let joined = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(replacement_helper, returning_helper)
+            }).await;
+            result?;
+            replacement_closed?;
+            returning_closed?;
+            let (replacement_joined, returning_joined) = joined?;
+            replacement_joined??;
+            returning_joined??;
+            Ok(())
+        })).await
+    }
+
+    #[tokio::test]
     async fn acp_delivers_workspace_images_without_exposing_image_inspection() -> Result<()> {
         for remote in [false, true] {
             with_ssh_workspace(|workspace| {
                 Box::pin(async move {
                     if remote {
-                        workspace.fixture.runtime.commit_acp_draft(
-                            workspace.target.clone(), "Image delivery and transfer"
-                        ).await?;
                         workspace.binding = workspace.transfer_binding()?;
                     } else {
                         workspace.binding.execution = WorkspaceExecutionBinding::new(
@@ -2357,6 +2611,11 @@ mod tests {
                         )?;
                         workspace.binding.environment = ExecutionEnvironment::detect_local();
                         workspace.binding.remote = None;
+                        workspace.binding.identity =
+                            crate::studio::worktree::worktree_lease::WorkspaceIdentity::canonical(
+                                crate::studio::worktree::worktree_lease::WorkspaceEndpoint::Local,
+                                workspace.binding.execution.root().into(),
+                            )?;
                     }
                     let mut png = std::io::Cursor::new(Vec::new());
                     image::DynamicImage::new_rgb8(2, 2)
@@ -2370,8 +2629,13 @@ mod tests {
                         &workspace.host.identity,
                         workspace.root.to_str().context("business root")?,
                         tools,
+                        false,
                     )
                     .await?;
+                    assert!(instructions.contains("## 工作过程与沟通"));
+                    assert!(instructions.contains("## ACP 协议差异"));
+                    assert!(!instructions.contains("## Native 工具与通道"));
+                    assert!(!instructions.contains("{{OUTPUT_CHANNEL_RULE}}"));
                     assert!(!instructions.contains("view_image"));
                     assert!(instructions.contains("tools.show_files"));
                     assert!(instructions.contains("If transfer_file is enabled and authorized"));
@@ -2379,7 +2643,7 @@ mod tests {
                     let discovered = peer
                         .tool(
                             "anywork_discover_tools",
-                            json!({"ids":["view_image","show_files"]}),
+                            json!({"op":"details","ids":["view_image","show_files"]}),
                         )
                         .await?;
                     let [show] = discovered["tools"]
@@ -2499,7 +2763,7 @@ return tools.transfer_file({
                 let discovery = peer
                     .tool(
                         "anywork_discover_tools",
-                        json!({"ids":["exec","git_status"],"toolSummary":"Find authorized workspace tools"}),
+                        json!({"op":"details","ids":["exec","git_status"],"toolSummary":"Find authorized workspace tools"}),
                     )
                     .await?;
                 assert_eq!(discovery["tools"][0]["id"], "exec");
@@ -2599,6 +2863,100 @@ return proc.wait(pid)"#;
     }
 
     #[tokio::test]
+    async fn acp_queries_commands_across_programs_and_reaps_on_member_close() -> Result<()> {
+        const INTERACTIVE: &str = r#"read -r line; printf '%s' "$line"; exec sleep 60"#;
+        const BACKGROUND: &str = "echo $$ > auto-close.pid; exec sleep 60";
+        with_ssh_workspace(|workspace| {
+            Box::pin(async move {
+                let mut peer = workspace.start_default().await?;
+                let (service, tools) = workspace.services.last().context("Host MCP service")?;
+                let owner = service.program_owner().context("Program owner")?;
+                let discovered = peer.tool("anywork_discover_tools", json!({
+                    "op":"details", "ids":["list_commands"]
+                })).await?;
+                assert_eq!(discovered["tools"][0]["id"], "list_commands");
+
+                let source = pl_provider_fixture::source_with_args(r#"
+                    local interactive = tools.exec({command=args.interactive, cwd='.', interactive=true})
+                    local background = tools.exec({command=args.background})
+                    return {interactive=interactive, background=background}
+                "#, &json!({"interactive": INTERACTIVE, "background": BACKGROUND}));
+                let created = peer.tool("anywork_run_code", json!({"input":source})).await?;
+                let origin = created["id"].as_str().context("creator Program id")?;
+                let delivery = owner.wait_task(origin, CancellationToken::new()).await?;
+                assert!(matches!(delivery.outcome, any_agent::thread::ToolOutcome::Succeeded), "{delivery:?}");
+                let ids: Value = serde_json::from_str(
+                    delivery.output.data().context("creator output")?["output"].as_str()
+                    .context("serialized PIDs")?
+                )?;
+
+                let source = pl_provider_fixture::source_with_args(r#"
+                    local rows
+                    repeat
+                        rows = tools.list_commands({domain='workspace', activeOnly=true}).commands
+                        if #rows ~= 2 or rows[1].status ~= 'running' or rows[2].status ~= 'running' then
+                            sleep(5)
+                        else
+                            break
+                        end
+                    until false
+                    local by_pid = {}
+                    for _, row in ipairs(proc.ps()) do by_pid[row.pid] = row end
+                    for _, row in ipairs(rows) do
+                        local same = assert(by_pid[row.pid])
+                        assert(same.command==row.command and same.cwd==row.cwd and same.interactive==row.interactive)
+                        assert(row.status=='running' and row.domain=='workspace' and row.cwd==args.cwd)
+                        assert(row.originProgramId==args.origin and row.startedAtMs)
+                        if row.pid==args.ids.interactive then
+                            assert(row.command==args.interactive and row.interactive)
+                        else
+                            assert(row.pid==args.ids.background and row.command==args.background and row.interactive==false)
+                        end
+                    end
+                    local pid = tools.list_commands{pid=args.ids.interactive}.commands[1].pid
+                    assert(proc.write(pid, 0, 'from ACP\n').writtenBytes==9)
+                    while proc.read(pid, 1).data~='from ACP' do sleep(5) end
+                    assert(proc.kill(pid).cancellation=='requested')
+                    local done = proc.wait(pid, {timeoutMs=5000})
+                    assert(done.pid==pid and done.cancelRequested and done.stdout=='from ACP')
+                    assert(#tools.list_commands({pid=pid, activeOnly=true}).commands==0)
+                    assert(tools.list_commands({pid=pid}).commands[1].originProgramId==args.origin)
+                    return 'commands queried and controlled'
+                "#, &json!({
+                    "origin": origin, "ids": ids, "cwd": workspace.root.canonicalize()?,
+                    "interactive": INTERACTIVE, "background": BACKGROUND,
+                }));
+                let id = peer.tool("anywork_run_code", json!({
+                    "input": format!("--! timeout_ms=10000\n{source}"),
+                })).await?;
+                let query = owner.wait_task(id["id"].as_str().context("query Program id")?, CancellationToken::new()).await?;
+                assert!(matches!(query.outcome, any_agent::thread::ToolOutcome::Succeeded), "{query:?}");
+                assert_eq!(query.output.data().context("query output")?["output"], "commands queried and controlled");
+                let os_pid = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        if let Ok(pid) = tokio::fs::read_to_string(workspace.root.join("auto-close.pid")).await
+                            && let Ok(pid) = pid.trim().parse::<u32>()
+                        {
+                            break PathBuf::from(format!("/proc/{pid}"));
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                }).await?;
+                assert!(os_pid.exists());
+                service.close_program(crate::thread_assembler::ClosePurpose::Preserve).await?;
+                assert!(!os_pid.exists(), "member close left {os_pid:?} running");
+                assert_eq!(
+                    tools.commands.process_result(ids["background"].as_str().context("background PID")?, None, 0)
+                        .await.unwrap_err().code,
+                    pl_tool::command::ProcessErrorCode::NotFound
+                );
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    #[tokio::test]
     async fn modern_tasks_report_the_original_program_terminal_status() -> Result<()> {
         use any_agent::thread::task::TaskStatus;
         with_ssh_workspace(|workspace| {
@@ -2659,7 +3017,7 @@ return proc.wait(pid)"#;
                         TaskStatus::Succeeded => assert_eq!(result["result"]["isError"], false),
                         TaskStatus::Failed | TaskStatus::TimedOut => {
                             assert_eq!(result["error"]["data"]["taskStatus"], json!(status));
-                            assert_eq!(result["error"]["data"]["code"], task["error"]["code"]);
+                            assert_eq!(result["error"]["data"]["diagnostic"], task["error"]);
                             assert_eq!(
                                 result["_meta"]["io.anywork/partialResult"]["isError"],
                                 true
@@ -2813,7 +3171,7 @@ return proc.wait(pid)"#;
             let listed = peer
                 .tool(
                     "anywork_discover_tools",
-                    json!({"query":"request_user_input"}),
+                    json!({"op":"list","query":"request_user_input"}),
                 )
                 .await?;
             assert!(listed["tools"].as_array().unwrap().is_empty());
@@ -3068,6 +3426,39 @@ return proc.wait(pid)"#;
 }
 
 #[cfg(test)]
+#[test]
+fn acp_root_role_is_not_sent_to_children_and_config_remains_additive() -> Result<()> {
+    let root = crate::AgentThreadIdentity {
+        session_id: crate::SessionId::new("session-a")?,
+        agent_id: crate::AgentId::new("agent-root")?,
+        parent_agent_id: None,
+        thread_id: crate::ThreadId::new("thread-root")?,
+    };
+    let child = crate::AgentThreadIdentity {
+        session_id: root.session_id.clone(),
+        agent_id: crate::AgentId::new("agent-child")?,
+        parent_agent_id: Some(root.agent_id.clone()),
+        thread_id: crate::ThreadId::new("thread-child")?,
+    };
+    let config = crate::config::InstructionsConfig {
+        base_override: "base override fixture".into(),
+        developer: "developer fixture".into(),
+        user: "user fixture".into(),
+        ..Default::default()
+    };
+    let root_text = instruction_base(&config, &root, ".", None, false);
+    let child_text = instruction_base(&config, &child, ".", None, false);
+    let root_role = "你是主智能体，担任架构师和项目负责人";
+    assert!(root_text.contains(root_role));
+    assert!(!child_text.contains(root_role));
+    for text in [root_text, child_text] {
+        assert!(text.contains("## 工作过程与沟通"));
+        assert!(text.ends_with("\n\nbase override fixture\n\ndeveloper fixture\n\nuser fixture"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 mod host_mcp_match {
     use std::collections::BTreeMap;
 
@@ -3286,7 +3677,7 @@ mod future_sizes {
         bounded(|(host, context): (&'static StudioAgentHost, AgentCallContext)| host.list(context));
         bounded(
             |(host, context): (&'static StudioAgentHost, AgentCallContext)| {
-                host.close(context, "child", AgentCloseOptions::default())
+                host.close(context, "child", AgentCloseOptions::skip_evaluation(false))
             },
         );
         bounded(
@@ -3311,5 +3702,165 @@ mod future_sizes {
             )| host.get_delegation_models(context, request),
         );
         assert!(request <= 16 * 1024, "tool request inlines {request} bytes");
+    }
+}
+
+#[cfg(test)]
+mod catalog_installer_join {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Context;
+    use std::time::Duration;
+
+    use tokio::task::JoinHandle;
+
+    use super::join_installer;
+
+    fn deadline_in(duration: Duration) -> tokio::time::Instant {
+        tokio::time::Instant::now() + duration
+    }
+
+    /// An installer parked in an uninterruptible section: `abort()` cannot take effect until the
+    /// task reaches an await point, which mirrors a build that has not noticed the close yet.
+    fn installed_spinner(started: &Arc<AtomicBool>, release: &Arc<AtomicBool>) -> JoinHandle<()> {
+        let started = started.clone();
+        let release = release.clone();
+        tokio::spawn(async move {
+            started.store(true, Ordering::Release);
+            while !release.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+        })
+    }
+
+    /// An installer parked at an await point: it never finishes on its own and holds no worker
+    /// thread while parked, so only the close's `abort()` can end it.
+    fn parked_installer(started: &Arc<AtomicBool>) -> JoinHandle<()> {
+        let started = started.clone();
+        tokio::spawn(async move {
+            started.store(true, Ordering::Release);
+            std::future::pending::<()>().await;
+        })
+    }
+
+    async fn wait_until(condition: impl Fn() -> bool) {
+        while !condition() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_finished_installer_is_joined_and_released() {
+        let mut installer = Some(tokio::spawn(async {}));
+        join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect("a finished installer joins");
+        assert!(
+            installer.is_none(),
+            "the terminal installer must not keep a handle"
+        );
+
+        // A later close has nothing left to join; polling a completed handle would panic.
+        join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect("a joined installer is never polled again");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_installer_is_terminal() {
+        let started = Arc::new(AtomicBool::new(false));
+        let mut installer = Some(parked_installer(&started));
+        wait_until(|| started.load(Ordering::Acquire)).await;
+
+        join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect("an aborted installer is terminal");
+        assert!(installer.is_none());
+    }
+
+    /// A close that cannot join the installer reports pending and keeps the very same handle; the
+    /// retried close joins that task instead of starting over or leaking it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_installer_that_has_not_exited_keeps_its_handle_for_the_retry() {
+        let (started, release) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut installer = Some(installed_spinner(&started, &release));
+        wait_until(|| started.load(Ordering::Acquire)).await;
+        let installer_id = installer.as_ref().map(JoinHandle::id);
+
+        let pending = join_installer(&mut installer, deadline_in(Duration::from_millis(50)))
+            .await
+            .expect_err("an installer that has not exited keeps the close pending");
+        assert!(pending.to_string().contains("remains pending"), "{pending}");
+        assert_eq!(
+            installer.as_ref().map(JoinHandle::id),
+            installer_id,
+            "the close keeps the original installer handle"
+        );
+
+        release.store(true, Ordering::Release);
+        wait_until(|| installer.as_ref().is_some_and(JoinHandle::is_finished)).await;
+        join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect("the retried close joins the original installer");
+        assert!(installer.is_none());
+    }
+
+    /// Cancelling the outer close while it waits for the installer leaves the handle where the
+    /// next close attempt finds it, and that retry still joins the same single task.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_close_cancelled_mid_join_keeps_the_same_installer_for_the_retry() {
+        let (started, release) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut installer = Some(installed_spinner(&started, &release));
+        wait_until(|| started.load(Ordering::Acquire)).await;
+        let installer_id = installer.as_ref().map(JoinHandle::id);
+
+        {
+            let waker = futures::task::noop_waker();
+            let mut context = Context::from_waker(&waker);
+            let mut close = Box::pin(join_installer(
+                &mut installer,
+                deadline_in(Duration::from_secs(30)),
+            ));
+            assert!(
+                std::future::Future::poll(close.as_mut(), &mut context).is_pending(),
+                "the join cannot finish while the installer is still running"
+            );
+            // The whole close future is dropped here, exactly as a cancelled close would be.
+        }
+        assert_eq!(
+            installer.as_ref().map(JoinHandle::id),
+            installer_id,
+            "a cancelled close must leave the installer handle in place"
+        );
+
+        release.store(true, Ordering::Release);
+        wait_until(|| installer.as_ref().is_some_and(JoinHandle::is_finished)).await;
+        join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect("the retried close joins the same installer");
+        assert!(installer.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_panicking_installer_is_a_visible_close_failure() {
+        let mut installer = Some(tokio::spawn(async {
+            panic!("catalog installer regression failure")
+        }));
+        wait_until(|| installer.as_ref().is_some_and(JoinHandle::is_finished)).await;
+
+        let error = join_installer(&mut installer, deadline_in(Duration::from_secs(5)))
+            .await
+            .expect_err("a panicked installer must fail the close");
+        assert!(
+            format!("{error:?}").contains("ACP Program catalog installer failed"),
+            "the panic stays a visible close failure: {error:?}"
+        );
+        assert!(installer.is_none());
     }
 }

@@ -1,6 +1,6 @@
 use pl_model::completion::ModelTextChannel;
 use pl_model::completion::{ToolCallCaller, ToolResultRecord};
-use pl_model::model::PricingOutcome;
+use pl_model::model::CostValue;
 use pl_model::{
     completion::{
         AttachmentInput, AttachmentModality, AttachmentSource, CompletionPresentationItemKind,
@@ -1953,11 +1953,11 @@ async fn responses_function_call_has_stable_item_and_call_id() {
 }
 
 #[tokio::test]
-async fn zhipu_responses_decodes_stringified_discovery_selection_in_stream_and_terminal_replay() {
+async fn zhipu_responses_decodes_stringified_array_from_frozen_schema_on_stream_and_replay() {
     let model_id = "glm-5.3-flash";
-    let tool = "discover_tools";
-    let arguments = r#"{"ids":"[\"show_files\"]"}"#;
-    let repaired = r#"{"ids":["show_files"]}"#;
+    let tool = "choose_resources";
+    let arguments = r#"{"targets":"[\"show_files\"]"}"#;
+    let repaired = r#"{"targets":["show_files"]}"#;
     let item = json!({
         "id":"item-w", "call_id":"call-w", "type":"function_call",
         "name":tool, "arguments":arguments
@@ -1999,8 +1999,8 @@ async fn zhipu_responses_decodes_stringified_discovery_selection_in_stream_and_t
             "Select tools by ID",
             json!({
                 "type":"object",
-                "properties":{"ids":{"type":"array","items":{"type":"string"}}},
-                "required":["ids"]
+                "properties":{"targets":{"type":"array","items":{"type":"string"}}},
+                "required":["targets"]
             }),
         ),
         ("run_code", "Run a program", json!({"type":"object"})),
@@ -2240,10 +2240,10 @@ async fn apply_patch_falls_back_to_function_without_freeform_tool_type() {
         .find(|tool| tool["name"] == "apply_patch")
         .unwrap();
     assert_eq!(patch["type"], "function");
-    let description = patch["description"].as_str().unwrap().to_ascii_lowercase();
-    assert!(description.contains("required `input` string"));
-    assert!(!description.contains("freeform"));
-    assert!(!description.contains("do not wrap the patch in json"));
+    assert_eq!(
+        patch["description"],
+        "Apply one patch to create, update, move or delete files."
+    );
     assert_eq!(patch["parameters"]["required"], json!(["input"]));
     assert_eq!(patch["parameters"]["properties"]["input"]["type"], "string");
     assert!(
@@ -2297,12 +2297,18 @@ async fn apply_patch_falls_back_to_function_on_non_native_endpoint() {
     let patch = &records[0].body["tools"][0];
     assert_eq!(patch["name"], "apply_patch");
     assert_eq!(patch["type"], "function");
-    let description = patch["description"].as_str().unwrap().to_ascii_lowercase();
-    assert!(description.contains("required `input` string"));
-    assert!(!description.contains("freeform"));
-    assert!(!description.contains("do not wrap the patch in json"));
+    assert_eq!(
+        patch["description"],
+        "Apply one patch to create, update, move or delete files."
+    );
     assert_eq!(patch["parameters"]["required"], json!(["input"]));
     assert_eq!(patch["parameters"]["properties"]["input"]["type"], "string");
+    assert!(
+        patch["parameters"]["properties"]["input"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("*** Domain: <domain>")
+    );
 }
 
 #[tokio::test]
@@ -2465,13 +2471,8 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
         base64::engine::general_purpose::STANDARD.encode(&png)
     );
     let image = attachment_content(
-        ResourceReference::new(
-            "lookup-image".into(),
-            pl_model_types::context::content_hash(&png),
-            png.len() as u64,
-            "image/png".into(),
-        )
-        .unwrap(),
+        ResourceReference::new("lookup-image".into(), png.len() as u64, "image/png".into())
+            .unwrap(),
         AttachmentModality::Image,
     )
     .unwrap();
@@ -2640,7 +2641,7 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
                     _ => None,
                 })
                 .unwrap();
-            assert_eq!(payload.version(), 7);
+            assert_eq!(payload.version(), 8);
             let frame: Value = serde_json::from_str(payload.content()).unwrap();
             assert_eq!(frame["sourceAttemptId"], *attempt);
             assert_eq!(frame["callBindings"][0]["providerCallId"], "call_0");
@@ -3548,9 +3549,12 @@ async fn openai_image_is_sent_as_replayable_input_image_and_cache_usage_is_bille
     assert_eq!(result.accounting.usage.cache_read_tokens, Some(2));
     assert_eq!(result.accounting.usage.cache_write_tokens, Some(3));
     assert!(
-        matches!(result.accounting.pricing, PricingOutcome::Estimated { .. }),
+        matches!(
+            result.accounting.costs.standard.value,
+            CostValue::Known { .. }
+        ),
         "{:?}",
-        result.accounting.pricing
+        result.accounting.costs.standard.value
     );
     let records = fixture.finish().await.unwrap();
     assert!(records[0].body["prompt_cache_key"].as_str().is_some());
@@ -3952,7 +3956,7 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
     let ContextContent::Opaque { payload } = &context.records[0].content[0] else {
         panic!("native material missing")
     };
-    assert_eq!(payload.version(), 4);
+    assert_eq!(payload.version(), 5);
     let written: Value = serde_json::from_str(payload.content()).unwrap();
     assert_eq!(written["timing"]["firstOutputSource"], "unobserved");
     assert_eq!(written["item"]["encryptedContent"], "origin-bound-material");
@@ -4047,7 +4051,7 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
                 source_id: "model.compaction".into(),
             },
             content: vec![ContextContent::Opaque {
-                payload: OpaquePayload::new("pl.model.compaction", 5, written_bytes)
+                payload: OpaquePayload::new("pl.model.compaction", 6, written_bytes)
                     .expect("future payload is valid"),
             }],
             tool_calls: vec![],
@@ -4128,7 +4132,7 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
     let ContextContent::Opaque { payload } = &record.content[0] else {
         panic!("migrated material missing")
     };
-    assert_eq!(payload.version(), 4);
+    assert_eq!(payload.version(), 5);
     let upgraded: Value = serde_json::from_str(payload.content()).unwrap();
     assert_eq!(
         upgraded["item"]["encryptedContent"],
@@ -4759,7 +4763,9 @@ impl pl_model_types::context::ResourceReader for StreamingPdf {
     ) -> Result<pl_model_types::context::VerifiedSource, pl_model_types::context::ResourceReadError>
     {
         self.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        reference.verify(&self.bytes)?;
+        if self.bytes.len() as u64 != reference.byte_len() {
+            return Err(pl_model_types::context::ResourceError::LengthMismatch.into());
+        }
         let reader = StreamingPdfReader {
             data: std::io::Cursor::new(self.bytes.clone()),
             ready: self
@@ -4862,7 +4868,6 @@ async fn deepseek_streams_selected_upload_and_only_inlines_after_confirmed_unava
         );
         let reference = pl_model_types::context::ResourceReference::new(
             "pdf-fixture".into(),
-            pl_model_types::context::content_hash(&bytes),
             bytes.len() as u64,
             "application/pdf".into(),
         )

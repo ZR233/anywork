@@ -392,12 +392,14 @@ class BridgeThreadMcpStateSnapshot {
   final String threadId;
   final BridgeMcpScope scope;
   final BigInt generation;
+  final bool active;
   final List<BridgeThreadMcpServerState> servers;
 
   const BridgeThreadMcpStateSnapshot({
     required this.threadId,
     required this.scope,
     required this.generation,
+    required this.active,
     required this.servers,
   });
 
@@ -406,6 +408,7 @@ class BridgeThreadMcpStateSnapshot {
       threadId.hashCode ^
       scope.hashCode ^
       generation.hashCode ^
+      active.hashCode ^
       servers.hashCode;
 
   @override
@@ -416,6 +419,7 @@ class BridgeThreadMcpStateSnapshot {
           threadId == other.threadId &&
           scope == other.scope &&
           generation == other.generation &&
+          active == other.active &&
           servers == other.servers;
 }
 

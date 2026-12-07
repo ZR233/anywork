@@ -1,12 +1,13 @@
 //! Frozen Schema 25 wire and persistence types used solely at the explicit migration boundary.
 
 use super::super::{
-    HistoryAccountingHead, HistoryBody, HistoryCostHead, HistoryDelivery, HistoryEntityKind,
-    HistoryEntityState, HistoryError, HistoryOriginalInfo, HistorySingleVisibility, HistorySource,
-    HistorySourceHead, HistoryTurnHead, HistoryWaitHead, Result,
+    HistoryAccountingHead, HistoryCostHead, HistoryDelivery, HistoryEntityKind, HistoryEntityState,
+    HistoryError, HistoryOriginalInfo, HistorySingleVisibility, HistorySource, HistorySourceHead,
+    HistoryTurnHead, Result,
     db::{number, statement},
     types::source_key,
 };
+use super::legacy_bodies::{BODY_CHUNK_BYTES, HistoryBody, HistoryWaitHead};
 use sea_orm::ConnectionTrait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -383,11 +384,7 @@ pub(in crate::history) async fn insert_v25_body(
         ],
     ))
     .await?;
-    for (chunk_no, chunk) in body
-        .bytes
-        .chunks(super::super::BODY_CHUNK_BYTES)
-        .enumerate()
-    {
+    for (chunk_no, chunk) in body.bytes.chunks(BODY_CHUNK_BYTES).enumerate() {
         db.execute_raw(statement(
             "INSERT INTO history_body_chunks(body_id,chunk_no,data) VALUES(?,?,?)",
             vec![

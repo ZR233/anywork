@@ -554,6 +554,7 @@ class _AccountEditorConnectorState
             onArgsChanged: owner.changeAcpArgs,
             onEnvironmentChanged: owner.changeAcpEnvironment,
             onEnabledChanged: owner.changeAcpEnabled,
+            onBillingChanged: owner.changeAcpBilling,
             onRefreshDetection: owner.refreshLocalDetection,
             onAction: (action) {
               if (!mounted) return;

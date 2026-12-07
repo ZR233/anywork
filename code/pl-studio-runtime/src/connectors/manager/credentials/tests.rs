@@ -101,7 +101,7 @@ fn nested_confirmation_snapshot(config: &BotConfigFile, source: u32) -> serde_js
 }
 
 fn write_nested_confirmation(dir: &Path, value: &serde_json::Value) -> Vec<u8> {
-    let table = toml::Value::try_from(value).unwrap();
+    let table = crate::test_support::fixture_toml(value).unwrap();
     let bytes = toml::to_string_pretty(&table).unwrap().into_bytes();
     std::fs::write(dir.join("config.toml"), &bytes).unwrap();
     bytes
@@ -943,6 +943,8 @@ fn config_write_success_survives_journal_fault_and_reopens_applied() {
         Some(version.as_str())
     );
     assert_eq!(again.secret.as_deref(), Some("journal-fault-secret"));
+    assert_eq!(again.operation, BotCredentialOperation::Idle);
+    assert!(!directory.path().join(JOURNAL_FILE).exists());
     let reopened = recover_bot_directory(
         directory.path(),
         "botA1234",

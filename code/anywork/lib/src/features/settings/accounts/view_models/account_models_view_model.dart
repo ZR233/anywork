@@ -763,21 +763,10 @@ class AccountModelsViewModel extends _$AccountModelsViewModel {
           AccountDisplayFact(label: _strings['protocol'], value: model.wireApi),
         ],
       ),
-      currency: model.currency.isEmpty ? null : model.currency,
-      priceSource: model.priceSource.isEmpty ? null : model.priceSource,
-      priceVerifiedLabel: model.priceVerifiedAt == null
-          ? null
-          : _strings.date(model.priceVerifiedAt),
-      priceTiers: [
-        for (final tier in model.priceTiers)
-          AccountModelPriceTier(
-            label: tier.label,
-            input: tier.input,
-            output: tier.output,
-            cacheRead: tier.cacheRead,
-            cacheWrite: tier.cacheWrite,
-          ),
-      ],
+      standardPricing: model.standardPricing,
+      accountPricing: model.accountPricing,
+      billingPolicy: model.billingPolicy,
+      billingPolicyExplicit: model.billingPolicyExplicit,
       performance: readout?.performance,
       guidance: readout?.guidance ?? const [],
       evaluations: readout?.evaluations ?? const [],

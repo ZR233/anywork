@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     FirstOutputSource, InferenceAccounting, InferenceBillingRecord, InferenceModelObservation,
-    InferenceTiming, PricingOutcome, RuntimeCostAmount, UsageReport,
+    InferenceTiming, UsageReport,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -17,8 +17,8 @@ use sha2::{Digest, Sha256};
 
 use super::runtime::GlobalStatisticsProjection;
 use super::storage::calls::{
-    CallRetention, CallStatus, CallsStore, PerformanceSampleRow, PurposeUsageProjection,
-    SessionCostRollup, SessionUsageProjection,
+    CallAgentKey, CallIdentity, CallRetention, CallStatus, CallsStore, PerformanceSampleRow,
+    SessionCostRollup,
 };
 use super::storage::thread_writer::benchmark::WriterFixture;
 use super::storage::write_behind::ThreadWriteBehindWriter;
@@ -222,7 +222,7 @@ impl PublicationFixture {
     async fn measure(&self) -> Result<(Duration, Vec<OperationSample>, Value)> {
         let started = Instant::now();
         // Await the real materialization entry, not a mirror projection. This read-only workload
-        // does not mutate the owner revision, so it makes no cache-persistence success claim.
+        // only measures the bounded performance material and its publication.
         self.owner.initialize_projection().await;
         let elapsed = started.elapsed();
         let snapshot = self.owner.snapshot().await;
@@ -242,8 +242,6 @@ impl PublicationFixture {
             samples == HISTORY_SAMPLES as u64,
             "benchmark publication lost usable throughput samples"
         );
-        let costs = self.owner.published_session_costs().await;
-        ensure!(costs.len() == 32, "benchmark publication lost root costs");
         Ok((
             elapsed,
             vec![OperationSample::new(
@@ -251,8 +249,7 @@ impl PublicationFixture {
                 1,
                 elapsed,
             )],
-            json!({"historyCount": snapshot.history.len(), "usableSamples": samples,
-                "rootCostCount": costs.len()}),
+            json!({"historyCount": snapshot.history.len(), "usableSamples": samples}),
         ))
     }
 }
@@ -496,6 +493,8 @@ pub(crate) async fn wait_calls(calls: &CallsStore, target: u64) -> Result<()> {
 fn billing(index: usize, old: bool, padding: usize) -> InferenceBillingRecord {
     let output = 64 + ((index as u64 + SEED) % 128);
     InferenceBillingRecord {
+        billing_context: None,
+        legacy_accounting: None,
         attempt: None,
         inference_id: format!("bench-{SEED}-{index:08}"),
         purpose: Some(format!("purpose-{}", index % PURPOSES)),
@@ -521,14 +520,7 @@ fn billing(index: usize, old: bool, padding: usize) -> InferenceBillingRecord {
                 total_tokens: Some(256 + output),
                 ..Default::default()
             },
-            pricing: PricingOutcome::Estimated {
-                cost: RuntimeCostAmount {
-                    currency: "USD".into(),
-                    amount: 1.0 / 1024.0,
-                },
-                cache_savings: None,
-            },
-            price_snapshot: None,
+            costs: fixture_costs("USD", 1),
             request_started_at: Some(FIXTURE_TIME),
         },
         prompt_generation: None,
@@ -664,35 +656,95 @@ fn digest(value: &Value) -> Result<String> {
     Ok(hex::encode(Sha256::digest(serde_json::to_vec(value)?)))
 }
 
-fn fixture_cost(root: usize, thread: usize, purpose: usize, currency: usize) -> f64 {
-    ((root + 1) * (thread + 1) * (purpose + 1) * (currency + 1)) as f64 / 1024.0
+fn fixture_amount(count: usize) -> pl_model::model::Decimal {
+    use pl_model::model::Decimal;
+    Decimal::from(u64::try_from(count).expect("fixture range")) / Decimal::from(1024)
+}
+
+fn fixture_costs(currency: &str, count: usize) -> pl_model::model::UsageCosts {
+    use pl_model::model::{
+        CostAssessment, CostEvidence, CostValue, Currency, Money, UsageCosts, ZeroCostReason,
+    };
+    UsageCosts {
+        standard: CostAssessment {
+            value: CostValue::Known {
+                amount: Money {
+                    currency: Currency::new(currency).unwrap(),
+                    amount: fixture_amount(count),
+                },
+                evidence: CostEvidence::OfficialTariff,
+            },
+            tariff_snapshot: None,
+            breakdown: None,
+        },
+        actual: CostAssessment {
+            value: CostValue::Zero {
+                currency: None,
+                reason: ZeroCostReason::NoCharge,
+                evidence: CostEvidence::BillingPolicy,
+            },
+            tariff_snapshot: None,
+            breakdown: None,
+        },
+    }
 }
 
 async fn seed_costs(calls: &CallsStore, roots: usize) -> Result<()> {
+    use any_agent::model::ApiCallEvent;
+    use any_agent::thread::ApiCallEventSink;
+    use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
+    use pl_model::runtime::{ModelSubAttemptReceipt, SETTLEMENT_VERSION, model_sub_attempt_id};
+
     for root in 0..roots {
+        let root_id = format!("root-{root:06}");
         for thread in 0..THREADS_PER_ROOT {
-            calls.seed_fixture_usage(SessionUsageProjection {
-                root_thread_id: format!("root-{root:06}"),
-                thread_id: format!("root-{root:06}-thread-{thread}"),
-                revision: 1,
-                has_unpriced_usage: false,
-                has_incomplete_usage: false,
-                purpose_costs: (0..PURPOSES)
-                    .map(|purpose| PurposeUsageProjection {
-                        purpose: Some(format!("purpose-{purpose}")),
-                        estimated_costs: CURRENCIES
-                            .iter()
-                            .enumerate()
-                            .map(|(currency, name)| RuntimeCostAmount {
-                                currency: (*name).into(),
-                                amount: fixture_cost(root, thread, purpose, currency),
-                            })
-                            .collect(),
-                    })
-                    .collect(),
-            })?;
+            let thread_id = format!("{root_id}-thread-{thread}");
+            let instance_id = format!("{thread_id}-execution");
+            let identity =
+                CallIdentity::new(CallAgentKey::new(&root_id, &thread_id)?, instance_id)?;
+            let sink = calls.native_call_sink_for_agent(&root_id, &thread_id, None, Some(identity));
+            for purpose in 0..PURPOSES {
+                for (currency, name) in CURRENCIES.iter().enumerate() {
+                    let attempt_id = format!("{thread_id}-{purpose}-{currency}");
+                    let mut billing = billing(0, false, 0);
+                    billing.inference_id = model_sub_attempt_id(&attempt_id, 0);
+                    billing.purpose = Some(format!("purpose-{purpose}"));
+                    billing.accounting.costs = fixture_costs(
+                        name,
+                        (root + 1) * (thread + 1) * (purpose + 1) * (currency + 1),
+                    );
+                    billing.attempt = Some(InferenceAttemptMetadata {
+                        logical_request_id: attempt_id.clone(),
+                        core_attempt_id: attempt_id.clone(),
+                        generation: 0,
+                        stage: pl_protocol::ProviderFailureStage::Stream,
+                        outcome: InferenceAttemptOutcome::Succeeded,
+                        usage_is_terminal: true,
+                    });
+                    let receipt = ModelSubAttemptReceipt {
+                        turn_id: None,
+                        attempt_id: attempt_id.clone(),
+                        logical_request_id: attempt_id.clone(),
+                        generation: 0,
+                        retry: 0,
+                        provider_failure: None,
+                        message: None,
+                        billing,
+                    };
+                    sink.publish(ApiCallEvent {
+                        turn_id: None,
+                        attempt_id,
+                        generation: 0,
+                        payload: any_agent::context::OpaquePayload::new(
+                            "pl.model.sub-attempt-settlement",
+                            SETTLEMENT_VERSION,
+                            serde_json::to_string(&receipt)?,
+                        )?,
+                    });
+                }
+            }
         }
-        if (root + 1) % 16 == 0 {
+        if (root + 1) % 4 == 0 {
             wait_calls(calls, calls.admitted_ticket()).await?;
         }
     }
@@ -700,20 +752,26 @@ async fn seed_costs(calls: &CallsStore, roots: usize) -> Result<()> {
 }
 
 fn cost_identity(rows: &[SessionCostRollup]) -> Value {
+    fn amounts(costs: &pl_studio_statistics::CostSummary) -> Value {
+        json!([
+            costs.actual.coverage.zero_cost_records,
+            costs
+                .standard
+                .amounts
+                .iter()
+                .map(|item| json!([item.currency, item.known_amount.normalize().to_string()]))
+                .collect::<Vec<_>>()
+        ])
+    }
     Value::Array(
         rows.iter()
             .map(|row| {
                 json!([
-                    row.root_thread_id,
-                    row.has_unpriced_usage,
-                    row.estimated_costs,
+                    row.session_id,
+                    amounts(&row.costs),
                     row.purpose_costs
                         .iter()
-                        .map(|purpose| json!([
-                            purpose.purpose,
-                            purpose.has_unpriced_usage,
-                            purpose.estimated_costs
-                        ]))
+                        .map(|purpose| json!([purpose.purpose, amounts(&purpose.costs)]))
                         .collect::<Vec<_>>()
                 ])
             })
@@ -722,35 +780,38 @@ fn cost_identity(rows: &[SessionCostRollup]) -> Value {
 }
 
 fn expected_costs(roots: usize) -> Value {
-    // Four threads sum to 10; four purposes sum to 10. Exact binary fractions avoid epsilon masks.
+    fn amounts(count: usize, factor: usize) -> Value {
+        let mut values = CURRENCIES
+            .iter()
+            .enumerate()
+            .map(|(currency, name)| {
+                (
+                    *name,
+                    fixture_amount(factor * (currency + 1))
+                        .normalize()
+                        .to_string(),
+                )
+            })
+            .collect::<Vec<_>>();
+        values.sort_by_key(|(name, _)| *name);
+        json!([count, values])
+    }
     Value::Array(
         (0..roots)
             .map(|root| {
                 json!([
                     format!("root-{root:06}"),
-                    false,
-                    CURRENCIES
-                        .iter()
-                        .enumerate()
-                        .map(|(currency, name)| RuntimeCostAmount {
-                            currency: (*name).into(),
-                            amount: ((root + 1) * 100 * (currency + 1)) as f64 / 1024.0,
-                        })
-                        .collect::<Vec<_>>(),
+                    amounts(
+                        THREADS_PER_ROOT * PURPOSES * CURRENCIES.len(),
+                        (root + 1) * 100
+                    ),
                     (0..PURPOSES)
                         .map(|purpose| json!([
                             format!("purpose-{purpose}"),
-                            false,
-                            CURRENCIES
-                                .iter()
-                                .enumerate()
-                                .map(|(currency, name)| RuntimeCostAmount {
-                                    currency: (*name).into(),
-                                    amount: ((root + 1) * 10 * (purpose + 1) * (currency + 1))
-                                        as f64
-                                        / 1024.0,
-                                })
-                                .collect::<Vec<_>>()
+                            amounts(
+                                THREADS_PER_ROOT * CURRENCIES.len(),
+                                (root + 1) * 10 * (purpose + 1)
+                            )
                         ]))
                         .collect::<Vec<_>>()
                 ])

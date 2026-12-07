@@ -15,6 +15,8 @@ use super::{HistoryError, Result, db::statement};
 pub(super) const MIGRATION_V25: &str = "m20261116_000001_append_only_history";
 pub(super) const MIGRATION_V26: &str = "m20261119_000026_atomic_event_history";
 pub(super) const MIGRATION_V27: &str = "m20261125_000027_boundary_role_and_sparse_indexes";
+pub(super) const MIGRATION_V28: &str = "m20261126_000028_resource_references";
+pub(super) const MIGRATION_V29: &str = "m20261206_000029_resource_uuid";
 
 pub(super) type StageUpgradeReport =
     Box<dyn FnOnce(super::upgrade::ImportCounts) -> Result<()> + Send>;
@@ -29,6 +31,8 @@ fn known_legacy_versions() -> &'static std::collections::BTreeSet<String> {
             .collect();
         versions.insert(MIGRATION_V25.to_owned());
         versions.insert(MIGRATION_V26.to_owned());
+        versions.insert(MIGRATION_V27.to_owned());
+        versions.insert(MIGRATION_V28.to_owned());
         versions
     })
 }
@@ -124,20 +128,20 @@ async fn legacy_versions(db: &DatabaseConnection) -> Result<Vec<String>> {
     Ok(versions)
 }
 
-/// Initializes an empty DB directly into Schema 27.
-struct FreshSchema27Migration {
+/// Initializes an empty DB directly into Schema 29.
+struct FreshSchema29Migration {
     thread_id: String,
     database_id: String,
 }
 
-impl MigrationName for FreshSchema27Migration {
+impl MigrationName for FreshSchema29Migration {
     fn name(&self) -> &str {
-        MIGRATION_V27
+        MIGRATION_V29
     }
 }
 
 #[sea_orm_migration::async_trait::async_trait]
-impl MigrationTrait for FreshSchema27Migration {
+impl MigrationTrait for FreshSchema29Migration {
     fn use_transaction(&self) -> Option<bool> {
         Some(false)
     }
@@ -146,11 +150,10 @@ impl MigrationTrait for FreshSchema27Migration {
         let db = manager.get_connection();
         db.execute_unprepared(include_str!("schema.sql")).await?;
         db.execute_raw(statement(
-            "INSERT INTO history_store_meta(singleton,schema_version,database_id,thread_id) VALUES(1,27,?,?)",
+            "INSERT INTO history_store_meta(singleton,schema_version,database_id,thread_id) VALUES(1,29,?,?)",
             vec![self.database_id.clone().into(), self.thread_id.clone().into()],
         ))
         .await?;
-        super::upgrade::tool_results::mark_current(db).await?;
         Ok(())
     }
 }
@@ -330,7 +333,7 @@ struct Migrator {
 impl MigratorTraitSelf for Migrator {
     fn migrations(&self) -> Vec<Box<dyn MigrationTrait>> {
         match &self.kind {
-            MigratorKind::Fresh { thread_id } => vec![Box::new(FreshSchema27Migration {
+            MigratorKind::Fresh { thread_id } => vec![Box::new(FreshSchema29Migration {
                 thread_id: thread_id.clone(),
                 database_id: uuid::Uuid::new_v4().to_string(),
             })],
@@ -565,6 +568,7 @@ pub(super) async fn run_upgrade_v26(
 
 async fn run_immediate(migrator: Migrator, db: &DatabaseConnection) -> Result<()> {
     let thread_id = migrator.kind.thread_id().to_owned();
+    let fresh = matches!(migrator.kind, MigratorKind::Fresh { .. });
     let tx = db
         .begin_with_options(TransactionOptions {
             sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
@@ -574,15 +578,68 @@ async fn run_immediate(migrator: Migrator, db: &DatabaseConnection) -> Result<()
     migrator.up(&tx, None).await?;
     match tx.commit().await {
         Ok(()) => Ok(()),
-        Err(commit_error) => match identity(db, &thread_id).await {
+        Err(commit_error) => match if fresh {
+            require_current(db, &thread_id).await
+        } else {
+            migration_identity_v27(db, &thread_id).await
+        } {
             Ok(_) => Ok(()),
             Err(_) => Err(commit_error.into()),
         },
     }
 }
 
-pub(super) async fn identity(db: &DatabaseConnection, thread_id: &str) -> Result<(String, u64)> {
+pub(super) async fn require_current(
+    db: &DatabaseConnection,
+    thread_id: &str,
+) -> Result<(String, u64)> {
+    identity(db, thread_id, super::HISTORY_SCHEMA_VERSION, MIGRATION_V29).await
+}
+
+pub(super) async fn migration_identity_v28(
+    db: &DatabaseConnection,
+    thread_id: &str,
+) -> Result<(String, u64)> {
+    identity(db, thread_id, 28, MIGRATION_V28).await
+}
+
+pub(super) async fn migration_identity_v27(
+    db: &DatabaseConnection,
+    thread_id: &str,
+) -> Result<(String, u64)> {
+    identity(db, thread_id, 27, MIGRATION_V27).await
+}
+
+async fn identity(
+    db: &DatabaseConnection,
+    thread_id: &str,
+    expected: u32,
+    required_migration: &str,
+) -> Result<(String, u64)> {
+    let legacy = expected == 27;
     let tx = db.begin().await?;
+    let row = tx
+        .query_one_raw(statement(
+            "SELECT schema_version,database_id,thread_id FROM history_store_meta WHERE singleton=1",
+            vec![],
+        ))
+        .await?
+        .ok_or_else(|| HistoryError::Integrity("history identity is missing".into()))?;
+    let version: i64 = row.try_get("", "schema_version")?;
+    if row.try_get::<String>("", "thread_id")? == thread_id
+        && !legacy
+        && version < i64::from(expected)
+        && matches!(version, 25..=28)
+    {
+        return Err(HistoryError::Integrity(format!(
+            "history schema {version} requires explicit maintenance to reach schema {expected}"
+        )));
+    }
+    if version != i64::from(expected) || row.try_get::<String>("", "thread_id")? != thread_id {
+        return Err(HistoryError::Integrity(
+            "history schema or Thread identity differs".into(),
+        ));
+    }
     let mut objects = Vec::new();
     for object in tx
         .query_all_raw(statement(
@@ -594,34 +651,15 @@ pub(super) async fn identity(db: &DatabaseConnection, thread_id: &str) -> Result
         let kind: String = object.try_get("", "type")?;
         let name: String = object.try_get("", "name")?;
         if kind == "table"
-            && ![
-                "history_store_meta",
-                "history_events",
-                "history_bodies",
-                "history_body_chunks",
-                "seaql_migrations",
-            ]
-            .contains(&name.as_str())
+            && !["history_store_meta", "history_events", "seaql_migrations"]
+                .contains(&name.as_str())
+            && !(legacy && matches!(name.as_str(), "history_bodies" | "history_body_chunks"))
         {
             return Err(HistoryError::Integrity(format!(
-                "unexpected table in schema 27 history: {name}"
+                "unexpected table in schema {expected} history: {name}"
             )));
         }
         objects.push((kind, name));
-    }
-    let row = tx
-        .query_one_raw(statement(
-            "SELECT schema_version,database_id,thread_id FROM history_store_meta WHERE singleton=1",
-            vec![],
-        ))
-        .await?
-        .ok_or_else(|| HistoryError::Integrity("history identity is missing".into()))?;
-    if row.try_get::<i64>("", "schema_version")? != 27
-        || row.try_get::<String>("", "thread_id")? != thread_id
-    {
-        return Err(HistoryError::Integrity(
-            "history schema or Thread identity differs".into(),
-        ));
     }
     let database_id: String = row.try_get("", "database_id")?;
     if database_id.is_empty() {
@@ -635,12 +673,12 @@ pub(super) async fn identity(db: &DatabaseConnection, thread_id: &str) -> Result
     let mut found = false;
     for row in &migration {
         let version: String = row.try_get("", "version")?;
-        if version != MIGRATION_V27 && !known_legacy_versions().contains(&version) {
+        if version != required_migration && !known_legacy_versions().contains(&version) {
             return Err(HistoryError::Integrity(format!(
                 "unknown history migration {version}"
             )));
         }
-        if version == MIGRATION_V27 {
+        if version == required_migration {
             found = true;
         }
     }
@@ -652,18 +690,15 @@ pub(super) async fn identity(db: &DatabaseConnection, thread_id: &str) -> Result
     for (kind, names) in [
         (
             "table",
-            &["history_events", "history_bodies", "history_body_chunks"][..],
+            if legacy {
+                &["history_events", "history_bodies", "history_body_chunks"][..]
+            } else {
+                &["history_events"][..]
+            },
         ),
         (
             "trigger",
-            &[
-                "history_events_no_update",
-                "history_events_no_delete",
-                "history_bodies_no_update",
-                "history_bodies_no_delete",
-                "history_body_chunks_no_update",
-                "history_body_chunks_no_delete",
-            ][..],
+            &["history_events_no_update", "history_events_no_delete"][..],
         ),
         (
             "index",
@@ -713,7 +748,7 @@ mod frozen_name_tests {
 
     #[test]
     fn placeholder_names_match_the_frozen_v24_migrator() {
-        let migrations = crate::studio::storage::history::frozen_v24_migrations(
+        let migrations = crate::studio::storage::history_migration::frozen_v24_migrations(
             "ledger",
             std::path::Path::new("."),
         );

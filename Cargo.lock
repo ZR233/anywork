@@ -3538,6 +3538,7 @@ checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
 dependencies = [
  "num-integer",
  "num-traits",
+ "serde",
 ]
 
 [[package]]
@@ -4063,6 +4064,7 @@ dependencies = [
  "pl-model-openai-deepseek",
  "pl-model-openai-glm",
  "pl-model-openai-mimo",
+ "pl-model-openai-minimax",
  "pl-model-openai-wire",
  "pl-model-openai-xai",
  "pl-model-runtime",
@@ -4193,6 +4195,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-model-openai-minimax"
+version = "0.1.0"
+dependencies = [
+ "pl-model-openai-wire",
+ "pl-model-wire",
+ "pl-protocol",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "pl-model-openai-wire"
 version = "0.1.0"
 dependencies = [
@@ -4258,6 +4273,7 @@ dependencies = [
  "pl-agent-tool",
  "pl-protocol",
  "reqwest",
+ "rust_decimal",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -4550,6 +4566,7 @@ dependencies = [
  "pl-studio-runtime",
  "pl-studio-update",
  "reqwest",
+ "sea-orm",
  "serde",
  "serde_json",
  "tempfile",
@@ -4569,6 +4586,8 @@ dependencies = [
 name = "pl-studio-statistics"
 version = "0.1.0"
 dependencies = [
+ "num-bigint 0.5.1",
+ "pl-model-types",
  "pl-protocol",
  "serde",
  "serde_json",
@@ -4865,11 +4884,13 @@ dependencies = [
  "minisign-verify",
  "pl-dev-support",
  "pl-remote-helper",
+ "proc-macro2",
  "semver",
  "serde",
  "serde_json",
  "serde_norway",
  "sha2 0.11.1",
+ "syn 3.0.10",
  "tempfile",
  "tokio",
  "which",
@@ -6253,6 +6274,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7431,6 +7458,7 @@ dependencies = [
  "getrandom 0.4.3",
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 

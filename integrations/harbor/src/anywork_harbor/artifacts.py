@@ -1,4 +1,4 @@
-"""原生版本 3 归档的只读验证边界。"""
+"""原生版本 4 归档的只读验证边界。"""
 
 import hashlib
 import json
@@ -18,7 +18,7 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def decode_json(data: bytes) -> dict:
+def decode_json(data: bytes | str) -> dict:
     def pairs(items):
         result = {}
         for key, value in items:
@@ -79,12 +79,12 @@ def iter_manifest(root: Path, reference: dict):
         for line_number, line in enumerate(stream, 1):
             if not line.endswith(b"\n") or not line.strip():
                 raise ValueError(f"内容 manifest 第 {line_number} 行未完成或为空")
-            yield decode_json(line)
+            yield decode_json(line.decode("utf-8"))
 
 
 def _validators() -> dict:
     # 构建时直接打包 canonical schema，不维护另一份协议。
-    directory = files("_anywork_run_export_schema").joinpath("v3")
+    directory = files("_anywork_run_export_schema").joinpath("v4")
     schemas = {
         name: json.loads(directory.joinpath(f"{name}.schema.json").read_text())
         for name in ("run", "result", "events", "native")
@@ -98,6 +98,20 @@ def _validators() -> dict:
     }
 
 
+def validate_billing_policy(policy: dict) -> None:
+    # 配置与冻结上下文共用 Rust BillingPolicy；直接复用正式 Schema，避免第二套结构。
+    validator = _validators()["native"]
+    schema = {"$ref": str(validator.schema["$id"]) + "#/$defs/BillingPolicy"}
+    if not validator.evolve(schema=schema).is_valid(policy):
+        raise ValueError("billing_policy 不符合当前原生 BillingPolicy 结构")
+
+
+@dataclass(frozen=True)
+class CompletionOriginal:
+    payload: dict
+    contents: dict[str, dict]
+
+
 @dataclass(frozen=True)
 class RunArtifacts:
     directory: Path
@@ -105,120 +119,63 @@ class RunArtifacts:
     result: dict | None
     events: list[dict]
     complete: bool
+    originals: dict[int, CompletionOriginal]
 
     def content(self, reference: dict) -> bytes:
         return verified_blob(self.directory, reference).read_bytes()
 
-    def manifest_contents(self, reference: dict):
-        yield from iter_manifest(self.directory, reference)
+
+def _pointer_value(document: dict, pointer: str):
+    value = document
+    for token in pointer.split("/")[1:]:
+        key = token.replace("~1", "/").replace("~0", "~")
+        if isinstance(value, dict) and key in value:
+            value = value[key]
+        elif (
+            isinstance(value, list)
+            and re.fullmatch(r"0|[1-9][0-9]*", key)
+            and int(key) < len(value)
+        ):
+            value = value[int(key)]
+        else:
+            raise ValueError("内容 manifest 指针没有对应的原件位置")
+    return value
 
 
-def _validate_manifest(root: Path, reference: dict, event_id: str) -> None:
-    required = {
-        "bodyKey",
-        "nativeRef",
-        "role",
-        "historyRole",
-        "path",
-        "byteLength",
-        "sha256",
-        "mediaType",
-        "encoding",
-    }
-    body_ids = set()
-    database_id = None
-    for entry in iter_manifest(root, reference):
-        if set(entry) != required:
-            raise ValueError("内容 manifest 字段集合无效")
+def _read_completion(root: Path, data: dict, row_validator, resource_validator):
+    payload_ref, manifest_ref = data["payload"], data["contentsManifest"]
+    if (payload_ref["mediaType"], payload_ref["encoding"]) != ("application/json", "utf-8"):
+        raise ValueError("完成原件必须是 UTF-8 JSON")
+    if (manifest_ref["mediaType"], manifest_ref["encoding"]) != (
+        "application/x-ndjson",
+        "utf-8",
+    ):
+        raise ValueError("内容 manifest 必须是 UTF-8 NDJSON")
+    payload = decode_json(verified_blob(root, payload_ref).read_text(encoding="utf-8"))
+    if (
+        data["header"]["event"]["payloadSchema"] != "anywork.event/3"
+        or payload.get("contract") != "anywork.event/3"
+    ):
+        raise ValueError("完成原件必须使用 canonical History anywork.event/3")
+
+    contents = {}
+    for entry in iter_manifest(root, manifest_ref):
+        if not row_validator.is_valid(entry):
+            raise ValueError("内容 manifest 行不符合 ExportedContentV4 schema")
+        pointer, reference = entry["jsonPointer"], entry["resourceRef"]
+        original = _pointer_value(payload, pointer)
+        # Media type is presentation metadata, not the identity of the material.
         if (
-            not isinstance(entry["bodyKey"], str)
-            or not entry["bodyKey"]
-            or not isinstance(entry["byteLength"], int)
-            or isinstance(entry["byteLength"], bool)
-            or entry["byteLength"] < 0
+            pointer in contents
+            or not resource_validator.is_valid(original)
+            or original["resourceId"] != reference["resourceId"]
+            or original["bytes"] != reference["bytes"]
+            or reference["bytes"] != entry["byteLength"]
         ):
-            raise ValueError("内容 manifest 标识或长度无效")
-        native = entry["nativeRef"]
-        if native is not None:
-            if not isinstance(native, dict) or set(native) != {
-                "databaseId",
-                "ownerEventId",
-                "bodyKey",
-                "bodyId",
-                "byteStart",
-                "byteLength",
-            }:
-                raise ValueError("内容 manifest nativeRef 格式无效")
-            if (
-                native["ownerEventId"] != event_id
-                or not native["databaseId"]
-                or native["bodyKey"] != entry["bodyKey"]
-                or not native["bodyId"]
-                or native["bodyId"] in body_ids
-                or not isinstance(native["byteStart"], int)
-                or isinstance(native["byteStart"], bool)
-                or native["byteStart"] < 0
-                or not isinstance(native["byteLength"], int)
-                or isinstance(native["byteLength"], bool)
-                or native["byteLength"] < 0
-                or native["byteLength"] != entry["byteLength"]
-            ):
-                raise ValueError("内容 manifest 原件身份或长度无效")
-            body_ids.add(native["bodyId"])
-            if database_id is None:
-                database_id = native["databaseId"]
-            elif native["databaseId"] != database_id:
-                raise ValueError("内容 manifest 跨 History 数据库")
-        history_role = entry["historyRole"]
-        if (
-            not isinstance(history_role, dict)
-            or history_role.get("kind")
-            not in {
-                "canonicalPayload",
-                "canonicalMetadata",
-                "body",
-                "reasoningSummary",
-                "toolArguments",
-                "toolOutput",
-                "attachment",
-                "waitPresentation",
-                "other",
-            }
-        ):
-            raise ValueError("内容 manifest History role 无效")
-        if history_role["kind"] == "other":
-            if set(history_role) != {"kind", "name"} or not history_role["name"]:
-                raise ValueError("内容 manifest 自定义 History role 无效")
-        elif set(history_role) != {"kind"}:
-            raise ValueError("内容 manifest History role 含多余字段")
-        role = entry["role"]
-        if role is not None and role not in {
-            "body",
-            "reasoningSummary",
-            "toolArguments",
-            "toolOutput",
-        }:
-            raise ValueError("内容 manifest Native role 无效")
-        expected_role = {
-            "reasoningSummary": "reasoningSummary",
-            "toolArguments": "toolArguments",
-            "toolOutput": "toolOutput",
-        }.get(history_role["kind"])
-        if expected_role is not None and role != expected_role:
-            raise ValueError("内容 manifest Native/History role 不一致")
-        if history_role["kind"] in {
-            "canonicalPayload",
-            "canonicalMetadata",
-            "attachment",
-            "waitPresentation",
-            "other",
-        } and role is not None:
-            raise ValueError("非正文 History body 不应声明 Native content role")
-        if not isinstance(entry["mediaType"], (str, type(None))) or not isinstance(
-            entry["encoding"], str
-        ):
-            raise TypeError("内容 manifest 媒体类型或编码无效")
+            raise ValueError("内容 manifest 与同事件原件的资源身份或长度不一致")
         verified_blob(root, entry)
+        contents[pointer] = entry
+    return CompletionOriginal(payload, contents)
 
 
 def read_and_validate_run_artifacts(
@@ -236,6 +193,14 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
     if root.is_symlink() or not root.is_dir():
         raise ValueError("归档根目录无效")
     validators = _validators()
+    event_validator = validators["events"]
+    event_schema = event_validator.schema["$id"]
+    row_validator = event_validator.evolve(
+        schema={"$ref": event_schema + "#/$defs/ExportedContentV4"}
+    )
+    resource_validator = event_validator.evolve(
+        schema={"$ref": event_schema + "#/$defs/SessionResourceReference"}
+    )
 
     def validate(kind, value):
         errors = list(validators[kind].iter_errors(value))
@@ -285,6 +250,7 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
     ):
         raise ValueError("manifest 摘要或构建身份不一致")
     members, agents, completions, receipts, seals, calls = {}, {}, {}, {}, {}, {}
+    originals = {}
     run_seal = None
     for event in events[1:]:
         kind, data, thread, source = (event[k] for k in ("type", "data", "threadId", "source"))
@@ -336,10 +302,9 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
                 completions[thread][event_id] = event
                 if atom.get("tool"):
                     calls[thread].add(atom["tool"]["callId"])
-                if not re.fullmatch(r"contents/[0-9a-f]{64}\.bin", data["payload"]["path"]):
-                    raise ValueError("内容寻址路径无效")
-                verified_blob(root, data["payload"])
-                _validate_manifest(root, data["contentsManifest"], event_id)
+                originals[event["eventSeq"]] = _read_completion(
+                    root, data, row_validator, resource_validator
+                )
             elif kind == "threadSealed":
                 if (
                     data["threadId"] != thread
@@ -389,8 +354,7 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
                 raise ValueError("最终成员水位不一致")
             end = seal["historyCut"]["historySeq"]
             if any(
-                event["source"]["historyEventSeq"] > end
-                for event in completions[thread].values()
+                event["source"]["historyEventSeq"] > end for event in completions[thread].values()
             ):
                 raise ValueError("完成原件超出成员 History 封口")
             if (
@@ -427,4 +391,4 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
         or result["shutdown"]["persistence"]["kind"] != "drained"
     ):
         raise ValueError("成功结果缺少完整轨迹或清洁关闭")
-    return RunArtifacts(root, manifest, result, events, complete)
+    return RunArtifacts(root, manifest, result, events, complete, originals)

@@ -28,7 +28,7 @@ async fn gui_files_continuation_accepts_the_completed_tool_result() {
                 {"type":"function_call","call_id":"file-display-call","name":"run_code","arguments":"{}"},
                 {"type":"function_call_output","call_id":"file-display-call","output":json!({"id":"opaque-file-task","status":"running"}).to_string()},
                 {"role":"user","content":[
-                    {"type":"input_text","text":json!({"event":"task_completed","id":"opaque-file-task","kind":"program","status":"succeeded","resultRef":"opaque-file-task","preview":""}).to_string()},
+                    {"type":"input_text","text":json!({"event":"task_completed","id":"opaque-file-task","kind":"program","status":"succeeded"}).to_string()},
                     {"type":"input_text","text":json!({"caption":"设计说明、界面素材与项目配置","files":[{"status":"ready"},{"status":"ready"},{"status":"ready"}]}).to_string()}
                 ]}
             ]

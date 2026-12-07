@@ -208,6 +208,7 @@ impl HostAttachmentAuthorization {
 pub(in crate::studio) struct ComposerDestination {
     pub(in crate::studio) session_id: String,
     pub(in crate::studio) resources: PathBuf,
+    pub(in crate::studio) resource_store: crate::resource_store::FileResourceStore,
     pub(in crate::studio) uploads: PathBuf,
     pub(in crate::studio) uploads_domain: AttachmentDomain,
     pub(in crate::studio) remote: bool,
@@ -294,7 +295,8 @@ impl StudioStore {
         };
         Ok(ComposerDestination {
             session_id: agent.session_id,
-            resources: self.registered_session_paths(thread_id)?.resources_dir(),
+            resources: self.session_resources_dir(thread_id)?,
+            resource_store: self.session_resources(thread_id)?,
             uploads: root.join(files.uploads()),
             uploads_domain: if remote {
                 AttachmentDomain::Host
@@ -339,7 +341,8 @@ impl LocationResolver for ThreadLocations {
     fn availability(&self, source_id: &str) -> LocationAvailability {
         // ThreadModel supplies only source identities from the accepted Core media facts.
         // The actual catalog ownership and readability are checked before any path is disclosed.
-        let eligible = source_id.starts_with("attachment-") || resource_digest(source_id).is_some();
+        let eligible = source_id.starts_with("attachment-")
+            || crate::resource_store::resource_key(source_id).is_ok();
         LocationAvailability {
             may_disclose: eligible,
             readable: eligible,
@@ -362,18 +365,12 @@ impl LocationResolver for ThreadLocations {
     }
 }
 
-fn resource_digest(source_id: &str) -> Option<&str> {
-    source_id
-        .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
-        .filter(|hash| crate::studio::paths::is_sha256_hex(hash))
-}
-
 impl ThreadLocations {
     async fn location(&self, file: &FileFacts, cancellation: CancellationToken) -> Result<String> {
         let destination = self.store.composer_destination(&self.thread_id)?;
         let source_id = file.source_id.as_ref();
-        if let Some(hash) = resource_digest(source_id) {
-            let path = destination.resources.join(hash);
+        if let Ok(key) = crate::resource_store::resource_key(source_id) {
+            let path = destination.resources.join(key);
             let path = tokio::fs::canonicalize(path).await?;
             let authorities = self
                 .store
@@ -381,15 +378,14 @@ impl ThreadLocations {
                 .await?;
             let reference = any_agent::context::ResourceReference::new(
                 source_id.into(),
-                format!("sha256:{hash}"),
                 file.bytes.context("snapshot has no trusted length")?,
                 file.media_type
                     .as_deref()
                     .context("snapshot has no MIME")?
                     .to_owned(),
             )?;
-            let store = crate::resource_store::FileResourceStore::new(destination.resources);
-            store.verified_file(reference, cancellation).await?;
+            let store = destination.resource_store;
+            store.open_file(reference, cancellation).await?;
             let authority = authorities.iter().find(|entry| entry.path == path);
             return location_note(
                 AttachmentDomain::Host,

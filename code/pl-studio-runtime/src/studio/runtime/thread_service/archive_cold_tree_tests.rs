@@ -1,5 +1,5 @@
 //! Cold archive must not activate execution. Reading the archived current upgrades the
-//! frozen schema-24 checkpoint to Schema 27.
+//! frozen schema-24 checkpoint to the current History schema.
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -19,6 +19,7 @@ use crate::{StudioHostKind, StudioRuntimeOptions};
 
 const LEGACY_ROUTE: &str = r#"{"provider":"deepseek","model":"deepseek-flash","effort":"high"}"#;
 const SCHEMA_27_MIGRATION: &str = "m20261125_000027_boundary_role_and_sparse_indexes";
+const SCHEMA_28_MIGRATION: &str = "m20261126_000028_resource_references";
 
 #[tokio::test]
 async fn archive_cold_tree_prepares_legacy_checkpoints_without_execution() -> Result<()> {
@@ -152,7 +153,7 @@ async fn archive_cold_tree_prepares_legacy_checkpoints_without_execution() -> Re
                     2
                 );
             }
-            assert_schema26(&session.history_database()).await?;
+            assert_current_history_schema(&session.history_database(), &thread.id).await?;
             let files = SessionFiles::new(&thread.id);
             assert!(!session.temp_dir().exists());
             assert!(!workspace.join(files.temp()).exists());
@@ -243,8 +244,12 @@ async fn seed_schema24_checkpoint(
     state: &ThreadSnapshot,
 ) -> Result<()> {
     let db = open_history(path).await?;
-    crate::studio::storage::history::schema::initialize(&db, thread_id, path.parent().unwrap())
-        .await?;
+    crate::studio::storage::history_migration::schema24::initialize(
+        &db,
+        thread_id,
+        path.parent().unwrap(),
+    )
+    .await?;
     let checkpoint =
         ThreadCheckpoint::capture(thread_id.to_owned(), state.commit_sequence, state.clone())?;
     let records = checkpoint.state.context.records.clone();
@@ -294,27 +299,34 @@ async fn seed_schema24_checkpoint(
     Ok(())
 }
 
-async fn assert_schema26(path: &Path) -> Result<()> {
-    let db = open_history(path).await?;
-    let version = db
-        .query_one_raw(Statement::from_string(
-            DatabaseBackend::Sqlite,
-            "SELECT schema_version FROM history_store_meta WHERE singleton=1",
-        ))
+async fn assert_current_history_schema(path: &Path, thread_id: &str) -> Result<()> {
+    use crate::history::{HistoryLimits, HistoryStore};
+
+    // Ordinary admission checks the current schema, identity and its migration record.
+    HistoryStore::open_reader(path, thread_id, HistoryLimits::default())
         .await?
-        .context("schema 26 identity")?
-        .try_get::<i64>("", "schema_version")?;
-    assert_eq!(version, 27, "cold read must reach Schema 27");
+        .close()
+        .await;
+    let db = open_history(path).await?;
     let migration = db
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
+            "SELECT COUNT(*) AS n FROM seaql_migrations WHERE version=?",
+            [SCHEMA_27_MIGRATION.into()],
+        ))
+        .await?
+        .context("migration count")?;
+    assert_eq!(migration.try_get::<i64>("", "n")?, 1);
+    let skipped = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
             "SELECT version FROM seaql_migrations WHERE version=?",
-            vec![SCHEMA_27_MIGRATION.into()],
+            [SCHEMA_28_MIGRATION.into()],
         ))
         .await?;
     assert!(
-        migration.is_some(),
-        "Schema 27 migration {SCHEMA_27_MIGRATION} must be recorded"
+        skipped.is_none(),
+        "legacy History upgrades directly to current"
     );
     db.close().await?;
     Ok(())

@@ -10,6 +10,8 @@ mod deepseek_tools;
 mod gemini_integration;
 #[path = "integration/image_generation.rs"]
 mod image_generation;
+#[path = "integration/minimax.rs"]
+mod minimax;
 #[path = "integration/model_binding_migration.rs"]
 mod model_binding_migration;
 #[path = "integration/model_catalog_origin.rs"]

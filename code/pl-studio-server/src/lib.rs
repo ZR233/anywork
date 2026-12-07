@@ -4,6 +4,7 @@
 #![recursion_limit = "256"]
 
 mod acp_business;
+mod billing_schema;
 mod bots;
 mod error;
 mod routes;

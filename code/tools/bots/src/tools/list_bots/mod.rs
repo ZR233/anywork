@@ -49,11 +49,3 @@ impl<H: BotSessionHost> TypedTool for ListBots<H> {
 
 pub const NAME: &str = "list_bots";
 pub const DESCRIPTION: &str = "List bots authorized for the current project. Returns ids, names, connection state and capabilities without credentials.";
-pub fn declaration() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::json(
-        NAME,
-        DESCRIPTION,
-        pl_agent_tool::typed::input_schema_for::<Args>(),
-    )
-    .expect("static bot definition")
-}

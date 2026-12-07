@@ -8,8 +8,9 @@ use sea_orm::{ConnectionTrait, Database};
 
 #[tokio::test]
 async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source() -> Result<()> {
+    use crate::agent_host::current_file::CurrentFile;
     use crate::studio::thread_factory::recovery::load_current_for_recovery;
-    use any_agent::thread::current::ThreadCurrent;
+    use any_agent::thread::current::{CURRENT_SCHEMA_VERSION, ThreadCurrent};
     use pl_agent_tool::InputFormat;
     use serde_json::json;
 
@@ -24,12 +25,11 @@ async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source
     let backups = session.root().join("migration-backups");
     let backup = backups.join("current-tool-declaration-v2/current.original.json");
     std::fs::write(&path, original)?;
-    assert!(ThreadCurrent::from_json(original, &thread.id).is_err());
-    let prepared = store
-        .load_current_read_only(&thread)
-        .await?
-        .context("read-only Current")?;
-    assert_eq!(prepared.schema_version, 3);
+    assert!(store.load_current_read_only(&thread).await.is_err());
+    let file = CurrentFile::new(session.root().to_path_buf(), thread.id.clone());
+    let (prepared, exact) = file.prepare_legacy(original.to_vec()).await?;
+    assert_eq!(exact, original.as_slice());
+    assert_eq!(prepared.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(prepared.snapshot_revision, 23);
     let offered = &prepared.model_call.as_ref().unwrap().tools[0];
     assert_eq!(offered.tool_id, "offered-internal");
@@ -94,8 +94,8 @@ async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() ->
     let thread = test_thread("legacy-current-recovery");
     super::storage_fault_tests::register_test_thread(&store, &thread).await?;
     let session = store.registered_session_paths(&thread.id)?;
-    let mut legacy =
-        serde_json::to_value(ThreadCurrent::new(thread.id.clone(), RuntimeEpoch::new()))?;
+    let before = ThreadCurrent::new(thread.id.clone(), RuntimeEpoch::new());
+    let mut legacy = serde_json::to_value(&before)?;
     legacy["schemaVersion"] = 1.into();
     legacy["snapshotRevision"] = 19.into();
     legacy["state"]["discoveredTools"] = serde_json::json!([{
@@ -103,28 +103,35 @@ async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() ->
             "content": r#"{"kind":"custom","name":"old","description":"Original","format":{"type":"text"}}"#}
     }]);
     let original = serde_json::to_vec_pretty(&legacy)?;
+    let backup = session
+        .root()
+        .join("migration-backups/current-tool-result-v1/current.original.json");
     std::fs::create_dir_all(session.root())?;
     std::fs::write(session.current_file(), &original)?;
     assert!(store.load_current_read_only(&thread).await.is_err());
+    assert_eq!(std::fs::read(session.current_file())?, original);
+    assert!(!backup.exists());
 
     let recovered = load_current_for_recovery(&store, &thread)
         .await?
         .context("missing legacy Current")?;
     assert_eq!(recovered.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(recovered.snapshot_revision, 19);
+    assert_eq!(recovered.saved_runtime_epoch, before.saved_runtime_epoch);
+    assert_eq!(recovered.state.context, before.state.context);
     assert_eq!(recovered.state.discovered_tools[0].definition.name(), "old");
-    assert_eq!(
-        std::fs::read(
-            session
-                .root()
-                .join("migration-backups/current-tool-result-v1/current.original.json")
-        )?,
-        original
-    );
     let published = std::fs::read(session.current_file())?;
+    assert_eq!(std::fs::read(&backup)?, original);
     assert!(load_current_for_recovery(&store, &thread).await?.is_some());
     assert_eq!(std::fs::read(session.current_file())?, published);
+    assert_eq!(std::fs::read(backup)?, original);
     assert!(!session.history_database().exists());
+    assert!(
+        store
+            .thread_persistence()
+            .conversation_store(&thread.id)
+            .is_none()
+    );
     Ok(())
 }
 
@@ -365,9 +372,13 @@ async fn assert_saved_tool_payload_is_queryable(
     assert_eq!(status.committed_sequence, 0);
     assert_eq!(channel.handoff_ticket(), 0);
     assert!(
-        crate::studio::storage::tool_task::read(&history.reader(), &task.id)
-            .await?
-            .is_none()
+        crate::studio::storage::tool_task::read(
+            &history.reader(),
+            &fixture.sink.0.resources,
+            &task.id
+        )
+        .await?
+        .is_none()
     );
     assert!(
         fixture
@@ -441,12 +452,13 @@ async fn assert_saved_tool_payload_is_queryable(
         crate::history::HistoryLimits::default(),
     )
     .await?;
-    let saved = crate::studio::storage::tool_task::read(&reader, &task.id)
-        .await?
-        .context("completed task must be read from its original History fact")?;
+    let saved =
+        crate::studio::storage::tool_task::read(&reader, &fixture.sink.0.resources, &task.id)
+            .await?
+            .context("completed task must be read from its original History fact")?;
     assert_eq!(saved.task, task);
     assert_eq!(
-        crate::studio::storage::tool_task::read(&reader, &task.call_id)
+        crate::studio::storage::tool_task::read(&reader, &fixture.sink.0.resources, &task.call_id)
             .await?
             .unwrap()
             .task,
@@ -454,7 +466,7 @@ async fn assert_saved_tool_payload_is_queryable(
     );
     assert_delivery(&saved.delivery.context("complete original tool delivery")?)?;
     assert!(
-        crate::studio::storage::tool_task::read(&reader, "task:unknown")
+        crate::studio::storage::tool_task::read(&reader, &fixture.sink.0.resources, "task:unknown")
             .await?
             .is_none()
     );
@@ -534,10 +546,14 @@ async fn resume_feedback_uses_operation_sources_and_immutable_original_receipts(
                 },
             )
             .await?;
-        let bytes =
-            crate::history::read_event_body_bytes(&reader, &detail, "payload", Some(64 * 1024))
-                .await?
-                .context("immutable resume payload")?;
+        let document: serde_json::Value = serde_json::from_str(&detail.payload_json)?;
+        let bytes = crate::studio::history_resources::read_material(
+            &fixture.sink.0.resources,
+            &document["content"]["payload"],
+            Some(64 * 1024),
+        )
+        .await?
+        .context("immutable resume payload")?;
         let payload: any_agent::context::OpaquePayload = serde_json::from_slice(&bytes)?;
         assert_eq!(payload.format(), "pl.core.resume-operation");
         let saved: ContinuationOperation = serde_json::from_str(payload.content())?;
@@ -682,8 +698,8 @@ async fn reprojecting_an_unchanged_effect_keeps_semantics_before_admission() -> 
         .iter()
         .zip(second.history_events.iter())
     {
-        // Body UUIDs are minted at admission. Fresh projection passes must retain the same
-        // event semantics, while the SQL retry regression below protects the frozen identity.
+        // Fresh projection passes must retain the same event semantics. The SQL retry
+        // regression below also protects the exact immutable event and resource identities.
         assert_eq!(first.event_id, second.event_id);
         assert_eq!(first.kind, second.kind);
         assert_eq!(first.timeline_role, second.timeline_role);
@@ -696,25 +712,14 @@ async fn reprojecting_an_unchanged_effect_keeps_semantics_before_admission() -> 
             (Some(first_json), Some(second_json)) => assert_eq!(first_json, second_json),
             _ => assert_eq!(first.payload_json, second.payload_json),
         }
-        assert_eq!(first.bodies.len(), second.bodies.len());
-        for (first, second) in first.bodies.iter().zip(second.bodies.iter()) {
-            assert_eq!(first.body_key, second.body_key);
-            assert_eq!(first.role, second.role);
-            match (
-                normalized_event_body(&first.bytes),
-                normalized_event_body(&second.bytes),
-            ) {
-                (Some(first), Some(second)) => assert_eq!(first, second),
-                _ => assert_eq!(first.bytes, second.bytes),
-            }
-        }
     }
     fixture.sink.0.channel.stop_and_join_for_deletion().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() -> Result<()> {
+async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_resource_refs() -> Result<()>
+{
     let id = "batch-atomic-retry";
     let mut fixture = Fixture::new(id).await?;
     let first = visible_input_ticket(id, 1, "input-1")?;
@@ -787,8 +792,7 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() 
         .map(|event| {
             let event_id = event.event_id.clone();
             let payload_json = event.payload_json.clone();
-            let body_id = event.bodies.first().map(|body| body.body_id.clone());
-            (event_id, payload_json, body_id)
+            (event_id, payload_json)
         })
         .collect();
     db.execute_unprepared("DROP TRIGGER reject_third_effect")
@@ -804,7 +808,7 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() 
     }
     assert_eq!(lock_progress(&fixture.sink.0).durable, 3);
 
-    for (event_id, payload_json, _body_id) in originals {
+    for (event_id, payload_json) in originals {
         let event = reader
             .read_event(
                 event_id,
@@ -830,10 +834,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
     use any_agent::{
         context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload},
         model::{ModelFactory, ModelRequest, ModelToolDeclaration, ToolCallMode},
-        thread::{
-            UsageCost,
-            current::{RuntimeEpoch, ThreadCurrent},
-        },
+        thread::current::{RuntimeEpoch, ThreadCurrent},
     };
     use pl_model::{
         model::{ModelDefinition, ModelTransportProfile},
@@ -991,11 +992,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
             .state
             .usage_summary
             .pricing
-            .estimated_costs
-            .push(UsageCost {
-                currency: "USD".into(),
-                amount: 0.25,
-            });
+            .add_costs(&crate::test_support::estimated_usd("0.25"));
         let bytes = serde_json::to_vec(&saved)?;
         tokio::fs::write(paths.current_file(), &bytes).await?;
         let loaded =
@@ -1006,8 +1003,10 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
         assert_eq!(tokio::fs::read(paths.current_file()).await?, bytes);
         assert_eq!(loaded.state.usage_summary.totals.inference_count, 4);
         assert_eq!(
-            loaded.state.usage_summary.pricing.estimated_costs[0].amount,
-            0.25
+            loaded.state.usage_summary.pricing.standard.estimated_costs[0]
+                .amount
+                .to_string(),
+            "0.25"
         );
         let mut records = loaded.state.context.records.to_vec();
         assert_eq!(records[1].tool_calls[0].call_id, canonical);
@@ -1099,7 +1098,7 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
         },
     };
     use pl_model::{
-        model::{ModelDefinition, ModelPricing, ModelTransportProfile, TokenPriceTier},
+        model::{ModelDefinition, ModelTransportProfile},
         runtime::{ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel},
     };
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
@@ -1162,16 +1161,15 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
         .extra
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    model.extra.pricing = ModelPricing::published(
-        "USD",
-        vec![TokenPriceTier::flat(2.0, 8.0, Some(1.0), None)],
-        "https://example.test/prices",
-    );
     let runtime = pl_model::runtime::new_with_account_id(
         "manual",
         pl_model_openai::endpoint::endpoint(Some(provider.base_url())),
         model,
-    )?;
+    )?
+    .with_billing_context(crate::test_support::loopback_billing_context(
+        "manual",
+        "manual-model",
+    )?);
     let model = ThreadModel::new(runtime, None);
     let id = "manual-compaction-without-turn";
     let fixture = Fixture::new(id).await?;
@@ -1335,6 +1333,9 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
         channel.clone(),
         None,
         Some(IsolatedHistory {
+            resources: crate::resource_store::FileResourceStore::new(
+                directory.path().join("resources"),
+            ),
             epoch: thread.runtime_epoch(),
             files: None,
             completion: None,
@@ -1393,6 +1394,9 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
         channel.clone(),
         None,
         Some(IsolatedHistory {
+            resources: crate::resource_store::FileResourceStore::new(
+                directory.path().join("resources"),
+            ),
             epoch: restored.runtime_epoch(),
             files: None,
             completion: None,
@@ -1469,7 +1473,12 @@ async fn external_inbox_original_survives_ack_and_cold_window_release() -> Resul
     )
     .await?;
     let owner = AgentHost::start_external(thread.into())?;
-    let channel = ThreadStorageSink::attach_external(history.clone(), &owner).await?;
+    let channel = ThreadStorageSink::attach_external(
+        history.clone(),
+        crate::resource_store::FileResourceStore::new(directory.path().join("resources")),
+        &owner,
+    )
+    .await?;
     let report = ThreadMessage {
         id: "child-report".into(),
         source_id: "child-agent".into(),
@@ -1485,7 +1494,6 @@ async fn external_inbox_original_survives_ack_and_cold_window_release() -> Resul
             ContextContent::Resource {
                 reference: ResourceReference::new(
                     "archive-original".into(),
-                    format!("sha256:{}", "a".repeat(64)),
                     3,
                     "text/plain".into(),
                 )?,

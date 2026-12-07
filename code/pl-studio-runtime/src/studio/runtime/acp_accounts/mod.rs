@@ -19,6 +19,7 @@
 //! （见 design/28 §28.2–28.4、design/18 §18.2）。
 
 mod admission;
+pub(super) mod config_cache;
 mod connection;
 mod continuation;
 mod lifecycle;

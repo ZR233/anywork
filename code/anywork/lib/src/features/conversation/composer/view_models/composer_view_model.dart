@@ -127,7 +127,7 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
           input: ComposerInputState(
             composer: start.composer,
             draftText: start.draftText,
-            enabled: start.canEdit,
+            enabled: start.canEdit && !start.submitting,
             submissionLocked: start.submitting,
             blocker: start.recoveryIssue == null
                 ? null
@@ -216,12 +216,16 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
         if (owner == null) return;
         _run(owner.submit);
       case StartComposerTarget(:final workspaceId):
-        final owner = _client.drafts.startDraft;
         _run(() async {
-          await owner.submit(workspaceId);
+          await _client.threadCommands.submitSessionDraft(workspaceId);
         });
     }
   }
+
+  void reopenFirstInput() =>
+      _run(_client.drafts.startDraft.reopenRejectedStart);
+
+  void abandonFirstInput() => _run(_client.drafts.startDraft.discard);
 
   @override
   void cancelPreparation() {

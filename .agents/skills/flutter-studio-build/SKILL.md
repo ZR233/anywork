@@ -111,6 +111,11 @@ SkSL 重试，写竞争也可能留下无法用于 tester 的缓存。确认这�
 DLL 或共享库。xtask 从 Cargo profile 目录定位 Windows DLL/PDB 或 Linux `.so`，通过
 `ANYWORK_BRIDGE_LIBRARY` 等环境变量交给 CMake staging。CMake 不再启动 Cargo。
 
+原生 GUI 开发构建与验收使用工作区 `Cargo.toml` 的 `[profile.dev]`，普通 `cargo test`
+继承这份配置。默认省略 Rust 调试信息，同一构建目录内的开发命令可以复用相容产物。Flutter Inspector
+和调试断言仍可使用。需要 Rust 原生断点或变量信息时，可在调用前设置
+`CARGO_PROFILE_DEV_DEBUG=2`。使用 Flutter Profile 的性能测量与正式发布仍选用 Rust `release`。
+
 Linux remote helper 不嵌入 bridge：xtask 独立构建、校验并准备两种架构的压缩资源，CMake
 随 Flutter bundle 安装到可执行文件旁的 `data/remote-helper/<target>/`。运行时从该目录
 按架构加载资源并校验元数据与摘要，不依赖构建环境变量，不回退到 PATH 或源码目录。

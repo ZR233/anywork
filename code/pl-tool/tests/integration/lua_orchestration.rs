@@ -39,13 +39,7 @@ struct Child {
 }
 
 fn image_reference(id: &str) -> any_agent::context::ResourceReference {
-    any_agent::context::ResourceReference::new(
-        id.into(),
-        format!("sha256:{}", "0".repeat(64)),
-        0,
-        "image/png".into(),
-    )
-    .unwrap()
+    any_agent::context::ResourceReference::new(id.into(), 0, "image/png".into()).unwrap()
 }
 
 fn declared_image(id: &str) -> ContextContent {
@@ -350,6 +344,114 @@ fn lua_tools(
 }
 
 #[tokio::test]
+async fn run_code_propagates_any_tools_typed_failure_to_the_program_receipt() {
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct Input {
+        values: Vec<u32>,
+    }
+
+    struct CheckFixture(ToolDefinition);
+    impl Tool for CheckFixture {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+        fn definition(&self) -> &ToolDefinition {
+            &self.0
+        }
+        async fn execute(
+            &self,
+            input: OpaquePayload,
+            _: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            let input: Input =
+                pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
+            Ok(ToolOutput::json(json!({"count":input.values.len()})))
+        }
+    }
+
+    let definition = ToolDefinition::json(
+        "check_fixture",
+        "Check the fixture values.",
+        pl_agent_tool::typed::input_schema_for::<Input>(),
+    )
+    .unwrap();
+    let tool = prepare_registration("check_fixture", &definition, ToolCallPolicy::DirectOnly)
+        .unwrap()
+        .attach(ToolHandle::new(CheckFixture(definition)));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let thread = AgentHost::start(
+        "lua-error-propagation".into(),
+        DynModelSession::new(host::Calls {
+            calls: [(
+                "run_code".into(),
+                "print(string.rep('x', 40000))\nlocal values = {1, 'wrong type'}\nlocal result = tools.check_fixture{values=values}\nreturn result".into(),
+            )]
+            .into(),
+            requests,
+        }),
+    )
+    .unwrap();
+    thread.register_tools(lua_tools([tool])).await.unwrap();
+    thread
+        .run_turn(host::turn("check typed errors"))
+        .await
+        .unwrap();
+    let effects = thread.effects().await.unwrap();
+    let snapshot = thread.snapshot();
+    thread.close().await.unwrap();
+
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&snapshot.context)
+        .try_into()
+        .unwrap();
+    assert_eq!(report.event["status"], "failed");
+    let output = report
+        .content
+        .iter()
+        .filter_map(|item| match item {
+            ContextContent::Text { text } => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "check_fixture",
+        "values[1]",
+        "line 3",
+        "declared input schema",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
+    let program = effects
+        .iter()
+        .flat_map(|effect| effect.deliveries.iter())
+        .find(|delivery| delivery.tool_id == "run_code")
+        .unwrap();
+    let diagnostic = &program.output.data().unwrap()["diagnostic"];
+    assert_eq!(diagnostic["tool"], "check_fixture");
+    assert_eq!(diagnostic["code"], "invalid_argument");
+    assert_eq!(diagnostic["path"], "values[1]");
+    assert_eq!(diagnostic["line"], 3);
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid type")
+    );
+    assert!(
+        diagnostic["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("input schema")
+    );
+    let any_agent::thread::ToolOutcome::Failed(error) = &program.outcome else {
+        panic!("program did not fail");
+    };
+    assert!(error.to_string().contains("check_fixture"));
+    assert!(error.to_string().contains("values[1]"));
+}
+
+#[tokio::test]
 async fn run_code_validates_submission_before_admission_and_reports_compile_failure_afterward() {
     let mut calls = [
         " \n\t",
@@ -361,6 +463,8 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
         "--! max_output_bytes=0\nreturn 1",
         "--! background=true\nreturn 1",
         "--! wake_ms=-1",
+        "--! args=raw\nreturn 1",
+        "--! args=raw\nreturn 1\n--! arg bad name",
     ]
     .map(|source| ("run_code".into(), source.to_string()))
     .into_iter()
@@ -396,7 +500,12 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
     assert_eq!(receipts.len(), invalid_count + 1);
     for (call_id, rejection) in &receipts[..invalid_count] {
         assert_eq!(rejection["notStarted"], true, "{call_id}: {rejection}");
-        assert!(rejection["error"]["message"].as_str().is_some());
+        assert!(
+            rejection["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("0 child operations started")),
+            "{rejection}"
+        );
     }
     let (call_id, receipt) = &receipts[invalid_count];
     let id = receipt["id"].as_str().unwrap();
@@ -412,7 +521,6 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
         .try_into()
         .unwrap();
     assert_eq!(report.source_id, id);
-    assert_eq!(report.event["resultRef"], id);
     assert_eq!(report.event["status"], "failed");
     let delivery = effects
         .iter()
@@ -428,8 +536,8 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
         diagnostic.contains(r#"[string "run_code"]:4:"#),
         "{diagnostic}"
     );
-    assert!(diagnostic.contains("Resubmit the corrected Lua source."));
-    assert!(diagnostic.contains("json.decode"));
+    assert!(diagnostic.contains("compilation error at line 4; 0 child operations started"));
+    assert!(diagnostic.contains("resubmit explicitly"));
     assert!(diagnostic.contains("for a missing }"));
     assert!(!diagnostic.contains("JSON args object"));
 
@@ -487,6 +595,77 @@ impl Tool for CatalogQuery {
                 text: self.result.to_string().into(),
             }],
         ))
+    }
+}
+
+#[tokio::test]
+async fn presentation_metadata_never_rewrites_native_program_values() {
+    for builtin in [false, true] {
+        let original = json!([{"id":"waiting","lastTurn":null}, null]);
+        let definition =
+            ToolDefinition::json("list_agents", "List child agents", json!({"type":"object"}))
+                .expect("test declaration");
+        let mut registration =
+            prepare_registration("list_agents", &definition, ToolCallPolicy::DirectOnly)
+                .expect("test registration")
+                .attach(ToolHandle::new(CatalogQuery {
+                    definition,
+                    expected_input: json!({"probe":true}),
+                    result: original.clone(),
+                    search_barrier: None,
+                }))
+                .with_exposure(ToolExposure::Program { parallel: false });
+        if builtin {
+            registration = registration.with_presentation_contract(
+                any_agent::model::ToolPresentationContract::new("builtin.list_agents@1"),
+            );
+        }
+        let thread = AgentHost::start(
+            "lua-null-projection".into(),
+            DynModelSession::new(host::Calls {
+                calls: [(
+                    "run_code".into(),
+                    "return tools.list_agents{probe=true}".into(),
+                )]
+                .into(),
+                requests: Default::default(),
+            }),
+        )
+        .expect("test Thread");
+        thread
+            .register_tools(lua_tools([registration]))
+            .await
+            .expect("tool catalog");
+        let turn = tokio::time::timeout(
+            Duration::from_secs(10),
+            thread.run_turn(host::turn("projection")),
+        )
+        .await;
+        let effects = thread.effects().await.expect("Thread effects");
+        thread.close().await.expect("Thread stopped");
+        turn.expect("turn settled").expect("successful program");
+        let deliveries: Vec<_> = effects
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .collect();
+        let child = deliveries
+            .iter()
+            .find(|delivery| delivery.tool_id == "list_agents")
+            .expect("child result");
+        let parent = deliveries
+            .iter()
+            .find(|delivery| delivery.tool_id == "run_code")
+            .expect("Program result");
+        assert_eq!(child.output.data(), Some(&original));
+        let data = parent.output.data().expect("program data");
+        assert_eq!(data["error"], Value::Null);
+        let view: Value = serde_json::from_str(data["output"].as_str().expect("Lua JSON"))
+            .expect("decoded Lua JSON");
+        assert_eq!(view, original);
+        assert_eq!(
+            pl_tool::lua::saved_forwarded_call_ids(parent.output.details()).as_slice(),
+            std::slice::from_ref(&child.call_id)
+        );
     }
 }
 
@@ -602,7 +781,6 @@ async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
         .unwrap();
     assert_eq!(report.source_id, id);
     assert_eq!(report.event["id"], id);
-    assert_eq!(report.event["resultRef"], id);
     assert_eq!(report.event["kind"], "program");
     assert_eq!(report.event["status"], "succeeded");
     let [ContextContent::Text { text }] = report.content else {
@@ -746,7 +924,6 @@ fn assert_program_wire_delivery(body: &Value, provider_call_id: &str, expected: 
         panic!("expected one terminal user message for {id}: {completions:?}");
     };
     let event: Value = serde_json::from_str(parts[0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(event["resultRef"], id);
     assert_eq!(event["status"], "succeeded");
     assert_eq!(parts[1]["text"], expected);
 }
@@ -772,7 +949,11 @@ async fn discovery_thread(fixture: &FixtureServer) -> AgentHost {
 
 #[tokio::test]
 async fn program_source_survives_fragmented_responses_http_and_websocket() {
-    const SOURCE: &str = "--! wake_ms=-1\r\nassert(args == nil and args_json == nil and raw_args == nil)\r\nreturn [=[雪 \\ \"quoted\"]=]\r\n";
+    const SOURCE: &str = concat!(
+        "--! wake_ms=-1\r\n--! args=raw\r\nassert(args_json == nil and raw_args == nil)\r\n",
+        "return args.payload\r\n--! arg payload\r\n",
+        "雪 \\ \"quoted\" ]] {\"n\":null}\r\n",
+    );
     for (protocol, custom) in [
         (Protocol::ResponsesHttp, false),
         (Protocol::ResponsesHttp, true),
@@ -794,9 +975,25 @@ async fn program_source_survives_fragmented_responses_http_and_websocket() {
             .iter()
             .position(|event| event["type"] == "response.function_call_arguments.delta")
             .unwrap();
+        if custom {
+            events[delta_index]["type"] = json!("response.custom_tool_call_input.delta");
+            events[delta_index]["delta"] = json!(SOURCE);
+            for event in &mut events {
+                if let Some(item) = event.get_mut("item") {
+                    let item = item.as_object_mut().expect("tool call object");
+                    item.insert("type".into(), json!("custom_tool_call"));
+                    if item.remove("arguments").is_some() {
+                        item.insert("input".into(), json!(SOURCE));
+                    }
+                }
+            }
+        }
         let mut first = events[delta_index].clone();
         let arguments = first["delta"].as_str().unwrap();
-        let split = arguments.find(r"\r").unwrap() + 1;
+        let split = arguments
+            .find(if custom { "\r" } else { r"\r" })
+            .expect("fixture contains a CRLF boundary")
+            + 1;
         let (prefix, suffix) = arguments.split_at(split);
         events[delta_index]["delta"] = json!(suffix);
         first["delta"] = json!(prefix);
@@ -917,7 +1114,10 @@ async fn program_source_survives_fragmented_responses_http_and_websocket() {
                         .is_some_and(|data| data.get("output").is_some())
             })
             .unwrap();
-        assert_eq!(parent.output.data().unwrap()["output"], r#"雪 \ "quoted""#);
+        assert_eq!(
+            parent.output.data().expect("committed Program data")["output"],
+            "雪 \\ \"quoted\" ]] {\"n\":null}\r\n"
+        );
     }
 }
 
@@ -943,7 +1143,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             response_call(
                 "search",
                 "discover_tools",
-                json!({"query":"  MCP__FIXTURE__  "}),
+                json!({"op":"list","query":"  MCP__FIXTURE__  "}),
             )
         } else {
             done()
@@ -972,7 +1172,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
                 response_call(
                     "select",
                     "discover_tools",
-                    json!({"ids":[
+                    json!({"op":"details","ids":[
                         "fixture.write", "fixture.read", "fixture.write", "Fixture.read", "discover_tools"
                     ]}),
                 ),
@@ -1066,7 +1266,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         assert_eq!(candidates.len(), 20);
         assert_eq!(
             candidates[0],
-            json!({"id":"fixture.read","name":"mcp__fixture__read","summary":format!("{}…", "读".repeat(120))})
+            json!({"id":"fixture.read","name":"mcp__fixture__read","summary":format!("{}…", "读".repeat(119))})
         );
         assert_eq!(
             selection["unavailableIds"],
@@ -1129,7 +1329,7 @@ async fn discovery_can_repeat_after_compaction_and_revoked_guidance_cannot_be_us
     use any_agent::thread::{ContextReplacementReason, ReplaceContext};
     use any_agent::tool::opaque::ToolAuthorization;
 
-    let select = |id| response_call(id, "discover_tools", json!({"ids":["edit"]}));
+    let select = |id| response_call(id, "discover_tools", json!({"op":"details","ids":["edit"]}));
     let done = |id| Reply::Sse(responses_text("checked", id, FIXTURE_MODEL));
     let fixture = FixtureServer::start(vec![
         Step::prompt(RESPONSES, "Run the registered tool", 0, select("first")),
@@ -1271,11 +1471,11 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
                 calls: [
                     (
                         "discover_tools".into(),
-                        json!({"ids":["scope_added_later","scope_revoked","scope_visible"]}).to_string(),
+                        json!({"op":"details","ids":["scope_added_later","scope_revoked","scope_visible"]}).to_string(),
                     ),
                     (
                         "discover_tools".into(),
-                        json!({"ids":["scope_private","scope_excluded","scope_revoked","scope_visible"]})
+                        json!({"op":"details","ids":["scope_private","scope_excluded","scope_revoked","scope_visible"]})
                             .to_string(),
                     ),
                     (

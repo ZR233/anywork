@@ -11,7 +11,7 @@ impl StudioRuntime {
         crate::thread_assembler::delegation_models::DelegationModels {
             config: self.config_runtime.clone(),
             store: self.store.clone(),
-            performance: self.model_performance.clone(),
+            statistics: self.statistics.clone(),
         }
     }
 
@@ -47,7 +47,7 @@ impl StudioRuntime {
 mod projection {
     use crate::config::{ConfigPaths, ConfigRuntime, ConfigStore, StudioConfig};
     use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
-    use crate::studio::{GlobalStatisticsProjection, ProductEventBus, StudioStore};
+    use crate::studio::{ProductEventBus, StatisticsService, StudioStore};
     use crate::thread_assembler::delegation_models::DelegationModels;
     use crate::{
         DelegationModelResult, GetDelegationModelRequest, GetDelegationModelsRequest,
@@ -121,19 +121,17 @@ mod projection {
             };
         }
         let paths = ConfigPaths::from_config_dir(home.path());
-        ConfigStore::new(paths.clone()).save(&config)?;
-        let config = ConfigRuntime::initialize(ConfigStore::new(paths))
+        let config = ConfigRuntime::initialize(ConfigStore::transient(paths, config))
             .expect("projection config initializes");
         let store = StudioStore::open_memory().await?;
         let events =
             ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
-        let performance =
-            GlobalStatisticsProjection::new(store.clone(), events, "projection-test".into());
+        let statistics = StatisticsService::new(store.clone(), events, "projection-test".into());
         Ok(Projection {
             models: DelegationModels {
                 config,
                 store,
-                performance,
+                statistics,
             },
             _home: home,
         })
@@ -169,6 +167,29 @@ mod projection {
         assert!(wire.get("nextCursor").is_none());
         assert!(wire["models"][0].get("pricing").is_none());
         assert!(wire["models"][0].get("evaluations").is_none());
+
+        for candidates in inventory.models.chunks(crate::DELEGATION_MODEL_DETAILS_MAX) {
+            let details = models
+                .get_delegation_models(GetDelegationModelsRequest {
+                    models: candidates
+                        .iter()
+                        .map(|candidate| identity(&candidate.account_id, &candidate.model_id))
+                        .collect(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(details.catalog_revision, inventory.catalog_revision);
+            assert_eq!(details.results.len(), candidates.len());
+            for (result, candidate) in details.results.into_iter().zip(candidates) {
+                let DelegationModelResult::Found { detail, .. } = result else {
+                    panic!("listed candidate had no details: {result:?}");
+                };
+                assert_eq!(detail.account_id, candidate.account_id);
+                assert_eq!(detail.descriptor.model_id, candidate.model_id);
+                assert_eq!(detail.billing_kind, candidate.billing_kind);
+                assert!(detail.available);
+            }
+        }
 
         let batch = models
             .get_delegation_models(GetDelegationModelsRequest {

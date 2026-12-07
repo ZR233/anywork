@@ -189,9 +189,12 @@ void main() {
     final lookup = find.byKey(
       ValueKey('thread-archived-workspace-${root.threadId}'),
     );
-    await tester.ensureVisible(lookup);
+    final menu = find.byKey(StudioDriverKeys.threadMenu(root.threadId));
+    await tester.ensureVisible(menu);
     final selected = graph.client.selection.state.selectedThreadId;
     final feeds = transport.feeds.length;
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
     await tester.tap(lookup);
     await tester.pumpAndSettle();
     expect(find.text(root.workspacePath), findsOneWidget);

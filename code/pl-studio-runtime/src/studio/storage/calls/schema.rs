@@ -62,12 +62,71 @@ pub(super) async fn inspect_existing(path: &Path) -> Result<()> {
     )
     .await?;
     let db = Database::connect(options).await?;
-    let result = preflight(&db)
-        .await
-        .map_err(|error| crate::studio::startup::migration_error("calls", "preflight", error));
+    let result = async {
+        preflight(&db).await.map_err(|error| {
+            crate::studio::startup::migration_error("calls", "preflight", error)
+        })?;
+        if let Some(version) = admitted_version(&db).await?
+            && version < CALLS_SCHEMA_VERSION
+        {
+            backup_before_upgrade(&db, path, version)
+                .await
+                .map_err(|error| {
+                    crate::studio::startup::migration_error("calls", "backup", error)
+                })?;
+        }
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
     let close = db.close().await;
     result?;
     close?;
+    Ok(())
+}
+
+async fn backup_before_upgrade(db: &DatabaseConnection, path: &Path, version: i64) -> Result<()> {
+    let directory = tokio::fs::canonicalize(
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    )
+    .await?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("invalid SQLite file name")?;
+    // SQLite itself reads a consistent snapshot, including committed pages still in the WAL.
+    let candidate = tempfile::NamedTempFile::new_in(&directory)?.into_temp_path();
+    let sqlite_target = candidate.to_str().context("invalid SQLite backup path")?;
+    db.execute_raw(statement("VACUUM INTO ?", vec![sqlite_target.into()]))
+        .await?;
+    tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(&candidate)
+        .await?
+        .sync_all()
+        .await?;
+    let backup = directory.join(format!(
+        "{name}.v{version}.{}.bak",
+        uuid::Uuid::new_v4().simple()
+    ));
+    candidate.persist_noclobber(&backup)?;
+    #[cfg(unix)]
+    tokio::fs::File::open(&directory).await?.sync_all().await?;
+    Ok(())
+}
+
+/// Build the published schema 14 / maintenance 3 layout with the original migration steps.
+#[cfg(test)]
+pub(super) async fn prepare_schema_14_v3(db: &DatabaseConnection, root_dir: &Path) -> Result<()> {
+    Migrator {
+        log_dir: root_dir.join(super::CALL_LOG_DIR_NAME),
+    }
+    .up(db, None)
+    .await?;
+    backfill_requested_service_tier(db).await?;
+    dual_costs::introduce_session_rollups(db).await?;
+    db.execute_unprepared("PRAGMA user_version=3").await?;
     Ok(())
 }
 
@@ -91,7 +150,7 @@ pub(super) async fn initialize(db: &DatabaseConnection, root_dir: &Path) -> Resu
         ));
     }
     finish_summary_maintenance(db).await.map_err(|error| {
-        crate::studio::startup::migration_error("calls", "service tier maintenance", error)
+        crate::studio::startup::migration_error("calls", "summary maintenance", error)
     })?;
     retry_pending_cleanup(db, root_dir).await.map_err(|error| {
         crate::studio::startup::migration_error("calls", "legacy blob cleanup", error)
@@ -121,6 +180,11 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
             (1..=CALLS_SCHEMA_VERSION).contains(&version),
             "unsupported calls schema {version}; existing data preserved"
         );
+        let legacy_summary = if version >= 14 {
+            "legacy_call_usage_summary"
+        } else {
+            "call_usage_summary"
+        };
         if version >= 7 {
             for table in [
                 if version >= 9 {
@@ -129,7 +193,7 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
                     "call_watermarks"
                 },
                 "call_log_index",
-                "call_usage_summary",
+                legacy_summary,
                 "performance_samples",
             ] {
                 ensure!(
@@ -160,7 +224,7 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
                 );
             }
             if version >= 11 {
-                let columns = table_columns(db, "call_usage_summary").await?;
+                let columns = table_columns(db, legacy_summary).await?;
                 ensure!(
                     columns.contains("has_incomplete_usage")
                         && columns.contains("legacy_import_eligible"),
@@ -175,10 +239,12 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
             );
         }
         if version >= 13 {
-            ensure!(
-                manager.has_table("acp_cost_state").await?,
-                "current ACP cost state is missing; existing data preserved"
-            );
+            if version == 13 || summary_maintenance_revision(db).await? < 4 {
+                ensure!(
+                    manager.has_table("acp_cost_state").await?,
+                    "ACP cost state required for migration is missing; existing data preserved"
+                );
+            }
             let ledger = table_columns(db, "api_call_ledger").await?;
             ensure!(
                 [
@@ -193,13 +259,80 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
                 "current ledger identity columns are missing; existing data preserved"
             );
             for (table, column) in [
-                ("call_usage_summary", "session_id"),
+                (legacy_summary, "session_id"),
                 ("call_usage_totals", "agent_id"),
                 ("performance_samples", "source"),
             ] {
                 ensure!(
                     table_columns(db, table).await?.contains(column),
                     "current {table} identity column is missing; existing data preserved"
+                );
+            }
+        }
+        if version >= 14 {
+            let maintenance = summary_maintenance_revision(db).await?;
+            for table in dual_costs::TABLES {
+                if *table == dual_costs::SESSION_ROLLUPS_TABLE && maintenance < 2 {
+                    // The original v14 layout did not yet contain this derived table.
+                    continue;
+                }
+                ensure!(
+                    manager.has_table(table).await?,
+                    "current billing table {table} is missing; existing data preserved"
+                );
+            }
+            ensure!(
+                table_columns(db, "api_call_ledger")
+                    .await?
+                    .contains("effective_observation_json"),
+                "current ACP evidence column is missing; existing data preserved"
+            );
+            ensure!(
+                table_columns(db, "calls_meta")
+                    .await?
+                    .contains("cost_projection_revision"),
+                "current cost revision column is missing; existing data preserved"
+            );
+            ensure!(
+                maintenance < 3
+                    || manager
+                        .has_column(dual_costs::SESSION_ROLLUPS_TABLE, "committed_revision")
+                        .await?,
+                "current session cost stamp is missing; existing data preserved"
+            );
+            if maintenance >= 4 {
+                ensure!(
+                    manager.has_table("agent_statistics").await?,
+                    "current Agent statistics table is missing; existing data preserved"
+                );
+                let columns = table_columns(db, "agent_statistics").await?;
+                ensure!(
+                    [
+                        "session_id",
+                        "agent_id",
+                        "usage_json",
+                        "cost_json",
+                        "committed_revision"
+                    ]
+                    .iter()
+                    .all(|column| columns.contains(*column)),
+                    "current Agent statistics columns are missing; existing data preserved"
+                );
+                ensure!(
+                    manager
+                        .has_column(dual_costs::SESSION_ROLLUPS_TABLE, "aggregate_json")
+                        .await?,
+                    "current Session aggregate column is missing; existing data preserved"
+                );
+                ensure!(
+                    manager
+                        .has_column("acp_cost_reports", "lease_current")
+                        .await?
+                        && manager
+                            .has_column("acp_cost_owners", "report_head_json")
+                            .await?
+                        && manager.has_table("acp_cost_selections").await?,
+                    "current ACP report or selection state is missing; existing data preserved"
                 );
             }
         }
@@ -228,14 +361,23 @@ async fn pending_matches(db: &DatabaseConnection, version: Option<i64>) -> Resul
     let names: Vec<_> = pending.iter().map(|step| step.name()).collect();
     let matches = match version {
         Some(CALLS_SCHEMA_VERSION) => names.is_empty(),
-        Some(12) => names == [AgentLedger.name()],
-        Some(11) => names == [ApiCallLedger.name(), AgentLedger.name()],
+        Some(13) => names == [DualCostLedger.name()],
+        Some(12) => names == [AgentLedger.name(), DualCostLedger.name()],
+        Some(11) => {
+            names
+                == [
+                    ApiCallLedger.name(),
+                    AgentLedger.name(),
+                    DualCostLedger.name(),
+                ]
+        }
         Some(10) => {
             names
                 == [
                     HistorySummaryPosition.name(),
                     ApiCallLedger.name(),
                     AgentLedger.name(),
+                    DualCostLedger.name(),
                 ]
         }
         Some(9) => {
@@ -245,6 +387,7 @@ async fn pending_matches(db: &DatabaseConnection, version: Option<i64>) -> Resul
                     HistorySummaryPosition.name(),
                     ApiCallLedger.name(),
                     AgentLedger.name(),
+                    DualCostLedger.name(),
                 ]
         }
         _ => !names.is_empty(),
@@ -289,7 +432,31 @@ impl MigratorTraitSelf for Migrator {
             Box::new(HistorySummaryPosition),
             Box::new(ApiCallLedger),
             Box::new(AgentLedger),
+            Box::new(DualCostLedger),
         ]
+    }
+}
+
+struct DualCostLedger;
+
+impl MigrationName for DualCostLedger {
+    fn name(&self) -> &str {
+        "m20261204_000012_calls_dual_cost_ledger"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for DualCostLedger {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        dual_costs::introduce(db).await.map_err(conversion)?;
+        db.execute_unprepared("UPDATE calls_meta SET schema_version=14 WHERE id=1;")
+            .await?;
+        Ok(())
     }
 }
 
@@ -854,23 +1021,69 @@ async fn backfill_requested_service_tier(db: &impl ConnectionTrait) -> Result<()
 
 async fn finish_summary_maintenance(db: &DatabaseConnection) -> Result<()> {
     // Calls schema versions are tracked in calls_meta. The SQLite header marks
-    // this maintenance for files whose v10 migration had already run.
-    let tx = db.begin().await?;
-    let revision: i64 = tx
+    // one-time maintenance for files that already committed the numbered migration.
+    let tx = db
+        .begin_with_options(TransactionOptions {
+            sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+            ..Default::default()
+        })
+        .await?;
+    let revision = summary_maintenance_revision(&tx).await?;
+    if revision == 0 {
+        backfill_requested_service_tier(&tx).await?;
+    }
+    if revision < 3 {
+        let schema = SchemaManager::new(&tx);
+        if !schema.has_table(dual_costs::SESSION_ROLLUPS_TABLE).await? {
+            dual_costs::introduce_session_rollups(&tx).await?;
+        } else if !schema
+            .has_column(dual_costs::SESSION_ROLLUPS_TABLE, "committed_revision")
+            .await?
+        {
+            tx.execute_unprepared(
+                "ALTER TABLE session_cost_rollups ADD COLUMN committed_revision INTEGER NOT NULL
+                     DEFAULT 0 CHECK(committed_revision >= 0);
+                 UPDATE session_cost_rollups SET committed_revision =
+                     (SELECT cost_projection_revision FROM calls_meta WHERE id=1);",
+            )
+            .await?;
+        }
+        tx.execute_unprepared("PRAGMA user_version=3").await?;
+    }
+    if revision < 4 {
+        acp::migrate_report_leases(&tx).await?;
+        agent_read::migrate_cost_accounts(&tx).await?;
+        if tx
+            .query_one_raw(statement(
+                "SELECT 1 FROM api_call_ledger UNION ALL SELECT 1 FROM call_usage_totals
+             UNION ALL SELECT 1 FROM acp_cost_reports LIMIT 1",
+                vec![],
+            ))
+            .await?
+            .is_some()
+        {
+            summary::advance_projection_revision(&tx).await?;
+        }
+        usage::migrate(&tx).await?;
+        cost_material::migrate(&tx).await?;
+        tx.execute_unprepared("DROP TABLE acp_cost_state").await?;
+        tx.execute_unprepared("PRAGMA user_version=4").await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn summary_maintenance_revision(db: &impl ConnectionTrait) -> Result<i64> {
+    let revision: i64 = db
         .query_one_raw(statement("PRAGMA user_version", vec![]))
         .await?
         .context("calls maintenance revision missing")?
         .try_get("", "user_version")?;
-    match revision {
-        0 => {
-            backfill_requested_service_tier(&tx).await?;
-            tx.execute_unprepared("PRAGMA user_version=1").await?;
-        }
-        1 => {}
-        _ => bail!("unsupported calls maintenance revision {revision}"),
-    }
-    tx.commit().await?;
-    Ok(())
+    ensure!(
+        (0..=4).contains(&revision),
+        "unsupported calls maintenance revision {revision}"
+    );
+    Ok(revision)
 }
 
 struct SummaryHashSource {
@@ -1021,12 +1234,12 @@ fn projection_for_summary_rows(
     {
         Vec::new()
     } else {
-        let mut grouped = BTreeMap::<Option<String>, Vec<RuntimeCostAmount>>::new();
+        let mut grouped = BTreeMap::<Option<String>, Vec<LegacyCostAmount>>::new();
         for row in rows {
             grouped
                 .entry((!row.purpose.is_empty()).then(|| row.purpose.clone()))
                 .or_default()
-                .push(RuntimeCostAmount {
+                .push(LegacyCostAmount {
                     currency: row.currency.clone(),
                     amount: row.amount,
                 });
@@ -1104,7 +1317,14 @@ async fn upgrade_auxiliary_usage(db: &impl ConnectionTrait) -> Result<()> {
                 ..Default::default()
             },
             pricing: any_agent::thread::UsagePricingSummary {
-                incomplete: old.has_unpriced_usage,
+                standard: any_agent::thread::UsageCostSummary {
+                    incomplete: old.has_unpriced_usage,
+                    ..Default::default()
+                },
+                actual: any_agent::thread::UsageCostSummary {
+                    incomplete: old.has_unpriced_usage,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             ..Default::default()
@@ -1431,7 +1651,7 @@ pub(super) fn legacy_record(row: &QueryResult) -> Result<CallLogRecord> {
         row.try_get::<Option<f64>>("", "cost_amount")?,
     ) {
         (Some(currency), Some(amount)) if !currency.is_empty() => {
-            Some(RuntimeCostAmount { currency, amount })
+            Some(LegacyCostAmount { currency, amount })
         }
         _ => None,
     };
@@ -1482,6 +1702,7 @@ pub(super) fn legacy_record(row: &QueryResult) -> Result<CallLogRecord> {
         usage_status: Some(any_agent::usage::UsageStatus::LegacyUnknown),
         usage_is_terminal: None,
         cost,
+        costs: None,
         has_unpriced_usage: row.try_get::<i64>("", "has_unpriced_usage")? != 0,
         timing,
         // 旧调用结构没有当前口径的计时事实，不能成为速度样本。
@@ -1890,6 +2111,41 @@ async fn convert_legacy_tools(db: &DatabaseConnection, log: &mut CallLog) -> Res
 mod storage_fault_tests {
     use super::*;
 
+    async fn legacy_summary_name(db: &DatabaseConnection) -> Result<&'static str> {
+        Ok(if table_exists(db, "legacy_call_usage_summary").await? {
+            "legacy_call_usage_summary"
+        } else {
+            "call_usage_summary"
+        })
+    }
+
+    async fn assert_legacy_costs_not_reclassified(store: &CallsStore, expected: f64) -> Result<()> {
+        assert!(
+            store
+                .session_cost_rollups()
+                .await?
+                .iter()
+                .all(|rollup| rollup.costs.standard.amounts.is_empty()
+                    && rollup.costs.actual.amounts.is_empty())
+        );
+        let rows = store
+            .writer
+            .db
+            .query_all_raw(statement(
+                "SELECT amount FROM legacy_call_usage_summary WHERE cost_currency='USD'",
+                vec![],
+            ))
+            .await?;
+        assert!(
+            rows.iter()
+                .map(|row| row.try_get::<f64>("", "amount"))
+                .collect::<std::result::Result<Vec<_>, _>>()?
+                .contains(&expected),
+            "original USD diagnostic amount was not preserved: {expected}"
+        );
+        Ok(())
+    }
+
     async fn connect_fixture(path: &Path) -> Result<DatabaseConnection> {
         Ok(Database::connect(
             crate::studio::paths::sqlite_file_options(
@@ -1981,7 +2237,7 @@ mod storage_fault_tests {
                 has_incomplete_usage: false,
                 purpose_costs: vec![PurposeUsageProjection {
                     purpose: Some("review".into()),
-                    estimated_costs: vec![RuntimeCostAmount {
+                    estimated_costs: vec![LegacyCostAmount {
                         currency: "USD".into(),
                         amount: 2.0,
                     }],
@@ -2027,11 +2283,12 @@ mod storage_fault_tests {
         } else {
             "call_watermarks"
         };
+        let legacy_summary = legacy_summary_name(db).await?;
         for table in [
             fences,
             "call_log_index",
             "performance_samples",
-            "call_usage_summary",
+            legacy_summary,
             "legacy_auxiliary_usage",
         ] {
             let columns: Vec<_> = table_columns(db, table)
@@ -2059,7 +2316,14 @@ mod storage_fault_tests {
                 );
             }
             snapshot.insert(
-                if table == fences { "fences" } else { table }.to_owned(),
+                if table == fences {
+                    "fences"
+                } else if table == legacy_summary {
+                    "call_usage_summary"
+                } else {
+                    table
+                }
+                .to_owned(),
                 rows,
             );
         }
@@ -2088,7 +2352,7 @@ mod storage_fault_tests {
         let Some(rows) = snapshot.get_mut("call_usage_summary") else {
             return Ok(snapshot);
         };
-        let columns: Vec<_> = table_columns(db, "call_usage_summary")
+        let columns: Vec<_> = table_columns(db, legacy_summary_name(db).await?)
             .await?
             .into_iter()
             // 与 `material_snapshot` 保持同一列集合，下标才能对上行数据。
@@ -2110,7 +2374,10 @@ mod storage_fault_tests {
     ) -> Result<Option<String>> {
         let Some(row) = db
             .query_one_raw(statement(
-                "SELECT content_hash FROM call_usage_summary WHERE thread_id=? ORDER BY rowid LIMIT 1",
+                &format!(
+                    "SELECT content_hash FROM {} WHERE thread_id=? ORDER BY rowid LIMIT 1",
+                    legacy_summary_name(db).await?
+                ),
                 vec![thread_id.into()],
             ))
             .await?
@@ -2129,7 +2396,7 @@ mod storage_fault_tests {
             has_incomplete_usage: true,
             purpose_costs: vec![PurposeUsageProjection {
                 purpose: None,
-                estimated_costs: vec![RuntimeCostAmount {
+                estimated_costs: vec![LegacyCostAmount {
                     currency: "USD".into(),
                     amount: 4.5,
                 }],
@@ -2190,6 +2457,7 @@ mod storage_fault_tests {
                 let costs = store.legacy_session_costs("legacy", 7).await?;
                 assert_eq!(costs.len(), 1);
                 assert_eq!(costs[0].estimated_costs[0].amount, 4.5);
+                assert_legacy_costs_not_reclassified(&store, 4.5).await?;
                 assert!(store.legacy_session_costs("legacy", 6).await.is_err());
                 assert!(store.legacy_session_costs("current", 0).await?.is_empty());
                 assert_eq!(
@@ -2335,25 +2603,12 @@ mod storage_fault_tests {
                     "{id}"
                 );
             }
-            let summary = store
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[],
-                )
-                .await?
-                .summary
-                .unwrap();
+            let summary = store.read_performance_statistics().await?.summary;
             assert_eq!(summary.len(), 1);
             assert_eq!(summary[0].requested_service_tier, None);
             assert_eq!(summary[0].sample_count, 2);
             assert_eq!(summary[0].completion_tokens, 35);
-            assert_eq!(
-                store.session_cost_rollups().await?[0].estimated_costs[0].amount,
-                4.5
-            );
+            assert_legacy_costs_not_reclassified(&store, 4.5).await?;
             assert_eq!(log_snapshot(temp.path()).await?, logs);
             store.close().await?;
         }
@@ -2419,18 +2674,7 @@ mod storage_fault_tests {
 
         for _ in 0..2 {
             let store = CallsStore::prepare(&path).await?;
-            let rollup = &store.session_cost_rollups().await?[0];
-            assert!(rollup.has_incomplete_usage);
-            assert!(rollup.has_unpriced_usage);
-            assert_eq!(
-                rollup
-                    .estimated_costs
-                    .iter()
-                    .map(|cost| (cost.currency.as_str(), cost.amount))
-                    .collect::<Vec<_>>(),
-                [("EUR", 2.0), ("USD", 4.5)],
-            );
-            assert_eq!(rollup.purpose_costs.len(), 2);
+            assert_legacy_costs_not_reclassified(&store, 4.5).await?;
             assert!(store.legacy_session_costs("child", 0).await?.is_empty());
             store.close().await?;
         }
@@ -2445,7 +2689,7 @@ mod storage_fault_tests {
             has_incomplete_usage: false,
             purpose_costs: vec![PurposeUsageProjection {
                 purpose: Some("turn".into()),
-                estimated_costs: vec![RuntimeCostAmount {
+                estimated_costs: vec![LegacyCostAmount {
                     currency: "USD".into(),
                     amount: 8.0,
                 }],
@@ -2460,11 +2704,16 @@ mod storage_fault_tests {
         let rollup = &store.session_cost_rollups().await?[0];
         assert_eq!(
             rollup
-                .estimated_costs
+                .costs
+                .standard
+                .amounts
                 .iter()
-                .map(|cost| (cost.currency.as_str(), cost.amount))
+                .map(|cost| (
+                    cost.currency.as_str(),
+                    cost.known_amount.normalize().to_string()
+                ))
                 .collect::<Vec<_>>(),
-            [("EUR", 2.0), ("USD", 12.5)],
+            [("USD", "8".into())],
         );
         store.close().await?;
         Ok(())
@@ -2649,56 +2898,26 @@ mod storage_fault_tests {
         let mut next = record;
         next.root_thread_id = Some(next.thread_id.clone());
         next.call_id = "new-sample".into();
-        let tx = store.writer.db.begin().await?;
-        apply_billing(
-            &tx,
-            &PreparedRecord::new(next)?,
-            #[cfg(feature = "benchmarks")]
-            &store.writer.observation,
+        let mut processed = store.subscribe_processed_ticket();
+        let ticket = store.admit_billing_record(next)?;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            processed.wait_for(|done| *done >= ticket),
         )
-        .await?;
-        tx.commit().await?;
+        .await??;
         assert_eq!(
-            store
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
-                .await?
-                .summary
-                .expect("performance summary requested")[0]
-                .sample_count,
+            store.read_performance_statistics().await?.summary[0].sample_count,
             1
         );
-        assert_eq!(
-            store.session_cost_rollups().await?[0].estimated_costs[0].amount,
-            3.0
-        );
+        assert_legacy_costs_not_reclassified(&store, 3.0).await?;
         store.stop_best_effort();
         let reopened = CallsStore::open(&path).await?;
         assert!(!reopened.statistics_gap());
         assert_eq!(
-            reopened
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
-                .await?
-                .summary
-                .expect("performance summary requested")[0]
-                .sample_count,
+            reopened.read_performance_statistics().await?.summary[0].sample_count,
             1
         );
-        assert_eq!(
-            reopened.session_cost_rollups().await?[0].estimated_costs[0].amount,
-            3.0
-        );
+        assert_legacy_costs_not_reclassified(&reopened, 3.0).await?;
         reopened.stop_best_effort();
         Ok(())
     }
@@ -2739,7 +2958,7 @@ mod storage_fault_tests {
         assert!(usage.cache.incomplete);
         assert!(usage.diagnostics.legacy_unknown);
         assert!(usage.diagnostics.legacy_incomplete);
-        assert!(usage.pricing.incomplete);
+        assert!(usage.pricing.standard.incomplete && usage.pricing.actual.incomplete);
         assert_eq!(
             usage.diagnostics.incomplete_calls, 0,
             "legacy flags do not prove per-call diagnostic counts"
@@ -2748,10 +2967,7 @@ mod storage_fault_tests {
             usage.cache.sample_count, 0,
             "legacy totals do not prove cache sample counts"
         );
-        assert_eq!(
-            store.session_cost_rollups().await?[0].estimated_costs[0].amount,
-            4.0
-        );
+        assert_legacy_costs_not_reclassified(&store, 4.0).await?;
         // 旧结构的调用只进入原始日志；它没有当前口径的计时事实，因此不产生速度样本。
         assert!(store.recent_performance_samples(100).await?.is_empty());
         let rows = store
@@ -2895,10 +3111,7 @@ mod storage_fault_tests {
         db.close().await?;
         for _ in 0..2 {
             let store = CallsStore::prepare(&path).await?;
-            assert_eq!(
-                store.session_cost_rollups().await?[0].estimated_costs[0].amount,
-                3.5
-            );
+            assert_legacy_costs_not_reclassified(&store, 3.5).await?;
             assert_eq!(
                 store
                     .writer

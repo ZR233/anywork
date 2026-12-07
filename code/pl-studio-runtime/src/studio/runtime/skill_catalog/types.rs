@@ -12,7 +12,7 @@ use pl_tool::skill::{
     SkillSummary,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, watch};
 
 use super::system;
 
@@ -20,7 +20,7 @@ use super::system;
 #[derive(Clone)]
 pub struct SkillCatalogRuntime {
     pub(super) command_lock: Arc<Mutex<()>>,
-    pub(super) states: Arc<RwLock<BTreeMap<String, SkillsStateSnapshot>>>,
+    pub(super) states: Arc<RwLock<BTreeMap<String, WorkspaceSkills>>>,
     pub(super) events: Option<crate::ProductEventBus>,
     pub(super) system_skills_dir: Option<Arc<PathBuf>>,
     pub(super) registry: SkillRegistry,
@@ -28,6 +28,11 @@ pub struct SkillCatalogRuntime {
     pub(super) local_executor:
         std::result::Result<pl_remote_helper::Executor, pl_remote_helper::ExecutionError>,
     _provider_registrations: Vec<Arc<SkillProviderRegistration>>,
+}
+
+pub(super) struct WorkspaceSkills {
+    pub(super) snapshot: SkillsStateSnapshot,
+    pub(super) tool_updates: Option<watch::Sender<u64>>,
 }
 
 /// 某 Project 已发布且可被未来 Turn 冻结的 catalog。
@@ -61,6 +66,23 @@ impl SkillsStateSnapshot {
 }
 
 impl SkillCatalogRuntime {
+    pub(in crate::studio::runtime) async fn subscribe_tool_catalog(
+        &self,
+        workspace_id: &str,
+    ) -> watch::Receiver<u64> {
+        self.states
+            .write()
+            .await
+            .entry(workspace_id.to_owned())
+            .or_insert_with(|| WorkspaceSkills {
+                snapshot: empty_snapshot(workspace_id),
+                tool_updates: None,
+            })
+            .tool_updates
+            .get_or_insert_with(|| watch::Sender::new(0))
+            .subscribe()
+    }
+
     /// Creates the Studio catalog owner with its product-owned system Skills directory.
     pub(in crate::studio) fn new(
         events: crate::ProductEventBus,

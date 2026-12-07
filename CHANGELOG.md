@@ -22,6 +22,140 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.79.0](https://github.com/ZR233/anywork/compare/v6.78.0...v6.79.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** 资源引用统一为 resourceId、bytes 和 mediaType，运行态不再读取旧 SHA 地址。显式存储维护自动升级 History、Current、附件目录与 ACP 回执，并保留原始文件和备份。
+
+### Features
+
+* **studio:** 为 ACP 会话复用宿主 MCP 与程序工具能力 ([#785](https://github.com/ZR233/anywork/issues/785)) ([56e53b5](https://github.com/ZR233/anywork/commit/56e53b5361697b0a700aabae8c1272ca636a2cfd))
+
+
+### Bug Fixes
+
+* **studio:** 修复锁定工作树阻塞会话永久删除 ([#786](https://github.com/ZR233/anywork/issues/786)) ([fb90aa0](https://github.com/ZR233/anywork/commit/fb90aa061ad1622f2732aeeac21841f681db37f7))
+* **studio:** 对齐 Native 工具卡片与实际回执 ([#789](https://github.com/ZR233/anywork/issues/789)) ([6f566d0](https://github.com/ZR233/anywork/commit/6f566d036645af4df2d2d3242c801cf483dbe541))
+* **studio:** 统一 UUIDv7 资源引用与读取授权 ([#792](https://github.com/ZR233/anywork/issues/792)) ([42af404](https://github.com/ZR233/anywork/commit/42af404d9af1f8541a7fa937b138c0ebb0fa43b5))
+
+
+### Refactoring
+
+* **studio:** 收敛工作流命令并完成运行时重构验收 ([#793](https://github.com/ZR233/anywork/issues/793)) ([c1d2987](https://github.com/ZR233/anywork/commit/c1d2987ac7bb49d45dda095f4cc5becb3d8bd6e6))
+* **studio:** 缩小桌面启动切面并移除混合广播 ([#787](https://github.com/ZR233/anywork/issues/787)) ([2160b42](https://github.com/ZR233/anywork/commit/2160b42ff7b352cc789450a7fc6bea4a35eba20a))
+
+## [6.78.0](https://github.com/ZR233/anywork/compare/v6.77.0...v6.78.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** 统一历史事件为 Schema 28 与资源引用存储 ([#783](https://github.com/ZR233/anywork/issues/783))
+
+### Features
+
+* **studio:** 费用直出金额、统计三分页与账号零跳动刷新 ([#780](https://github.com/ZR233/anywork/issues/780)) ([14eeaa2](https://github.com/ZR233/anywork/commit/14eeaa25e295d368468d3b4c577710d42d530580))
+
+
+### Bug Fixes
+
+* **agent-runtime:** unify native and acp prompts and tune delegation ([#784](https://github.com/ZR233/anywork/issues/784)) ([e8d15ab](https://github.com/ZR233/anywork/commit/e8d15ab53cb8576c036540c312e29a585d774428))
+* **statistics:** 补全 AGY ACP 调用词元统计 ([#777](https://github.com/ZR233/anywork/issues/777)) ([b525e03](https://github.com/ZR233/anywork/commit/b525e03f7014401940e8149c2b25564fe28b6328))
+
+
+### Refactoring
+
+* **observation:** 从原所有者读取持久化与低频资源状态 ([#781](https://github.com/ZR233/anywork/issues/781)) ([689d0b8](https://github.com/ZR233/anywork/commit/689d0b8e8bd0aeab9a5f7aeaeb378644a1ffbd96))
+* **observation:** 按线程的实际依赖更新展示状态 ([#779](https://github.com/ZR233/anywork/issues/779)) ([f186f1b](https://github.com/ZR233/anywork/commit/f186f1ba163bd3c8318aa9e7ed8297932774e9d8))
+* **studio:** 从实际资源观察工具目录依赖 ([#776](https://github.com/ZR233/anywork/issues/776)) ([cab1905](https://github.com/ZR233/anywork/commit/cab1905699d9d66468fb27fc9f4d5969f4199901))
+* **studio:** 统一历史事件为 Schema 28 与资源引用存储 ([#783](https://github.com/ZR233/anywork/issues/783)) ([caba7f9](https://github.com/ZR233/anywork/commit/caba7f94debbe366437c0a223335457d39159a83))
+
+## [6.77.0](https://github.com/ZR233/anywork/compare/v6.76.0...v6.77.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **statistics:** 智能体统计快照增加已提交修订、Native 推理次数和缓存累计字段。严格解析统计快照的 HTTP 客户端须同步更新。
+* **statistics:** 按需查询会话费用并移除全局展示副本 ([#772](https://github.com/ZR233/anywork/issues/772))
+* **tools:** 工具列表只返回概要，完整声明通过详情读取。脚本错误回执与参数值采用统一结构，关闭子代理必须提供评价或显式免评。
+* **timeline:** 按需读取历史时间线成员详情 ([#756](https://github.com/ZR233/anywork/issues/756))
+
+### Bug Fixes
+
+* **tools:** 统一工具契约并在关闭子代理时记录评价 ([#760](https://github.com/ZR233/anywork/issues/760)) ([c194554](https://github.com/ZR233/anywork/commit/c1945547e7bf0ee86e72ca80978a036e768dbec9))
+
+
+### Performance
+
+* **timeline:** 按需读取历史时间线成员详情 ([#756](https://github.com/ZR233/anywork/issues/756)) ([e988e63](https://github.com/ZR233/anywork/commit/e988e63e370908644834ff0c5ac7c05bb65e28bb))
+
+
+### Refactoring
+
+* **config:** 按需读取设置与模型目录 ([#774](https://github.com/ZR233/anywork/issues/774)) ([c4009a4](https://github.com/ZR233/anywork/commit/c4009a4497967c2d810c8a355a7d56135529e25e))
+* **operations:** 收敛 ACP 任务收束与机器人凭据结算 ([#758](https://github.com/ZR233/anywork/issues/758)) ([e96da0b](https://github.com/ZR233/anywork/commit/e96da0b81d7ec94c626f402d3fd4a8667db98382))
+* **projection:** 收敛统计装配与目录变更发布 ([#761](https://github.com/ZR233/anywork/issues/761)) ([1fe7034](https://github.com/ZR233/anywork/commit/1fe70343c4a1b7bced7ab68dd2336041dcbff3c2))
+* **statistics:** 增量维护智能体与会话统计 ([#775](https://github.com/ZR233/anywork/issues/775)) ([3550737](https://github.com/ZR233/anywork/commit/3550737153705c3ac1420dda97a08450b7fbdebf))
+* **statistics:** 按需查询会话费用并移除全局展示副本 ([#772](https://github.com/ZR233/anywork/issues/772)) ([9313e08](https://github.com/ZR233/anywork/commit/9313e0809561cac28f87dfca377aabb66b1e6c5e))
+* **studio:** 精简会话导航、上下文和费用呈现 ([#765](https://github.com/ZR233/anywork/issues/765)) ([9f25623](https://github.com/ZR233/anywork/commit/9f25623ea831f561a37b972f0c034438e52da7c2))
+
+## [6.76.0](https://github.com/ZR233/anywork/compare/v6.75.0...v6.76.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **billing:** 统一标准费用与实际费用双维计费，重构模型费率、统计账本及 GUI 布局 ([#753](https://github.com/ZR233/anywork/issues/753))
+* **studio:** 收敛工作区工具装配、关闭流程与历史读取 ([#751](https://github.com/ZR233/anywork/issues/751))
+
+### Features
+
+* **lua:** 支持 run_code 具名原始参数、可空投影与子工具独立回执 ([#752](https://github.com/ZR233/anywork/issues/752)) ([89c7c2a](https://github.com/ZR233/anywork/commit/89c7c2a42db332e8e46a740941e8d82f3b8da0e2))
+* **studio:** 统一飞书会话工具对 ACP 的运行时分发并支持 ACP 执行中停止并发送 ([#757](https://github.com/ZR233/anywork/issues/757)) ([3e7c62d](https://github.com/ZR233/anywork/commit/3e7c62dfa2c3bc0e159c9f8d2748006343b1d013))
+
+
+### Refactoring
+
+* **billing:** 统一标准费用与实际费用双维计费，重构模型费率、统计账本及 GUI 布局 ([#753](https://github.com/ZR233/anywork/issues/753)) ([4a2705c](https://github.com/ZR233/anywork/commit/4a2705cb63445f5ac9d5458815db20d4d2e0dca6))
+* **config:** 统一配置文档提交与观察 ([#755](https://github.com/ZR233/anywork/issues/755)) ([e49b656](https://github.com/ZR233/anywork/commit/e49b6566fe3ed4a8cf1f007c49d42ae5909a9ecd))
+* **conversation:** 收敛 Current、History 与时间线管线 ([#749](https://github.com/ZR233/anywork/issues/749)) ([dcf6948](https://github.com/ZR233/anywork/commit/dcf6948ddc8c160dfefff9dc7465dc9ea9e5d0df))
+* **plan:** 自主规划与按需用户确认 ([#748](https://github.com/ZR233/anywork/issues/748)) ([d144ead](https://github.com/ZR233/anywork/commit/d144eadddf6316bb930f8347296f72045d6ffe26))
+* **studio:** 收敛工作区工具装配、关闭流程与历史读取 ([#751](https://github.com/ZR233/anywork/issues/751)) ([fcf0b48](https://github.com/ZR233/anywork/commit/fcf0b488fc13dab577e5588fd7d82fb94b592060))
+
+## [6.75.0](https://github.com/ZR233/anywork/compare/v6.74.0...v6.75.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* **statistics:** 显示自托管 AGY 的模型汇总和调用记录 ([#741](https://github.com/ZR233/anywork/issues/741)) ([655ac8a](https://github.com/ZR233/anywork/commit/655ac8ae8afb526c98eebc17b1f7ad2881c4edae))
+* **studio:** 在首发和删除时交接活动草稿 ([#744](https://github.com/ZR233/anywork/issues/744)) ([5feff62](https://github.com/ZR233/anywork/commit/5feff6293f4c8e2dbeec342b15fadd5c8a835e2b))
+
+
+### Refactoring
+
+* **lifecycle:** 统一后台任务的取消与真实 Join ([#745](https://github.com/ZR233/anywork/issues/745)) ([87f3b85](https://github.com/ZR233/anywork/commit/87f3b85957d83d53da6d21954552da70d2e211f9))
+* **studio:** 建立 Runtime 源码基线并清理失效路径 ([#738](https://github.com/ZR233/anywork/issues/738)) ([7f5de37](https://github.com/ZR233/anywork/commit/7f5de37ceb17224ff72811e8d4f294b7c4406cf1))
+* **studio:** 统一 Native 和 ACP 会话生命周期 ([#746](https://github.com/ZR233/anywork/issues/746)) ([d0e6f2c](https://github.com/ZR233/anywork/commit/d0e6f2cbaa155202de901caa9749350d41200a88))
+* **studio:** 隔离旧格式迁移与当前存储读写 ([#742](https://github.com/ZR233/anywork/issues/742)) ([310ce73](https://github.com/ZR233/anywork/commit/310ce732654b1e0bd393ea9919c61416931881ab))
+
+## [6.74.0](https://github.com/ZR233/anywork/compare/v6.73.0...v6.74.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** 统一新会话草稿与首次输入 ([#714](https://github.com/ZR233/anywork/issues/714))
+
+### Features
+
+* **studio:** 优化向用户提问组件及界面内容选中与复制体验 ([#725](https://github.com/ZR233/anywork/issues/725)) ([976654b](https://github.com/ZR233/anywork/commit/976654bd9a5c862b944ab5a1d0b90b5df4abb541))
+* **studio:** 接入 MiniMax API 和 M Plan ([#723](https://github.com/ZR233/anywork/issues/723)) ([eef2314](https://github.com/ZR233/anywork/commit/eef231488d3a0cbb1539f4649e588a48e240d016))
+* **studio:** 统一 ACP 与普通会话展开条目并迁移 run_code 原生代码块 ([#724](https://github.com/ZR233/anywork/issues/724)) ([27ae936](https://github.com/ZR233/anywork/commit/27ae936fb5ef5d2a84719abc2c63116321f0f028))
+
+
+### Refactoring
+
+* **studio:** 统一新会话草稿与首次输入 ([#714](https://github.com/ZR233/anywork/issues/714)) ([3c9d1a2](https://github.com/ZR233/anywork/commit/3c9d1a286395bb82506765c7e69b77b26ed7d538))
+
 ## [6.73.0](https://github.com/ZR233/anywork/compare/v6.72.0...v6.73.0) (2026-12-04)
 
 

@@ -28,13 +28,13 @@ pub use manifest::{
 };
 use queue::{BoundedExportQueue, ExportCommand, FinalizeWriterOutcome};
 pub use types::{
-    BuildInfoV3, ChatItemHeaderExportV3, CompletionCursorV3, ConfigInputEntryV3, EventBodyV3,
-    EventSourceV3, EventV3, ExecutionErrorStage, ExecutionErrorV3, ExecutionLifecycleExportV3,
-    ExecutionOutcome, ExportSchemaV3, ExportedBlobV3, ExportedContentV3,
-    ExportedHistoryEventHeaderV3, ModelUsageExportV3, RESULT_SCHEMA_VERSION, ResultOutcome,
-    ResultV3, RunExportOptions, RunExportReport, RunInvocationV3, RunManifestV3, SealedMemberCutV3,
-    SkillSearchManifestV3, ThreadUsageExportV3, TimingReportV3, TraceSummaryV3, UsageCoverage,
-    UsageExportV3, UsageKnownTotalsV3, UsageMetricKey, UsageTotalsV3, format_utc_rfc3339,
+    BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
+    EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
+    ExecutionOutcome, ExportSchemaV4, ExportedBlobV4, ExportedContentV4,
+    ExportedHistoryEventHeaderV4, ModelUsageExportV4, RESULT_SCHEMA_VERSION, ResultOutcome,
+    ResultV4, RunExportOptions, RunExportReport, RunInvocationV4, RunManifestV4, SealedMemberCutV4,
+    SkillSearchManifestV4, ThreadUsageExportV4, TimingReportV4, TraceSummaryV4, UsageCoverage,
+    UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4, format_utc_rfc3339,
 };
 use worker::{
     MemberFinalCut, MemberSnapshot, SharedMemberState, await_finalize_with_budget,
@@ -72,6 +72,7 @@ pub struct NewMemberRegistration {
     pub spawn_tool_call_id: Option<String>,
     pub initial_effect_seq: u64,
     pub history: HistoryReader,
+    pub resources: crate::resource_store::FileResourceStore,
 }
 
 /// Immutable terminal state captured from a retiring `ProjectionWorker`.
@@ -91,7 +92,7 @@ pub(in crate::studio) struct RunExportCoordinator {
     run_id: String,
     started_at: String,
     output_dir: PathBuf,
-    manifest: RunManifestV3,
+    manifest: RunManifestV4,
     manifest_sha256: String,
     queue: Arc<BoundedExportQueue>,
     shared_members: Arc<Mutex<SharedMemberState>>,
@@ -169,7 +170,7 @@ impl RunExporter {
     }
 
     /// Returns the written startup manifest (`run.json`).
-    pub fn manifest(&self) -> &RunManifestV3 {
+    pub fn manifest(&self) -> &RunManifestV4 {
         &self.inner.manifest
     }
 
@@ -200,7 +201,7 @@ impl RunExporter {
     }
 
     /// Atomically writes `result.json` into `<output-dir>/result.json`.
-    pub fn write_result(&self, result: &ResultV3) -> Result<()> {
+    pub fn write_result(&self, result: &ResultV4) -> Result<()> {
         write_result_atomic(&self.inner.output_dir, result)
     }
 }
@@ -271,7 +272,7 @@ impl RunExportCoordinator {
         {
             Ok(position) => position,
             Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV3::export(
+                self.queue.fail_permanently(ExecutionErrorV4::export(
                     "historyCaptureFailed",
                     format!(
                         "failed to capture initial History position for thread {}: {error}",
@@ -297,7 +298,7 @@ impl RunExportCoordinator {
                     && existing.spawn_tool_call_id == reg.spawn_tool_call_id
                     && existing.initial_history_seq <= initial_history_seq;
                 if !matches {
-                    self.queue.fail_permanently(ExecutionErrorV3::export(
+                    self.queue.fail_permanently(ExecutionErrorV4::export(
                         "memberIdentityConflict",
                         format!(
                             "conflicting member registration for thread {}",
@@ -344,6 +345,7 @@ impl RunExportCoordinator {
             initial_history_cut: initial_history_cut.clone(),
             initial_history_seq,
             history: reg.history,
+            resources: reg.resources,
         };
         let metadata_bytes = match &cmd {
             ExportCommand::AgentRegistered {
@@ -389,7 +391,7 @@ impl RunExportCoordinator {
         let report = match catalog.discovery_report() {
             Ok(report) => report,
             Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV3::export(
+                self.queue.fail_permanently(ExecutionErrorV4::export(
                     "skillsDiscoveryReportFailed",
                     format!("failed to extract frozen skill discovery provenance: {error}"),
                 ));
@@ -403,7 +405,7 @@ impl RunExportCoordinator {
                 .saturating_add(thread_id.len())
                 .saturating_add(std::mem::size_of::<ExportCommand>()),
             Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV3::export(
+                self.queue.fail_permanently(ExecutionErrorV4::export(
                     "skillsDiscoveryReportFailed",
                     error.to_string(),
                 ));
@@ -460,14 +462,14 @@ impl RunExportCoordinator {
                 return;
             }
         }
-        let lifecycle: Arc<[ExecutionLifecycleExportV3]> = match events
+        let lifecycle: Arc<[ExecutionLifecycleExportV4]> = match events
             .iter()
-            .filter_map(|event| ExecutionLifecycleExportV3::from_history_event(event).transpose())
+            .filter_map(|event| ExecutionLifecycleExportV4::from_history_event(event).transpose())
             .collect::<std::result::Result<Vec<_>, _>>()
         {
             Ok(facts) => facts.into(),
             Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV3::export(
+                self.queue.fail_permanently(ExecutionErrorV4::export(
                     "lifecycleExportFailed",
                     format!(
                         "failed to decode History lifecycle export for thread {thread_id}: {error}"
@@ -479,7 +481,7 @@ impl RunExportCoordinator {
         let lifecycle_bytes = match serde_json::to_vec(&lifecycle) {
             Ok(bytes) => bytes.len(),
             Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV3::export(
+                self.queue.fail_permanently(ExecutionErrorV4::export(
                     "lifecycleExportFailed",
                     format!(
                         "failed to encode History lifecycle export for thread {thread_id}: {error}"
@@ -503,7 +505,7 @@ impl RunExportCoordinator {
                     return;
                 }
                 drop(guard);
-                self.queue.fail_permanently(ExecutionErrorV3::export("effectRedeliveryConflict", format!(
+                self.queue.fail_permanently(ExecutionErrorV4::export("effectRedeliveryConflict", format!(
                         "conflicting lifecycle redelivery for thread {thread_id} at effect_seq {effect_seq}"
                     )));
                 return;
@@ -513,7 +515,7 @@ impl RunExportCoordinator {
         let (history_cut, history_seq) = match history.capture_position().await {
             Ok(position) => position,
             Err(error) => {
-                self.queue.fail_permanently(ExecutionErrorV3::export(
+                self.queue.fail_permanently(ExecutionErrorV4::export(
                     "historyCaptureFailed",
                     format!(
                         "failed to capture live History position for thread {thread_id}: {error}"
@@ -623,7 +625,7 @@ impl RunExportCoordinator {
             tokio::select! {
                 () = cancel.cancelled() => {}
                 () = tokio::time::sleep_until(deadline) => {
-                    queue.close_admission(ExecutionErrorV3::export("exportShutdownDeadline", "shared shutdown deadline expired while exporter queue had pending backpressure"));
+                    queue.close_admission(ExecutionErrorV4::export("exportShutdownDeadline", "shared shutdown deadline expired while exporter queue had pending backpressure"));
                 }
             }
         });
@@ -644,7 +646,7 @@ impl RunExportCoordinator {
 
     /// Closes admission if producer drain itself failed/timed out so no dangling awaits remain.
     pub fn close_admission_on_producer_timeout(&self) {
-        self.queue.close_admission(ExecutionErrorV3::export(
+        self.queue.close_admission(ExecutionErrorV4::export(
             "producerDrainIncomplete",
             "producer drain did not acknowledge before export finalization",
         ));

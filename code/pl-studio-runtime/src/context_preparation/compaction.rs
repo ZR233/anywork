@@ -467,6 +467,18 @@ impl CompactionCall {
     }
 }
 
+pub(crate) fn replay_model_key(
+    snapshot: &any_agent::thread::ThreadSnapshot,
+) -> Option<pl_model::config::AccountModelKey> {
+    let records = &snapshot.context.records;
+    let summary = active_text_summary(records, &snapshot.extensions);
+    let binding = ThreadModel::latest_replay_binding(records, summary.as_ref()).ok()??;
+    Some(pl_model::config::AccountModelKey {
+        account_id: binding.account_id,
+        model_id: binding.model_id,
+    })
+}
+
 fn active_text_summary(
     records: &[any_agent::context::ContextRecord],
     extensions: &BTreeMap<String, ExtensionRecord>,
@@ -617,7 +629,7 @@ pub(crate) struct CompactionReceipt {
 
 impl CompactionReceipt {
     /// v5 is a context outcome. Its costs are owned by the original settlement effects.
-    pub(crate) const VERSION: u32 = 5;
+    pub(crate) const VERSION: u32 = 6;
 
     pub(crate) fn into_payload(
         self,

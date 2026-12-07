@@ -1,7 +1,5 @@
 use super::io::UpdateInstaller;
 use super::*;
-use crate::studio::{StudioStore, storage::write_behind::ThreadWriteBehindWriter};
-use crate::{StudioProductEventKind, StudioProductTopic};
 use pl_studio_update::{StudioUpdateAsset, StudioUpdateError};
 use std::{
     collections::VecDeque,
@@ -196,11 +194,8 @@ async fn fixture(
         path,
         installer: Arc::default(),
     });
-    let owner = StudioUpdateRuntime::with_publisher(
-        Arc::new(|_| {}),
-        io.clone(),
-        StudioUpdateStateSnapshot::idle(unix_seconds()),
-    );
+    let owner =
+        StudioUpdateRuntime::with_io(io.clone(), StudioUpdateStateSnapshot::idle(unix_seconds()));
     Ok((temp, owner, io))
 }
 async fn settle(owner: &StudioUpdateRuntime, io: &TestIo, calls: usize) {
@@ -475,33 +470,23 @@ async fn updater_selecting_retained_ready_cancels_new_candidate_and_preserves_ta
 #[tokio::test]
 async fn updater_topics_fan_out_committed_state_and_late_reads_share_the_same_revision()
 -> Result<()> {
-    let (temp, mut owner, _io) = fixture(vec![available("2.0.0")], vec![]).await?;
-    let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let writer = ThreadWriteBehindWriter::new(store.clone());
-    let events = crate::ProductEventBus::new(store, writer);
-    let publisher = events.clone();
-    owner.events = Arc::new(move |state| {
-        publisher.emit_updater_state(state);
-    });
-    let mut first = events.subscribe_topic(&StudioProductTopic::Updater);
-    let mut second = events.subscribe_topic(&StudioProductTopic::Updater);
+    let (_temp, owner, _io) = fixture(vec![available("2.0.0")], vec![]).await?;
+    let mut first = owner.subscribe();
+    let mut second = owner.subscribe();
     owner
         .check_cancellable(&StudioUpdateCancellation::new())
         .await?;
-    let mut last = None;
-    while let Ok(event) = first.try_recv() {
-        let other = second.try_recv()?;
-        assert_eq!(event.sequence, other.sequence);
-        if let StudioProductEventKind::UpdaterStateChanged(state) = event.kind {
-            last = Some(state);
-        }
-    }
-    assert_eq!(last.unwrap(), owner.read().await);
+    assert!(first.has_changed()?);
+    assert!(second.has_changed()?);
+    let revision = owner.read().await.revision();
+    assert_eq!(*first.borrow_and_update(), revision);
+    assert_eq!(*second.borrow_and_update(), revision);
     drop(first);
     owner
         .check_cancellable(&StudioUpdateCancellation::new())
         .await?;
-    assert!(second.try_recv().is_ok());
+    assert!(second.has_changed()?);
+    assert_eq!(*second.borrow_and_update(), owner.read().await.revision());
     Ok(())
 }
 

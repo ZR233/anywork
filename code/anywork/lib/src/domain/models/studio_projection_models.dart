@@ -56,7 +56,6 @@ abstract class HeaderView with _$HeaderView {
     required List<StudioAgentView> agents,
     required String? selectedThreadId,
     required ThreadRuntimeView runtime,
-    required SessionCostView? sessionCost,
     required List<PendingInteraction> pendingInteractions,
   }) = _HeaderView;
 
@@ -78,7 +77,6 @@ abstract class HeaderView with _$HeaderView {
       agents: state.selectedAgents,
       selectedThreadId: state.selectedThreadId,
       runtime: state.runtime,
-      sessionCost: state.selectedSessionCost,
       pendingInteractions: state.pendingInteractions,
     );
   }

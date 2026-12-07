@@ -1,5 +1,7 @@
 use super::*;
-use any_agent::model::{ActiveModelProgress, AggregateChannel, ObservedPartIdentity};
+use any_agent::model::{
+    ActiveModelProgress, AggregateChannel, ModelProgress, ObservedPartIdentity,
+};
 use any_agent::thread::{
     ActiveExecution,
     interactions::{InteractionRecord, InteractionRequest},
@@ -42,83 +44,30 @@ fn running_state(text: &str) -> ThreadSnapshot {
 }
 
 #[test]
-fn admitted_activity_excludes_completed_text_and_survives_missing_progress_window() {
-    let mut state = running_state("TEXT_A");
-    let generation = state
-        .model_progress
-        .as_ref()
-        .unwrap()
-        .progress
-        .observation()
-        .generation;
-    let reasoning = ObservedPart::new(ObservedPartIdentity::Aggregate {
-        channel: AggregateChannel::Reasoning,
-    });
-    let (id, _, shape) = super::super::observation_parts::observation_preview(
-        "attempt",
-        generation,
-        &reasoning,
-        &crate::ThreadContentLifecycle::streaming(),
-    )
-    .unwrap();
-    let item = crate::ExecutionItem::new(
-        id,
-        crate::ItemStamp {
-            thread_id: std::borrow::Cow::Borrowed("thread"),
-            turn_id: std::borrow::Cow::Borrowed("turn"),
-            ordinal: 1,
-            revision: 1,
-            created_at: 10,
-            updated_at: 10,
-        },
-        shape,
-    );
-    let mut atom = crate::studio::runtime::chat_item::atom(&item);
-    atom.attempt_id = Some("attempt".into());
-    let thinking = project_activity_using(
-        "thread",
-        &state,
-        None,
-        Some(&AdmittedActivity::new(&state, &[atom], &[])),
-    )
-    .unwrap();
-    assert_eq!(thinking.kind, ThreadActivityKind::Thinking);
-    assert!(!thinking.summary.contains("TEXT_A"));
-    assert_eq!(thinking.summary, "");
+fn production_activity_uses_only_current_attempt_progress_and_replacement_content() {
+    let mut state = running_state("old response");
+    let original = project_activity("thread", &state, None).unwrap();
+    assert_eq!(original.kind, ThreadActivityKind::Responding);
+    assert_eq!(original.summary, "old response");
 
-    let response = &state.model_progress.as_ref().unwrap().progress.parts()[0];
-    let (id, _, shape) = super::super::observation_parts::observation_preview(
-        "attempt",
-        generation,
-        response,
-        &crate::ThreadContentLifecycle::streaming(),
-    )
-    .unwrap();
-    let item = crate::ExecutionItem::new(
-        id,
-        crate::ItemStamp {
-            thread_id: std::borrow::Cow::Borrowed("thread"),
-            turn_id: std::borrow::Cow::Borrowed("turn"),
-            ordinal: 2,
-            revision: 1,
-            created_at: 11,
-            updated_at: 11,
-        },
-        shape,
+    let current = state.model_progress.as_mut().unwrap();
+    current.progress = ModelProgress::new(
+        1,
+        vec![
+            ObservedPart::new(ObservedPartIdentity::Aggregate {
+                channel: AggregateChannel::Reasoning,
+            })
+            .appended("current reasoning"),
+        ],
     );
-    let mut atom = crate::studio::runtime::chat_item::atom(&item);
-    atom.attempt_id = Some("attempt".into());
-    state.model_progress = None;
-    let responding = project_activity_using(
-        "thread",
-        &state,
-        Some(&thinking),
-        Some(&AdmittedActivity::new(&state, &[atom], &[])),
-    )
-    .unwrap();
-    assert_eq!(responding.kind, ThreadActivityKind::Responding);
-    assert_eq!(responding.summary, "");
-    assert_eq!(responding.thinking_summary, None);
+    let replacement = project_activity("thread", &state, Some(&original)).unwrap();
+    assert_eq!(replacement.kind, ThreadActivityKind::Thinking);
+    assert_eq!(replacement.summary, "current reasoning");
+
+    state.model_progress.as_mut().unwrap().attempt_id = "retired".into();
+    let without_progress = project_activity("thread", &state, Some(&replacement)).unwrap();
+    assert!(without_progress.summary.is_empty());
+    assert_eq!(without_progress.attempt_id.as_deref(), Some("attempt"));
 }
 
 #[test]

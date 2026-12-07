@@ -451,17 +451,48 @@ final class _ObservedFeed implements ConversationFeedHandle {
   Future<TimelinePatch> loadOlder({required String cursor, int limit = 50}) =>
       native.loadOlder(cursor: cursor, limit: limit);
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
-  }) => native.loadWorkGroupMembers(afterSeq: afterSeq, beforeSeq: beforeSeq);
+    String? cursor,
+    int limit = 32,
+  }) => native.loadWorkGroupMembers(
+    afterSeq: afterSeq,
+    beforeSeq: beforeSeq,
+    cursor: cursor,
+    limit: limit,
+  );
   @override
-  Future<BodyWindow> readBodyWindow({
-    required BodyRef reference,
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) async {
+    if (owner._retired) throw const ClientResourceClosed();
+    final detail = await native.readWorkMemberDetail(
+      reference: reference,
+      cursor: cursor,
+    );
+    if (owner._retired) throw const ClientResourceClosed();
+    return detail;
+  }
+
+  @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) async {
+    if (owner._retired) throw const ClientResourceClosed();
+    final item = await native.readBoundaryDetail(eventId: eventId);
+    if (owner._retired) throw const ClientResourceClosed();
+    return item;
+  }
+
+  @override
+  Future<ResourceWindow> readResourceWindow({
+    required String threadId,
+    required String resourceId,
     required int offset,
     required int maxBytes,
-  }) => native.readBodyWindow(
-    reference: reference,
+  }) => native.readResourceWindow(
+    threadId: threadId,
+    resourceId: resourceId,
     offset: offset,
     maxBytes: maxBytes,
   );

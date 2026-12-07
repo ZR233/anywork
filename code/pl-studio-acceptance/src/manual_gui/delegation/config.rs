@@ -3,13 +3,16 @@
 use super::super::*;
 use pl_model::config::{AgentRoleId, ModelRouteConfig};
 use pl_model::model::{
-    ModelParameter, ModelPricing, ParameterWire, TokenPriceTier, WireAssignment,
+    Currency, Decimal, ModelParameter, ModelPricing, ParameterWire, TariffSource, TariffSourceKind,
+    TokenPriceTier, WireAssignment,
 };
 use pl_provider_fixture::delegation::{OTHER_MODEL, SHARED_MODEL};
 use pl_studio_runtime::config::{
     AcpDefinitionsSnapshot, ConfigPaths, UserAgentProfile, save_user_agent_profile,
 };
-use pl_studio_runtime::{AgentBinding, BillingKind, DelegationSettings, NativeAgentConfig};
+use pl_studio_runtime::{
+    AgentBinding, BillingPolicy, DelegationSettings, NativeAgentConfig, OveragePolicy,
+};
 
 pub(super) fn write(home: &Path, ready: &FixtureReady) -> Result<()> {
     let mut config = fixture_config(ready, ModelTransportProfile::responses_http())?;
@@ -41,7 +44,9 @@ pub(super) fn write(home: &Path, ready: &FixtureReady) -> Result<()> {
         ),
         a_models,
     );
-    a.billing_kind = Some(BillingKind::Subscription);
+    a.billing_policy = Some(BillingPolicy::Subscription {
+        overage: OveragePolicy::Unknown,
+    });
     let mut b = AccountConfig::from_explicit_models(
         pl_model::protocol::providers::openai::compatible_endpoint(
             "Delegation synthetic account B — identical model ID, independent endpoint",
@@ -49,7 +54,7 @@ pub(super) fn write(home: &Path, ready: &FixtureReady) -> Result<()> {
         ),
         vec![model(SHARED_MODEL)],
     );
-    b.billing_kind = Some(BillingKind::NoCharge);
+    b.billing_policy = Some(BillingPolicy::NoCharge);
     // Official-protocol account without a key is deliberately not admitted.
     // It is loopback-only and must never reach a completion endpoint.
     let mut no_credentials = AccountConfig::from_explicit_models(
@@ -139,15 +144,24 @@ fn model(id: &str) -> ModelDefinition {
     model.base.description = Some("DELEGATION_INVENTORY_ONLY: custom synthetic model; price, suitability and external benchmarks are unverified.".into());
     model.base.context_window = Some(1_000_000);
     model.base.max_context_window = Some(1_000_000);
-    model.extra.pricing = ModelPricing::Unknown;
     if matches!(id, SHARED_MODEL | OTHER_MODEL) {
-        // Synthetic reference prices, never an inferred quota or real supplier tariff.
-        model.extra.pricing = ModelPricing::published_at(
-            "USD",
-            vec![TokenPriceTier::flat(2.0, 8.0, Some(0.5), Some(3.0))],
-            "https://example.invalid/synthetic-reference-prices",
-            1,
+        // Synthetic account rates are not official standard tariffs.
+        model.extra.pricing = ModelPricing::rates(
+            Currency::new("USD").expect("fixture currency"),
+            vec![TokenPriceTier::flat(
+                Decimal::new(2, 0),
+                Decimal::new(8, 0),
+                Some(Decimal::new(5, 1)),
+                Some(Decimal::new(3, 0)),
+            )],
         );
+        model.extra.account_pricing_source = Some(TariffSource {
+            kind: TariffSourceKind::AccountConfiguration,
+            reference: "https://example.invalid/synthetic-reference-prices".into(),
+            verified_at: 1,
+            service_tier: None,
+            version: None,
+        });
     }
     model
         .extra

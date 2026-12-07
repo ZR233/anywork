@@ -152,6 +152,7 @@ impl StudioActivationFactory for CorruptCurrentAfterLoad {
 
 pub(crate) async fn history_parent_report(
     history: &crate::history::HistoryStore,
+    resources: &crate::resource_store::FileResourceStore,
     thread: &str,
     terminal: u64,
 ) -> Result<Option<any_agent::thread::inbox::ThreadMessage>> {
@@ -177,9 +178,11 @@ pub(crate) async fn history_parent_report(
             return Err(error.into());
         }
     };
-    let bytes = crate::history::read_event_body_bytes(&reader, &event, "business_fact", None)
-        .await?
-        .context("original report payload")?;
+    let document: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+    let bytes =
+        crate::studio::history_resources::read_material(resources, &document["deliveryRef"], None)
+            .await?
+            .context("original report payload")?;
     reader.close().await;
     let payload: OpaquePayload = serde_json::from_slice(&bytes)?;
     Ok(Some(serde_json::from_str(payload.content())?))

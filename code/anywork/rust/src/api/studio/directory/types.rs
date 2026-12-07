@@ -15,6 +15,8 @@ pub struct BridgeThreadDirectoryQuery {
     pub filter: BridgeThreadDirectoryFilter,
     pub thread_ids: Option<Vec<String>>,
     pub excluded_thread_ids: Vec<String>,
+    pub group_by_workspace: bool,
+    pub pinned_workspace_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +31,7 @@ pub struct BridgeThreadDirectoryFrame {
     pub window: BridgeThreadDirectoryWindow,
     pub stamp: BridgeResourceStamp,
     pub thread_ids: Vec<String>,
+    pub workspace_ids: Vec<String>,
     pub next_cursor: Option<String>,
 }
 
@@ -37,4 +40,5 @@ pub struct BridgeThreadMetadataFrame {
     pub thread_id: String,
     pub stamp: BridgeResourceStamp,
     pub row: Option<BridgeSessionDirectoryRow>,
+    pub root_thread_id: Option<String>,
 }

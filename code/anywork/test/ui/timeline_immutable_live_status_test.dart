@@ -11,9 +11,12 @@ import 'package:anywork/src/features/conversation/timeline/live_status/live_stat
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/views/timeline_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_attachments_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/conversation_current_views.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
+import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart'
+    show demoWorkMemberHead;
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart';
@@ -191,6 +194,7 @@ void main() {
           reasoningPreview: 'Checking current directory',
           items: [
             const WorkGroupReasoning(
+              payloadJson: '{}',
               id: 'reasoning:current',
               seq: 1,
               text: 'Use the current worktree',
@@ -207,7 +211,6 @@ void main() {
               summary: 'pwd',
               arguments: '{"command":"pwd","cwd":"/workspace/current"}',
               payloadJson: '{}',
-              bodies: const [],
             ),
           ],
         ),
@@ -297,7 +300,24 @@ void main() {
           hasMoreOlder: false,
           revision: reset.revision,
         );
-        feed.onLoadMembers = (_, _) async => members;
+        final pageTwo = forwardingTool(
+          callId: 'third',
+          seq: 5,
+          name: 'Page two tool',
+        );
+        feed.onReadWorkMember = (reference, _) async => WorkMemberDetail(
+          [...members, pageTwo].singleWhere((member) => member.id == reference),
+        );
+        feed.onLoadMembers = (_, _, cursor) async => switch (cursor) {
+          null => WorkGroupMemberPage(
+            members: members.map(demoWorkMemberHead),
+            next: 'page-two',
+          ),
+          'page-two' => WorkGroupMemberPage(
+            members: [demoWorkMemberHead(pageTwo)],
+          ),
+          _ => throw StateError('Unexpected work group cursor'),
+        };
       };
     final graph = testAppGraph(
       transport: transport,
@@ -375,6 +395,7 @@ void main() {
     expect(find.text('Second operation · Completed'), findsOneWidget);
     expect(find.text('exec · Completed'), findsNothing);
     expect(feed.memberRequests, isEmpty);
+    expect(feed.detailRequests, isEmpty);
 
     await tester.tap(
       find.byKey(const ValueKey('completion-run-header:work:2')),
@@ -389,7 +410,38 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Second operation · Completed'), findsNWidgets(2));
     expect(find.text('exec · Completed'), findsNothing);
-    expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 5)]);
+    expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 5, cursor: null)]);
+    expect(feed.detailRequests, isEmpty);
+
+    final nextPage = find.byTooltip('Next page');
+    await tester.ensureVisible(nextPage);
+    await tester.pump();
+    await tester.tap(nextPage);
+    await pumpClientUntil(
+      tester,
+      () => find.text('Page two tool · Completed').evaluate().isNotEmpty,
+      'next historical member page',
+    );
+    expect(find.text('Inspect project · Completed'), findsOneWidget);
+    expect(feed.detailRequests, isEmpty);
+    expect(feed.memberRequests.last, (
+      afterSeq: 1,
+      beforeSeq: 5,
+      cursor: 'page-two',
+    ));
+
+    final previousPage = find.byTooltip('Previous page');
+    await tester.ensureVisible(previousPage);
+    await tester.pump();
+    await tester.tap(previousPage);
+    await pumpClientUntil(
+      tester,
+      () => find.text('Inspect project · Completed').evaluate().length == 2,
+      'previous historical member page',
+    );
+    expect(find.text('Page two tool · Completed'), findsNothing);
+    expect(feed.detailRequests, isEmpty);
+    expect(feed.memberRequests.last, (afterSeq: 1, beforeSeq: 5, cursor: null));
 
     for (final scope in [
       find.byType(CompletionRunConnector),
@@ -406,6 +458,30 @@ void main() {
       expect(target.hitTestable(), findsOneWidget);
       await tester.tap(target.hitTestable());
       await tester.pump(const Duration(milliseconds: 300));
+      if (scope.evaluate().single.widget is CompletionRunConnector) {
+        final inlineParent = find.descendant(
+          of: scope,
+          matching: find.byKey(ValueKey(parent.id)),
+        );
+        await pumpClientUntil(
+          tester,
+          () => inlineParent.evaluate().isNotEmpty,
+          'forwarding body mounted after the target detail loads',
+        );
+        await tester.ensureVisible(inlineParent);
+        await tester.pump();
+      }
+      await pumpClientUntil(
+        tester,
+        () => find
+            .descendant(
+              of: scope,
+              matching: find.text('return inspect_project()'),
+            )
+            .evaluate()
+            .isNotEmpty,
+        'forwarding detail appears on demand',
+      );
       expect(
         find.descendant(
           of: scope,
@@ -421,6 +497,18 @@ void main() {
         findsOneWidget,
       );
     }
+    final historicalParent = find.descendant(
+      of: find.byType(CompletionRunConnector),
+      matching: find.text('return inspect_project()'),
+    );
+    await tester.ensureVisible(historicalParent);
+    await tester.pump();
+    await pumpClientUntil(
+      tester,
+      () => feed.detailRequests.contains((parent.id, null)),
+      'visible forwarding parent detail requested',
+    );
+    expect(feed.detailRequests, [(first.id, null), (parent.id, null)]);
     expect(find.text('exec · Completed'), findsNothing);
     expect(find.text('Original child result'), findsNWidgets(2));
     expect(lease.controller.messages, originalMessages);
@@ -509,7 +597,7 @@ void main() {
       final image = chatPresentation(
         'work:2',
         type: 'tool',
-        contract: 'anywork.event/1',
+        contract: 'anywork.event/3',
         data: {
           'invocation': {
             'toolCallId': imageCallId,
@@ -538,7 +626,7 @@ void main() {
       final files = chatPresentation(
         'live-files',
         type: 'tool',
-        contract: 'anywork.event/1',
+        contract: 'anywork.event/3',
         data: {
           'invocation': {
             'toolCallId': fileCallId,
@@ -561,7 +649,6 @@ void main() {
               status: 'succeeded',
               summary: 'Read chart.png',
               payloadJson: image.raw!,
-              bodies: const [],
             ),
             WorkGroupToolCall(
               id: files.id,
@@ -571,17 +658,20 @@ void main() {
               presentationContract: fileContract,
               status: 'succeeded',
               summary: 'Show files',
-              payloadJson: files.raw!,
-              bodies: const [
-                BodyRef(
-                  databaseId: 'db',
-                  bodyId: 'file-artifacts',
-                  ownerEventId: 'live-files',
-                  bodyKey: 'tool.output-artifacts',
-                  role: 'attachment',
-                  byteLength: 17000,
-                ),
-              ],
+              payloadJson: jsonEncode({
+                ...jsonDecode(files.raw!) as Map<String, Object?>,
+                'files': [
+                  {
+                    'status': 'failed',
+                    'filename': 'chart.png',
+                    'message': {
+                      'resourceId': '01930bd0-6100-7000-8000-000000000004',
+                      'bytes': 17000,
+                      'mediaType': 'text/plain',
+                    },
+                  },
+                ],
+              }),
             ),
           ],
         ),
@@ -603,17 +693,25 @@ void main() {
       await tester.tap(liveWork);
       await pumpClientUntil(
         tester,
-        () => liveMember.evaluate().isNotEmpty,
-        'working status',
+        () => liveMember.evaluate().length == 2,
+        'working status members',
       );
       expect(
         find.descendant(
           of: liveMember,
           matching: find.byType(TimelineToolItemView),
         ),
-        findsNWidgets(2),
+        findsOneWidget,
       );
-      expect(liveText('Show files · Completed'), findsOneWidget);
+      final fileCard = find.descendant(
+        of: liveMember,
+        matching: find.byType(TimelineAttachmentsView),
+      );
+      expect(fileCard, findsOneWidget);
+      expect(
+        find.descendant(of: fileCard, matching: find.text('chart.png')),
+        findsOneWidget,
+      );
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('live-work-header:thread-main')),
@@ -674,7 +772,7 @@ void main() {
         findsNothing,
       );
       expect(lease.controller.messages.single, same(input));
-      expect(feed.bodyRequests, isEmpty);
+      expect(feed.resourceRequests, isEmpty);
 
       final session = graph.client.conversations.session(_threadId);
       await pumpClientFuture(
@@ -714,32 +812,12 @@ void main() {
       addTearDown(() {
         if (!member.isCompleted) member.complete(const []);
       });
-      feed.onLoadMembers = (_, _) => member.future;
-      final receipt = jsonEncode([
-        {
-          'fileDisplay': {
-            'caption': 'Delivery files',
-            'files': [
-              {
-                'status': 'ready',
-                'filename': 'notes.md',
-                'modality': 'file',
-                'resource': {
-                  'id': 'artifact-notes',
-                  'contentDigest': 'sha256:${'0' * 64}',
-                  'byteLen': 8,
-                  'mediaType': 'text/markdown',
-                },
-                'origin': {'kind': 'archive'},
-              },
-            ],
-          },
-        },
-      ]);
+      feed.onLoadMembers = (_, _, _) async => WorkGroupMemberPage(
+        members: (await member.future).map(demoWorkMemberHead),
+      );
       final file = chatPresentation(
         'msg:4',
         type: 'tool',
-        contract: 'anywork.event/1',
         data: {
           'invocation': {
             'toolCallId': 'file-call',
@@ -748,14 +826,24 @@ void main() {
           },
           'state': {'kind': 'succeeded'},
         },
-        bodies: [
+      );
+      final filePayload = jsonEncode({
+        ...jsonDecode(file.raw!) as Map<String, Object?>,
+        'caption': 'Delivery files',
+        'files': [
           {
-            'key': 'tool.output-artifacts',
-            'byteLength': utf8.encode(receipt).length,
-            'inlineText': receipt,
+            'status': 'ready',
+            'filename': 'notes.md',
+            'modality': 'file',
+            'resource': {
+              'resourceId': '01930bd0-6100-7000-8000-000000000005',
+              'bytes': 8,
+              'mediaType': 'text/markdown',
+            },
+            'origin': {'kind': 'archive'},
           },
         ],
-      );
+      });
       feed.emit(
         ConversationTimeline(
           patch: TimelineAppend(
@@ -778,8 +866,7 @@ void main() {
                 presentationContract: 'builtin.show_files@1',
                 state: 'succeeded',
                 summary: 'Show files',
-                payloadJson: file.raw!,
-                bodies: const [],
+                payloadJson: filePayload,
               ),
               feedAssistant(
                 'msg:5',
@@ -802,7 +889,7 @@ void main() {
       );
       expect(find.byType(CompletionRunView), findsOneWidget);
       expect(find.text('notes.md'), findsOneWidget);
-      expect(feed.bodyRequests, isEmpty);
+      expect(feed.resourceRequests, isEmpty);
       expect(lease.controller.messages.map((row) => row.id), [
         'msg:1',
         'work:2',
@@ -842,11 +929,12 @@ void main() {
         () => feed.memberRequests.isNotEmpty,
         'work group disclosed',
       );
-      expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 4)]);
+      expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 4, cursor: null)]);
       await tester.tap(disclosure);
       await tester.pump();
       member.complete(const [
         WorkGroupReasoning(
+          payloadJson: '{}',
           id: 'stale',
           seq: 2,
           text: 'Retired body',
@@ -857,15 +945,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Retired summary', findRichText: true), findsNothing);
 
-      feed.onLoadMembers = (_, _) async => const [
-        WorkGroupReasoning(
-          id: 'reasoning-2',
-          seq: 2,
-          text: 'Sealed body',
-          summary: 'Sealed reasoning',
-          outcome: 'completed',
-        ),
-      ];
+      feed.onLoadMembers = (_, _, _) async => WorkGroupMemberPage(
+        members: const [
+          WorkMemberHead(
+            id: 'reasoning-2',
+            firstSeq: 2,
+            reference: 'reasoning-2',
+            kind: ReasoningMemberHead(
+              outcome: 'completed',
+              preview: 'Sealed reasoning',
+            ),
+          ),
+        ],
+      );
       await tester.tap(disclosure);
       await pumpClientUntil(
         tester,
@@ -876,8 +968,122 @@ void main() {
         'fresh work member visible',
       );
       expect(feed.memberRequests, [
-        (afterSeq: 1, beforeSeq: 4),
-        (afterSeq: 1, beforeSeq: 4),
+        (afterSeq: 1, beforeSeq: 4, cursor: null),
+        (afterSeq: 1, beforeSeq: 4, cursor: null),
+      ]);
+      expect(feed.detailRequests, isEmpty);
+      final pendingDetail = Completer<WorkMemberDetail>();
+      feed.onReadWorkMember = (_, _) => pendingDetail.future;
+      final sealed = find.text('Sealed reasoning', findRichText: true);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(sealed);
+      await tester.pump();
+      await tester.tap(sealed);
+      await pumpClientUntil(
+        tester,
+        () => feed.detailRequests.isNotEmpty,
+        'single member detail requested',
+      );
+      expect(feed.detailRequests, [('reasoning-2', null)]);
+      expect(feed.resourceRequests, isEmpty);
+      await tester.tap(sealed);
+      pendingDetail.complete(
+        const WorkMemberDetail(
+          WorkGroupReasoning(
+            payloadJson: '{}',
+            id: 'reasoning-2',
+            seq: 2,
+            text: 'Retired member detail',
+            summary: 'Sealed reasoning',
+            outcome: 'completed',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Retired member detail', findRichText: true),
+        findsNothing,
+      );
+      feed.onReadWorkMember = (_, cursor) async => switch (cursor) {
+        null => const WorkMemberDetail(
+          WorkGroupReasoning(
+            payloadJson: '{}',
+            id: 'reasoning-2',
+            seq: 3,
+            text: 'Stable finished body',
+            summary: 'Sealed reasoning',
+            outcome: 'completed',
+          ),
+          next: 'stages-first',
+        ),
+        'stages-first' => const WorkMemberDetail(
+          null,
+          stages: [
+            WorkMemberStage(
+              seq: 2,
+              eventId: 'phase-2',
+              contract: 'test.phase@1',
+              payloadJson: '{"text":"first-stage-value"}',
+            ),
+          ],
+          next: 'stages-next',
+        ),
+        'stages-next' => const WorkMemberDetail(
+          null,
+          stages: [
+            WorkMemberStage(
+              seq: 3,
+              eventId: 'phase-3',
+              contract: 'test.phase@2',
+              payloadJson: '{"text":"second-stage-value"}',
+            ),
+          ],
+        ),
+        _ => throw ArgumentError.value(cursor),
+      };
+      await tester.ensureVisible(sealed.first);
+      await tester.tap(sealed.first);
+      await pumpClientUntil(
+        tester,
+        () => find
+            .text('Stable finished body', findRichText: true)
+            .evaluate()
+            .isNotEmpty,
+        'stable member card',
+      );
+      final phases = find.text('Earlier recorded stages');
+      expect(feed.detailRequests.map((request) => request.$2), [null, null]);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(phases);
+      await tester.pumpAndSettle();
+      await tester.tap(phases.hitTestable());
+      final firstStage = find.text('{"text":"first-stage-value"}');
+      final secondStage = find.text('{"text":"second-stage-value"}');
+      await pumpClientUntil(
+        tester,
+        () => firstStage.evaluate().isNotEmpty,
+        'first original stage',
+      );
+      final nextPhase = find.text('Next page');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(nextPhase);
+      await tester.pumpAndSettle();
+      await tester.tap(nextPhase.hitTestable());
+      await pumpClientUntil(
+        tester,
+        () => secondStage.evaluate().isNotEmpty,
+        'next original stage',
+      );
+      expect(
+        find.text('Stable finished body', findRichText: true),
+        findsOneWidget,
+      );
+      expect(firstStage, findsNothing);
+      expect(feed.detailRequests.map((request) => request.$2), [
+        null,
+        null,
+        'stages-first',
+        'stages-next',
       ]);
       expect(
         find.text('Final answer from turn 1', findRichText: true),

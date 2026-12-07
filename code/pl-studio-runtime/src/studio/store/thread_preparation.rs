@@ -269,7 +269,7 @@ impl StudioStore {
         let published_root = identity.parent_id.is_none()
             && self
                 .state_for(&identity.workspace_id, &identity.thread_id)?
-                .load_current_read_only()
+                .load_current()
                 .await?
                 .is_some();
         self.record_thread_preparation(identity, published_root)

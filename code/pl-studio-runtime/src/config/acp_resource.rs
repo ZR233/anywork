@@ -8,7 +8,7 @@ use tokio::sync::watch;
 use super::acp::{AcpServiceDefinition, validate_acp_account_id};
 use super::fs_util::{
     DirectoryError, DocumentReadError, RevisionedState, WatchedResource, ensure_regular_dir,
-    read_regular_file,
+    read_document_revision, read_regular_file, write_document_revision,
 };
 use super::{ConfigPaths, document_revision};
 
@@ -171,15 +171,14 @@ impl AcpDefinitionsResource {
         definition
             .validate()
             .map_err(|error| AcpDefinitionError::Invalid(error.to_string()))?;
-        let path = paths.acp_dir().join(format!("{}.toml", definition.id));
+        let name = format!("{}.toml", definition.id);
+        let path = paths.acp_dir().join(&name);
         ensure_regular_directory(&paths.acp_dir())?;
         check_revision(&path, &definition.id, expected)?;
         let content = definition
             .encode()
             .map_err(|error| AcpDefinitionError::Invalid(error.to_string()))?;
-        fs::create_dir_all(paths.acp_dir())?;
-        pl_tool::workspace::write_file_atomically(&path, content.as_bytes())
-            .map_err(AcpDefinitionError::from)?;
+        let revision = write_document_revision(&path, &format!("acp/{name}"), content.as_bytes())?;
         // A single-document command adopts only its own durable bytes. Unrelated external
         // edits, additions and diagnostics remain unpublished until explicit reload.
         let mut next = self.read();
@@ -203,10 +202,7 @@ impl AcpDefinitionsResource {
                 definition.id.clone(),
                 AcpDefinitionEntry {
                     definition: definition.clone(),
-                    document_revision: document_revision(
-                        &format!("acp/{}.toml", definition.id),
-                        content.as_bytes(),
-                    ),
+                    document_revision: revision,
                     connection_revision: 0,
                 },
             );
@@ -260,8 +256,8 @@ fn read_error(error: DocumentReadError) -> AcpDefinitionError {
 }
 
 fn check_revision(path: &Path, id: &str, expected: Option<u64>) -> Result<(), AcpDefinitionError> {
-    let actual = match read_regular_file(path) {
-        Ok(bytes) => Some(document_revision(&format!("acp/{id}.toml"), &bytes)),
+    let actual = match read_document_revision(path, &format!("acp/{id}.toml"), u64::MAX) {
+        Ok((_, revision)) => Some(revision),
         Err(DocumentReadError::NotFound(_)) => None,
         Err(error) => return Err(read_error(error)),
     };
@@ -372,6 +368,7 @@ mod tests {
 
     fn command(id: &str) -> AcpServiceDefinition {
         AcpServiceDefinition {
+            billing_policy: None,
             id: id.into(),
             display_name: id.into(),
             enabled: true,

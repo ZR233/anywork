@@ -40,14 +40,26 @@ pub(super) enum Token {
         before_seq: Option<u64>,
         after: u64,
     },
+    WorkMemberPage {
+        cut: HistoryCut,
+        after_seq: Option<u64>,
+        before_seq: Option<u64>,
+        after_member: u64,
+    },
+    WorkMember {
+        through: u64,
+        lower: u64,
+        upper: u64,
+        first_seq: u64,
+    },
+    WorkMemberDetail {
+        reference: String,
+        after: u64,
+    },
     Page {
         cut: HistoryCut,
         query: Query,
         before: u64,
-    },
-    Bodies {
-        event_id: String,
-        after: u64,
     },
 }
 

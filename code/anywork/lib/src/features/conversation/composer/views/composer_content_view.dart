@@ -111,6 +111,24 @@ class _ComposerContentViewState extends State<ComposerContentView> {
               key: ValueKey(preparation.inputId),
               project: project,
               preparation: preparation,
+              onCancel: start.sessionDraft.submitting
+                  ? actions.cancelPreparation
+                  : null,
+              onRecover:
+                  !start.sessionDraft.submitting && start.sessionDraft.frozen
+                  ? () => actions.retrySubmission(preparation.inputId)
+                  : null,
+              onReopen: !start.sessionDraft.submitting && preparation.canReopen
+                  ? actions.reopenFirstInput
+                  : null,
+              onAbandon:
+                  !start.sessionDraft.submitting && start.sessionDraft.frozen
+                  ? () async {
+                      if (await confirmAbandonFirstInput(context) && mounted) {
+                        actions.abandonFirstInput();
+                      }
+                    }
+                  : null,
             ),
           for (final submission in state.submissions)
             Padding(

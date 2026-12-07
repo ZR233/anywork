@@ -33,7 +33,7 @@ AgentStatisticsSnapshot _snapshot(
       ),
     ),
   ),
-  cost: AgentCostSummary.empty,
+  costs: CostSummary.empty,
   health: const StatisticsHealth(),
 );
 
@@ -325,7 +325,7 @@ void main() {
       );
       expect(
         await repository.queryCost(_agentB),
-        isA<AgentStatisticsNotFound<AgentCostSummary>>(),
+        isA<AgentStatisticsNotFound<CostSummary>>(),
       );
       expect(
         await repository.queryHistory(_agentB, HistoryQuery()),
@@ -338,7 +338,7 @@ void main() {
       final empty =
           (existing as AgentStatisticsFound<AgentStatisticsSnapshot>).value;
       expect(empty.totals.measured.outputTokens.knownOrNull, isNull);
-      expect(empty.cost.currencies, isEmpty);
+      expect(empty.costs.standard.amounts, isEmpty);
       expect(port.snapshots[_agentA], same(empty));
       probe.cancel();
       await _settlementTurn();

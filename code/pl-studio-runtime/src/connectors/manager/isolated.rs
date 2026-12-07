@@ -20,11 +20,8 @@ use crate::{
         },
         types::{ChatKind, InboundAttachment, InboundDecision},
     },
-    resource_store::FileResourceStore,
     studio::{delegation::validate_credential, new_id},
-    thread_assembler::{
-        StudioCommandBinding, StudioGitBinding, StudioThreadTools, StudioWorkspaceTools,
-    },
+    thread_assembler::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools},
 };
 
 struct Inbound {
@@ -236,7 +233,8 @@ impl ConnectorManager {
         for disk in [paths.scratch(), paths.artifacts(), paths.uploads()] {
             tokio::fs::create_dir_all(workspace.join(disk)).await?;
         }
-        let resources = FileResourceStore::new(directory.join("resources"));
+        let host = self.studio_host().context("connector host is closed")?;
+        let resources = host.connector_resources_at(directory.join("resources"));
         let mut content = Vec::with_capacity(1 + 2 * inbound.attachments.len());
         if !inbound.text.is_empty() {
             content.push(ContextContent::Text {
@@ -272,7 +270,6 @@ impl ConnectorManager {
         let tool_workspace =
             ToolWorkspace::new(AgentWorkspace::local(&workspace).with_session_id(&id));
         let execution = pl_tool::command::ExecutorCommandBackend::local(&workspace)?.binding();
-        let host = self.studio_host().context("connector host is closed")?;
         let mut capabilities = config.runtime.tool_capabilities.clone();
         capabilities.ask_user = false;
         let mut lease = pl_tool::execution_domain::ExecutionDomainLease::new(
@@ -338,16 +335,6 @@ impl ConnectorManager {
             &config,
             &resources,
         )?;
-        if capabilities.git {
-            tools = tools.with_git(StudioGitBinding {
-                config: pl_tool::git::GitWorkspaceConfig::local(workspace.clone())
-                    .with_native_credentials(),
-                backend: Arc::new(execution.git()),
-                credentials: Arc::new(pl_tool::git::NoGitCredentialProvider),
-                kinds: pl_tool::git::GitToolKind::all().to_vec(),
-                authorization: tool_workspace.authorization(),
-            })?;
-        }
         if capabilities.skills && config.skills.enabled {
             let catalog = host
                 .connector_skills(&workspace, &config.skills, cancel.clone())

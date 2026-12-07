@@ -68,7 +68,7 @@ impl Probe {
                         item_id: &call_id,
                         call_id: &call_id,
                         name: "discover_tools",
-                        arguments: serde_json::json!({"ids": ids}).to_string(),
+                        arguments: serde_json::json!({"op":"details","ids": ids}).to_string(),
                     }],
                 )),
             ),

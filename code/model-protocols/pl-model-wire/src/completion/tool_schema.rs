@@ -13,7 +13,9 @@ pub use hosted_output_schema::{
     HOSTED_OUTPUT_SCHEMA_DIALECT, HostedOutputSchemaError, HostedOutputSchemaResources,
 };
 
-const APPLY_PATCH_FUNCTION_DESCRIPTION: &str = "Apply a Codex-style patch. Pass the complete patch text in the required `input` string. Optionally put *** Domain: <domain> immediately after *** Begin Patch. The default is workspace. In an SSH session, use host for the Studio machine or another domain listed in Platform.";
+const APPLY_PATCH_FUNCTION_DESCRIPTION: &str = pl_agent_tool::checked_tool_description(
+    "Apply one patch to create, update, move or delete files.",
+);
 
 const APPLY_PATCH_FUNCTION_FALLBACK_DESCRIPTION: &str = r#"Supply one complete patch from *** Begin Patch through *** End Patch. An optional *** Domain: <domain> line goes immediately after *** Begin Patch. Omit it for workspace, or choose an available domain from Platform (host selects the Studio machine in an SSH session). Each file operation uses *** Add File: <path>, *** Delete File: <path>, or *** Update File: <path> (optionally followed by *** Move to: <path>). In update hunks, prefix context with a space, deleted lines with `-`, and added lines with `+`. Use this format instead of unified diff, *** File: metadata, or natural-language edit instructions. If a patch fails, read the target file again and build a smaller patch from the current content.
 Example function arguments
@@ -246,7 +248,10 @@ mod tests {
             else {
                 panic!("expected a function fallback");
             };
-            assert!(description.contains("*** Domain: <domain>"));
+            assert_eq!(
+                description,
+                "Apply one patch to create, update, move or delete files."
+            );
             assert_eq!(input_schema["required"], json!(["input"]));
             assert_eq!(input_schema["additionalProperties"], false);
             assert_eq!(input_schema["properties"].as_object().unwrap().len(), 1);

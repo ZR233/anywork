@@ -54,7 +54,7 @@ final class StartedItemsViewModelProvider
 }
 
 String _$startedItemsViewModelHash() =>
-    r'06974b303b356c0a1a37509934d03dfcae721347';
+    r'cccceec050e57f29a671079bf61a16958f79d84e';
 
 /// A display observation only: Client remains the sole owner of topic streams.
 
@@ -266,7 +266,7 @@ final class StatusContextProjectionProvider
 }
 
 String _$statusContextProjectionHash() =>
-    r'7bf387300cf3c2f00ffd56c725a5677efa6f3a2d';
+    r'76c747fa06a617780d0ae74cd256f91531cde5f9';
 
 final class StatusContextProjectionFamily extends $Family
     with $FunctionalFamilyOverride<StudioContextProjection?, String> {

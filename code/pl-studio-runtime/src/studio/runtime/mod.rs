@@ -21,8 +21,9 @@ mod acp_detection;
 pub(crate) mod acp_host_mcp;
 mod acp_install;
 mod acp_launch;
+mod acp_mcp_catalog;
 mod acp_ops;
-mod acp_workspace_tools;
+pub(in crate::studio) mod acp_workspace_tools;
 mod agent_info;
 pub use acp_business::{
     AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
@@ -51,7 +52,6 @@ pub(in crate::studio) mod lsp;
 mod mcp_api;
 mod mode_definitions;
 mod model_catalog;
-mod model_refresh;
 mod observation_lifecycle;
 mod product_subscription;
 mod prompt_runner;
@@ -59,7 +59,12 @@ mod pull_observation;
 pub(crate) mod rejected_tools;
 mod residency;
 pub(in crate::studio) mod run_export;
+mod session_draft;
 mod session_entry;
+pub use session_draft::{
+    DraftAcpSelection, DraftAttachment, DraftBackend, DraftStartRequest, DraftStartState,
+    SessionDraft, SessionDraftContent,
+};
 pub(crate) mod session_tools;
 mod settings_api;
 mod shutdown_progress;
@@ -75,13 +80,13 @@ mod tool_refresh;
 pub use directory_observation::{ThreadMetadataObservation, ThreadsObservation};
 pub use product_subscription::StudioProductTopicSubscription;
 pub use run_export::{
-    BuildInfoV3, ChatItemHeaderExportV3, CompletionCursorV3, ConfigInputEntryV3, EventBodyV3,
-    EventSourceV3, EventV3, ExecutionErrorStage, ExecutionErrorV3, ExecutionLifecycleExportV3,
-    ExecutionOutcome, ExportSchemaV3, ExportedBlobV3, ExportedContentV3,
-    ExportedHistoryEventHeaderV3, ModelUsageExportV3, RESULT_SCHEMA_VERSION, ResultOutcome,
-    ResultV3, RunExportOptions, RunExportReport, RunExporter, RunInvocationV3, RunManifestV3,
-    SealedMemberCutV3, SkillSearchManifestV3, ThreadUsageExportV3, TimingReportV3, TraceSummaryV3,
-    UsageCoverage, UsageExportV3, UsageKnownTotalsV3, UsageMetricKey, UsageTotalsV3,
+    BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
+    EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
+    ExecutionOutcome, ExportSchemaV4, ExportedBlobV4, ExportedContentV4,
+    ExportedHistoryEventHeaderV4, ModelUsageExportV4, RESULT_SCHEMA_VERSION, ResultOutcome,
+    ResultV4, RunExportOptions, RunExportReport, RunExporter, RunInvocationV4, RunManifestV4,
+    SealedMemberCutV4, SkillSearchManifestV4, ThreadUsageExportV4, TimingReportV4, TraceSummaryV4,
+    UsageCoverage, UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4,
     format_utc_rfc3339 as format_export_utc_rfc3339, sha256_hex as export_sha256_hex,
     validate_output_dir_preflight as validate_export_output_dir_preflight,
 };
@@ -95,8 +100,10 @@ pub(crate) use shutdown_progress::ShutdownProgressBus;
 pub(crate) use skill_catalog::SkillCatalogRuntime;
 pub use skill_catalog::{SkillSearchResult, SkillsStateSnapshot};
 pub use ssh::{SshPasswordUpdate, SshServerRuntimeEntry};
+#[cfg(feature = "benchmarks")]
+pub(crate) use statistics::GlobalStatisticsProjection;
+pub(crate) use statistics::StatisticsService;
 pub use statistics::{AgentStatisticsEvent, AgentStatisticsFeed};
-pub(crate) use statistics::{GlobalStatisticsProjection, StatisticsService};
 use thread_title::ThreadTitleTasks;
 pub(crate) use updater::StudioUpdateRuntime;
 pub use updater::{
@@ -127,6 +134,17 @@ pub struct StudioStartNewThreadRequest {
     pub workspace_mode: crate::ThreadWorkspaceMode,
     pub options: StudioSubmitPromptOptions,
     pub preparation_observer: Option<ThreadPreparationObserver>,
+}
+
+/// A noninteractive ACP root start. Textual configuration values are interpreted
+/// against the official options of the newly opened peer session.
+pub struct StudioStartAcpThreadRequest {
+    pub workspace_id: String,
+    pub account_id: String,
+    pub expected_connection_revision: u64,
+    pub input: StudioPromptInput,
+    pub config: Vec<(String, String)>,
+    pub cancellation: tokio_util::sync::CancellationToken,
 }
 
 /// Studio UI 提交 prompt 的附加选项。
@@ -221,11 +239,9 @@ pub struct StudioRuntime {
     startup_recovery: Option<crate::StudioStartupRecovery>,
     observations: std::sync::Arc<observation_lifecycle::RuntimeObservationOwner>,
     thread_observations: thread_observation::ThreadObservations,
-    settings_updates: tokio::sync::watch::Sender<crate::config::ConfigRuntimeSnapshot>,
     model_catalog_tasks: model_catalog::ModelCatalogTasks,
     tool_refresh: tool_refresh::ToolRefresh,
     rejected_tools: rejected_tools::RejectedToolOwners,
-    tool_catalog_updates: std::sync::Arc<tokio::sync::Notify>,
     sessions: crate::session::SessionTable,
     thread_factory: crate::studio::thread_factory::StudioThreadFactory,
     instance_lock: super::runtime_lock::RuntimeLockOwner,
@@ -249,13 +265,13 @@ pub struct StudioRuntime {
     acp_install: acp_install::AcpInstallRuntime,
     /// Short local CLI probe; owns its operation and supervised cleanup.
     acp_detection: acp_detection::AcpLocalDetectionRuntime,
-    /// 全局性能/费用投影的句柄：与 `statistics` 内的 owner 共享同一 cache 与 feed。
-    model_performance: GlobalStatisticsProjection,
     /// 唯一的统计服务：按 Agent 的写端、读端与订阅。
     statistics: StatisticsService,
     updater: StudioUpdateRuntime,
     activation: ProjectActivationRuntime,
     composer_staging: composer::AttachmentStaging,
+    draft_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    draft_start: session_draft::RunningStarts,
     ssh_manager: std::sync::Arc<pl_tool::remote::SshManager>,
     /// 外部服务（MCP/LSP/SSH）关闭 job 的常驻槽位；跨阶段与跨重试保留，超时不丢句柄。
     service_stops: lifecycle::shutdown::ServiceStopSlots,
@@ -313,11 +329,11 @@ impl StudioRuntime {
     pub async fn retry_persistence(&self) -> Result<crate::PersistenceStateSnapshot> {
         let persistence = self.agent_facility.persistence.lock().await.clone();
         let Some(persistence) = persistence else {
-            return Ok(self.agent_facility.product_events.persistence_state());
+            return Ok(self.read_persistence_state());
         };
         persistence.retry_now();
         self.store.thread_persistence().retry_now();
-        Ok(self.agent_facility.product_events.persistence_state())
+        Ok(self.read_persistence_state())
     }
 
     /// Does not alter the independent product-directory write-behind retry.
@@ -368,21 +384,24 @@ impl StudioRuntime {
         Ok(self.persistence_queue_snapshot())
     }
 
-    /// 读取已发布的持久化队列 typed 快照（含 revision 与时间基线）。
-    pub fn read_persistence_queue_state(&self) -> crate::StudioPersistenceQueueStateSnapshot {
-        self.agent_facility.product_events.persistence_queue_state()
+    /// Read directory and Thread persistence health from their owners.
+    pub(super) fn read_persistence_state(&self) -> crate::PersistenceStateSnapshot {
+        product_subscription::read_persistence_state(
+            self.agent_facility.product_events.persistence_writer(),
+            self.store.thread_persistence(),
+        )
     }
 
-    /// 进程级持久化队列压力与逐 Thread 水位。
-    ///
-    /// 唯一事实源是持有全部 per-Thread writer 的持久化协调器；本入口只是把它已观测到的
-    /// 真实值投影为协议形态，不读取、不聚合、也不编造任何 GUI 本地计数。队列字节、最老
-    /// 待保存年龄、在途字节与最近错误都直接来自协调器，缺失即为未知而非零。
-    pub fn persistence_queue_snapshot(&self) -> crate::PersistenceQueueSnapshot {
+    /// Read the current queue, including its owners' revision and change time.
+    pub fn read_persistence_queue_state(&self) -> crate::StudioPersistenceQueueStateSnapshot {
         self.store
             .thread_persistence()
-            .report_calls(self.store.calls());
-        self.store.thread_persistence().queue_snapshot()
+            .queue_state(self.store.calls())
+    }
+
+    /// Process-wide persistence pressure and per-Thread watermarks.
+    pub fn persistence_queue_snapshot(&self) -> crate::PersistenceQueueSnapshot {
+        self.read_persistence_queue_state().queue
     }
 
     /// 从 agent framework 派生当前所有活动 turn。

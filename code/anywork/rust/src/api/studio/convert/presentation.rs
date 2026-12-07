@@ -72,34 +72,16 @@ fn model_recovery_notice(value: protocol::ModelRecoveryNotice) -> BridgeModelRec
     }
 }
 
-fn body_ref(value: protocol::BodyRef) -> BridgeBodyRef {
-    BridgeBodyRef {
-        database_id: value.database_id,
-        body_id: value.body_id,
-        owner_event_id: value.owner_event_id,
-        body_key: value.body_key,
-        role: value.role,
-        byte_length: value.byte_length,
-        media_type: value.media_type,
-        inline_text: value.inline_text,
+fn resource_content_ref(value: protocol::ResourceReference) -> BridgeResourceContentRef {
+    BridgeResourceContentRef {
+        resource_id: value.id().into(),
+        bytes: value.byte_len(),
+        media_type: value.media_type().into(),
     }
 }
 
-pub(crate) fn runtime_body_ref(value: BridgeBodyRef) -> protocol::BodyRef {
-    protocol::BodyRef {
-        database_id: value.database_id,
-        body_id: value.body_id,
-        owner_event_id: value.owner_event_id,
-        body_key: value.body_key,
-        role: value.role,
-        byte_length: value.byte_length,
-        media_type: value.media_type,
-        inline_text: value.inline_text,
-    }
-}
-
-pub(crate) fn body_window(value: protocol::BodyWindow) -> BridgeBodyWindow {
-    BridgeBodyWindow {
+pub(crate) fn resource_window(value: protocol::ResourceWindow) -> BridgeResourceWindow {
+    BridgeResourceWindow {
         offset: value.offset,
         text: value.text,
         bytes_base64: value.bytes_base64,
@@ -145,7 +127,7 @@ fn work_group_status(value: protocol::WorkGroupStatus) -> BridgeWorkGroupStatus 
     }
 }
 
-fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
+pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
     Ok(match value {
         protocol::TimelineItem::UserMessage {
             id,
@@ -154,6 +136,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             input_id,
             channel,
             text,
+            content_ref: text_content,
             attachments,
             occurred_at_ms,
         } => BridgeTimelineItem::UserMessage {
@@ -163,6 +146,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             input_id,
             channel,
             text,
+            content_ref: text_content.map(resource_content_ref),
             attachments_json: serde_json::to_string(&attachments)?,
             occurred_at_ms,
         },
@@ -173,10 +157,11 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             attempt_id,
             channel,
             text,
-            body_ref: reference,
+            content_ref: text_content,
             is_final_turn_delivery,
             outcome,
             model_recovery,
+            model_recovery_failure_ref,
             occurred_at_ms,
         } => BridgeTimelineItem::AssistantText {
             id,
@@ -185,10 +170,11 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             attempt_id,
             channel,
             text,
-            body_ref: reference.map(body_ref),
+            content_ref: text_content.map(resource_content_ref),
             is_final_turn_delivery,
             outcome,
             model_recovery: model_recovery.map(|notice| Box::new(model_recovery_notice(*notice))),
+            model_recovery_failure_ref: model_recovery_failure_ref.map(resource_content_ref),
             occurred_at_ms,
         },
         protocol::TimelineItem::WorkGroup {
@@ -241,6 +227,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             document,
             document_ref,
             feedback,
+            feedback_ref,
             occurred_at_ms,
         } => BridgeTimelineItem::PlanResolution {
             id,
@@ -248,8 +235,9 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             turn_id,
             decision,
             document,
-            document_ref: document_ref.map(body_ref),
+            document_ref: document_ref.map(resource_content_ref),
             feedback,
+            feedback_ref: feedback_ref.map(resource_content_ref),
             occurred_at_ms,
         },
         protocol::TimelineItem::ConnectionNotice {
@@ -264,6 +252,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             max_attempts,
             recoverable,
             reason,
+            reason_ref,
             duration_ms,
             occurred_at_ms,
         } => BridgeTimelineItem::ConnectionNotice {
@@ -278,6 +267,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             max_attempts,
             recoverable,
             reason,
+            reason_ref: reason_ref.map(resource_content_ref),
             duration_ms,
             occurred_at_ms,
         },
@@ -289,6 +279,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             outcome,
             message,
             turn_failure,
+            message_ref,
             occurred_at_ms,
         } => BridgeTimelineItem::TurnOutcome {
             id,
@@ -299,6 +290,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             message,
             turn_failure: turn_failure
                 .map(|failure| Box::new(thread_stream::bridge_turn_failure(*failure))),
+            message_ref: message_ref.map(resource_content_ref),
             occurred_at_ms,
         },
         protocol::TimelineItem::StandaloneTool {
@@ -311,7 +303,6 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             state,
             summary,
             payload_json,
-            bodies,
             occurred_at_ms,
         } => BridgeTimelineItem::StandaloneTool {
             id,
@@ -323,7 +314,6 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
             state,
             summary,
             payload_json,
-            bodies: bodies.into_iter().map(body_ref).collect(),
             occurred_at_ms,
         },
         protocol::TimelineItem::Fallback {
@@ -358,6 +348,86 @@ pub(crate) fn tool_execution(
     }
 }
 
+pub(crate) fn work_member_head(value: protocol::WorkMemberHead) -> BridgeWorkMemberHead {
+    let kind = match value.kind {
+        protocol::MemberHeadKind::ToolCall {
+            call_id,
+            tool_name,
+            status,
+            presentation_contract,
+            preview,
+        } => BridgeMemberHeadKind::ToolCall {
+            call_id,
+            tool_name,
+            status,
+            presentation_contract,
+            preview_json: preview.map(|value| value.to_string()),
+        },
+        protocol::MemberHeadKind::Reasoning {
+            outcome,
+            preview,
+            has_detail,
+        } => BridgeMemberHeadKind::Reasoning {
+            outcome,
+            preview,
+            has_detail,
+        },
+        protocol::MemberHeadKind::Agent {
+            agent_id,
+            name,
+            status,
+            preview,
+        } => BridgeMemberHeadKind::Agent {
+            agent_id,
+            name,
+            status,
+            preview,
+        },
+        protocol::MemberHeadKind::FileChange { preview } => {
+            BridgeMemberHeadKind::FileChange { preview }
+        }
+        protocol::MemberHeadKind::Skill { name, preview } => {
+            BridgeMemberHeadKind::Skill { name, preview }
+        }
+        protocol::MemberHeadKind::Fallback {
+            event_id,
+            event_kind,
+            reason,
+        } => BridgeMemberHeadKind::Fallback {
+            event_id,
+            event_kind,
+            reason,
+        },
+    };
+    BridgeWorkMemberHead {
+        reference: value.reference,
+        id: value.id,
+        first_seq: value.first_seq,
+        started_at_ms: value.started_at_ms,
+        finished_at_ms: value.finished_at_ms,
+        kind,
+    }
+}
+
+pub(crate) fn work_member_detail(value: protocol::WorkMemberDetail) -> BridgeWorkMemberDetail {
+    BridgeWorkMemberDetail {
+        member: value.member.map(|member| work_group_member(*member)),
+        start: value.start.map(|stage| work_member_stage(*stage)),
+        latest: value.latest.map(|stage| work_member_stage(*stage)),
+        stages: value.stages.into_iter().map(work_member_stage).collect(),
+        next: value.next,
+    }
+}
+
+fn work_member_stage(stage: protocol::WorkMemberStage) -> BridgeWorkMemberStage {
+    BridgeWorkMemberStage {
+        seq: stage.seq,
+        event_id: stage.event_id,
+        contract: stage.contract,
+        payload_json: stage.payload_json,
+    }
+}
+
 pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkGroupMember {
     match value {
         protocol::WorkGroupMember::Reasoning {
@@ -365,7 +435,8 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             seq,
             text,
             summary,
-            body_ref: reference,
+            payload_json,
+            content_ref,
             outcome,
             started_at_ms,
             finished_at_ms,
@@ -374,7 +445,8 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             seq,
             text,
             summary,
-            body_ref: reference.map(body_ref),
+            payload_json,
+            content_ref: content_ref.map(resource_content_ref),
             outcome,
             started_at_ms,
             finished_at_ms,
@@ -392,7 +464,6 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             arguments,
             result_preview,
             payload_json,
-            bodies,
             wait_json,
             started_at_ms,
             finished_at_ms,
@@ -409,7 +480,6 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             arguments,
             result_preview,
             payload_json,
-            bodies: bodies.into_iter().map(body_ref).collect(),
             wait_json,
             started_at_ms,
             finished_at_ms,
@@ -440,14 +510,12 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             seq,
             summary,
             payload_json,
-            bodies,
             occurred_at_ms,
         } => BridgeWorkGroupMember::FileChange {
             id,
             seq,
             summary,
             payload_json,
-            bodies: bodies.into_iter().map(body_ref).collect(),
             occurred_at_ms,
         },
         protocol::WorkGroupMember::Skill {
@@ -586,6 +654,16 @@ pub(crate) fn session_meta_snapshot(
     value: protocol::SessionMetaSnapshot,
 ) -> Result<BridgeSessionMetaSnapshot> {
     let usage = value.usage;
+    let [standard, actual] =
+        [usage.pricing.standard, usage.pricing.actual].map(|cost| BridgeUsageCostSummary {
+            incomplete: cost.incomplete,
+            known_calls: cost.known_calls,
+            unknown_calls: cost.unknown_calls,
+            zero_calls: cost.zero_calls,
+            estimates: cost.estimated_costs.iter().map(Into::into).collect(),
+            confirmations: cost.confirmed_costs.iter().map(Into::into).collect(),
+            cache_savings: cost.cache_savings.iter().map(Into::into).collect(),
+        });
     // The backend exposes these core diagnostic types through fields, without re-exporting
     // their enum types to this crate. Their existing Serde representations preserve the
     // accounting observations across that boundary; Dart receives typed fields.
@@ -636,27 +714,7 @@ pub(crate) fn session_meta_snapshot(
                 response_millis: usage.throughput.response_millis,
             },
             diagnostics,
-            pricing: BridgeUsagePricingSummary {
-                incomplete: usage.pricing.incomplete,
-                estimated_costs: usage
-                    .pricing
-                    .estimated_costs
-                    .into_iter()
-                    .map(|cost| BridgeRuntimeCostAmount {
-                        currency: cost.currency,
-                        amount: cost.amount,
-                    })
-                    .collect(),
-                estimated_cache_savings: usage
-                    .pricing
-                    .estimated_cache_savings
-                    .into_iter()
-                    .map(|cost| BridgeRuntimeCostAmount {
-                        currency: cost.currency,
-                        amount: cost.amount,
-                    })
-                    .collect(),
-            },
+            pricing: BridgeUsagePricingSummary { standard, actual },
         },
         context_metrics: value.context_metrics.map(thread_stream::runtime_usage),
         model_route: value.model_route.map(thread_stream::model_route_snapshot),
@@ -798,10 +856,11 @@ mod tests {
                 attempt_id: None,
                 channel: "commentary".into(),
                 text: "Recovered output".into(),
-                body_ref: None,
+                content_ref: None,
                 is_final_turn_delivery: false,
                 outcome: "completed".into(),
                 model_recovery: Some(Box::new(notice)),
+                model_recovery_failure_ref: None,
                 occurred_at_ms: None,
             };
             assert_eq!(

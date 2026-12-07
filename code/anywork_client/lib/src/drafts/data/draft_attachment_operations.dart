@@ -1,13 +1,13 @@
 import 'dart:typed_data';
 
 import '../../../models.dart';
-import '../../contracts/stamps.dart';
 import '../domain/draft_owners.dart';
 
 /// Internal attachment/frozen-submission coordination, never exported to UI.
 abstract interface class DraftAttachmentOperations
     implements AttachmentReferencesOwner {
   void sealAdmissions();
+  void showSessionDraft(ComposerThreadState draft);
   Future<T> runLocked<T>(String targetKey, Future<T> Function() action);
   Future<void> admitThread({
     required String threadId,
@@ -26,16 +26,6 @@ abstract interface class DraftAttachmentOperations
     required Uint8List pngBytes,
     required ComposerDraftBinding binding,
     required String? workspaceId,
-  });
-  ComposerDraftBinding newThreadBinding(String workspaceId);
-  DraftStamp newThreadStamp(String workspaceId);
-  Future<void> transferNewThread({
-    required String workspaceId,
-    required String threadId,
-    required ComposerDraftBinding destination,
-    required String Function() text,
-    required bool Function() isCurrent,
-    List<AttachmentRef>? frozenAttachments,
   });
   void retainFrozen({
     required OperationId operationId,
@@ -81,5 +71,3 @@ class ComposerDraftBinding {
 }
 
 String attachmentLaneKeyForThread(String threadId) => 'thread:$threadId';
-
-String attachmentLaneKeyForNewThread(String workspaceId) => 'new:$workspaceId';
