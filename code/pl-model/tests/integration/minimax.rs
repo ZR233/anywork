@@ -518,7 +518,7 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
                 assert_eq!(rate_currency.as_str(), currency);
                 let host = if currency == "USD" { "platform.minimax.io" } else { "platform.minimax.cn" };
                 assert_eq!(tariff.source.reference, format!("https://{host}/docs/pricing/overview.md"));
-                assert_eq!(tariff.source.verified_at, 1_796_342_400);
+                assert_eq!(tariff.source.verified_at, 1_796_601_600);
                 let tier = &tiers[0];
                 assert_eq!((tier.input_per_mtok,tier.output_per_mtok,tier.cache_read_per_mtok,tier.cache_write_per_mtok), (parse_decimal(input_rate).unwrap(), parse_decimal(output_rate).unwrap(), Some(parse_decimal(read_rate).unwrap()), None));
             }
