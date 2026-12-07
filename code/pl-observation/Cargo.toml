@@ -1,0 +1,14 @@
+[package]
+name = "pl-observation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pl-bus.workspace = true
+pl-lifecycle.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+futures.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "time"] }

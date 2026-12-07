@@ -6,6 +6,7 @@ mod cli_bundle;
 mod client;
 mod flutter;
 mod host_mcp;
+mod module_tree;
 mod release;
 mod release_bundle;
 mod remote_helper;
@@ -39,6 +40,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
                 cli::Command::CheckGuiGenerated => flutter::check_gui_generated(),
                 cli::Command::VerifyGui => flutter::verify_gui(),
                 cli::Command::VerifyClient => client::verify(),
+                cli::Command::ScanObservations => flutter::scan_observations(),
                 cli::Command::RuntimeSourceBaseline { rev, worktree } => {
                     runtime_source_baseline::run(rev.as_deref(), worktree)
                 }

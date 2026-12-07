@@ -33,6 +33,8 @@ pub(crate) enum Command {
     VerifyGui,
     /// Check the Dart Client boundary and run SDK-only Client tests.
     VerifyClient,
+    /// Scan runtime export_observation! declarations and validate them.
+    ScanObservations,
     /// Report a deterministic JSON baseline of the repository's Runtime sources.
     #[command(after_help = "See xtask/runtime-source-baseline.md for the measurement contract.")]
     RuntimeSourceBaseline {

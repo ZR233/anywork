@@ -23,6 +23,8 @@ members = [
     "code/pl-patch",
     "code/pl-skill-core",
     "code/pl-lifecycle",
+    "code/pl-bus",
+    "code/pl-observation",
     "code/any-agent",
     "code/pl-dev-support",
     "code/pl-tool",
@@ -183,6 +185,7 @@ pl-output = { path = "code/pl-output" }
 pl-patch = { path = "code/pl-patch" }
 pl-skill-core = { path = "code/pl-skill-core" }
 pl-lifecycle = { path = "code/pl-lifecycle" }
+pl-bus = { path = "code/pl-bus" }
 any-agent = { path = "code/any-agent" }
 pl-dev-support = { path = "code/pl-dev-support" }
 pl-tool = { path = "code/pl-tool" }

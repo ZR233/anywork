@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsStr,
     fs,
     io::{BufRead, BufReader, Read, Seek, Write},
     path::{Component, Path, PathBuf},
@@ -310,28 +309,9 @@ pub(super) fn relative(root: &Path, absolute: &Path) -> Result<String> {
     Ok(safe_repo_path(&path)?.to_owned())
 }
 
-pub(super) fn parent(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(parent, _)| parent)
-}
-
 pub(super) fn in_dir(path: &str, dir: &str) -> bool {
     dir.is_empty()
         || path
             .strip_prefix(dir)
             .is_some_and(|rest| rest.starts_with('/'))
-}
-
-pub(super) fn join(dir: &str, path: &str) -> Option<String> {
-    let mut parts: Vec<_> = dir.split('/').filter(|part| !part.is_empty()).collect();
-    for component in Path::new(path).components() {
-        match component {
-            Component::Normal(part) => parts.push(OsStr::to_str(part)?),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                parts.pop()?;
-            }
-            _ => return None,
-        }
-    }
-    Some(parts.join("/"))
 }

@@ -30,6 +30,7 @@ pub(crate) fn required_for(command: &XtaskCommand) -> bool {
         | XtaskCommand::Dart(_)
         | XtaskCommand::PreviewGui(_)
         | XtaskCommand::VerifyClient
+        | XtaskCommand::ScanObservations
         | XtaskCommand::RuntimeSourceBaseline { .. }
         | XtaskCommand::AssembleGui { .. }
         | XtaskCommand::ReleaseGui { .. } => false,

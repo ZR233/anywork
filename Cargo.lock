@@ -4005,6 +4005,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-bus"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "tokio",
+]
+
+[[package]]
 name = "pl-dev-support"
 version = "0.1.0"
 dependencies = [
@@ -4308,6 +4316,16 @@ dependencies = [
  "tokio",
  "tracing",
  "utoipa",
+]
+
+[[package]]
+name = "pl-observation"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "pl-bus",
+ "pl-lifecycle",
+ "tokio",
 ]
 
 [[package]]

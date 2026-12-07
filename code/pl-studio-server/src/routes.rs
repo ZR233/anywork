@@ -230,7 +230,6 @@ pub(crate) struct ProductTopicQuery {
     pub(crate) topic: String,
     pub(crate) workspace_id: Option<String>,
     pub(crate) session_id: Option<String>,
-    pub(crate) root_thread_id: Option<String>,
     pub(crate) host_thread_id: Option<String>,
     pub(crate) scope: Option<String>,
     pub(crate) ssh_alias: Option<String>,
@@ -288,7 +287,8 @@ pub(crate) fn parse_product_topic(
         "acpLocalDetection" => StudioProductTopic::AcpLocalDetection,
         "modelPerformance" => StudioProductTopic::ModelPerformance,
         "sessionCosts" => StudioProductTopic::SessionCosts {
-            root_thread_id: query.root_thread_id.clone().unwrap_or_default(),
+            // `sessionId` 承载会话身份；runtime 侧的历史兼容字段名不随查询参数改名。
+            root_thread_id: query.session_id.clone().unwrap_or_default(),
         },
         "updater" => StudioProductTopic::Updater,
         "persistence" => StudioProductTopic::Persistence,
@@ -303,20 +303,21 @@ pub(crate) fn parse_product_topic(
         }
     };
     let has_mcp_scope = query.scope.is_some() || query.ssh_alias.is_some();
+    // 作用域位置依次为 workspaceId、hostThreadId、MCP scope、threadId、sessionId。
     let expected_scopes = match &topic {
-        StudioProductTopic::Skills { .. } => [true, false, false, false, false, false],
-        StudioProductTopic::SessionCosts { .. } => [false, true, false, false, false, false],
-        StudioProductTopic::ChildInteractions { .. } => [false, false, true, false, false, false],
-        StudioProductTopic::McpCatalog { .. } => [false, false, false, true, false, false],
-        StudioProductTopic::ThreadMcp { .. } | StudioProductTopic::ThreadLsp { .. } => {
-            [false, false, false, false, true, false]
+        StudioProductTopic::Skills { .. } => [true, false, false, false, false],
+        StudioProductTopic::SessionAgents { .. } | StudioProductTopic::SessionCosts { .. } => {
+            [false, false, false, false, true]
         }
-        StudioProductTopic::SessionAgents { .. } => [false, false, false, false, false, true],
-        _ => [false; 6],
+        StudioProductTopic::ChildInteractions { .. } => [false, true, false, false, false],
+        StudioProductTopic::McpCatalog { .. } => [false, false, true, false, false],
+        StudioProductTopic::ThreadMcp { .. } | StudioProductTopic::ThreadLsp { .. } => {
+            [false, false, false, true, false]
+        }
+        _ => [false; 5],
     };
     let query_scopes = [
         query.workspace_id.is_some(),
-        query.root_thread_id.is_some(),
         query.host_thread_id.is_some(),
         has_mcp_scope,
         query.thread_id.is_some(),
@@ -499,7 +500,7 @@ async fn read_state(State(state): State<AppState>) -> Result<impl IntoResponse, 
     params(
         ("topic" = String, Query, description = "typed 产品 topic（camelCase 标签）"),
         ("workspaceId" = Option<String>, Query, description = "Skills topic 的项目作用域"),
-        ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的会话身份（兼容字段名）"),
+        ("sessionId" = Option<String>, Query, description = "SessionAgents 与 SessionCosts topic 的会话身份"),
         ("hostThreadId" = Option<String>, Query, description = "ChildInteractions topic 的宿主会话作用域")
     ),
     responses(StudioApiErrors, (status = 200, description = "Canonical topic baseline"))

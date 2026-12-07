@@ -16,6 +16,7 @@ use std::process::Command;
 
 mod codegen;
 mod integration;
+mod observation_scan;
 mod preview;
 pub(crate) use integration::DesktopTestPreparation;
 pub(crate) use preview::run as preview_gui;
@@ -140,6 +141,31 @@ pub(crate) fn generate_gui() -> Result<()> {
 
 pub(crate) fn check_gui_generated() -> Result<()> {
     codegen::check_gui_generated()
+}
+
+pub(crate) fn scan_observations() -> Result<()> {
+    let workspace_root = paths::workspace_root()?;
+    let runtime_lib = workspace_root.join("code/pl-studio-runtime/src/lib.rs");
+    println!("Scanning {}", runtime_lib.display());
+    match observation_scan::scan_observations(&runtime_lib) {
+        Ok(registry) => {
+            print!("{}", registry.summary());
+            for record in registry.dart_binding_records() {
+                println!("dart-binding {record}");
+            }
+            println!("{} observation export(s).", registry.exports().len());
+            Ok(())
+        }
+        Err(diagnostics) => {
+            for diagnostic in &diagnostics {
+                eprintln!("{diagnostic}");
+            }
+            bail!(
+                "observation scan failed with {} diagnostic(s)",
+                diagnostics.len()
+            )
+        }
+    }
 }
 
 pub(crate) fn verify_gui() -> Result<()> {

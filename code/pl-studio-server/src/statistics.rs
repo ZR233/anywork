@@ -807,7 +807,7 @@ mod tests {
             assert!(state["settingsConfig"].is_object());
             assert!(state["threadDirectory"].is_object());
 
-            let uri = format!("/api/v1/events/product?topic=sessionCosts&rootThreadId={healthy}");
+            let uri = format!("/api/v1/events/product?topic=sessionCosts&sessionId={healthy}");
             let response = router
                 .clone()
                 .oneshot(Request::builder().uri(uri).body(Body::empty())?)

@@ -6,13 +6,14 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
+use crate::module_tree::parent;
 use anyhow::{Context, Result, ensure};
 use boundaries::{RUNTIME, RUNTIME_DIR};
 use graph::{Graph, Role};
 use metrics::{Class, Metrics, SpanClass};
 use rust::{Note, Scan};
 use serde::Serialize;
-use snapshot::{in_dir, parent};
+use snapshot::in_dir;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufWriter, Write},

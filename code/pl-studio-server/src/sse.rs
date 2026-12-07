@@ -47,7 +47,7 @@ enum Delivery {
     params(
         ("topic" = String, Query, description = "typed 产品 topic（camelCase 标签）"),
         ("workspaceId" = Option<String>, Query, description = "Skills topic 的项目作用域"),
-        ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的会话身份（兼容字段名）"),
+        ("sessionId" = Option<String>, Query, description = "SessionAgents 与 SessionCosts topic 的会话身份"),
         ("hostThreadId" = Option<String>, Query, description = "ChildInteractions topic 的宿主会话作用域")
     ),
     responses(StudioApiErrors, (status = 200, description = "Product topic event stream; sessionCosts carries StudioSessionCostSnapshot", body = String, content_type = "text/event-stream"))
@@ -192,7 +192,7 @@ fn topic_resync_path(topic: &pl_studio_runtime::StudioProductTopic) -> String {
         }
         StudioProductTopic::SessionCosts { root_thread_id } => {
             query.append_pair("topic", "sessionCosts");
-            query.append_pair("rootThreadId", root_thread_id);
+            query.append_pair("sessionId", root_thread_id);
         }
         StudioProductTopic::ChildInteractions { host_thread_id } => {
             query.append_pair("topic", "childInteractions");
@@ -369,7 +369,6 @@ mod tests {
                 session_id: None,
                 topic: "settingsConfig".into(),
                 workspace_id: None,
-                root_thread_id: None,
                 host_thread_id: None,
                 scope: None,
                 ssh_alias: None,
@@ -461,6 +460,11 @@ mod tests {
             product_topic(valid).await,
             Ok(StudioProductTopic::ChildInteractions { host_thread_id }) if host_thread_id == "host-a"
         ));
+        // `sessionCosts` 的作用域身份由 `sessionId` 承载，与 `sessionAgents` 同一查询参数名。
+        assert!(matches!(
+            product_topic("/?topic=sessionCosts&sessionId=root-a").await,
+            Ok(StudioProductTopic::SessionCosts { root_thread_id }) if root_thread_id == "root-a"
+        ));
         for uri in [
             "/?topic=childInteractions",
             "/?topic=childInteractions&hostThreadId=",
@@ -478,7 +482,12 @@ mod tests {
             "/?topic=agentDirectory&sessionId=session-a",
             "/?topic=projectDirectory&hostThreadId=host-a",
             "/?topic=skills&workspaceId=workspace-a&hostThreadId=host-a",
-            "/?topic=sessionCosts&rootThreadId=root-a&hostThreadId=host-a",
+            "/?topic=sessionCosts",
+            "/?topic=sessionCosts&sessionId=%20",
+            // 旧查询名不再作为该查询生效；与新名并存同样按未知参数拒绝。
+            "/?topic=sessionCosts&rootThreadId=root-a",
+            "/?topic=sessionCosts&sessionId=root-a&rootThreadId=root-a",
+            "/?topic=sessionCosts&sessionId=root-a&hostThreadId=host-a",
         ] {
             let Err(error) = product_topic(uri).await else {
                 panic!("invalid topic scope was admitted: {uri}");
