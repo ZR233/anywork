@@ -6575,7 +6575,19 @@ mod tests {
             .await;
         assert!(matches!(harness.event().await, Event::Update(..)));
         harness.complete(StopReason::Cancelled).await;
-        assert!(matches!(harness.event().await, Event::Completed(_)));
+        let stopped = match harness.event().await {
+            Event::Completed(completed) => completed,
+            event => panic!("{event:?}"),
+        };
+        assert_eq!(stopped.run, first);
+        assert_eq!(stopped.local_stop, Some(LocalStop::Replacement));
+        assert!(
+            matches!(stopped.result, Ok(response) if response.stop_reason == StopReason::Cancelled)
+        );
+        assert!(
+            stopped.successful_prompt_window.is_none(),
+            "the observed tail is not a successful reply"
+        );
         assert!(matches!(
             harness
                 .session
@@ -6613,10 +6625,21 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(
-            peer_lock(&harness.state).prompt_requests[1].prompt,
-            input("replacement")
-        );
+        {
+            let peer = peer_lock(&harness.state);
+            let prompt = &peer.prompt_requests[1].prompt;
+            assert!(
+                matches!(
+                    prompt.first(),
+                    Some(ContentBlock::Text(fact))
+                        if fact.annotations.as_ref().and_then(|a| a.audience.as_deref())
+                            == Some(&[Role::Assistant])
+                        && fact.text == "The previous prompt was stopped locally. Keep confirmed results and verify any interrupted tool effects before repeating them."
+                ),
+                "the stopped predecessor supplies exactly one assistant-only recovery fact before user input: {prompt:?}"
+            );
+            assert_eq!(&prompt[1..], input("replacement").as_slice());
+        }
         let exit = harness.finish().await;
         assert_eq!(exit.last_completed.unwrap().run, second);
     }

@@ -261,6 +261,54 @@ void main() {
     });
   }
 
+  testWidgets('ACP 运行中输入文本后点击主按钮提交替换', (tester) async {
+    final h = await AcpComponentHarness.create();
+    addTearDown(() => h.close(tester));
+    final previous = AcpRunIdView(
+      instance: BigInt.from(8),
+      sequence: BigInt.one,
+    );
+    final next = AcpRunIdView(
+      instance: previous.instance,
+      sequence: BigInt.two,
+    );
+    h.port.run = next;
+    final draft = h.client.drafts.composer('thread');
+    await tester.pumpWidget(
+      h.scope(const AcpComposerConnector(threadId: 'thread')),
+    );
+    h.emit(AcpHostPromptStartedEventView(previous));
+    await tester.pumpAndSettle();
+    expect(h.owner.state.activeRun, previous);
+    expect(find.byTooltip('中断'), findsOneWidget);
+    final action = find.byKey(
+      ValueKey(AcpViewKeyValues.composerPrimaryAction('thread')),
+    );
+    final input = find.byKey(
+      ValueKey(AcpViewKeyValues.composerInput('thread')),
+    );
+    await tester.enterText(input, 'one new input');
+    await tester.pump();
+    expect(find.byTooltip('发送并继续'), findsOneWidget);
+    expect(find.byTooltip('中断'), findsNothing);
+    expect(_sendButtonWidget(tester, 'thread').onPressed, isNotNull);
+
+    await tester.tap(action);
+    await pumpClientUntil(
+      tester,
+      () => h.owner.state.activeRun == next && draft.state.draft.isEmpty,
+      'the submitted text receipt advances the original running session',
+    );
+    final requests = h.port.calls
+        .where((call) => call.$1 == 'submitComposer')
+        .toList();
+    expect(requests, hasLength(1));
+    final request = requests.single.$2 as AcpComposerRequest;
+    expect(request.expectedActiveRun, previous);
+    expect(request.text, 'one new input');
+    expect(h.port.calls.where((call) => call.$1 == 'interrupt'), isEmpty);
+  });
+
   testWidgets('ACP 普通发送等待会话条目并原样显示对端块', (tester) async {
     final harness = await AcpComponentHarness.create();
     harness.port.run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.one);

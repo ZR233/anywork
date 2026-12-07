@@ -768,6 +768,172 @@ mod tests {
         result?
     }
 
+    async fn emit_stop_test_execution(bus: &MetaEventBus, id: &str) -> Result<()> {
+        use any_agent::thread::{ActiveExecution, CoreEvent, CoreLiveEvent, ExecutionPhase};
+
+        let mut changes = bus.subscribe_live();
+        bus.emit_core_event(CoreEvent::Live(CoreLiveEvent::RunActivity {
+            execution: Some(ActiveExecution {
+                id: id.into(),
+                phase: ExecutionPhase::Running,
+                turn_id: Some(format!("turn-{id}")),
+            }),
+        }))
+        .await;
+        changes.changed().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stop_feed_can_close_while_an_unmatched_live_cut_never_qualifies() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let id = "unmatched-stop-feed";
+        let store = HistoryStore::open(
+            &temp.path().join("history.sqlite"),
+            id,
+            HistoryLimits::default(),
+        )
+        .await?;
+        let bus = MetaEventBus::open(
+            store.clone(),
+            any_agent::thread::current::RuntimeEpoch::new(),
+        );
+        let meta = SessionMetaLayer::empty(id).snapshot();
+        let feed = crate::timeline::tests::open_test_feed(
+            id,
+            store.reader(),
+            Some(bus.clone()),
+            meta.clone(),
+            1,
+        )
+        .await?;
+        let result = tokio::time::timeout(Duration::from_secs(4), async {
+            for _ in 0..3 {
+                anyhow::ensure!(feed.next_event().await.is_some());
+            }
+            emit_stop_test_execution(&bus, "not-in-meta").await?;
+            bus.update_session_meta(SessionMetaSnapshot {
+                revision: 1,
+                ..meta
+            });
+            anyhow::ensure!(matches!(
+                feed.next_event().await,
+                Some(ConversationEvent::SessionMeta(value)) if value.revision == 1
+            ));
+            anyhow::ensure!(matches!(
+                feed.live_status_snapshot().phase,
+                LiveStatusPhase::Idle
+            ));
+            // Keep the publisher alive with no possible matching update, even during close.
+            feed.close().await;
+            anyhow::ensure!(feed.next_event().await.is_none());
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        bus.close().await;
+        // Unblock a faulty pump so this test can report its deadline failure cleanly.
+        feed.close().await;
+        store.close().await?;
+        result?
+    }
+
+    #[tokio::test]
+    async fn stop_feed_reattach_uses_new_generations_identity_despite_old_delayed_frames()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let id = "stop-feed-reattach";
+        let store = HistoryStore::open(
+            &temp.path().join("history.sqlite"),
+            id,
+            HistoryLimits::default(),
+        )
+        .await?;
+        let old = MetaEventBus::open(
+            store.clone(),
+            any_agent::thread::current::RuntimeEpoch::new(),
+        );
+        let new = MetaEventBus::open(
+            store.clone(),
+            any_agent::thread::current::RuntimeEpoch::new(),
+        );
+        let mut meta = SessionMetaLayer::empty(id).snapshot();
+        meta.owner_epoch = old.runtime_epoch().to_string();
+        meta.revision = 50;
+        meta.execution_present = true;
+        meta.runtime = Some(serde_json::from_value(serde_json::json!({
+            "threadId": id, "updatedAt": 0,
+            "usage": {
+                "diagnostics": crate::ThreadUsageDiagnostics::default(),
+                "modelId": "fixture", "latestContextTokens": 0, "promptTokens": 0,
+                "completionTokens": 0, "cachedPromptTokens": 0, "totalTokens": 0, "updatedAt": 0
+            },
+            "execution": {"id": "old", "phase": "running"}
+        }))?);
+        old.update_session_meta(meta.clone());
+        let (bus_tx, updates) = watch::channel(Some(old.clone()));
+        let feed = ConversationFeed::open(
+            crate::StudioStore::open_memory().await?,
+            id,
+            store.reader(),
+            updates,
+            meta.clone(),
+            1,
+            Default::default(),
+        )
+        .await?;
+        let result = tokio::time::timeout(Duration::from_secs(4), async {
+            for _ in 0..3 {
+                anyhow::ensure!(feed.next_event().await.is_some());
+            }
+            emit_stop_test_execution(&old, "old").await?;
+            anyhow::ensure!(matches!(feed.next_event().await, Some(ConversationEvent::LiveStatus(
+                LiveStatusSnapshot { phase: LiveStatusPhase::Working { .. }, .. }
+            ))));
+            emit_stop_test_execution(&old, "unmatched-old").await?;
+            old.update_session_meta(SessionMetaSnapshot { revision: 51, ..meta.clone() });
+            anyhow::ensure!(matches!(
+                feed.next_event().await,
+                Some(ConversationEvent::SessionMeta(value)) if value.revision == 51
+            ));
+
+            // This new actor's revision starts at 1, below the old metadata watermark.
+            let epoch = new.runtime_epoch().to_string();
+            new.update_session_meta(SessionMetaSnapshot {
+                revision: 1, owner_epoch: epoch.clone(), runtime: None,
+                execution_present: false, ..meta.clone()
+            });
+            emit_stop_test_execution(&new, "new").await?;
+            bus_tx.send(Some(new.clone()))?;
+            anyhow::ensure!(matches!(feed.next_event().await,
+                Some(ConversationEvent::SessionMeta(value))
+                    if value.owner_epoch == epoch && value.revision == 1));
+
+            // The retired actor can finish queued writes, but its observed output is retired.
+            emit_stop_test_execution(&old, "late-old").await?;
+            old.update_session_meta(SessionMetaSnapshot { revision: 99, ..meta.clone() });
+            meta.revision = 2;
+            meta.owner_epoch = epoch.clone();
+            meta.runtime.as_mut().unwrap().execution = Some(crate::AgentExecution::new(
+                "new", crate::AgentExecutionPhase::Running, Some("turn-new".into()),
+            ));
+            new.update_session_meta(meta);
+            anyhow::ensure!(matches!(feed.next_event().await,
+                Some(ConversationEvent::SessionMeta(value))
+                    if value.owner_epoch == epoch && value.revision == 2
+                        && value.runtime.as_ref().and_then(|r| r.execution.as_ref()).is_some_and(|execution| execution.id() == "new")
+            ), "the new canonical execution must pass the retired watermark");
+            anyhow::ensure!(matches!(feed.next_event().await, Some(ConversationEvent::LiveStatus(
+                LiveStatusSnapshot { phase: LiveStatusPhase::Working { .. }, .. }
+            ))), "the new actor's initially unmatched cut must not remain held");
+            Ok::<_, anyhow::Error>(())
+        }).await;
+        feed.close().await;
+        old.close().await;
+        new.close().await;
+        store.close().await?;
+        result?
+    }
+
     #[tokio::test]
     async fn slow_feed_catches_up_to_committed_history_and_latest_metadata() -> Result<()> {
         use crate::history::{HistoryEvent, HistoryEventKind, HistoryTimelineRole};
