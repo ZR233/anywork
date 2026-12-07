@@ -19,6 +19,8 @@ pub(crate) const VIDEO_TYPES: &[&str] = &[
 
 pub fn models(region: Region) -> Vec<ModelDefinition> {
     const VERIFIED_AT: i64 = 1_796_342_400; // 2026-12-04 UTC
+    const CONTEXT_WINDOW: u64 = 1_000_000;
+    const COMPACTION_HEADROOM: u64 = 2_048;
     let (currency, source, rates) = match region {
         Region::Global => (
             "USD",
@@ -44,12 +46,12 @@ pub fn models(region: Region) -> Vec<ModelDefinition> {
                 (&model_id, (display_name, description, max_output_tokens)),
                 (input, output, read),
             )| {
-                family.instantiate(ModelInstanceSpec {
+                let mut model = family.instantiate(ModelInstanceSpec {
                     model_id,
                     display_name,
                     description,
-                    context_window: 1_000_000,
-                    max_context_window: 1_000_000,
+                    context_window: CONTEXT_WINDOW,
+                    max_context_window: CONTEXT_WINDOW,
                     max_output_tokens: Some(max_output_tokens),
                     pricing: Some(StandardTariff {
                         model_identity: CanonicalModelId::new("minimax", model_id)
@@ -71,7 +73,11 @@ pub fn models(region: Region) -> Vec<ModelDefinition> {
                             version: None,
                         },
                     }),
-                })
+                });
+                // Reserve the ordinary request's output budget plus MiniMax Code 0.8.0 headroom.
+                model.base.auto_compact_token_limit =
+                    Some(CONTEXT_WINDOW - (max_output_tokens + COMPACTION_HEADROOM));
+                model
             },
         )
         .collect()
