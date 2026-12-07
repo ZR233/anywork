@@ -504,6 +504,127 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_conversation_stop_targets_the_projected_execution_after_a_completed_turn()
+    -> Result<()> {
+        const FIRST: &str = "complete the first turn";
+        const SECOND: &str = "hold the second turn for stop";
+        let first = ReplyStage::new();
+        let second = ReplyStage::new();
+        let env = support::Environment::new(
+            vec![
+                support::prompt_step(FIRST, 0, support::held_reply(&first, "first")),
+                support::prompt_step(SECOND, 1, support::held_reply(&second, "second")),
+            ],
+            vec![],
+        )
+        .await?;
+        let result = async {
+            let id = env
+                .start(ThreadWorkspaceMode::Local, FIRST)
+                .await?
+                .thread
+                .id;
+            support::reached(&first).await?;
+            let feed = env.runtime.open_conversation_feed(&id, 50).await?;
+            let observed = async |prompt: &str| {
+                let expected_input = format!("input-{prompt}");
+                tokio::time::timeout(support::integration_test_deadline()?, async {
+                    loop {
+                        let meta = feed.session_meta_snapshot();
+                        if meta
+                            .active_turn
+                            .as_ref()
+                            .and_then(|turn| turn.input_id.as_ref())
+                            == Some(&expected_input)
+                            && let Some(execution) =
+                                meta.runtime.and_then(|runtime| runtime.execution)
+                        {
+                            return Ok::<_, anyhow::Error>(execution);
+                        }
+                        ensure!(
+                            feed.next_event().await.is_some(),
+                            "feed closed before {prompt}"
+                        );
+                    }
+                })
+                .await
+                .context("waiting for the cancellable execution in the real feed")?
+            };
+            let original = observed(FIRST).await?;
+            first.release();
+            support::completed(&env, &id, FIRST).await?;
+            let route = env
+                .runtime
+                .thread_snapshot(&id)
+                .await?
+                .model_route
+                .context("model route")?;
+            env.runtime
+                .submit_prompt_command(
+                    id.clone(),
+                    crate::SubmitPromptRequest {
+                        input: crate::StudioPromptInput {
+                            input_id: format!("input-{SECOND}"),
+                            text: SECOND.to_owned(),
+                            attachments: vec![],
+                        },
+                        expected_model_route_revision: route.revision,
+                    },
+                )
+                .await?;
+            support::reached(&second).await?;
+            let current = observed(SECOND).await?;
+            ensure!(
+                current.id() != original.id(),
+                "second run reused the stopped identity"
+            );
+            let stale = env
+                .runtime
+                .stop_thread(
+                    id.clone(),
+                    StopThreadRequest {
+                        operation_id: "stale-first-stop".into(),
+                        expected_execution_id: original.id().to_owned(),
+                    },
+                )
+                .await
+                .unwrap_err();
+            ensure!(reason(&stale) == Some("staleExecution"));
+            let accepted = env
+                .runtime
+                .stop_thread(
+                    id.clone(),
+                    StopThreadRequest {
+                        operation_id: "stop-live-second".into(),
+                        expected_execution_id: current.id().to_owned(),
+                    },
+                )
+                .await?;
+            ensure!(
+                accepted.stopped && accepted.execution_id == current.id(),
+                "the operation did not stop the observed execution"
+            );
+            let thread = env
+                .runtime
+                .require_session(&id)?
+                .thread(&id)
+                .context("resident thread")?;
+            let stopped = settled(&thread).await?;
+            ensure!(
+                stopped.continuation.and_then(|point| point.reason)
+                    == Some(any_agent::thread::ContinuationReason::UserStop),
+                "a user stop must settle with its original reason"
+            );
+            feed.close().await;
+            Ok(())
+        }
+        .await;
+        first.release();
+        second.release();
+        env.finish(result).await
+    }
+
+    #[tokio::test]
     async fn cold_activation_refreshes_resume_token_and_live_replay_preserves_its_receipt()
     -> Result<()> {
         const PROMPT: &str = "continue the interrupted work";

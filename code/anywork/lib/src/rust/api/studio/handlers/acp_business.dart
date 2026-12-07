@@ -29,6 +29,15 @@ Future<BridgeAcpRunId> promptAcpSession({
   request: request,
 );
 
+Future<BridgeAcpComposerReceipt?> readAcpComposerReceipt({
+  required BridgeAcpSessionTarget target,
+  required String operationId,
+}) => RustLib.instance.api
+    .crateApiStudioHandlersAcpBusinessReadAcpComposerReceipt(
+      target: target,
+      operationId: operationId,
+    );
+
 /// Reserves the exact operation before either sending or cancelling through the handle.
 Future<BridgeAcpPreparedComposer> prepareAcpComposer({
   required BridgeAcpSessionTarget target,

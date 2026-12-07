@@ -2000,6 +2000,7 @@ fn legacy_hidden_preemption_remains_readable_without_changing_live_phase() {
     let kind: HistoryEventKind = serde_json::from_str(r#""step_preempted""#).unwrap();
     assert_eq!(kind, HistoryEventKind::Other("step_preempted".into()));
     assert_eq!(serde_json::to_string(&kind).unwrap(), r#""step_preempted""#);
+    let payload = r#"{ "phase":"tools", "attemptId":"att-1", "source":"legacy" }"#;
     let record = crate::protocol::history::HistoryEventRecord {
         seq: 1,
         event_id: "step-preempted:1".into(),
@@ -2019,9 +2020,18 @@ fn legacy_hidden_preemption_remains_readable_without_changing_live_phase() {
         row_scope: None,
         row_key: None,
         payload_schema: "anywork.business/1".into(),
-        payload_json: "{}".into(),
+        payload_json: payload.into(),
     };
-    assert!(layer.on_history_record(&record).is_none());
+    let encoded = serde_json::to_string(&record).unwrap();
+    let decoded: crate::protocol::history::HistoryEventRecord =
+        serde_json::from_str(&encoded).unwrap();
+    assert_eq!(
+        decoded.kind,
+        HistoryEventKind::Other("step_preempted".into())
+    );
+    assert_eq!(decoded.timeline_role, HistoryTimelineRole::Hidden);
+    assert_eq!(decoded.payload_json, payload);
+    assert!(layer.on_history_record(&decoded).is_none());
     assert!(matches!(layer.snapshot().phase, LiveStatusPhase::Idle));
 }
 

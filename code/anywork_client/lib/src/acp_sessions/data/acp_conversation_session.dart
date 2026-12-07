@@ -581,7 +581,10 @@ final class AcpConversationSession {
         _configEventSeen = true;
         _settleConfig();
       case AcpPermissionEventView():
-        _permissions = List.unmodifiable([..._permissions, event]);
+        if (_stoppingRun == null ||
+            (_activeRun != null && _activeRun != _stoppingRun)) {
+          _permissions = List.unmodifiable([..._permissions, event]);
+        }
       case AcpHostPromptStartedEventView(:final run):
         _observedHostRun = run;
         if (_canActivateRun(run)) _activeRun = run;
@@ -593,7 +596,7 @@ final class AcpConversationSession {
             !_isStaleRun(run, _activeRun) &&
             !_isStaleRun(run, _lastCompleted?.run)) {
           _stoppingRun = run;
-          if (_activeRun == run) _permissions = const [];
+          _permissions = const [];
         } else if (!stopping && _stoppingRun == run) {
           _stoppingRun = null;
         }
@@ -910,6 +913,20 @@ final class AcpConversationSession {
       _provisionalComposer[operation.operationId] = operation.snapshot();
       _provisionalSnapshot = null;
     }
+  }
+
+  void _acceptReconciledComposer(
+    AcpSessionTargetView target,
+    AcpComposerReceipt receipt,
+  ) {
+    if (_disposing || _target != target) return;
+    final operation = _composerOperations[receipt.operationId];
+    if (operation == null || operation._receipt != null) return;
+    operation.acceptReceipt(receipt);
+    operation.preparation = null;
+    _refreshComposer(operation);
+    // Readback settles this presentation, not execution or cleanup identity.
+    _publish();
   }
 
   void _removeComposer(String operationId, _ComposerPresentation operation) {
@@ -1314,6 +1331,13 @@ final class AcpConversationSession {
   Future<void> _interruptRun(AcpRunIdView run) async {
     final target = _requireTarget();
     await _client.interrupt(AcpInterruptRequestView(target: target, run: run));
+    if (!_disposing && _target == target && _activeRun == run) {
+      // The SDK has already cancelled this run's permissions; the ordered
+      // observation may deliver RunStopping after the command receipt.
+      _stoppingRun = run;
+      _permissions = const [];
+      _publish();
+    }
   }
 
   Future<AcpBusinessCloseView> closeMember() async {

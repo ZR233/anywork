@@ -198,6 +198,23 @@ class FrbAcpBusinessPort implements acp_business.AcpBusinessPort {
   }
 
   @override
+  Future<acp_business.AcpComposerReceipt?> readComposerReceipt(
+    acp_business.AcpSessionTargetView target,
+    String operationId,
+  ) async {
+    final wire = acp_mapper.acpTargetToFrb(target);
+    await ensureReady();
+    final receipt = await _acpBusinessCall(
+      () => frb_acp_business.readAcpComposerReceipt(
+        target: wire,
+        operationId: operationId,
+      ),
+      command: 'readComposerReceipt',
+    );
+    return receipt == null ? null : _acpComposerReceiptFromFrb(receipt);
+  }
+
+  @override
   Future<acp_business.AcpBusinessSnapshotView> snapshot(
     acp_business.AcpSessionTargetView target,
   ) async {

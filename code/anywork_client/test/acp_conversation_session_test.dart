@@ -1510,8 +1510,21 @@ void main() {
       reason: 'Interrupt is not prompt completion',
     );
     expect((port.calls.last.$2 as AcpInterruptRequestView).run, _run);
+    final answerCalls = port.calls
+        .where((call) => call.$1 == 'answerPermission')
+        .length;
+    _push(source, _event(permission));
     _push(source, _text('tail while configuring'));
     await owner.source.waitFor((s) => s.content.length == 1);
+    expect(owner.state.pendingPermissions, isEmpty);
+    await expectLater(
+      owner.answerPermission(_permissionId, null),
+      throwsA(isA<AcpBusinessFailureView>()),
+    );
+    expect(
+      port.calls.where((call) => call.$1 == 'answerPermission'),
+      hasLength(answerCalls),
+    );
     _push(
       source,
       _event(

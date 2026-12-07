@@ -11,14 +11,16 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::history::{HistoryEvent, HistoryEventKind, HistoryStore, HistoryTimelineRole};
 
-use super::live_status_layer::{LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTERVAL};
+use super::live_status_layer::{
+    LiveStatusCut, LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTERVAL,
+};
 use super::models::{LiveStatusSnapshot, SessionMetaSnapshot};
 
 struct Inner {
     runtime_epoch: any_agent::thread::current::RuntimeEpoch,
     history: HistoryStore,
     tx: mpsc::Sender<BusInput>,
-    latest_live: watch::Sender<Arc<LiveStatusSnapshot>>,
+    latest_live: watch::Sender<Arc<LiveStatusCut>>,
     live_status: Arc<LiveStatusDataLayer>,
     latest_meta: watch::Sender<Option<Arc<SessionMetaSnapshot>>>,
     cancel: CancellationToken,
@@ -27,11 +29,12 @@ struct Inner {
 
 impl Inner {
     fn publish_live(&self, snapshot: LiveStatusSnapshot) {
+        let cut = self.live_status.publication_cut(snapshot);
         self.latest_live.send_if_modified(|current| {
-            if snapshot.revision <= current.revision {
+            if cut.status.revision <= current.status.revision {
                 return false;
             }
-            *current = Arc::new(snapshot);
+            *current = Arc::new(cut);
             true
         });
     }
@@ -78,7 +81,10 @@ impl MetaEventBus {
             runtime_epoch,
             history,
             tx,
-            latest_live: watch::channel(Arc::new(live_status.snapshot())).0,
+            latest_live: watch::channel(Arc::new(
+                live_status.publication_cut(LiveStatusSnapshot::default()),
+            ))
+            .0,
             live_status,
             latest_meta: watch::channel(None).0,
             cancel: cancel.clone(),
@@ -156,7 +162,7 @@ impl MetaEventBus {
         &self.inner.live_status
     }
 
-    pub(super) fn subscribe_live(&self) -> watch::Receiver<Arc<LiveStatusSnapshot>> {
+    pub(super) fn subscribe_live(&self) -> watch::Receiver<Arc<LiveStatusCut>> {
         self.inner.latest_live.subscribe()
     }
 

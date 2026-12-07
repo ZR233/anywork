@@ -451,6 +451,7 @@ mod tests {
             truncated: false,
             text_performance: None,
             successful_prompt_window: None,
+            local_stop: None,
         });
         sdk_snap.config_options = Some(vec![
             SessionConfigOption::new(

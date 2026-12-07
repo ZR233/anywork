@@ -49,8 +49,8 @@ impl PreparedAcpComposer {
     /// Read only the receipt for this original operation and target instance. Absence does
     /// not prove that a transport-failed request was not dispatched.
     pub fn accepted_receipt(&self) -> Result<Option<AcpComposerReceipt>, AcpBusinessFailure> {
-        let resources = self.studio.business_resources(&self.target)?;
-        Ok(composer_receipt(&resources, &self.operation_id).map(|(_, receipt)| receipt))
+        self.studio
+            .read_acp_composer_receipt(&self.target, &self.operation_id)
     }
 
     /// Confirms cancellation only while the original operation cannot have sent its prompt.
@@ -120,6 +120,17 @@ impl PreparedAcpComposer {
 }
 
 impl StudioRuntime {
+    /// Reads an original accepted operation in its qualified member without reserving
+    /// a new submission. A missing/expired receipt is not proof of non-dispatch.
+    pub fn read_acp_composer_receipt(
+        &self,
+        target: &AcpSessionTarget,
+        operation_id: &str,
+    ) -> Result<Option<AcpComposerReceipt>, AcpBusinessFailure> {
+        let resources = self.business_resources(target)?;
+        Ok(composer_receipt(&resources, operation_id).map(|(_, receipt)| receipt))
+    }
+
     /// Registers the desktop/SDK operation before handing out its submit and cancel endpoint.
     pub fn prepare_acp_composer(
         &self,

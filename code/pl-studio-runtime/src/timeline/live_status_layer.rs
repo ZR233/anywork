@@ -231,6 +231,13 @@ impl State {
     }
 }
 
+/// Internal pairing for feed delivery; identity never becomes a second wire
+/// source or a control target.
+pub(super) struct LiveStatusCut {
+    pub(super) status: LiveStatusSnapshot,
+    pub(super) execution_id: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct LiveStatusDataLayer {
     state: Mutex<State>,
@@ -412,6 +419,23 @@ impl LiveStatusDataLayer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .snapshot()
+    }
+
+    pub(super) fn publication_cut(&self, snapshot: LiveStatusSnapshot) -> LiveStatusCut {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        LiveStatusCut {
+            // Reuse the notification's owned snapshot unless a concurrent
+            // History observation has already advanced the layer.
+            status: if state.revision == snapshot.revision {
+                snapshot
+            } else {
+                state.snapshot()
+            },
+            execution_id: state.execution.as_ref().map(|run| run.id.clone()),
+        }
     }
 
     pub(super) fn replace_from_baseline(&self, events: &[CoreLiveEvent]) -> LiveStatusSnapshot {
