@@ -1,8 +1,6 @@
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 
-import 'dart:convert';
-
 import 'package:anywork/src/features/conversation/acp/view_models/acp_tool_display_identity.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expandable_item.dart';
@@ -26,6 +24,7 @@ AcpTimelineToolCallItem _card({
   bool isHostExecution = false,
   String? title,
   AcpJsonValue? output,
+  AcpToolKindView kind = AcpToolKindView.other,
   AcpJsonObject? meta,
   AcpToolCallStatusView status = AcpToolCallStatusView.completed,
 }) {
@@ -35,7 +34,7 @@ AcpTimelineToolCallItem _card({
     AcpToolCallUpdateFieldsView(
       name: name,
       title: title,
-      kind: AcpToolKindView.other,
+      kind: kind,
       status: status,
       rawInput: input,
       rawOutput: output,
@@ -48,7 +47,7 @@ AcpTimelineToolCallItem _card({
     toolCallId: id.value,
     tool: tool,
     status: mapAcpToolStatus(status),
-    kindLabel: 'other',
+    kindLabel: kind.name,
     rawName: name,
   ) as AcpTimelineToolCallItem;
 }
@@ -57,23 +56,16 @@ void main() {
   testWidgets(
     'run_code lifecycle titles are localized without ACP category metadata',
     (tester) async {
-      for (final (locale, queued, running, succeeded, failed, unknown) in [
-        ('zh', '运行代码 排队中', '运行代码 运行中', '运行代码 · 已完成', '运行代码 失败', '运行代码'),
-        (
-          'en',
-          'Run code queued',
-          'Run code running',
-          'Run code · Completed',
-          'Run code failed',
-          'Run code',
-        ),
+      for (final (locale, label, queued, running, succeeded, failed) in [
+        ('zh', '运行代码', '排队中', '运行中', '已完成', '失败'),
+        ('en', 'Run code', 'Queued', 'Running', 'Completed', 'Failed'),
       ]) {
         for (final (status, expected) in [
           (AcpToolCallStatusView.pending, queued),
           (AcpToolCallStatusView.inProgress, running),
           (AcpToolCallStatusView.completed, succeeded),
           (AcpToolCallStatusView.failed, failed),
-          (null, unknown),
+          (null, null),
         ]) {
           final tool = mapAcpToolPresentation(
             const AcpToolCallId('localized-host'),
@@ -100,9 +92,9 @@ void main() {
           final row = tester.widget<TimelineActivityRow>(
             find.byType(TimelineActivityRow),
           );
-          expect(row.label, expected);
+          expect(row.label, label);
           expect(row.icon, Icons.code);
-          expect(row.meta, isNull);
+          expect(row.meta, expected);
         }
       }
     },
@@ -148,28 +140,84 @@ void main() {
     },
   );
 
+  testWidgets(
+    'ACP keeps typed fields and MCP text distinct from process facts',
+    (tester) async {
+      const literal = '  {"code":17,"status":"failed"}\n';
+      final object = AcpJsonObject({
+        'path': const AcpJsonString('/workspace/result.txt'),
+        'code': AcpJsonInteger(BigInt.from(17)),
+      });
+      final mcp = AcpJsonObject({
+        'content': AcpJsonArray([
+          AcpJsonObject({
+            'type': const AcpJsonString('text'),
+            'text': const AcpJsonString(literal),
+          }),
+        ]),
+      });
+      for (final (output, structured) in [(object, true), (mcp, false)]) {
+        final card = _card(
+          name: 'mcp__anywork__anywork_run_code',
+          kind: AcpToolKindView.execute,
+          input: AcpJsonObject({'input': const AcpJsonString('return value')}),
+          output: output,
+        );
+        await tester.pumpWidget(
+          acpTestApp(
+            SingleChildScrollView(
+              child: AcpToolCard(
+                key: ValueKey(structured),
+                item: card,
+                initiallyExpanded: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('已受理'), findsOneWidget);
+        expect(find.textContaining('退出码'), findsNothing);
+        final raw = formatAcpJsonText(output);
+        expect(find.text(raw), findsNothing);
+        if (structured) {
+          expect(find.text('path'), findsOneWidget);
+          expect(find.text('/workspace/result.txt'), findsOneWidget);
+          expect(find.text('code'), findsOneWidget);
+          expect(find.text('17'), findsOneWidget);
+        } else {
+          expect(find.text(literal), findsOneWidget);
+          expect(find.text('17'), findsNothing);
+        }
+        await tester.tap(find.text('展开全部'));
+        await tester.pumpAndSettle();
+        expect(find.text(raw), findsOneWidget);
+        await tester.tap(find.byType(TextButton).last);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
   testWidgets('Host raw Lua and MCP RunInput share native run_code details', (
     tester,
   ) async {
     const lua =
         'local pid = tools["exec"]({command="pwd"})\nreturn proc.wait(pid)\n';
     for (final (name, host, input) in [
-      ('anywork_run_code', true, lua),
+      ('anywork_run_code', true, const AcpJsonString(lua)),
       (
         'mcp__anywork__anywork_run_code',
         false,
-        '{"input":${_json(lua)},"clientRequestId":"id"}',
-      ),
-      (
-        'mcp__anywork__anywork_run_code',
-        false,
-        '{"code":${_json(lua)},"args":{"env":"test"}}',
+        AcpJsonObject({
+          'input': const AcpJsonString(lua),
+          'clientRequestId': const AcpJsonString('id'),
+        }),
       ),
     ]) {
       final card = _card(
         name: name,
         isHostExecution: host,
-        input: AcpJsonString(input),
+        input: input,
         output: const AcpJsonString('{"output":{"ok":true}}'),
       );
       await tester.pumpWidget(
@@ -183,21 +231,17 @@ void main() {
       final row = tester
           .widgetList<TimelineActivityRow>(find.byType(TimelineActivityRow))
           .first;
-      expect(
-        row.label,
-        '运行代码 · 已完成 · local pid = tools["exec"]({command="pwd"})',
-      );
-      expect(row.meta, isNull);
+      expect(row.label, '运行代码');
+      expect(row.meta, host ? '已完成' : '已受理');
       expect(row.icon, Icons.code);
-      expect(find.byType(RunCodeDetailBody), findsOneWidget);
       expect(find.byType(TimelineExpandableItem), findsOneWidget);
       final blocks = tester
           .widgetList<CodeField>(find.byType(CodeField))
           .toList();
       expect(blocks.first.name, 'lua');
       expect(blocks.first.codes, lua);
-      expect(blocks.last.name, 'json');
-      expect(blocks.last.codes, '{\n  "ok": true\n}');
+      expect(blocks, hasLength(1));
+      expect(find.text('{"output":{"ok":true}}'), findsOneWidget);
       expect(
         tester
             .widget<TimelineToolItemView>(find.byType(TimelineToolItemView))
@@ -226,6 +270,107 @@ void main() {
       isNull,
     );
   });
+
+  testWidgets(
+    'ACP provider receipt and owner terminal program show their own facts',
+    (tester) async {
+      const providerId = AcpToolCallId('provider-receipt');
+      const ownerId = AcpToolCallId('owner-program');
+      const source = '  return 42  ';
+      final harness = await AcpComponentHarness.create(
+        entries: [
+          AcpToolEntryChangeView(
+            index: 0,
+            call: AcpToolCallView(
+              toolCallId: providerId,
+              title: "Peer program receipt",
+              name: 'mcp_anywork_anywork_run_code',
+              kind: AcpToolKindView.execute,
+              status: AcpToolCallStatusView.completed,
+              rawInput: AcpJsonObject({'input': const AcpJsonString(source)}),
+              rawOutput: const AcpJsonString(
+                '{"id":"owner-program","status":"queued"}',
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(() => harness.close(tester));
+      harness.emit(
+        AcpHostToolsUpdatedEventView([
+          AcpToolCallView(
+            toolCallId: ownerId,
+            title: "anywork_run_code",
+            name: 'anywork_run_code',
+            kind: AcpToolKindView.execute,
+            status: AcpToolCallStatusView.completed,
+            rawInput: const AcpJsonString(source),
+            rawOutput: const AcpJsonString('42'),
+          ),
+        ]),
+      );
+      await pumpClientUntil(
+        tester,
+        () => harness.owner.state.content.length == 2,
+        'provider and owner execution records',
+      );
+
+      for (final (id, status, value) in [
+        (providerId, '已受理', '{"id":"owner-program","status":"queued"}'),
+        (ownerId, '已完成', '42'),
+      ]) {
+        final entry = harness.owner.state.content
+            .whereType<AcpConversationToolItem>()
+            .singleWhere((tool) => tool.toolCallId == id);
+        final view = mapAcpTimelineItem(
+          threadId: 'thread',
+          index: 0,
+          item: entry,
+          isLastAndRunning: false,
+        ) as AcpTimelineToolCallItem;
+        await tester.pumpWidget(
+          acpTestApp(
+            AcpToolCard(key: ValueKey(id), item: view, initiallyExpanded: true),
+          ),
+        );
+        final row = tester.widget<TimelineActivityRow>(
+          find.byType(TimelineActivityRow),
+        );
+        expect(row.label, '运行代码');
+        expect(row.meta, status);
+        expect(find.text('lua'), findsOneWidget);
+        expect(tester.widget<CodeField>(find.byType(CodeField)).codes, source);
+        expect(find.text(value), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
+    'peer execute does not infer Lua, cwd or exit status from input or title',
+    (tester) async {
+      final card = _card(
+        title: 'Run mcp_anywork_anywork_run_code',
+        kind: AcpToolKindView.execute,
+        input: AcpJsonObject({'code': const AcpJsonString('  preview only  ')}),
+        output: const AcpJsonString(
+          '{"exitCode":17,"cwd":"/peer","output":"literal"}',
+        ),
+      );
+      await tester.pumpWidget(acpTestApp(AcpToolCard(item: card)));
+      await tester.tap(find.byType(TimelineActivityRow));
+      await tester.pumpAndSettle();
+      final row = tester.widget<TimelineActivityRow>(
+        find.byType(TimelineActivityRow),
+      );
+      expect(row.isIssue, isFalse);
+      expect(row.meta, '已完成');
+      expect(find.text('lua'), findsNothing);
+      expect(find.text('  preview only  '), findsNothing);
+      expect(find.text(card.tool.arguments), findsOneWidget);
+      expect(find.text(card.tool.output), findsOneWidget);
+      expect(find.text('退出码 17'), findsNothing);
+    },
+  );
 
   testWidgets(
     'host MCP rows reuse semantic names and icons without Native output',
@@ -630,5 +775,3 @@ void main() {
     },
   );
 }
-
-String _json(String value) => jsonEncode(value);

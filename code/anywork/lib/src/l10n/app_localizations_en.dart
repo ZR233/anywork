@@ -9077,10 +9077,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agentInfoNotInjected => 'Not injected';
 
   @override
+  String get agentInfoInstructionsPrivateChannel => 'Private channel';
+
+  @override
   String get agentInfoInstructionsSent => 'Sent';
 
   @override
-  String get agentInfoInstructionsPending => 'Pending first turn';
+  String get agentInfoInstructionsPending => 'Pending delivery';
 
   @override
   String get agentInfoRetry => 'Retry';

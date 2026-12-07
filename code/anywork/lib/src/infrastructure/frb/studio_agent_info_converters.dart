@@ -240,6 +240,10 @@ AcpHostInstructionsDelivery _acpHostInstructionsDeliveryFromFrb(
 ) => switch (value) {
   frb_agent_types.BridgeAcpHostInstructionsDelivery.systemPromptAppend =>
     AcpHostInstructionsDelivery.systemPromptAppend,
+  frb_agent_types
+      .BridgeAcpHostInstructionsDelivery
+      .antigravitySystemPromptAppend =>
+    AcpHostInstructionsDelivery.antigravitySystemPromptAppend,
   frb_agent_types.BridgeAcpHostInstructionsDelivery.promptAssistantContext =>
     AcpHostInstructionsDelivery.promptAssistantContext,
 };

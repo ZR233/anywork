@@ -16125,6 +16125,12 @@ abstract class AppLocalizations {
   /// **'Not injected'**
   String get agentInfoNotInjected;
 
+  /// No description provided for @agentInfoInstructionsPrivateChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Private channel'**
+  String get agentInfoInstructionsPrivateChannel;
+
   /// No description provided for @agentInfoInstructionsSent.
   ///
   /// In en, this message translates to:
@@ -16134,7 +16140,7 @@ abstract class AppLocalizations {
   /// No description provided for @agentInfoInstructionsPending.
   ///
   /// In en, this message translates to:
-  /// **'Pending first turn'**
+  /// **'Pending delivery'**
   String get agentInfoInstructionsPending;
 
   /// No description provided for @agentInfoRetry.

@@ -65,12 +65,12 @@ void main() {
         optionCount: i,
       ),
     );
-    for (final options in [
-      null,
-      <wire.BridgeAcpConfigOptionDetail>[],
-      options,
+    for (final (options, privateChannel) in [
+      (null, true),
+      (<wire.BridgeAcpConfigOptionDetail>[], false),
+      (options, false),
     ]) {
-      api.acpSnapshot = _acp(options: options);
+      api.acpSnapshot = _acp(options: options, privateChannel: privateChannel);
       final info = await port.readAgentInfo(target);
       expect(info.reportedModel, isNull);
       expect(info.reportedThoughtLevel, isNull);
@@ -81,11 +81,15 @@ void main() {
       }
       expect(
         info.hostInstructions.delivery,
-        AcpHostInstructionsDelivery.promptAssistantContext,
+        privateChannel
+            ? AcpHostInstructionsDelivery.antigravitySystemPromptAppend
+            : AcpHostInstructionsDelivery.promptAssistantContext,
       );
       expect(
         info.hostInstructions.state,
-        AcpHostInstructionsState.pendingFirstPrompt,
+        privateChannel
+            ? AcpHostInstructionsState.deliveredOnOpen
+            : AcpHostInstructionsState.pendingFirstPrompt,
       );
       expect(info.latestTurnHostState?.workflowRevision, 125);
       expect(info.workspace?.protocolCwd, '/host/acp');
@@ -192,6 +196,7 @@ wire.BridgeNativeAgentInfoSnapshot _native({
 );
 
 wire.BridgeAcpAgentInfoSnapshot _acp({
+  bool privateChannel = false,
   List<wire.BridgeAcpConfigOptionDetail>? options,
   BigInt? contextSize,
 }) => wire.BridgeAcpAgentInfoSnapshot(
@@ -204,8 +209,12 @@ wire.BridgeAcpAgentInfoSnapshot _acp({
   configOptions: options,
   contextSize: contextSize,
   hostInstructions: wire.BridgeAcpHostInstructionsInfo(
-    delivery: wire.BridgeAcpHostInstructionsDelivery.promptAssistantContext,
-    state: wire.BridgeAcpHostInstructionsState.pendingFirstPrompt,
+    delivery: privateChannel
+        ? wire.BridgeAcpHostInstructionsDelivery.antigravitySystemPromptAppend
+        : wire.BridgeAcpHostInstructionsDelivery.promptAssistantContext,
+    state: privateChannel
+        ? wire.BridgeAcpHostInstructionsState.deliveredOnOpen
+        : wire.BridgeAcpHostInstructionsState.pendingFirstPrompt,
     charCount: BigInt.zero,
     byteCount: BigInt.zero,
   ),

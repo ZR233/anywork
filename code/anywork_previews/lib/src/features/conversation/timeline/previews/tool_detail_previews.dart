@@ -74,6 +74,10 @@ ThemeData _theme(Brightness brightness) {
   return base.copyWith(
     brightness: brightness,
     colorScheme: scheme,
+    textTheme: base.textTheme.apply(
+      bodyColor: scheme.onSurface,
+      displayColor: scheme.onSurface,
+    ),
     scaffoldBackgroundColor: scheme.surface,
     canvasColor: scheme.surface,
   );
@@ -558,9 +562,8 @@ Widget expandedWorkGroupScrollToolPreview() => _toolHost(
   ),
 );
 
-const _comparisonLua =
-    'local pid = tools["exec"]({command = "pwd"})\nreturn proc.wait(pid)';
-const _comparisonOutput = '{"code":0,"stdout":"/workspace\\n","stderr":""}';
+const _comparisonLua = 'return "已检查 3 个文件；无更改。"';
+const _comparisonOutput = '已检查 3 个文件；无更改。';
 
 Widget _runCodeComparison({Brightness brightness = Brightness.light}) {
   final acpTool = mapAcpToolPresentation(
@@ -623,12 +626,27 @@ Widget _runCodeComparison({Brightness brightness = Brightness.light}) {
                   'outputRef': TimelinePreviewFixtures.resource(
                     'preview-comparison-output',
                     _comparisonOutput,
-                    mediaType: 'application/json',
                   ),
                 },
               ),
               workGroupMember: true,
             ),
+          ),
+        ),
+        toolDetailPreviewItem(
+          const TimelineToolPresentation(
+            id: 'preview-native-failed-code',
+            toolCallId: 'preview-native-failed-code',
+            name: 'run_code',
+            presentationContract: 'builtin.run_code@3',
+            statusString: 'failed',
+            arguments: 'print("已检查 2 个文件")\nerror("缺少核验清单")',
+            output: '',
+            toolData: ToolDataArtifactPresent({
+              'output': '已检查 2 个文件\n',
+              'error': 'Lua 第 2 行：缺少核验清单',
+              'modelOutputBytes': 4096,
+            }),
           ),
         ),
       ],

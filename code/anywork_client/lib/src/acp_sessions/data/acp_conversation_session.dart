@@ -150,6 +150,7 @@ final class AcpConversationState {
     this.snapshotConfig = const [],
     this.lastStopReasonRaw,
     this.completedTurns,
+    this.completedCompactions = 0,
     this.snapshotUpdatedAt,
     this.usageUpdatedAt,
     this.costUpdatedAt,
@@ -195,6 +196,10 @@ final class AcpConversationState {
   final List<AcpConfigItemSnapshotView> snapshotConfig;
   final String? lastStopReasonRaw;
   final int? completedTurns;
+
+  /// Distinct standard completed compactions observed on this instance.
+  /// Invalidates host-context detail reads, not a second delivery-state owner.
+  final int completedCompactions;
   final DateTime? snapshotUpdatedAt;
   final DateTime? usageUpdatedAt;
   final DateTime? costUpdatedAt;
@@ -313,6 +318,7 @@ final class AcpConversationSession {
   List<AcpConfigItemSnapshotView> _snapshotConfig = const [];
   String? _lastStopReasonRaw;
   int? _completedTurns;
+  final _completedCompactions = <AcpCompactionId>{};
   DateTime? _snapshotUpdatedAt;
   DateTime? _usageUpdatedAt;
   DateTime? _costUpdatedAt;
@@ -363,6 +369,7 @@ final class AcpConversationSession {
     snapshotConfig: _snapshotConfig,
     lastStopReasonRaw: _lastStopReasonRaw,
     completedTurns: _completedTurns,
+    completedCompactions: _completedCompactions.length,
     snapshotUpdatedAt: _snapshotUpdatedAt,
     usageUpdatedAt: _usageUpdatedAt,
     costUpdatedAt: _costUpdatedAt,
@@ -743,6 +750,9 @@ final class AcpConversationSession {
       }
     }
     switch (update) {
+      case AcpCompactionUpdateView(:final compactionId, :final status)
+          when status.kind == AcpCompactionStatusKindView.completed:
+        _completedCompactions.add(compactionId);
       case AcpPlanView():
         _plan = update;
       case AcpAvailableCommandsUpdateView(:final commands):
@@ -774,6 +784,7 @@ final class AcpConversationSession {
         case AcpToolEntryChangeView(:final call):
           writes[index] = _toolItem(call);
         case AcpOtherEntryChangeView(:final update):
+          if (update is AcpCompactionUpdateView) _applyControlUpdate(update);
           writes[index] = AcpConversationUpdateItem._(update);
       }
     }

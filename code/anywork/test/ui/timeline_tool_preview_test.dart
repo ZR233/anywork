@@ -15,7 +15,6 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_patc
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/markdown/studio_markdown_code_block.dart';
-import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/expanded_work_timeline_fixture.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/timeline_preview_fixtures.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/tool_detail_preview_fixtures.dart';
@@ -209,36 +208,43 @@ void main() {
         final native = find.byType(CompletionRunView);
         expect(native, findsOneWidget);
         expect(find.byType(TimelineExpandedItems), findsNWidgets(2));
-        await _openDisclosure(
-          tester,
-          find.descendant(of: native, matching: find.text('lua')),
-        );
-        final nativeCodeFields = find
-            .descendant(of: native, matching: find.byType(CodeField))
-            .evaluate()
-            .toSet();
-        final acpBlocks = find
-            .byType(CodeField)
-            .evaluate()
-            .where((element) => !nativeCodeFields.contains(element))
-            .map((element) => element.widget as CodeField)
-            .toList();
-        final nativeBlocks = tester
-            .widgetList<StudioMarkdownCodeBlock>(
-              find.descendant(
-                of: native,
-                matching: find.byType(StudioMarkdownCodeBlock),
-              ),
-            )
-            .toList();
-        expect(acpBlocks.map((b) => b.name), ['lua', 'json']);
-        expect(nativeBlocks, hasLength(2));
-        expect(nativeBlocks[0].language, 'lua');
-        expect(nativeBlocks[0].code, acpBlocks[0].codes);
-        expect(
-          jsonDecode(nativeBlocks[1].code),
-          jsonDecode(acpBlocks[1].codes),
-        );
+        final allBlocks = tester.widgetList<CodeField>(find.byType(CodeField));
+        expect(allBlocks.map((block) => block.name), ['lua', 'lua', 'lua']);
+        expect(allBlocks.take(2).map((block) => block.codes), [
+          'return "已检查 3 个文件；无更改。"',
+          'return "已检查 3 个文件；无更改。"',
+        ]);
+        final success = find.text('已检查 3 个文件；无更改。');
+        final partial = find.text('已检查 2 个文件\n');
+        expect(success, findsNWidgets(2));
+        expect(partial, findsOneWidget);
+        for (final result in [success.at(0), success.at(1), partial]) {
+          final paragraph = tester.renderObject<RenderParagraph>(
+            find.descendant(of: result, matching: find.byType(RichText)),
+          );
+          final foreground = paragraph.text.style!.color!;
+          Color? background;
+          tester.element(result).visitAncestorElements((ancestor) {
+            if (ancestor.widget case DecoratedBox(
+              decoration: BoxDecoration(color: final Color fill),
+            )) {
+              background = fill;
+              return false;
+            }
+            return true;
+          });
+          expect(background, isNotNull);
+          final a = foreground.computeLuminance() + .05;
+          final b = background!.computeLuminance() + .05;
+          final brightness = Theme.of(tester.element(result)).brightness;
+          expect(
+            (a > b ? a / b : b / a),
+            greaterThanOrEqualTo(4.5),
+            reason: '$brightness result must contrast against its panel',
+          );
+        }
+        expect(find.text('Lua 第 2 行：缺少核验清单'), findsOneWidget);
+        expect(find.textContaining('modelOutputBytes'), findsNothing);
         expect(find.textContaining('anywork_run_code'), findsNothing);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
@@ -249,22 +255,16 @@ void main() {
   testWidgets('暗色工具代码与面板维持可读对比度', (tester) async {
     await tester.pumpWidget(darkToolDetailPreview());
     await tester.pumpAndSettle();
-    final command = find.text('demo-verify --verbose');
-    final text = tester.widget<Text>(command);
-    final scheme = Theme.of(tester.element(command)).colorScheme;
-    final panel = tester.widget<StudioCodeBlock>(
-      find.ancestor(of: command, matching: find.byType(StudioCodeBlock)),
+    final command = find.byWidgetPredicate(
+      (widget) =>
+          widget is CodeField && widget.codes == 'demo-verify --verbose',
     );
+    final scheme = Theme.of(tester.element(command)).colorScheme;
+    final block = tester.widget<CodeField>(command);
     expect(scheme.brightness, Brightness.dark);
-    expect(text.style?.color, scheme.onSurface);
-    final foreground = text.style!.color!.computeLuminance();
-    final background = (panel.backgroundColor ?? scheme.surfaceContainerLow)
-        .computeLuminance();
-    final ratio = foreground > background
-        ? (foreground + .05) / (background + .05)
-        : (background + .05) / (foreground + .05);
-    expect(ratio, greaterThanOrEqualTo(4.5));
-    expect(tester.takeException(), isNull);
+    final foreground = block.style.textColor!.computeLuminance();
+    final background = block.style.backgroundColor!.computeLuminance();
+    expect((foreground + .05) / (background + .05), greaterThan(4.5));
   });
 
   testWidgets('窄屏搜索说明正文换行完整呈现而非代码横向裁切', (tester) async {
@@ -475,7 +475,6 @@ void main() {
       await tester.pumpWidget(_host(toolDetailPreviewItem(item)));
       await tester.pumpAndSettle();
       final disclosure = switch (fixture.contract) {
-        'builtin.run_code@3' => 'lua',
         'builtin.exec@3' => '标准输出',
         'builtin.read_session_note@1' => '笔记',
         'builtin.search_session_note@1' => '匹配',
@@ -557,10 +556,16 @@ void main() {
       }
       if (fixture.contract == 'builtin.run_code@3') {
         expect(
+          find.text('  资源窗口\n    已保留缩进\n'),
+          findsOneWidget,
+          reason: '首次展开即显示结果，且保留原有缩进与换行',
+        );
+        expect(
           tester
               .widgetList<CodeField>(find.byType(CodeField))
-              .any((block) => block.codes.contains('    已保留缩进')),
-          isTrue,
+              .map((block) => block.name),
+          ['lua'],
+          reason: '只将 Lua 源码显示为代码，输出保留为结果正文',
         );
         expect(find.textContaining('nestedCallIds'), findsNothing);
         expect(find.textContaining('modelOutputBytes'), findsNothing);

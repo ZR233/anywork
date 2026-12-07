@@ -1,12 +1,16 @@
+import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
 import '../../../../../../shared/markdown/studio_markdown_code_block.dart';
+import '../../../state/tool_data_value.dart';
 import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_activity_row.dart';
 import '../../support/run_code_detail_body.dart';
 import '../../support/structured_tool_adapter.dart';
+import '../../support/terminal_detail_body.dart';
 import '../../support/tool_detail_values.dart';
+import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
 
 /// Presents asynchronous Lua programs and their authored results.
@@ -42,18 +46,61 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
       );
 
   @override
-  String rowLabel(
-    AppLocalizations l10n,
-    TimelineToolPresentation item,
-    String? target, {
-    ToolAcceptanceProjection? acceptance,
-  }) => runCodeRowLabel(l10n, item.statusString, item.arguments);
+  bool get prioritizesError => true;
 
   @override
-  String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
-    final target = extractRunCodeTarget(item.arguments);
-    return target.isEmpty ? null : target;
+  TimelineToolRowSummary buildRowSummary(TimelineToolItemContext context) {
+    final base = super.buildRowSummary(context);
+    final l10n = context.l10n;
+    final item = context.item;
+    final state = item.frozenObservation
+        ? l10n.timelineToolArchivedUnfinished
+        : !item.executionPresent && isTimelineToolActive(item.statusString)
+        ? l10n.timelineToolNotResumed
+        : _stateLabel(l10n, item.statusString, context.controller.toolData);
+    return TimelineToolRowSummary(
+      icon: base.icon,
+      label: displayName(l10n, item),
+      meta: base.meta,
+      essentialMeta: state,
+      keepEssentialMetaExpanded: true,
+      active: base.active,
+      isIssue: base.isIssue,
+      isStopped: base.isStopped,
+      cardKey: base.cardKey,
+      disclosureKey: base.disclosureKey,
+      semanticsLabel: base.semanticsLabel,
+    );
   }
+
+  String? _stateLabel(
+    AppLocalizations l10n,
+    String status,
+    ToolDataArtifact data,
+  ) => switch (status) {
+    'succeeded' || 'completed' => switch (data) {
+      ToolDataArtifactPresent(
+        value: {'id': String(), 'status': 'queued' || 'running'},
+      ) =>
+        l10n.promptAccepted,
+      _ => l10n.timelineToolStateCompleted,
+    },
+    'queued' => l10n.timelineToolStateQueued,
+    'running' ||
+    'streaming' ||
+    'approved' ||
+    'started' => l10n.timelineToolStateRunning,
+    'waiting' => l10n.timelineToolStateWaiting,
+    'awaitingApproval' || 'waitingApproval' => l10n.toolStatusAwaitingApproval,
+    'cancelling' => l10n.timelineToolStateCancelling,
+    'failed' => l10n.toolStatusFailed,
+    'denied' => l10n.toolStatusDenied,
+    'cancelled' => l10n.toolStatusCancelled,
+    'interrupted' => l10n.timelineToolStateInterrupted,
+    'backgroundStarted' => l10n.timelineToolStateBackgroundStarted,
+    'backgrounded' => l10n.timelineToolStateBackgrounded,
+    _ => null,
+  };
 
   @override
   List<ToolDetailValue> input(AppLocalizations l10n, String text) {
@@ -64,21 +111,8 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
   }
 
   @override
-  List<ToolDetailValue> output(AppLocalizations l10n, Object? result) {
-    final decoded = decodeRunCodeOutputValue(result);
-    return [
-      if (decoded.output.isNotEmpty)
-        ToolDetailText(l10n.timelineToolOutput, decoded.output, code: true),
-      if (decoded.error != null &&
-          decoded.error!.isNotEmpty &&
-          decoded.error != decoded.output)
-        ToolDetailText(
-          l10n.timelineToolDetailError,
-          decoded.error!,
-          code: true,
-        ),
-    ];
-  }
+  List<ToolDetailValue> output(AppLocalizations l10n, Object? result) =>
+      runCodeResultValues(l10n, runCodeResult(result));
 
   @override
   Widget? buildInlineBody(
@@ -86,15 +120,52 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     ToolAcceptanceProjection? acceptance,
   }) {
     final item = context.item;
-    if (item.resource('codeRef') != null || item.arguments.trim().isEmpty) {
-      return null;
-    }
-    return RunCodeDetailBody(
-      arguments: item.arguments,
-      rawSource: true,
-      showOutput: false,
+    final l10n = context.l10n;
+    final code = item.payload['code'];
+    final source = code is String ? code : item.arguments;
+    final hasSource =
+        item.resource('codeRef') == null && source.trim().isNotEmpty;
+    final result = switch (context.controller.toolData) {
+      ToolDataArtifactPresent(:final value) => runCodeResult(value),
+      ToolDataArtifactAbsent()
+          when _outputResource(item) == null &&
+              item.livePreview?.isNotEmpty != true =>
+        (output: item.output, error: null),
+      _ => (output: '', error: null),
+    };
+    final values = runCodeResultValues(
+      l10n,
+      result,
+      displayedError: item.error,
     );
+    return hasSource || values.isNotEmpty
+        ? TerminalDetailBody(
+            wrap: true,
+            values: [
+              ...values.where((value) => value is ToolDetailText && value.code),
+              if (hasSource) ToolDetailText(luaSourceLabel, source, code: true),
+              ...values.where(
+                (value) => value is ToolDetailText && !value.code,
+              ),
+            ],
+          )
+        : null;
   }
+
+  @override
+  Widget? buildToolDataBody(
+    TimelineToolItemContext context, {
+    ToolAcceptanceProjection? acceptance,
+  }) => switch (context.controller.toolData) {
+    ToolDataArtifactInvalid() => super.buildToolDataBody(
+      context,
+      acceptance: acceptance,
+    ),
+    _ => null,
+  };
+
+  static ResourceContentRef? _outputResource(TimelineToolPresentation item) =>
+      item.resource('outputRef') ?? item.resource('result');
 
   @override
   bool handlesResourcePath(String path) =>
@@ -104,39 +175,70 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
   List<Widget> buildResourceBodies(TimelineToolItemContext context) {
     final item = context.item;
     final l10n = context.l10n;
-    final language = item.payload['language'];
+    final value = item.payload['language'];
+    final language = value is String && value.trim().isNotEmpty ? value : 'lua';
+    final output = _outputResource(item);
     return [
-      if (item.resource('codeRef') case final source?)
-        context.resourceView(
-          'codeRef',
-          language is String ? language : 'Lua',
-          resource: source,
-          showCopy: false,
-          bodyBuilder: (text) => _codeBlock(text, 'lua'),
-        ),
-      if (item.livePreview?.isNotEmpty == true ||
-          item.resource('outputRef') != null)
-        context.resourceView(
-          'outputRef',
-          l10n.timelineToolOutput,
-          text: item.livePreview,
-          resource: item.resource('outputRef'),
-          disclosed: true,
-          showCopy: false,
-          bodyBuilder: (text) => _codeBlock(text, runCodeOutputLanguage(text)),
-        ),
       if (item.resource('error') case final error?)
         context.resourceView(
           'error',
           l10n.timelineToolDetailError,
           resource: error,
           showCopy: false,
-          bodyBuilder: (text) => _codeBlock(text, runCodeOutputLanguage(text)),
+          bodyBuilder: (text) =>
+              _diagnostic(l10n.timelineToolDetailError, text),
+        ),
+      if (item.resource('codeRef') case final source?)
+        context.resourceView(
+          'codeRef',
+          language,
+          resource: source,
+          disclosed: true,
+          showCopy: false,
+          bodyBuilder: (text) => text.isEmpty
+              ? const SizedBox.shrink()
+              : StudioMarkdownCodeBlock(
+                  code: text,
+                  language: language,
+                  showCopy: false,
+                ),
+          pageBodyBuilder: (page) => StudioMarkdownCodeBlock(
+            code: page.text,
+            language: language,
+            showCopy: page.start == 0 && page.eof,
+          ),
+        ),
+      if (output != null ||
+          (context.controller.toolData is ToolDataArtifactAbsent &&
+              item.livePreview?.isNotEmpty == true))
+        context.resourceView(
+          'outputRef',
+          l10n.timelineToolDetailResult,
+          text: item.livePreview,
+          resource: output,
+          disclosed: true,
+          showCopy: false,
+          bodyBuilder: (text) => text.isEmpty
+              ? const SizedBox.shrink()
+              : TerminalResultText(
+                  text: text,
+                  bounded: false,
+                  copy: output == null,
+                ),
+          pageBodyBuilder: (page) => page.text.isEmpty
+              ? const SizedBox.shrink()
+              : TerminalResultText(
+                  text: page.text,
+                  bounded: false,
+                  copy: page.start == 0 && page.eof,
+                ),
         ),
     ];
   }
 
-  static Widget _codeBlock(String text, String language) => text.isEmpty
-      ? const SizedBox.shrink()
-      : StudioMarkdownCodeBlock(code: text, language: language);
+  static Widget _diagnostic(String title, String text) => TerminalDetailBody(
+    copyResult: false,
+    values: [if (text.isNotEmpty) ToolDetailText(title, text, code: true)],
+    wrap: true,
+  );
 }

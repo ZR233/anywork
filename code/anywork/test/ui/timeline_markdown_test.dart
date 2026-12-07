@@ -23,21 +23,53 @@ Widget host(Widget child) => MaterialApp(
   home: Scaffold(body: child),
 );
 void main() {
-  test('literal code fences grow beyond every embedded backtick run', () {
-    expect(buildStudioMarkdownCodeFence('plain'), '```\nplain\n```');
-    expect(
-      buildStudioMarkdownCodeFence('return 1', language: 'lua'),
-      '```lua\nreturn 1\n```',
-    );
-    expect(
-      buildStudioMarkdownCodeFence('```\n````\n', language: 'plaintext'),
-      '`````plaintext\n```\n````\n\n`````',
-    );
-    expect(
-      () => buildStudioMarkdownCodeFence('x', language: 'lua\n```'),
-      throwsArgumentError,
-    );
-  });
+  testWidgets(
+    'truncated source cannot copy until the exact full text is opened',
+    (tester) async {
+      final original = '${'  return true\n' * 16}-- tail  \n';
+      String? copied;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await tester.pumpWidget(
+        host(
+          SingleChildScrollView(
+            child: StudioMarkdownCodeBlock(
+              code: original,
+              language: 'lua',
+              limitPreview: true,
+            ),
+          ),
+        ),
+      );
+      final preview = tester.widget<CodeField>(find.byType(CodeField));
+      expect(preview.codes, isNot(contains('-- tail')));
+      expect(preview.style.showCopyButton, isFalse);
+      expect(preview.scalesItsOwnText, isTrue);
+      await tester.tap(find.textContaining('…'));
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      final fullField = find.descendant(
+        of: dialog,
+        matching: find.byType(CodeField),
+      );
+      expect(tester.widget<CodeField>(fullField).codes, original);
+      await tester.tap(
+        find.descendant(of: dialog, matching: find.byTooltip('复制代码')),
+      );
+      await tester.pumpAndSettle();
+      expect(copied, original);
+      await tester.pump(const Duration(seconds: 2));
+    },
+  );
 
   testWidgets(
     'literal native code blocks retain fences, links, math and exact copied LF',

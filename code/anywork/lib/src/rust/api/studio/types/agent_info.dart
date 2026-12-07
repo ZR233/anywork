@@ -237,6 +237,7 @@ class BridgeAcpConfigOptionDetail {
 
 enum BridgeAcpHostInstructionsDelivery {
   systemPromptAppend,
+  antigravitySystemPromptAppend,
   promptAssistantContext,
 }
 

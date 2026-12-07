@@ -8587,10 +8587,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agentInfoNotInjected => '未注入';
 
   @override
+  String get agentInfoInstructionsPrivateChannel => '私有通道';
+
+  @override
   String get agentInfoInstructionsSent => '已发送';
 
   @override
-  String get agentInfoInstructionsPending => '待首次发送';
+  String get agentInfoInstructionsPending => '待发送';
 
   @override
   String get agentInfoRetry => '重试';

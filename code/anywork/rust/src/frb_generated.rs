@@ -11918,7 +11918,8 @@ impl SseDecode for crate::api::studio::types::agent_info::BridgeAcpHostInstructi
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
             0 => crate::api::studio::types::agent_info::BridgeAcpHostInstructionsDelivery::SystemPromptAppend,
-1 => crate::api::studio::types::agent_info::BridgeAcpHostInstructionsDelivery::PromptAssistantContext,
+1 => crate::api::studio::types::agent_info::BridgeAcpHostInstructionsDelivery::AntigravitySystemPromptAppend,
+2 => crate::api::studio::types::agent_info::BridgeAcpHostInstructionsDelivery::PromptAssistantContext,
             _ => unreachable!("Invalid variant for BridgeAcpHostInstructionsDelivery: {}", inner),
         };
     }
@@ -34656,7 +34657,8 @@ impl flutter_rust_bridge::IntoDart
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::SystemPromptAppend => 0.into_dart(),
-            Self::PromptAssistantContext => 1.into_dart(),
+            Self::AntigravitySystemPromptAppend => 1.into_dart(),
+            Self::PromptAssistantContext => 2.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -55389,7 +55391,8 @@ impl SseEncode for crate::api::studio::types::agent_info::BridgeAcpHostInstructi
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(match self {crate::api::studio::types::agent_info::BridgeAcpHostInstructionsDelivery::SystemPromptAppend => { 0 }
-crate::api::studio::types::agent_info::BridgeAcpHostInstructionsDelivery::PromptAssistantContext => { 1 }
+crate::api::studio::types::agent_info::BridgeAcpHostInstructionsDelivery::AntigravitySystemPromptAppend => { 1 }
+crate::api::studio::types::agent_info::BridgeAcpHostInstructionsDelivery::PromptAssistantContext => { 2 }
  _ => { unimplemented!(""); }}, serializer);
     }
 }

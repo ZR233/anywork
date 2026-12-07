@@ -331,6 +331,13 @@ for line in sys.stdin:
         if (root / 'mode').read_text() == 'prompt-fail':
             emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32603,'message':'prompt failed'}})
             continue
+        if prompt_mode == 'host-state-compaction':
+            emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':sid,
+                'update':{'sessionUpdate':'compaction_update','compactionId':'compact-1',
+                          'status':'completed'}}})
+        if prompt_mode == 'prompt-cancelled':
+            emit({'jsonrpc':'2.0','id':rid,'result':{'stopReason':'cancelled'}})
+            continue
         if (root / 'mode').read_text() == 'prompt-exit':
             sys.exit(0)
         if (root / 'mode').read_text() == 'prompt-hold':

@@ -374,7 +374,7 @@ void main() {
     await tester.tap(find.text('Inspect project · Completed'));
     await tester.pumpAndSettle();
     expect(find.text('Original child result'), findsNWidgets(2));
-    expect(find.text('exec · Completed'), findsOneWidget);
+    expect(find.text('exec · Completed'), findsNothing);
     expect(find.text('return inspect_project()'), findsOneWidget);
     expect(reads, isEmpty);
     final raw = find.byKey(ValueKey('timeline-exec-raw:${parent.id}'));
@@ -422,7 +422,8 @@ void main() {
       await tester.tap(find.text('Show files · Completed'));
       await tester.pumpAndSettle();
       expect(find.text('Original media attachment'), findsOneWidget);
-      expect(find.text('exec · Completed'), findsOneWidget);
+      expect(find.text('exec · Completed'), findsNothing);
+      expect(find.text('return inspect_project()'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -461,7 +462,10 @@ void main() {
         .first;
     expect(tester.widget<TimelineActivityRow>(completedRow).expanded, isTrue);
     expect(
-      find.descendant(of: target, matching: find.text('exec · Completed')),
+      find.descendant(
+        of: target,
+        matching: find.text('return inspect_project()'),
+      ),
       findsOneWidget,
     );
     expect(find.text('Inspect project · Completed'), findsOneWidget);
