@@ -5,7 +5,7 @@
 //! 协议结果；丢弃调用 future 不取消已经受理的命令，丢弃 driver 更不表示进程已回收。
 //! [`Session::close`] 只确认开始关闭；完整关闭事实从 driver join 的 [`Exit`] 读取。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -102,6 +102,23 @@ pub enum AcceptedPermission {
 
 type OnPermissionAnswered = Box<dyn FnOnce(AcceptedPermission) + Send>;
 
+/// Ordered transport lifecycle for host-owned prompt context. Runs under the
+/// session lock; callbacks must be short and must not reenter the session.
+pub enum HostContextEvent<'a> {
+    /// Before publication of a user prompt. The host may remove redundant
+    /// context blocks; admission is still reported only after publication.
+    Preparing {
+        run: RunId,
+        context: &'a mut Vec<ContentBlock>,
+    },
+    /// Only a business response confirms delivery, including Cancelled.
+    Responded { run: RunId, received: bool },
+    /// A new completed compaction invalidated all earlier context deliveries.
+    Compacted,
+}
+
+pub type OnHostContext = Box<dyn FnMut(HostContextEvent<'_>) + Send>;
+
 /// Values prepared by the host for this connection; bearer headers must never be logged.
 #[derive(Default)]
 pub struct OpenSetup {
@@ -110,6 +127,7 @@ pub struct OpenSetup {
     pub allow_once_for_tool: Option<AllowOnceForTool>,
     pub project_observed_tool_call: Option<ProjectObservedToolCall>,
     pub on_permission_cancelled: Option<OnPermissionCancelled>,
+    pub on_host_context: Option<OnHostContext>,
 }
 
 #[derive(Clone)]
@@ -1329,6 +1347,9 @@ fn make_channel<O>(
         title_changes: Some(title_changes),
         activity_changes: Some(activity_changes),
         host_instructions: None,
+        on_host_context: None,
+        completed_compactions: HashSet::new(),
+        context_generation: 0,
         on_text_performance: request.on_text_performance.clone(),
         on_statistics_observation: request.on_statistics_observation.clone(),
         statistics,
@@ -1499,6 +1520,9 @@ pub(crate) struct State {
     title_changes: Option<watch::Sender<Option<SessionTitleUpdate>>>,
     activity_changes: Option<watch::Sender<Option<PromptActivity>>>,
     host_instructions: Option<HostInstructionsSnapshot>,
+    on_host_context: Option<OnHostContext>,
+    completed_compactions: HashSet<CompactionId>,
+    context_generation: u64,
     on_text_performance: Option<OnTextPerformance>,
     on_statistics_observation: Option<OnStatisticsObservation>,
     /// Statistics hook settlement: claims are counted under this lock and
@@ -1749,6 +1773,21 @@ impl State {
         let mut text_performance = None;
         let mut pending = None;
         match &notification.update {
+            SessionUpdate::CompactionUpdate(update)
+                if update.status == CompactionStatus::Completed
+                    && self
+                        .completed_compactions
+                        .insert(update.compaction_id.clone()) =>
+            {
+                self.context_generation += 1;
+                if let Some(instructions) = &mut self.host_instructions {
+                    instructions.sent = false;
+                    instructions.delivery = HostInstructionsDelivery::PromptAssistantContext;
+                }
+                if let Some(notify) = &mut self.on_host_context {
+                    notify(HostContextEvent::Compacted);
+                }
+            }
             SessionUpdate::SessionInfoUpdate(update) if !self.closing => {
                 let title = match &update.title {
                     MaybeUndefined::Undefined => None,
@@ -2470,6 +2509,7 @@ impl Driver {
         owner.allow_once_for_tool = setup.allow_once_for_tool;
         owner.project_observed_tool_call = setup.project_observed_tool_call;
         owner.on_permission_cancelled = setup.on_permission_cancelled;
+        owner.on_host_context = setup.on_host_context;
         let append = owner
             .capabilities
             .session_capabilities
@@ -2766,11 +2806,25 @@ fn start_prompt(
         host: mut content,
         client_input_id,
     } = prompt;
-    let prompt_instructions = owner.host_instructions.as_ref().filter(|instructions| {
-        matches!(origin, PromptOrigin::User(_))
-            && instructions.delivery == HostInstructionsDelivery::PromptAssistantContext
-            && !instructions.sent
-    });
+    let id = RunId {
+        instance: owner.instance,
+        sequence: owner.next_run + 1,
+    };
+    if matches!(origin, PromptOrigin::User(_))
+        && let Some(notify) = &mut owner.on_host_context
+    {
+        notify(HostContextEvent::Preparing {
+            run: id,
+            context: &mut content,
+        });
+    }
+    let context_generation = owner.context_generation;
+    // A systemPrompt append is confirmed during open. After compaction there
+    // is no new open request, so resend through assistant-only prompt context.
+    let prompt_instructions = owner
+        .host_instructions
+        .as_ref()
+        .filter(|instructions| matches!(origin, PromptOrigin::User(_)) && !instructions.sent);
     if let Some(instructions) = &prompt_instructions {
         content.insert(
             0,
@@ -2782,10 +2836,6 @@ fn start_prompt(
     }
     let delivers_host_instructions = prompt_instructions.is_some();
     content.extend(user.iter().cloned());
-    let id = RunId {
-        instance: owner.instance,
-        sequence: owner.next_run + 1,
-    };
     let selected = |category| {
         owner.config_options.as_ref()?.iter().find_map(|option| {
             if option.category.as_ref() == Some(&category)
@@ -2833,10 +2883,17 @@ fn start_prompt(
                         // fails. Only a business response confirms delivery; every
                         // stop reason counts, independently of turn success.
                         if result.is_ok()
+                            && owner.context_generation == context_generation
                             && delivers_host_instructions
                             && let Some(instructions) = &mut owner.host_instructions
                         {
                             instructions.sent = true;
+                        }
+                        if let Some(notify) = &mut owner.on_host_context {
+                            notify(HostContextEvent::Responded {
+                                run: id,
+                                received: result.is_ok(),
+                            });
                         }
                         let active = owner.active.take().expect("matched run");
                         active.input_lifetime.cancel();
@@ -4294,6 +4351,98 @@ mod tests {
         }
     }
 
+    async fn observe_compaction(harness: &mut Harness, notification_update: SessionUpdate) {
+        harness
+            .updates(vec![update("business", notification_update.clone())])
+            .await;
+        loop {
+            if let Event::Update(notification, _) = harness.event().await
+                && notification.update == notification_update
+            {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_compaction_resends_instructions_next_turn_once_even_during_a_prompt() {
+        for append in [false, true] {
+            let mut scenario = fallback_instruction_scenario();
+            if append {
+                scenario.capabilities.session_capabilities.system_prompt =
+                    Some(SessionSystemPromptCapabilities::new());
+            }
+            let mut harness = Harness::new(Open::New, scenario);
+            harness.ready().await;
+            let mut changes = harness.session.completion_changes();
+            harness.session.submit(input("first")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+            harness.complete(StopReason::EndTurn).await;
+            completion_changed(&mut changes).await.unwrap();
+
+            for status in [
+                CompactionStatus::InProgress,
+                CompactionStatus::Failed,
+                CompactionStatus::Cancelled,
+            ] {
+                observe_compaction(
+                    &mut harness,
+                    SessionUpdate::CompactionUpdate(CompactionUpdate::new("compact-1", status)),
+                )
+                .await;
+                assert!(harness.session.host_instructions().unwrap().sent);
+            }
+            observe_compaction(
+                &mut harness,
+                SessionUpdate::CompactionSummaryChunk(CompactionSummaryChunk::new(
+                    "compact-1",
+                    ContentBlock::from("summary"),
+                )),
+            )
+            .await;
+            assert!(harness.session.host_instructions().unwrap().sent);
+            let completed = |id| {
+                SessionUpdate::CompactionUpdate(CompactionUpdate::new(
+                    id,
+                    CompactionStatus::Completed,
+                ))
+            };
+            observe_compaction(&mut harness, completed("compact-1")).await;
+            assert!(!harness.session.host_instructions().unwrap().sent);
+            harness.session.submit(input("second")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[1].prompt,
+                fallback_prompt("second")
+            );
+
+            // This reset must survive the response to the already dispatched prompt.
+            observe_compaction(&mut harness, completed("compact-2")).await;
+            assert_eq!(peer_lock(&harness.state).prompt_requests.len(), 2);
+            harness.complete(StopReason::Cancelled).await;
+            completion_changed(&mut changes).await.unwrap();
+            assert!(!harness.session.host_instructions().unwrap().sent);
+            harness.session.submit(input("third")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 3).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[2].prompt,
+                fallback_prompt("third")
+            );
+            harness.complete(StopReason::EndTurn).await;
+            completion_changed(&mut changes).await.unwrap();
+            observe_compaction(&mut harness, completed("compact-2")).await;
+            assert!(harness.session.host_instructions().unwrap().sent);
+            harness.session.submit(input("fourth")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 4).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[3].prompt,
+                input("fourth")
+            );
+            harness.complete(StopReason::EndTurn).await;
+            harness.finish().await;
+        }
+    }
+
     fn fallback_prompt(user: &str) -> Vec<ContentBlock> {
         vec![
             ContentBlock::Text(
@@ -4871,6 +5020,12 @@ mod tests {
                 .unwrap()
                 .to_untyped_message()
                 .unwrap();
+            assert!(
+                initialize.params["clientCapabilities"]["session"]["compaction"]
+                    .as_object()
+                    .unwrap()
+                    .is_empty()
+            );
             assert!(
                 initialize.params["clientCapabilities"]["session"]["configOptions"]["boolean"]
                     .as_object()

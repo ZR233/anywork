@@ -314,7 +314,7 @@ impl Driver {
                         .client_info(Implementation::new("anywork", env!("CARGO_PKG_VERSION")))
                         .client_capabilities(
                             ClientCapabilities::new().session(
-                                ClientSessionCapabilities::new().config_options(
+                                ClientSessionCapabilities::new().compaction(CompactionCapabilities::new()).config_options(
                                     SessionConfigOptionsCapabilities::new()
                                         .boolean(BooleanConfigOptionCapabilities::new()),
                                 ),

@@ -72,14 +72,20 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
                 assert!(ready.reported_mode.is_none());
                 // Present turn metadata ahead of the SDK snapshot to model a read
                 // that captured the SDK state before the first admission.
+                let future_run = pl_acp::session::RunId {
+                    instance: target.instance,
+                    sequence: 1,
+                };
+                resources.host_context_observer()(pl_acp::session::HostContextEvent::Preparing {
+                    run: future_run,
+                    context: &mut vec!["future host state".into()],
+                });
                 resources.retain_host_state_on_admission(Some(AcpLatestTurnHostState {
                     content: "future host state".into(),
                     workflow_revision: None,
                     run_sequence: None,
-                }))(pl_acp::session::RunId {
-                    instance: target.instance,
-                    sequence: 1,
-                });
+                }))(future_run);
+                assert!(resources.latest_turn_host_state(1).is_some());
                 assert!(
                     runtime
                         .read_acp_agent_info(target.clone())
@@ -2756,6 +2762,217 @@ async fn formal_prompt_keeps_host_prefix_on_wire_and_only_user_input_in_entries(
             fixture
                 .runtime
                 .close_acp_session(open.target)
+                .await?
+                .local_complete
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .catch_unwind()
+    .await;
+    let shutdown = fixture.runtime.shutdown_runtime().await;
+    match outcome {
+        Ok(result) => result?,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+    shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dynamic_host_state_is_confirmed_deduplicated_and_reset_after_compaction_or_reopen()
+-> Result<()> {
+    use futures::FutureExt;
+    use pl_tool_plan::{PlanState, PlanTransitionArgs};
+    use std::panic::AssertUnwindSafe;
+
+    async fn turn(
+        fixture: &Fixture,
+        open: &mut crate::AcpSessionOpen,
+        mode: &str,
+    ) -> Result<AcpRunId> {
+        std::fs::write(fixture.home.path().join("mode"), mode)?;
+        let run = fixture
+            .runtime
+            .prompt_acp_session(open.target.clone(), vec!["no tools needed".into()])
+            .await?;
+        timeout(Duration::from_secs(15), async {
+            loop {
+                match open
+                    .observation
+                    .as_mut()
+                    .context("observer")?
+                    .recv()
+                    .await
+                    .context("closed")?
+                {
+                    AcpSessionEvent::Completed { completed } if completed.run == run => {
+                        assert_eq!(completed.result.is_ok(), mode != "prompt-fail");
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    AcpSessionEvent::Failed { error } => anyhow::bail!("{error:?}"),
+                    _ => {}
+                }
+            }
+        })
+        .await??;
+        Ok(run)
+    }
+
+    let fixture = Fixture::new("normal").await?;
+    let outcome = AssertUnwindSafe(async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        let target = open.target.clone();
+        let first = turn(&fixture, &mut open, "normal").await?;
+        let initial = fixture
+            .runtime
+            .read_acp_agent_info(target.clone())
+            .await?
+            .latest_turn_host_state
+            .context("initial injected state")?;
+        assert_eq!(initial.run_sequence, Some(first.sequence));
+        turn(&fixture, &mut open, "normal").await?;
+        let unchanged = fixture
+            .runtime
+            .read_acp_agent_info(target.clone())
+            .await?
+            .latest_turn_host_state
+            .context("retained state")?;
+        assert_eq!(
+            unchanged, initial,
+            "an omitted block must not rewrite the sidebar"
+        );
+
+        let owner = fixture
+            .runtime
+            .sessions
+            .get(&crate::SessionId::new(target.session_id.clone())?)
+            .context("owner")?;
+        let resources = owner
+            .resident_acp(&target.thread_id)?
+            .context("resources")?;
+        resources
+            .workflow_plan
+            .get()
+            .context("workflow plan")?
+            .transition_plan_fixture(
+                PlanTransitionArgs {
+                    target_state: PlanState::Drafting,
+                    content: Some("# Changed plan\n\n- Check state delivery".into()),
+                    reason: Some("change dynamic host state".into()),
+                    expected_revision: Some(0),
+                    feedback: None,
+                    force: false,
+                    idempotency_key: None,
+                },
+                super::AcpPlanToolContext {
+                    call_id: "host-state-plan".into(),
+                    turn_id: "host-state-turn".into(),
+                    now_ms: 1_700_000_000_000,
+                },
+            )
+            .await?;
+        let failed = turn(&fixture, &mut open, "prompt-fail").await?;
+        let changed = fixture
+            .runtime
+            .read_acp_agent_info(target.clone())
+            .await?
+            .latest_turn_host_state
+            .context("changed injected state")?;
+        assert_eq!(changed.run_sequence, Some(failed.sequence));
+        assert_ne!(changed.content, initial.content);
+        turn(&fixture, &mut open, "normal").await?; // Failed RPC did not confirm.
+        turn(&fixture, &mut open, "normal").await?; // Confirmed identical content omitted.
+        turn(&fixture, &mut open, "host-state-compaction").await?; // Reset during this prompt.
+        let cancelled = turn(&fixture, &mut open, "prompt-cancelled").await?;
+        turn(&fixture, &mut open, "normal").await?; // Cancelled business response did confirm.
+        assert_eq!(
+            fixture
+                .runtime
+                .read_acp_agent_info(target.clone())
+                .await?
+                .latest_turn_host_state
+                .context("post-compaction state")?
+                .run_sequence,
+            Some(cancelled.sequence)
+        );
+
+        let prompts = std::fs::read_to_string(fixture.home.path().join("business-prompts.jsonl"))?;
+        let prompts = prompts
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let states = prompts
+            .iter()
+            .map(|prompt| {
+                prompt
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|block| block["text"].as_str())
+                    .filter(|text| text.starts_with("[Studio Host State]\n"))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            states.iter().map(Vec::len).collect::<Vec<_>>(),
+            [1, 0, 1, 1, 0, 0, 1, 0]
+        );
+        assert_eq!(states[0][0], initial.content);
+        assert_eq!(states[2][0], changed.content);
+        assert_eq!(states[3][0], changed.content);
+        assert_eq!(states[6][0], changed.content);
+        let remote_sid = fixture
+            .runtime
+            .acp_session_snapshot(target.clone())
+            .await?
+            .acp_session_id
+            .context("remote session")?;
+        assert!(
+            fixture
+                .runtime
+                .close_acp_session(target.clone())
+                .await?
+                .local_complete
+        );
+
+        let mut reopened = fixture
+            .runtime
+            .open_acp_session(OpenAcpSessionRequest {
+                account_id: "business-peer".into(),
+                expected_connection_revision: fixture.revision,
+                workspace_id: fixture.workspace.id.clone(),
+                thread_id: Some(target.thread_id.clone()),
+                intent: AcpOpenIntent::Load {
+                    session_id: remote_sid,
+                },
+            })
+            .await?;
+        Fixture::ready(&mut reopened).await?;
+        assert!(
+            fixture
+                .runtime
+                .read_acp_agent_info(reopened.target.clone())
+                .await?
+                .latest_turn_host_state
+                .is_none()
+        );
+        let run = turn(&fixture, &mut reopened, "normal").await?;
+        let reopened_state = fixture
+            .runtime
+            .read_acp_agent_info(reopened.target.clone())
+            .await?
+            .latest_turn_host_state
+            .context("reopened state")?;
+        assert_eq!(
+            reopened_state.content, changed.content,
+            "the same text must be resent after reopening the same remote session"
+        );
+        assert_eq!(reopened_state.run_sequence, Some(run.sequence));
+        assert!(
+            fixture
+                .runtime
+                .close_acp_session(reopened.target)
                 .await?
                 .local_complete
         );
