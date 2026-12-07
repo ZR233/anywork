@@ -567,10 +567,14 @@ void main() {
           turn?.state.status == StudioTurnStatus.running;
     }, 'real execution is running inside the provider gate');
     final session = graph.client.conversations.session(threadId);
-    final stoppedExecution = session.state.runtime!.execution!;
+    final preStop = session.state;
+    final stoppedExecution = preStop.runtime!.execution!;
+    final stoppedTurn = preStop.activeTurn!;
     final stoppedTurnId = stoppedExecution.turnId!;
-    expect(activeTurn()!.turnId, stoppedTurnId);
-    expect(activeTurn()!.state.isTerminal, isFalse);
+    final stoppedInputId = stoppedTurn.inputId!;
+    expect(stoppedTurn.turnId, stoppedTurnId);
+    expect(stoppedTurn.state.isTerminal, isFalse);
+    expect(stoppedInputId, isNotEmpty);
     expect(tester.widget<TextField>(input).controller!.text, isEmpty);
 
     // Hold only the real stop RPC, not a fabricated stop result. This gives a
@@ -625,6 +629,7 @@ void main() {
           turn.state.status == StudioTurnStatus.cancelled,
       description: 'canonical cancelled stopped Turn',
     );
+    expect(cancelledTurn.inputId, stoppedInputId);
     expect(
       cancelledTurn.state,
       isA<CancelledStudioTurnState>().having(
@@ -639,7 +644,7 @@ void main() {
       matches: (rows) => rows.whereType<TimelineTurnOutcome>().any(
         (outcome) =>
             outcome.turnId == stoppedTurnId &&
-            outcome.inputId == cancelledTurn.inputId &&
+            outcome.inputId == stoppedInputId &&
             outcome.outcome == 'cancelled',
       ),
       description: 'history cancellation receipt for the exact stopped Turn',
