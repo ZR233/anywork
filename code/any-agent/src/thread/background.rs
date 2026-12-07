@@ -196,13 +196,53 @@ impl Owner {
         self.publish()
     }
 
-    pub(super) fn next_program_deadline(&self) -> Option<tokio::time::Instant> {
+    pub(super) fn next_wake_deadline(&self) -> Option<tokio::time::Instant> {
         self.program_clocks
             .values()
             .filter(|clock| clock.paused_at.is_none())
             .flat_map(|clock| [clock.timeout, clock.next_tick])
             .flatten()
+            .chain(
+                self.ephemeral_wake_timer
+                    .as_ref()
+                    .map(|timer| timer.deadline),
+            )
             .min()
+    }
+
+    pub(super) fn poll_wake_timers(&mut self) -> Result<(), ThreadError> {
+        let now = tokio::time::Instant::now();
+        let Some(timer) = self
+            .ephemeral_wake_timer
+            .as_ref()
+            .filter(|timer| timer.deadline <= now)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        self.ephemeral_wake_timer = None;
+        let seq = inbox::next_sequence(&self.state)?;
+        let mut body = serde_json::json!({
+            "event": "timer_fired",
+            "delayMs": timer.delay_ms,
+        });
+        if let Some(reason) = timer.reason {
+            body["reason"] = serde_json::json!(reason);
+        }
+        let body = body.to_string();
+        let message = inbox::ThreadMessage {
+            id: format!("wake-timer:{seq}"),
+            source_id: "wait".to_owned(),
+            kind: crate::context::AgentMessageKind::Report,
+            payload: OpaquePayload::new("pl.core.wake-timer", 1, body.as_str())
+                .map_err(|_| ThreadError::InvalidOutput)?,
+            context: vec![ContextContent::Text { text: body.into() }],
+        };
+        inbox::admit_message(&mut self.state, message)?;
+        self.state.wake_messages_through = self.state.wake_messages_through.max(seq);
+        self.publish()?;
+        self.publish_snapshot();
+        Ok(())
     }
 
     pub(super) fn poll_program_clocks(&mut self) -> Result<(), ThreadError> {
@@ -367,6 +407,12 @@ impl Owner {
             .tasks
             .values()
             .any(|task| task.kind == task::TaskKind::Program && !task.status.is_terminal())
+    }
+
+    pub(super) fn has_active_wake_sources(&self) -> bool {
+        self.has_live_program()
+            || self.ephemeral_wake_timer.is_some()
+            || self.wake_registry.has_active()
     }
 }
 

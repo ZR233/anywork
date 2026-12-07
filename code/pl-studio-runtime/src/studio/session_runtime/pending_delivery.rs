@@ -467,7 +467,7 @@ impl SessionRuntime {
 
 pub(crate) async fn complete_pending_native_delivery(
     services: &StudioSessionOwner,
-    owner: &SessionRuntime,
+    _owner: &SessionRuntime,
     recipient: &str,
     thread: &AgentHost,
     pending: PendingNativeDelivery,
@@ -528,9 +528,8 @@ pub(crate) async fn complete_pending_native_delivery(
                 record.message.digest() == pending.message_digest.as_str(),
                 "accepted pending Native delivery conflicts with its resident inbox identity"
             );
-            let options = native_execution_options(owner, recipient)?;
             thread
-                .wake_accepted_message(&pending.message.id, record.sequence, options)
+                .wake_accepted_message_if_active(&pending.message.id, record.sequence)
                 .await?;
         }
     }
@@ -693,19 +692,4 @@ pub(crate) async fn clear_pending_marker(
         }])
         .await?;
     Ok(true)
-}
-
-fn native_execution_options(
-    owner: &SessionRuntime,
-    recipient: &str,
-) -> Result<any_agent::thread::input::InputDriverOptions> {
-    let state = owner.0.state();
-    let native = state
-        .members
-        .entries
-        .get(recipient)
-        .ok_or_else(|| anyhow::anyhow!("pending delivery recipient is unavailable"))?
-        .native()
-        .map_err(|error| anyhow::anyhow!("pending delivery recipient is not Native: {error}"))?;
-    Ok(native.execution)
 }

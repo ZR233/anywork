@@ -244,6 +244,7 @@ impl Owner {
             .clone()
             .or_else(|| self.active.as_ref().map(|run| run.input.turn_id.clone()));
         self.note_execution_phase(ExecutionPhase::Stopping);
+        self.ephemeral_wake_timer = None;
         self.pause_execution();
         let source = turn_id
             .as_ref()
@@ -324,7 +325,8 @@ impl Owner {
             return Ok(sequence);
         }
         self.validate_continuation_admission()?;
-        let sequence = self.receive_message(message, Some(options), receipt)?;
+        let sequence =
+            self.receive_message(message, inbox::MessageWake::Resume(options), receipt)?;
         self.driver.enable(options);
         self.publish_snapshot();
         Ok(sequence)

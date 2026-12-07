@@ -23,6 +23,7 @@ pub struct AgentHost {
     pub(in crate::thread) snapshots: watch::Receiver<super::subscription::OwnerPublication>,
     authorization_dirty: Arc<std::sync::atomic::AtomicBool>,
     effect_window: Arc<EffectWindow>,
+    wake_registry: Arc<super::wake::WakeRegistry>,
 }
 
 #[derive(Debug)]

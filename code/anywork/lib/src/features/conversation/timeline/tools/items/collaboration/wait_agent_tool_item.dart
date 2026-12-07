@@ -10,7 +10,8 @@ import '../../support/tool_detail_values.dart';
 import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
 
-/// Adapter for `builtin.wait_agent@1` (and uncontracted live `wait_agent` atoms).
+/// Legacy read-only timeline adapter retained to display historical `builtin.wait_agent@1`
+/// (and uncontracted `wait_agent`) tool records. Active runtimes no longer declare `wait_agent`.
 class WaitAgentToolItem extends StructuredTimelineToolAdapter {
   const WaitAgentToolItem();
 

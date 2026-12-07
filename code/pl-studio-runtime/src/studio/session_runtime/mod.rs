@@ -17,7 +17,6 @@ pub(crate) mod agent_close;
 pub(crate) mod agent_close_recovery;
 pub(crate) mod agent_evaluation;
 pub(crate) mod agent_review;
-pub(crate) mod agent_wait;
 pub(crate) mod agents;
 pub(crate) mod close_storage;
 pub(crate) mod delegation_models;
@@ -28,7 +27,8 @@ pub(crate) mod pending_delivery;
 pub(crate) mod report_receiver;
 pub(crate) mod review_delivery;
 pub(crate) mod review_dispatch;
+pub(crate) mod wake_gate;
 
 pub(crate) mod admission;
 mod lifecycle;
-mod observation_delivery;
+pub(crate) mod observation_delivery;

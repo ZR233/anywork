@@ -25,6 +25,6 @@ pub use sdk::{
 pub use thread::{
     AgentCommittedEvent, AgentHost, AgentSnapshot, CommittedEvents, ContinuationOperation,
     EventReadError, ModelStepLimit, ResumeRequest, ThreadError, TurnAdmissionHold, TurnOutcome,
-    TurnState, context_preparation::ContextPreparationHook as StepHook, current::CurrentError,
-    input::InputRecord, permissions::PermissionDecision,
+    TurnState, WakeLease, context_preparation::ContextPreparationHook as StepHook,
+    current::CurrentError, input::InputRecord, permissions::PermissionDecision,
 };

@@ -303,18 +303,40 @@ impl Owner {
 
     pub(super) fn commit_inline_receipt(
         &mut self,
-        mut completion: ToolExecutionCompletion,
-    ) -> Result<crate::tool::WakePolicy, ThreadError> {
+        completion: ToolExecutionCompletion,
+    ) -> Result<super::execution::InlineOutcome, ThreadError> {
         let wake = completion
             .output
-            .as_mut()
-            .map_or(crate::tool::WakePolicy::Wake, ToolOutput::take_wake_policy);
+            .as_ref()
+            .ok()
+            .map_or(crate::tool::WakePolicy::Wake, ToolOutput::wake_policy);
+        let end_turn = completion
+            .output
+            .as_ref()
+            .is_ok_and(|output| output.control() == crate::tool::ToolControl::EndTurn);
+        let wake_timer = completion
+            .output
+            .as_ref()
+            .ok()
+            .and_then(ToolOutput::wake_timer)
+            .cloned();
         let completion = self.commit_tool_execution(completion)?;
-        Ok(if matches!(completion.outcome(), ToolOutcome::Succeeded) {
-            wake
+        if matches!(completion.outcome(), ToolOutcome::Succeeded) {
+            if let Some(timer) = wake_timer {
+                let delay_ms = u64::try_from(timer.delay.as_millis()).unwrap_or(u64::MAX);
+                self.ephemeral_wake_timer = Some(super::wake::WakeTimer {
+                    deadline: tokio::time::Instant::now() + timer.delay,
+                    delay_ms,
+                    reason: timer.reason,
+                });
+            }
+            Ok(super::execution::InlineOutcome { wake, end_turn })
         } else {
-            crate::tool::WakePolicy::Wake
-        })
+            Ok(super::execution::InlineOutcome {
+                wake: crate::tool::WakePolicy::Wake,
+                end_turn: false,
+            })
+        }
     }
 
     pub(super) fn commit_tool_execution(
@@ -705,6 +727,7 @@ impl Owner {
             terminal_cause
         };
         let controls = output.control() != crate::tool::ToolControl::Continue
+            || output.has_wake_timer()
             || !output.extension_mutations().is_empty()
             || !output.revealed_tools().is_empty();
         if matches!(outcome, ToolOutcome::Succeeded) && controls && !authorized {

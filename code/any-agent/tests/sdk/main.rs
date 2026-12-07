@@ -89,13 +89,13 @@ fn assert_task_parameters(body: &serde_json::Value) {
     assert_eq!(fields, ["cursor", "id", "limit", "op", "status"]);
     assert_eq!(
         schema["properties"]["op"],
-        serde_json::json!({"type":"string","enum":["list","get","read","cancel","wait"]}),
+        serde_json::json!({"type":"string","enum":["list","get","read","cancel"]}),
         "{schema}"
     );
     let branches = schema["oneOf"]
         .as_array()
         .expect("exclusive task operations");
-    assert_eq!(branches.len(), 5);
+    assert_eq!(branches.len(), 4);
     for (operation, fields, required) in [
         (
             "list",
@@ -109,7 +109,6 @@ fn assert_task_parameters(body: &serde_json::Value) {
             &["id", "op"][..],
         ),
         ("cancel", &["id", "op"][..], &["id", "op"][..]),
-        ("wait", &["op"][..], &["op"][..]),
     ] {
         let branch = branches
             .iter()

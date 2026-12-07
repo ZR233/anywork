@@ -2,8 +2,6 @@
 pub(crate) mod activation;
 pub(crate) mod agent_operations;
 pub(crate) use crate::studio::session_runtime::agent_review;
-#[cfg(test)]
-pub(crate) use crate::studio::session_runtime::agent_wait;
 pub(crate) use crate::studio::session_runtime::agents;
 pub(crate) use crate::studio::session_runtime::owner as agent_services;
 pub(crate) mod assembly;
@@ -294,6 +292,9 @@ pub(crate) struct State {
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
     pub(crate) observation: Option<observation::AssemblyObservation>,
     pub(crate) child_factory: Option<children::ChildFactory>,
+    pub(crate) child_wake_leases: BTreeMap<String, any_agent::thread::WakeLease>,
+    pub(crate) parent_wake_gates:
+        BTreeMap<String, crate::studio::session_runtime::wake_gate::ParentWakeGate>,
 }
 
 pub(crate) use activation::ActivationCoordinator;
@@ -520,6 +521,82 @@ impl SessionRuntime {
             .by_agent
             .insert(identity.agent_id.clone(), identity.thread_id.to_string());
         Ok(())
+    }
+
+    pub(crate) fn acquire_child_wake_lease(&self, parent_thread_id: &str, child_thread_id: &str) {
+        let parent_thread = {
+            let state = self.0.state();
+            if state.close.closing {
+                return;
+            }
+            state
+                .members
+                .entries
+                .get(parent_thread_id)
+                .and_then(|entry| match &entry.runtime {
+                    crate::session::AgentRuntime::Native(native)
+                        if native.thread.snapshot().lifecycle == ThreadLifecycle::Open =>
+                    {
+                        Some(native.thread.clone())
+                    }
+                    _ => None,
+                })
+        };
+        let Some(parent_thread) = parent_thread else {
+            return;
+        };
+        if let Ok(lease) = parent_thread.acquire_wake_lease(format!("child:{child_thread_id}")) {
+            let mut state = self.0.state();
+            if !state.close.closing {
+                state
+                    .child_wake_leases
+                    .insert(child_thread_id.to_owned(), lease);
+            }
+        }
+    }
+
+    pub(crate) fn release_child_wake_lease(&self, child_thread_id: &str) {
+        let lease = self.0.state().child_wake_leases.remove(child_thread_id);
+        drop(lease);
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn arm_parent_wake_gate_all(
+        &self,
+        parent_thread_id: &str,
+        pending_children: std::collections::BTreeSet<String>,
+    ) {
+        let gate =
+            crate::studio::session_runtime::wake_gate::ParentWakeGate::arm_all(pending_children);
+        let mut state = self.0.state();
+        if gate.is_any() {
+            state.parent_wake_gates.remove(parent_thread_id);
+        } else {
+            state
+                .parent_wake_gates
+                .insert(parent_thread_id.to_owned(), gate);
+        }
+    }
+
+    pub(crate) fn should_wake_parent_for_child(
+        &self,
+        parent_thread_id: &str,
+        child_thread_id: &str,
+        is_failure: bool,
+    ) -> bool {
+        let mut state = self.0.state();
+        let Some(gate) = state.parent_wake_gates.get_mut(parent_thread_id) else {
+            return true;
+        };
+        let wake = gate.record_child_settled(child_thread_id, is_failure);
+        if wake || gate.is_any() {
+            state.parent_wake_gates.remove(parent_thread_id);
+        }
+        wake
+    }
+
+    pub(crate) fn break_parent_wake_gate(&self, parent_thread_id: &str) {
+        self.0.state().parent_wake_gates.remove(parent_thread_id);
     }
 
     pub(crate) fn native_resources(

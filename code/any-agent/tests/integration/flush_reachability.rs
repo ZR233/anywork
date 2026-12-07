@@ -586,8 +586,9 @@ impl ModelSession for WaitThenReply {
             let first = requests.fetch_add(1, Ordering::SeqCst) == 0;
             let calls = first.then(|| any_agent::model::ModelToolCall {
                 call_id: "wait".into(),
-                tool_id: "task".into(),
-                arguments: OpaquePayload::new("application/json", 1, r#"{"op":"wait"}"#).unwrap(),
+                tool_id: "wait".into(),
+                arguments: OpaquePayload::new("application/json", 1, r#"{"delayMs":60000}"#)
+                    .unwrap(),
                 presentation_contract: None,
                 rejection: None,
             });

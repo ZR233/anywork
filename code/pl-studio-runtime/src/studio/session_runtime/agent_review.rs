@@ -520,6 +520,7 @@ impl SessionRuntime {
         }) {
             return unknown(ReviewForwardReason::RecoveryRequiresScheduling);
         }
+        self.acquire_child_wake_lease(&parent, target_id);
         match target
             .send_message_and_continue_with_receipt(delivery, options, receipt_extension_id.clone())
             .await
@@ -550,10 +551,13 @@ impl SessionRuntime {
                     sequence,
                 }
             }
-            Err(error) => ReviewForward::Unconfirmed {
-                message_id: id,
-                reason: ReviewForwardReason::SendUnconfirmed(Arc::new(error)),
-            },
+            Err(error) => {
+                self.release_child_wake_lease(target_id);
+                ReviewForward::Unconfirmed {
+                    message_id: id,
+                    reason: ReviewForwardReason::SendUnconfirmed(Arc::new(error)),
+                }
+            }
         }
     }
     /// Caller holds root then target operation gates through publication of the review child.
