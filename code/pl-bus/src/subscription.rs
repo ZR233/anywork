@@ -63,8 +63,7 @@ where
 
     /// 关闭信号已发出（快速路径）：close 已在 registry gate 内置位之后。
     fn closed_signalled(&mut self) -> bool {
-        let closed = self.closed_rx.borrow_and_update().clone();
-        closed
+        *self.closed_rx.borrow_and_update()
     }
 
     /// 接纳裁决：与 `close` 共用 registry gate 的互斥锁，确定候选与关闭的
@@ -218,6 +217,10 @@ impl<T: Send + Sync + 'static> Subscription<T, Broadcast> {
     }
 
     /// 不等待地领取下一帧；空缓冲、关闭与滞后分别报错。
+    ///
+    /// 关闭（显式或最后一个总线强引用释放）优先于滞后报告：落后分支同样经
+    /// 接纳 gate 裁决，关闭先发生则未交付缓冲作废并返回
+    /// [`TryRecvError::Closed`]。
     pub fn try_recv(&mut self) -> Result<Arc<T>, TryRecvError> {
         if self.closed_signalled() {
             return Err(TryRecvError::Closed);
@@ -231,6 +234,10 @@ impl<T: Send + Sync + 'static> Subscription<T, Broadcast> {
                 return Err(TryRecvError::Empty);
             }
             Err(broadcast::error::TryRecvError::Lagged(missed)) => {
+                // 落后与关闭同时存在：关闭优先，仍由接纳 gate 裁决先后。
+                if !self.admitted() {
+                    return Err(TryRecvError::Closed);
+                }
                 return Err(TryRecvError::Lagged { missed });
             }
             Err(broadcast::error::TryRecvError::Closed) => return Err(TryRecvError::Closed),
@@ -285,6 +292,7 @@ mod tests {
 
     crate::channel_family!(SUB_LATEST: u32 => u64, Latest);
     crate::channel_family!(SUB_BROADCAST: u32 => u64, Broadcast(4));
+    crate::channel_family!(SUB_BROADCAST_TWO: u32 => u64, Broadcast(2));
     crate::channel_family!(SUB_SIGNAL: u32 => (), Signal);
 
     #[tokio::test]
@@ -422,6 +430,25 @@ mod tests {
         bus.publish(SUB_BROADCAST.at(1), 1).unwrap();
         bus.close();
         // 缓冲有帧，但关闭先于接纳：作废。
+        assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
+    }
+
+    #[test]
+    fn broadcast_try_recv_prefers_closed_over_lag_after_the_last_bus_handle_drops() {
+        let bus = Bus::new();
+        let mut probe = bus.subscribe(SUB_BROADCAST_TWO.at(1)).unwrap();
+        let mut receiver = bus.subscribe(SUB_BROADCAST_TWO.at(1)).unwrap();
+        // 容量 2、三次发布：接收者落后一帧，缓冲里仍有两帧未交付。
+        for sequence in 1..=3u64 {
+            bus.publish(SUB_BROADCAST_TWO.at(1), sequence).unwrap();
+        }
+        // 探针消费自己的位置，确认通道确实处于落后状态。
+        assert!(matches!(
+            probe.try_recv(),
+            Err(TryRecvError::Lagged { missed: 1 })
+        ));
+        drop(bus);
+        // 最后一个强引用释放：未交付缓冲作废，关闭优先于 Lagged。
         assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
     }
 

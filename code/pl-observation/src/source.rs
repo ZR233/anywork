@@ -1,7 +1,5 @@
 //! 信号源适配与通用观察帧概念。
 
-use std::future::Future;
-
 use pl_bus::{Signal, Subscription};
 use tokio::sync::watch;
 
@@ -21,12 +19,10 @@ impl std::error::Error for SignalClosed {}
 
 /// 既有 Owner watch 直接适配为拉取信号：不经 Bus，也不启动搬运任务。
 impl<T: Send + Sync> PullSignal for watch::Receiver<T> {
-    fn changed(&mut self) -> impl Future<Output = Result<(), SignalClosed>> + Send {
-        async {
-            watch::Receiver::changed(self)
-                .await
-                .map_err(|_| SignalClosed)
-        }
+    async fn changed(&mut self) -> Result<(), SignalClosed> {
+        watch::Receiver::changed(self)
+            .await
+            .map_err(|_| SignalClosed)
     }
 
     fn mark_current(&mut self) {
@@ -36,8 +32,8 @@ impl<T: Send + Sync> PullSignal for watch::Receiver<T> {
 
 /// 总线 Signal 订阅适配为拉取信号。
 impl PullSignal for Subscription<(), Signal> {
-    fn changed(&mut self) -> impl Future<Output = Result<(), SignalClosed>> + Send {
-        async { Subscription::changed(self).await.map_err(|_| SignalClosed) }
+    async fn changed(&mut self) -> Result<(), SignalClosed> {
+        Subscription::changed(self).await.map_err(|_| SignalClosed)
     }
 
     fn mark_current(&mut self) {

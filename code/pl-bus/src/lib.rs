@@ -73,6 +73,12 @@ impl std::error::Error for BusClosed {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublishOutcome {
     /// 值被当前代次的通道接纳；`receivers` 是发送时刻的接收者数。
+    ///
+    /// `receivers` 是接纳瞬间的近似值：最后一个接收者刚 drop、其代次回收尚未
+    /// 取得 registry gate 的窗口内，Latest 与 Signal 可能出现 `receivers: 0`
+    /// （watch 发送不检查接收者数），此时值仍被该代次通道接纳。Broadcast 不会
+    /// 出现 `receivers: 0`：接收者已消失时 Tokio `broadcast::Sender::send`
+    /// 返回 `SendError`，本库映射为 [`PublishOutcome::NoSubscribers`]。
     Delivered {
         /// 发送时刻的接收者数。
         receivers: usize,

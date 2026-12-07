@@ -22,6 +22,8 @@ flowchart LR
 
 上图展示现有 Client 管辖领域的分层流向，统计领域的独立切片依赖方向见 [§25.13](#2513-独立统计领域与呈现模块)。`anywork_client` 的运行期依赖仅限 Dart SDK，不依赖 Flutter、`Riverpod`、FRB、`Ref` 或 `BuildContext`。FRB 生成的 DTO 与原生句柄封装在适配器（adapter）层内部，Client 仅消费类型化的领域契约；业务视图模块（`features/**`）不得导入生成代码、适配器、传输层或 Client 私有实现。唯有应用装配入口同时感知 Client 与适配器，其余各层仅依赖各自的公开契约。
 
+普通观察的扫描、验证与正式生成尚未完成接线。目标生成流程从真实运行时声明和类型化所有者读取生成输入，以最终 SDK DTO 的规范导入和类型为准，不将 App 的 FRB 类型当作 SDK 公共类型。目标中的生成工具在 `anywork_client` 的同一 analyzer 会话中验证真实 Dart 类型身份；绑定先以列表检查真实 `Type` 唯一性，再构造映射，不允许重复类型静默覆盖。首版公开值类型限非空具体名义类型及其别名和必要的闭合具体泛型，无法确定或不符合约束的类型显式报错。analyzer 只参与开发和生成，不进入 SDK 运行时。
+
 每个应用实例装配独立的 Client、生命周期根作用域、只读模型（read model）、变更看板（`MutationBoard`）、输入草稿与附件所有者。严禁使用模块级全局 Client、全局业务字典或跨 `ProviderContainer` 共享的会话资源。原生动态库的进程级初始化与宿主退出仍归原生宿主管理，但不得借此在两个 Client 实例间共享观察句柄或草稿；`ProviderScope` 仅借用注入的实例并管理自身的观察注册。
 
 纯 Dart 的 `ClientScope` 只管理资源的创建接管、停止请求与异步收束，不负责解析服务、选择领域来源或重试业务操作。应用装配入口创建一个根作用域，并通过构造函数将独立 child 注入启动、传输内容、关机进度与 `AppGraph`；后者再为 UI 消费者和各领域服务分配作用域。独立 SDK 调用者自行持有根作用域并显式关闭。进程初始化、启动恢复及退出闩由注入的 FRB runtime owner 持有，不能用静态订阅注册表或服务定位器代替作用域归属。
@@ -214,7 +216,7 @@ Notifier 的响应式呈现仍只通过 `state` 观察；命令侧捕获已有�
 
 每个可见 Native 会话在 Client 中只打开**一条** `ConversationFeed` 观察连接，不再同时开启双路 `CurrentReader` 与 `HistoryReader`。`TimelineSessionOwner` 只保存已加载的强类型 `TimelineItem` 列表（注入 Flyer `InMemoryChatController`）、工作组展开缓存与历史浏览暂停态；`LiveStatusBar` 独立订阅 `LiveStatusSnapshot`，不与主时间线耦合。
 
-FRB 单一句柄的 `requestClose` 同步调用底层生命周期封闭准入并终止推送任务，`close` 必须使用可重试的 `retry_close` 汇合所有在途查询与流任务。页面隐藏或切换仅释放展示租约，绝不停止后台运行的业务 Thread、持久化写入器或其他消费者。应用退出继续由既有唯一协调器承担；业务会话运行代次、Native 实例回收与界面读取租约的区分见 [14](./14-runtime-host.md#1411-生命周期作用域与关闭)。
+现有 `ConversationFeed` 句柄使用其专属的 `requestClose` 与 `close` 协议封闭准入并汇合在途查询与流任务；失败后由所属资源的清理重试收束同一原件。普通观察的异步跨桥目标见 [25.6](#256-只读模型与细粒度呈现)，不改变这个特殊 feed 的既有协议。页面隐藏或切换仅释放展示租约，绝不停止后台运行的业务 Thread、持久化写入器或其他消费者。应用退出继续由既有唯一协调器承担；业务会话运行代次、Native 实例回收与界面读取租约的区分见 [14](./14-runtime-host.md#1411-生命周期作用域与关闭)。
 
 查询在应用队列外等待结果，时间线所有者在应用补丁前核对会话及展示代次。控制器操作失败时，由新展示代次的 Reset 重建。草稿与业务状态继续由原所有者管理。计划、交互和文件读取各自使用对应的业务引用。
 
@@ -256,7 +258,9 @@ ChatController、焦点、滚动、ConversationFeed 句柄、任务、附件和�
 
 领域接口分别提供 `observeThreads(query, window)` 与 `observeThread(threadId)`。列表帧携带目标 query/window、`ResourceStamp`、完整有序 `threadIds` 及可空 nextCursor；实体帧携带目标 threadId、stamp 及可空 thread，空值表达该身份当前不存在而不是从列表借用旧行。两者不互相确认已接纳内容，无关会话的水位不能证明目标元数据已被消费。固定窗口使用可空 before 边界与 limit，边界由既有目录排序键和稳定 ID 编码，非法边界显式拒绝。列表条数沿用目录读取上限；每份完整帧另有显式字节上限，观察句柄与有界只读模型由原 Store 持有并负责关闭。超限明确失败，不静默截断字段；调用方可缩小固定需求，不得把失败伪装为空结果。
 
-观察复用既有 pull 与关闭模式：登记先于首读，一个在途 next，SDK 完成当前帧接纳才请求下一帧；可合并通知不是业务 delta 队列。Rust／FRB 原生句柄的 requestClose 同步停止本观察准入并唤醒等待，close 汇合已准入 open／next／读取及底层句柄；迟到打开仍由原 owner 收回。SDK 对 Flutter 交付的 `DirectoryObservation<T>` 是只读需求借用，只提供 state、refresh 与 `Future<void> release()`，不公开原生关闭权限。release 同步且幂等地撤销本借用并递减需求计数；仍有其他借用时不关闭共享观察，最后一个借用释放时由 Store 封闭原观察并返回其真实回收 Future。已释放借用不能 refresh，释放失败的原资源仍归 Store 清理重试。Provider／Widget 只释放自己持有的需求，不关闭其他消费者或业务 Session，不取消已受理命令。不得保留借用侧 requestClose／close 别名，也不得用持续 next 加无界 Dart 中转队列、额外 ACK 或定时补查掩盖生命周期缺口。
+观察登记先于首读，一个在途 next，SDK 完成当前帧接纳才请求下一帧；可合并通知不是业务 delta 队列。当前尚未迁移的目录观察保留既有句柄协议，迟到打开仍由原 owner 收回。SDK 对 Flutter 交付的 `DirectoryObservation<T>` 是只读需求借用，只提供 state、refresh 与 `Future<void> release()`，不公开原生关闭权限。release 同步且幂等地撤销本借用并递减需求计数；仍有其他借用时不关闭共享观察，最后一个借用释放时由 Store 封闭原观察并返回其真实回收 Future。已释放借用不能 refresh，释放失败的原资源仍归 Store 清理重试。Provider／Widget 只释放自己持有的需求，不关闭其他消费者或业务 Session，不取消已受理命令。不得保留借用侧 requestClose／close 别名，也不得用持续 next 加无界 Dart 中转队列、额外 ACK 或定时补查掩盖生命周期缺口。
+
+普通观察迁移后的目标是：同一 Client、导出身份、归一类型化键与必要查询共享一个观察；跨 FRB 只有异步打开和同一原生句柄的异步读取、关闭，均为共享借用。Dart `requestClose` 只同步封闭本地 epoch 与需求，并立即启动、缓存该次原生异步关闭，不等待挂起读取。关闭等待原生收束及旧读取任务，成功后才释放句柄；失败保留原句柄重试，不能同时打开替代资源。仍有需求时源意外关闭可按有界退避重连，新代次必须重新取得权威基线；本地关闭和 `Deleted` 不无限重连。后加入 latest 消费者获得当前权威值，patch 消费者先获得基线或显式重同步提示。完整业务、桥接及生成接线仍未完成。
 
 关闭失败继续保留原观察 owner 与结果释放责任，领域 Store 提供只重试 retiring／unresolved 观察的 `retryCleanup()`；该入口不封闭仍在运行的其他查询准入，并接入 Client 既有清理重试与最终关闭报告。Flutter 释放需求时接收并报告原关闭错误，不把旧查询清理失败写入新查询的 ready／failure，也不留下无人处理的异步异常。重试只收束原资源，不重新查询、恢复业务执行或取消已受理命令。
 
@@ -416,7 +420,7 @@ SSH 产品状态只表达当前显式连接：disconnected、connecting、ready�
 统计页从独立性能流读取冻结的汇总和样本。费用汇总、账号分组、客户端镜像和主题均使用会话身份。普通桌面启动和单纯选中会话不申请费用。顶栏实际挂载才观察当前会话，侧栏只在悬浮或打开详情时观察目标会话。多个消费者可共享同一会话主题，最后一个租约关闭时释放对应快照与订阅；更换所有者纪元后重新接纳基线。FRB 使用启动轻量读取，显式 HTTP 全量状态查询可按当前可见目录组合账本费用。展开的账号分组按所有者纪元、会话和该会话的已提交费用修订重新查询。待处理标记或无关会话的修订无需重新查询。
 
 
-统计模块的数据流向固定为：`Rust 统计所有者 → 强类型统计端口 (Port) / FRB 适配器 → StatisticsRepository → ViewModel / ViewState → Connector → 纯视图组件 (View)`。`StatisticsRepository` 是当前应用实例内唯一的统计权威归约器（Reducer），直接持有可见观察需求、分页物化读取、错误状态与资源收束责任，不经由旧版 Client、聚合 `Settings`、通用产品通道或另一个外部存储转发。后端计费所有者与有效的 HTTP 订阅消费者继续共享同一份 Rust 侧权威事实，但这不构成桌面 GUI 回退至旧链路的理由。统计事实来源与不可变读取契约见 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取)，FRB 推送与关闭边界见 [7.8](./07-streaming.md#78-统计-frb-推送与关闭)。
+统计模块的数据流向固定为：`Rust 统计所有者 → 强类型统计端口 (Port) / FRB 适配器 → StatisticsRepository → ViewModel / ViewState → Connector → 纯视图组件 (View)`。`StatisticsRepository` 是当前应用实例内唯一的统计权威归约器（Reducer），直接持有可见观察需求、分页物化读取、错误状态与资源收束责任，不经由旧版 Client、聚合 `Settings`、通用产品通道或另一个外部存储转发。后端计费所有者与有效的 HTTP 订阅消费者继续共享同一份 Rust 侧权威事实，但这不构成桌面 GUI 回退至旧链路的理由。统计事实来源与不可变读取契约见 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取)，FRB 推送与关闭边界见 [7.6](./07-streaming.md#76-统计账号acp-与目录观察边界)。
 
 模块内部按领域层、数据层、适配层与呈现层独立组织：
 

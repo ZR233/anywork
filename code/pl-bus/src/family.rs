@@ -38,6 +38,12 @@ pub struct ChannelFamily<K, T, P> {
 }
 
 impl<K, T, P> ChannelFamily<K, T, P> {
+    /// 构造一个家族静态描述。
+    ///
+    /// `#[doc(hidden)] pub` 只因 [`channel_family!`](crate::channel_family) 宏
+    /// 需要在其它 crate 中展开；**唯一支持的入口是该宏**。手动调用或复用其它
+    /// 声明的 identity 函数会让 registry 中出现与声明不一致的家族表，订阅时
+    /// 在 downcast 处 panic。
     #[doc(hidden)]
     pub const fn new(identity: fn() -> TypeId, capacity: usize) -> Self {
         Self {

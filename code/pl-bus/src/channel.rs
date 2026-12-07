@@ -263,6 +263,18 @@ pub(crate) struct FamilyLease<K> {
     pub(crate) generation: u64,
 }
 
+/// 一次登记的结果：接收端、回收凭证，以及被摘除的陈旧代次 entry（由调用方
+/// 在 registry 锁外释放）。
+pub(crate) struct Registration<K, T, P>
+where
+    T: Send + Sync + 'static,
+    P: Policy,
+{
+    pub(crate) receiver: P::Receiver<T>,
+    pub(crate) lease: FamilyLease<K>,
+    pub(crate) retired: Option<FamilyEntry<T, P>>,
+}
+
 /// 一个家族的通道表：`K` 到代次保护的 entry。
 pub(crate) struct FamilyTable<K, T, P>
 where
@@ -335,13 +347,17 @@ where
         key: K,
         capacity: usize,
         next_generation: &mut u64,
-    ) -> (P::Receiver<T>, FamilyLease<K>, Option<FamilyEntry<T, P>>) {
-        if let Some(entry) = self.entries.get(&key) {
-            if entry.receivers() > 0 {
-                let receiver = P::attach(&entry.state);
-                let generation = entry.generation();
-                return (receiver, FamilyLease { key, generation }, None);
-            }
+    ) -> Registration<K, T, P> {
+        if let Some(entry) = self.entries.get(&key)
+            && entry.receivers() > 0
+        {
+            let receiver = P::attach(&entry.state);
+            let generation = entry.generation();
+            return Registration {
+                receiver,
+                lease: FamilyLease { key, generation },
+                retired: None,
+            };
         }
         let retired = self.entries.remove(&key);
         *next_generation = next_generation
@@ -352,7 +368,11 @@ where
         let receiver = P::attach(&state);
         self.entries
             .insert(key.clone(), FamilyEntry { generation, state });
-        (receiver, FamilyLease { key, generation }, retired)
+        Registration {
+            receiver,
+            lease: FamilyLease { key, generation },
+            retired,
+        }
     }
 }
 

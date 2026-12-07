@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::watch;
 
-use crate::channel::{AnyFamily, FamilyLease, FamilyTable, Policy};
+use crate::channel::{AnyFamily, FamilyLease, FamilyTable, Policy, Registration};
 use crate::family::{ChannelKey, Signal};
 use crate::subscription::{Reclaim, Subscription};
 use crate::{BusClosed, PublishOutcome, ValuePolicy};
@@ -118,7 +118,11 @@ impl Bus {
             .or_insert_with(|| Box::new(FamilyTable::<K, T, P>::new()))
             .downcast_mut::<FamilyTable<K, T, P>>()
             .expect("channel family identity maps to a single declaration");
-        let (receiver, lease, retired) = table.register(key.into_key(), capacity, next_generation);
+        let Registration {
+            receiver,
+            lease,
+            retired,
+        } = table.register(key.into_key(), capacity, next_generation);
         drop(state);
         // 陈旧代次在锁外释放：其中可能含有 Latest 的陈旧值或退役 sender。
         drop(retired);
@@ -139,12 +143,12 @@ impl Bus {
             }
             let mut retired_entry = None;
             let mut retired_family = None;
-            if let Some(any) = state.families.get_mut(&identity) {
-                if let Some(table) = any.downcast_mut::<FamilyTable<K, T, P>>() {
-                    retired_entry = table.retire(&lease_key, generation);
-                    if retired_entry.is_some() && table.is_empty() {
-                        retired_family = state.families.remove(&identity);
-                    }
+            if let Some(any) = state.families.get_mut(&identity)
+                && let Some(table) = any.downcast_mut::<FamilyTable<K, T, P>>()
+            {
+                retired_entry = table.retire(&lease_key, generation);
+                if retired_entry.is_some() && table.is_empty() {
+                    retired_family = state.families.remove(&identity);
                 }
             }
             drop(state);
@@ -169,6 +173,13 @@ impl Bus {
     /// 返回 [`PublishOutcome::NoSubscribers`]：不创建家族或 entry，也不为
     /// 消息构造 `Arc`。发送与准入在 registry 锁内完成；被替换的旧值与
     /// 发送失败退回的负载在锁释放之后统一析构。
+    ///
+    /// `Delivered { receivers }` 的 `receivers` 是接纳瞬间的接收者数，属于
+    /// 近似结果：最后一个接收者刚 drop、其代次回收尚未取得 registry gate 的
+    /// 窗口内，Latest 可能返回 `Delivered { receivers: 0 }`——值仍被该代次
+    /// 通道接纳，但当时已无人可读。Broadcast 不会出现 `receivers: 0`：接收者
+    /// 已消失时 Tokio `broadcast::Sender::send` 返回 `SendError`（`rx_cnt == 0`
+    /// 时不返回 `Ok`），本库映射为 [`PublishOutcome::NoSubscribers`]。
     pub fn publish<K, T, P>(
         &self,
         key: ChannelKey<K, T, P>,
@@ -187,6 +198,9 @@ impl Bus {
     /// 与 [`Bus::publish`] 同等语义：无接收者时不创建通道，返回
     /// [`PublishOutcome::NoSubscribers`]；有接收者时唤醒全部等待者并返回
     /// [`PublishOutcome::Delivered`]。
+    ///
+    /// 同样存在最后一个接收者刚 drop、代次回收尚未取得 registry gate 的窗口：
+    /// 此时返回 `Delivered { receivers: 0 }`，表示唤醒已被该代次通道接纳。
     pub fn notify<K>(&self, key: ChannelKey<K, (), Signal>) -> Result<PublishOutcome, BusClosed>
     where
         K: Eq + std::hash::Hash + Send + Sync + 'static,
@@ -384,7 +398,11 @@ mod tests {
         let mut table: FamilyTable<u32, u64, Latest> = FamilyTable::new();
         let mut next_generation = 0u64;
         let (live_receiver, lease) = {
-            let (receiver, lease, retired) = table.register(1, 0, &mut next_generation);
+            let Registration {
+                receiver,
+                lease,
+                retired,
+            } = table.register(1, 0, &mut next_generation);
             assert!(retired.is_none());
             (receiver, lease)
         };
@@ -399,7 +417,11 @@ mod tests {
         assert!(table.is_empty());
         // 重开产生新代次；旧凭证不能删除它。
         let (new_receiver, new_lease) = {
-            let (receiver, lease, retired) = table.register(1, 0, &mut next_generation);
+            let Registration {
+                receiver,
+                lease,
+                retired,
+            } = table.register(1, 0, &mut next_generation);
             assert!(retired.is_none());
             (receiver, lease)
         };
@@ -417,14 +439,22 @@ mod tests {
         let mut table: FamilyTable<u32, u64, Latest> = FamilyTable::new();
         let mut next_generation = 0u64;
         let (receiver, stale_lease) = {
-            let (receiver, lease, retired) = table.register(1, 0, &mut next_generation);
+            let Registration {
+                receiver,
+                lease,
+                retired,
+            } = table.register(1, 0, &mut next_generation);
             assert!(retired.is_none());
             (receiver, lease)
         };
         // 放入一个值后释放接收者：entry 保留在表中模拟回收窗口。
         table.entry_for(&1).unwrap().send(7u64, &mut Vec::new());
         drop(receiver);
-        let (fresh, fresh_lease, retired) = table.register(1, 0, &mut next_generation);
+        let Registration {
+            receiver: fresh,
+            lease: fresh_lease,
+            retired,
+        } = table.register(1, 0, &mut next_generation);
         let retired_entry = retired.expect("stale entry must be retired");
         drop(retired_entry);
         assert!(fresh_lease.generation > stale_lease.generation);
