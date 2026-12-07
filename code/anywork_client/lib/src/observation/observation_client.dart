@@ -49,6 +49,16 @@ final class ObservationClient {
         'must be positive',
       );
     }
+    // The registry identifies a shared observation by its export id, so two
+    // bindings of one table may never declare the same id.
+    final exportIds = <String>{};
+    for (final binding in bindings.values) {
+      if (!exportIds.add(binding.exportId)) {
+        throw StateError(
+          'Duplicate observation export id: ${binding.exportId}',
+        );
+      }
+    }
   }
 
   final Map<Type, ObservationBinding<Object>> _bindings;
@@ -231,6 +241,9 @@ final class _DemandRelease {
   Future<void>? _releasing;
 
   /// Releases this demand exactly once, whatever ends the subscription.
+  ///
+  /// The returned future completes with the real cleanup failure of this
+  /// release and is never swallowed here.
   Future<void> releaseOnce() {
     final pending = _releasing;
     if (pending != null) return pending;
@@ -241,14 +254,19 @@ final class _DemandRelease {
 
   Future<void> _release() async {
     _slot.cancel();
-    try {
-      await _demand.release();
-    } catch (error, stack) {
-      // The owning scope retains the failed cleanup for an explicit retry.
-      log('observation_stream_release_failed error=$error', stackTrace: stack);
-    }
+    await _demand.release();
   }
 }
+
+/// Records an automatic release failure without creating an unhandled error.
+///
+/// The owning scope keeps the original handle and failure for `retryCleanup`.
+Future<void> _recordReleaseFailure(Future<void> release) => release.then<void>(
+  (_) {},
+  onError: (Object error, StackTrace stack) {
+    log('observation_stream_release_failed error=$error', stackTrace: stack);
+  },
+);
 
 final class _FrameStream<T extends Object> extends Stream<ObservationFrame<T>> {
   _FrameStream({
@@ -281,12 +299,20 @@ final class _FrameStream<T extends Object> extends Stream<ObservationFrame<T>> {
 
     void finish() {
       unawaited(controller.close());
-      unawaited(release.releaseOnce());
+      unawaited(_recordReleaseFailure(release.releaseOnce()));
     }
 
     // A cancelled inner subscription, including the cancellation that
     // `cancelOnError` performs, releases this demand exactly once.
-    controller.onCancel = release.releaseOnce;
+    // A cancelled inner subscription, including the cancellation that
+    // `cancelOnError` performs, releases this demand exactly once. The
+    // controller never waits for that release, so a cleanup failure cannot
+    // leave an automatic cancellation pending or unhandled; an explicit
+    // `cancel()` propagates the real result through its own future.
+    controller.onCancel = () {
+      unawaited(_recordReleaseFailure(release.releaseOnce()));
+      return Future<void>.value();
+    };
 
     slot.attach(
       onFrame: (frame) {
@@ -306,7 +332,9 @@ final class _FrameStream<T extends Object> extends Stream<ObservationFrame<T>> {
       onError: (error, stack) {
         controller.addError(error, stack);
         // `cancelOnError` ends the subscription at this error.
-        if (cancelOnError ?? false) unawaited(release.releaseOnce());
+        if (cancelOnError ?? false) {
+          unawaited(_recordReleaseFailure(release.releaseOnce()));
+        }
       },
     );
 
@@ -321,9 +349,18 @@ final class _FrameStream<T extends Object> extends Stream<ObservationFrame<T>> {
     return _SlotSubscription<ObservationFrame<T>>(
       inner: inner,
       slot: slot,
-      onCancel: () async {
-        await inner.cancel();
-        await release.releaseOnce();
+      onCancel: () {
+        // The inner cancellation only stops delivery; its own future never
+        // decides this result and is handled here so it cannot surface as an
+        // unhandled error.
+        unawaited(
+          inner.cancel().then<void>(
+            (_) {},
+            onError: (Object _, StackTrace _) {},
+          ),
+        );
+        // An explicit cancel reports the real cleanup failure of this release.
+        return release.releaseOnce();
       },
     );
   }
@@ -359,10 +396,18 @@ final class _ValueStream<T extends Object> extends Stream<T> {
 
     void finish() {
       unawaited(controller.close());
-      unawaited(release.releaseOnce());
+      unawaited(_recordReleaseFailure(release.releaseOnce()));
     }
 
-    controller.onCancel = release.releaseOnce;
+    // A cancelled inner subscription, including the cancellation that
+    // `cancelOnError` performs, releases this demand exactly once. The
+    // controller never waits for that release, so a cleanup failure cannot
+    // leave an automatic cancellation pending or unhandled; an explicit
+    // `cancel()` propagates the real result through its own future.
+    controller.onCancel = () {
+      unawaited(_recordReleaseFailure(release.releaseOnce()));
+      return Future<void>.value();
+    };
 
     slot.attach(
       onFrame: (frame) {
@@ -378,7 +423,9 @@ final class _ValueStream<T extends Object> extends Stream<T> {
               controller.addError(
                 ObservationLagged(missed: missed, origin: origin),
               );
-              if (cancelOnError ?? false) unawaited(release.releaseOnce());
+              if (cancelOnError ?? false) {
+                unawaited(_recordReleaseFailure(release.releaseOnce()));
+              }
               break;
             case ObservationResyncRequiredFrame<Object>():
               controller.addError(const ObservationResyncRequired());
@@ -409,7 +456,9 @@ final class _ValueStream<T extends Object> extends Stream<T> {
       },
       onError: (error, stack) {
         controller.addError(error, stack);
-        if (cancelOnError ?? false) unawaited(release.releaseOnce());
+        if (cancelOnError ?? false) {
+          unawaited(_recordReleaseFailure(release.releaseOnce()));
+        }
       },
     );
 
@@ -424,9 +473,18 @@ final class _ValueStream<T extends Object> extends Stream<T> {
     return _SlotSubscription<T>(
       inner: inner,
       slot: slot,
-      onCancel: () async {
-        await inner.cancel();
-        await release.releaseOnce();
+      onCancel: () {
+        // The inner cancellation only stops delivery; its own future never
+        // decides this result and is handled here so it cannot surface as an
+        // unhandled error.
+        unawaited(
+          inner.cancel().then<void>(
+            (_) {},
+            onError: (Object _, StackTrace _) {},
+          ),
+        );
+        // An explicit cancel reports the real cleanup failure of this release.
+        return release.releaseOnce();
       },
     );
   }

@@ -116,12 +116,10 @@ final class ObservationFrameSlot<T extends Object> {
 
   void _drain() {
     if (_holding) return;
-    final error = _pendingError;
-    final stack = _pendingErrorStack;
-    if (error != null && stack != null) {
-      _pendingError = null;
-      _pendingErrorStack = null;
-      _deliverError(error, stack);
+    // The frames this slot admitted before a gap come first, so a gap is
+    // always reported after them and never before them.
+    while (_pending.isNotEmpty && !_cancelled && !_holding) {
+      _deliver(_pending.removeFirst());
     }
     if (_cancelled || _holding) return;
     if (_missed > 0) {
@@ -134,8 +132,13 @@ final class ObservationFrameSlot<T extends Object> {
         ),
       );
     }
-    while (_pending.isNotEmpty && !_cancelled && !_holding) {
-      _deliver(_pending.removeFirst());
+    // A failure retained while holding follows the frames and the gap.
+    final error = _pendingError;
+    final stack = _pendingErrorStack;
+    if (error != null && stack != null) {
+      _pendingError = null;
+      _pendingErrorStack = null;
+      _deliverError(error, stack);
     }
   }
 

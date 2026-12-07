@@ -98,3 +98,26 @@ final class ObservationResyncRequired implements Exception {
   String toString() =>
       'ObservationResyncRequired: the source requires a new baseline';
 }
+
+/// The bounded reconnect attempts of a recoverable end were exhausted.
+///
+/// A normal local close and a business deletion never produce this failure.
+final class ObservationReconnectExhausted implements Exception {
+  const ObservationReconnectExhausted({
+    required this.exportId,
+    required this.attempts,
+    this.cause,
+  });
+
+  final String exportId;
+  final int attempts;
+
+  /// The last transport failure, or null when every attempt ended with a
+  /// source close.
+  final Object? cause;
+
+  @override
+  String toString() =>
+      'ObservationReconnectExhausted: $exportId stopped after $attempts '
+      'attempt(s)${cause == null ? '' : ' (last failure: $cause)'}';
+}

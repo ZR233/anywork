@@ -6,6 +6,30 @@ import 'package:test/test.dart';
 
 import 'support/observation_test_runtime.dart';
 
+final class _DuplicateExportIdNoticeBinding
+    implements ObservationBinding<TestNotice> {
+  const _DuplicateExportIdNoticeBinding();
+
+  @override
+  String get exportId => 'test.token_speed.v1';
+
+  @override
+  ObservationDelivery get delivery => ObservationDelivery.broadcast;
+
+  @override
+  Object? normalizeKey(Object? key) => null;
+
+  @override
+  String resourceKey(Object? normalizedKey) => 'notice';
+
+  @override
+  ObservationRequest request(Object? normalizedKey) =>
+      const TestNoticeRequest();
+
+  @override
+  TestNotice decode(Object? payload) => payload! as TestNotice;
+}
+
 final class _Unbound {
   const _Unbound();
 }
@@ -382,7 +406,12 @@ void main() {
       final second = runtime.transport.opened.last;
       second.fail(StateError('second failure'));
       await settleUntil(() => lease.current.phase == ObservationPhase.failed);
-      expect(lease.current.error, isA<StateError>());
+      final exhausted = lease.current.error;
+      expect(exhausted, isA<ObservationReconnectExhausted>());
+      expect(
+        (exhausted! as ObservationReconnectExhausted).cause,
+        isA<StateError>(),
+      );
 
       final opened = runtime.transport.opened.length;
       await settle();
@@ -869,6 +898,10 @@ void main() {
       expect(closed.single.origin, ObservationCloseOrigin.local);
       // An explicit close never reconnects.
       expect(runtime.transport.opened, hasLength(opened));
+      // The real handle leaves the counts only after its close joined.
+      await settleUntil(() => runtime.client.openSourceCount == 0);
+      expect(runtime.client.openSourceCount, 0);
+      expect(runtime.client.entryCount, 0);
 
       await subscription.cancel();
     },
@@ -958,4 +991,293 @@ void main() {
       await next.release();
     },
   );
+
+  test(
+    'a paused observer reports the gap after the frames it admitted',
+    () async {
+      final runtime = TestObservationRuntime(frameCapacity: 2);
+      addTearDown(runtime.dispose);
+
+      final order = <String>[];
+      final subscription = runtime.client.subscribe<TestNotice>().listen(
+        (notice) => order.add('data:${notice.message}'),
+        onError: (Object error) => order.add('error:${error.runtimeType}'),
+      );
+      await settle();
+      final source = runtime.transport.sourceFor('test.notice.v1');
+
+      subscription.pause();
+      for (var index = 0; index < 10; index++) {
+        source.emit(ObservationRawFrame.event(payload: TestNotice('n$index')));
+      }
+      await settle();
+      subscription.resume();
+      await settle();
+
+      // The admitted frames come first; the gap is reported after them.
+      expect(order, ['data:n0', 'data:n1', 'error:ObservationLagged']);
+
+      await subscription.cancel();
+    },
+  );
+
+  test(
+    'a paused patch observer receives its admitted patches before the gap',
+    () async {
+      final runtime = TestObservationRuntime(frameCapacity: 2);
+      addTearDown(runtime.dispose);
+
+      const r1 = ResourceStamp(
+        resourceKey: 'agent:a',
+        ownerEpoch: 'e1',
+        revision: 1,
+      );
+      const r2 = ResourceStamp(
+        resourceKey: 'agent:a',
+        ownerEpoch: 'e1',
+        revision: 2,
+      );
+      const r3 = ResourceStamp(
+        resourceKey: 'agent:a',
+        ownerEpoch: 'e1',
+        revision: 3,
+      );
+      const r4 = ResourceStamp(
+        resourceKey: 'agent:a',
+        ownerEpoch: 'e1',
+        revision: 4,
+      );
+      const r5 = ResourceStamp(
+        resourceKey: 'agent:a',
+        ownerEpoch: 'e1',
+        revision: 5,
+      );
+
+      final frames = <ObservationFrame<TestUpdate>>[];
+      final subscription = runtime.client
+          .frames<TestUpdate>(const TestAgentKey('a'))
+          .listen(frames.add);
+      await settle();
+      final source = runtime.transport.sourceFor(
+        'test.update.v1',
+        agentId: 'a',
+      );
+      source.emit(
+        const ObservationRawFrame.snapshot(stamp: r1, payload: TestUpdate(0)),
+      );
+      await settle();
+
+      subscription.pause();
+      source.emit(
+        const ObservationRawFrame.patch(
+          expected: r1,
+          next: r2,
+          payload: TestUpdate(1),
+        ),
+      );
+      source.emit(
+        const ObservationRawFrame.patch(
+          expected: r2,
+          next: r3,
+          payload: TestUpdate(2),
+        ),
+      );
+      source.emit(
+        const ObservationRawFrame.patch(
+          expected: r3,
+          next: r4,
+          payload: TestUpdate(3),
+        ),
+      );
+      await settle();
+      subscription.resume();
+      await settle();
+
+      final patches = frames
+          .whereType<ObservationPatchFrame<TestUpdate>>()
+          .toList();
+      expect(patches.map((frame) => frame.value.upserted), [1, 2]);
+      final gapIndex = frames.indexWhere(
+        (frame) => frame is ObservationLaggedFrame<TestUpdate>,
+      );
+      final lastPatchIndex = frames.lastIndexWhere(
+        (frame) => frame is ObservationPatchFrame<TestUpdate>,
+      );
+      expect(gapIndex, greaterThan(lastPatchIndex));
+
+      // After the gap no delta is applied until a new baseline arrives.
+      frames.clear();
+      source.emit(
+        const ObservationRawFrame.patch(
+          expected: r4,
+          next: r5,
+          payload: TestUpdate(4),
+        ),
+      );
+      await settle();
+      expect(frames.whereType<ObservationPatchFrame<TestUpdate>>(), isEmpty);
+
+      await subscription.cancel();
+    },
+  );
+
+  test('an explicit cancel propagates the cleanup failure and keeps the handle for a retry', () async {
+    final runtime = TestObservationRuntime();
+    addTearDown(runtime.dispose);
+
+    final subscription = runtime.client.subscribe<TestNotice>().listen((_) {});
+    await settle();
+    final source = runtime.transport.sourceFor('test.notice.v1');
+    source.closeFailure = StateError('close failed');
+
+    // The cancel future reports the real cleanup failure.
+    await expectLater(subscription.cancel(), throwsA(isA<StateError>()));
+    expect(source.closeCalls, 1);
+    // A failed cleanup is never reported as success.
+    expect(runtime.client.openSourceCount, 1);
+
+    await runtime.client.retryCleanup(
+      budget: ClientCloseBudget(const Duration(seconds: 1)),
+    );
+    await settleUntil(() => runtime.client.openSourceCount == 0);
+    expect(source.retryCloseCalls, 1);
+  });
+
+  test('a cancelOnError cancellation records a cleanup failure without an unhandled error', () async {
+    final runtime = TestObservationRuntime(frameCapacity: 2);
+    addTearDown(runtime.dispose);
+
+    final unhandled = <Object>[];
+    await runZonedGuarded(() async {
+      runtime.client.subscribe<TestNotice>().listen(
+        (_) {},
+        onError: (_) {},
+        cancelOnError: true,
+      );
+      await settle();
+      final source = runtime.transport.sourceFor('test.notice.v1');
+      source.closeFailure = StateError('close failed');
+      source.emit(const ObservationRawFrame.lagged(1));
+      await settle();
+    }, (error, stack) => unhandled.add(error));
+
+    expect(unhandled, isEmpty);
+    // The failed cleanup is recorded, never reported as success.
+    expect(runtime.client.openSourceCount, 1);
+    final source = runtime.transport.sourceFor('test.notice.v1');
+    expect(source.closeCalls, 1);
+  });
+
+  test('repeated cancels release the demand exactly once', () async {
+    final runtime = TestObservationRuntime();
+    addTearDown(runtime.dispose);
+
+    final subscription = runtime.client.subscribe<TestNotice>().listen((_) {});
+    await settle();
+    final source = runtime.transport.sourceFor('test.notice.v1');
+
+    await subscription.cancel();
+    await subscription.cancel();
+    expect(source.closeCalls, 1);
+    expect(runtime.client.entryCount, 0);
+    expect(runtime.client.openSourceCount, 0);
+  });
+
+  test('an explicit close keeps a failed handle for a retry instead of faking success', () async {
+    final runtime = TestObservationRuntime();
+    final lease = runtime.client.observe<TestSpeed>(const TestAgentKey('a'));
+    await settle();
+    final source = runtime.transport.sourceFor(
+      'test.token_speed.v1',
+      agentId: 'a',
+    );
+    source.closeFailure = StateError('close failed');
+
+    final report = await runtime.client.close(
+      budget: ClientCloseBudget(const Duration(seconds: 1)),
+    );
+    expect(report.complete, isFalse);
+    expect(runtime.client.openSourceCount, 1);
+
+    await runtime.client.retryCleanup(
+      budget: ClientCloseBudget(const Duration(seconds: 1)),
+    );
+    await settleUntil(() => runtime.client.openSourceCount == 0);
+    expect(source.retryCloseCalls, 1);
+    await lease.release();
+  });
+
+  test(
+    'exhausted reconnects after a source close report a diagnosable failure',
+    () async {
+      final runtime = TestObservationRuntime(
+        backoff: const ReconnectBackoff(
+          baseDelay: Duration.zero,
+          maxDelay: Duration.zero,
+          maxAttempts: 1,
+          stableWindow: Duration(hours: 1),
+        ),
+      );
+      addTearDown(runtime.dispose);
+
+      final lease = runtime.client.observe<TestSpeed>(const TestAgentKey('a'));
+      await settle();
+      final first = runtime.transport.sourceFor(
+        'test.token_speed.v1',
+        agentId: 'a',
+      );
+      first.emit(const ObservationRawFrame.closed());
+      await settleUntil(() => runtime.transport.opened.length == 2);
+
+      final second = runtime.transport.opened.last;
+      second.emit(const ObservationRawFrame.closed());
+      await settleUntil(() => lease.current.phase == ObservationPhase.failed);
+
+      final error = lease.current.error;
+      expect(error, isA<ObservationReconnectExhausted>());
+      final exhausted = error! as ObservationReconnectExhausted;
+      expect(exhausted.exportId, 'test.token_speed.v1');
+      expect(exhausted.attempts, 1);
+
+      await lease.release();
+    },
+  );
+
+  test('two bindings of one table may not declare the same export id', () {
+    expect(
+      () => ObservationClient(
+        bindings: const <Type, ObservationBinding<Object>>{
+          TestSpeed: TestSpeedBinding(),
+          TestNotice: _DuplicateExportIdNoticeBinding(),
+        },
+        transport: FakeObservationTransport(),
+        scope: ClientScope(owner: 'duplicate-export-id'),
+      ),
+      throwsA(isA<StateError>()),
+    );
+  });
+
+  test('a permanent deletion is not overwritten by a later close', () async {
+    final runtime = TestObservationRuntime(backoff: immediateBackoff);
+
+    final lease = runtime.client.observe<TestRecovery>();
+    await settle();
+    final source = runtime.transport.sourceFor('test.recovery.v1');
+    source.emit(recoverySnapshot(ownerEpoch: 'e1', revision: 1, issues: 3));
+    source.emit(const ObservationRawFrame.deleted());
+    await settleUntil(() => lease.current.phase == ObservationPhase.deleted);
+
+    // A late close of the same source neither overwrites the deletion nor
+    // reconnects.
+    source.emit(const ObservationRawFrame.closed());
+    await settle();
+    expect(lease.current.phase, ObservationPhase.deleted);
+    expect(runtime.transport.opened, hasLength(1));
+
+    // An explicit client close does not overwrite it either.
+    await runtime.client.close(
+      budget: ClientCloseBudget(const Duration(seconds: 1)),
+    );
+    expect(lease.current.phase, ObservationPhase.deleted);
+  });
 }

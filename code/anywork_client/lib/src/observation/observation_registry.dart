@@ -64,9 +64,16 @@ final class ObservationRegistry {
   bool _disposed = false;
 
   /// The number of logical observations that currently exist.
+  ///
+  /// An observation leaves this count only after its last demand released and
+  /// its real close joined.
   int get entryCount => _entries.length;
 
-  /// The number of logical observations that currently hold a native source.
+  /// The number of logical observations that currently hold a real native
+  /// handle.
+  ///
+  /// A handle leaves this count only after its real close joined; a failed
+  /// cleanup keeps the original identity for [retryCleanup].
   int get openSourceCount {
     var count = 0;
     for (final entry in _entries.values) {
@@ -352,8 +359,9 @@ final class _ObservationEntry {
   }
 
   void _admit(ObservationRawFrame raw, int epoch) {
-    // A frame of a sealed epoch can never enter a newer generation.
-    if (epoch != _epoch || _registry._disposed) return;
+    // A frame of a sealed epoch can never enter a newer generation, and a
+    // terminal observation admits nothing further.
+    if (epoch != _epoch || _registry._disposed || _terminal) return;
     switch (raw.kind) {
       case ObservationRawFrameKind.snapshot:
         {
@@ -639,7 +647,15 @@ final class _ObservationEntry {
       _exhausted = true;
       _reconnectPending = false;
       _reopenBlocked = true;
-      _publish(ObservationPhase.failed, error: _lastError);
+      // A stopped observation reports a diagnosable failure; a normal local
+      // close and a business deletion never reach this path.
+      final exhausted = ObservationReconnectExhausted(
+        exportId: _binding.exportId,
+        attempts: _reconnectAttempts,
+        cause: _lastError,
+      );
+      _publish(ObservationPhase.failed, error: exhausted);
+      _failSlots(exhausted, StackTrace.current);
       return;
     }
     final delay = backoff.delayFor(_reconnectAttempts);
@@ -747,13 +763,21 @@ final class _ObservationEntry {
     _reconnectPending = false;
     _stopTimers();
     final source = _source;
-    if (source != null) _seal(source);
-    _publish(ObservationPhase.closed, clearError: true);
-    _deliver(
-      const ObservationClosedFrame<Object>(
-        origin: ObservationCloseOrigin.local,
-      ),
-    );
+    if (source != null) {
+      _seal(source);
+      // The real handle leaves the counts only after its close really joined;
+      // a failed cleanup keeps the original identity for retryCleanup.
+      _registry._observeBackground(_enqueue(() => _joinRetirement(source)));
+    }
+    if (_state.value.phase != ObservationPhase.deleted) {
+      // A permanent deletion is never overwritten by an explicit close.
+      _publish(ObservationPhase.closed, clearError: true);
+      _deliver(
+        const ObservationClosedFrame<Object>(
+          origin: ObservationCloseOrigin.local,
+        ),
+      );
+    }
   }
 
   ObservationProtocolMismatch _mismatch(String reason) =>
