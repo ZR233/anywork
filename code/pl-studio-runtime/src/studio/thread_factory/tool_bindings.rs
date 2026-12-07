@@ -279,9 +279,6 @@ impl StudioThreadFactory {
             Some(lifetime) => Some(lifetime.gate.lock().await),
             None => None,
         };
-        if let Some(lifetime) = &lifetime {
-            lifetime.commands.close().await;
-        }
         let lsp_lease =
             scope.with_binding(|binding| binding.and_then(|binding| binding.lsp_lease.clone()));
         let (mcp_result, lsp_result) = tokio::join!(self.shutdown_scope_mcp(scope), async {

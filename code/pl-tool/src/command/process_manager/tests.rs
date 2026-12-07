@@ -238,7 +238,7 @@ async fn prepared_target_rechecks_its_original_revoked_lease_without_starting() 
 }
 
 #[tokio::test]
-async fn prepared_admission_uses_real_capacity_and_drop_releases_startup_tracker() {
+async fn prepared_admission_reserves_capacity_but_cannot_delay_physical_shutdown() {
     let manager =
         CommandProcessManager::<PreflightOnlyBackend>::with_limits(CommandProcessLimits {
             total: Some(2),
@@ -253,18 +253,35 @@ async fn prepared_admission_uses_real_capacity_and_drop_releases_startup_tracker
         Err(CommandAdmissionError::Capacity)
     ));
     // ACP uses the same prepare path inside run_bound_task; neither entry exists yet.
-    assert!(manager.ps(None, None).await.unwrap().is_empty());
+    assert_eq!(
+        manager
+            .process_result("pid:first", None, 0)
+            .await
+            .unwrap_err()
+            .code,
+        ProcessErrorCode::NotFound
+    );
     drop(first);
     let second = manager
         .prepare_bound_task(target, "thread", "pid:second")
         .unwrap();
-    let mut close = Box::pin(manager.close());
-    assert!(
-        futures::poll!(close.as_mut()).is_pending(),
-        "close tracks prepared admissions"
-    );
-    drop(second); // Models cancellation/storage/Owner-registration failure before handoff.
-    close.await;
+    // The owner may still be waiting on approval or a History fence with this reservation.
+    tokio::time::timeout(Duration::from_secs(5), manager.stop_and_join())
+        .await
+        .expect("a pre-start reservation must not block physical shutdown");
+    let error = manager
+        .run_prepared_task(
+            second,
+            "thread",
+            "pid:second",
+            request("must not start".into(), false),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error.failure, CommandRunFailure::Cancelled));
+    assert_eq!(error.process_started, Some(false));
+    manager.close().await;
     assert_eq!(manager.lifecycle(), ProcessManagerLifecycle::Closed);
 }
 
@@ -576,12 +593,16 @@ async fn stdin_fd_eof_and_wait_timeout_keep_the_same_logical_process() -> anyhow
     });
     tokio::time::timeout(Duration::from_secs(10), manager.wait_for_registration(pid)).await??;
     let verification = std::panic::AssertUnwindSafe(async {
-        let info = manager.ps(Some(pid), None).await?;
-        assert_eq!(info[0].pid, pid);
-        assert_eq!(info[0].status, ProcessStatus::Running);
-        assert_eq!((info[0].code, info[0].signal), (None, None));
+        let info = manager.process_result(pid, None, 0).await?.info;
+        assert_eq!(info.pid, pid);
+        assert_eq!(info.status, ProcessStatus::Running);
+        assert_eq!((info.code, info.signal), (None, None));
         assert_eq!(
-            manager.ps(Some(pid), Some("host")).await.unwrap_err().code,
+            manager
+                .process_result(pid, Some("host"), 0)
+                .await
+                .unwrap_err()
+                .code,
             ProcessErrorCode::DomainMismatch
         );
         let waiting = manager
@@ -599,7 +620,13 @@ async fn stdin_fd_eof_and_wait_timeout_keep_the_same_logical_process() -> anyhow
                 ..
             })
         ));
-        assert!(!manager.ps(Some(pid), None).await?[0].cancel_requested);
+        assert!(
+            !manager
+                .process_result(pid, None, 0)
+                .await?
+                .info
+                .cancel_requested
+        );
         assert_eq!(
             manager
                 .read(pid, 0, Default::default())
@@ -617,7 +644,9 @@ async fn stdin_fd_eof_and_wait_timeout_keep_the_same_logical_process() -> anyhow
             ProcessErrorCode::InvalidArgument
         );
         assert_eq!(
-            ProcessControl::close(manager.as_ref(), pid, 2, None, CancellationToken::new())
+            manager
+                .as_ref()
+                .close_stdin(pid, 2, None, CancellationToken::new())
                 .await
                 .unwrap_err()
                 .code,
@@ -634,8 +663,14 @@ async fn stdin_fd_eof_and_wait_timeout_keep_the_same_logical_process() -> anyhow
         )
         .await??;
         assert_eq!(written.written_bytes, 3);
-        ProcessControl::close(manager.as_ref(), pid, 0, None, CancellationToken::new()).await?;
-        ProcessControl::close(manager.as_ref(), pid, 0, None, CancellationToken::new()).await?;
+        manager
+            .as_ref()
+            .close_stdin(pid, 0, None, CancellationToken::new())
+            .await?;
+        manager
+            .as_ref()
+            .close_stdin(pid, 0, None, CancellationToken::new())
+            .await?;
         let mut bytes = Vec::new();
         tokio::time::timeout(Duration::from_secs(5), received.read_to_end(&mut bytes)).await??;
         assert_eq!(

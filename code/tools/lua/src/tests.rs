@@ -787,10 +787,12 @@ impl ToolHost for ProcessHost {
             ProcessCall::Ps {
                 pid: None,
                 domain: None,
+                active_only: false,
             } => json!([{"pid": "task:p", "status": "running", "code": null, "signal": null}]),
             ProcessCall::Ps {
                 pid: Some(pid),
                 domain: Some(domain),
+                active_only: false,
             } => {
                 assert_eq!((pid.as_str(), domain.as_str()), ("task:p", "host"));
                 json!({"pid": pid, "status": "running", "code": null, "signal": null})

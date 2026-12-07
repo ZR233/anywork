@@ -39,6 +39,7 @@ pub(super) enum PrimaryCompletion {
     ExecutionsJoined(
         crate::tool::task::ExecutionTasks<super::tool_execution::ToolExecutionCompletion>,
     ),
+    OwnedResourcesReleased,
     ClosedModel {
         model: DynModelSession,
         result: Result<(), ModelError>,
@@ -780,8 +781,9 @@ impl Owner {
                 self.pending.clear();
                 self.retry_plan = None;
                 let executions = std::mem::take(&mut self.executions);
+                let interrupt = self.interrupt.clone();
                 self.primary = Some(PrimaryWork::new(false, async move {
-                    executions.join().await;
+                    tokio::join!(executions.join(), interrupt.join_owned_resources());
                     PrimaryCompletion::ExecutionsJoined(executions)
                 }));
             }
@@ -849,6 +851,14 @@ impl Owner {
             }
             CloseStage::Finish => {
                 if !self.maintenance.is_empty() {
+                    return Ok(false);
+                }
+                if deleting && self.interrupt.has_owned_resources() {
+                    let interrupt = self.interrupt.clone();
+                    self.primary = Some(PrimaryWork::new(false, async move {
+                        interrupt.release_owned_resources().await;
+                        PrimaryCompletion::OwnedResourcesReleased
+                    }));
                     return Ok(false);
                 }
                 self.state.lifecycle = ThreadLifecycle::Closed;
@@ -1170,6 +1180,7 @@ impl Owner {
                 self.executions = executions;
                 self.advance_close_stage(CloseStage::JoinTasks, CloseStage::CloseModel);
             }
+            PrimaryCompletion::OwnedResourcesReleased => {}
             PrimaryCompletion::ClosedModel { model, result } => {
                 if let Err(error) = result {
                     self.model = Some(model);

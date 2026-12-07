@@ -277,7 +277,9 @@ async fn revoked_workspace_lease_blocks_spawn_after_preparation_and_leaves_host_
             None,
         )?,
     );
-    let tool = ThreadExecTool::new(domains.clone(), domains.exec_definition());
+    let manager = Arc::new(CommandProcessManager::unbound());
+    let tool =
+        ThreadExecTool::from_process_manager(manager, domains.clone(), domains.exec_definition());
     let invoke = |id: &str, raw: Value| {
         tool.execute(
             OpaquePayload::new("application/json", 1, raw.to_string()).unwrap(),
@@ -612,7 +614,7 @@ async fn cancelled_partial_input_preserves_exact_acceptance_and_keeps_target_own
             .unwrap_err();
         assert_eq!(cancelled.code, ProcessErrorCode::Cancelled);
         assert_eq!(
-            manager.ps(Some(pid), None).await?[0].status,
+            manager.process_result(pid, None, 0).await?.info.status,
             ProcessStatus::Running
         );
         let second = manager
@@ -620,7 +622,8 @@ async fn cancelled_partial_input_preserves_exact_acceptance_and_keeps_target_own
             .await?;
         assert_eq!(second.written_bytes, 4);
         assert!(
-            ProcessControl::close(&manager, pid, 0, None, CancellationToken::new())
+            manager
+                .close_stdin(pid, 0, None, CancellationToken::new())
                 .await?
                 .closed
         );

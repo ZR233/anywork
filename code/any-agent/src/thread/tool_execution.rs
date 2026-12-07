@@ -191,6 +191,7 @@ impl Owner {
                 format!("task:{id}"),
                 super::owner::NestedScope {
                     plan: plan.clone(),
+                    authority: call.executor.authority(),
                     context: call.context.clone(),
                     model_projection: call.model_projection.clone(),
                     invocations: tasks.nested_invocations.clone(),

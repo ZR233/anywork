@@ -176,6 +176,18 @@ pub(crate) fn workspace(
         metadata.process_admission = Some(author.process_admission());
         let prepared = sink.prepare(&definition, metadata)?;
         sink.attach(prepared, author);
+        let query = pl_tool::exec::ThreadCommandQuery::tool(commands.clone(), domains.clone());
+        let adapter = pl_tool::binding::prepare_json_tool(|context| context.tasks, ToolError::new)?
+            .with_output_schema()?;
+        let prepared = sink.prepare(
+            adapter.definition(),
+            HostToolMetadata {
+                domain: HostToolDomain::Command,
+                parallel: true,
+                ..HostToolMetadata::plain()
+            },
+        )?;
+        sink.attach_native(prepared, adapter.attach(query));
         program = program.with_processes(
             commands,
             domains.clone(),

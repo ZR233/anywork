@@ -101,6 +101,7 @@ impl SessionRuntime {
     pub(crate) async fn finish_native_retirement(
         &self,
         id: &str,
+        thread: &AgentHost,
         resources: &Arc<crate::session::NativeResources>,
         incarnation: &Arc<()>,
         purpose: ClosePurpose,
@@ -112,6 +113,7 @@ impl SessionRuntime {
             // A failed History save retains the original binding and physical captures for retry.
             self.drain_observation_for_purpose(id, purpose).await?;
             self.join_close_storage_for_purpose(id, purpose).await?;
+            thread.release_owned_resources().await;
         }
         let services = self.0.state().agent_services.clone();
         if let Some(services) = services {

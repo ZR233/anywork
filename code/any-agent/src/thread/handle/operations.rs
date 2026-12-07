@@ -329,11 +329,16 @@ impl AgentHost {
         owner.publish()?;
         owner.publish_snapshot();
         tokio::spawn(owner.run(user_rx, event_rx));
+        let lifetime = Arc::new(HandleLifetime {
+            interrupt: interrupt.clone(),
+            owner_exit: final_current_rx.clone(),
+            runtime: tokio::runtime::Handle::current(),
+        });
         Ok(Self {
             runtime_epoch,
             final_current: final_current_rx,
             current_dirty: current_dirty_rx,
-            _lifetime: Arc::new(HandleLifetime(interrupt.clone())),
+            _lifetime: lifetime,
             user_commands,
             events,
             domain_events,
@@ -1241,7 +1246,44 @@ impl AgentHost {
         response.await.map_err(|_| ThreadError::Closed)?
     }
 
-    /// Drains accepted commands and closes the model. A failed close keeps the owner available.
+    /// Registers an instance-owned resource before admitting work that uses it.
+    /// Catalog replacements do not affect this registration.
+    ///
+    /// Returns `Closed` once shutdown has sealed registration; the caller retains responsibility
+    /// for the rejected resource.
+    pub fn register_owned_resource(
+        &self,
+        resource: Arc<dyn ThreadResource>,
+    ) -> Result<(), ThreadError> {
+        self.interrupt.register_owned_resource(resource)
+    }
+
+    /// Seals and cancels instance-owned resources while leaving the actor open for host
+    /// preservation work. This does not await physical exit or release retained data.
+    /// Call [`Self::close`] to join the resources and finish closing the actor.
+    pub fn begin_owned_resource_shutdown(&self) {
+        self.interrupt.begin_owned_resource_shutdown();
+    }
+
+    /// Stops and joins instance-owned resources without closing the actor or releasing
+    /// retained data. A host can use this on a failed preservation preflight, while
+    /// keeping the original actor available to retry its storage handoff.
+    pub async fn stop_and_join_owned_resources(&self) {
+        self.begin_owned_resource_shutdown();
+        self.interrupt.join_owned_resources().await;
+    }
+
+    /// Releases retained resources after a preserving close and the host's archival handoff.
+    /// An invocation before the owner has finished closing does not release anything.
+    pub async fn release_owned_resources(&self) {
+        if self.final_current.borrow().is_some() {
+            self.interrupt.release_owned_resources().await;
+        }
+    }
+
+    /// Drains accepted commands and closes the model. Owned captures remain available until
+    /// [`Self::release_owned_resources`] or the last handle is dropped.
+    /// A failed close keeps the owner available.
     ///
     /// # Errors
     /// Returns model close failure or an unavailable owner.
@@ -1258,8 +1300,12 @@ impl AgentHost {
     /// # Errors
     /// Returns resource close failure or an unavailable owner.
     pub async fn close_for_deletion(&self) -> Result<(), ThreadError> {
-        self.close_with_purpose(crate::thread::owner::ClosePurpose::Delete)
-            .await
+        let result = self
+            .close_with_purpose(crate::thread::owner::ClosePurpose::Delete)
+            .await;
+        // Also cover an upgrade racing the final transition of an earlier preserving close.
+        self.release_owned_resources().await;
+        result
     }
 
     /// Seals deletion and cancels running work before the host joins its other producers.
@@ -1279,11 +1325,20 @@ impl AgentHost {
             crate::thread::owner::ClosePurpose::Delete => self.interrupt.begin_delete(),
         }
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::Close(purpose, reply))
-            .await
-            .map_err(|_| ThreadError::Closed)?;
-        response.await.map_err(|_| ThreadError::Closed)?
+        let result = async {
+            self.user_commands
+                .send(UserCommand::Close(purpose, reply))
+                .await
+                .map_err(|_| ThreadError::Closed)?;
+            response.await.map_err(|_| ThreadError::Closed)?
+        }
+        .await;
+        if result.is_err() {
+            // A retryable Core failure can pause the close machine before JoinTasks. The
+            // underlying resources must still be stopped without consuming Preserve captures.
+            self.interrupt.join_owned_resources().await;
+        }
+        result
     }
 }
 
