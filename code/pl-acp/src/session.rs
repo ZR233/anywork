@@ -551,6 +551,7 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostInstructionsDelivery {
     SystemPromptAppend,
+    AntigravitySystemPromptAppend,
     PromptAssistantContext,
 }
 
@@ -1951,7 +1952,11 @@ impl State {
                 self.modes = response.modes.clone();
                 self.ready = true;
                 if let Some(instructions) = &mut self.host_instructions
-                    && instructions.delivery == HostInstructionsDelivery::SystemPromptAppend
+                    && matches!(
+                        instructions.delivery,
+                        HostInstructionsDelivery::SystemPromptAppend
+                            | HostInstructionsDelivery::AntigravitySystemPromptAppend
+                    )
                 {
                     instructions.sent = true;
                 }
@@ -2515,6 +2520,18 @@ impl Driver {
             .session_capabilities
             .system_prompt
             .is_some();
+        // Antigravity retains and stacks append on load (verified with agy 1.5.25).
+        // Reopening must use a fresh prompt prefix rather than stacking another append.
+        let private_append = !append
+            && matches!(self.request.intent, Open::New)
+            && owner
+                .capabilities
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("antigravity"))
+                .and_then(|value| value.pointer("/systemPrompt/append"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
         owner.host_instructions = setup
             .instructions
             .filter(|text| !text.is_empty())
@@ -2522,6 +2539,8 @@ impl Driver {
                 text: text.into(),
                 delivery: if append {
                     HostInstructionsDelivery::SystemPromptAppend
+                } else if private_append {
+                    HostInstructionsDelivery::AntigravitySystemPromptAppend
                 } else {
                     HostInstructionsDelivery::PromptAssistantContext
                 },
@@ -2538,6 +2557,16 @@ impl Driver {
                     ))])
                     .mode(SystemPromptMode::Append)
                 });
+        let meta = owner
+            .host_instructions
+            .as_ref()
+            .filter(|_| private_append)
+            .map(|instructions| {
+                Meta::from_iter([(
+                    "antigravity".into(),
+                    serde_json::json!({"systemPrompt": {"append": instructions.text.as_ref()}}),
+                )])
+            });
         let state = self.state.clone();
         let account = self.connection.clone().expect("registered connection");
         let cwd = &self.request.cwd;
@@ -2546,7 +2575,8 @@ impl Driver {
                 let request = connection.prepare_request(
                     NewSessionRequest::new(cwd)
                         .mcp_servers(setup.mcp_servers)
-                        .system_prompt(system_prompt),
+                        .system_prompt(system_prompt)
+                        .meta(meta),
                 );
                 owner.open_request = Some(request.raw_id().clone());
                 let result = request.on_receiving_result(async move |result| {
@@ -3385,6 +3415,7 @@ mod tests {
     struct PeerState {
         opens: Vec<&'static str>,
         setups: Vec<(Vec<McpServer>, Option<SystemPrompt>)>,
+        setup_requests: Vec<serde_json::Value>,
         prompt_requests: Vec<PromptRequest>,
         prompts: Vec<Responder<PromptResponse>>,
         config_requests: Vec<SetSessionConfigOptionRequest>,
@@ -3503,6 +3534,7 @@ mod tests {
                 .on_receive_request(async move |request: NewSessionRequest, responder: Responder<NewSessionResponse>, connection: ConnectionTo<Client>| {
                     assert_eq!(request.cwd.to_str(), Some("/workspace/real-business"));
                     peer_lock(&new_state).opens.push("new");
+                    peer_lock(&new_state).setup_requests.push(serde_json::to_value(&request).unwrap());
                     peer_lock(&new_state).setups.push((request.mcp_servers, request.system_prompt));
                     if new_scenario.auth_required { return responder.respond_with_error(RpcError::auth_required()); }
                     connection.send_notification(update("business", text("unbound must not be claimed")))?;
@@ -3513,6 +3545,7 @@ mod tests {
                 .on_receive_request(async move |request: LoadSessionRequest, responder: Responder<LoadSessionResponse>, connection: ConnectionTo<Client>| {
                     assert_eq!(request.session_id.to_string(), "business");
                     peer_lock(&load_state).opens.push("load");
+                    peer_lock(&load_state).setup_requests.push(serde_json::to_value(&request).unwrap());
                     peer_lock(&load_state).setups.push((request.mcp_servers, request.system_prompt));
                     if load_scenario.load_replay {
                         connection.send_notification(update("foreign", text("must not bind")))?;
@@ -3529,6 +3562,7 @@ mod tests {
                 }, agent_client_protocol::on_receive_request!())
                 .on_receive_request(async move |request: ResumeSessionRequest, responder: Responder<ResumeSessionResponse>, _: ConnectionTo<Client>| {
                     peer_lock(&resume_state).opens.push("resume");
+                    peer_lock(&resume_state).setup_requests.push(serde_json::to_value(&request).unwrap());
                     peer_lock(&resume_state).setups.push((request.mcp_servers, request.system_prompt));
                     responder.respond(ResumeSessionResponse::new().config_options(resume_scenario.config.clone())
                         .modes(resume_scenario.modes.clone()))
@@ -4280,6 +4314,111 @@ mod tests {
         }
     }
 
+    fn antigravity_meta(append: serde_json::Value) -> Meta {
+        Meta::from_iter([(
+            "antigravity".into(),
+            serde_json::json!({"systemPrompt": {"append": append}}),
+        )])
+    }
+
+    #[tokio::test]
+    async fn antigravity_append_negotiates_strictly_and_never_stacks_on_reopen() {
+        for meta in [
+            None,
+            Some(Meta::new()),
+            Some(Meta::from_iter([(
+                "antigravity".into(),
+                serde_json::json!(true),
+            )])),
+            Some(Meta::from_iter([(
+                "antigravity".into(),
+                serde_json::json!({"systemPrompt": true}),
+            )])),
+            Some(antigravity_meta(serde_json::Value::Null)),
+            Some(antigravity_meta(serde_json::json!("true"))),
+            Some(antigravity_meta(serde_json::json!(false))),
+            Some(antigravity_meta(serde_json::json!(true))),
+        ] {
+            for standard in [false, true] {
+                for intent in [
+                    Open::New,
+                    Open::Load("business".into()),
+                    Open::Resume("business".into()),
+                    Open::Recover("business".into()),
+                ] {
+                    let private = !standard
+                        && matches!(intent, Open::New)
+                        && meta == Some(antigravity_meta(serde_json::json!(true)));
+                    let mut scenario = fallback_instruction_scenario();
+                    scenario.capabilities.meta = meta.clone();
+                    if standard {
+                        scenario.capabilities.session_capabilities.system_prompt =
+                            Some(SessionSystemPromptCapabilities::new());
+                    }
+                    let mut harness = Harness::new(intent, scenario);
+                    harness.ready().await;
+                    let delivery = if standard {
+                        HostInstructionsDelivery::SystemPromptAppend
+                    } else if private {
+                        HostInstructionsDelivery::AntigravitySystemPromptAppend
+                    } else {
+                        HostInstructionsDelivery::PromptAssistantContext
+                    };
+                    let snapshot = harness.session.host_instructions().unwrap();
+                    assert_eq!(snapshot.delivery, delivery);
+                    assert_eq!(snapshot.sent, standard || private);
+                    {
+                        let peer = peer_lock(&harness.state);
+                        let request = &peer.setup_requests[0];
+                        if standard {
+                            assert_eq!(
+                                request["systemPrompt"],
+                                serde_json::json!({
+                                    "mode": "append",
+                                    "content": [{"type": "text", "text": "Host instructions"}]
+                                })
+                            );
+                        } else {
+                            assert!(request.get("systemPrompt").is_none(), "{request}");
+                        }
+                        if private {
+                            assert_eq!(
+                                request["_meta"],
+                                serde_json::json!({
+                                    "antigravity": {"systemPrompt": {"append": "Host instructions"}}
+                                })
+                            );
+                        } else {
+                            assert!(request.get("_meta").is_none(), "{request}");
+                        }
+                    }
+                    let mut changes = harness.session.completion_changes();
+                    for (index, text) in ["first", "second"].into_iter().enumerate() {
+                        harness.session.submit(input(text)).await.unwrap();
+                        harness
+                            .wait(|peer| peer.prompt_requests.len() == index + 1)
+                            .await;
+                        {
+                            let peer = peer_lock(&harness.state);
+                            let request = &peer.prompt_requests[index];
+                            let expected = if index == 0 && !standard && !private {
+                                fallback_prompt(text)
+                            } else {
+                                input(text)
+                            };
+                            assert_eq!(request.prompt, expected);
+                            assert!(request.meta.is_none());
+                        }
+                        harness.complete(StopReason::EndTurn).await;
+                        completion_changed(&mut changes).await.unwrap();
+                        assert!(harness.session.host_instructions().unwrap().sent);
+                    }
+                    harness.finish().await;
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn host_instructions_retry_rpc_errors_but_accept_every_business_stop_reason() {
         for reason in [
@@ -4366,11 +4505,13 @@ mod tests {
 
     #[tokio::test]
     async fn completed_compaction_resends_instructions_next_turn_once_even_during_a_prompt() {
-        for append in [false, true] {
+        for delivery in ["prompt", "standard", "antigravity"] {
             let mut scenario = fallback_instruction_scenario();
-            if append {
+            if delivery == "standard" {
                 scenario.capabilities.session_capabilities.system_prompt =
                     Some(SessionSystemPromptCapabilities::new());
+            } else if delivery == "antigravity" {
+                scenario.capabilities.meta = Some(antigravity_meta(serde_json::json!(true)));
             }
             let mut harness = Harness::new(Open::New, scenario);
             harness.ready().await;

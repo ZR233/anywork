@@ -361,15 +361,24 @@ fn host_instructions(
         HostInstructionsDelivery::SystemPromptAppend => {
             AcpHostInstructionsDelivery::SystemPromptAppend
         }
+        HostInstructionsDelivery::AntigravitySystemPromptAppend => {
+            AcpHostInstructionsDelivery::AntigravitySystemPromptAppend
+        }
         HostInstructionsDelivery::PromptAssistantContext => {
             AcpHostInstructionsDelivery::PromptAssistantContext
         }
     };
     let state = match (delivery, snapshot.sent) {
-        (AcpHostInstructionsDelivery::SystemPromptAppend, true) => {
-            AcpHostInstructionsState::DeliveredOnOpen
-        }
-        (AcpHostInstructionsDelivery::SystemPromptAppend, false) => AcpHostInstructionsState::None,
+        (
+            AcpHostInstructionsDelivery::SystemPromptAppend
+            | AcpHostInstructionsDelivery::AntigravitySystemPromptAppend,
+            true,
+        ) => AcpHostInstructionsState::DeliveredOnOpen,
+        (
+            AcpHostInstructionsDelivery::SystemPromptAppend
+            | AcpHostInstructionsDelivery::AntigravitySystemPromptAppend,
+            false,
+        ) => AcpHostInstructionsState::None,
         (AcpHostInstructionsDelivery::PromptAssistantContext, true) => {
             AcpHostInstructionsState::DeliveredWithPrompt
         }

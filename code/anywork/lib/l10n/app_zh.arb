@@ -3790,6 +3790,7 @@
   "agentInfoHostMcp": "Host MCP",
   "agentInfoInjected": "已注入",
   "agentInfoNotInjected": "未注入",
+  "agentInfoInstructionsPrivateChannel": "私有通道",
   "agentInfoInstructionsSent": "已发送",
   "agentInfoInstructionsPending": "待发送",
   "agentInfoRetry": "重试",

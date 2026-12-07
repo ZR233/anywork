@@ -4527,6 +4527,7 @@
   "agentInfoHostMcp": "Host MCP",
   "agentInfoInjected": "Injected",
   "agentInfoNotInjected": "Not injected",
+  "agentInfoInstructionsPrivateChannel": "Private channel",
   "agentInfoInstructionsSent": "Sent",
   "agentInfoInstructionsPending": "Pending delivery",
   "agentInfoRetry": "Retry",

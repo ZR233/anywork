@@ -502,101 +502,122 @@ void main() {
     },
   );
 
-  testWidgets(
-    'an open ACP panel refreshes once on standard completed compaction',
-    (tester) async {
-      _window(tester);
-      final harness = await AcpComponentHarness.create();
-      addTearDown(() => harness.close(tester));
-      var reads = 0;
-      var pending = false;
-      harness.port.onReadAgentInfo = (_) async {
-        reads++;
-        return _acp(
-          delivery: pending
-              ? AcpHostInstructionsDelivery.promptAssistantContext
-              : AcpHostInstructionsDelivery.systemPromptAppend,
-          instructionsState: pending
-              ? AcpHostInstructionsState.pendingFirstPrompt
-              : null,
+  for (final privateChannel in [false, true]) {
+    testWidgets(
+      'an open ACP panel refreshes on completed compaction (private=$privateChannel)',
+      (tester) async {
+        _window(tester);
+        final harness = await AcpComponentHarness.create();
+        addTearDown(() => harness.close(tester));
+        var reads = 0;
+        var pending = false;
+        harness.port.onReadAgentInfo = (_) async {
+          reads++;
+          return _acp(
+            delivery: pending
+                ? AcpHostInstructionsDelivery.promptAssistantContext
+                : privateChannel
+                ? AcpHostInstructionsDelivery.antigravitySystemPromptAppend
+                : AcpHostInstructionsDelivery.systemPromptAppend,
+            instructionsState: pending
+                ? AcpHostInstructionsState.pendingFirstPrompt
+                : null,
+          );
+        };
+        await tester.pumpWidget(
+          harness.scope(const AcpWorkspaceConnector(threadId: 'thread')),
         );
-      };
-      await tester.pumpWidget(
-        harness.scope(const AcpWorkspaceConnector(threadId: 'thread')),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(_entry);
-      await tester.pumpAndSettle();
-      expect(reads, 1);
-      expect(find.text('systemPrompt.append'), findsOneWidget);
-      expect(
-        find.text(_l10n(tester).agentInfoInstructionsSent),
-        findsOneWidget,
-      );
-
-      Future<void> compaction(
-        String id,
-        AcpCompactionStatusKindView status,
-      ) async {
-        final index = harness.owner.state.content.length;
-        harness.entry(
-          AcpOtherEntryChangeView(
-            index: index,
-            update: AcpCompactionUpdateView(
-              compactionId: AcpCompactionId(id),
-              status: AcpCompactionStatusView.known(status),
-            ),
+        await tester.pumpAndSettle();
+        await tester.tap(_entry);
+        await tester.pumpAndSettle();
+        expect(reads, 1);
+        expect(
+          find.text(
+            privateChannel
+                ? _l10n(tester).agentInfoInstructionsPrivateChannel
+                : 'systemPrompt.append',
           ),
+          findsOneWidget,
         );
+        expect(
+          find.text(_l10n(tester).agentInfoInstructionsSent),
+          findsOneWidget,
+        );
+
+        Future<void> compaction(
+          String id,
+          AcpCompactionStatusKindView status,
+        ) async {
+          final index = harness.owner.state.content.length;
+          harness.entry(
+            AcpOtherEntryChangeView(
+              index: index,
+              update: AcpCompactionUpdateView(
+                compactionId: AcpCompactionId(id),
+                status: AcpCompactionStatusView.known(status),
+              ),
+            ),
+          );
+          await pumpClientUntil(
+            tester,
+            () => harness.owner.state.content.length == index + 1,
+            'standard compaction notification',
+          );
+          // In-progress compaction intentionally keeps its timeline spinner alive.
+          await tester.pump();
+        }
+
+        for (final status in [
+          AcpCompactionStatusKindView.inProgress,
+          AcpCompactionStatusKindView.failed,
+          AcpCompactionStatusKindView.cancelled,
+        ]) {
+          await compaction('compact', status);
+          expect(reads, 1);
+          expect(
+            find.text(
+              privateChannel
+                  ? _l10n(tester).agentInfoInstructionsPrivateChannel
+                  : 'systemPrompt.append',
+            ),
+            findsOneWidget,
+          );
+        }
+        pending = true;
+        await compaction('compact', AcpCompactionStatusKindView.completed);
         await pumpClientUntil(
           tester,
-          () => harness.owner.state.content.length == index + 1,
-          'standard compaction notification',
+          () =>
+              reads == 2 &&
+              find.text('PromptAssistantContext').evaluate().length == 1,
+          'open panel reflects completed compaction without another prompt',
         );
-        // In-progress compaction intentionally keeps its timeline spinner alive.
-        await tester.pump();
-      }
-
-      for (final status in [
-        AcpCompactionStatusKindView.inProgress,
-        AcpCompactionStatusKindView.failed,
-        AcpCompactionStatusKindView.cancelled,
-      ]) {
-        await compaction('compact', status);
-        expect(reads, 1);
-        expect(find.text('systemPrompt.append'), findsOneWidget);
-      }
-      pending = true;
-      await compaction('compact', AcpCompactionStatusKindView.completed);
-      await pumpClientUntil(
-        tester,
-        () =>
-            reads == 2 &&
-            find.text('PromptAssistantContext').evaluate().length == 1,
-        'open panel reflects completed compaction without another prompt',
-      );
-      expect(reads, 2);
-      expect(find.text('PromptAssistantContext'), findsOneWidget);
-      expect(
-        find.text(_l10n(tester).agentInfoInstructionsPending),
-        findsOneWidget,
-      );
-      expect(find.text(_l10n(tester).agentInfoInstructionsSent), findsNothing);
-      expect(_l10n(tester).agentInfoInstructionsPending, '待发送');
-      expect(
-        (await AppLocalizations.delegate.load(const Locale('en')))
-            .agentInfoInstructionsPending,
-        'Pending delivery',
-      );
-      await compaction('compact', AcpCompactionStatusKindView.completed);
-      await compaction('another', AcpCompactionStatusKindView.failed);
-      expect(reads, 2);
-      expect(
-        find.text(_l10n(tester).agentInfoInstructionsPending),
-        findsOneWidget,
-      );
-    },
-  );
+        expect(reads, 2);
+        expect(find.text('PromptAssistantContext'), findsOneWidget);
+        expect(
+          find.text(_l10n(tester).agentInfoInstructionsPending),
+          findsOneWidget,
+        );
+        expect(
+          find.text(_l10n(tester).agentInfoInstructionsSent),
+          findsNothing,
+        );
+        expect(_l10n(tester).agentInfoInstructionsPending, '待发送');
+        expect(
+          (await AppLocalizations.delegate.load(const Locale('en')))
+              .agentInfoInstructionsPending,
+          'Pending delivery',
+        );
+        await compaction('compact', AcpCompactionStatusKindView.completed);
+        await compaction('another', AcpCompactionStatusKindView.failed);
+        expect(reads, 2);
+        expect(
+          find.text(_l10n(tester).agentInfoInstructionsPending),
+          findsOneWidget,
+        );
+      },
+    );
+  }
 
   testWidgets('Cold ACP panel only reads directory identity', (tester) async {
     _window(tester);
@@ -1198,7 +1219,7 @@ AcpAgentInfoSnapshot _acp({
         instructionsState ??
         (cold
             ? AcpHostInstructionsState.unavailableCold
-            : delivery == AcpHostInstructionsDelivery.systemPromptAppend
+            : delivery != AcpHostInstructionsDelivery.promptAssistantContext
             ? AcpHostInstructionsState.deliveredOnOpen
             : AcpHostInstructionsState.deliveredWithPrompt),
     mergedText: cold ? null : _hostInstructions,

@@ -204,6 +204,8 @@ AcpAgentInfoViewData acpAgentInfoViewData(
     ),
     instructionDelivery: switch (instructions.delivery) {
       AcpHostInstructionsDelivery.systemPromptAppend => 'systemPrompt.append',
+      AcpHostInstructionsDelivery.antigravitySystemPromptAppend =>
+        l10n.agentInfoInstructionsPrivateChannel,
       AcpHostInstructionsDelivery.promptAssistantContext =>
         'PromptAssistantContext',
       null => null,

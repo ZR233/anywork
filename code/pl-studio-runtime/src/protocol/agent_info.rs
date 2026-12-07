@@ -188,6 +188,7 @@ pub struct AcpHostInstructionsInfo {
 #[serde(rename_all = "camelCase")]
 pub enum AcpHostInstructionsDelivery {
     SystemPromptAppend,
+    AntigravitySystemPromptAppend,
     PromptAssistantContext,
 }
 

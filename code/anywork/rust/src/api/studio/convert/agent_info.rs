@@ -217,6 +217,9 @@ impl From<p::AcpHostInstructionsDelivery> for BridgeAcpHostInstructionsDelivery 
     fn from(value: p::AcpHostInstructionsDelivery) -> Self {
         match value {
             p::AcpHostInstructionsDelivery::SystemPromptAppend => Self::SystemPromptAppend,
+            p::AcpHostInstructionsDelivery::AntigravitySystemPromptAppend => {
+                Self::AntigravitySystemPromptAppend
+            }
             p::AcpHostInstructionsDelivery::PromptAssistantContext => Self::PromptAssistantContext,
         }
     }
