@@ -418,9 +418,16 @@ pub struct BridgeAcpSessionInfoSnapshot {
     pub updated_at: i64,
 }
 #[derive(Debug, Clone, PartialEq)]
+pub enum BridgeAcpLocalStop {
+    User,
+    Replacement,
+    Closing,
+}
+#[derive(Debug, Clone, PartialEq)]
 pub struct BridgeAcpCompletedRun {
     pub run: BridgeAcpRunId,
     pub completion_sequence: u64,
+    pub local_stop: Option<BridgeAcpLocalStop>,
     pub result: BridgeAcpPromptResult,
     pub summary: String,
     pub truncated: bool,
@@ -444,6 +451,7 @@ pub enum BridgeAcpSessionFrame {
         has_observation: bool,
         history_incomplete: bool,
         active_run: Option<BridgeAcpRunId>,
+        stopping_run: Option<BridgeAcpRunId>,
         info_snapshot: Option<Box<BridgeAcpSessionInfoSnapshot>>,
         workflow_state: Option<Box<BridgeAcpWorkflowStateSnapshot>>,
         active_skills: Vec<String>,
@@ -547,6 +555,10 @@ pub enum BridgeAcpSessionEvent {
     HostPromptStarted {
         run: BridgeAcpRunId,
     },
+    RunStopping {
+        run: BridgeAcpRunId,
+        stopping: bool,
+    },
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeAcpBusinessSnapshot {
@@ -558,6 +570,7 @@ pub struct BridgeAcpBusinessSnapshot {
     pub config_options: Option<Vec<BridgeAcpConfigOption>>,
     pub modes: Option<BridgeAcpModeState>,
     pub active_run: Option<BridgeAcpRunId>,
+    pub stopping_run: Option<BridgeAcpRunId>,
     pub last_completed: Option<BridgeAcpCompletedRun>,
     pub observation_gap: Option<BridgeAcpObservationGap>,
     pub auth_methods: Vec<BridgeAcpAuthMethod>,

@@ -93,6 +93,7 @@ impl PendingOpen {
             completion: self.resources.completion.clone(),
             history_incomplete: false,
             active_run: None,
+            stopping_run: None,
             info_snapshot: None,
             workflow_state,
             active_skills,

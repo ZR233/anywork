@@ -3,7 +3,10 @@ use super::*;
 
 enum InitialState {
     FreshCurrent(Box<current::ThreadCurrent>),
-    RestoredCurrent(Box<current::ThreadCurrent>),
+    RestoredCurrent(
+        Box<current::ThreadCurrent>,
+        Option<super::continuation::RestoredContinuation>,
+    ),
 }
 
 impl AgentHost {
@@ -138,11 +141,21 @@ impl AgentHost {
         model: Option<DynModelSession>,
     ) -> Result<Self, current::CurrentError> {
         let id = current.thread_id.clone();
+        let saved_epoch = current.saved_runtime_epoch;
+        let saved_point = current.recovery_continuation();
         let current = current.activate_paused(&id)?;
+        let continuation =
+            saved_point
+                .zip(current.state.continuation.as_ref())
+                .map(|(saved, live)| super::continuation::RestoredContinuation {
+                    saved_epoch,
+                    saved_token: saved.id,
+                    live_token: live.id.clone(),
+                });
         Self::spawn_owner(
             id,
             model,
-            InitialState::RestoredCurrent(Box::new(current)),
+            InitialState::RestoredCurrent(Box::new(current), continuation),
             true,
             external::DriverMode::Native,
         )
@@ -170,10 +183,14 @@ impl AgentHost {
         if id.is_empty() {
             return Err(ThreadError::InvalidIdentity);
         }
-        let resumed = matches!(&initial, InitialState::RestoredCurrent(_));
-        let current_paused = matches!(&initial, InitialState::RestoredCurrent(_));
+        let resumed = matches!(&initial, InitialState::RestoredCurrent(..));
+        let current_paused = resumed;
+        let restored_continuation = match &initial {
+            InitialState::RestoredCurrent(_, continuation) => continuation.clone(),
+            InitialState::FreshCurrent(_) => None,
+        };
         let (published, state, restored_current) = match initial {
-            InitialState::FreshCurrent(current) | InitialState::RestoredCurrent(current) => {
+            InitialState::FreshCurrent(current) | InitialState::RestoredCurrent(current, _) => {
                 let state = current.state.to_paused_snapshot();
                 (state.clone(), state, Some(current))
             }
@@ -228,6 +245,7 @@ impl AgentHost {
             current_model_running: false,
             current_snapshot_missing: false,
             is_current_owner,
+            restored_continuation,
             current_saved_execution: restored_current
                 .as_ref()
                 .filter(|_| current_paused)
@@ -263,6 +281,7 @@ impl AgentHost {
             effect_window: effect_window.clone(),
             permission_leases: Default::default(),
             stopping_turn: None,
+            stopped_followup: None,
             turn_admission: Default::default(),
             turn_admission_inbox_through: 0,
             driver: if resumed {

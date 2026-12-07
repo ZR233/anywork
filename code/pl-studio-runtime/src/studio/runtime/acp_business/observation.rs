@@ -163,6 +163,10 @@ impl AcpSessionObservation {
                 Some(Event::HostPromptStarted(run)) => AcpSessionEvent::HostPromptStarted {
                     run: projection::run(run),
                 },
+                Some(Event::RunStopping { run, stopping }) => AcpSessionEvent::RunStopping {
+                    run: projection::run(run),
+                    stopping,
+                },
                 Some(Event::Completed(value)) => AcpSessionEvent::Completed {
                     completed: projection::completed(value),
                 },

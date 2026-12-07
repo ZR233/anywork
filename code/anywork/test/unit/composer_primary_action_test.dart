@@ -200,7 +200,7 @@ void main() {
       expect(action.enabled, isFalse);
     });
 
-    test('即使同时存在继续点也不接受继续', () {
+    test('仅停止回执不能替代当前收束和继续资格', () {
       final action = _resolve(
         stopAccepted: true,
         continuation: _continuation,
@@ -209,6 +209,33 @@ void main() {
       expect(action.kind, ComposerPrimaryActionKind.stopping);
       expect(action.enabled, isFalse);
     });
+  });
+
+  test('收束期间只有一个后继槽，已有后继时主操作撤销该后继', () {
+    final resume = _resolve(execution: _stopping, continuation: _continuation);
+    expect(resume.kind, ComposerPrimaryActionKind.continueConversation);
+    expect(resume.enabled, isTrue);
+
+    final insert = _resolve(
+      execution: _stopping,
+      continuation: _continuation,
+      hasContent: true,
+    );
+    expect(insert.kind, ComposerPrimaryActionKind.sendAndContinue);
+    expect(insert.enterSubmits, isTrue);
+
+    final cancel = _resolve(
+      execution: const AgentExecutionView(
+        id: 'exec-1',
+        phase: AgentExecutionPhase.stopping,
+        followupPending: true,
+      ),
+      continuation: _continuation,
+      hasContent: true,
+    );
+    expect(cancel.kind, ComposerPrimaryActionKind.stop);
+    expect(cancel.enabled, isTrue);
+    expect(cancel.enterSubmits, isFalse);
   });
 
   group('continuation', () {

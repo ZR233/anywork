@@ -17,7 +17,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 import 'thread_stream.dart';
 part 'acp_business.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 class BridgeAcpAgentCapabilities {
   final bool image;
@@ -218,6 +218,7 @@ class BridgeAcpBusinessSnapshot {
   final List<BridgeAcpConfigOption>? configOptions;
   final BridgeAcpModeState? modes;
   final BridgeAcpRunId? activeRun;
+  final BridgeAcpRunId? stoppingRun;
   final BridgeAcpCompletedRun? lastCompleted;
   final BridgeAcpObservationGap? observationGap;
   final List<BridgeAcpAuthMethod> authMethods;
@@ -234,6 +235,7 @@ class BridgeAcpBusinessSnapshot {
     this.configOptions,
     this.modes,
     this.activeRun,
+    this.stoppingRun,
     this.lastCompleted,
     this.observationGap,
     required this.authMethods,
@@ -252,6 +254,7 @@ class BridgeAcpBusinessSnapshot {
       configOptions.hashCode ^
       modes.hashCode ^
       activeRun.hashCode ^
+      stoppingRun.hashCode ^
       lastCompleted.hashCode ^
       observationGap.hashCode ^
       authMethods.hashCode ^
@@ -272,6 +275,7 @@ class BridgeAcpBusinessSnapshot {
           configOptions == other.configOptions &&
           modes == other.modes &&
           activeRun == other.activeRun &&
+          stoppingRun == other.stoppingRun &&
           lastCompleted == other.lastCompleted &&
           observationGap == other.observationGap &&
           authMethods == other.authMethods &&
@@ -283,6 +287,7 @@ class BridgeAcpBusinessSnapshot {
 class BridgeAcpCompletedRun {
   final BridgeAcpRunId run;
   final BigInt completionSequence;
+  final BridgeAcpLocalStop? localStop;
   final BridgeAcpPromptResult result;
   final String summary;
   final bool truncated;
@@ -291,6 +296,7 @@ class BridgeAcpCompletedRun {
   const BridgeAcpCompletedRun({
     required this.run,
     required this.completionSequence,
+    this.localStop,
     required this.result,
     required this.summary,
     required this.truncated,
@@ -301,6 +307,7 @@ class BridgeAcpCompletedRun {
   int get hashCode =>
       run.hashCode ^
       completionSequence.hashCode ^
+      localStop.hashCode ^
       result.hashCode ^
       summary.hashCode ^
       truncated.hashCode ^
@@ -313,6 +320,7 @@ class BridgeAcpCompletedRun {
           runtimeType == other.runtimeType &&
           run == other.run &&
           completionSequence == other.completionSequence &&
+          localStop == other.localStop &&
           result == other.result &&
           summary == other.summary &&
           truncated == other.truncated &&
@@ -710,6 +718,8 @@ class BridgeAcpListResponse {
           nextCursor == other.nextCursor &&
           meta == other.meta;
 }
+
+enum BridgeAcpLocalStop { user, replacement, closing }
 
 class BridgeAcpMemberCloseFailure {
   final String threadId;
@@ -1175,6 +1185,10 @@ sealed class BridgeAcpSessionEvent with _$BridgeAcpSessionEvent {
   const factory BridgeAcpSessionEvent.hostPromptStarted({
     required BridgeAcpRunId run,
   }) = BridgeAcpSessionEvent_HostPromptStarted;
+  const factory BridgeAcpSessionEvent.runStopping({
+    required BridgeAcpRunId run,
+    required bool stopping,
+  }) = BridgeAcpSessionEvent_RunStopping;
 }
 
 @freezed
@@ -1186,6 +1200,7 @@ sealed class BridgeAcpSessionFrame with _$BridgeAcpSessionFrame {
     required bool hasObservation,
     required bool historyIncomplete,
     BridgeAcpRunId? activeRun,
+    BridgeAcpRunId? stoppingRun,
     BridgeAcpSessionInfoSnapshot? infoSnapshot,
     BridgeAcpWorkflowStateSnapshot? workflowState,
     required List<String> activeSkills,

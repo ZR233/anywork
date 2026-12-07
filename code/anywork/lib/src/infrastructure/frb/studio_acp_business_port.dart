@@ -198,6 +198,23 @@ class FrbAcpBusinessPort implements acp_business.AcpBusinessPort {
   }
 
   @override
+  Future<acp_business.AcpComposerReceipt?> readComposerReceipt(
+    acp_business.AcpSessionTargetView target,
+    String operationId,
+  ) async {
+    final wire = acp_mapper.acpTargetToFrb(target);
+    await ensureReady();
+    final receipt = await _acpBusinessCall(
+      () => frb_acp_business.readAcpComposerReceipt(
+        target: wire,
+        operationId: operationId,
+      ),
+      command: 'readComposerReceipt',
+    );
+    return receipt == null ? null : _acpComposerReceiptFromFrb(receipt);
+  }
+
+  @override
   Future<acp_business.AcpBusinessSnapshotView> snapshot(
     acp_business.AcpSessionTargetView target,
   ) async {
@@ -269,6 +286,21 @@ final class _FrbAcpPreparedComposer
         command: 'submitComposer',
       );
       return _acpComposerReceiptFromFrb(receipt);
+    } on acp_business.AcpBusinessFailureView {
+      rethrow;
+    } catch (error, stack) {
+      // A failed response is not permission to send again. Look up only this
+      // original operation while its qualified instance is still reachable.
+      try {
+        final receipt = await _acpBusinessCall(
+          handle.acceptedReceipt,
+          command: 'readComposerReceipt',
+        );
+        if (receipt != null) return _acpComposerReceiptFromFrb(receipt);
+      } catch (_) {
+        // Keep the original uncertainty (and its diagnostic) if the read fails.
+      }
+      Error.throwWithStackTrace(error, stack);
     } finally {
       _dispose();
     }

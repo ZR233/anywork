@@ -155,9 +155,15 @@ class AcpConnectionStatusView extends StatelessWidget {
         l10n.acpStatusRunning,
       ),
       AcpSessionStatusPhase.stopping => (
-        StudioTone.warning.indicator(context),
+        context.colors.onSurfaceVariant,
         l10n.acpStatusStopping,
       ),
+      AcpSessionStatusPhase.completed
+          when state.stopReason == AcpStopReasonKind.cancelled =>
+        (context.colors.onSurfaceVariant, l10n.timelineTurnStopped),
+      AcpSessionStatusPhase.completed
+          when state.stopReason == AcpStopReasonKind.other =>
+        (StudioTone.error.indicator(context), l10n.timelineTurnFailed),
       AcpSessionStatusPhase.completed => (
         StudioTone.success.indicator(context),
         l10n.acpStatusCompleted(_stopReasonLabel(context)),

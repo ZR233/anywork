@@ -1510,8 +1510,21 @@ void main() {
       reason: 'Interrupt is not prompt completion',
     );
     expect((port.calls.last.$2 as AcpInterruptRequestView).run, _run);
+    final answerCalls = port.calls
+        .where((call) => call.$1 == 'answerPermission')
+        .length;
+    _push(source, _event(permission));
     _push(source, _text('tail while configuring'));
     await owner.source.waitFor((s) => s.content.length == 1);
+    expect(owner.state.pendingPermissions, isEmpty);
+    await expectLater(
+      owner.answerPermission(_permissionId, null),
+      throwsA(isA<AcpBusinessFailureView>()),
+    );
+    expect(
+      port.calls.where((call) => call.$1 == 'answerPermission'),
+      hasLength(answerCalls),
+    );
     _push(
       source,
       _event(
@@ -1769,6 +1782,38 @@ void main() {
       same(link),
     );
   });
+
+  test(
+    'peer completion does not clear the original run cleanup identity',
+    () async {
+      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+      final port = _port(source);
+      final client = AcpSessionClient(port: port);
+      addTearDown(client.dispose);
+      final owner = await _open(client);
+      await owner.send(_input);
+      _push(source, _event(AcpRunStoppingEventView(_run, true)));
+      await owner.source.waitFor((s) => s.stoppingRun == _run);
+      _push(source, _event(AcpCompletedEventView(_completion(_run))));
+      await owner.source.waitFor((s) => s.lastCompleted?.run == _run);
+      expect(owner.state.activeRun, isNull);
+      expect(owner.state.stoppingRun, _run);
+      await owner.interrupt();
+      expect((port.calls.last.$2 as AcpInterruptRequestView).run, _run);
+
+      _push(source, _event(AcpRunStoppingEventView(_run, false)));
+      await owner.source.waitFor((s) => s.stoppingRun == null);
+      port.run = _nextRun;
+      await owner.send(_input);
+      _push(source, _event(AcpRunStoppingEventView(_run, true)));
+      _push(source, _event(AcpRunStoppingEventView(_nextRun, true)));
+      await owner.source.waitFor((s) => s.stoppingRun == _nextRun);
+      _push(source, _event(AcpRunStoppingEventView(_run, false)));
+      _push(source, _event(AcpCompletedEventView(_completion(_nextRun))));
+      await owner.source.waitFor((s) => s.lastCompleted?.run == _nextRun);
+      expect(owner.state.stoppingRun, _nextRun);
+    },
+  );
 
   test(
     'late interrupt completion cannot clear the next run permission',

@@ -29,6 +29,15 @@ Future<BridgeAcpRunId> promptAcpSession({
   request: request,
 );
 
+Future<BridgeAcpComposerReceipt?> readAcpComposerReceipt({
+  required BridgeAcpSessionTarget target,
+  required String operationId,
+}) => RustLib.instance.api
+    .crateApiStudioHandlersAcpBusinessReadAcpComposerReceipt(
+      target: target,
+      operationId: operationId,
+    );
+
 /// Reserves the exact operation before either sending or cancelling through the handle.
 Future<BridgeAcpPreparedComposer> prepareAcpComposer({
   required BridgeAcpSessionTarget target,
@@ -101,6 +110,8 @@ Future<BridgeAcpBusinessClose> closeAcpSession({
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeAcpPreparedComposer>>
 abstract class BridgeAcpPreparedComposer implements RustOpaqueInterface {
+  Future<BridgeAcpComposerReceipt?> acceptedReceipt();
+
   Future<bool> cancel();
 
   Future<BridgeAcpComposerReceipt> submit({

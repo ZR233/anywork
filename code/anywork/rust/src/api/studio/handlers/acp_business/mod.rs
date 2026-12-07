@@ -38,6 +38,18 @@ pub async fn prompt_acp_session(
         .map(Into::into)
         .map_err(convert::business_error)
 }
+pub async fn read_acp_composer_receipt(
+    target: BridgeAcpSessionTarget,
+    operation_id: String,
+) -> Result<Option<BridgeAcpComposerReceipt>, BridgeAcpBusinessError> {
+    let bridge = active_bridge().await?;
+    bridge
+        .studio
+        .read_acp_composer_receipt(&target.into(), &operation_id)
+        .map(|receipt| receipt.map(composer_receipt))
+        .map_err(convert::business_error)
+}
+
 /// Reserves the exact operation before either sending or cancelling through the handle.
 pub async fn prepare_acp_composer(
     target: BridgeAcpSessionTarget,
@@ -57,6 +69,15 @@ pub struct BridgeAcpPreparedComposer {
 }
 
 impl BridgeAcpPreparedComposer {
+    pub async fn accepted_receipt(
+        &self,
+    ) -> Result<Option<BridgeAcpComposerReceipt>, BridgeAcpBusinessError> {
+        self.prepared
+            .accepted_receipt()
+            .map(|receipt| receipt.map(composer_receipt))
+            .map_err(convert::business_error)
+    }
+
     pub async fn submit(
         &self,
         text: String,

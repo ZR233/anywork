@@ -26,13 +26,15 @@ flowchart TD
     Feed --> UI["FRB／HTTP 与 Flutter"]
 ```
 
+同一阅读流中的会话元数据与实时状态必须归属于同一个执行所有者身份。发布新执行的动态状态前，先交付该执行对应的控制资格；不能出现新执行已经显示为运行中、停止操作仍引用旧执行的窗口。尚不能与元数据匹配的动态状态等待原投影追上，不借用旧身份，也不放宽停止入口的陈旧身份校验。重新绑定观察来源时隔离原总线代次，旧来源的迟到状态不能覆盖新来源。身份与发布顺序由 Rust 阅读流负责，Client 和 Flutter 不另建执行身份源。
+
 ## 26.2 `timeline_role` 作为唯一分组隔断定义
 
 主时间线以历史事件的 `timeline_role` 分类决定展示与封组。实时追加按已提交 SQLite 事件的分类和序号推进。冷启动和按需历史查询使用同一分类在历史记录上重建分组，不解码旧时间线表或从迁移备份拼装内容；旧记录的转换由[独占存储维护](./17-studio-storage.md#172-启动与按需激活)负责。当前格式沿用以下分类：
 
 - **`timeline_role = 2`（`Boundary`，直接展示与天然隔断）**：用户输入（`input_accepted`）、助手可见完成正文（`text_completed`）、上下文压缩完成（`compaction_completed`）、计划公开决议（`plan_resolved`）、模型或 SSH 连接状态迁移（`connection_disconnected` / `connection_reconnected`）、轮次异常/中断回执（`turn_receipt_recorded`）以及具备独立展示资格的终态工具（问答回执、媒体展示等）。
 - **`timeline_role = 1`（`Work`，折叠工作项）**：工具生命周期（`tool_called` / `tool_waiting_approval` / `tool_backgrounded` / `tool_cancel_requested` / `tool_completed`）、推理终态（`reasoning_completed`）、子智能体终态（`agent_completed`）与等待/技能/文件过程事件。不直接推送给主时间线。
-- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、`input_consumed`、`input_discarded` 等事件不进入主时间线，也不触发封组。旧历史中的 `step_preempted` 及其非终局 `Commentary` 正文沿用原读取规则。
+- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、`input_consumed`、`input_discarded` 等事件不进入主时间线，也不触发封组。现役执行不再产生 `step_preempted`；旧历史中的该记录、原 payload 及其非终局 `Commentary` 正文沿用原读取规则，不为清理生产链删除历史。
 
 工作组稳定身份使用组内**第一条工作事件的单调序号 `work:<first_work_seq>`**，边界事件使用 `msg:<seq>`。实时和历史都以接下来的 `Boundary` 封组。最新边界之后尚未封口的工作保留为待封组摘要，重开或重启时继续等待下一条边界。分页接缝按同一边界归属分组。
 
@@ -45,9 +47,13 @@ flowchart TD
 1. **执行启动即入思考态（`Working`）**：一旦收到 `RunActivity` 进入执行、`TurnStarted`、`InputAccepted` 或后端仍处在等待 API / 轮次准备 / 推理 / 工具 / 等待阶段，立即切入 `Working`。标题默认展示**「思考中」**与**趴卧摇尾猫**图标；一旦本组出现最新有效思考摘要 `reasoningPreview`（单行 Markdown），顶行立即原位替换为该思考摘要，工作容器仍可折叠展开查看全部工作成员。
 2. **复用 `Work` 角色与统一 `WorkGroupMember` 累加工作项**：持久化层 `timeline_role = 1`（`Work`：工具生命周期、推理终态、子智能体起止、文件变更与技能激活）与实时 `ReasoningDelta` / `ToolProgress` 进入当前 `Working` 容器；前端同时将仍在运行的 `Program`（`run_code`）、`Process`（`exec`）及活动工具按稳定 `callId` 折叠合入 `LiveStatusWorkingState.items`，不再在状态栏下方额外堆叠命令条。`LiveStatusPhase::Working.items` 直接使用与历史详情相同的强类型 `WorkGroupMember`（`Reasoning`、`ToolCall`、`Agent`、`FileChange`、`Skill`、`Fallback`，已移除旧 `LiveWorkItem`/`LiveWorkMember`），经共享 `member_decoder` 解码并按调用/实体身份原位更新（保留初次开始时间；`is_summary` 思考摘要优先于原始正文片段，已有有效进展摘要不被终态参数回退覆盖）；`latest_reasoning_summary_preview` 仅提取最新非空单行及其最新强调片段，超长时从右端安全截断并在需要时补全闭合 `**`，避免 `****` 乱码或左端截断破坏 Markdown 语法；未匹配到前序开始的终态事件直接追加为已完成；处于 `Idle` 非执行态的迟到终态事件不重开 `Working`（防止状态栏误弹）。
 3. **展示类／边界事件天然切分工作组，脱离进程不在非 `Working` 态展示**：任意展示类信号（`TextStreamStarted` / `TextStreamDelta`、`CompactionStarted`、`ModelRecovery`、`RunActivity(Stopping)`）或持久化 `timeline_role = 2`（`Boundary`）到达时，立即切换对应相位并清空前序 `Working` 容器，无需等待在途工具全部收齐终态；脱离前序 Turn 仍在后台运行的 `Process`（`exec`）在 `Idle` / `Streaming` / `Compacting` / `Reconnecting` / `Stopping` 相位下**不在实时状态栏单独展示**，避免打断状态栏互斥切换，并在下次重新进入 `Working` 时自动回到当前 `Working` 工作组内展示（同时长期常驻于智能体详情右侧栏「后台任务」分区，随当前运行中子线程列表一并供随时查看与跳转）。
-4. **`Stopping` 锁存与归零**：执行阶段进入停止中即切入 `Stopping` 并锁存，屏蔽迟到的推理/工具/文本增量，直到执行彻底结束（`RunActivity(None)`、`TurnEnded`、`RunEnded` 或 `TurnReceiptRecorded`）归位 `Idle`。
+4. **`Stopping` 与执行收束**：执行阶段进入停止中即切入 `Stopping` 并绑定所属执行身份，屏蔽该执行迟到的推理/工具/文本增量。已跟踪执行只有收到执行所有者发布、匹配该执行身份的结束事实才归位 `Idle`；空活动基线、历史轮次结束或轮次回执不代证所属执行及工具已经收束。旧执行事件不能结束新执行，迟到回执也不能重新开启已结束执行。停止展示由 Rust 执行投影及关联操作回执派生，不能成为 Flutter 独立维护的运行事实。
 
 `ToolProgress` 只更新已经开启的 `Working` 容器，不创建或恢复前台生命周期。执行结束后的迟到进度，以及空闲基线中仍存活后台任务的进度，都不能重新打开 `Working`；实时事件与基线回放遵循同一规则，后台任务原事实及智能体详情中的可见性不受影响。
+
+停止、继续与插入采用 [14.6.1](./14-runtime-host.md#1461-会话执行输入与恢复的状态边界) 的状态和原因，不以通用失败卡片替代正常操作。用户补充输入保留普通消息身份，确有待处理事实时在消息附近提供紧凑状态；已处理后不永久追加成功说明。主动停止在对应回复末尾保留中性终态，继续操作由主要操作区提供，当前停止、恢复或发送状态不在多处重复。内部替换不是用户主动停止或异常失败；实际错误、未知结果及恢复动作仍可达，部分正文和原始历史不得因此删除或改写。技术原因由结构化事实映射为本地化展示，不向主时间线直接输出实现侧调试说明。
+
+Native 消息已进入 History 不等于输入已被模型请求消费。消息旁待处理标记依据 Core 持久输入状态，经同一 Rust 运行元数据投影发布，以 `inputId` 与不可变历史消息逐行关联；实时更新、冷恢复与历史分页沿用该关联，不按正文匹配，也不回写历史或重建输入队列。提交展示交接不清除该标记；停止或关闭本身不是消费，尚未消费的已受理输入在无活动执行时仍保持标记。请求准入消费或明确撤销后仅移除原行标记，不生成第二条消息；标记移除不宣称对端已接收或模型已阅读。
 
 ```mermaid
 stateDiagram-v2

@@ -17,6 +17,7 @@ import '../../composer/views/composer_submission_status.dart';
 import '../../../../shared/latest_scroll.dart';
 import '../state/chat_item_presentation.dart';
 import '../state/timeline_display_unit.dart';
+import '../state/timeline_feed_projection.dart';
 import '../state/timeline_ui_controllers.dart';
 import '../state/timeline_view_state.dart';
 import '../../../../shared/studio_markdown.dart';
@@ -54,6 +55,7 @@ class TimelineView extends StatefulWidget {
     this.isDisplayActive,
     this.groupMembersBuilder,
     this.canonicalPresentationBuilder,
+    this.inputStatusBuilder,
   });
   final String threadId;
   final TimelineSessionViewState view;
@@ -79,6 +81,7 @@ class TimelineView extends StatefulWidget {
   final bool Function()? isDisplayActive;
   final Widget Function(TimelineDisplayUnit unit)? groupMembersBuilder;
   final CanonicalPresentationBuilder? canonicalPresentationBuilder;
+  final Widget Function(String inputId)? inputStatusBuilder;
 
   @override
   State<TimelineView> createState() => _TimelineViewState();
@@ -132,7 +135,8 @@ class _TimelineViewState extends State<TimelineView> {
         widget.isDisplayActive != oldWidget.isDisplayActive ||
         widget.groupMembersBuilder != oldWidget.groupMembersBuilder ||
         widget.canonicalPresentationBuilder !=
-            oldWidget.canonicalPresentationBuilder) {
+            oldWidget.canonicalPresentationBuilder ||
+        widget.inputStatusBuilder != oldWidget.inputStatusBuilder) {
       _messageContent = Expando();
     }
     final oldSubmissionIds = {
@@ -354,9 +358,15 @@ class _TimelineViewState extends State<TimelineView> {
   Widget _buildMessageContent(Message message, bool isSentByMe) {
     final item = chatItemPresentationOf(message)!;
     final promptBubble = isSentByMe || item.authorId == 'parentAgent';
+    final inputStatus = switch (timelineFeedItemOf(message)) {
+      TimelineUserMessage(channel: 'user', inputId: final inputId?) =>
+        widget.inputStatusBuilder?.call(inputId),
+      _ => null,
+    };
     Widget render(ChatItemPresentation resolved) => ChatItemView(
       item: resolved,
       promptBubble: promptBubble,
+      inputStatus: inputStatus,
       bodyBuilder: _body,
       attachmentBuilder: widget.attachmentBuilder,
       monotonicMicros: widget.monotonicMicros,

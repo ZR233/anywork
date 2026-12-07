@@ -568,6 +568,10 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     final registration = Completer<ThreadStopOutcome>()
       ..complete(StopQueued(threadId: threadId, executionId: executionId));
     existing.queued = registration.future;
+    if (state.commands['stop:$threadId'] case final status?
+        when status.target.label == executionId && status.isPending) {
+      _put(status.withWaitingForDispatch());
+    }
     return existing.queued!;
   }
 
@@ -683,7 +687,7 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
         operation.accept(response.receipt.toCommitReceipt());
         // The acceptance receipt is a fact the interface must be able to read
         // after it rebuilds; the canonical convergence is still pending.
-        _markAccepted(key);
+        if (_isLatest(operation)) _markAccepted(key);
         return StopRequested(
           threadId: threadId,
           executionId: executionId,

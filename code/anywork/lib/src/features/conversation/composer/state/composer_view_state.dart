@@ -93,7 +93,6 @@ abstract class ComposerDockViewState with _$ComposerDockViewState {
     required ContinuationView? continuation,
     required CommandStatus? stopCommand,
     required CommandStatus? continueCommand,
-    int? queuedStopStartedAtMs,
     required bool saveBlocked,
 
     /// 同一 Client 目标规则选出的最高优先级执行恢复阻塞。

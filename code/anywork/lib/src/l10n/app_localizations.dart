@@ -2645,6 +2645,12 @@ abstract class AppLocalizations {
   /// **'Sending'**
   String get composerSubmissionSending;
 
+  /// No description provided for @timelineInputPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting to be included in a model request'**
+  String get timelineInputPending;
+
   /// No description provided for @composerSubmissionAccepted.
   ///
   /// In en, this message translates to:

@@ -27,6 +27,7 @@ pub(crate) fn bridge_agent_directory_entry(
             } => BridgeAgentActivity::Native {
                 state: bridge_agent_state(state),
                 execution: execution.map(|execution| BridgeAgentExecution {
+                    followup_pending: execution.followup_pending(),
                     turn_id: execution.turn_id().map(str::to_owned),
                     phase: match execution.phase() {
                         AgentExecutionPhase::Preparing => BridgeAgentExecutionPhase::Preparing,

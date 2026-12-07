@@ -95,6 +95,7 @@ class CommandStatus {
     this.target = const CommandTarget(),
     this.error,
     this.accepted = false,
+    this.waitingForDispatch = false,
     this.startedAtMs = 0,
   });
 
@@ -109,6 +110,9 @@ class CommandStatus {
   /// 状态收敛（`phase` 仍可能是 `pending`）；界面据此区分「请求在途、尚未受理」与
   /// 「已受理、等待收敛」，不得把它当作已生效。命令结算或清除时该条状态消失。
   final bool accepted;
+
+  /// A retry is waiting for the previous command on the same identity to settle.
+  final bool waitingForDispatch;
 
   /// 该命令被登记时的 Unix 毫秒时间戳；`0` 表示未记录。
   ///
@@ -125,6 +129,17 @@ class CommandStatus {
     target: target,
     error: error,
     accepted: true,
+    waitingForDispatch: waitingForDispatch,
+    startedAtMs: startedAtMs,
+  );
+
+  CommandStatus withWaitingForDispatch() => CommandStatus(
+    key: key,
+    phase: phase,
+    target: target,
+    error: error,
+    accepted: accepted,
+    waitingForDispatch: true,
     startedAtMs: startedAtMs,
   );
 
@@ -137,11 +152,19 @@ class CommandStatus {
           target == other.target &&
           error == other.error &&
           accepted == other.accepted &&
+          waitingForDispatch == other.waitingForDispatch &&
           startedAtMs == other.startedAtMs;
 
   @override
-  int get hashCode =>
-      Object.hash(key, phase, target, error, accepted, startedAtMs);
+  int get hashCode => Object.hash(
+    key,
+    phase,
+    target,
+    error,
+    accepted,
+    waitingForDispatch,
+    startedAtMs,
+  );
 }
 
 bool commandMapsEqual(

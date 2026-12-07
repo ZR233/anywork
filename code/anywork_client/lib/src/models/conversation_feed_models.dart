@@ -1857,6 +1857,7 @@ final class ConversationRuntimeSnapshot {
   ConversationRuntimeSnapshot({
     required this.threadId,
     required Iterable<CurrentStateField> deferred,
+    Iterable<String> pendingInputIds = const [],
     required this.usage,
     this.liveUsage,
     required this.turnCompletionTokens,
@@ -1873,12 +1874,14 @@ final class ConversationRuntimeSnapshot {
     this.continuation,
     required this.updatedAt,
   }) : deferred = List.unmodifiable(deferred),
+       pendingInputIds = List.unmodifiable(pendingInputIds),
        activeSkills = List.unmodifiable(activeSkills),
        activeMcpServers = List.unmodifiable(activeMcpServers),
        activeLspServers = List.unmodifiable(activeLspServers),
        todo = _copyTodo(todo);
   final String threadId;
   final List<CurrentStateField> deferred;
+  final List<String> pendingInputIds;
   final ConversationRuntimeUsage usage;
   final ThreadRuntimeLiveUsageView? liveUsage;
   final int turnCompletionTokens;
@@ -1900,6 +1903,7 @@ final class ConversationRuntimeSnapshot {
       other is ConversationRuntimeSnapshot &&
           threadId == other.threadId &&
           listEquals(deferred, other.deferred) &&
+          listEquals(pendingInputIds, other.pendingInputIds) &&
           usage == other.usage &&
           liveUsage == other.liveUsage &&
           turnCompletionTokens == other.turnCompletionTokens &&
@@ -1920,6 +1924,7 @@ final class ConversationRuntimeSnapshot {
     ConversationRuntimeSnapshot,
     threadId,
     Object.hashAll(deferred),
+    Object.hashAll(pendingInputIds),
     usage,
     liveUsage,
     turnCompletionTokens,

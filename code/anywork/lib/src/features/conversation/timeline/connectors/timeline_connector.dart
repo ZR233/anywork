@@ -7,12 +7,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/app_graph.dart';
+import '../../../../app/theme/studio_tokens.dart';
 import '../../../../domain/models/timeline_commands.dart';
 import '../../../../domain/timeline_file_download.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../composer/composer.dart';
 import '../../../../platform/external_url_launcher.dart';
 import '../../../../presentation/providers/client_provider.dart';
+import '../../../../presentation/providers/thread_session_store.dart';
 import '../../../../presentation/view_models/timeline_session_owner.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/studio_markdown.dart';
@@ -263,6 +265,7 @@ class _TimelineConnectorBodyState
         ),
         controls: lease,
         groupMembersBuilder: rows.group,
+        inputStatusBuilder: rows.inputStatus,
         monotonicMicros: rows.monotonicMicros,
         isDisplayActive: rows.isActive,
         onContentLayout: rows.recordLayout,
@@ -327,6 +330,39 @@ class _TimelineConnectorBodyState
   }
 }
 
+/// The historical message stays immutable; only its local display of current
+/// input admission changes. The selector observes one ID, not the whole list.
+class _PendingTimelineInput extends ConsumerWidget {
+  const _PendingTimelineInput({required this.threadId, required this.inputId});
+
+  final String threadId;
+  final String inputId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final pending = ref.watch(
+      threadSessionStoreProvider(threadId).select(
+        (state) =>
+            state.meta?.runtime?.pendingInputIds.contains(inputId) ?? false,
+      ),
+    );
+    if (!pending) return const SizedBox.shrink();
+    return SelectionContainer.disabled(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Tooltip(
+          message: context.l10n.timelineInputPending,
+          child: Icon(
+            Icons.schedule_rounded,
+            size: 14,
+            color: context.colors.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// A display generation provides stable row builders across list chrome updates.
 final class _TimelineRows {
   const _TimelineRows({
@@ -342,6 +378,9 @@ final class _TimelineRows {
   final int generation;
   final Future<Uint8List> Function(String, String) readBytes;
   final ValueChanged<String> onLink;
+
+  Widget inputStatus(String inputId) =>
+      _PendingTimelineInput(threadId: lease.threadId, inputId: inputId);
 
   bool isActive() =>
       identical(owner.lease(lease.threadId), lease) &&

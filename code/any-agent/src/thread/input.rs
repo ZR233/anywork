@@ -337,10 +337,40 @@ impl Owner {
         if self.state.lifecycle != ThreadLifecycle::Open
             || self.interrupt.is_closing()
             || self.has_pending_nested_interaction()
-            || !self.continuation_ready()
             || self.turn_admission_held()
         {
             return Ok(false);
+        }
+        if self.primary.is_some() {
+            return Ok(false);
+        }
+        if let Some(followup) = self.stopped_followup.take() {
+            match followup {
+                super::continuation::StoppedFollowup::Message { options, .. } => {
+                    self.driver.enable(options);
+                }
+                super::continuation::StoppedFollowup::Resume {
+                    operation_id,
+                    options,
+                } => {
+                    let operation = self
+                        .state
+                        .continuation_operations
+                        .iter()
+                        .find(|operation| operation.request.operation_id == operation_id)
+                        .cloned()
+                        .ok_or(ThreadError::InvalidIdentity)?;
+                    if let Err(error) = self.start_resumed_run(&operation, options) {
+                        self.settle_unstarted_resume(
+                            &operation_id,
+                            ContinuationNotExecuted::PreparationFailed,
+                        );
+                        self.publish()?;
+                        return Err(error);
+                    }
+                    return Ok(true);
+                }
+            }
         }
         let Some(options) = self.driver.options() else {
             return Ok(false);
@@ -398,10 +428,21 @@ impl Owner {
         if let Some(error) = &self.cold_error {
             return Err(ThreadError::Storage(error.clone()));
         }
+        let follows_stop = drive.is_some() && self.is_user_stop_settling();
+        if follows_stop && self.stopped_followup.is_some() {
+            return Err(ThreadError::InputRequiresIdle);
+        }
         let record = stage_input(&mut self.state, input)?;
         self.bind_input_to_runtime_candidate(&record.input.id);
         if let Some(options) = drive {
-            self.driver.enable(options);
+            if follows_stop {
+                self.stopped_followup = Some(super::continuation::StoppedFollowup::Message {
+                    input_id: record.input.id.clone(),
+                    options,
+                });
+            } else {
+                self.driver.enable(options);
+            }
         }
         if let Some(run) = &self.active {
             let purpose = record.input.purpose;
@@ -463,6 +504,10 @@ impl Owner {
             return Err(ThreadError::InputInUse);
         }
         let record = self.change_input(id, InputState::Discarded, false)?;
+        if matches!(&self.stopped_followup, Some(super::continuation::StoppedFollowup::Message { input_id, .. }) if input_id == id)
+        {
+            self.stopped_followup = None;
+        }
         self.publish()?;
         Ok(record)
     }

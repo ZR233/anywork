@@ -41,6 +41,7 @@ pub(in crate::thread) enum UserCommand {
     Resume(
         ResumeRequest,
         input::InputDriverOptions,
+        Option<current::RuntimeEpoch>,
         oneshot::Sender<Result<ContinuationOperation, ThreadError>>,
     ),
     InterruptTurn {
@@ -143,7 +144,7 @@ impl UserCommand {
             Self::ContinueMessage(_, _, _, reply) => {
                 let _ = reply.send(Err(error));
             }
-            Self::Resume(_, _, reply) => {
+            Self::Resume(_, _, _, reply) => {
                 let _ = reply.send(Err(error));
             }
             Self::InterruptTurn { reply, .. }

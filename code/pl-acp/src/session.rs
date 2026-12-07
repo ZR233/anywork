@@ -261,10 +261,18 @@ impl From<agent_client_protocol::Error> for Error {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalStop {
+    User,
+    Replacement,
+    Closing,
+}
+
 #[derive(Debug, Clone)]
 pub struct Completed {
     pub run: RunId,
     pub completion_sequence: u64,
+    pub local_stop: Option<LocalStop>,
     pub result: Result<PromptResponse, agent_client_protocol::Error>,
     pub summary: String,
     pub truncated: bool,
@@ -536,6 +544,7 @@ pub struct Snapshot {
     pub config_options: Option<Vec<SessionConfigOption>>,
     pub modes: Option<SessionModeState>,
     pub active_run: Option<RunId>,
+    pub stopping_run: Option<RunId>,
     pub last_completed: Option<Completed>,
     pub host_instructions: Option<HostInstructionsSnapshot>,
     pub observation_gap: Option<Gap>,
@@ -646,8 +655,7 @@ impl PromptCommand {
     }
 }
 
-type ReplacementCleanup =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send>>;
+type RunCleanup = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send>>;
 
 /// Metadata and host cleanup for a replacement user prompt.
 #[derive(Default)]
@@ -656,10 +664,11 @@ pub struct ReplaceOptions {
     pub admission: Option<UserPromptAdmission>,
     /// Polled outside the session lock only if the observed run is still active
     /// and cancellation was accepted. It must succeed before the new prompt starts.
-    pub cancel_cleanup: Option<ReplacementCleanup>,
+    pub cancel_cleanup: Option<RunCleanup>,
 }
 
 struct Replacement {
+    predecessor: RunId,
     prompt: PromptCommand,
     admission: Option<UserPromptAdmission>,
 }
@@ -672,8 +681,8 @@ impl Replacement {
 
 enum Command {
     Submit(PromptOrigin, PromptCommand),
-    Replace(RunId, Replacement, Option<ReplacementCleanup>),
-    Interrupt(RunId, Reply<()>),
+    Replace(RunId, Replacement, Option<RunCleanup>),
+    Interrupt(RunId, Option<RunCleanup>, Reply<()>),
     Config(SessionConfigId, SessionConfigOptionValue, Reply<()>),
     Mode(SessionModeId, Reply<()>),
     Permission(
@@ -777,7 +786,7 @@ impl PromptInput {
         let active = state
             .active
             .as_mut()
-            .filter(|active| active.id == self.run && !active.cancelling)
+            .filter(|active| active.id == self.run && active.local_stop.is_none())
             .ok_or(Error::Stale)?;
         if active.waiting_for_host_input {
             return Err(Error::Busy);
@@ -976,6 +985,7 @@ impl Session {
             Command::Replace(
                 run,
                 Replacement {
+                    predecessor: run,
                     admission: options.admission,
                     prompt: PromptCommand {
                         content: PromptContent {
@@ -994,7 +1004,18 @@ impl Session {
     }
 
     pub async fn interrupt(&self, run: RunId) -> Result<(), Error> {
-        self.call(|reply| Command::Interrupt(run, reply)).await
+        self.interrupt_with_cleanup(run, None).await
+    }
+
+    /// Accepts a stop for the named run. The driver owns the cleanup until it settles, even
+    /// after the peer's terminal response; subsequent prompts cannot cross that boundary.
+    pub async fn interrupt_with_cleanup(
+        &self,
+        run: RunId,
+        cleanup: Option<RunCleanup>,
+    ) -> Result<(), Error> {
+        self.call(|reply| Command::Interrupt(run, cleanup, reply))
+            .await
     }
 
     pub async fn set_config(
@@ -1226,7 +1247,7 @@ impl Session {
             .active
             .as_ref()
             .filter(|run| {
-                !run.cancelling
+                run.local_stop.is_none()
                     && !run.input_lifetime.is_cancelled()
                     && state.events.gap().is_none()
             })
@@ -1362,6 +1383,8 @@ fn make_channel<O>(
         permissions: Vec::new(),
         permission_bytes: Arc::new(Semaphore::new(PERMISSION_BYTES)),
         replacement: None,
+        stopping_run: None,
+        recovery_prompt: None,
         config_pending: false,
         config_reply: None,
         list_reply: None,
@@ -1415,7 +1438,7 @@ struct Active {
     waiting_for_host_input: bool,
     summary: String,
     truncated: bool,
-    cancelling: bool,
+    local_stop: Option<LocalStop>,
     started: tokio::time::Instant,
     started_at: SystemTime,
     prompt_text: Option<PromptTextFingerprints>,
@@ -1431,7 +1454,7 @@ impl Active {
     fn text_performance(&self) -> Option<TextPerformance> {
         let characters = self.text_characters.filter(|count| *count > 0)?;
         let response_millis = u64::try_from(self.started.elapsed().as_millis()).ok()?;
-        (response_millis > 0 && !self.cancelling).then_some(TextPerformance {
+        (response_millis > 0 && self.local_stop.is_none()).then_some(TextPerformance {
             characters,
             response_millis,
         })
@@ -1537,6 +1560,8 @@ pub(crate) struct State {
     permissions: Vec<Permission>,
     permission_bytes: Arc<Semaphore>,
     replacement: Option<Replacement>,
+    stopping_run: Option<RunId>,
+    recovery_prompt: Option<(RunId, bool)>,
     config_pending: bool,
     config_reply: Option<ReplySlot<()>>,
     list_reply: Option<ReplySlot<ListSessionsResponse>>,
@@ -1565,7 +1590,7 @@ impl State {
             .as_ref()
             .filter(|_| !self.closing && !self.finished)
             .map(|active| {
-                if active.cancelling {
+                if active.local_stop.is_some() {
                     PromptActivity::Cancelling
                 } else if !self.permissions.is_empty()
                     || (active.waiting_for_host_input
@@ -1577,6 +1602,11 @@ impl State {
                     PromptActivity::Running
                 }
             });
+        let activity = activity.or_else(|| {
+            self.stopping_run
+                .filter(|_| !self.closing && !self.finished)
+                .map(|_| PromptActivity::Cancelling)
+        });
         if let Some(changes) = &self.activity_changes {
             changes.send_if_modified(|previous| {
                 if *previous == activity {
@@ -1635,7 +1665,7 @@ impl State {
                     model: run.model.clone(),
                     effort: run.effort.clone(),
                     reason,
-                    cancel_requested: run.cancelling,
+                    cancel_requested: run.local_stop.is_some(),
                     closed_at: SystemTime::now(),
                 })
             })
@@ -1736,6 +1766,7 @@ impl State {
             config_options: self.config_options.clone(),
             modes: self.modes.clone(),
             active_run: self.active.as_ref().map(|run| run.id),
+            stopping_run: self.stopping_run,
             last_completed: self.last_completed.clone(),
             host_instructions: self.host_instructions.clone(),
             observation_gap: self.events.gap(),
@@ -2012,7 +2043,11 @@ impl State {
     fn renew_input_after_observation_loss(&mut self) {
         self.lose_observation();
         self.observation_lost = false;
-        if let Some(active) = self.active.as_mut().filter(|active| !active.cancelling) {
+        if let Some(active) = self
+            .active
+            .as_mut()
+            .filter(|active| active.local_stop.is_none())
+        {
             // Old interaction claims remain cancelled; a new window can admit input.
             active.input_lifetime = CancellationToken::new();
         }
@@ -2092,7 +2127,7 @@ impl State {
         let run = self
             .active
             .as_ref()
-            .filter(|run| !run.cancelling)
+            .filter(|run| run.local_stop.is_none())
             .map(|run| run.id);
         let Some(run) = run.filter(|_| {
             observable
@@ -2324,7 +2359,8 @@ impl Driver {
         let state = self.state.clone();
         let wake = lock(&state).wake.clone();
         let mut preparing: Option<OpenSetupFuture> = None;
-        let mut cleaning_replacement: Option<ReplacementCleanup> = None;
+        let mut cleaning_run: Option<RunCleanup> = None;
+        let mut stop_deadline = None;
         loop {
             let mut prepare_capabilities = None;
             let observation_lost;
@@ -2367,7 +2403,23 @@ impl Driver {
                 if matches!(owner.reason, Some(ExitReason::OpenFailed(_))) {
                     break;
                 }
+                if owner.active.is_none()
+                    && cleaning_run.is_none()
+                    && let Some(run) = owner.stopping_run.take()
+                {
+                    stop_deadline = None;
+                    owner.emit(Event::RunStopping {
+                        run,
+                        stopping: false,
+                    });
+                    owner.publish_activity();
+                }
+                if !owner.closing && owner.stopping_run.is_some() && stop_deadline.is_none() {
+                    stop_deadline =
+                        Some(tokio::time::Instant::now() + self.request.cleanup.duration());
+                }
                 if owner.closing {
+                    stop_deadline = None;
                     // No lifecycle request has been sent while preparation is pending.
                     // Drop the host future, but retain the normal SDK cleanup path.
                     if preparing.take().is_some() || prepare_capabilities.take().is_some() {
@@ -2377,9 +2429,10 @@ impl Driver {
                     if let Some(run) = owner
                         .active
                         .as_ref()
-                        .filter(|run| !run.cancelling)
+                        .filter(|run| run.local_stop.is_none())
                         .map(|run| run.id)
-                        && let Err(error) = cancel_owned_run(&connection, &mut owner, run)
+                        && let Err(error) =
+                            cancel_owned_run(&connection, &mut owner, run, LocalStop::Closing)
                     {
                         owner.close_error.get_or_insert(error);
                     }
@@ -2389,8 +2442,8 @@ impl Driver {
                     if owner.close_done && owner.active.is_none() {
                         break;
                     }
-                } else if cleaning_replacement.is_none() && owner.replacement.is_some() {
-                    if owner.active.is_none() {
+                } else if owner.replacement.is_some() {
+                    if owner.active.is_none() && cleaning_run.is_none() {
                         let replacement = owner.replacement.take().expect("pending replacement");
                         replacement.prompt.start(
                             &connection,
@@ -2424,13 +2477,29 @@ impl Driver {
             let watch_observation = observation_lost.is_some();
             let watch_replacement_cancellation = replacement_cancellation.is_some();
             tokio::select! {
-                result = async { cleaning_replacement.as_mut().expect("guarded cleanup").await },
-                    if cleaning_replacement.is_some() => {
-                    cleaning_replacement = None;
-                    if let Err(error) = result
-                        && let Some(replacement) = lock(&state).replacement.take()
-                    {
-                        replacement.reject(error);
+                () = async { tokio::time::sleep_until(stop_deadline.expect("guarded stop deadline")).await },
+                    if stop_deadline.is_some() => {
+                    let mut owner = lock(&state);
+                    let error = Error::Preparation("ACP prompt cancellation did not settle within the cleanup budget".into());
+                    if let Some(replacement) = owner.replacement.take() {
+                        replacement.reject(error.clone());
+                    }
+                    owner.close_error.get_or_insert(error);
+                    // Normal close retains the original cleanup future. A timeout cannot
+                    // authorize a successor or report that remote work has stopped.
+                    begin_close(&connection, &mut owner);
+                }
+                result = async { cleaning_run.as_mut().expect("guarded cleanup").await },
+                    if cleaning_run.is_some() => {
+                    cleaning_run = None;
+                    if let Err(error) = result {
+                        let mut owner = lock(&state);
+                        if let Some(replacement) = owner.replacement.take() {
+                            replacement.reject(error.clone());
+                        }
+                        // Unconfirmed retirement is not permission to start another run.
+                        owner.close_error.get_or_insert(error);
+                        begin_close(&connection, &mut owner);
                     }
                 }
                 () = async { replacement_cancellation.expect("guarded cancellation").cancelled().await },
@@ -2468,7 +2537,7 @@ impl Driver {
                         if let Some(command) = command {
                             self.command(
                                 &connection, &mut owner, command, &mut pending_statistics,
-                                &mut cleaning_replacement,
+                                &mut cleaning_run,
                             );
                         } else {
                             begin_close(&connection, &mut owner);
@@ -2480,7 +2549,7 @@ impl Driver {
                 }
             }
         }
-        if let Some(cleanup) = cleaning_replacement {
+        if let Some(cleanup) = cleaning_run {
             // Once we cancelled the old run, settle its host cleanup even if
             // the peer shuts down before replying. The driver's normal cleanup
             // deadline still bounds the wait, and no replacement can start here.
@@ -2678,7 +2747,7 @@ impl Driver {
         owner: &mut State,
         command: Command,
         pending_statistics: &mut Vec<PendingStatistics>,
-        cleaning_replacement: &mut Option<ReplacementCleanup>,
+        cleaning_run: &mut Option<RunCleanup>,
     ) {
         match command {
             Command::Close(reply) => {
@@ -2686,50 +2755,84 @@ impl Driver {
                 let _ = reply.send(Ok(()));
             }
             Command::Submit(origin, prompt) => {
-                if owner.replacement.is_some() {
+                if owner.replacement.is_some() || cleaning_run.is_some() {
                     prompt.reject(Error::Busy);
                 } else {
                     prompt.start(connection, &self.state, owner, origin, pending_statistics);
                 }
             }
-            Command::Interrupt(run, reply) => {
-                let _ = reply.send(cancel(connection, owner, run));
+            Command::Interrupt(run, cleanup, reply) => {
+                let result = owner.ready().and_then(|_| {
+                    let revokes = owner
+                        .replacement
+                        .as_ref()
+                        .is_some_and(|slot| slot.predecessor == run);
+                    if revokes {
+                        owner.replacement.take().unwrap().reject(Error::Cancelled);
+                    }
+                    match owner.active.as_ref().filter(|active| active.id == run) {
+                        Some(active) if active.local_stop.is_none() => {
+                            *cleaning_run = cleanup;
+                            let cancelled =
+                                cancel_owned_run(connection, owner, run, LocalStop::User);
+                            if let Err(error) = &cancelled {
+                                owner.close_error.get_or_insert_with(|| error.clone());
+                                begin_close(connection, owner);
+                            }
+                            cancelled
+                        }
+                        Some(_) => {
+                            if revokes {
+                                owner.active.as_mut().unwrap().local_stop = Some(LocalStop::User);
+                            }
+                            Ok(())
+                        }
+                        None if revokes => Ok(()),
+                        None => Err(Error::Stale),
+                    }
+                });
+                let _ = reply.send(result);
             }
-            Command::Replace(run, pending, cleanup) => {
+            Command::Replace(run, pending, mut cleanup) => {
+                let mut attempted_cancel = false;
                 let result = owner.ready().and_then(|_| {
                     if owner.replacement.is_some() {
                         return Err(Error::Busy);
                     }
-                    let needs_cancel = match owner.active.as_ref() {
-                        Some(active) if active.id == run => true,
+                    let (needs_cancel, waits_for_run) = match owner.active.as_ref() {
+                        Some(active) if active.id == run => (active.local_stop.is_none(), true),
                         None if owner
                             .last_completed
                             .as_ref()
                             .is_some_and(|done| done.run == run)
                             && owner.next_run == run.sequence =>
                         {
-                            false
+                            (false, cleaning_run.is_some())
                         }
                         _ => return Err(Error::Stale),
                     };
-                    if needs_cancel {
+                    if waits_for_run {
                         pending
                             .prompt
                             .content
                             .validate(&owner.capabilities.prompt_capabilities)?;
-                        let mut cancel_old = || cancel_owned_run(connection, owner, run);
+                        let mut prepare = || {
+                            if needs_cancel {
+                                attempted_cancel = true;
+                                *cleaning_run = cleanup.take();
+                                cancel_owned_run(connection, owner, run, LocalStop::Replacement)?;
+                            }
+                            Ok(())
+                        };
                         match &pending.admission {
-                            Some(admission) => admission.while_pending(false, cancel_old)?,
-                            None => cancel_old()?,
+                            Some(admission) => admission.while_pending(false, prepare)?,
+                            None => prepare()?,
                         }
                     }
-                    Ok(needs_cancel)
+                    Ok(waits_for_run)
                 });
                 match result {
-                    Ok(true) => {
-                        *cleaning_replacement = cleanup;
-                        owner.replacement = Some(pending);
-                    }
+                    Ok(true) => owner.replacement = Some(pending),
                     Ok(false) => pending.prompt.start(
                         connection,
                         &self.state,
@@ -2737,7 +2840,13 @@ impl Driver {
                         PromptOrigin::User(pending.admission),
                         pending_statistics,
                     ),
-                    Err(error) => pending.reject(error),
+                    Err(error) => {
+                        if attempted_cancel {
+                            owner.close_error.get_or_insert_with(|| error.clone());
+                            begin_close(connection, owner);
+                        }
+                        pending.reject(error);
+                    }
                 }
             }
             Command::Config(id, value, reply) => {
@@ -2865,6 +2974,19 @@ fn start_prompt(
         );
     }
     let delivers_host_instructions = prompt_instructions.is_some();
+    let recovery = owner
+        .recovery_prompt
+        .filter(|_| client_input_id.is_some() && matches!(origin, PromptOrigin::User(_)));
+    if let Some((_, received)) = recovery {
+        let text = if received {
+            "The previous prompt was stopped locally. Keep confirmed results and verify any interrupted tool effects before repeating them."
+        } else {
+            "The previous prompt was stopped locally but its peer outcome is unknown. Verify actual effects before repeating unfinished work."
+        };
+        content.push(ContentBlock::Text(
+            TextContent::new(text).annotations(Annotations::new().audience(vec![Role::Assistant])),
+        ));
+    }
     content.extend(user.iter().cloned());
     let selected = |category| {
         owner.config_options.as_ref()?.iter().find_map(|option| {
@@ -2885,7 +3007,7 @@ fn start_prompt(
         waiting_for_host_input: false,
         summary: String::new(),
         truncated: false,
-        cancelling: false,
+        local_stop: None,
         started: tokio::time::Instant::now(),
         started_at: SystemTime::now(),
         prompt_text,
@@ -2903,109 +3025,120 @@ fn start_prompt(
             .on_receiving_result(async move |result| {
                 // The owner settles the completion under the lock; the statistics
                 // hook is only invoked after the guard is released.
-                let pending =
+                let pending = {
+                    let mut owner = lock(&state);
+                    if owner.finished || owner.active.as_ref().map(|run| run.id) != Some(id) {
+                        return Ok(());
+                    }
+                    // SDK callback registration can succeed even when publication
+                    // fails. Only a business response confirms delivery; every
+                    // stop reason counts, independently of turn success.
+                    if result.is_ok()
+                        && owner.context_generation == context_generation
+                        && delivers_host_instructions
+                        && let Some(instructions) = &mut owner.host_instructions
                     {
-                        let mut owner = lock(&state);
-                        if owner.finished || owner.active.as_ref().map(|run| run.id) != Some(id) {
-                            return Ok(());
-                        }
-                        // SDK callback registration can succeed even when publication
-                        // fails. Only a business response confirms delivery; every
-                        // stop reason counts, independently of turn success.
-                        if result.is_ok()
-                            && owner.context_generation == context_generation
-                            && delivers_host_instructions
-                            && let Some(instructions) = &mut owner.host_instructions
-                        {
-                            instructions.sent = true;
-                        }
-                        if let Some(notify) = &mut owner.on_host_context {
-                            notify(HostContextEvent::Responded {
-                                run: id,
-                                received: result.is_ok(),
-                            });
-                        }
-                        let active = owner.active.take().expect("matched run");
-                        active.input_lifetime.cancel();
-                        owner.cancel_permissions();
-                        let success =
-                            result.as_ref().ok().is_some_and(|response| {
-                                response.stop_reason == StopReason::EndTurn
-                            }) && !active.cancelling;
-                        let completed_at = SystemTime::now();
-                        let successful_prompt_window =
-                            active.prompt_text.filter(|_| success).map(|text| {
-                                SuccessfulPromptWindow {
-                                    started_at: active.started_at,
-                                    finished_at: completed_at,
-                                    text,
-                                }
-                            });
-                        let text_performance = success.then(|| active.text_performance()).flatten();
-                        if let (Some(report), Some(performance)) =
-                            (&owner.on_text_performance, text_performance)
-                        {
-                            report(id, performance, active.model.clone(), active.effort.clone());
-                        }
-                        let now = unix_seconds();
-                        if let Some(performance) = text_performance {
-                            owner.latest_text_performance = Some(TimedTextPerformance {
-                                run: id,
-                                performance,
-                                updated_at: now,
-                            });
-                        }
-                        if result.is_ok() {
-                            owner.completed_turns = owner.completed_turns.saturating_add(1);
-                        }
-                        owner.updated_at = Some(now);
-                        let completed = Completed {
+                        instructions.sent = true;
+                    }
+                    if let Some(notify) = &mut owner.on_host_context {
+                        notify(HostContextEvent::Responded {
                             run: id,
-                            completion_sequence: owner
-                                .last_completed
-                                .as_ref()
-                                .map_or(1, |last| last.completion_sequence + 1),
-                            result,
-                            summary: active.summary,
-                            truncated: active.truncated,
-                            text_performance,
-                            successful_prompt_window,
-                        };
-                        let outcome = if active.cancelling {
-                            PromptOutcome::Cancelled
-                        } else if success {
-                            PromptOutcome::Succeeded
-                        } else if matches!(
-                            completed.result,
-                            Ok(ref response) if response.stop_reason == StopReason::Cancelled
-                        ) {
-                            PromptOutcome::Cancelled
-                        } else {
-                            PromptOutcome::Failed
-                        };
-                        let pending = owner.pending(|| {
-                            StatisticsObservation::PromptCompleted(Box::new(PromptCompleted {
-                                run: id,
-                                started_at: active.started_at,
-                                completed_at,
-                                outcome,
-                                model: active.model.clone(),
-                                effort: active.effort.clone(),
-                                successful_prompt_window,
-                                text_performance,
-                                usage: owner.latest_usage,
-                                cost: owner.latest_cost.clone(),
-                            }))
+                            received: result.is_ok(),
                         });
-                        owner.emit(Event::Completed(completed.clone()));
-                        let sequence = completed.completion_sequence;
-                        owner.last_completed = Some(completed);
-                        if let Some(changes) = &owner.completion_changes {
-                            changes.send_replace(sequence);
-                        }
-                        owner.wake.notify_one();
-                        pending
+                    }
+                    let active = owner.active.take().expect("matched run");
+                    if result.is_ok() && recovery.is_some() && owner.recovery_prompt == recovery {
+                        owner.recovery_prompt = None;
+                    }
+                    if matches!(
+                        active.local_stop,
+                        Some(LocalStop::User | LocalStop::Replacement)
+                    ) {
+                        owner.recovery_prompt = Some((id, result.is_ok()));
+                    }
+                    active.input_lifetime.cancel();
+                    owner.cancel_permissions();
+                    let success = result
+                        .as_ref()
+                        .ok()
+                        .is_some_and(|response| response.stop_reason == StopReason::EndTurn)
+                        && active.local_stop.is_none();
+                    let completed_at = SystemTime::now();
+                    let successful_prompt_window =
+                        active
+                            .prompt_text
+                            .filter(|_| success)
+                            .map(|text| SuccessfulPromptWindow {
+                                started_at: active.started_at,
+                                finished_at: completed_at,
+                                text,
+                            });
+                    let text_performance = success.then(|| active.text_performance()).flatten();
+                    if let (Some(report), Some(performance)) =
+                        (&owner.on_text_performance, text_performance)
+                    {
+                        report(id, performance, active.model.clone(), active.effort.clone());
+                    }
+                    let now = unix_seconds();
+                    if let Some(performance) = text_performance {
+                        owner.latest_text_performance = Some(TimedTextPerformance {
+                            run: id,
+                            performance,
+                            updated_at: now,
+                        });
+                    }
+                    if result.is_ok() {
+                        owner.completed_turns = owner.completed_turns.saturating_add(1);
+                    }
+                    owner.updated_at = Some(now);
+                    let completed = Completed {
+                        run: id,
+                        completion_sequence: owner
+                            .last_completed
+                            .as_ref()
+                            .map_or(1, |last| last.completion_sequence + 1),
+                        result,
+                        local_stop: active.local_stop,
+                        summary: active.summary,
+                        truncated: active.truncated,
+                        text_performance,
+                        successful_prompt_window,
                     };
+                    let outcome = if active.local_stop.is_some() {
+                        PromptOutcome::Cancelled
+                    } else if success {
+                        PromptOutcome::Succeeded
+                    } else if matches!(
+                        completed.result,
+                        Ok(ref response) if response.stop_reason == StopReason::Cancelled
+                    ) {
+                        PromptOutcome::Cancelled
+                    } else {
+                        PromptOutcome::Failed
+                    };
+                    let pending = owner.pending(|| {
+                        StatisticsObservation::PromptCompleted(Box::new(PromptCompleted {
+                            run: id,
+                            started_at: active.started_at,
+                            completed_at,
+                            outcome,
+                            model: active.model.clone(),
+                            effort: active.effort.clone(),
+                            successful_prompt_window,
+                            text_performance,
+                            usage: owner.latest_usage,
+                            cost: owner.latest_cost.clone(),
+                        }))
+                    });
+                    owner.emit(Event::Completed(completed.clone()));
+                    let sequence = completed.completion_sequence;
+                    owner.last_completed = Some(completed);
+                    if let Some(changes) = &owner.completion_changes {
+                        changes.send_replace(sequence);
+                    }
+                    owner.wake.notify_one();
+                    pending
+                };
                 if let Some(pending) = pending {
                     pending.deliver();
                 }
@@ -3044,16 +3177,12 @@ fn start_prompt(
     Ok(id)
 }
 
-fn cancel(connection: &ConnectionTo<Agent>, owner: &mut State, id: RunId) -> Result<(), Error> {
-    owner.ready()?;
-    cancel_owned_run(connection, owner, id)
-}
-
 /// Internal close control remains legal after business admission has been revoked.
 fn cancel_owned_run(
     connection: &ConnectionTo<Agent>,
     owner: &mut State,
     id: RunId,
+    reason: LocalStop,
 ) -> Result<(), Error> {
     let session_id = owner.session_id.clone().ok_or(Error::NotReady)?;
     let active = owner
@@ -3061,10 +3190,15 @@ fn cancel_owned_run(
         .as_mut()
         .filter(|active| active.id == id)
         .ok_or(Error::Stale)?;
-    if !active.cancelling {
-        active.cancelling = true;
+    if active.local_stop.is_none() {
+        active.local_stop = Some(reason);
         active.input_lifetime.cancel();
+        owner.stopping_run = Some(id);
         owner.cancel_permissions();
+        owner.emit(Event::RunStopping {
+            run: id,
+            stopping: true,
+        });
         connection.send_notification(CancelNotification::new(session_id))?;
     }
     Ok(())
@@ -3076,7 +3210,7 @@ fn begin_close(connection: &ConnectionTo<Agent>, owner: &mut State) {
     }
     owner.closing = true;
     if let Some(run) = owner.active.as_ref().map(|run| run.id)
-        && let Err(error) = cancel_owned_run(connection, owner, run)
+        && let Err(error) = cancel_owned_run(connection, owner, run, LocalStop::Closing)
     {
         owner.close_error = Some(error);
     }
@@ -3285,7 +3419,7 @@ fn reject_unready(command: Command) {
             prompt.reject(Error::NotReady);
         }
         Command::Replace(_, replacement, _) => replacement.reject(Error::NotReady),
-        Command::Interrupt(_, reply)
+        Command::Interrupt(_, _, reply)
         | Command::Config(_, _, reply)
         | Command::Mode(_, reply)
         | Command::Permission(_, _, _, reply)
@@ -3692,7 +3826,7 @@ mod tests {
         async fn event(&mut self) -> Event {
             loop {
                 let event = self.event_including_samples().await;
-                if !matches!(event, Event::TextPerformance(_)) {
+                if !matches!(event, Event::TextPerformance(_) | Event::RunStopping { .. }) {
                     return event;
                 }
             }
@@ -6441,7 +6575,19 @@ mod tests {
             .await;
         assert!(matches!(harness.event().await, Event::Update(..)));
         harness.complete(StopReason::Cancelled).await;
-        assert!(matches!(harness.event().await, Event::Completed(_)));
+        let stopped = match harness.event().await {
+            Event::Completed(completed) => completed,
+            event => panic!("{event:?}"),
+        };
+        assert_eq!(stopped.run, first);
+        assert_eq!(stopped.local_stop, Some(LocalStop::Replacement));
+        assert!(
+            matches!(stopped.result, Ok(response) if response.stop_reason == StopReason::Cancelled)
+        );
+        assert!(
+            stopped.successful_prompt_window.is_none(),
+            "the observed tail is not a successful reply"
+        );
         assert!(matches!(
             harness
                 .session
@@ -6479,10 +6625,21 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(
-            peer_lock(&harness.state).prompt_requests[1].prompt,
-            input("replacement")
-        );
+        {
+            let peer = peer_lock(&harness.state);
+            let prompt = &peer.prompt_requests[1].prompt;
+            assert!(
+                matches!(
+                    prompt.first(),
+                    Some(ContentBlock::Text(fact))
+                        if fact.annotations.as_ref().and_then(|a| a.audience.as_deref())
+                            == Some(&[Role::Assistant])
+                        && fact.text == "The previous prompt was stopped locally. Keep confirmed results and verify any interrupted tool effects before repeating them."
+                ),
+                "the stopped predecessor supplies exactly one assistant-only recovery fact before user input: {prompt:?}"
+            );
+            assert_eq!(&prompt[1..], input("replacement").as_slice());
+        }
         let exit = harness.finish().await;
         assert_eq!(exit.last_completed.unwrap().run, second);
     }
@@ -6583,6 +6740,72 @@ mod tests {
             input("retry")
         );
         harness.complete(StopReason::EndTurn).await;
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn second_stop_revokes_only_the_queued_replacement_after_peer_completion() {
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        harness.ready().await;
+        let session = harness.session.clone();
+        let first = session.submit(input("first")).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        let cleanup_started = CancellationToken::new();
+        let release_cleanup = CancellationToken::new();
+        let replace = {
+            let session = session.clone();
+            let cleanup_started = cleanup_started.clone();
+            let release_cleanup = release_cleanup.clone();
+            tokio::spawn(async move {
+                session
+                    .replace_with_admission(
+                        first,
+                        input("revoked"),
+                        Vec::new(),
+                        ReplaceOptions {
+                            cancel_cleanup: Some(Box::pin(async move {
+                                cleanup_started.cancel();
+                                release_cleanup.cancelled().await;
+                                Ok(())
+                            })),
+                            ..ReplaceOptions::default()
+                        },
+                        |_| panic!("revoked replacement reached the peer"),
+                    )
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), cleanup_started.cancelled())
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.cancels == 1).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(done)
+            if done.run == first
+                && done.local_stop == Some(LocalStop::Replacement)
+                && done.result.as_ref().is_ok_and(|result| result.stop_reason == StopReason::EndTurn)));
+        let settling = session.snapshot().await.unwrap();
+        assert!(settling.active_run.is_none());
+        assert_eq!(settling.stopping_run, Some(first));
+        session.interrupt(first).await.unwrap();
+        assert!(matches!(replace.await.unwrap(), Err(Error::Cancelled)));
+        assert!(matches!(
+            session.submit(input("too early")).await,
+            Err(Error::Busy)
+        ));
+        release_cleanup.cancel();
+        let mut activity = session.activity_changes();
+        tokio::time::timeout(Duration::from_secs(5), activity.wait_for(Option::is_none))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(peer_lock(&harness.state).prompt_requests.len(), 1);
+        let next = session.submit(input("next")).await.unwrap();
+        assert!(matches!(session.interrupt(first).await, Err(Error::Stale)));
+        harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(done) if done.run == next));
+        assert_eq!(peer_lock(&harness.state).cancels, 1);
         harness.finish().await;
     }
 
@@ -9215,7 +9438,7 @@ mod tests {
             waiting_for_host_input: false,
             summary: String::new(),
             truncated: false,
-            cancelling: false,
+            local_stop: None,
             started: tokio::time::Instant::now(),
             started_at: SystemTime::now(),
             prompt_text: None,

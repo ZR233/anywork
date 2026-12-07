@@ -655,6 +655,7 @@ class BridgeThreadRuntimeLiveUsage {
 class BridgeThreadRuntimeSnapshot {
   final String threadId;
   final List<BridgeCurrentStateField> deferred_;
+  final List<String> pendingInputIds;
   final BridgeThreadRuntimeUsage usage;
   final BridgeThreadRuntimeLiveUsage? liveUsage;
   final BigInt turnCompletionTokens;
@@ -678,6 +679,7 @@ class BridgeThreadRuntimeSnapshot {
   const BridgeThreadRuntimeSnapshot({
     required this.threadId,
     required this.deferred_,
+    required this.pendingInputIds,
     required this.usage,
     this.liveUsage,
     required this.turnCompletionTokens,
@@ -699,6 +701,7 @@ class BridgeThreadRuntimeSnapshot {
   int get hashCode =>
       threadId.hashCode ^
       deferred_.hashCode ^
+      pendingInputIds.hashCode ^
       usage.hashCode ^
       liveUsage.hashCode ^
       turnCompletionTokens.hashCode ^
@@ -722,6 +725,7 @@ class BridgeThreadRuntimeSnapshot {
           runtimeType == other.runtimeType &&
           threadId == other.threadId &&
           deferred_ == other.deferred_ &&
+          pendingInputIds == other.pendingInputIds &&
           usage == other.usage &&
           liveUsage == other.liveUsage &&
           turnCompletionTokens == other.turnCompletionTokens &&

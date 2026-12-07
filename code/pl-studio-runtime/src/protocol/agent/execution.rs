@@ -15,6 +15,8 @@ pub struct AgentExecution {
     /// 已真正进入轮次时才有值；准备期为空，编号本身不变。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn_id: Option<String>,
+    #[serde(default)]
+    followup_pending: bool,
 }
 
 impl AgentExecution {
@@ -23,6 +25,7 @@ impl AgentExecution {
             id: id.into(),
             phase,
             turn_id,
+            followup_pending: false,
         }
     }
 
@@ -32,6 +35,15 @@ impl AgentExecution {
 
     pub fn phase(&self) -> AgentExecutionPhase {
         self.phase
+    }
+
+    pub(crate) fn with_followup_pending(mut self, pending: bool) -> Self {
+        self.followup_pending = pending;
+        self
+    }
+
+    pub fn followup_pending(&self) -> bool {
+        self.followup_pending
     }
 
     pub fn turn_id(&self) -> Option<&str> {

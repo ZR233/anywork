@@ -99,7 +99,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         await pending;
       } finally {
         _cancelledInputs.remove(id);
-        if (confirmed && _acpUnknown?.operationId == id) _acpUnknown = null;
+        if (confirmed) {
+          _acpRetryGuards.removeWhere((key, _) => key.operationId == id);
+        }
       }
     }
   }
@@ -113,19 +115,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   Future<void>? _closing;
   DraftStamp? _unknownStamp;
   DirectoryObservation<ThreadMetadataFrame>? _metadata;
-  // The frozen unknown input stays sealed. A different input needs either a
-  // new product instance or a later real completion for the original target.
-  ({
-    String operationId,
-    AcpSessionTargetView target,
-    AcpConversationSession owner,
-    AcpCompletedRunView? completionBeforeSend,
-    AcpRunIdView? runBeforeSend,
-    DraftStamp stamp,
-    String text,
-    List<AttachmentRef> attachments,
-  })?
-  _acpUnknown;
+  // The logical draft outlives physical ACP observation owners. Keep guards
+  // until the matching draft is consumed, without retaining handles or leases.
+  final _acpRetryGuards = <_AcpOperationKey, _AcpRetryGuard>{};
   Future<void>? _acpPending;
   Completer<void>? _acpReadyWait;
   String? _acpPreparationId;
@@ -488,50 +480,41 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     if (recoveryIssue != null) throw recoveryIssue.blockedFailure();
   }
 
-  void _requireAcpInput(
+  _AcpOperationKey? _matchingAcpInput(
     DraftStamp inputStamp,
     String text,
     List<AttachmentRef> attachments,
   ) {
-    final unknown = _acpUnknown;
-    if (unknown == null) return;
-    final owner = _dependencies.acpSessions?.conversationForThread(threadId);
-    final sameInput =
-        unknown.stamp == inputStamp ||
-        (unknown.text == text && _sameIds(unknown.attachments, attachments));
-    if (sameInput ||
-        (owner?.state.target == unknown.target &&
-            !owner!.canRecover &&
-            !_unknownAcpCompleted)) {
-      throw StateError('The previous ACP submission outcome is unknown');
+    for (final entry in _acpRetryGuards.entries) {
+      final input = entry.value;
+      if (input.stamp == inputStamp ||
+          (input.text == text &&
+              input.attachmentIds.length == attachments.length &&
+              input.attachmentIds.indexed.every(
+                (slot) => slot.$2 == attachments[slot.$1].id,
+              ))) {
+        return entry.key;
+      }
     }
+    return null;
   }
 
-  bool get _unknownAcpCompleted {
-    final unknown = _acpUnknown;
-    if (unknown == null) return false;
-    final before = unknown.completionBeforeSend;
-    final runBefore = unknown.runBeforeSend;
-    bool completedOn(AcpConversationSession? owner) {
-      if (owner?.state.target != unknown.target) return false;
-      final completed = owner!.state.lastCompleted;
-      if (completed == null || identical(completed, before)) return false;
-      // Stopping the old run is not evidence that the replacement was sent.
-      if (runBefore != null &&
-          (completed.run.instance != runBefore.instance ||
-              completed.run.sequence <= runBefore.sequence)) {
-        return false;
-      }
-      // Same-target reattachment changes the Dart owner, not run eligibility.
-      // Accepted snapshots do not hydrate lastCompleted; this is a real event.
-      return before == null ||
-          (completed.run.instance == before.run.instance &&
-              completed.run.sequence > before.run.sequence &&
-              completed.completionSequence > before.completionSequence);
+  Future<bool> _confirmAcpInput(_AcpOperationKey key) async {
+    final guard = _acpRetryGuards[key]!;
+    if (guard.accepted) return true;
+    try {
+      final receipt = await _dependencies.acpSessions!.readComposerReceipt(
+        key.target,
+        key.operationId,
+      );
+      // The session client verifies the receipt's operation and instance.
+      // Record that fact even if an edit overtook this read.
+      if (receipt != null) guard.accepted = true;
+    } catch (_) {
+      // An expired receipt or an unreachable original instance is not evidence
+      // that a new attempt is safe. Keep its guard.
     }
-
-    return completedOn(unknown.owner) ||
-        completedOn(_dependencies.acpSessions?.conversationForThread(threadId));
+    return guard.accepted;
   }
 
   Future<AcpConversationSession> _recoverAcp(
@@ -630,9 +613,6 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         value.observationEnded) {
       throw StateError('The ACP prompt target is unavailable or unresolved');
     }
-    if (_acpUnknown?.target == target && !_unknownAcpCompleted) {
-      throw StateError('The previous ACP submission outcome is unknown');
-    }
     if (value.configPending || value.configError != null || value.sendPending) {
       throw AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.busy,
@@ -645,65 +625,74 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     OperationId? operationId;
     var accepted = false;
     var clear = false;
-    var dispatched = false;
     AcpSessionTargetView? dispatchedTarget;
-    AcpConversationSession? dispatchedOwner;
-    AcpCompletedRunView? completionBeforeSend;
-    AcpRunIdView? runBeforeSend;
     final frozenStamp = stamp;
     final generation = _generation;
     final text = state.draft;
     final attachments = ComposerSubmission.freezeAttachments(state.attachments);
     try {
       _requireAcpAssociation(row, generation);
-      _requireAcpInput(frozenStamp, text, attachments);
-      operationId = OperationId(newPromptInputId());
-      _acpPreparationId = operationId.value;
-      _dependencies.attachments.retainFrozen(
-        operationId: operationId,
-        binding: binding,
-        attachmentIds: attachments.map((item) => item.id),
-      );
-      apply(
-        SubmittingComposerThreadState(
-          draft: state.draft,
-          attachments: state.attachments,
-          submissionRevision: state.submissionRevision + 1,
-          attachmentGeneration: state.attachmentGeneration,
-          inputId: operationId.value,
-        ),
-      );
-      if (_cancelledInputs.contains(operationId.value)) {
-        throw StateError('Composer preparation cancelled');
+      final original = _matchingAcpInput(frozenStamp, text, attachments);
+      if (original != null) {
+        // Read the original operation only; never prepare or submit this retry.
+        final confirmed = await _confirmAcpInput(original);
+        if (_closed || _generation != generation || stamp != frozenStamp)
+          return;
+        if (!confirmed) {
+          throw StateError('The previous ACP submission outcome is unknown');
+        }
+        operationId = OperationId(original.operationId);
+        _dependencies.attachments.retainFrozen(
+          operationId: operationId,
+          binding: binding,
+          attachmentIds: attachments.map((item) => item.id),
+        );
+        _acpRetryGuards.remove(original);
+      } else {
+        operationId = OperationId(newPromptInputId());
+        _acpPreparationId = operationId.value;
+        _dependencies.attachments.retainFrozen(
+          operationId: operationId,
+          binding: binding,
+          attachmentIds: attachments.map((item) => item.id),
+        );
+        apply(
+          SubmittingComposerThreadState(
+            draft: state.draft,
+            attachments: state.attachments,
+            submissionRevision: state.submissionRevision + 1,
+            attachmentGeneration: state.attachmentGeneration,
+            inputId: operationId.value,
+          ),
+        );
+        if (_cancelledInputs.contains(operationId.value)) {
+          throw StateError('Composer preparation cancelled');
+        }
+        _requireAcpAssociation(row, generation);
+        var owner = _dependencies.acpSessions?.conversationForThread(threadId);
+        if (owner == null || owner.canRecover) {
+          owner = await _recoverAcp(row, generation);
+        }
+        if (_cancelledInputs.contains(operationId.value)) {
+          throw StateError('Composer preparation cancelled');
+        }
+        final target = owner.state.target;
+        if (target == null) {
+          throw StateError('The ACP conversation has not been opened');
+        }
+        if (!owner.state.ready || owner.state.openPending) {
+          await _waitForAcpReady(owner, row, generation);
+        }
+        if (_cancelledInputs.contains(operationId.value))
+          throw StateError('Composer preparation cancelled');
+        _requireAcpSend(row, owner, target);
+        if (_generation != generation) {
+          throw StateError('The ACP draft was discarded before dispatch');
+        }
+        dispatchedTarget = target;
+        _acpDispatchOwner = owner;
+        await owner.submitComposer(operationId.value, text, attachments);
       }
-      _requireAcpAssociation(row, generation);
-      var owner = _dependencies.acpSessions?.conversationForThread(threadId);
-      if (owner == null || owner.canRecover) {
-        owner = await _recoverAcp(row, generation);
-      }
-      if (_cancelledInputs.contains(operationId.value)) {
-        throw StateError('Composer preparation cancelled');
-      }
-      final target = owner.state.target;
-      if (target == null) {
-        throw StateError('The ACP conversation has not been opened');
-      }
-      if (!owner.state.ready || owner.state.openPending) {
-        await _waitForAcpReady(owner, row, generation);
-      }
-      if (_cancelledInputs.contains(operationId.value))
-        throw StateError('Composer preparation cancelled');
-      _requireAcpSend(row, owner, target);
-      if (_generation != generation) {
-        throw StateError('The ACP draft was discarded before dispatch');
-      }
-      dispatched = true;
-      dispatchedTarget = target;
-      dispatchedOwner = owner;
-      _acpDispatchOwner = owner;
-      completionBeforeSend = owner.state.lastCompleted;
-      runBeforeSend = owner.state.activeRun;
-      await owner.submitComposer(operationId.value, text, attachments);
       accepted = true;
       clear = !_closed && stamp == frozenStamp && _generation == generation;
       if (!_closed) {
@@ -717,28 +706,36 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         );
       }
     } catch (error) {
-      if (dispatched && error is! AcpBusinessFailureView) {
-        _acpUnknown = (
-          operationId: operationId!.value,
-          target: dispatchedTarget!,
-          owner: dispatchedOwner!,
-          completionBeforeSend: completionBeforeSend,
-          runBeforeSend: runBeforeSend,
+      final cancelled =
+          (error is AcpBusinessFailureView &&
+              error.kind == AcpBusinessFailureKindView.cancelled) ||
+          (dispatchedTarget == null &&
+              _cancelledInputs.contains(operationId?.value));
+      if (dispatchedTarget != null && error is! AcpBusinessFailureView) {
+        final key = (target: dispatchedTarget, operationId: operationId!.value);
+        _acpRetryGuards[key] = _AcpRetryGuard(
           stamp: frozenStamp,
           text: text,
-          attachments: attachments,
+          attachmentIds: List.unmodifiable(attachments.map((item) => item.id)),
         );
       }
       if (!_closed && _generation == generation) {
         apply(
-          ComposerThreadState.failure(
-            error: error,
-            draft: state.draft,
-            attachments: state.attachments,
-            submissionRevision: state.submissionRevision,
-            attachmentGeneration: state.attachmentGeneration,
-            inputId: operationId?.value,
-          ),
+          cancelled
+              ? ComposerThreadState.idle(
+                  draft: state.draft,
+                  attachments: state.attachments,
+                  submissionRevision: state.submissionRevision,
+                  attachmentGeneration: state.attachmentGeneration,
+                )
+              : ComposerThreadState.failure(
+                  error: error,
+                  draft: state.draft,
+                  attachments: state.attachments,
+                  submissionRevision: state.submissionRevision,
+                  attachmentGeneration: state.attachmentGeneration,
+                  inputId: operationId?.value,
+                ),
         );
       }
     } finally {
@@ -1133,6 +1130,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     }
 
     await waitFor(_pendingByStamp.values);
+    _acpRetryGuards.clear();
     await waitFor(_retryByInput.values);
     await waitFor(_removeTasks.values);
     await waitFor(_presentationTasks.values);
@@ -1188,6 +1186,21 @@ final class FrozenComposerSubmission {
   final String workspaceId;
   final ThreadModeId mode;
   final ThreadModelRouteView route;
+}
+
+typedef _AcpOperationKey = ({AcpSessionTargetView target, String operationId});
+
+final class _AcpRetryGuard {
+  _AcpRetryGuard({
+    required this.stamp,
+    required this.text,
+    required this.attachmentIds,
+  });
+
+  final DraftStamp stamp;
+  final String text;
+  final List<String> attachmentIds;
+  bool accepted = false;
 }
 
 bool _sameIds(List<AttachmentRef> left, List<AttachmentRef> right) {

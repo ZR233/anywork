@@ -303,6 +303,7 @@ pub struct BridgeAgentExecution {
     pub id: String,
     pub phase: BridgeAgentExecutionPhase,
     pub turn_id: Option<String>,
+    pub followup_pending: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
