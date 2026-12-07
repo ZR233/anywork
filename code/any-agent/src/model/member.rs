@@ -77,13 +77,16 @@ pub(crate) struct MemberAdmissionSender {
     registry: MemberRegistry,
 }
 
+// Generation, incident ID, event kind, and retry number.
+type ConnectionRecordKey = (u32, u32, u8, u32);
+type ConnectionRecord = (ModelConnectionEvent, Option<MemberCharge>);
+
 #[derive(Debug, Default)]
 pub(crate) struct AdmittedMembers {
     pub(crate) completed:
         std::collections::BTreeMap<(u32, String), (OpaquePayload, Option<MemberCharge>)>,
     pub(crate) started: std::collections::BTreeMap<(u32, StartedKey), AdmittedPart>,
-    pub(crate) connections:
-        std::collections::BTreeMap<(u32, u32, u8, u32), (ModelConnectionEvent, Option<MemberCharge>)>,
+    pub(crate) connections: std::collections::BTreeMap<ConnectionRecordKey, ConnectionRecord>,
 }
 
 #[derive(Debug)]

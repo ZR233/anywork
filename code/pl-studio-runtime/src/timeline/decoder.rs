@@ -100,10 +100,7 @@ pub(crate) fn decode_boundary_content(
             .get("target")
             .and_then(|v| v.as_str())
             .map(str::to_owned);
-        let code = data
-            .get("code")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned);
+        let code = data.get("code").and_then(|v| v.as_str()).map(str::to_owned);
         let attempt = data.get("attempt").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
         let max_attempts = data
             .get("maxAttempts")

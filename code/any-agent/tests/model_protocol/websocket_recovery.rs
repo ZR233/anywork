@@ -503,7 +503,13 @@ async fn thread_slow_observer_and_final_receipt_keep_failed_generation_without_p
         "discarded secret fragment"
     );
     assert_eq!(
-        receipt.response.observation.recovery.as_ref().unwrap().phase,
+        receipt
+            .response
+            .observation
+            .recovery
+            .as_ref()
+            .unwrap()
+            .phase,
         ModelRecoveryPhase::Recovered
     );
     thread

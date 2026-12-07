@@ -566,8 +566,7 @@ impl ModelRuntime {
                 phase,
                 preparation_failed,
                 recovery_meta,
-            )
-            {
+            ) {
                 report.stop = Some(ModelRecoveryStopReason::RepairFailed);
                 return Err(preserve_recovery_failure(
                     attachment_repair.take(),
@@ -603,7 +602,8 @@ impl ModelRuntime {
                 ProviderRecovery::FullContext | ProviderRecovery::None => {}
             }
             if is_connection_failure && !preparation_failed {
-                let conn_reason_kind = reason_kind.unwrap_or_else(|| classify_connection_reason(&error));
+                let conn_reason_kind =
+                    reason_kind.unwrap_or_else(|| classify_connection_reason(&error));
                 let fallback = (recovery == ProviderRecovery::HttpFallback)
                     .then(|| OpenAiTransport::Http.trace_label().to_owned());
                 if let Some(pending) = pending_reconnect.as_mut() {

@@ -3484,8 +3484,7 @@ async fn work_member_pages_scale_without_a_group_cache() -> Result<()> {
 }
 
 #[tokio::test]
-async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_live() -> Result<()>
-{
+async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_live() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("connection-pairing.sqlite");
     let store = HistoryStore::open(&path, "thread", HistoryLimits::default()).await?;
@@ -3650,11 +3649,15 @@ async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_li
     let ev_r3 = layer.on_history_record(&r3_other.to_record(), None, None);
     assert!(matches!(
         ev_d3.as_slice(),
-        [super::models::ConversationEvent::Timeline(TimelinePatch::Append { .. })]
+        [super::models::ConversationEvent::Timeline(
+            TimelinePatch::Append { .. }
+        )]
     ));
     assert!(matches!(
         ev_r3.as_slice(),
-        [super::models::ConversationEvent::Timeline(TimelinePatch::Append { .. })]
+        [super::models::ConversationEvent::Timeline(
+            TimelinePatch::Append { .. }
+        )]
     ));
 
     reader.close().await;
