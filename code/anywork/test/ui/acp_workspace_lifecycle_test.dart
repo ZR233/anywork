@@ -280,8 +280,8 @@ void main() {
     harness.port.promptResult = admission;
     await tester.tap(primaryAction());
     await flushUi();
-    expect(sendButton().onPressed, isNull);
-    expect(sendButton().tooltip, '正在发送…');
+    expect(sendButton().onPressed, isNotNull);
+    expect(sendButton().tooltip, '取消发送准备');
     await tester.showKeyboard(find.byType(TextField));
     await tester.testTextInput.receiveAction(TextInputAction.send);
     await flushUi();
@@ -289,6 +289,12 @@ void main() {
       (call) => call.$1 == 'submitComposer',
     );
     expect(prompts, hasLength(1));
+    expect(
+      harness.port.calls.where(
+        (call) => call.$1 == 'cancelComposer' || call.$1 == 'interrupt',
+      ),
+      isEmpty,
+    );
     final prompt = prompts.single.$2 as AcpComposerRequest;
     expect(prompt.target, same(harness.owner.state.target));
     expect(prompt.text, 'ACP 消息');
@@ -514,11 +520,13 @@ void main() {
           ),
           summary: 'cancelled',
           truncated: false,
+          localStop: AcpLocalStopView.user,
         ),
       ),
     );
     await flushUi();
     expect(harness.owner.state.activeRun, isNull);
+    expect(harness.owner.state.stoppingRun, run);
     expect(find.byTooltip('中断'), findsNothing);
     expect(sendButton().onPressed, isNotNull);
     expect(draft.state.draft, '下一条草稿');
@@ -527,6 +535,9 @@ void main() {
       harness.port.calls.where((call) => call.$1 == 'interrupt'),
       hasLength(1),
     );
+    harness.emit(AcpRunStoppingEventView(run, false));
+    await flushUi();
+    expect(harness.owner.state.stoppingRun, isNull);
     await configure(
       canonical: options(groupedChanged: true, booleanChanged: true),
       retainedDraft: '下一条草稿',

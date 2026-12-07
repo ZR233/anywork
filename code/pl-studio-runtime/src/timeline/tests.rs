@@ -503,7 +503,7 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     let reader = HistoryStore::open_reader(&db_path, "thread-1", HistoryLimits::default()).await?;
     let feed = open_test_feed("thread-1", reader, Some(bus.clone()), meta, 64).await?;
 
-    // Drain initial Reset + LiveStatus(Idle) + SessionMeta.
+    // Drain initial Reset + SessionMeta + LiveStatus(Idle).
     let reset = feed.next_event().await.unwrap();
     assert!(matches!(
         reset,
@@ -972,7 +972,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     )
     .await?;
 
-    // Drain initial Reset + LiveStatus + SessionMeta on both feeds.
+    // Drain initial Reset + SessionMeta + LiveStatus on both feeds.
     for f in [&feed1, &feed2] {
         for _ in 0..3 {
             let _ = f.next_event().await.unwrap();
@@ -1276,8 +1276,8 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     };
     assert_eq!(items.len(), 1);
     let older_cursor = older_cursor.expect("cold cut must have an older page");
-    let _ = feed.next_event().await.unwrap(); // initial Idle LiveStatus
     let _ = feed.next_event().await.unwrap(); // initial SessionMeta
+    let _ = feed.next_event().await.unwrap(); // initial Idle LiveStatus
 
     // Now start a live bus, admit an early commit BEFORE sending bus on watch (testing catchup!),
     // then attach it and emit a live streaming event.

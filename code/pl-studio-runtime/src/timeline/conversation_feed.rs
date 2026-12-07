@@ -250,8 +250,8 @@ impl ConversationFeed {
         let (events_tx, events_rx) = mpsc::channel(FEED_CHANNEL_CAPACITY);
         let initial_events = vec![
             ConversationEvent::Timeline(reset_patch),
-            ConversationEvent::LiveStatus(initial_live.clone()),
             ConversationEvent::SessionMeta(session_meta_head(initial_meta.clone())),
+            ConversationEvent::LiveStatus(initial_live.clone()),
         ];
 
         let inner = Arc::new(FeedInner {
@@ -719,9 +719,21 @@ mod tests {
         )
         .await?;
         let result = tokio::time::timeout(Duration::from_secs(4), async {
-            for _ in 0..3 {
-                anyhow::ensure!(feed.next_event().await.is_some());
-            }
+            anyhow::ensure!(matches!(
+                feed.next_event().await,
+                Some(ConversationEvent::Timeline(_))
+            ), "the initial history frame must remain first");
+            anyhow::ensure!(matches!(
+                feed.next_event().await,
+                Some(ConversationEvent::SessionMeta(value))
+                    if value.runtime.as_ref()
+                        .and_then(|runtime| runtime.execution.as_ref())
+                        .is_some_and(|run| run.id() == "old")
+            ), "the initial control frame must identify the running execution");
+            anyhow::ensure!(matches!(
+                feed.next_event().await,
+                Some(ConversationEvent::LiveStatus(_))
+            ), "the initial live frame must follow its control identity");
             let mut live = bus.subscribe_live();
             bus.emit_core_event(CoreEvent::Live(CoreLiveEvent::RunActivity {
                 execution: Some(ActiveExecution {

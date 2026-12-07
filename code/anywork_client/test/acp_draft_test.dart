@@ -799,6 +799,83 @@ void main() {
   });
 
   test(
+    'ACP readback settles the original input without consuming newer edits',
+    () async {
+      final h = _Harness();
+      final owner = await h.open();
+      final composer = await h.composer();
+      composer.updateDraft('input A');
+      h.port.commandError = const AcpCommandOutcomeUnknown(
+        command: 'submitComposer',
+        cause: 'lost receipt',
+      );
+      await composer.submit();
+      expect(composer.state.error, contains('outcome unknown'));
+      final original = h.submissions.single;
+      final originalRun = h.port.run;
+      h.port.commandError = null;
+
+      final enteredRead = Completer<void>();
+      final heldReceipt = Completer<AcpComposerReceipt>();
+      h.port.onReadComposerReceipt = (_, _) {
+        enteredRead.complete();
+        return heldReceipt.future;
+      };
+      final retry = composer.submit();
+      await enteredRead.future;
+      composer.updateDraft('input B');
+      await composer.addRemoteAttachment('https://example.test/newer.bin');
+      final newerAttachment = composer.state.attachments.single;
+      heldReceipt.complete(
+        AcpComposerReceipt(
+          operationId: original.operationId,
+          targetInstance: original.target.instance,
+          run: originalRun,
+          submittedPresentation: const [],
+        ),
+      );
+      await retry;
+      expect(composer.state.draft, 'input B');
+      expect(composer.state.attachments, [newerAttachment]);
+      final reconciled =
+          owner.state.content.single as AcpConversationMessageItem;
+      expect(reconciled.operationId, original.operationId);
+      expect(reconciled.targetInstance, original.target.instance);
+      expect(reconciled.run, originalRun);
+      expect(h.calls('prepareComposer'), hasLength(1));
+      expect(h.submissions, [original]);
+
+      // The confirmed receipt need not remain available in the host's window.
+      h.port.onReadComposerReceipt = null;
+      h.port.run = AcpRunIdView(
+        instance: _target.instance,
+        sequence: BigInt.two,
+      );
+      await composer.submit();
+      final newer = h.submissions.last;
+      expect(newer.text, 'input B');
+      expect(newer.operationId, isNot(original.operationId));
+      expect(newer.attachments.single.id, newerAttachment.id);
+      expect(composer.state.attachments, isEmpty);
+      expect(composer.state.draft, isEmpty);
+
+      composer.updateDraft('input A');
+      await composer.submit();
+      expect(composer.state.draft, isEmpty);
+      expect(composer.state.error, isNull);
+      expect(h.calls('prepareComposer'), hasLength(2));
+      expect(h.submissions, [original, newer]);
+      expect(h.calls('readComposerReceipt'), [
+        (original.target, original.operationId),
+      ]);
+      final originalMessages = owner.state.content
+          .whereType<AcpConversationMessageItem>()
+          .where((item) => item.operationId == original.operationId);
+      expect(originalMessages.single.run, originalRun);
+    },
+  );
+
+  test(
     'two unknown ACP prompts do not permit redispatch of the first',
     () async {
       final h = _Harness();
@@ -1314,30 +1391,60 @@ void main() {
     expect(composer.state.attachments.single, ref);
   });
 
-  test(
-    'known prompt rejection keeps attachments and permits an explicit retry',
-    () async {
-      final h = _Harness();
-      await h.open();
-      final composer = await h.composer();
-      await composer.addRemoteAttachment('https://example.test/data.bin');
-      h.port.commandError = AcpBusinessFailureView(
-        kind: AcpBusinessFailureKindView.invalidOption,
-        message: 'rejected',
-      );
-      await composer.submit();
-      expect(
-        composer.state.attachments.single.source,
-        isA<RemoteUrlAttachmentSource>(),
-      );
-      expect(h.transport.attachmentRpcCalls, 0);
-      h.port.commandError = null;
-      await composer.submit();
-      expect(h.submissions, hasLength(2));
-      expect(composer.state.attachments, isEmpty);
-      expect(h.transport.attachmentRpcCalls, 0);
-    },
-  );
+  for (final duringPrepare in [true, false]) {
+    test(
+      'known ${duringPrepare ? 'preparation failure' : 'prompt rejection'} keeps attachments and permits an explicit retry',
+      () async {
+        final h = _Harness();
+        await h.open();
+        final composer = await h.composer();
+        await composer.addRemoteAttachment('https://example.test/data.bin');
+        if (duringPrepare) {
+          h.port.onPrepareComposer = (_) async {
+            throw StateError('preparation failed');
+          };
+        } else {
+          h.port.commandError = AcpBusinessFailureView(
+            kind: AcpBusinessFailureKindView.invalidOption,
+            message: 'rejected',
+          );
+        }
+        await composer.submit();
+        expect(
+          composer.state.failure,
+          isA<AcpBusinessFailureView>().having(
+            (failure) => failure.kind,
+            'kind',
+            duringPrepare
+                ? AcpBusinessFailureKindView.preparation
+                : AcpBusinessFailureKindView.invalidOption,
+          ),
+        );
+        final original =
+            h.calls('prepareComposer').single as AcpComposerRequest;
+        expect(h.submissions, hasLength(duringPrepare ? 0 : 1));
+        expect(
+          composer.state.attachments.single.source,
+          isA<RemoteUrlAttachmentSource>(),
+        );
+        expect(h.transport.attachmentRpcCalls, 0);
+        h.port.onPrepareComposer = null;
+        h.port.commandError = null;
+        await composer.submit();
+        expect(h.calls('readComposerReceipt'), isEmpty);
+        expect(h.calls('prepareComposer'), hasLength(2));
+        expect(h.submissions, hasLength(duringPrepare ? 1 : 2));
+        expect(h.submissions.last.operationId, isNot(original.operationId));
+        expect(
+          h.submissions.last.attachments.single.id,
+          original.attachments.single.id,
+        );
+        expect(composer.state.attachments, isEmpty);
+        expect(composer.state.error, isNull);
+        expect(h.transport.attachmentRpcCalls, 0);
+      },
+    );
+  }
 
   test(
     'pending and failed configuration prevent sending old configuration',

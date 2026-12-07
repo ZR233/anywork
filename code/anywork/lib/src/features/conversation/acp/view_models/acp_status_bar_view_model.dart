@@ -58,8 +58,9 @@ String? _trimOrNull(String? value) {
   AcpCompletedRunView? completed,
   String? rawStopReason,
 ) {
-  final mapped = _mapStopReason(completed);
-  if (mapped.$1 != null || mapped.$2 != null) return mapped;
+  // A structured completion can intentionally suppress an internal stop.
+  // Only a snapshot without that completion needs the peer's raw reason.
+  if (completed != null) return _mapStopReason(completed);
   final raw = _trimOrNull(rawStopReason);
   if (raw == null) return (null, null);
   return switch (raw) {

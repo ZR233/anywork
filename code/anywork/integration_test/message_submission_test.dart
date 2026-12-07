@@ -630,7 +630,7 @@ void main() {
       isA<CancelledStudioTurnState>().having(
         (state) => state.cause,
         'cause',
-        isA<InterruptedTurnCancellation>(),
+        isA<UserRequestedTurnCancellation>(),
       ),
     );
     await waitForHistoryRows(

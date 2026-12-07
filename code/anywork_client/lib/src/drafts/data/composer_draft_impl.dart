@@ -100,7 +100,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       } finally {
         _cancelledInputs.remove(id);
         if (confirmed) {
-          _acpUnknownInputs.removeWhere((key, _) => key.operationId == id);
+          _acpRetryGuards.removeWhere((key, _) => key.operationId == id);
         }
       }
     }
@@ -115,13 +115,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   Future<void>? _closing;
   DraftStamp? _unknownStamp;
   DirectoryObservation<ThreadMetadataFrame>? _metadata;
-  // The logical draft outlives physical ACP observation owners. Keep only
-  // unresolved retry guards, not prepared handles or attachment leases.
-  final _acpUnknownInputs =
-      <
-        _AcpOperationKey,
-        ({DraftStamp stamp, String text, List<String> attachmentIds})
-      >{};
+  // The logical draft outlives physical ACP observation owners. Keep guards
+  // until the matching draft is consumed, without retaining handles or leases.
+  final _acpRetryGuards = <_AcpOperationKey, _AcpRetryGuard>{};
   Future<void>? _acpPending;
   Completer<void>? _acpReadyWait;
   String? _acpPreparationId;
@@ -489,7 +485,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     String text,
     List<AttachmentRef> attachments,
   ) {
-    for (final entry in _acpUnknownInputs.entries) {
+    for (final entry in _acpRetryGuards.entries) {
       final input = entry.value;
       if (input.stamp == inputStamp ||
           (input.text == text &&
@@ -503,21 +499,22 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     return null;
   }
 
-  Future<void> _reconcileAcpInput(_AcpOperationKey key) async {
-    AcpComposerReceipt? receipt;
+  Future<bool> _confirmAcpInput(_AcpOperationKey key) async {
+    final guard = _acpRetryGuards[key]!;
+    if (guard.accepted) return true;
     try {
-      receipt = await _dependencies.acpSessions!.readComposerReceipt(
+      final receipt = await _dependencies.acpSessions!.readComposerReceipt(
         key.target,
         key.operationId,
       );
+      // The session client verifies the receipt's operation and instance.
+      // Record that fact even if an edit overtook this read.
+      if (receipt != null) guard.accepted = true;
     } catch (_) {
       // An expired receipt or an unreachable original instance is not evidence
       // that a new attempt is safe. Keep its guard.
     }
-    if (receipt == null) {
-      throw StateError('The previous ACP submission outcome is unknown');
-    }
-    _acpUnknownInputs.remove(key);
+    return guard.accepted;
   }
 
   Future<AcpConversationSession> _recoverAcp(
@@ -638,15 +635,19 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       final original = _matchingAcpInput(frozenStamp, text, attachments);
       if (original != null) {
         // Read the original operation only; never prepare or submit this retry.
-        await _reconcileAcpInput(original);
+        final confirmed = await _confirmAcpInput(original);
         if (_closed || _generation != generation || stamp != frozenStamp)
           return;
+        if (!confirmed) {
+          throw StateError('The previous ACP submission outcome is unknown');
+        }
         operationId = OperationId(original.operationId);
         _dependencies.attachments.retainFrozen(
           operationId: operationId,
           binding: binding,
           attachmentIds: attachments.map((item) => item.id),
         );
+        _acpRetryGuards.remove(original);
       } else {
         operationId = OperationId(newPromptInputId());
         _acpPreparationId = operationId.value;
@@ -712,7 +713,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
               _cancelledInputs.contains(operationId?.value));
       if (dispatchedTarget != null && error is! AcpBusinessFailureView) {
         final key = (target: dispatchedTarget, operationId: operationId!.value);
-        _acpUnknownInputs[key] = (
+        _acpRetryGuards[key] = _AcpRetryGuard(
           stamp: frozenStamp,
           text: text,
           attachmentIds: List.unmodifiable(attachments.map((item) => item.id)),
@@ -1129,7 +1130,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     }
 
     await waitFor(_pendingByStamp.values);
-    _acpUnknownInputs.clear();
+    _acpRetryGuards.clear();
     await waitFor(_retryByInput.values);
     await waitFor(_removeTasks.values);
     await waitFor(_presentationTasks.values);
@@ -1188,6 +1189,19 @@ final class FrozenComposerSubmission {
 }
 
 typedef _AcpOperationKey = ({AcpSessionTargetView target, String operationId});
+
+final class _AcpRetryGuard {
+  _AcpRetryGuard({
+    required this.stamp,
+    required this.text,
+    required this.attachmentIds,
+  });
+
+  final DraftStamp stamp;
+  final String text;
+  final List<String> attachmentIds;
+  bool accepted = false;
+}
 
 bool _sameIds(List<AttachmentRef> left, List<AttachmentRef> right) {
   if (left.length != right.length) return false;
