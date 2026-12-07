@@ -274,7 +274,18 @@ async fn prepared_admission_reserves_capacity_but_cannot_delay_physical_shutdown
             second,
             "thread",
             "pid:second",
-            request("must not start".into(), false),
+            CommandStartRequest {
+                command: "must not start".into(),
+                interactive: false,
+                cwd: None,
+                timeout: None,
+                max_output_bytes: 65536,
+                session_id: "proc-unit".into(),
+                tool_id: "proc-unit".into(),
+                call_id: "proc-unit".into(),
+                cancellation_token: None,
+                output_observer: None,
+            },
             None,
         )
         .await
