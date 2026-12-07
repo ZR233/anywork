@@ -1108,6 +1108,23 @@ AgentDirectoryState _agentDirectoryFromFrb(
 RecoveryStateSnapshot _recoveryStateFromFrb(
   frb.BridgeRecoveryStateSnapshot snapshot,
 ) {
+  // Validate the immutable revision before the shared state mappers narrow it.
+  // The label identifies this legacy payload in protocol diagnostics only.
+  final revision = switch (snapshot) {
+    frb.BridgeRecoveryStateSnapshot_Uninitialized(:final field0) =>
+      field0.revision,
+    frb.BridgeRecoveryStateSnapshot_Loading(:final field0) => field0.revision,
+    frb.BridgeRecoveryStateSnapshot_Ready(:final resource) => resource.revision,
+    frb.BridgeRecoveryStateSnapshot_Refreshing(:final resource) =>
+      resource.revision,
+    frb.BridgeRecoveryStateSnapshot_Stale(:final resource) => resource.revision,
+    frb.BridgeRecoveryStateSnapshot_Degraded(:final resource) =>
+      resource.revision,
+    frb.BridgeRecoveryStateSnapshot_Failed(:final field0) => field0.revision,
+    frb.BridgeRecoveryStateSnapshot_Stopped(:final field0) => field0.revision,
+  };
+  exactObservationRevision('RecoveryStateSnapshot', revision);
+
   List<StudioRecoveryIssue> convert(frb.BridgeRecoveryStateData data) =>
       data.issues.map(_recoveryIssueFromFrb).toList();
   return RecoveryStateSnapshot.fromState(

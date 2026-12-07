@@ -8,6 +8,7 @@
 pl-studio-bridge / pl-studio-server / pl-studio-cli → pl-studio-runtime
 pl-studio-runtime → any-agent / pl-model / pl-acp / pl-tool / pl-protocol
 pl-studio-runtime → pl-studio-update / pl-studio-statistics / pl-lifecycle
+pl-studio-runtime → pl-bus / pl-observation
 pl-observation → pl-bus / pl-lifecycle
 pl-studio-bridge → pl-studio-update / pl-studio-statistics / pl-lifecycle
 pl-studio-server / pl-studio-cli → pl-studio-update

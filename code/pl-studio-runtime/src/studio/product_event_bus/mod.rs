@@ -18,6 +18,7 @@ use std::sync::{
 };
 
 use crate::ObservedResource;
+use pl_bus::{Signal, Subscription};
 use tokio::sync::Mutex;
 
 use crate::{StudioProductEventEnvelope, StudioProductEventKind, StudioProductTopic};
@@ -27,7 +28,6 @@ use super::ids::unix_seconds;
 use super::storage::write_behind::ThreadWriteBehindWriter;
 pub(in crate::studio) use thread_directory::NativeAgentObservation;
 pub(crate) use thread_directory::ThreadMetadataSignal;
-pub(crate) use topics::ProductTopicSignal;
 use topics::TopicChannels;
 pub use topics::{ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError};
 pub(in crate::studio) use topics::{TopicLease, TopicMap};
@@ -112,8 +112,20 @@ impl ProductEventBus {
     }
 
     /// Registers before the caller reads a baseline. Only source changes are retained, not frames.
-    pub(crate) fn subscribe_topic_signal(&self, topic: &StudioProductTopic) -> ProductTopicSignal {
-        TopicChannels::subscribe_signal(&self.topics, topic)
+    ///
+    /// 返回的订阅只持有弱引用：最后一个 `ProductEventBus` 句柄释放后唤醒源随之结束。
+    /// 登记被已关闭的通知总线拒绝时返回类型化错误，不静默退化成无唤醒的观察。
+    pub(crate) fn subscribe_topic_signal(
+        &self,
+        topic: &StudioProductTopic,
+    ) -> Result<Subscription<(), Signal>, crate::StudioError> {
+        TopicChannels::subscribe_signal(&self.topics, topic).map_err(|_| {
+            crate::StudioError::new(
+                crate::StudioErrorCode::RuntimeStopped,
+                "Product topic signal bus is closed",
+                false,
+            )
+        })
     }
     pub(in crate::studio) fn new(store: StudioStore, writer: ThreadWriteBehindWriter) -> Self {
         // The catalog is already loaded. Register every persisted direct child before any

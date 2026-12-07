@@ -5,6 +5,7 @@ mod cli;
 mod cli_bundle;
 mod client;
 mod flutter;
+mod generated_file;
 mod host_mcp;
 mod module_tree;
 mod release;

@@ -31,7 +31,7 @@ async fn acp_root_activity_changes_filtered_membership_without_persisting_status
         query(&events, &running, None, 1)?.rows[0].thread_id,
         "native"
     );
-    let mut signal = events.subscribe_topic_signal(&crate::StudioProductTopic::ThreadDirectory);
+    let mut signal = events.subscribe_topic_signal(&crate::StudioProductTopic::ThreadDirectory)?;
     let (_, agent) = events.directory_facts("acp").context("ACP member")?;
     let activity = events
         .attach_acp_activity(&agent, 1)
@@ -129,7 +129,7 @@ async fn off_window_metadata_and_project_changes_recompute_membership_order_and_
         limit: 12,
     };
     let mut directory_signal =
-        events.subscribe_topic_signal(&crate::StudioProductTopic::ThreadDirectory);
+        events.subscribe_topic_signal(&crate::StudioProductTopic::ThreadDirectory)?;
     directory_signal.mark_current();
     assert!(
         events

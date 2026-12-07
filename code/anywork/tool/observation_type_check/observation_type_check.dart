@@ -19,6 +19,8 @@ import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:analyzer/diagnostic/diagnostic.dart';
+import 'package:analyzer/file_system/overlay_file_system.dart';
+import 'package:analyzer/file_system/physical_file_system.dart';
 
 import 'manifest.dart';
 import 'type_rules.dart';
@@ -129,6 +131,7 @@ final class ValidationReport {
     this.problems = const [],
     this.workspaceDir,
     this.sessionId,
+    this.finalUnit,
   });
 
   final ValidationStatus status;
@@ -138,6 +141,7 @@ final class ValidationReport {
   final List<ManifestProblem> problems;
   final String? workspaceDir;
   final int? sessionId;
+  final Map<String, Object?>? finalUnit;
 
   bool get isOk => status == ValidationStatus.ok;
 
@@ -145,6 +149,7 @@ final class ValidationReport {
     'status': status.name,
     if (workspaceDir != null) 'workspaceDir': workspaceDir,
     if (sessionId != null) 'sessionId': sessionId,
+    if (finalUnit != null) 'finalUnit': finalUnit,
     'entries': [for (final entry in entries) entry.toJson()],
     'conflicts': [for (final conflict in conflicts) conflict.toJson()],
     'diagnostics': [for (final diagnostic in diagnostics) diagnostic.toJson()],
@@ -172,6 +177,8 @@ Future<ValidationReport> validateObservationTypes({
   required String workspaceDir,
   String? sdkPath,
   bool keepWorkspace = false,
+  String? verifySource,
+  String? verifyPath,
 }) async {
   final Manifest manifest;
   try {
@@ -200,9 +207,23 @@ Future<ValidationReport> validateObservationTypes({
     File(aggregatePath)
         .writeAsStringSync(_aggregateSource(manifest.entries.length));
 
+    final overlay = OverlayResourceProvider(PhysicalResourceProvider.INSTANCE);
+    // Overlay the real output URI before the only AnalysisSession is created.
+    // Never stage a candidate on top of the existing generated file.
+    if (verifySource != null) {
+      if (verifyPath == null) {
+        throw ArgumentError('verifyPath is required with verifySource');
+      }
+      overlay.setOverlay(
+        verifyPath,
+        content: verifySource,
+        modificationStamp: 1,
+      );
+    }
     collection = AnalysisContextCollection(
       includedPaths: [clientRoot],
       sdkPath: sdk,
+      resourceProvider: overlay,
     );
     // One session for the whole pass; every library below is resolved through it.
     final session = collection.contextFor(aggregatePath).currentSession;
@@ -358,11 +379,50 @@ Future<ValidationReport> validateObservationTypes({
       }
     }
 
+    Map<String, Object?>? finalUnit;
+    if (verifySource != null && verifyPath != null) {
+      final library = await session.getResolvedLibrary(verifyPath);
+      final finalDiagnostics = <AnalysisDiagnostic>[];
+      if (library is ResolvedLibraryResult) {
+        for (final unit in library.units) {
+          for (final diagnostic in unit.diagnostics) {
+            finalDiagnostics.add(
+              AnalysisDiagnostic(
+                path: unit.path,
+                severity: diagnostic.severity.name,
+                code: diagnostic.diagnosticCode.lowerCaseName,
+                offset: diagnostic.offset,
+                message: diagnostic.message,
+              ),
+            );
+          }
+        }
+      } else {
+        finalDiagnostics.add(
+          AnalysisDiagnostic(
+            path: verifyPath,
+            severity: 'error',
+            code: 'finalUnitNotResolved',
+            offset: 0,
+            message:
+                'candidate library did not resolve: ${library.runtimeType}',
+          ),
+        );
+      }
+      diagnostics.addAll(finalDiagnostics);
+      finalUnit = {
+        'path': verifyPath,
+        'ok': finalDiagnostics.isEmpty,
+        'diagnostics': [for (final d in finalDiagnostics) d.toJson()],
+      };
+    }
     final ValidationStatus status;
     if (sawRejected) {
       status = ValidationStatus.rejected;
     } else if (conflicts.isNotEmpty) {
       status = ValidationStatus.conflicts;
+    } else if (finalUnit?['ok'] == false) {
+      status = ValidationStatus.rejected;
     } else {
       status = ValidationStatus.ok;
     }
@@ -372,6 +432,8 @@ Future<ValidationReport> validateObservationTypes({
       conflicts: conflicts,
       workspaceDir: workspaceDir,
       sessionId: sessionId,
+      finalUnit: finalUnit,
+      diagnostics: diagnostics,
     );
   } finally {
     await collection?.dispose();
@@ -389,6 +451,8 @@ Future<ValidationReport> validateObservationTypesJson({
   required String workspaceDir,
   String? sdkPath,
   bool keepWorkspace = false,
+  String? verifySource,
+  String? verifyPath,
 }) async {
   Object? decoded;
   try {
@@ -408,6 +472,8 @@ Future<ValidationReport> validateObservationTypesJson({
     workspaceDir: workspaceDir,
     sdkPath: sdkPath,
     keepWorkspace: keepWorkspace,
+    verifySource: verifySource,
+    verifyPath: verifyPath,
   );
 }
 

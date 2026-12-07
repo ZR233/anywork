@@ -1,5 +1,5 @@
-//! Per-agent statistics read model: one DTO per `pl_studio_statistics` contract type, with the
-//! same fields and camelCase wire names. The bridge never recomputes a rate, total or cost.
+//! Bridge DTOs for per-agent statistics and the owner's narrow output-speed projection.
+//! DTOs that use Serde use camelCase wire names. The bridge never recomputes a rate, total or cost.
 
 use crate::api::studio::types::cost::{
     BridgeAcpPromptCostScope, BridgeCostSummary, BridgeUsageCosts,
@@ -23,6 +23,22 @@ pub enum BridgeStatisticsEvidence {
     Measured,
     Estimated,
     Unknown,
+}
+
+/// Where the statistics owner obtained the observed output speed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BridgeTokenSpeedSource {
+    Live,
+    LastCompleted,
+    Unavailable,
+}
+
+/// The owner's narrow output-speed value. Identity and stamps belong to the frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BridgeTokenSpeedSnapshot {
+    pub tokens_per_second: Option<f64>,
+    pub source: BridgeTokenSpeedSource,
+    pub evidence: Option<BridgeStatisticsEvidence>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -215,7 +215,10 @@ impl AcpAccountRuntime {
     }
 
     /// 受理一次认证操作；命令立即返回受理身份，不等待人工登录或进程退出。
-    pub(crate) fn start(&self, request: StartAcpAuthRequest) -> Result<AcpAccountAcceptance> {
+    pub(in crate::studio::runtime) fn start(
+        &self,
+        request: StartAcpAuthRequest,
+    ) -> Result<AcpAccountAcceptance> {
         ensure_operation_id(&request.operation_id)?;
         let inner = Arc::clone(&self.inner);
         let requested = request.clone();
@@ -231,7 +234,10 @@ impl AcpAccountRuntime {
     ///
     /// 已进入收束阶段（`Closing`）的操作不再接受取消：此时协议结果已确定，只等资源停止，UI 也
     /// 不再提供取消入口。
-    pub(crate) fn cancel(&self, request: CancelAcpAuthRequest) -> Result<AcpAccountAcceptance> {
+    pub(in crate::studio::runtime) fn cancel(
+        &self,
+        request: CancelAcpAuthRequest,
+    ) -> Result<AcpAccountAcceptance> {
         ensure_operation_id(&request.operation_id)?;
         ensure_operation_id(&request.target_operation_id)?;
         let mut registry = self.inner.lock();

@@ -40,6 +40,10 @@ import 'package:anywork_client/drafts_ports.dart'
         SessionDraftNeedsInput;
 import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/conversation_ports.dart';
+import 'package:anywork_client/observation_composition.dart'
+    show exactObservationRevision;
+import 'package:anywork_client/observations.dart'
+    show ObservationProtocolMismatch;
 
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/accounts_ports.dart';

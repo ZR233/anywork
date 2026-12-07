@@ -1,12 +1,12 @@
 use super::super::StudioRuntime;
-use super::super::pull_observation::{PullObservation, PullSignal, PullStep};
 use super::projection;
 use crate::StudioProductTopic;
-use crate::studio::product_event_bus::ProductTopicSignal;
 use crate::{
     AccountDomainFrame, AccountObservationTarget, ResourceStamp, StudioError, StudioErrorCode,
 };
 use anyhow::Result;
+use pl_bus::{Signal, Subscription};
+use pl_observation::{ObservationGate, PullSignal, PullStep, SignalClosed};
 use std::sync::Arc;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -21,7 +21,7 @@ struct ObservationInner {
     runtime: StudioRuntime,
     target: AccountObservationTarget,
     cancellation: CancellationToken,
-    next: PullObservation<AccountSignal, AccountMemory>,
+    next: ObservationGate<AccountSignal, AccountMemory>,
 }
 
 struct AccountMemory {
@@ -30,37 +30,31 @@ struct AccountMemory {
 }
 
 enum AccountSignal {
-    Topic(ProductTopicSignal),
+    Topic(Subscription<(), Signal>),
     Watch(watch::Receiver<()>),
     Configuration(watch::Receiver<u64>),
 }
 
 impl AccountSignal {
-    async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+    async fn changed(&mut self) -> Result<(), SignalClosed> {
         match self {
-            Self::Topic(signal) => signal.changed().await,
-            Self::Watch(signal) => signal.changed().await,
-            Self::Configuration(signal) => signal.changed().await,
+            Self::Topic(signal) => PullSignal::changed(signal).await,
+            Self::Watch(signal) => PullSignal::changed(signal).await,
+            Self::Configuration(signal) => PullSignal::changed(signal).await,
         }
     }
 
     fn mark_current(&mut self) {
         match self {
-            Self::Topic(signal) => signal.mark_current(),
-            Self::Watch(signal) => {
-                signal.borrow_and_update();
-            }
-            Self::Configuration(signal) => {
-                signal.borrow_and_update();
-            }
+            Self::Topic(signal) => PullSignal::mark_current(signal),
+            Self::Watch(signal) => PullSignal::mark_current(signal),
+            Self::Configuration(signal) => PullSignal::mark_current(signal),
         }
     }
 }
 
 impl PullSignal for AccountSignal {
-    fn changed(
-        &mut self,
-    ) -> impl std::future::Future<Output = Result<(), watch::error::RecvError>> + Send {
+    fn changed(&mut self) -> impl std::future::Future<Output = Result<(), SignalClosed>> + Send {
         AccountSignal::changed(self)
     }
 
@@ -107,7 +101,7 @@ pub(super) fn open(
                 runtime
                     .agent_facility
                     .product_events
-                    .subscribe_topic_signal(&topic),
+                    .subscribe_topic_signal(&topic)?,
             )
         }
     };
@@ -121,7 +115,7 @@ pub(super) fn open(
             runtime,
             target,
             cancellation: cancellation.clone(),
-            next: PullObservation::open(
+            next: ObservationGate::open(
                 signal,
                 AccountMemory {
                     last: None,
@@ -144,7 +138,8 @@ impl AccountObservation {
                     StudioErrorCode::Busy,
                     "An account next read is already in flight",
                     true,
-                ),
+                )
+                .into(),
                 |memory| {
                     let Some((frame, revision)) = projection::read_changed(
                         &self.inner.runtime,
@@ -175,7 +170,8 @@ impl AccountObservation {
 
     /// Waits for the actual next-read lease before releasing its original registered receiver.
     pub async fn close(&self) -> Result<()> {
-        self.inner.next.close().await
+        self.inner.next.close().await;
+        Ok(())
     }
 }
 

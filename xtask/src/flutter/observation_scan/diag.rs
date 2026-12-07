@@ -10,6 +10,8 @@ use super::ir::SourceLocation;
 pub(crate) enum DiagCode {
     RustParseError,
     ModuleResolution,
+    ModuleIo,
+    NonRegularSource,
     ModuleCycle,
     ConditionalPathAttr,
     UnsupportedMacro,
@@ -27,6 +29,7 @@ pub(crate) enum DiagCode {
     UnsupportedTypeShape,
     UndeterminedCfg,
     UndeterminedSource,
+    GenericOwnerFunction,
     AmbiguousSource,
     RedundantDelivery,
     RedundantTypeBinding,
@@ -34,6 +37,8 @@ pub(crate) enum DiagCode {
     DomainNameConflict,
     DartTypeConflict,
     MissingDartReference,
+    InvalidDartReference,
+    GeneratedOutputCollision,
 }
 
 impl DiagCode {
@@ -41,6 +46,8 @@ impl DiagCode {
         match self {
             Self::RustParseError => "rust-parse-error",
             Self::ModuleResolution => "module-resolution",
+            Self::ModuleIo => "module-io",
+            Self::NonRegularSource => "non-regular-source",
             Self::ModuleCycle => "module-cycle",
             Self::ConditionalPathAttr => "conditional-path-attr",
             Self::UnsupportedMacro => "unsupported-macro",
@@ -58,6 +65,7 @@ impl DiagCode {
             Self::UnsupportedTypeShape => "unsupported-type-shape",
             Self::UndeterminedCfg => "undetermined-cfg",
             Self::UndeterminedSource => "undetermined-source",
+            Self::GenericOwnerFunction => "generic-owner-function",
             Self::AmbiguousSource => "ambiguous-source",
             Self::RedundantDelivery => "redundant-delivery",
             Self::RedundantTypeBinding => "redundant-type-binding",
@@ -65,6 +73,8 @@ impl DiagCode {
             Self::DomainNameConflict => "domain-name-conflict",
             Self::DartTypeConflict => "dart-type-conflict",
             Self::MissingDartReference => "missing-dart-reference",
+            Self::InvalidDartReference => "invalid-dart-reference",
+            Self::GeneratedOutputCollision => "generated-output-collision",
         }
     }
 }

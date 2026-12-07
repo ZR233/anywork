@@ -19,6 +19,8 @@ use super::system;
 /// Project skills catalog 的唯一内存 owner。
 #[derive(Clone)]
 pub struct SkillCatalogRuntime {
+    /// Uninitialized exists from Owner construction, not workspace creation or first read.
+    pub(super) initialized_at: i64,
     pub(super) command_lock: Arc<Mutex<()>>,
     pub(super) states: Arc<RwLock<BTreeMap<String, WorkspaceSkills>>>,
     pub(super) events: Option<crate::ProductEventBus>,
@@ -75,7 +77,7 @@ impl SkillCatalogRuntime {
             .await
             .entry(workspace_id.to_owned())
             .or_insert_with(|| WorkspaceSkills {
-                snapshot: empty_snapshot(workspace_id),
+                snapshot: empty_snapshot(workspace_id, self.initialized_at),
                 tool_updates: None,
             })
             .tool_updates
@@ -90,9 +92,11 @@ impl SkillCatalogRuntime {
         executor: pl_remote_helper::Executor,
         search_options: pl_tool::skill::SkillSearchOptions,
     ) -> Self {
+        let initialized_at = unix_seconds();
         tracing::debug!(include_default_user_dir = search_options.include_default_user_dir, additional_dirs = ?search_options.additional_dirs, "Skill search policy");
         let (registry, provider_registrations) = local_registry(search_options.clone());
         Self {
+            initialized_at,
             command_lock: Arc::new(Mutex::new(())),
             states: Arc::new(RwLock::new(BTreeMap::new())),
             events: Some(events),
@@ -119,8 +123,10 @@ impl SkillCatalogRuntime {
 
 impl Default for SkillCatalogRuntime {
     fn default() -> Self {
+        let initialized_at = unix_seconds();
         let (registry, provider_registrations) = local_registry(Default::default());
         Self {
+            initialized_at,
             command_lock: Arc::new(Mutex::new(())),
             states: Arc::new(RwLock::new(BTreeMap::new())),
             events: None,
@@ -133,10 +139,10 @@ impl Default for SkillCatalogRuntime {
     }
 }
 
-pub(super) fn empty_snapshot(workspace_id: &str) -> SkillsStateSnapshot {
+pub(super) fn empty_snapshot(workspace_id: &str, initialized_at: i64) -> SkillsStateSnapshot {
     SkillsStateSnapshot {
         workspace_id: workspace_id.to_string(),
-        state: ObservedResource::uninitialized(unix_seconds()),
+        state: ObservedResource::uninitialized(initialized_at),
     }
 }
 
@@ -160,6 +166,38 @@ fn local_registry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn uninitialized_reads_and_tool_registration_keep_the_owner_baseline() {
+        // Independent Owners may have equal timestamps; each must keep its own baseline.
+        for mut owner in [
+            SkillCatalogRuntime::default(),
+            SkillCatalogRuntime::default(),
+        ] {
+            // Model an earlier construction without sleeping or depending on an exact wall time.
+            owner.initialized_at = owner.initialized_at.saturating_sub(60);
+            let cloned = owner.clone();
+            let expected = SkillsStateSnapshot {
+                workspace_id: "unknown".to_owned(),
+                state: ObservedResource::uninitialized(owner.initialized_at),
+            };
+
+            assert_eq!(owner.read("unknown").await, expected);
+            assert!(owner.search("unknown", "skill", 1).await.is_err());
+            assert_eq!(cloned.read("unknown").await, expected);
+            assert_eq!(owner.read("other").await.state, expected.state);
+            assert!(owner.states.read().await.is_empty());
+
+            let first = owner.subscribe_tool_catalog("unknown").await;
+            assert_eq!(*first.borrow(), 0);
+            assert_eq!(cloned.read("unknown").await, expected);
+            let second = cloned.subscribe_tool_catalog("unknown").await;
+            assert_eq!(*second.borrow(), 0);
+            assert_eq!(owner.read("unknown").await, expected);
+            assert_eq!(owner.read("other").await.state, expected.state);
+            assert_eq!(owner.states.read().await.len(), 1);
+        }
+    }
 
     #[tokio::test]
     async fn failed_required_source_never_prepares_a_turn_from_last_good_or_empty_catalog()

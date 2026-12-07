@@ -61,8 +61,8 @@ async fn session_agent_changes_only_wake_the_affected_session() -> Result<()> {
     let topic = |session_id: &str| crate::StudioProductTopic::SessionAgents {
         session_id: session_id.to_owned(),
     };
-    let mut a = events.subscribe_topic_signal(&topic("a"));
-    let mut b = events.subscribe_topic_signal(&topic("b"));
+    let mut a = events.subscribe_topic_signal(&topic("a"))?;
+    let mut b = events.subscribe_topic_signal(&topic("b"))?;
     let initial = events
         .read_session_agents("a", None)
         .expect("session baseline");
@@ -102,7 +102,7 @@ async fn signal_and_deferred_delivery_publish_no_full_collection_at_scale() -> R
         .map(|n| row(&format!("row-{n:05}"), "p1", n))
         .collect::<Vec<_>>();
     *events.thread_index.lock().unwrap() = super::index::memory_index(&rows);
-    let mut signal = events.subscribe_topic_signal(&crate::StudioProductTopic::AgentDirectory);
+    let mut signal = events.subscribe_topic_signal(&crate::StudioProductTopic::AgentDirectory)?;
     let before = events.read_agent_directory().await;
     let token = events.begin_native_observation("row-00000").unwrap();
     let sequence = events.current_sequence();

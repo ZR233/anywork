@@ -36,7 +36,8 @@
 - `entries` 是有序数组，顺序决定冲突报告与 `checkN` 编号。
 - `exportId` 必须非空且唯一；`owner` 三个字段都必填（1 基）。
 - `dart.typeExpression` 原样写入 wrapper 的 `typedef ObservedType<i> = <表达式>;`。
-  不接受换行与 `;`（防止写出语句），其余语法交给 Dart 解析器。
+  生产发布入口先用官方 analyzer 语法 API 检查完整候选，允许闭合名义类型的多行泛型写法；
+  不以字符或括号计数替代 Dart 语法解析。
 - `dart.imports[].uri` 必须是**可解析的规范 `package:` 或 `dart:` URI**，原样写入 wrapper。
   面向待生成 binding 的库不能用相对路径或 `file:`：
   - `externalImportRelative`：相对路径（含 `../`、绝对文件路径）。
@@ -113,7 +114,62 @@ final map = buildObservationBindingMap(bindings); // 重复 Type 抛 DuplicateOb
 先比较真实 `Type` 再建 Map，后项不会覆盖前项。extension type 与表示类型在运行时同 `Type`，
 即使生成期规则漏放，这里也会失败。
 
-## 已知限制
+## 已有生成文件的所有权
+
+Rust `observation_bindings` 的生成与检查共用旧文件认领边界，且 GUI 共享生成步骤之前先做只读预检。
+`cli.dart --ownership` 从 stdin 接收旧文件原文及 Rust emitter 的受控静态模板，只做语法和完整结构验证，
+不加载 SDK 语义上下文。旧类型或 import 即使已经删除，也不影响认领；旧文件不必与当前 manifest 一致。
+
+认领要求：普通文件而非符号链接、精确 provenance、完整 `CompilationUnit` 无语法错误、
+仅有生成的 class/const table/function 与白名单 import/row、动态类型切片经官方类型语法解析、
+静态模板重建后的整份字节完全相等。额外 directive、声明、注释、同一 import 行的手写代码、
+未消费 token 或任何未知/损坏内容都拒绝，拒绝不改写文件。AST 原文取 `offset/end` 切片，不用 `toSource()`。
+
+URI 和 prefix 的语法规则由 `manifest.dart` 统一维护，生产候选和旧文件认领共用。
+URI 通过标准 `Uri` 解析，同时要求原始拼写等于规范结果；空 path、空段、`.`/`..`、
+编码字符（包括编码 dot/slash/backslash 及二重编码）、authority/query/fragment 均拒绝。
+生产文件只接受 `dart:` 库名与 `package:anywork_client/` 路径；不检查旧库是否仍存在。
+保留 prefix 直接使用 Rust emitter 传入的 `RESERVED_GENERATED_NAMES`，不在 Dart 另设同名清单；
+重复 prefix、Dart 非法标识符与关键字也拒绝。
+
+新候选另在真实 Client package 的同一 `AnalysisSession` 内做 `DartType ==` 判等，
+并在真实输出 URI 上通过只读 overlay 检查完整候选的所有 analyzer 诊断。语法认领不替代这个语义门禁。
+Rust 不隐式运行 Pub；缺 package 配置直接报错。advisory lock 仅协调项目发布者，不排斥编辑器，
+也不作为覆盖并发修改的授权。
+
+### 发布与并发内容保留
+
+完成所有权及候选完整校验后，发布器先尝试只读无变化判断：已校验旧快照必须等于候选，
+且发布时实际可读的普通目标字节也完全相等，读取前后未观察到 metadata 漂移。
+此时返回并报告 `Unchanged`，不创建保留区、不移动文件、不 hard-link，也不替换原 inode。
+缺失、symlink/目录或读取错误不算无变化；字节不同或观察到漂移不走这个分支。
+这只说明最后读到的内容相同且本工具没有写入，不是 CAS；编辑器之后的修改原样保留，不自行还原。
+
+初次生成或真实变化时，发布器在输出文件同目录独占创建 `.文件名.publish-随机值/` 保留区，写入并 flush `candidate`，
+然后把**提交边界上实际存在的旧目录项**移动到保留区的 `previous`，在移入后核验旧指纹，
+最后使用 `hard_link(candidate, 输出路径)` no-clobber 安装；从不把候选 rename 到 live 路径。
+目标原本缺失时只做 no-clobber 安装。
+
+- 移动前发生的原子保存：实际保存的内容被移动并保留；不符原指纹则报错，不安装候选。
+- 移动后重建输出路径：安装失败，新目录项不被覆盖，旧项仍在 `previous`。
+- 编辑器持续持有旧文件并原地写入：写入继续落在 `previous` 的原 inode 上，因此成功后也不得清理它。
+- 被换成 symlink/目录等非普通项：不跟随它；若已被移动，完整保留该项并报错。
+- 目标消失、跨文件系统、hard-link 不支持、Windows sharing/permission 等错误：原错误向上传递，
+  不做 copy/delete fallback，也不做可能覆盖新文件的自动回滚。
+
+**进入保留发布流程后，成功和失败均报告保留区、`previous` 和 `candidate` 的真实路径。保留区关闭所有 Drop/自动删除，
+发布器从不 unlink 其中内容。** 移动失败时旧项仍在原处；移动成功而后续失败时，输出路径可能缺失，
+也可能已有编辑器创建的新项。请按报告位置人工核对和恢复，不盲目 rename 覆盖 live 路径。
+没有“写者已关闭旧句柄”的证据前不得删除 `previous`；本实现不提供自动清理入口。
+真实更新仍会永久增加一个保留目录及候选 inode；重复无变化不再增加。
+已有保留区不因这项优化被删除、移动或自动归档，人工恢复与清理边界不变。
+
+这是“保留并发内容”的发布，不是原子替换/CAS：目标路径在两步间可能短暂缺失；
+不声称断电耐久性，也不防御有同等权限者恶意改写父目录或私有保留区。
+实现复用现有 `tempfile` 的独占目录和 `keep` 生命周期、Rust 标准 `rename`/`hard_link`，
+没有新增依赖或另一套平台文件发布运行时。
+
+## 语义检查的已知限制
 
 - wrapper 的 typedef 占用了 `DartType.alias` 槽位，源别名（如 `DupAliasChain`）在报告里不可见；
   判等不依赖别名，`DupAliasChain == Dup` 已由自测覆盖。

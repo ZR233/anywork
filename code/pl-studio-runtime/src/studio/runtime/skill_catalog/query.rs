@@ -18,7 +18,7 @@ impl SkillCatalogRuntime {
             .await
             .get(workspace_id)
             .map(|workspace| workspace.snapshot.clone())
-            .unwrap_or_else(|| empty_snapshot(workspace_id))
+            .unwrap_or_else(|| empty_snapshot(workspace_id, self.initialized_at))
     }
 
     /// Searches the last published catalog without performing discovery.

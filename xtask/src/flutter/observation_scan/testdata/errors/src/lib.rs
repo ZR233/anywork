@@ -199,7 +199,7 @@ mod bad_value_type {
         domain: err,
         source: owner(observe),
         delivery: Latest,
-        value: Vec<BadValue>,
+        value: &BadValue,
         expose: [frb],
     }
     fn observe() -> Obs<BadValueTypeValue> {}

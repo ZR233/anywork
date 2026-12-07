@@ -13,6 +13,228 @@ pub(super) fn memory_index(rows: &[SessionDirectoryRow]) -> ThreadDirectoryIndex
 }
 
 #[test]
+fn session_cost_versions_detect_aba_without_tracking_unrelated_facts() {
+    let root = row("root", "p1", 10);
+    let other = row("other", "p1", 20);
+    let mut index = memory_index(&[root.clone(), other.clone()]);
+    let root_id = pl_protocol::SessionId::new("root").unwrap();
+    let sample =
+        |index: &ThreadDirectoryIndex| index.session_cost_directory_sample(&root_id).unwrap();
+    let initial = sample(&index);
+    let initial_generation = initial.present().unwrap().generation;
+    let mut ordinary = index.get_session("root").unwrap().clone();
+    ordinary.title = "new title".into();
+    ordinary.updated_at += 10;
+    ordinary.last_user_message_at = Some(50);
+    index.insert_session(ordinary);
+    let mut agent = index.get_agent("root").unwrap().clone();
+    agent.title = Some("member title".into());
+    agent.updated_at += 10;
+    agent.set_native_status(ThreadStatus::Running);
+    index.insert_agent(agent).unwrap();
+    let mut unrelated = index.get_session("other").unwrap().clone();
+    unrelated.archived = true;
+    index.insert_session(unrelated);
+    assert_eq!(sample(&index), initial);
+
+    let mut archived = index.get_session("root").unwrap().clone();
+    archived.archived = true;
+    index.insert_session(archived.clone());
+    let archived_generation = sample(&index).present().unwrap().generation;
+    assert!(archived_generation > initial_generation);
+    archived.archived = false;
+    index.insert_session(archived.clone());
+    let restored_generation = sample(&index).present().unwrap().generation;
+    assert!(restored_generation > archived_generation);
+    assert!(!sample(&index).present().unwrap().archived);
+
+    archived.workspace_id = "p2".into();
+    index.insert_session(archived.clone());
+    let moved_generation = sample(&index).present().unwrap().generation;
+    assert!(moved_generation > restored_generation);
+    archived.workspace_id = "p1".into();
+    index.insert_session(archived);
+    assert!(sample(&index).present().unwrap().generation > moved_generation);
+}
+
+#[test]
+fn session_cost_root_identity_and_presence_have_their_own_versions() {
+    let root = row("session", "p1", 10);
+    let mut index = memory_index(&[]);
+    let id = pl_protocol::SessionId::new("session").unwrap();
+    let sample = |index: &ThreadDirectoryIndex| index.session_cost_directory_sample(&id).unwrap();
+    index.insert_session(session_from_row(&root));
+    let absent = sample(&index);
+    assert!(absent.present().unwrap().root.is_none());
+    let mut agent = agent_from_row(&root);
+    index.insert_agent(agent.clone()).unwrap();
+    let appeared = sample(&index);
+    assert!(appeared.present().unwrap().generation > absent.present().unwrap().generation);
+    assert_eq!(
+        appeared.present().unwrap().root.as_ref().unwrap().thread_id,
+        "session"
+    );
+
+    agent.parent_agent_id = Some("parent".into());
+    index.insert_agent(agent.clone()).unwrap();
+    let disqualified = sample(&index);
+    assert!(disqualified.present().unwrap().generation > appeared.present().unwrap().generation);
+    assert_eq!(
+        disqualified
+            .present()
+            .unwrap()
+            .root
+            .as_ref()
+            .unwrap()
+            .parent_agent_id
+            .as_deref(),
+        Some("parent")
+    );
+    agent.parent_agent_id = None;
+    agent.thread_id = "new-root-thread".into();
+    index.insert_agent(agent.clone()).unwrap();
+    let replaced = sample(&index);
+    assert!(replaced.present().unwrap().generation > disqualified.present().unwrap().generation);
+    assert_eq!(
+        replaced.present().unwrap().root.as_ref().unwrap().thread_id,
+        "new-root-thread"
+    );
+
+    index.remove_agent(&agent.agent_id);
+    let removed = sample(&index);
+    assert!(removed.present().unwrap().root.is_none());
+    assert!(removed.present().unwrap().generation > replaced.present().unwrap().generation);
+    index.insert_agent(agent).unwrap();
+    let reappeared = sample(&index);
+    assert!(reappeared.present().unwrap().generation > removed.present().unwrap().generation);
+
+    let mut session = index.get_session("session").unwrap().clone();
+    session.root_agent_id = "replacement-agent".into();
+    index.insert_session(session);
+    let root_changed = sample(&index);
+    assert_eq!(
+        root_changed.present().unwrap().root_agent_id,
+        "replacement-agent"
+    );
+    assert!(root_changed.present().unwrap().root.is_none());
+    assert!(root_changed.present().unwrap().generation > reappeared.present().unwrap().generation);
+    let mut replacement = agent_from_row(&root);
+    replacement.agent_id = "replacement-agent".into();
+    replacement.thread_id = "replacement-thread".into();
+    index.insert_agent(replacement).unwrap();
+    assert!(
+        sample(&index).present().unwrap().generation > root_changed.present().unwrap().generation
+    );
+}
+
+#[test]
+fn session_cost_unknown_reads_do_not_register_and_deleted_sessions_do_not_revive() {
+    let root = row("root", "p1", 10);
+    let mut index = memory_index(std::slice::from_ref(&root));
+    let missing = pl_protocol::SessionId::new("missing").unwrap();
+    assert!(
+        index
+            .session_cost_directory_sample(&missing)
+            .unwrap()
+            .is_unknown()
+    );
+    assert_eq!(index.sessions.len(), 1);
+    assert_eq!(index.session_cost_signals.len(), 0);
+    let id = pl_protocol::SessionId::new("root").unwrap();
+    assert!(
+        index
+            .session_cost_directory_sample(&id)
+            .unwrap()
+            .present()
+            .is_some()
+    );
+    index.delete_thread("root");
+    assert!(
+        index
+            .session_cost_directory_sample(&id)
+            .unwrap()
+            .is_deleted()
+    );
+    index.insert_session(session_from_row(&root));
+    assert!(index.insert_agent(agent_from_row(&root)).is_none());
+    assert!(
+        index
+            .session_cost_directory_sample(&id)
+            .unwrap()
+            .is_deleted()
+    );
+    assert!(!index.sessions.contains_key("root"));
+}
+
+#[tokio::test]
+async fn session_cost_exhaustion_preserves_durable_mutations_and_only_wakes_its_session()
+-> Result<()> {
+    let root = row("root", "p1", 10);
+    let (_temp, events) = fixture(vec![root, row("other", "p1", 20)], vec![]).await?;
+    let id = pl_protocol::SessionId::new("root")?;
+    let other_id = pl_protocol::SessionId::new("other")?;
+    let outcome = async {
+        events
+            .thread_index
+            .lock()
+            .unwrap()
+            .sessions
+            .get_mut("root")
+            .unwrap()
+            .session_cost_generation = std::num::NonZeroU64::new(u64::MAX);
+        // Register, mark, then read: a later publication must remain pending.
+        let mut signal = events.subscribe_session_cost_directory(&id);
+        let mut other_signal = events.subscribe_session_cost_directory(&other_id);
+        signal.receiver().borrow_and_update();
+        other_signal.receiver().borrow_and_update();
+        let before = events.session_cost_directory_sample(&id)?;
+        let other_before = events.session_cost_directory_sample(&other_id)?;
+        assert_eq!(before.present().unwrap().generation.get(), u64::MAX);
+        let baseline = events
+            .thread_index
+            .lock()
+            .unwrap()
+            .get_session("root")
+            .unwrap()
+            .clone();
+        let mut archived = baseline.clone();
+        archived.archived = true;
+        events
+            .commit_session_update(baseline, archived.clone())
+            .await?;
+        assert!(signal.receiver().has_changed()?);
+        assert!(!other_signal.receiver().has_changed()?);
+        assert_eq!(
+            events.session_cost_directory_sample(&other_id)?,
+            other_before
+        );
+        let error = events.session_cost_directory_sample(&id).unwrap_err();
+        assert_eq!(error.code, crate::StudioErrorCode::Internal);
+        assert!(!error.retryable);
+        assert!(events.store.catalog().get_session("root").unwrap().archived);
+
+        let baseline = archived.clone();
+        archived.archived = false;
+        events.commit_session_update(baseline, archived).await?;
+        assert_eq!(
+            events.session_cost_directory_sample(&id).unwrap_err().code,
+            crate::StudioErrorCode::Internal
+        );
+        assert!(!events.store.catalog().get_session("root").unwrap().archived);
+        assert_eq!(
+            events.thread_index.lock().unwrap().sessions["root"].session_cost_generation,
+            None
+        );
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = events.writer.shutdown().await;
+    outcome?;
+    shutdown?;
+    Ok(())
+}
+
+#[test]
 fn reverse_membership_tracks_replacement_migration_rejection_and_root_deletion() {
     let root = row("root", "p1", 10);
     let other = row("other", "p1", 20);

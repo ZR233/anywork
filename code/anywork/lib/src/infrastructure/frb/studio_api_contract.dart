@@ -212,7 +212,14 @@ final class _FrbRawEvent<E, T> extends _FrbRawResource {
           final frame = _convert(event);
           if (frame != null && !stopping && !output.isClosed) output.add(frame);
         } catch (error, stack) {
-          if (!output.isClosed) output.addError(_studioFailure(error), stack);
+          if (!output.isClosed) {
+            output.addError(
+              error is ObservationProtocolMismatch
+                  ? error
+                  : _studioFailure(error),
+              stack,
+            );
+          }
           onFailure?.call();
         }
       },

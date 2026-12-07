@@ -16,6 +16,7 @@ use std::process::Command;
 
 mod codegen;
 mod integration;
+mod observation_bindings;
 mod observation_scan;
 mod preview;
 pub(crate) use integration::DesktopTestPreparation;
@@ -136,11 +137,26 @@ impl DesktopTarget {
 }
 
 pub(crate) fn generate_gui() -> Result<()> {
-    codegen::generate_gui()
+    let root = paths::workspace_root()?;
+    with_observation_publish_lock(&root, || {
+        // Prove the existing observation file before any shared codegen writes.
+        observation_bindings::preflight(&root)?;
+        codegen::generate_gui()?;
+        observation_bindings::generate(&root)
+    })
+}
+
+fn with_observation_publish_lock<T>(root: &Path, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _lock = crate::generated_file::lock(&root.join("target/xtask/observation-publish.lock"))?;
+    action()
 }
 
 pub(crate) fn check_gui_generated() -> Result<()> {
-    codegen::check_gui_generated()
+    let root = paths::workspace_root()?;
+    with_observation_publish_lock(&root, || {
+        observation_bindings::check(&root)?;
+        codegen::check_gui_generated()
+    })
 }
 
 pub(crate) fn scan_observations() -> Result<()> {
@@ -172,7 +188,10 @@ pub(crate) fn verify_gui() -> Result<()> {
     let workspace_root = paths::workspace_root()?;
     let app_dir = paths::studio_app_dir(&workspace_root);
     print_context(&workspace_root, &app_dir);
-    codegen::check_gui_generated_sources(&workspace_root, &app_dir)?;
+    with_observation_publish_lock(&workspace_root, || {
+        observation_bindings::check(&workspace_root)?;
+        codegen::check_gui_generated_sources(&workspace_root, &app_dir)
+    })?;
     run_tool(
         "flutter",
         &[
@@ -748,7 +767,10 @@ pub(crate) fn build_gui(options: BuildGuiOptions) -> Result<()> {
     ensure_desktop_build_environment(target)?;
     ensure_flutter_dependencies_for_build(&workspace_root, &app_dir)?;
     if options.check_generated {
-        codegen::check_gui_generated_sources_for_build(&workspace_root, &app_dir)?;
+        with_observation_publish_lock(&workspace_root, || {
+            observation_bindings::check(&workspace_root)?;
+            codegen::check_gui_generated_sources_for_build(&workspace_root, &app_dir)
+        })?;
     }
     let version_define = format!("--dart-define=ANYWORK_VERSION={app_version}");
     let demo_mode = if options.demo {

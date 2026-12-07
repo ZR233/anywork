@@ -59,7 +59,8 @@ async fn lagged_frames_release_versions_and_retained_frames_keep_their_exact_cut
     }
     assert!(events.agent_history.versions.lock().unwrap().is_empty());
     drop(values);
-    assert_eq!(events.topic_registration_counts(), (0, 0));
+    assert_eq!(events.topic_value_channel_count(), 0);
+    assert!(!events.topic_signal_registered(&crate::StudioProductTopic::AgentDirectory));
     events.writer.shutdown().await?;
     Ok(())
 }
@@ -218,7 +219,8 @@ async fn last_unread_subscriber_drop_reclaims_all_reverse_material() -> Result<(
     assert_eq!(events.agent_history.versions.lock().unwrap().len(), 8);
     drop(second);
     assert!(events.agent_history.versions.lock().unwrap().is_empty());
-    assert_eq!(events.topic_registration_counts(), (0, 0));
+    assert_eq!(events.topic_value_channel_count(), 0);
+    assert!(!events.topic_signal_registered(&crate::StudioProductTopic::AgentDirectory));
     events.writer.shutdown().await?;
     Ok(())
 }

@@ -9,9 +9,11 @@
 //! registry for the observation code generator.
 //!
 //! Contract highlights:
-//! * only `cfg(test)` is decided; any other cfg/cfg_attr that leaves a
-//!   declaration's production activity undecided fails with its file
-//!   location instead of being silently skipped;
+//! * only supported cfg predicates are decided; an undecided production item
+//!   fails at its gate before its contents or module/include target are assumed
+//!   active. Inactive subtrees produce no semantic diagnostics;
+//!   without trusted Cargo target/feature context the production module graph
+//!   may therefore be rejected, not reported as a complete generated inventory;
 //! * the scanner never compares Dart type identities or canonicalizes names.
 //!   The real `DartType ==` comparison and the generated binding list check
 //!   belong to the later official Dart analyzer phase, fed by
@@ -19,6 +21,9 @@
 //! * restricted parsing only: owner signatures, `channel_family!`
 //!   declarations, explicit type paths and declared codecs. No arbitrary
 //!   Rust type resolution, no macro expansion, no runtime reflection.
+//! * every successful Registry is explicitly syntax-only/unproven. Rust
+//!   type/parameter-kind/binding/visibility proof is a separate pre-emission
+//!   obligation, not supplied by this scanner or by the Dart analyzer.
 
 mod decl;
 mod diag;
@@ -28,7 +33,7 @@ mod tests;
 mod walk;
 
 pub(crate) use diag::{DiagCode, Diagnostic};
-pub(crate) use ir::{ExportObservation, Registry};
+pub(crate) use ir::{DartBindingRecord, DartValueBinding, ExportObservation, Registry};
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -39,12 +44,13 @@ use ir::{
     BindingOrigin, Delivery, Expose, ExternalReason, ModulePath, PathRef, SourceBinding, SourceRef,
     TypeRef,
 };
-use walk::{ModuleInventory, PendingExport, Walked};
+use walk::{ModuleInventory, OwnerExtractionError, PendingExport, Walked};
 
 /// Scans the crate rooted at `runtime_lib_rs` and returns its export
 /// registry, or every diagnostic found. Paths inside the registry keep the
 /// form of `runtime_lib_rs`, so callers should pass a stable (absolute or
-/// repo-relative) root.
+/// repo-relative) root. Success collects syntax; it does not prove Rust
+/// semantic validity or grant permission to emit production artifacts.
 pub(crate) fn scan_observations(runtime_lib_rs: &Path) -> Result<Registry, Vec<Diagnostic>> {
     let Walked {
         pending,
@@ -110,6 +116,7 @@ fn resolve_export(
         value,
         codec: spec.codec.clone(),
         frame: spec.frame.clone(),
+        dart: spec.dart.clone(),
         location: pending.location.clone(),
     })
 }
@@ -163,7 +170,19 @@ fn resolve_owner(
                                 value,
                             ))
                         }
-                        Err(reason) => match explicit() {
+                        Err(OwnerExtractionError::GenericFunction) => {
+                            diagnostics.push(Diagnostic::new(
+                                DiagCode::GenericOwnerFunction,
+                                format!(
+                                    "generic owner functions are not supported: `{name}` has type, \
+                                     lifetime, const or argument-position impl Trait parameters; explicit key/value bindings \
+                                     cannot make a generic function a valid owner"
+                                ),
+                                pending.location.clone(),
+                            ));
+                            None
+                        }
+                        Err(OwnerExtractionError::Signature(reason)) => match explicit() {
                             Some((key, value)) => Some((
                                 SourceBinding::OwnerFn {
                                     module: pending.module.clone(),
@@ -440,11 +459,12 @@ fn cross_validate(exports: &[ExportObservation], diagnostics: &mut Vec<Diagnosti
         }
     }
 
-    // Conservative first pass for Dart type uniqueness (#802 §6.2): two
-    // frb-exposed exports binding an identical Rust value reference are the
-    // same nominal type. Aliases and cross-package typedefs are NOT covered
-    // here; the authoritative check runs in the official Dart analyzer phase
-    // through `Registry::dart_type_conflicts`.
+    // Conservative rejection by Rust syntax only, retained until every
+    // publishable record is proven to pass the official analyzer phase.
+    // Equal syntax across different scopes can refer to different types;
+    // unequal syntax can alias the same type. This is NOT an identity check.
+    // Real Dart uniqueness requires DartType == within one AnalysisSession,
+    // fed by Registry::dart_binding_records; this prefilter cannot replace it.
     let mut first_by_value: BTreeMap<&TypeRef, &ExportObservation> = BTreeMap::new();
     for export in exports
         .iter()
@@ -456,8 +476,9 @@ fn cross_validate(exports: &[ExportObservation], diagnostics: &mut Vec<Diagnosti
                 diagnostics.push(Diagnostic::new(
                     DiagCode::DartTypeConflict,
                     format!(
-                        "Dart type uniqueness: `{}` and `{}` bind the same Rust value type \
-                         {}; aliases and typedefs are only rejected by the analyzer phase",
+                        "Dart type uniqueness conservative prefilter: `{}` and `{}` have identical \
+                         Rust value syntax {}; lexical bindings may differ across scopes; \
+                         actual Dart identity requires the analyzer phase",
                         first.id, export.id, export.value
                     ),
                     export.location.clone(),
@@ -472,10 +493,8 @@ fn cross_validate(exports: &[ExportObservation], diagnostics: &mut Vec<Diagnosti
 
 fn public_names(export: &ExportObservation) -> Vec<&str> {
     let mut names = Vec::new();
-    if let TypeRef::Path(path) = &export.value {
-        if let Some(last) = path.segments.last() {
-            names.push(last.as_str());
-        }
+    if let Some(name) = export.value.outer_name() {
+        names.push(name);
     }
     if let SourceBinding::Family { family, .. } = &export.binding {
         names.push(family.name.as_str());

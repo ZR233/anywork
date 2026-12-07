@@ -85,14 +85,29 @@ impl StudioUpdateRuntime {
     pub(crate) async fn record_installation_failure(&self, message: String) -> Result<()> {
         let mut state = self.state.write().await;
         anyhow::ensure!(
-            state.revision() == 0 && matches!(state.activity, StudioUpdateActivity::Idle(_)),
-            "installation outcome must precede updater publication"
+            matches!(state.activity, StudioUpdateActivity::Idle(_)),
+            "installation outcome must precede updater activity"
         );
-        state.installation_error = Some(StateError {
+        // Idle is the existing pre-activity state; no update transition returns to it.
+        // Keep repeated startup imports valid rather than treating revision as a phase flag.
+        let error = StateError {
             code: "installerFailed".into(),
             message,
             retryable: true,
-        });
+        };
+        if state.installation_error.as_ref() == Some(&error) {
+            return Ok(());
+        }
+        let revision = state
+            .revision()
+            .checked_add(1)
+            .context("updater revision exhausted")?;
+        if let StudioUpdateActivity::Idle(idle) = &mut state.activity {
+            idle.revision = revision;
+            idle.updated_at = unix_seconds();
+        }
+        state.installation_error = Some(error);
+        self.updates.send_replace(revision);
         Ok(())
     }
 

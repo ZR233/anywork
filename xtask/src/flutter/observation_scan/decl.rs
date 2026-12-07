@@ -3,12 +3,16 @@
 use std::collections::BTreeSet;
 
 use proc_macro2::Span;
+use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Ident, LitInt, LitStr, Token, Visibility, bracketed, parenthesized};
 
 use super::diag::{DiagCode, Diagnostic};
-use super::ir::{Delivery, Expose, FamilySummary, SourceLocation, SourceRef, TypeRef};
+use super::ir::{
+    DartValueBinding, DartValueImport, Delivery, Expose, FamilySummary, SourceLocation, SourceRef,
+    TypeApplication, TypeRef, TypeSegment,
+};
 use super::walk::Ctx;
 use syn::punctuated::Punctuated;
 
@@ -24,6 +28,7 @@ pub(super) struct ExportSpec {
     pub(super) value: Option<TypeRef>,
     pub(super) codec: Option<TypeRef>,
     pub(super) frame: Option<TypeRef>,
+    pub(super) dart: Option<DartValueBinding>,
 }
 
 /// The raw token form of an `export_observation!` body, before locations and
@@ -39,6 +44,7 @@ pub(super) struct RawExport {
     pub(super) value: Option<syn::Type>,
     pub(super) codec: Option<syn::Type>,
     pub(super) frame: Option<syn::Type>,
+    pub(super) dart: Option<RawDart>,
     /// (field name, span) of fields that appeared twice.
     pub(super) duplicates: Vec<(String, Span)>,
 }
@@ -46,6 +52,76 @@ pub(super) struct RawExport {
 pub(super) struct RawSource {
     pub(super) kind: Ident,
     pub(super) path: Option<syn::Path>,
+}
+
+/// The raw `dart: { type: "...", imports: [("uri", "prefix"), ...] }` block.
+#[derive(Default)]
+pub(super) struct RawDart {
+    pub(super) type_expression: Option<LitStr>,
+    pub(super) imports: Vec<RawDartImport>,
+}
+
+pub(super) struct RawDartImport {
+    pub(super) uri: LitStr,
+    pub(super) prefix: LitStr,
+}
+
+impl Parse for RawDartImport {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let content;
+        parenthesized!(content in input);
+        let uri: LitStr = content.parse()?;
+        content.parse::<Token![,]>()?;
+        let prefix: LitStr = content.parse()?;
+        if !content.is_empty() {
+            return Err(syn::Error::new(
+                content.span(),
+                "an import is a (uri, prefix) pair",
+            ));
+        }
+        Ok(Self { uri, prefix })
+    }
+}
+
+impl Parse for RawDart {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut raw = RawDart::default();
+        let mut fields = BTreeSet::new();
+        while !input.is_empty() {
+            // `type` is a Rust keyword, so parse any identifier here.
+            let field = Ident::parse_any(input)?;
+            if !fields.insert(field.to_string()) {
+                return Err(syn::Error::new_spanned(&field, "duplicate dart field"));
+            }
+            input.parse::<Token![:]>()?;
+            match field.to_string().as_str() {
+                "type" => raw.type_expression = Some(input.parse::<LitStr>()?),
+                "imports" => {
+                    if !input.peek(syn::token::Bracket) {
+                        return Err(syn::Error::new_spanned(
+                            &field,
+                            "`imports` must be a bracketed list of (uri, prefix) pairs",
+                        ));
+                    }
+                    let content;
+                    bracketed!(content in input);
+                    let entries: Punctuated<RawDartImport, Token![,]> =
+                        content.call(Punctuated::parse_terminated)?;
+                    raw.imports = entries.into_iter().collect();
+                }
+                other => {
+                    return Err(syn::Error::new_spanned(
+                        &field,
+                        format!("unknown `dart` field `{other}`; expected type or imports"),
+                    ));
+                }
+            }
+            if input.peek(Token![,]) {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        Ok(raw)
+    }
 }
 
 impl Parse for RawExport {
@@ -134,6 +210,22 @@ impl Parse for RawExport {
                         raw.duplicates.push(("value".into(), field.span()));
                     }
                 }
+                "dart" => {
+                    if !input.peek(syn::token::Brace) {
+                        return Err(syn::Error::new_spanned(
+                            &field,
+                            "`dart` must be a braced block: { type: \"…\", imports: [(\"…\", \"…\")] }",
+                        ));
+                    }
+                    let content;
+                    syn::braced!(content in input);
+                    let raw_dart: RawDart = content.parse()?;
+                    if raw.dart.is_none() {
+                        raw.dart = Some(raw_dart);
+                    } else {
+                        raw.duplicates.push(("dart".into(), field.span()));
+                    }
+                }
                 "codec" => {
                     let ty: syn::Type = input.parse()?;
                     if raw.codec.is_none() {
@@ -155,7 +247,7 @@ impl Parse for RawExport {
                         &field,
                         format!(
                             "unknown field `{other}`; expected id, domain, source, delivery, \
-                             expose, key, value, codec, or frame"
+                             expose, key, value, codec, frame, or dart"
                         ),
                     ));
                 }
@@ -200,7 +292,7 @@ pub(super) fn finish_export(
     {
         missing(
             &mut diagnostics,
-            invocation,
+            invocation.clone(),
             "delivery (required for owner sources)",
         );
     }
@@ -304,6 +396,14 @@ pub(super) fn finish_export(
     spec.value = finish_type(raw.value, ctx, &mut diagnostics);
     spec.codec = finish_type(raw.codec, ctx, &mut diagnostics);
     spec.frame = finish_type(raw.frame, ctx, &mut diagnostics);
+    spec.dart = finish_dart(
+        raw.dart,
+        spec.expose.as_ref(),
+        spec.id.as_deref(),
+        ctx,
+        invocation.clone(),
+        &mut diagnostics,
+    );
     for (name, span) in raw.duplicates {
         diagnostics.push(Diagnostic::new(
             DiagCode::DuplicateField,
@@ -495,12 +595,54 @@ pub(super) fn finish_family(
     })
 }
 
-/// Converts a parsed type into the restricted reference form.
+/// Collects restricted syntax only. `GenericArgument::Type(Path(COUNT))` is
+/// not proof that COUNT denotes a type rather than a const argument; syn
+/// parsing also does not establish binding, visibility or closedness.
 pub(super) fn type_ref(ty: &syn::Type) -> Result<TypeRef, String> {
     match ty {
         syn::Type::Tuple(tuple) if tuple.elems.is_empty() => Ok(TypeRef::Unit),
         syn::Type::Path(type_path) if type_path.qself.is_none() => {
-            path_ref(&type_path.path).map(TypeRef::Path)
+            let path = &type_path.path;
+            let mut segments = Vec::with_capacity(path.segments.len());
+            for segment in &path.segments {
+                let arguments = match &segment.arguments {
+                    syn::PathArguments::None => None,
+                    syn::PathArguments::AngleBracketed(arguments) => {
+                        let types = arguments
+                            .args
+                            .iter()
+                            .map(|argument| match argument {
+                                syn::GenericArgument::Type(ty) => type_ref(ty),
+                                _ => Err(
+                                    "unsupported generic argument: expected only nominal types or `()`"
+                                        .into(),
+                                ),
+                            })
+                            .collect::<Result<Vec<_>, String>>()?;
+                        Some(types)
+                    }
+                    syn::PathArguments::Parenthesized(_) => {
+                        return Err("function-style path arguments are not supported".into());
+                    }
+                };
+                segments.push(TypeSegment {
+                    identifier: segment.ident.to_string(),
+                    arguments,
+                });
+            }
+            if segments.iter().all(|segment| segment.arguments.is_none()) {
+                Ok(TypeRef::Path(super::ir::PathRef {
+                    segments: segments
+                        .into_iter()
+                        .map(|segment| segment.identifier)
+                        .collect(),
+                    leading_colon: path.leading_colon.is_some(),
+                }))
+            } else {
+                TypeApplication::new(segments, path.leading_colon.is_some())
+                    .map(TypeRef::Application)
+                    .ok_or_else(|| "a type application must carry generic arguments".into())
+            }
         }
         _ => Err("unsupported type shape: expected a named type path or `()`".into()),
     }
@@ -512,10 +654,7 @@ fn path_ref(path: &syn::Path) -> Result<super::ir::PathRef, String> {
         .iter()
         .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
     {
-        return Err(
-            "generic type arguments are not supported; reference an existing codec explicitly"
-                .into(),
-        );
+        return Err("generic arguments are not supported in source paths".into());
     }
     Ok(super::ir::PathRef {
         segments: path
@@ -572,4 +711,122 @@ fn is_snake_lower(text: &str) -> bool {
         }),
         _ => false,
     }
+}
+
+/// Validates the declared Dart value binding (#802 comment 7485046520).
+///
+/// The binding is the only source of truth for the export -> SDK DTO mapping.
+/// The SDK runtime boundary allows only `dart:` and `package:anywork_client/`
+/// imports; this is a project boundary rule, not a limitation of the Dart
+/// analyzer, which can resolve any canonical `package:`/`dart:` URI.
+fn finish_dart(
+    raw: Option<RawDart>,
+    expose: Option<&BTreeSet<Expose>>,
+    export_id: Option<&str>,
+    ctx: &Ctx<'_>,
+    invocation: SourceLocation,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<DartValueBinding> {
+    let export_id = export_id.unwrap_or("<unknown>");
+    let wants_frb = expose.is_some_and(|targets| targets.contains(&Expose::Frb));
+    let raw = raw?;
+    let span = raw
+        .type_expression
+        .as_ref()
+        .map_or(invocation.clone(), |literal| ctx.locate(literal.span()));
+    if !wants_frb {
+        diagnostics.push(Diagnostic::new(
+            DiagCode::RedundantTypeBinding,
+            format!("export `{export_id}` declares a `dart` binding but is not frb-exposed"),
+            span,
+        ));
+        return None;
+    }
+
+    let mut problems: Vec<(String, SourceLocation)> = Vec::new();
+    let type_expression = raw
+        .type_expression
+        .as_ref()
+        .map(syn::LitStr::value)
+        .unwrap_or_default();
+    if type_expression.trim().is_empty() {
+        problems.push((
+            "the Dart type expression must not be empty".to_owned(),
+            span.clone(),
+        ));
+    }
+    if raw.imports.is_empty() {
+        problems.push((
+            "at least one canonical SDK import is required".to_owned(),
+            span,
+        ));
+    }
+    let mut imports = Vec::with_capacity(raw.imports.len());
+    let mut prefixes = BTreeSet::new();
+    let mut pairs = BTreeSet::new();
+    for import in &raw.imports {
+        let uri = import.uri.value();
+        let prefix = import.prefix.value();
+        if !is_sdk_import(&uri) {
+            problems.push((
+                format!(
+                    "import `{uri}` is outside the SDK boundary; only `dart:` and \
+                     `package:anywork_client/` are allowed for a public observation type"
+                ),
+                ctx.locate(import.uri.span()),
+            ));
+        }
+        if !is_valid_prefix(&prefix) {
+            problems.push((
+                format!("prefix `{prefix}` is not a valid Dart identifier"),
+                ctx.locate(import.prefix.span()),
+            ));
+        }
+        if !prefixes.insert(prefix.clone()) {
+            problems.push((
+                format!("prefix `{prefix}` is declared twice on one export"),
+                ctx.locate(import.prefix.span()),
+            ));
+        }
+        if !pairs.insert((uri.clone(), prefix.clone())) {
+            problems.push((
+                format!("import `{uri}` as `{prefix}` is declared twice on one export"),
+                ctx.locate(import.uri.span()),
+            ));
+        }
+        imports.push(DartValueImport { uri, prefix });
+    }
+    if !problems.is_empty() {
+        for (message, span) in problems {
+            diagnostics.push(Diagnostic::new(
+                DiagCode::InvalidDartReference,
+                format!("export `{export_id}`: {message}"),
+                span,
+            ));
+        }
+        return None;
+    }
+    Some(DartValueBinding {
+        type_expression,
+        imports,
+    })
+}
+
+/// Canonical SDK imports only: `dart:` or `package:anywork_client/`.
+fn is_sdk_import(uri: &str) -> bool {
+    uri.starts_with("dart:") || uri.starts_with("package:anywork_client/")
+}
+
+fn is_valid_prefix(prefix: &str) -> bool {
+    let mut characters = prefix.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    if prefix == "_" {
+        return false;
+    }
+    (first.is_ascii_alphabetic() || first == '_' || first == '$')
+        && characters.all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '$'
+        })
 }

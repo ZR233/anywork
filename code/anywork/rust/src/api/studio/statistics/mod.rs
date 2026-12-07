@@ -6,3 +6,5 @@ pub mod feed;
 pub mod types;
 
 mod convert;
+
+pub(in crate::api::studio) use convert::{agent_key, bridge_agent_key};

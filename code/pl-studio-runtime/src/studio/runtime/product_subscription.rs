@@ -1,6 +1,7 @@
 //! typed 产品 topic 订阅：登记接收者、读取领域基线与帧交付。
 
 use anyhow::Result;
+use pl_bus::{Signal, Subscription};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -12,18 +13,18 @@ use crate::{
 
 use super::StudioRuntime;
 use super::acp_accounts::AcpAccountRuntime;
-use super::pull_observation::{PullObservation, PullSignal, PullStep};
 use super::settings_api::{
     model_catalog_snapshot, model_catalog_state, read_settings_config_state,
 };
 use super::statistics::SessionCostsObservation;
 use crate::config::ConfigRuntime;
-use crate::studio::product_event_bus::{ProductEventBus, ProductTopicSignal};
+use crate::studio::product_event_bus::ProductEventBus;
 use crate::studio::storage::calls::CallsStore;
 use crate::studio::storage::coordinator::{
     ThreadPersistenceCoordinator, ThreadPersistenceProgress,
 };
 use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
+use pl_observation::{ObservationGate, PullSignal, PullStep, SignalClosed};
 
 const BASELINE_THREAD_PAGE_LIMIT: usize = 50;
 
@@ -61,15 +62,15 @@ enum PersistenceSignalSource {
 }
 
 impl PullSignal for PersistenceSignal {
-    async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+    async fn changed(&mut self) -> Result<(), SignalClosed> {
         tokio::select! {
-            result = self.thread.changed() => result,
+            result = self.thread.changed() => result.map_err(|_| SignalClosed),
             result = async {
                 match &mut self.source {
                     PersistenceSignalSource::Health(signal) => signal.changed().await,
                     PersistenceSignalSource::Queue(signal) => signal.changed().await,
                 }
-            } => result,
+            } => result.map_err(|_| SignalClosed),
         }
     }
 
@@ -87,27 +88,25 @@ impl PullSignal for PersistenceSignal {
 }
 
 enum OwnerSignal {
-    Topic(ProductTopicSignal),
+    Topic(Subscription<(), Signal>),
     Revision(watch::Receiver<u64>),
     Persistence(PersistenceSignal),
 }
 
 impl PullSignal for OwnerSignal {
-    async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+    async fn changed(&mut self) -> Result<(), SignalClosed> {
         match self {
-            Self::Topic(signal) => signal.changed().await,
-            Self::Revision(signal) => signal.changed().await,
-            Self::Persistence(signal) => signal.changed().await,
+            Self::Topic(signal) => PullSignal::changed(signal).await,
+            Self::Revision(signal) => PullSignal::changed(signal).await,
+            Self::Persistence(signal) => PullSignal::changed(signal).await,
         }
     }
 
     fn mark_current(&mut self) {
         match self {
-            Self::Topic(signal) => signal.mark_current(),
-            Self::Revision(signal) => {
-                signal.borrow_and_update();
-            }
-            Self::Persistence(signal) => signal.mark_current(),
+            Self::Topic(signal) => PullSignal::mark_current(signal),
+            Self::Revision(signal) => PullSignal::mark_current(signal),
+            Self::Persistence(signal) => PullSignal::mark_current(signal),
         }
     }
 }
@@ -185,7 +184,7 @@ struct OwnerObservation {
     query: OwnerQuery,
     delivery: ProductEventBus,
     runtime_closed: CancellationToken,
-    pull: PullObservation<OwnerSignal, LastOwnerCut>,
+    pull: ObservationGate<OwnerSignal, LastOwnerCut>,
 }
 
 impl OwnerObservation {
@@ -194,7 +193,7 @@ impl OwnerObservation {
             biased;
             () = self.runtime_closed.cancelled() => Ok(None),
             frame = self.pull.next_async(
-                StudioError::new(StudioErrorCode::Busy, "An owner query is already in flight", true),
+                StudioError::new(StudioErrorCode::Busy, "An owner query is already in flight", true).into(),
                 |last| self.query.read(last.revision),
                 |last, state| {
                     let Some(state) = state else {
@@ -373,7 +372,7 @@ struct ConfigurationObservation {
     acp: AcpAccountRuntime,
     delivery: ProductEventBus,
     runtime_closed: CancellationToken,
-    pull: PullObservation<watch::Receiver<u64>, Option<u64>>,
+    pull: ObservationGate<watch::Receiver<u64>, Option<u64>>,
 }
 
 impl ConfigurationObservation {
@@ -390,7 +389,8 @@ impl ConfigurationObservation {
                     StudioErrorCode::Busy,
                     "A configuration topic read is already in flight",
                     true,
-                ),
+                )
+                .into(),
                 |last| {
                     let Some(baseline) = Self::read(&self.config, &self.acp, topic, *last, &[&self.runtime_closed, transport])? else {
                         return Ok(PullStep::WaitAgain);
@@ -621,7 +621,7 @@ impl StudioRuntime {
                 acp: self.acp_accounts.clone(),
                 delivery: self.agent_facility.product_events.clone(),
                 runtime_closed: self.observations.readers_cancellation(),
-                pull: PullObservation::open(signal, None, cancellation.clone()),
+                pull: ObservationGate::open(signal, None, cancellation.clone()),
             });
             let baseline = read
                 .next(&topic, &cancellation)
@@ -667,11 +667,11 @@ impl StudioRuntime {
         let owner = match &topic {
             StudioProductTopic::AgentDirectory => Some((
                 OwnerQuery::AgentDirectory(events.clone()),
-                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
+                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)?),
             )),
             StudioProductTopic::SessionAgents { session_id } => Some((
                 OwnerQuery::SessionAgents(events.clone(), session_id.clone()),
-                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
+                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)?),
             )),
             StudioProductTopic::Persistence => {
                 let writer = events.persistence_writer();
@@ -701,11 +701,11 @@ impl StudioRuntime {
             )),
             StudioProductTopic::Lsp => Some((
                 OwnerQuery::Lsp(self.external_runtimes.lsp_state.clone()),
-                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
+                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)?),
             )),
             StudioProductTopic::Skills { workspace_id } => Some((
                 OwnerQuery::Skills(self.skills.clone(), workspace_id.clone()),
-                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
+                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)?),
             )),
             StudioProductTopic::Recovery => Some((
                 OwnerQuery::Recovery(self.recovery.clone()),
@@ -713,14 +713,14 @@ impl StudioRuntime {
             )),
             StudioProductTopic::ThreadModeCatalog => Some((
                 OwnerQuery::Mode(self.config_runtime.clone()),
-                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)),
+                OwnerSignal::Topic(events.subscribe_topic_signal(&topic)?),
             )),
             StudioProductTopic::Updater => Some((
                 OwnerQuery::Updater(self.updater.clone()),
                 OwnerSignal::Revision(self.updater.subscribe()),
             )),
             StudioProductTopic::ChildInteractions { host_thread_id } => {
-                let signal = events.subscribe_topic_signal(&topic);
+                let signal = events.subscribe_topic_signal(&topic)?;
                 self.ensure_root_host(host_thread_id).await?;
                 Some((
                     OwnerQuery::ChildInteractions(events.clone(), host_thread_id.clone()),
@@ -734,7 +734,7 @@ impl StudioRuntime {
                 query,
                 delivery: events.clone(),
                 runtime_closed: self.observations.readers_cancellation(),
-                pull: PullObservation::open(signal, LastOwnerCut::default(), cancellation.clone()),
+                pull: ObservationGate::open(signal, LastOwnerCut::default(), cancellation.clone()),
             });
             let baseline = read.next(&topic).await?.ok_or_else(|| {
                 StudioError::new(
@@ -1419,9 +1419,10 @@ mod tests {
     async fn failed_or_cancelled_baseline_reclaims_its_registered_topic() -> Result<()> {
         let (_temp, events) = topic_fixture().await?;
         let topic = StudioProductTopic::ThreadDirectory;
-        let counts = events.topic_registration_counts();
+        let counts = events.topic_value_channel_count();
         let failed = StudioProductTopicSubscription::open(&events, &topic, async {
-            assert_eq!(events.topic_registration_counts(), (counts.0 + 1, counts.1));
+            assert_eq!(events.topic_value_channel_count(), counts + 1);
+            assert!(!events.topic_signal_registered(&topic));
             anyhow::bail!("baseline read failed");
         })
         .await;
@@ -1432,7 +1433,8 @@ mod tests {
                 .to_string(),
             "baseline read failed"
         );
-        assert_eq!(events.topic_registration_counts(), counts);
+        assert_eq!(events.topic_value_channel_count(), counts);
+        assert!(!events.topic_signal_registered(&topic));
 
         let (entered, mut started) = tokio::sync::oneshot::channel();
         let mut opening = Box::pin(StudioProductTopicSubscription::open(
@@ -1447,9 +1449,11 @@ mod tests {
         started
             .try_recv()
             .expect("baseline was polled only after registration");
-        assert_eq!(events.topic_registration_counts(), (counts.0 + 1, counts.1));
+        assert_eq!(events.topic_value_channel_count(), counts + 1);
+        assert!(!events.topic_signal_registered(&topic));
         drop(opening);
-        assert_eq!(events.topic_registration_counts(), counts);
+        assert_eq!(events.topic_value_channel_count(), counts);
+        assert!(!events.topic_signal_registered(&topic));
         Ok(())
     }
 
@@ -1458,7 +1462,8 @@ mod tests {
         let (_temp, events) = topic_fixture().await?;
         let topic = StudioProductTopic::ThreadDirectory;
         let mut subscription = StudioProductTopicSubscription::open(&events, &topic, async {
-            assert_eq!(events.topic_registration_counts(), (1, 0));
+            assert_eq!(events.topic_value_channel_count(), 1);
+            assert!(!events.topic_signal_registered(&topic));
             // A domain publication occurs while the baseline is being read.
             events.emit(directory_event(2));
             Ok(directory_baseline(1))

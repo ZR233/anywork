@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'observation_type_check.dart';
+import 'ownership.dart';
 import 'paths.dart';
 
 Future<void> main(List<String> args) async {
@@ -26,6 +27,20 @@ Future<void> main(List<String> args) async {
     }
   }
 
+  if (options.containsKey('ownership')) {
+    // Separate syntax-only mode: no AnalysisContextCollection and no writes.
+    final input = jsonDecode(
+      await stdin.transform(utf8.decoder).join(),
+    ) as Map<String, Object?>;
+    final report = checkOwnership(
+      source: input['source'] as String,
+      path: input['path'] as String,
+      canonical: input['canonical'] as Map<String, Object?>,
+    );
+    stdout.writeln(jsonEncode(report));
+    exitCode = report['owned'] == true ? 0 : 1;
+    return;
+  }
   final manifestPath = options['manifest'];
   if (manifestPath == null) {
     stderr.writeln(
@@ -49,6 +64,10 @@ Future<void> main(List<String> args) async {
     clientRoot: clientRoot,
     workspaceDir: workspace,
     keepWorkspace: options.containsKey('keep'),
+    verifySource: options['verify-source'] == null
+        ? null
+        : File(options['verify-source']!).readAsStringSync(),
+    verifyPath: options['verify-path'],
   );
 
   final encoded = const JsonEncoder.withIndent('  ').convert(report.toJson());

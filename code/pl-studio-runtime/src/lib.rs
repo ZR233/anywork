@@ -77,6 +77,7 @@ pub use protocol::*;
 pub use resource_store::{ResourceReference, ResourceWindow};
 pub use studio::LocationPreviewSnapshot;
 pub(crate) use studio::StudioDatabaseError;
+pub use studio::{AgentProfilesFrame, AgentProfilesObservation};
 pub use studio::{
     AgentStatisticsEvent, AgentStatisticsFeed, AttachmentRecord, AttachmentStorage,
     DisplayDownloadOutcome, DisplayDownloadRequest, DraftAcpSelection, DraftAttachment,
@@ -106,7 +107,18 @@ pub use studio::{
     UsageCoverage, UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4,
     export_sha256_hex, format_export_utc_rfc3339, validate_export_output_dir_preflight,
 };
+pub use studio::{
+    CommittedSessionCosts, SessionCostsFrame, SessionCostsSnapshot, TypedSessionCostsObservation,
+};
 pub use studio::{DraftStartRequest, DraftStartState};
+pub use studio::{McpCatalogFrame, McpCatalogObservation};
+pub use studio::{ModelCatalogFrame, ModelCatalogObservation};
+pub use studio::{
+    RecoveryStateFrame, RecoveryStateObservation, SettingsConfigFrame, SettingsConfigObservation,
+    TokenSpeed, TokenSpeedFrame, TokenSpeedObservation, TokenSpeedSource, TokenSpeedStamp,
+};
+pub use studio::{SkillsFrame, SkillsObservation};
+pub use studio::{UpdaterFrame, UpdaterObservation};
 pub use timeline::{
     ConversationEvent, ConversationFeed, LiveStatusPhase, LiveStatusSnapshot, MemberHeadKind,
     SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem, TimelinePatch,

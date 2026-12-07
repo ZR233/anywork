@@ -3,11 +3,14 @@
 use super::acp_activity::AcpActivityProjection;
 use super::*;
 use crate::{DirectoryCandidate, projected_directory_status};
+use std::num::NonZeroU64;
 use std::ops::Bound::{Excluded, Unbounded};
 
 /// 一个会话在内存目录中的完整事实：会话记录 + 其全部成员。
 pub(super) struct SessionDirectoryEntry {
     pub(super) session: SessionDirectoryRecord,
+    /// None is permanent exhaustion, not an uninitialized or reusable generation.
+    pub(super) session_cost_generation: Option<NonZeroU64>,
     pub(super) agents: BTreeMap<String, AgentDirectoryRecord>,
     /// 成员默认 Thread → 成员 ID；首版一一同字节映射。
     pub(super) agents_by_thread: HashMap<String, String>,
@@ -17,6 +20,7 @@ impl SessionDirectoryEntry {
     pub(super) fn new(session: SessionDirectoryRecord) -> Self {
         Self {
             session,
+            session_cost_generation: Some(NonZeroU64::MIN),
             agents: BTreeMap::new(),
             agents_by_thread: HashMap::new(),
         }
@@ -33,6 +37,15 @@ impl SessionDirectoryEntry {
 
     pub(super) fn root_agent(&self) -> Option<&AgentDirectoryRecord> {
         self.agents.get(&self.session.root_agent_id)
+    }
+
+    fn advance_session_cost_generation(&mut self) {
+        // Mutation publication must finish even after durable persistence has succeeded.
+        // Exhaustion invalidates only this session's reads; it never wraps or reuses a stamp.
+        self.session_cost_generation = self
+            .session_cost_generation
+            .and_then(|generation| generation.get().checked_add(1))
+            .and_then(NonZeroU64::new);
     }
 
     pub(super) fn agent_by_thread(&self, thread_id: &str) -> Option<&AgentDirectoryRecord> {
@@ -92,6 +105,48 @@ pub(super) struct AgentDirectoryChanges {
 }
 
 impl ThreadDirectoryIndex {
+    pub(super) fn session_cost_directory_sample(
+        &self,
+        session_id: &pl_protocol::SessionId,
+    ) -> std::result::Result<SessionCostDirectorySample, StudioError> {
+        if self.deleted_sessions.contains(session_id.as_str()) {
+            return Ok(SessionCostDirectorySample::Deleted);
+        }
+        let Some(entry) = self.sessions.get(session_id.as_str()) else {
+            return Ok(SessionCostDirectorySample::Unknown);
+        };
+        let generation = entry.session_cost_generation.ok_or_else(|| {
+            StudioError::new(
+                StudioErrorCode::Internal,
+                "Session cost directory generation exhausted",
+                false,
+            )
+        })?;
+        let actual_id =
+            pl_protocol::SessionId::new(entry.session.session_id.clone()).map_err(|_| {
+                StudioError::new(
+                    StudioErrorCode::Internal,
+                    "Invalid session identity in directory",
+                    false,
+                )
+            })?;
+        Ok(SessionCostDirectorySample::Present(
+            SessionCostDirectoryState {
+                session_id: actual_id,
+                workspace_id: entry.session.workspace_id.clone(),
+                archived: entry.session.archived,
+                root_agent_id: entry.session.root_agent_id.clone(),
+                root: entry.root_agent().map(|agent| SessionCostRootIdentity {
+                    session_id: agent.session_id.clone(),
+                    agent_id: agent.agent_id.clone(),
+                    thread_id: agent.thread_id.clone(),
+                    parent_agent_id: agent.parent_agent_id.clone(),
+                }),
+                generation,
+            },
+        ))
+    }
+
     pub(in crate::studio::product_event_bus) fn new(
         sessions: Vec<SessionDirectoryRecord>,
         agents: Vec<AgentDirectoryRecord>,
@@ -149,6 +204,7 @@ impl ThreadDirectoryIndex {
                 .is_none_or(|previous| {
                     previous.session.workspace_id != session.workspace_id
                         || previous.session.archived != session.archived
+                        || previous.session.root_agent_id != session.root_agent_id
                 });
         let mut changed_members = Vec::new();
         let mut previous_order = None;
@@ -179,6 +235,9 @@ impl ThreadDirectoryIndex {
                     session.session_id.clone(),
                 ),
             ));
+            if cost_eligibility_changed {
+                previous.advance_session_cost_generation();
+            }
             previous.session = session;
         } else {
             self.sessions.insert(
@@ -282,9 +341,19 @@ impl ThreadDirectoryIndex {
             .insert(agent.agent_id.clone(), agent.session_id.clone());
         let thread_id = agent.thread_id.clone();
         let session_id = agent.session_id.clone();
-        self.sessions
-            .get_mut(&agent.session_id)?
-            .insert_agent(agent);
+        let entry = self.sessions.get_mut(&session_id)?;
+        let cost_root_changed = entry.session.root_agent_id == agent.agent_id
+            && entry.root_agent().is_none_or(|previous| {
+                previous.session_id != agent.session_id
+                    || previous.agent_id != agent.agent_id
+                    || previous.thread_id != agent.thread_id
+                    || previous.parent_agent_id != agent.parent_agent_id
+            });
+        entry.insert_agent(agent);
+        if cost_root_changed {
+            entry.advance_session_cost_generation();
+            self.session_cost_signals.wake(&session_id);
+        }
         if changed {
             self.metadata_signals.wake(&thread_id);
         }
@@ -295,10 +364,15 @@ impl ThreadDirectoryIndex {
     }
 
     pub(super) fn remove_agent(&mut self, agent_id: &str) {
+        let mut removed_cost_root = None;
         if let Some(session_id) = self.agent_to_session.remove(agent_id)
             && let Some(entry) = self.sessions.get_mut(&session_id)
             && let Some(agent) = entry.agents.remove(agent_id)
         {
+            if entry.session.root_agent_id == agent.agent_id {
+                entry.advance_session_cost_generation();
+                removed_cost_root = Some(session_id.clone());
+            }
             entry.agents_by_thread.remove(&agent.thread_id);
             self.thread_to_session.remove(&agent.thread_id);
             self.acp_activity.remove(&agent.thread_id);
@@ -306,6 +380,9 @@ impl ThreadDirectoryIndex {
             if agent.parent_agent_id.is_some() {
                 self.child_membership_signals.wake(&session_id);
             }
+        }
+        if let Some(session_id) = removed_cost_root {
+            self.session_cost_signals.wake(&session_id);
         }
         self.agent_order.remove(agent_id);
         self.explicitly_closed.remove(agent_id);

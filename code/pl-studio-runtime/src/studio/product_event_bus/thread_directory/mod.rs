@@ -50,6 +50,52 @@ pub(in crate::studio) use index::NativeAgentObservation;
 pub(super) use index::ThreadDirectoryIndex;
 use index::*;
 
+/// A single-session RAM cut. Deleted has no fabricated deletion revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::studio) enum SessionCostDirectorySample {
+    Unknown,
+    Deleted,
+    Present(SessionCostDirectoryState),
+}
+
+impl SessionCostDirectorySample {
+    /// Accessors allow consumers to use the inferred return type without exporting this module.
+    pub(in crate::studio) fn present(&self) -> Option<&SessionCostDirectoryState> {
+        match self {
+            Self::Present(state) => Some(state),
+            Self::Unknown | Self::Deleted => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::studio) fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+
+    pub(in crate::studio) fn is_deleted(&self) -> bool {
+        matches!(self, Self::Deleted)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::studio) struct SessionCostDirectoryState {
+    pub(in crate::studio) session_id: pl_protocol::SessionId,
+    pub(in crate::studio) workspace_id: String,
+    pub(in crate::studio) archived: bool,
+    pub(in crate::studio) root_agent_id: String,
+    pub(in crate::studio) root: Option<SessionCostRootIdentity>,
+    pub(in crate::studio) generation: std::num::NonZeroU64,
+}
+
+/// Identity and root qualification only, never activity/status/title watermarks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::studio) struct SessionCostRootIdentity {
+    pub(in crate::studio) session_id: String,
+    pub(in crate::studio) agent_id: String,
+    pub(in crate::studio) thread_id: String,
+    pub(in crate::studio) parent_agent_id: Option<String>,
+}
+
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -482,7 +528,20 @@ impl ProductEventBus {
             .map(|(session, agent)| (session.clone(), agent.clone()))
     }
 
-    /// Session eligibility and the directory clock, independent of member metadata.
+    /// Session eligibility and its checked per-session generation, independent of activity.
+    /// Register the session signal before this read. The cut is scoped to this Owner epoch;
+    /// SQL readers must recheck it after I/O and never compare generations across Owners.
+    pub(in crate::studio) fn session_cost_directory_sample(
+        &self,
+        session_id: &pl_protocol::SessionId,
+    ) -> std::result::Result<SessionCostDirectorySample, StudioError> {
+        self.thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .session_cost_directory_sample(session_id)
+    }
+
+    /// Existing directory-clock consumer; typed sources use `session_cost_directory_sample`.
     pub(in crate::studio) fn session_cost_directory(
         &self,
         session_id: &pl_protocol::SessionId,

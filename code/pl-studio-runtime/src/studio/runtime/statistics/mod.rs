@@ -15,10 +15,12 @@
 
 mod acp;
 mod agent_projection;
+pub(crate) mod events;
 pub(crate) mod global_projection;
 mod ingress;
 mod native;
 mod session_costs;
+mod session_costs_observation;
 mod sink;
 #[cfg(test)]
 mod tests;
@@ -47,6 +49,9 @@ use crate::studio::{ProductEventBus, StudioStore};
 pub(super) use crate::studio::storage::calls::CallReadControl;
 pub(crate) use global_projection::GlobalStatisticsProjection;
 pub(super) use session_costs::SessionCostsObservation;
+pub use session_costs_observation::{
+    CommittedSessionCosts, SessionCostsFrame, SessionCostsSnapshot, TypedSessionCostsObservation,
+};
 pub(crate) use sink::StatisticsSink;
 
 use agent_projection::{
@@ -136,18 +141,7 @@ impl super::StudioRuntime {
         &self,
         agent: AgentKey,
     ) -> StudioResult<AgentStatisticsFeed> {
-        let subscription = self
-            .statistics
-            .subscribe_agent(agent.clone())
-            .await
-            .map_err(StudioError::from)?;
-        Ok(AgentStatisticsFeed {
-            inner: Arc::new(AgentStatisticsFeedInner {
-                agent,
-                subscription: tokio::sync::Mutex::new(Some(subscription)),
-                cancellation: CancellationToken::new(),
-            }),
-        })
+        self.statistics.open_agent_statistics_feed(agent).await
     }
 }
 
@@ -586,6 +580,27 @@ pub(crate) struct StatisticsService {
 }
 
 impl StatisticsService {
+    /// 打开一个 Agent 的 latest-value 只读订阅；首帧是注册时同 revision 的完整基线。
+    ///
+    /// 唯一装配入口：Runtime 与 Owner 侧观察导出都经此构造句柄，不出现第二条
+    /// 构造路径。
+    pub(crate) async fn open_agent_statistics_feed(
+        &self,
+        agent: AgentKey,
+    ) -> StudioResult<AgentStatisticsFeed> {
+        let subscription = self
+            .subscribe_agent(agent.clone())
+            .await
+            .map_err(StudioError::from)?;
+        Ok(AgentStatisticsFeed {
+            inner: Arc::new(AgentStatisticsFeedInner {
+                agent,
+                subscription: tokio::sync::Mutex::new(Some(subscription)),
+                cancellation: CancellationToken::new(),
+            }),
+        })
+    }
+
     #[cfg(test)]
     pub(in crate::studio::runtime) fn set_thread_read_control(
         &self,

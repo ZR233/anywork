@@ -59,16 +59,77 @@ impl fmt::Display for SourceLocation {
     }
 }
 
-/// A restricted type reference: a nominal path, or `()` for global keys.
+/// Restricted, semantically unproven Rust syntax, not a resolved Rust or Dart
+/// type identity. A path-shaped argument such as `COUNT` may resolve to a const;
+/// syn alone cannot decide parameter kind, existence, visibility, closedness
+/// or associated-projection semantics.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum TypeRef {
     Unit,
     Path(PathRef),
+    Application(TypeApplication),
 }
 
-/// A named type path as written in the declaration. Generic arguments are
-/// rejected by the parser; complex types must bind an existing codec
-/// explicitly.
+/// A nominal path with at least one segment carrying angle-bracketed type
+/// arguments. Argument-free paths have only the `TypeRef::Path` representation.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TypeApplication {
+    segments: Vec<TypeSegment>,
+    leading_colon: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TypeSegment {
+    pub(super) identifier: String,
+    /// `None` is a bare segment; `Some([])` preserves explicit empty `<>`.
+    pub(super) arguments: Option<Vec<TypeRef>>,
+}
+
+impl TypeApplication {
+    pub(super) fn new(segments: Vec<TypeSegment>, leading_colon: bool) -> Option<Self> {
+        segments
+            .iter()
+            .any(|segment| segment.arguments.is_some())
+            .then_some(Self {
+                segments,
+                leading_colon,
+            })
+    }
+}
+
+impl TypeRef {
+    /// The outer nominal name only, without raw-identifier escaping. Type
+    /// arguments are dependencies, not additional public export names.
+    pub(super) fn outer_name(&self) -> Option<&str> {
+        let name = match self {
+            Self::Unit => return None,
+            Self::Path(path) => path.segments.last()?.as_str(),
+            Self::Application(application) => application.segments.last()?.identifier.as_str(),
+        };
+        Some(name.strip_prefix("r#").unwrap_or(name))
+    }
+
+    /// Preorder syntax dependencies, including this node and unit arguments,
+    /// in segment/argument order. This does not resolve any lexical binding
+    /// or establish public visibility or Rust/Dart type identity.
+    pub(crate) fn dependencies(&self) -> impl Iterator<Item = &Self> {
+        let mut pending = vec![self];
+        std::iter::from_fn(move || {
+            let reference = pending.pop()?;
+            if let Self::Application(application) = reference {
+                for segment in application.segments.iter().rev() {
+                    if let Some(arguments) = &segment.arguments {
+                        pending.extend(arguments.iter().rev());
+                    }
+                }
+            }
+            Some(reference)
+        })
+    }
+}
+
+/// An argument-free path. Source paths remain restricted to this form;
+/// type applications never pass through source resolution.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PathRef {
     pub(crate) segments: Vec<String>,
@@ -95,7 +156,33 @@ impl fmt::Display for TypeRef {
         match self {
             Self::Unit => write!(f, "()"),
             Self::Path(path) => write!(f, "{path}"),
+            Self::Application(application) => write!(f, "{application}"),
         }
+    }
+}
+
+impl fmt::Display for TypeApplication {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.leading_colon {
+            write!(f, "::")?;
+        }
+        for (index, segment) in self.segments.iter().enumerate() {
+            if index != 0 {
+                write!(f, "::")?;
+            }
+            write!(f, "{}", segment.identifier)?;
+            if let Some(arguments) = &segment.arguments {
+                write!(f, "<")?;
+                for (index, argument) in arguments.iter().enumerate() {
+                    if index != 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{argument}")?;
+                }
+                write!(f, ">")?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -194,6 +281,33 @@ impl Expose {
     }
 }
 
+/// The explicit Dart value binding declared on an export: the only source of
+/// truth for the export -> SDK DTO mapping (#802 comment 7485046520).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DartValueBinding {
+    pub(crate) type_expression: String,
+    pub(crate) imports: Vec<DartValueImport>,
+}
+
+/// One canonical SDK import with the prefix the generated file uses.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DartValueImport {
+    pub(crate) uri: String,
+    pub(crate) prefix: String,
+}
+
+impl fmt::Display for DartValueBinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let imports = self
+            .imports
+            .iter()
+            .map(|import| format!("{} as {}", import.uri, import.prefix))
+            .collect::<Vec<_>>()
+            .join(", ");
+        write!(f, "{} from [{}]", self.type_expression, imports)
+    }
+}
+
 /// Everything known about one explicit observation export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExportObservation {
@@ -211,6 +325,7 @@ pub(crate) struct ExportObservation {
     pub(crate) codec: Option<TypeRef>,
     /// Explicit frame binding for complex sources, when declared.
     pub(crate) frame: Option<TypeRef>,
+    pub(crate) dart: Option<DartValueBinding>,
     pub(crate) location: SourceLocation,
 }
 
@@ -313,16 +428,41 @@ pub(crate) struct FamilySummary {
     pub(crate) broadcast_capacity: Option<u64>,
 }
 
-/// All known exports, sorted by stable id.
+/// Rust semantic proof state of this source-only scan. No verified variant is
+/// available: only a trusted Rust validation boundary could introduce one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RustTypeValidation {
+    SyntaxOnlyUnproven,
+}
+
+impl fmt::Display for RustTypeValidation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SyntaxOnlyUnproven => write!(f, "syntax-only-unproven"),
+        }
+    }
+}
+
+/// Syntactically collected exports, sorted by stable id. Successful scanning
+/// does not authorize production emission: Rust types, generic parameter
+/// kinds, bindings and visibility remain unproven for every exposure target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registry {
     exports: Vec<ExportObservation>,
+    rust_type_validation: RustTypeValidation,
 }
 
 impl Registry {
     pub(crate) fn new(mut exports: Vec<ExportObservation>) -> Self {
         exports.sort_by(|left, right| left.id.cmp(&right.id));
-        Self { exports }
+        Self {
+            exports,
+            rust_type_validation: RustTypeValidation::SyntaxOnlyUnproven,
+        }
+    }
+
+    pub(crate) fn rust_type_validation(&self) -> RustTypeValidation {
+        self.rust_type_validation
     }
 
     pub(crate) fn exports(&self) -> &[ExportObservation] {
@@ -350,7 +490,7 @@ impl Registry {
             writeln!(
                 out,
                 "{} domain={} delivery={} expose=[{}] key={} value={} codec={} frame={} \
-                 source={} binding={} at {}",
+                 source={} binding={} rust-validation={} at {}",
                 export.id,
                 export.domain,
                 export.delivery,
@@ -361,6 +501,7 @@ impl Registry {
                 frame,
                 export.source,
                 export.binding,
+                self.rust_type_validation(),
                 export.location
             )
             .expect("formatting into a String cannot fail");
@@ -373,14 +514,17 @@ impl Registry {
     /// in the `anywork_client` package context, compares real `DartType ==`
     /// within one aggregation unit or session, and checks the generated
     /// binding list for real Dart type uniqueness. The scanner never compares
-    /// identities or canonicalizes names itself; it guarantees each record is
-    /// precise and resolvable, and reports diagnostics when it cannot be.
+    /// identities or canonicalizes names itself. Rust references remain
+    /// semantically unproven syntax and declaration scope only. The Dart
+    /// analyzer validates the explicit Dart binding, not Rust semantics;
+    /// Rust validation requires a separate trusted proof before emission.
     pub(crate) fn dart_binding_records(&self) -> Vec<DartBindingRecord> {
         self.exports
             .iter()
             .filter(|export| export.expose.contains(&Expose::Frb))
             .map(|export| DartBindingRecord {
                 export_id: export.id.clone(),
+                dart: export.dart.clone(),
                 rust_key: export.key.clone(),
                 rust_value: export.value.clone(),
                 declaring_module: export.location.module.clone(),
@@ -392,13 +536,15 @@ impl Registry {
 
 /// One frb-exposed binding record handed to the official Dart analyzer phase.
 /// The key and value references are exactly as written at the declaration
-/// site; unqualified segments resolve in `declaring_module`, qualified
-/// segments start with the owning crate, and together they carry the imports
-/// the analyzer needs. The first version binds concrete nominal
-/// class/enum/sealed DTOs (plus closed generics and their aliases); anything
-/// the analyzer cannot represent is rejected there, never silently skipped.
+/// site, with `declaring_module` retaining their Rust lexical context. Neither
+/// qualified nor unqualified syntax proves a resolved binding. The explicit
+/// `dart` binding supplies the SDK imports and type expression to the analyzer.
+/// Rust types, generic parameter kinds, bindings, visibility and closedness
+/// are unproven; the Dart analyzer cannot supply that Rust proof. The later
+/// Dart gate independently checks supported DTOs and their actual identities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DartBindingRecord {
+    pub(crate) dart: Option<DartValueBinding>,
     pub(crate) export_id: String,
     /// The key type reference; `()` marks a global observation.
     pub(crate) rust_key: TypeRef,

@@ -75,20 +75,18 @@ async fn run_writer(
                 }
                 if completed > 0 {
                     retries = 0;
-                    clear_last_error(&shared);
-                    shared.update_agent_commits(changed_agents.iter(), revision);
-                    for (index, failure) in failures {
-                        fail_entry(&shared, &pending[index], &failure);
-                    }
                     let ticket = pending[completed - 1].ticket;
                     // No receipt may outrun the commit of the outer transaction.
-                    advance_processed(&shared, ticket);
-                    shared.wake_cost_sessions(
-                        pending
+                    finish_processed(
+                        &shared,
+                        ticket,
+                        pending.iter().take(completed),
+                        changed_agents.iter(),
+                        revision,
+                        true,
+                        failures
                             .iter()
-                            .take(completed)
-                            .filter_map(|entry| entry.mutation.cost_session())
-                            .collect::<BTreeSet<_>>(),
+                            .map(|(index, failure)| (&pending[*index], failure.as_str())),
                     );
                     pending.drain(..completed);
                 }
@@ -100,23 +98,24 @@ async fn run_writer(
             clear_reservation(&shared);
             continue;
         };
-        record_last_error(&shared, failure.message.clone());
         if !failure.retryable || shared.stopping.load(Ordering::Acquire) {
-            for entry in &pending {
-                fail_entry(&shared, entry, &failure.message);
-            }
             clear_reservation(&shared);
             if let Some(last) = pending.back() {
-                advance_processed(&shared, last.ticket);
-                shared.wake_cost_sessions(
+                finish_processed(
+                    &shared,
+                    last.ticket,
+                    pending.iter(),
+                    std::iter::empty(),
+                    0,
+                    false,
                     pending
                         .iter()
-                        .filter_map(|entry| entry.mutation.cost_session())
-                        .collect::<BTreeSet<_>>(),
+                        .map(|entry| (entry, failure.message.as_str())),
                 );
             }
             continue;
         }
+        record_last_error(&shared, failure.message.clone());
         requeue(&shared, pending);
         retries = retries.saturating_add(1);
         if shared.stopping.load(Ordering::Acquire) {
@@ -281,11 +280,29 @@ async fn wait_for_retry(shared: &CallsWriter, backoff: Duration) {
 }
 
 /// 一次受理得到结论（提交或显式拒绝）后推进处理 ticket，不表示成功物化。
+#[cfg(test)]
 pub(super) fn advance_processed(shared: &CallsWriter, ticket: u64) {
-    let current = *shared.processed_ticket.borrow();
-    if ticket > current {
-        shared.processed_ticket.send_replace(ticket);
-    }
+    let (sessions, exhausted) = {
+        let mut progress = shared.progress();
+        let next = progress.processed.max(ticket);
+        let sessions = progress.active_pending_crossings(next);
+        progress.processed = next;
+        let exhausted = progress.invalidate_costs(sessions.iter().map(String::as_str));
+        (sessions, exhausted)
+    };
+    publish_processed(shared, ticket);
+    shared.wake_cost_sessions(sessions.iter().map(String::as_str));
+    shared.wake_observation_exhaustion(exhausted);
+}
+
+fn publish_processed(shared: &CallsWriter, ticket: u64) {
+    shared.processed_ticket.send_if_modified(|processed| {
+        if ticket <= *processed {
+            return false;
+        }
+        *processed = ticket;
+        true
+    });
     shared.materials.send_if_modified(|progress| {
         if ticket <= progress.processed_ticket {
             return false;
@@ -295,25 +312,106 @@ pub(super) fn advance_processed(shared: &CallsWriter, ticket: u64) {
     });
 }
 
+fn finish_processed<'a>(
+    shared: &CallsWriter,
+    ticket: u64,
+    completed: impl Iterator<Item = &'a QueuedCallMutation>,
+    changed_agents: impl Iterator<Item = &'a CallAgentKey>,
+    revision: u64,
+    clear_error: bool,
+    failures: impl Iterator<Item = (&'a QueuedCallMutation, &'a str)>,
+) {
+    let mut first = ticket;
+    let mut count = 0u64;
+    let mut sessions = BTreeSet::new();
+    for entry in completed {
+        first = first.min(entry.ticket);
+        count += 1; // bounded writer batch
+        sessions.extend(entry.mutation.cost_session());
+    }
+    let failures: Vec<_> = failures.collect();
+    for (_, message) in &failures {
+        tracing::error!(error = %message, "call writer rejected a call fact");
+    }
+    let (crossings, health_changed, exhausted) = {
+        let mut progress = shared.progress();
+        let before_status = progress.status;
+        let before_gap = progress.gap;
+        let before_error = progress.last_error.clone();
+        let was_exhausted = progress.observation_exhausted;
+        let next = progress.processed.max(ticket);
+        let crossings = if progress.processed < ticket
+            && (progress.processed.checked_add(1) != Some(first)
+                || ticket - progress.processed != count)
+        {
+            progress.active_pending_crossings(next)
+        } else {
+            Vec::new()
+        };
+        if clear_error {
+            progress.update_health(false, None);
+        }
+        progress.update_agent_commits(changed_agents, revision);
+        for (entry, message) in failures {
+            if let Some(agent) = entry.mutation.agent() {
+                progress.agents.entry(agent.clone()).or_default().gap = true;
+            }
+            progress.update_health(true, Some(message.to_owned()));
+        }
+        progress.processed = next;
+        progress.invalidate_costs(
+            sessions.iter().copied().chain(
+                crossings
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|session| !sessions.contains(session)),
+            ),
+        );
+        (
+            crossings,
+            before_status != progress.status
+                || before_gap != progress.gap
+                || before_error != progress.last_error,
+            !was_exhausted && progress.observation_exhausted,
+        )
+    };
+    if health_changed {
+        publish_status(shared);
+    }
+    publish_processed(shared, ticket);
+    shared.wake_cost_sessions(
+        sessions.iter().copied().chain(
+            crossings
+                .iter()
+                .map(String::as_str)
+                .filter(|session| !sessions.contains(session)),
+        ),
+    );
+    shared.wake_observation_exhaustion(exhausted);
+}
+
 pub(super) fn publish_status(shared: &CallsWriter) {
     // Diagnostics pair the queue and its stamp under this same lock.
     let queue = shared
         .queue
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let error = shared
-        .last_error
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone();
-    let gap = shared.statistics_gap.load(Ordering::Acquire);
+    // While queue serializes compatibility publishers, sample the current
+    // authority. Release progress before touching the watch.
+    let (status, gap, error) = {
+        let progress = shared.progress();
+        (progress.status, progress.gap, progress.last_error.clone())
+    };
     if shared.materials.send_if_modified(|progress| {
-        if progress.last_error == error && progress.statistics_gap == gap {
+        if progress.versions.status == status
+            && progress.last_error == error
+            && progress.statistics_gap == gap
+        {
             return false;
         }
         progress.last_error = error;
         progress.statistics_gap = gap;
-        progress.versions.status += 1;
+        progress.versions.status = status;
         true
     }) {
         shared.queue_changed();
@@ -322,44 +420,19 @@ pub(super) fn publish_status(shared: &CallsWriter) {
     }
 }
 
-fn fail_entry(shared: &CallsWriter, entry: &QueuedCallMutation, message: &str) {
-    if let Some(agent) = entry.mutation.agent() {
-        shared
-            .agent_progress()
-            .entry(agent.clone())
-            .or_default()
-            .gap = true;
-    }
-    fail_mutation(shared, message);
-}
-
-pub(super) fn fail_mutation(shared: &CallsWriter, message: &str) {
-    tracing::error!(error = message, "call writer rejected a call fact");
-    record_statistics_gap(shared, message.to_owned());
-}
-
 pub(super) fn record_statistics_gap(shared: &CallsWriter, message: String) {
-    shared.statistics_gap.store(true, Ordering::Release);
-    record_last_error(shared, message);
+    update_last_error(shared, true, message);
 }
 
 /// An operation error is not evidence that an accounting fact was discarded.
 /// Retained retry work and retryable maintenance errors must not latch a gap.
 fn record_last_error(shared: &CallsWriter, message: String) {
-    tracing::error!(error = message, "call writer is degraded");
-    *shared
-        .last_error
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(message);
-    publish_status(shared);
+    update_last_error(shared, false, message);
 }
 
-/// A durable write succeeded, so the previously recorded degradation no longer describes the
-/// writer. The error is retained until this point instead of clearing on admission or retry.
-fn clear_last_error(shared: &CallsWriter) {
-    *shared
-        .last_error
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = None;
+fn update_last_error(shared: &CallsWriter, gap: bool, message: String) {
+    tracing::error!(error = message, "call writer is degraded");
+    let exhausted = shared.progress().update_health(gap, Some(message));
     publish_status(shared);
+    shared.wake_observation_exhaustion(exhausted);
 }

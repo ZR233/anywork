@@ -18,5 +18,7 @@ export 'src/observation/observation_binding.dart';
 export 'src/observation/observation_client.dart' show ObservationClient;
 export 'src/observation/observation_composition.dart';
 export 'src/observation/observation_frame.dart';
+export 'src/observation/observation_stamp_codec.dart'
+    show encodeObservationResourceKey, exactObservationRevision;
 export 'src/observation/observation_state.dart';
 export 'src/observation/observation_transport.dart';

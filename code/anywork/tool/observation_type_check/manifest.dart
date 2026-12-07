@@ -257,7 +257,7 @@ final class Manifest {
         final prefixRaw = importJson['prefix'];
         String? prefix;
         if (prefixRaw != null) {
-          if (prefixRaw is! String || !_isIdentifier(prefixRaw)) {
+          if (prefixRaw is! String || !isImportPrefix(prefixRaw)) {
             problems.add(
               ManifestProblem(
                 'prefix',
@@ -322,40 +322,72 @@ final class Manifest {
       );
     }
 
+    final problem = importUriProblem(uri);
+    if (problem != null) reject(problem.code, problem.message);
+  }
+
+  /// The single URI syntax policy for manifests and generated-file ownership.
+  /// Uri normalizes dot segments and escapes: accepting its normalized result
+  /// without comparing the original spelling would hide traversal in old files.
+  /// No resolution is performed; removed libraries remain acceptable by syntax.
+  static ManifestProblem? importUriProblem(String uri, {bool sdkOnly = false}) {
+    ManifestProblem malformed(String message) =>
+        ManifestProblem('externalImportMalformed', message);
     final parsed = Uri.tryParse(uri);
-    if (parsed == null) {
-      reject('externalImportMalformed', 'is not a valid URI');
-      return;
-    }
-    final scheme = parsed.scheme;
-    if (scheme.isEmpty) {
-      reject(
+    if (parsed == null) return malformed('is not a valid URI');
+    if (parsed.scheme.isEmpty) {
+      return const ManifestProblem(
         'externalImportRelative',
         'is relative; generated bindings must use a canonical package: or dart: URI',
       );
-      return;
     }
-    if (scheme == 'package') {
-      final segments = parsed.pathSegments;
-      if (segments.length < 2 ||
-          segments.first.isEmpty ||
-          segments.any(
-            (segment) => segment.isEmpty || segment == '.' || segment == '..',
-          )) {
-        reject('externalImportMalformed', 'is not a canonical package: URI');
+    if (parsed.scheme != 'package' && parsed.scheme != 'dart') {
+      return ManifestProblem(
+        'externalImportScheme',
+        'uses the "${parsed.scheme}:" scheme; only package: and dart: are canonical',
+      );
+    }
+    // Supported library paths are plain ASCII segments. Encoded characters
+    // (including encoded dot/slash/backslash and nested encodings), URI
+    // authority/query/fragment and normalized alternate spellings fail closed.
+    if (parsed.toString() != uri ||
+        parsed.hasAuthority ||
+        parsed.hasQuery ||
+        parsed.hasFragment ||
+        parsed.path.startsWith('/') ||
+        parsed.path.contains('%')) {
+      return malformed('is not a canonical library URI');
+    }
+    final segments = parsed.pathSegments;
+    if (segments.isEmpty ||
+        segments.any(
+          (segment) =>
+              segment.isEmpty ||
+              segment == '.' ||
+              segment == '..' ||
+              !RegExp(r'^[A-Za-z0-9_.\-]+$').hasMatch(segment),
+        )) {
+      return malformed(
+        'contains an empty or noncanonical library path segment',
+      );
+    }
+    if (parsed.scheme == 'dart') {
+      if (segments.length != 1 ||
+          !RegExp(r'^[a-z_][a-z0-9_]*$').hasMatch(segments.single)) {
+        return malformed('is not a canonical dart: library name');
       }
-      return;
-    }
-    if (scheme == 'dart') {
-      if (parsed.path.isEmpty) {
-        reject('externalImportMalformed', 'is not a canonical dart: URI');
+    } else {
+      if (segments.length < 2) {
+        return malformed('is not a canonical package: URI');
       }
-      return;
+      if (sdkOnly && segments.first != 'anywork_client') {
+        return const ManifestProblem(
+          'externalImportSdkBoundary',
+          'is outside package:anywork_client/',
+        );
+      }
     }
-    reject(
-      'externalImportScheme',
-      'uses the "$scheme:" scheme; only package: and dart: are canonical',
-    );
+    return null;
   }
 
   static String? _nonEmptyString(
@@ -386,7 +418,7 @@ final class Manifest {
     return value;
   }
 
-  static bool _isIdentifier(String value) =>
+  static bool isImportPrefix(String value) =>
       value != '_' && _identifier.hasMatch(value) && !_reserved.contains(value);
 
   static final RegExp _identifier = RegExp(r'^[A-Za-z_$][A-Za-z0-9_$]*$');

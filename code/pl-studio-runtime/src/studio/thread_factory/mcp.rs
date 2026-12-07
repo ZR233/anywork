@@ -2577,7 +2577,7 @@ mod refresh_tests {
             std::fs::write(&peer, gated_initialize(listener.local_addr()?.port()))?;
             a.start_watcher(factory.clone());
             let mut projection = fixture.events.subscribe_topic_signal(
-                &crate::StudioProductTopic::ThreadMcp { thread_id: "a".into() });
+                &crate::StudioProductTopic::ThreadMcp { thread_id: "a".into() })?;
             let cancellation = CancellationToken::new();
             let reconnect = factory.reconnect_mcp_for_owner(&a, Some("fixture"), cancellation.clone());
             tokio::pin!(reconnect);
