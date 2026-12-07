@@ -53,6 +53,7 @@ pub(super) struct OwnerIo {
     user_rx: mpsc::Receiver<UserCommand>,
     event_rx: mpsc::Receiver<LoopEvent>,
     pub(super) pressure_updates: Option<watch::Receiver<()>>,
+    pub(super) wake_updates: watch::Receiver<u64>,
     pressure_subscribed: bool,
     user_open: bool,
     stop_seen: bool,
@@ -120,6 +121,8 @@ pub(super) struct Owner {
     pub(super) background:
         futures::stream::FuturesUnordered<super::tool_execution::ToolExecutionFuture>,
     pub(super) program_clocks: std::collections::BTreeMap<String, super::background::ProgramClock>,
+    pub(super) ephemeral_wake_timer: Option<super::wake::WakeTimer>,
+    pub(super) wake_registry: Arc<super::wake::WakeRegistry>,
     pub(super) process_delivery: super::process_delivery::ProcessDelivery,
     pub(super) nested_plans: std::collections::BTreeMap<String, NestedScope>,
     pub(super) executions:
@@ -453,6 +456,7 @@ impl Owner {
             user_rx,
             event_rx,
             pressure_updates: self.subscribe_pressure(),
+            wake_updates: self.wake_registry.subscribe(),
             pressure_subscribed: self.cold.is_some(),
             user_open: true,
             stop_seen: false,
@@ -522,6 +526,10 @@ impl Owner {
         if let Err(error) = self.poll_program_clocks() {
             self.fail_owner_work(error);
         }
+        if let Err(error) = self.poll_wake_timers() {
+            self.fail_owner_work(error);
+        }
+        let _ = io.wake_updates.borrow_and_update();
         if self.driver_mode.is_external()
             && let Err(error) = self.prepare_inbox_delivery()
         {
@@ -577,7 +585,7 @@ impl Owner {
         use futures::StreamExt;
         let settlements = Arc::clone(&self.auxiliary_settlements);
         let cancelled = self.interrupt.active_token().filter(|_| !io.stop_seen);
-        let program_deadline = self.next_program_deadline();
+        let wake_deadline = self.next_wake_deadline();
         tokio::select! {
             () = async { match cancelled { Some(token) => token.cancelled().await, None => std::future::pending().await } } => self.publish_snapshot(),
             command = io.user_rx.recv(), if io.user_open => match command {
@@ -601,7 +609,8 @@ impl Owner {
             Some(wait) = self.process_delivery.dropped.next(), if !self.process_delivery.dropped.is_empty() => {
                 if let Err(error) = self.drop_process_wait(wait) { self.fail_owner_work(error); }
             },
-            () = async { match program_deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
+            () = async { match wake_deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
+            changed = io.wake_updates.changed() => if changed.is_ok() { let _ = io.wake_updates.borrow_and_update(); },
             Some(admission) = async { match self.model_members.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.model_members.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_model_member(admission),
             Some(reply) = async { match self.compaction_call.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.compaction_call.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_context_compaction(reply),
             changed = async { match self.model_progress.as_mut() { Some((_, receiver)) => receiver.changed().await, None => std::future::pending().await } } => {
@@ -892,7 +901,11 @@ impl Owner {
                     | LoopEvent::Retry { .. }
                     | LoopEvent::CompactContext(_, _, _)
                     | LoopEvent::InstallRuntimeBundle(_, _, _)
-                    | LoopEvent::Message(_, Some(_), _)
+                    | LoopEvent::Message(
+                        _,
+                        inbox::MessageWake::ActiveTurnOnly | inbox::MessageWake::Resume(_),
+                        _,
+                    )
                     | LoopEvent::WakeAcceptedMessage { .. }
             )
         {
@@ -1224,11 +1237,11 @@ impl Owner {
             LoopEvent::RetryOutputStorage(reply) => {
                 self.start_output_retry(reply);
             }
-            LoopEvent::Message(message, drive, reply) => {
+            LoopEvent::Message(message, wake, reply) => {
                 let result = if self.interrupt.is_closing() {
                     Err(ThreadError::Closed)
                 } else {
-                    self.receive_message(message, drive, None)
+                    self.receive_message(message, wake, None)
                 };
                 let _ = reply.send(result);
             }
@@ -1255,10 +1268,10 @@ impl Owner {
             LoopEvent::WakeAcceptedMessage {
                 id,
                 sequence,
-                options,
+                wake,
                 reply,
             } => {
-                let _ = reply.send(self.wake_accepted_message(&id, sequence, options));
+                let _ = reply.send(self.wake_accepted_message(&id, sequence, wake));
             }
             LoopEvent::ContextPreparation(preparation, reply) => {
                 self.context_preparation = preparation;

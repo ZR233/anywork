@@ -1598,7 +1598,9 @@ pub enum ThreadError {
     InputConsumed,
     #[error("history cannot be attached after the in-memory event window has discarded commits")]
     HistoryAlreadyEvicted,
-    #[error("the Native model request needs run_code, discover_tools and task controls")]
+    #[error(
+        "the Native model request needs run_code, discover_tools, task, wait and end_turn controls"
+    )]
     MissingNativeControls,
     #[error("review Turn ended without a valid structured report")]
     RequiredReviewReportMissing,

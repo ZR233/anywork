@@ -410,10 +410,19 @@ impl SessionRuntime {
             .parent_thread_id
             .as_deref()
             .context("terminal child has no parent")?;
-        self.acknowledge_review_exception(parent, original.clone(), terminal.wake)
+        let report = original_report(&original)?;
+        let is_failure = report.as_ref().is_some_and(|report| {
+            !matches!(
+                report.turn.state,
+                any_agent::thread::TurnState::Finished(any_agent::thread::TurnOutcome::Completed)
+            )
+        });
+        let wake = terminal.wake
+            && self.should_wake_parent_for_child(parent, &terminal.thread.id, is_failure);
+        self.acknowledge_review_exception(parent, original.clone(), wake)
             .await?;
-        let Some(report) = original_report(&original)?.filter(|report| report.review.is_some())
-        else {
+        self.release_child_wake_lease(&terminal.thread.id);
+        let Some(report) = report.filter(|report| report.review.is_some()) else {
             return Ok(());
         };
         self.perform_review_delivery(ReviewDispatch {

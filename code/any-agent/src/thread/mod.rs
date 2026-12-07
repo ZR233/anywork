@@ -76,8 +76,10 @@ mod replacement;
 mod tool_admission;
 mod tool_execution;
 mod types;
+mod wake;
 pub use model_calls::{ApiCallEventSink, ModelCallPort};
 pub use types::*;
+pub use wake::WakeLease;
 
 #[cfg(test)]
 mod native_tests;

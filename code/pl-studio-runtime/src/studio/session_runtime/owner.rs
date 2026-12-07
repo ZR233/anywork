@@ -567,6 +567,8 @@ mod tests {
             pl_tool::lua::LuaTool::new().registration()?,
             crate::agent_host::tools::discovery()?,
             pl_tool::task_control::register()?,
+            pl_tool::end_turn::register()?,
+            pl_tool::wait::register()?,
         ];
         spec.initial_extensions.insert(
             crate::studio::delegation::EXTENSION.into(),

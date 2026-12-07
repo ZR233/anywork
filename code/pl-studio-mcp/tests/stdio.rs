@@ -97,7 +97,7 @@ async fn production_stdio_official_client_catalog_results_concurrency_cancel_and
     let calls_before_rejection = backend.0.calls.load(Ordering::SeqCst);
     assert!(
         service
-            .call_tool(CallToolRequestParams::new("anywork_wait_agent"))
+            .call_tool(CallToolRequestParams::new("anywork_unbound_tool"))
             .await
             .is_err()
     );

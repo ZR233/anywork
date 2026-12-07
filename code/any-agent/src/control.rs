@@ -1,8 +1,10 @@
 //! Native controls and Program-only interaction/report helpers.
 pub mod discover_tools;
+pub mod end_turn;
 pub mod request_user_input;
 pub mod submit_report;
 pub mod task_control;
+pub mod wait;
 
 use crate::{
     binding::{BindingError, ToolCallPolicy, TypedTool, prepare_native_tool, prepare_registration},

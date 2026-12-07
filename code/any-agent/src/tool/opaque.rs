@@ -472,6 +472,8 @@ struct ToolCapabilities {
     request_interaction: bool,
     cancel_tasks: bool,
     call_nested: bool,
+    end_turn: bool,
+    wake_timer: bool,
 }
 
 impl ToolCapabilities {
@@ -480,6 +482,8 @@ impl ToolCapabilities {
             && (!frozen.request_interaction || self.request_interaction)
             && (!frozen.cancel_tasks || self.cancel_tasks)
             && (!frozen.call_nested || self.call_nested)
+            && (!frozen.end_turn || self.end_turn)
+            && (!frozen.wake_timer || self.wake_timer)
     }
 }
 
@@ -667,6 +671,18 @@ impl Registration {
         self
     }
 
+    /// Grants explicit Turn ending to the framework `end_turn` control.
+    pub(crate) fn with_turn_ending(mut self) -> Self {
+        self.binding.capabilities.end_turn = true;
+        self
+    }
+
+    /// Grants ephemeral timer scheduling to the framework `wait` control.
+    pub(crate) fn with_wake_timer(mut self) -> Self {
+        self.binding.capabilities.wake_timer = true;
+        self
+    }
+
     /// Requires a valid report from this Program-only author before the review Turn ends.
     /// The host validator reads the producer's committed result format.
     pub fn with_required_review_report(mut self, validate: fn(&ToolOutput) -> bool) -> Self {
@@ -781,10 +797,10 @@ impl FrozenTool {
     }
 
     pub(crate) fn validate_control(&self, output: &ToolOutput) -> Result<(), ToolError> {
-        if matches!(
-            output.control(),
-            super::ToolControl::EndTurn | super::ToolControl::SkipRemaining(_)
-        ) || (!output.extension_mutations().is_empty() && !self.capabilities.update_extensions)
+        if matches!(output.control(), super::ToolControl::SkipRemaining(_))
+            || (output.control() == super::ToolControl::EndTurn && !self.capabilities.end_turn)
+            || (output.has_wake_timer() && !self.capabilities.wake_timer)
+            || (!output.extension_mutations().is_empty() && !self.capabilities.update_extensions)
             || !output.revealed_tools().is_empty()
             || (output.control() == super::ToolControl::AwaitInteraction
                 && !self.capabilities.request_interaction)
@@ -927,15 +943,20 @@ impl PreparedTools {
                         id == tool.declaration.definition.name()
                             && match tool.execution {
                                 BindingExecution::Inline => {
-                                    matches!(id.as_str(), "task" | "discover_tools")
+                                    matches!(
+                                        id.as_str(),
+                                        "task" | "discover_tools" | "wait" | "end_turn"
+                                    )
                                 }
                                 BindingExecution::Program(_) => id == "run_code",
                                 _ => false,
                             }
                     }
                     ToolExposure::Program { .. } => {
-                        !matches!(id.as_str(), "run_code" | "task" | "discover_tools")
-                            && tool.permits_nesting()
+                        !matches!(
+                            id.as_str(),
+                            "run_code" | "task" | "discover_tools" | "wait" | "end_turn"
+                        ) && tool.permits_nesting()
                     }
                 };
             if !valid {

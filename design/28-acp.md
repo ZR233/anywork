@@ -331,7 +331,7 @@ Host MCP 对外开放前，External AgentHost 将共用工作区作者（含 `ex
 | `anywork_discover_tools` | 列举或查询当前授权的 Lua 调用形式及输入。 |
 | `anywork_run_code` | 以 `input` 字符串原样提交 Lua 原文（含可选 `--! args=raw` 与 `--! arg NAME` 具名原始文本参数段）。准入后立即返回 `id` 和 `status`。同一实例内用相同 `clientRequestId` 和原文重试得到原任务。键限 1–128 个 ASCII 字母、数字或 `._:-`。 |
 | `anywork_task` | 使用 `list`、`cancel` 操作当前实例的顶层 Program；使用 `get`、`read` 查询顶层 Program 或归属当前实例代次下由 Program 准入的嵌套子任务（`task:nested:...`）。用 `readEvent` 和普通消息的 `messageRef` 读取 Inbox 原件。结果页的游标为 UTF-8 字节偏移，`list` 可按 `clientRequestId` 精确查找。 |
-| `anywork_wait` | 观察同一会话下一批可交付事件。`timeoutMs` 默认为 5000，范围 1–10000。回包包含 `events`、`timedOut`、`cursor` 和 `hasMore`。 |
+| `anywork_wait` | 观察同一会话下一批可交付事件（同时统一覆盖 `anywork_run_code` 提交的 Program 周期/终态、未消费独立进程终态，以及直接 Native/ACP 子智能体终态与交互报告）。`timeoutMs` 默认为 60000，范围 1–300000。回包包含 `events`、`timedOut`、`cursor` 和 `hasMore`。若游标失配，错误提示引导调用方结合 `list_agents`、`get_agent_detail` 与 `anywork_task(op=list)` 对账并省略游标重连。 |
 
 观察从公共 Inbox 的已确认水位开始。回包丢失时，以此前游标或省略游标重取已发批次。客户端在收到批次后，将其游标放入下一次请求，所有者才确认该批。游标绑定实例，过期或未发行的边界会被明确拒绝。一次观察的期限覆盖 Owner 排队、回复和等待新事件。期限内已确认游标且没有事件时返回原确认游标。尚未确认时返回 `observation_timeout`，客户端用同一游标重试。RPC 取消或传输断开只结束本次观察。批次涵盖 Program 周期提示、终态、独立进程完成及已接收的会话消息。Native 在模型 Step 准入时消费同一类消息，ACP 用游标确认。普通结束不触发新的 ACP prompt。
 
@@ -385,7 +385,7 @@ ACP 由外部智能体使用自身支持的能力查看本地图片，宿主 Lua
 
 宿主指令要求借助发现、提交、观察和任务查询入口执行会话内的普通工具。前缀帮助识别，提示词引导选择，两者不构成权限控制。稳定 ACP 没有统一关闭 agent 自带工具的开关；客户端不声明文件或终端能力，只限制由客户端执行的 ACP 方法，不能禁止 agent 自己运行工具。`systemPrompt` 同样不改变工具可用性、MCP 服务、权限或会话配置；具体服务的私有选项不解释成通用禁用策略。
 
-listener、handler、IPC 连接驱动、共享任务资源和请求任务的 join 直接归原 ACP 实例资源，stdio 程序随原受监督进程树收束。关闭先封闭工具准入，再取消并等待所属业务任务、进程、捕获及归档，最后释放工作区使用租约；Drop 或发出取消不能代证完成。MCP 取消、IPC reset/EOF 只结束等待与尚未受理的调用；原 owner 已接管的操作继续由其收束，取消 `wait_agent` 只结束观察。断连可能发生在受理后，不宣称“未执行”，也不重放。关闭顺序遵循 [14](./14-runtime-host.md#142-输入受理与驱动)，部分失败保留原句柄供原流程重试，旧凭据不能控制重开实例。不建立共享 listener 租约表、持久 cursor 映射、ACP 结果数据库、Native 父伪装或旁路关闭；不提供公网或 experimental MCP-over-ACP。
+listener、handler、IPC 连接驱动、共享任务资源和请求任务的 join 直接归原 ACP 实例资源，stdio 程序随原受监督进程树收束。关闭先封闭工具准入，再取消并等待所属业务任务、进程、捕获及归档，最后释放工作区使用租约；Drop 或发出取消不能代证完成。MCP 取消、IPC reset/EOF 只结束观察等待与尚未受理的调用；原 owner 已接管的操作继续由其收束。断连可能发生在受理后，不宣称“未执行”，也不重放。关闭顺序遵循 [14](./14-runtime-host.md#142-输入受理与驱动)，部分失败保留原句柄供原流程重试，旧凭据不能控制重开实例。不建立共享 listener 租约表、持久 cursor 映射、ACP 结果数据库、Native 父伪装或旁路关闭；不提供公网或 experimental MCP-over-ACP。
 
 工具绑定在任何可失败准备与异步传输启动之前挂入原Host MCP资源所有者，部分目录或启动失败仍保留已附着实例。传输停止只结束协议handler，等待原业务任务join后才逐实例执行工具close；已关闭实例不重复关闭，失败保留同一实例及关闭责任，全部完成后才释放该绑定目录。声明与调用映射始终是同一份所有者材料。
 

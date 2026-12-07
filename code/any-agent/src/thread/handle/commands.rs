@@ -322,7 +322,7 @@ pub(in crate::thread) enum LoopEvent {
     RetryOutputStorage(oneshot::Sender<super::cold::OutputRetryReply>),
     Message(
         inbox::ThreadMessage,
-        Option<input::InputDriverOptions>,
+        inbox::MessageWake,
         oneshot::Sender<Result<u64, ThreadError>>,
     ),
     MessageWithExtensions {
@@ -339,7 +339,7 @@ pub(in crate::thread) enum LoopEvent {
     WakeAcceptedMessage {
         id: String,
         sequence: u64,
-        options: input::InputDriverOptions,
+        wake: inbox::MessageWake,
         reply: oneshot::Sender<Result<bool, ThreadError>>,
     },
     ContextPreparation(

@@ -17,7 +17,7 @@ use pl_tool::{
     collaboration::thread::{AgentControlKind, AgentToolContext, ThreadAgentControl},
 };
 
-use super::{StudioAgentHost, agent_wait::WaitAgentRequest};
+use super::StudioAgentHost;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct AgentToolOptions {
@@ -133,14 +133,8 @@ pub(crate) fn register<S: AgentToolSink>(
             ),
         );
     }
-    for kind in [
-        QueryKind::Profiles,
-        QueryKind::Models,
-        QueryKind::Model,
-        QueryKind::Report,
-    ] {
+    for kind in [QueryKind::Profiles, QueryKind::Models, QueryKind::Model] {
         let available = match kind {
-            QueryKind::Report => frozen_mcp || (is_root && has_children),
             QueryKind::Profiles => allow_spawn,
             QueryKind::Models | QueryKind::Model => {
                 allow_spawn
@@ -159,7 +153,6 @@ pub(crate) fn register<S: AgentToolSink>(
             AgentToolOptions {
                 presentation: match kind {
                     QueryKind::Model => Some("builtin.get_delegation_models@1"),
-                    QueryKind::Report => Some("builtin.wait_agent@1"),
                     _ => None,
                 },
             },
@@ -182,7 +175,6 @@ enum QueryKind {
     Profiles,
     Models,
     Model,
-    Report,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -219,15 +211,6 @@ impl QueryKind {
                 },
                 pl_agent_tool::typed::input_schema_for::<crate::GetDelegationModelsRequest>(),
             ),
-            Self::Report => (
-                const { pl_agent_tool::checked_tool_description("wait_agent") },
-                const {
-                    pl_agent_tool::checked_tool_description(
-                        "Wait for a direct child agent to report its terminal result.\nCall tools.wait_agent{target=agentId}. Pass the returned cursor as after to read newer reports. Decode a Native report's payload.content as JSON and verify childId and turnId before using it. Use read_agent_session for a report that exceeds the response budget. Timeout only ends observation.",
-                    )
-                },
-                pl_agent_tool::typed::input_schema_for::<WaitAgentRequest>(),
-            ),
         };
         let output_schema = match self {
             Self::Profiles => {
@@ -236,9 +219,6 @@ impl QueryKind {
             Self::Models => pl_agent_tool::typed::output_schema_for::<crate::DelegationModelList>(),
             Self::Model => {
                 pl_agent_tool::typed::output_schema_for::<crate::DelegationModelDetails>()
-            }
-            Self::Report => {
-                pl_agent_tool::typed::output_schema_for::<super::agent_wait::WaitAgentResult>()
             }
         };
         Ok(ToolDefinition::json(name, description, schema)?.with_output_schema(output_schema)?)
@@ -288,12 +268,6 @@ impl<C: AgentToolContext> Tool for AgentQuery<C> {
             QueryKind::Model => output(
                 self.host
                     .get_delegation_models(call, decode_json(input).map_err(ToolError::new)?)
-                    .await
-                    .map_err(ToolError::new)?,
-            ),
-            QueryKind::Report => output(
-                self.host
-                    .wait_agent(call, decode_json(input).map_err(ToolError::new)?)
                     .await
                     .map_err(ToolError::new)?,
             ),

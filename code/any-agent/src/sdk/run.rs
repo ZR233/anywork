@@ -68,10 +68,6 @@ pub struct Turn {
 /// A durable fact or live preview from one accepted prompt.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Keep the SDK stream's existing owned TaskRecord payload"
-)]
 pub enum TurnStreamItem {
     InputAccepted(InputRecord),
     TurnStarted(TurnRecord),

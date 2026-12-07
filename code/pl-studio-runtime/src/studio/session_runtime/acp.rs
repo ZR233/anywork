@@ -207,6 +207,7 @@ impl SessionRuntime {
         }) {
             state.activation.failed_preparations.remove(id);
         }
+        state.child_wake_leases.remove(id);
         Ok(())
     }
     pub(crate) fn prepare_acp(
@@ -347,13 +348,24 @@ impl SessionRuntime {
                     context: vec![any_agent::context::ContextContent::Text { text: text.into() }],
                 };
                 if native {
-                    services.redeliver_parent_report(&owner, parent.thread_id.as_str(), message).await
+                    let wake = owner.should_wake_parent_for_child(
+                        parent.thread_id.as_str(),
+                        child.thread_id.as_str(),
+                        completed.result.is_err(),
+                    );
+                    services
+                        .deliver_parent_report(&owner, parent.thread_id.as_str(), message, wake)
+                        .await?;
+                    owner.release_child_wake_lease(child.thread_id.as_str());
+                    Ok(())
                 } else if let Some(resources) = owner.resident_acp(parent.thread_id.as_str())?
                     && let Some(core) = resources.program_owner.get()
                 {
                     core.send_message(message).await?;
+                    owner.release_child_wake_lease(child.thread_id.as_str());
                     Ok(())
                 } else {
+                    owner.release_child_wake_lease(child.thread_id.as_str());
                     // Parent lookup from the child history remains available after retirement.
                     Ok(())
                 }

@@ -4,6 +4,13 @@ use crate::thread_assembler::observation::{
     ParentMessageDelivery, ParentMessageSkip, ParentReportAcknowledgement,
 };
 use anyhow::Context as _;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParentNotificationWake {
+    ActiveTurnOnly,
+    #[allow(dead_code)]
+    Resume,
+}
+
 impl SessionRuntime {
     pub(crate) async fn acknowledge_parent_reports(
         &self,
@@ -84,7 +91,7 @@ impl SessionRuntime {
         &self,
         id: &str,
         message: any_agent::thread::inbox::ThreadMessage,
-        wake: bool,
+        wake: ParentNotificationWake,
     ) -> Result<ParentMessageDelivery, ThreadAssemblyError> {
         if self.parent_is_acp(id) {
             return Ok(ParentMessageDelivery::Skipped(
@@ -136,11 +143,13 @@ impl SessionRuntime {
             None => message,
         };
         let message_id = message.id.clone();
-        let result = if wake {
-            thread.send_message_and_resume(message, execution).await
-        } else {
-            // History projection can repair an inbox but cannot start a model call.
-            thread.send_message(message).await
+        let result = match wake {
+            ParentNotificationWake::Resume => {
+                thread.send_message_and_resume(message, execution).await
+            }
+            ParentNotificationWake::ActiveTurnOnly => {
+                thread.send_message_wake_if_active(message).await
+            }
         };
         match result {
             Ok(sequence) => Ok(ParentMessageDelivery::Accepted {

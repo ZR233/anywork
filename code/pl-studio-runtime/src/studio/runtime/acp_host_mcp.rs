@@ -610,9 +610,10 @@ impl HostMcp {
         instructions.push_str(
             "\nDiscover available host-managed agent operations with `anywork_discover_tools`. Call the discovered \
              tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
-             confirms acceptance; use `tools.wait_agent` and its report cursor to observe \
-             the child's actual completion. In Lua, check optional result fields before use; \
-             absent optional fields are nil.\n",
+             confirms acceptance; use `anywork_wait` (and its returned cursor) to observe both \
+             Program completion and direct child agent completion, failure, or interaction reports, \
+             and use `list_agents` or `get_agent_detail` to inspect agent state. In Lua, check \
+             optional result fields before use; absent optional fields are nil.\n",
         );
         if self.tools.contains_key("anywork_plan_current") {
             instructions.push_str(
@@ -2237,7 +2238,10 @@ mod tests {
                     .map(|tool| tool.tool_id.as_str())
                     .collect();
                 tools.sort_unstable();
-                assert_eq!(tools, ["discover_tools", "run_code", "task"]);
+                assert_eq!(
+                    tools,
+                    ["discover_tools", "end_turn", "run_code", "task", "wait"]
+                );
                 let (tool_calls, content) = match self.0.take() {
                     Some(args) => (
                         vec![ModelToolCall {
@@ -2291,6 +2295,8 @@ mod tests {
             registrations.push(pl_tool::lua::LuaTool::new().registration()?);
             registrations.push(any_agent::control::discover_tools::register()?);
             registrations.push(any_agent::control::task_control::register()?);
+            registrations.push(any_agent::control::end_turn::register()?);
+            registrations.push(any_agent::control::wait::register()?);
             let host = AgentHost::start(h.target.thread_id.clone(), DynModelSession::new(TransferModel(Some(json!({
                 "action": "start", "source": {"kind":"attached_source", "authorization_id":id},
                 "destination": {"domain":"workspace", "path":"native-delivery.txt"},
@@ -2759,7 +2765,7 @@ return tools.transfer_file({
                     .filter(|word| word.starts_with("anywork_") && *word != "anywork_")
                     .collect();
                 assert_eq!(named_tools, advertised);
-                assert!(instructions.contains("tools.wait_agent"));
+                assert!(instructions.contains("anywork_wait"));
                 let discovery = peer
                     .tool(
                         "anywork_discover_tools",
@@ -3469,7 +3475,7 @@ mod host_mcp_match {
 
     fn catalog() -> BTreeMap<String, HostBinding> {
         let mut tools = BTreeMap::new();
-        for name in ["list_agents", "wait_agent", "exec_command"] {
+        for name in ["list_agents", "get_agent_detail", "exec_command"] {
             let definition = ToolDefinition::text(name, "match catalog").expect("tool name");
             let projection = pl_studio_mcp::ToolProjection::prepare(
                 &definition,
@@ -3512,7 +3518,7 @@ mod host_mcp_match {
             "is_mcp_tool_call": true,
         }));
         let waiting = meta(serde_json::json!({
-            "mcp": {"server": "anywork", "tool": "anywork_wait_agent"},
+            "mcp": {"server": "anywork", "tool": "anywork_get_agent_detail"},
             "is_mcp_tool_call": true,
         }));
         let flag_only = meta(serde_json::json!({"is_mcp_tool_call": true}));
@@ -3645,7 +3651,6 @@ mod host_mcp_match {
 #[cfg(test)]
 mod future_sizes {
     use super::*;
-    use crate::thread_assembler::agent_wait::WaitAgentRequest;
     use pl_tool::collaboration::thread::{AgentCloseOptions, AgentControlHost, AgentSpawn};
     use rmcp::{RoleServer, ServerHandler, model::CallToolRequestParams, service::RequestContext};
 
@@ -3659,7 +3664,7 @@ mod future_sizes {
     fn host_mcp_handler_future_sizes() {
         bounded(
             |(handler, value, context): (&'static Handler, Value, AgentCallContext)| {
-                handler.invoke_domain("anywork_wait_agent", value, context, None)
+                handler.invoke_domain("anywork_wait", value, context, None)
             },
         );
         let request = bounded(
@@ -3679,13 +3684,6 @@ mod future_sizes {
             |(host, context): (&'static StudioAgentHost, AgentCallContext)| {
                 host.close(context, "child", AgentCloseOptions::skip_evaluation(false))
             },
-        );
-        bounded(
-            |(host, context, request): (
-                &'static StudioAgentHost,
-                AgentCallContext,
-                WaitAgentRequest,
-            )| { host.wait_agent(context, request) },
         );
         bounded(
             |(host, context, request): (

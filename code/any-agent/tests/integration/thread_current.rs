@@ -1628,7 +1628,7 @@ async fn restored_current_waits_for_continue_and_uses_current_services() {
     assert_eq!(requests.len(), 1);
     assert_eq!(
         requests[0].tools.len(),
-        3,
+        5,
         "the current catalog replaces the saved empty catalog"
     );
     assert_eq!(
