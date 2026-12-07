@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
@@ -23,6 +22,7 @@ import 'package:anywork/src/l10n/app_localizations_en.dart';
 import 'package:anywork/src/l10n/app_localizations_zh.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/studio_code_block.dart';
+import 'package:anywork/src/shared/markdown/studio_markdown_code_field.dart';
 import 'package:anywork_client/models.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -348,18 +348,80 @@ void main() {
   testWidgets(
     'long Lua is visible on first expansion and full text opens on demand',
     (tester) async {
-      final source = List.generate(21, (line) => '  print($line)').join('\n');
+      final source = List.generate(21, (line) => '  print($line)  ').join('\n');
       final item = _tool('builtin.run_code@3', source, '');
-      await tester.pumpWidget(_host(TimelineToolItemView(item: item)));
+      final copied = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await tester.pumpWidget(
+        _host(
+          MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+            child: TimelineToolItemView(item: item),
+          ),
+        ),
+      );
       expect(find.text('lua'), findsNothing);
       await tester.tap(find.byType(TimelineActivityRow));
       await tester.pumpAndSettle();
+      final sourceField = tester.widget<StudioMarkdownCodeField>(
+        find.byType(StudioMarkdownCodeField),
+      );
+      expect(sourceField.code, startsWith('  print(0)'));
+      expect(sourceField.code, endsWith('…'));
+      expect(sourceField.name, 'lua');
+      expect(find.byTooltip(_zh.markdownCopyCode), findsNothing);
+      final renderedCode = tester.widget<RichText>(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is RichText &&
+              widget.text.toPlainText().contains('print(0)'),
+        ),
+      );
+      expect(renderedCode.textScaler.scale(10), 15);
       expect(find.text('lua'), findsOneWidget);
       expect(find.textContaining('  print(0)'), findsOneWidget);
       expect(find.textContaining('  print(20)'), findsNothing);
       await tester.tap(find.text(_zh.timelineOutcomeShowMore));
       await tester.pumpAndSettle();
       expect(find.text(source), findsOneWidget);
+      expect(find.byTooltip(_zh.markdownCopyCode), findsOneWidget);
+      await tester.tap(find.byTooltip(_zh.markdownCopyCode));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(copied, [source]);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      final closeLabel = MaterialLocalizations.of(tester.element(dialog))
+          .closeButtonLabel;
+      await tester.tap(find.widgetWithText(TextButton, closeLabel));
+      await tester.pumpAndSettle();
+
+      const shortSource = '  return 7  ';
+      await tester.pumpWidget(
+        _host(
+          TimelineToolItemView(
+            item: _tool('builtin.run_code@3', shortSource, ''),
+            initiallyExpanded: true,
+          ),
+        ),
+      );
+      expect(find.byTooltip(_zh.markdownCopyCode), findsOneWidget);
+      await tester.tap(find.byTooltip(_zh.markdownCopyCode));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(copied, [source, shortSource]);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     },
   );
@@ -386,11 +448,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final blocks = tester
-          .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
-          .toList();
-      expect(blocks.map((block) => block.text), [command]);
-      expect(blocks.single.horizontalScroll, isTrue);
+      final sourceField = tester.widget<StudioMarkdownCodeField>(
+        find.byType(StudioMarkdownCodeField),
+      );
+      expect(sourceField.code, command);
+      expect(sourceField.name, 'text');
       expect(_visible(tester), isNot(contains('程序')));
       expect(_visible(tester), isNot(contains('结果')));
       expect(_visible(tester), contains('退出码 0'));
@@ -426,24 +488,24 @@ void main() {
       expect(find.text('退出码 7'), findsOneWidget);
       await tester.tap(find.byType(TimelineActivityRow));
       await tester.pumpAndSettle();
+      final sourceField = tester.widget<StudioMarkdownCodeField>(
+        find.byType(StudioMarkdownCodeField),
+      );
+      expect(sourceField.code, 'printf a very long command');
       final blocks = tester
           .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
           .toList();
-      expect(blocks.map((block) => block.text), [
-        'printf a very long command',
-        stdout,
-        'warning',
-      ]);
-      expect(blocks[1].language, isNull);
-      expect(blocks[2].language, _zh.timelineToolDetailStderr);
+      expect(blocks.map((block) => block.text), [stdout, 'warning']);
+      expect(blocks[0].language, isNull);
+      expect(blocks[1].language, _zh.timelineToolDetailStderr);
       expect(
         blocks.map((block) => block.backgroundColor).toSet(),
-        hasLength(3),
+        hasLength(2),
       );
-      expect(blocks[2].borderColor, isNotNull);
+      expect(blocks[1].borderColor, isNotNull);
       final outputScrollbar = tester.widget<Scrollbar>(
         find.descendant(
-          of: find.byWidget(blocks[1]),
+          of: find.byWidget(blocks[0]),
           matching: find.byType(Scrollbar),
         ),
       );
@@ -1374,20 +1436,23 @@ return [=[雪\n"quoted"]=]''';
         ),
       );
       await tester.pumpAndSettle();
-      for (final text in [source, result]) {
-        final block = find.byWidgetPredicate(
-          (widget) => widget is StudioCodeBlock && widget.text == text,
-        );
-        expect(block, findsOneWidget);
-        expect(tester.widget<StudioCodeBlock>(block).horizontalScroll, isFalse);
-        final paragraph = find.descendant(
-          of: block,
-          matching: find.byWidgetPredicate(
-            (widget) => widget is RichText && widget.text.toPlainText() == text,
-          ),
-        );
-        expect(tester.getSize(paragraph).height, greaterThan(28));
-      }
+      final sourceField = tester.widget<StudioMarkdownCodeField>(
+        find.byType(StudioMarkdownCodeField),
+      );
+      expect(sourceField.code, source);
+      expect(sourceField.name, 'lua');
+      final block = find.byWidgetPredicate(
+        (widget) => widget is StudioCodeBlock && widget.text == result,
+      );
+      expect(block, findsOneWidget);
+      expect(tester.widget<StudioCodeBlock>(block).horizontalScroll, isFalse);
+      final paragraph = find.descendant(
+        of: block,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is RichText && widget.text.toPlainText() == result,
+        ),
+      );
+      expect(tester.getSize(paragraph).height, greaterThan(28));
     },
   );
 

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../../app/theme/studio_tokens.dart';
 import '../../../../../l10n/studio_l10n.dart';
+import '../../../../../shared/markdown/studio_markdown_code_field.dart';
 import '../../../../../shared/studio_code_block.dart';
 import 'tool_detail_panel.dart';
 import 'tool_detail_values.dart';
@@ -67,13 +68,21 @@ class TerminalDetailBody extends StatelessWidget {
       horizontalScroll: !wrap,
       showHorizontalScrollbar: !wrap,
     );
+    Widget sourceBlock(String content, {bool showCopyButton = true}) =>
+        StudioMarkdownCodeField(
+          name: isLua ? 'lua' : 'text',
+          code: content,
+          showCopyButton: showCopyButton,
+        );
 
     final preview = _executionPreview(text);
-    if (preview == text) return block(text);
+    if (preview == text) return isCommand ? sourceBlock(text) : block(text);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        block('$preview…'),
+        isCommand
+            ? sourceBlock('$preview…', showCopyButton: false)
+            : block('$preview…'),
         Align(
           alignment: AlignmentDirectional.centerEnd,
           child: TextButton(
@@ -83,16 +92,20 @@ class TerminalDetailBody extends StatelessWidget {
                 title: Text(title),
                 content: SizedBox(
                   width: 720,
-                  child: SingleChildScrollView(child: block(text)),
+                  child: SingleChildScrollView(
+                    child: isCommand ? sourceBlock(text) : block(text),
+                  ),
                 ),
                 actions: [
-                  TextButton(
-                    onPressed: () =>
-                        unawaited(Clipboard.setData(ClipboardData(text: text))),
-                    child: Text(
-                      MaterialLocalizations.of(dialogContext).copyButtonLabel,
+                  if (!isCommand)
+                    TextButton(
+                      onPressed: () => unawaited(
+                        Clipboard.setData(ClipboardData(text: text)),
+                      ),
+                      child: Text(
+                        MaterialLocalizations.of(dialogContext).copyButtonLabel,
+                      ),
                     ),
-                  ),
                   TextButton(
                     onPressed: () => Navigator.of(dialogContext).pop(),
                     child: Text(

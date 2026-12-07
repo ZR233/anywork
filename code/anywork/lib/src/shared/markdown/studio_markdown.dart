@@ -29,6 +29,25 @@ bool studioMarkdownNeedsRichRenderer(String text) =>
     RegExp(r'www\.', caseSensitive: false).hasMatch(text) ||
     text.indexOf(r'$') != text.lastIndexOf(r'$');
 
+/// Code-block overrides shared by Markdown fences and explicitly authored
+/// execution source. Keep theme resolution and localized copy labels here.
+CodeBlockStyle studioMarkdownCodeBlockStyle(
+  BuildContext context, {
+  required TextStyle? style,
+  required StudioMarkdownVariant variant,
+}) {
+  final textStyle =
+      style ?? StudioMarkdownTheme.defaultBodyStyle(context, variant);
+  final l10n = Localizations.of<AppLocalizations>(context, AppLocalizations);
+  return CodeBlockStyle(
+    fontSize:
+        style?.fontSize ??
+        (variant == StudioMarkdownVariant.compact ? textStyle?.fontSize : null),
+    copyLabel: l10n?.markdownCopyCode,
+    copiedLabel: l10n?.markdownCodeCopied,
+  );
+}
+
 class StudioMarkdown extends StatelessWidget {
   const StudioMarkdown({
     super.key,
@@ -80,7 +99,6 @@ class StudioMarkdown extends StatelessWidget {
         onLink ??
         (singleLine ? (_) {} : (String url) => policy.onLink(context, url));
     final effectiveImageBuilder = imageBuilder ?? policy.imageBuilder;
-    final l10n = Localizations.of<AppLocalizations>(context, AppLocalizations);
 
     Widget rendered = DefaultTextStyle.merge(
       softWrap: !singleLine,
@@ -123,14 +141,10 @@ class StudioMarkdown extends StatelessWidget {
         imageBuilder: (context, url, _, _) =>
             effectiveImageBuilder(context, url),
         styleSheet: GptMarkdownStyleSheet(
-          codeBlock: CodeBlockStyle(
-            fontSize:
-                style?.fontSize ??
-                (variant == StudioMarkdownVariant.compact
-                    ? textStyle?.fontSize
-                    : null),
-            copyLabel: l10n?.markdownCopyCode,
-            copiedLabel: l10n?.markdownCodeCopied,
+          codeBlock: studioMarkdownCodeBlockStyle(
+            context,
+            style: style,
+            variant: variant,
           ),
           table: TableStyle(
             overflow: TableOverflow.wrap,

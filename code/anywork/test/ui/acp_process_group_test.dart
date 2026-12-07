@@ -13,6 +13,7 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_work
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_chrome.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/shared/markdown/studio_markdown_code_field.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_previews/src/features/conversation/acp/previews/acp_process_group_previews.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -45,6 +46,8 @@ AcpTimelineToolCallItem _tool({
   String? kindLabel,
   String arguments = '完整参数不可隐藏',
   String output = '完整输出',
+  String name = '更新文件',
+  ({bool ownerObservation, String? source})? acpProgram,
 }) => AcpTimelineToolCallItem(
   id: 'tool',
   toolCallId: 'call',
@@ -53,13 +56,15 @@ AcpTimelineToolCallItem _tool({
   tool: TimelineToolPresentation(
     id: 'tool',
     toolCallId: 'call',
-    name: '更新文件',
+    name: name,
     presentationContract: kindLabel == null
         ? 'acp.tool'
         : 'acp.tool.$kindLabel',
+    acpHostToolName: name == 'run_code' ? 'anywork_run_code' : null,
     statusString: 'succeeded',
     arguments: arguments,
     output: output,
+    acpProgram: acpProgram,
   ),
   diffs: patch
       ? [
@@ -313,6 +318,30 @@ void main() {
       }
     });
   }
+
+  testWidgets('ACP run_code 源码保留 Lua 原文并进入共享 Markdown 代码块', (tester) async {
+    const source = '  local text = "`*_# [x]"\n  return text  ';
+    await tester.pumpWidget(
+      _app(
+        AcpToolCard(
+          item: _tool(
+            kindLabel: 'execute',
+            name: 'run_code',
+            arguments: '{}',
+            output: '',
+            acpProgram: (ownerObservation: true, source: source),
+          ),
+          initiallyExpanded: true,
+        ),
+      ),
+    );
+    final field = tester.widget<StudioMarkdownCodeField>(
+      find.byType(StudioMarkdownCodeField),
+    );
+    expect(field.name, 'lua');
+    expect(field.code, source);
+    expect(find.byType(CodeField), findsOneWidget);
+  });
 
   testWidgets('无详情轻量工具不可展开且不显示箭头', (tester) async {
     await tester.pumpWidget(
