@@ -379,6 +379,38 @@ fn minimax_templates_publish_four_distinct_identities_with_two_shared_catalogs()
             entry.account.billing_policy.is_none(),
             "default is not a persisted override"
         );
+
+        let mut account = entry.account.clone();
+        let models = account.effective_catalog(None).unwrap();
+        for (model_id, output, threshold) in [(M4, 262_144, 735_808), (FLASH, 524_288, 473_664)] {
+            let entry = models
+                .iter()
+                .find(|entry| entry.model.base.slug == model_id)
+                .unwrap();
+            assert_eq!(entry.model.base.context_window, Some(1_000_000));
+            assert_eq!(entry.model.base.max_context_window, Some(1_000_000));
+            assert_eq!(entry.model.extra.max_output_tokens, Some(output));
+            assert_eq!(
+                entry.context.auto_compact_limit,
+                Some(threshold),
+                "{id}/{model_id}"
+            );
+        }
+        for (override_limit, expected_limit) in [(Some(800_000), 800_000), (None, 735_808)] {
+            account
+                .set_model_auto_compact_override(M4, override_limit)
+                .unwrap();
+            let models = account.effective_catalog(None).unwrap();
+            let model = models
+                .iter()
+                .find(|entry| entry.model.base.slug == M4)
+                .unwrap();
+            assert_eq!(
+                model.context.auto_compact_limit,
+                Some(expected_limit),
+                "{id}/{M4}"
+            );
+        }
     }
     assert_eq!(minimax::account_template("https://api.minimax.io/v1"), None);
     assert_eq!(minimax::account_template("minimax-cn-other"), None);

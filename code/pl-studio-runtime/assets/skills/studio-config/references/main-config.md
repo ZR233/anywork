@@ -270,7 +270,11 @@ official Google endpoints use implicit prefix caching:
 按量使用开放平台普通 API Key，M Plan 或仍有效的 Token Plan 使用订阅 Key；不能互换。
 保存后可刷新账号的模型列表与用量。M Plan 显示 API 实际返回的额度窗口；默认不按请求
 估算费用。仅显式选用 `metered` 才根据参考价做本地估算，不改变 Key、额度刷新或供应商扣费。
-内置 `MiniMax-M4` 和 `MiniMax-M3.1-Flash`；
+四个模板中，`MiniMax-M4` 和 `MiniMax-M3.1-Flash` 的默认自动压缩阈值分别为
+735,808 和 473,664 token。Anywork 按普通请求的内置输出预算另留 2,048 token
+计算该默认值，不代表供应商的硬容量。可用
+`[models.accounts.<id>.catalog.auto_compact_overrides]` 按模型 ID 设置阈值，
+在安全上限内可高于默认值；移除覆盖即恢复默认。
 默认推理强度为 `max`，也可选 `low`、`medium`、`high`、`xhigh`。
 聊天可发送图片和视频，官方端点支持原生视频上传；将 URL 改为自定义网关不会继承
 原生上传或用量查询。不需要配置单独的文件服务或通用文档上传。
