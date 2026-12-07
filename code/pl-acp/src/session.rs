@@ -536,7 +536,8 @@ pub enum HostInstructionsDelivery {
     PromptAssistantContext,
 }
 
-/// 本实例准备的宿主指令，以及是否已通过选定的协议路径交付。
+/// 本实例准备的宿主指令，以及是否已通过选定的协议路径确认交付。
+/// Prompt 上下文仅在对端返回业务响应（含 Cancelled）后确认；RPC/传输错误不确认。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostInstructionsSnapshot {
     pub text: Arc<str>,
@@ -2765,7 +2766,7 @@ fn start_prompt(
         host: mut content,
         client_input_id,
     } = prompt;
-    let prompt_instructions = owner.host_instructions.as_mut().filter(|instructions| {
+    let prompt_instructions = owner.host_instructions.as_ref().filter(|instructions| {
         matches!(origin, PromptOrigin::User(_))
             && instructions.delivery == HostInstructionsDelivery::PromptAssistantContext
             && !instructions.sent
@@ -2779,6 +2780,7 @@ fn start_prompt(
             ),
         );
     }
+    let delivers_host_instructions = prompt_instructions.is_some();
     content.extend(user.iter().cloned());
     let id = RunId {
         instance: owner.instance,
@@ -2826,6 +2828,15 @@ fn start_prompt(
                         let mut owner = lock(&state);
                         if owner.finished || owner.active.as_ref().map(|run| run.id) != Some(id) {
                             return Ok(());
+                        }
+                        // SDK callback registration can succeed even when publication
+                        // fails. Only a business response confirms delivery; every
+                        // stop reason counts, independently of turn success.
+                        if result.is_ok()
+                            && delivers_host_instructions
+                            && let Some(instructions) = &mut owner.host_instructions
+                        {
+                            instructions.sent = true;
                         }
                         let active = owner.active.take().expect("matched run");
                         active.input_lifetime.cancel();
@@ -2926,9 +2937,6 @@ fn start_prompt(
         return Err(error);
     }
     owner.next_run = id.sequence;
-    if let Some(instructions) = prompt_instructions {
-        instructions.sent = true;
-    }
     if matches!(origin, PromptOrigin::Host(_)) {
         // The response callback takes the same owner lock before completing
         // this run, so even a prompt with no updates has an ordered start.
@@ -4098,7 +4106,7 @@ mod tests {
                 assert_eq!(
                     admitted.host_instructions,
                     Some(HostInstructionsSnapshot {
-                        sent: true,
+                        sent: system_prompt,
                         ..expected_instructions.clone()
                     })
                 );
@@ -4213,6 +4221,199 @@ mod tests {
                 reopened.finish().await;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn host_instructions_retry_rpc_errors_but_accept_every_business_stop_reason() {
+        for reason in [
+            StopReason::EndTurn,
+            StopReason::MaxTokens,
+            StopReason::Refusal,
+            StopReason::Cancelled,
+        ] {
+            let mut harness = Harness::new(Open::New, fallback_instruction_scenario());
+            harness.ready().await;
+            let mut changes = harness.session.completion_changes();
+            harness.session.submit(input("rejected")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+            assert!(!harness.session.host_instructions().unwrap().sent);
+            assert!(matches!(
+                harness.session.submit(input("busy")).await,
+                Err(Error::Busy)
+            ));
+            let failure = RpcError::internal_error().data("peer rejected prompt");
+            harness
+                .control
+                .send(PeerCommand::FailPrompt(failure.clone()))
+                .await
+                .unwrap();
+            completion_changed(&mut changes).await.unwrap();
+            let snapshot = harness.session.snapshot().await.unwrap();
+            assert!(
+                matches!(snapshot.last_completed.unwrap().result, Err(error) if error == failure)
+            );
+            assert!(!snapshot.host_instructions.unwrap().sent);
+
+            harness.session.submit(input("retry")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+            {
+                let peer = peer_lock(&harness.state);
+                for (request, user) in peer.prompt_requests.iter().zip(["rejected", "retry"]) {
+                    assert_eq!(request.prompt, fallback_prompt(user));
+                }
+            }
+            harness.complete(reason).await;
+            completion_changed(&mut changes).await.unwrap();
+            assert!(harness.session.host_instructions().unwrap().sent);
+            harness
+                .session
+                .submit(input("after confirmation"))
+                .await
+                .unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 3).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[2].prompt,
+                input("after confirmation")
+            );
+            harness.complete(StopReason::EndTurn).await;
+            harness.finish().await;
+        }
+    }
+
+    fn fallback_instruction_scenario() -> Scenario {
+        Scenario {
+            prepare: Some(Arc::new(|_| {
+                Box::pin(async {
+                    Ok(OpenSetup {
+                        instructions: Some("Host instructions".into()),
+                        ..OpenSetup::default()
+                    })
+                })
+            })),
+            ..Scenario::default()
+        }
+    }
+
+    fn fallback_prompt(user: &str) -> Vec<ContentBlock> {
+        vec![
+            ContentBlock::Text(
+                TextContent::new("Host instructions")
+                    .annotations(Annotations::new().audience(vec![Role::Assistant])),
+            ),
+            ContentBlock::Text(TextContent::new(user)),
+        ]
+    }
+
+    #[tokio::test]
+    async fn host_instructions_remain_pending_after_transport_loss_and_recover_on_reopen() {
+        let mut harness = Harness::new(Open::New, fallback_instruction_scenario());
+        harness.ready().await;
+        let session = harness.session.clone();
+        session.submit(input("response lost")).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            fallback_prompt("response lost")
+        );
+        harness.control.send(PeerCommand::Eof).await.unwrap();
+        harness.join().await;
+        let snapshot = session.snapshot().await.unwrap();
+        assert!(snapshot.last_completed.unwrap().result.is_err());
+        assert!(!snapshot.host_instructions.unwrap().sent);
+
+        let mut reopened = Harness::new(
+            Open::Recover("business".into()),
+            fallback_instruction_scenario(),
+        );
+        reopened.ready().await;
+        reopened
+            .session
+            .submit(input("after transport loss"))
+            .await
+            .unwrap();
+        reopened.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&reopened.state).prompt_requests[0].prompt,
+            fallback_prompt("after transport loss")
+        );
+        reopened.complete(StopReason::EndTurn).await;
+        reopened.finish().await;
+    }
+
+    #[tokio::test]
+    async fn host_instructions_retry_after_real_sdk_publication_failure() {
+        // Keep the SDK close callback open: its consumer queue still accepts
+        // callbacks, but EOF makes RequestPublication reject the outgoing request.
+        let (closing, closed) = oneshot::channel();
+        let release = Arc::new(Notify::new());
+        let gate = release.clone();
+        let sdk = tokio::spawn(async move {
+            Client
+                .v1()
+                .on_close(async move |connection| {
+                    closing.send(connection).unwrap();
+                    gate.notified().await;
+                    Ok(())
+                })
+                .connect_to(ByteStreams::new(
+                    tokio::io::sink().compat_write(),
+                    tokio::io::empty().compat(),
+                ))
+                .await
+        });
+        let closing = tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut harness = Harness::new(Open::New, fallback_instruction_scenario());
+        harness.ready().await;
+        let mut changes = harness.session.completion_changes();
+        // Inject only the failing transport handle at the real session/SDK
+        // boundary; the original owner and its subsequent public submit stay live.
+        {
+            let mut owner = lock(&harness.session.state);
+            start_prompt(
+                &closing,
+                &harness.session.state,
+                &mut owner,
+                PromptContent {
+                    user: input("not enqueued"),
+                    host: Vec::new(),
+                    client_input_id: None,
+                },
+                PromptOrigin::User(None),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        }
+        completion_changed(&mut changes).await.unwrap();
+        let snapshot = harness.session.snapshot().await.unwrap();
+        assert!(snapshot.ready);
+        assert!(
+            matches!(snapshot.last_completed.unwrap().result, Err(error) if agent_client_protocol::is_incoming_transport_closed(&error))
+        );
+        assert!(!snapshot.host_instructions.unwrap().sent);
+        assert!(peer_lock(&harness.state).prompt_requests.is_empty());
+        harness
+            .session
+            .submit(input("retry after enqueue failure"))
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            fallback_prompt("retry after enqueue failure")
+        );
+        harness.complete(StopReason::EndTurn).await;
+        completion_changed(&mut changes).await.unwrap();
+        assert!(harness.session.host_instructions().unwrap().sent);
+        harness.finish().await;
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), sdk)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
