@@ -2768,6 +2768,7 @@ fn start_prompt(
     let prompt_instructions = owner.host_instructions.as_mut().filter(|instructions| {
         matches!(origin, PromptOrigin::User(_))
             && instructions.delivery == HostInstructionsDelivery::PromptAssistantContext
+            && !instructions.sent
     });
     if let Some(instructions) = &prompt_instructions {
         content.insert(
@@ -4037,6 +4038,7 @@ mod tests {
                 Open::New,
                 Open::Load("business".into()),
                 Open::Resume("business".into()),
+                Open::Recover("business".into()),
             ] {
                 let calls = Arc::new(AtomicU64::new(0));
                 let callback_calls = calls.clone();
@@ -4061,7 +4063,7 @@ mod tests {
                         })
                     })
                 }));
-                let mut harness = Harness::new(intent, scenario);
+                let mut harness = Harness::new(intent, scenario.clone());
                 harness.ready().await;
                 let expected_instructions = HostInstructionsSnapshot {
                     text: Arc::from("Host instructions\n保持原文"),
@@ -4137,13 +4139,14 @@ mod tests {
                 harness.wait(|peer| peer.prompt_requests.len() == 2).await;
                 {
                     let peer = peer_lock(&harness.state);
-                    for (request, original) in peer
+                    for (index, (request, original)) in peer
                         .prompt_requests
                         .iter()
                         .zip([&source, &replacement_source])
+                        .enumerate()
                     {
                         let mut expected = Vec::new();
-                        if !system_prompt {
+                        if !system_prompt && index == 0 {
                             expected.push(ContentBlock::Text(
                                 TextContent::new("Host instructions\n保持原文").annotations(
                                     Annotations::new().audience(vec![Role::Assistant]),
@@ -4178,8 +4181,36 @@ mod tests {
                     matches!(harness.event().await, Event::Completed(value) if value.run == second)
                 );
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
+                let third = input("third user input");
+                harness.session.submit(third.clone()).await.unwrap();
+                harness.wait(|peer| peer.prompt_requests.len() == 3).await;
+                assert_eq!(peer_lock(&harness.state).prompt_requests[2].prompt, third);
+                harness.complete(StopReason::EndTurn).await;
+                completion_changed(&mut changes).await.unwrap();
                 harness.finish().await;
                 assert!(completion_changed(&mut changes).await.is_err());
+
+                // Opening the same remote session creates a fresh delivery snapshot.
+                let mut reopened = Harness::new(Open::Recover("business".into()), scenario);
+                reopened.ready().await;
+                let source = input("first user input after reopen");
+                reopened.session.submit(source.clone()).await.unwrap();
+                reopened.wait(|peer| peer.prompt_requests.len() == 1).await;
+                let mut expected = Vec::new();
+                if !system_prompt {
+                    expected.push(ContentBlock::Text(
+                        TextContent::new("Host instructions\n保持原文")
+                            .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                    ));
+                }
+                expected.extend(source);
+                assert_eq!(
+                    peer_lock(&reopened.state).prompt_requests[0].prompt,
+                    expected
+                );
+                assert_eq!(calls.load(Ordering::SeqCst), 2);
+                reopened.complete(StopReason::EndTurn).await;
+                reopened.finish().await;
             }
         }
     }
@@ -8024,7 +8055,20 @@ mod tests {
     async fn cancellation_wins_against_a_queued_user_prompt_and_loses_after_send() {
         use std::{future::Future, task::Poll};
 
-        let mut harness = Harness::new(Open::New, Scenario::default());
+        let mut harness = Harness::new(
+            Open::New,
+            Scenario {
+                prepare: Some(Arc::new(|_| {
+                    Box::pin(async {
+                        Ok(OpenSetup {
+                            instructions: Some("Host instructions".into()),
+                            ..OpenSetup::default()
+                        })
+                    })
+                })),
+                ..Scenario::default()
+            },
+        );
         harness.ready().await;
         let admission = UserPromptAdmission::new(CancellationToken::new());
         let session = harness.session.clone();
@@ -8044,6 +8088,8 @@ mod tests {
         })
         .await;
         assert!(matches!(queued.await, Err(Error::Cancelled)));
+        assert!(!session.host_instructions().unwrap().sent);
+        assert!(peer_lock(&harness.state).prompt_requests.is_empty());
 
         let admission = UserPromptAdmission::new(CancellationToken::new());
         let (admitted, callback) = oneshot::channel();
@@ -8065,7 +8111,13 @@ mod tests {
         harness.wait(|peer| !peer.prompt_requests.is_empty()).await;
         assert_eq!(
             peer_lock(&harness.state).prompt_requests[0].prompt,
-            input("sent")
+            vec![
+                ContentBlock::Text(
+                    TextContent::new("Host instructions")
+                        .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                ),
+                input("sent").remove(0),
+            ]
         );
         assert_eq!(
             entry_page(&mut harness.observer).await,
@@ -8076,6 +8128,58 @@ mod tests {
                 client_input_id: Some(Arc::from("sent-id")),
                 chunks: vec![chunk("sent")],
             }]
+        );
+        harness.complete(StopReason::EndTurn).await;
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn host_prompt_before_user_input_preserves_pending_host_instructions() {
+        let mut harness = Harness::new(
+            Open::New,
+            Scenario {
+                prepare: Some(Arc::new(|_| {
+                    Box::pin(async {
+                        Ok(OpenSetup {
+                            instructions: Some("Host instructions".into()),
+                            ..OpenSetup::default()
+                        })
+                    })
+                })),
+                ..Scenario::default()
+            },
+        );
+        harness.ready().await;
+        let mut changes = harness.session.completion_changes();
+        let reminder = input("Host reminder");
+        harness
+            .session
+            .submit_host_prompt(reminder.clone(), &CancellationToken::new())
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            reminder
+        );
+        assert!(!harness.session.host_instructions().unwrap().sent);
+        harness.complete(StopReason::EndTurn).await;
+        completion_changed(&mut changes).await.unwrap();
+        harness
+            .session
+            .submit(input("First user input"))
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[1].prompt,
+            vec![
+                ContentBlock::Text(
+                    TextContent::new("Host instructions")
+                        .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                ),
+                ContentBlock::Text(TextContent::new("First user input")),
+            ]
         );
         harness.complete(StopReason::EndTurn).await;
         harness.finish().await;
