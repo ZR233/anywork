@@ -1271,4 +1271,58 @@ mod tests {
         store.close().await?;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn native_child_registers_only_read_agent_session_without_root_controls() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = StudioStore::open(dir.path().join("data/studio.sqlite")).await?;
+        for (id, parent) in [("root", None), ("child", Some("root"))] {
+            persist_test_thread(&store, &record(id, parent, dir.path())).await?;
+        }
+        let fixture = close_factory(&store)?;
+        let owner = SessionRuntime::open(crate::SessionId::new("root")?);
+        fixture.install(&owner)?;
+
+        let mut root_spec =
+            super::super::agents::archive_tests::spec("root".into(), None, dir.path());
+        root_spec.initial_extensions.insert(
+            crate::studio::delegation::EXTENSION.into(),
+            crate::studio::delegation::encode(Default::default())?,
+        );
+        let mut root_activation = ThreadActivation::native_test("root", None);
+        root_activation.agent.session_id = owner.id().clone();
+        owner.install_explicit_activation(root_activation);
+        owner.assemble(root_spec).await?;
+
+        let child_spec = super::super::agents::archive_tests::spec(
+            "child".into(),
+            Some("root".into()),
+            dir.path(),
+        );
+        let mut child_activation = ThreadActivation::native_test("child", Some("root"));
+        child_activation.agent.session_id = owner.id().clone();
+        owner.install_explicit_activation(child_activation);
+        let child_thread = owner.assemble(child_spec).await?;
+
+        let controls = owner.child_session_tools_for_thread("child", &child_thread)?;
+        let ids: Vec<&str> = controls.iter().map(|reg| reg.tool_id()).collect();
+        assert_eq!(ids, vec!["read_agent_session"]);
+
+        let mut bad_child_spec = super::super::agents::archive_tests::spec(
+            "bad-child".into(),
+            Some("root".into()),
+            dir.path(),
+        );
+        bad_child_spec.agent_controls = controls;
+        let mut bad_activation = ThreadActivation::native_test("bad-child", Some("root"));
+        bad_activation.agent.session_id = owner.id().clone();
+        owner.install_explicit_activation(bad_activation);
+        let err = owner.assemble(bad_child_spec).await.unwrap_err();
+        assert!(matches!(err, ThreadAssemblyError::ChildDepth));
+
+        assert!(owner.close_session().await.is_empty());
+        fixture.shutdown().await?;
+        store.close().await?;
+        Ok(())
+    }
 }

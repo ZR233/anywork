@@ -258,6 +258,20 @@ impl SessionRuntime {
             return Err(ThreadAssemblyError::ChildDepth);
         }
         spec.tools.append(&mut spec.agent_controls);
+        if !is_root {
+            let resources = self
+                .0
+                .state()
+                .activation
+                .creating
+                .get(&spec.id)
+                .ok_or(ThreadAssemblyError::Closed)?
+                .resources
+                .require_native()?
+                .clone();
+            spec.tools
+                .extend(self.child_session_tools(&activation.agent, &resources)?);
+        }
         let (thread, resources) = self.register_native_entry(&mut spec, activation)?;
         let id = spec.id.clone();
         let preparation_guard = spec.preparation_guard.take();
