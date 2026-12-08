@@ -270,7 +270,8 @@ impl SessionRuntime {
                     matches!(failed.resources, crate::session::PreparedResources::Acp(_))
                 });
             if acp {
-                self.close_failed_preparation(id).await?;
+                self.close_failed_preparation(id, super::AcpCloseWait::Bounded)
+                    .await?;
             }
         }
         Ok(())

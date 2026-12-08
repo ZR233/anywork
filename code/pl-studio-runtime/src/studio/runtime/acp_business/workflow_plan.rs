@@ -561,7 +561,6 @@ impl AcpWorkflowPlanOwner {
         T: Send + 'static,
         F: FnOnce(&mut AcpWorkflowStateInner) -> Result<PreparedRecord<T>> + Send + 'static,
     {
-        let (tx, rx) = tokio::sync::oneshot::channel();
         let gate = Arc::clone(&self.persist_gate);
         let closed = self.persistence_closed.clone();
         let inner = Arc::clone(&self.inner);
@@ -573,84 +572,79 @@ impl AcpWorkflowPlanOwner {
         #[cfg(test)]
         let block_install_confirmation = Arc::clone(&self.block_install_confirmation);
         tokio::spawn(async move {
-            let outcome = async {
-                let _gate = gate.lock().await;
-                ensure!(
-                    closing || !closed.is_cancelled(),
-                    "ACP session state owner is closed"
-                );
-                let uncertain = inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .unconfirmed_write
-                    .as_ref()
-                    .map(|pending| {
-                        (
-                            resources_dir.join(pending.record.install.file_name()),
-                            pending.record.bytes.clone(),
-                            pending.previous.clone(),
-                        )
-                    });
-                if let Some((path, bytes, previous)) = uncertain {
-                    #[cfg(test)]
-                    ensure!(
-                        !block_install_confirmation.load(std::sync::atomic::Ordering::Acquire),
-                        "injected failure while confirming ACP state replacement"
-                    );
-                    persistence::confirm(path, bytes, previous).await?;
-                    let mut guard = inner
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let pending = guard
-                        .unconfirmed_write
-                        .take()
-                        .expect("the persistence gate preserves the candidate");
-                    pending
-                        .record
-                        .publish(&mut guard, &updates, &interaction_wakes);
-                }
-                let prepared = {
-                    let mut guard = inner
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    prepare(&mut guard)?
-                };
-                let PreparedWrite { record, value } = match prepared {
-                    PreparedRecord::Ready(value) => return Ok(value),
-                    PreparedRecord::Write(write) => *write,
-                };
-                let path = resources_dir.join(record.install.file_name());
+            let _gate = gate.lock().await;
+            ensure!(
+                closing || !closed.is_cancelled(),
+                "ACP session state owner is closed"
+            );
+            let uncertain = inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unconfirmed_write
+                .as_ref()
+                .map(|pending| {
+                    (
+                        resources_dir.join(pending.record.install.file_name()),
+                        pending.record.bytes.clone(),
+                        pending.previous.clone(),
+                    )
+                });
+            if let Some((path, bytes, previous)) = uncertain {
                 #[cfg(test)]
-                let fail_after_install =
-                    fail_after_install.swap(false, std::sync::atomic::Ordering::AcqRel);
-                #[cfg(not(test))]
-                let fail_after_install = false;
-                match persistence::install(path, record.bytes.clone(), fail_after_install).await? {
-                    persistence::Attempt::Durable => {
-                        let mut guard = inner
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        record.publish(&mut guard, &updates, &interaction_wakes);
-                        Ok(value)
-                    }
-                    persistence::Attempt::Unconfirmed { previous, error } => {
-                        inner
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .unconfirmed_write =
-                            Some(Box::new(UnconfirmedWrite { record, previous }));
-                        // A subscriber can now repair the candidate even when no tool or UI
-                        // caller returns. This is not an admitted ACP reminder.
-                        interaction_wakes.send_modify(|version| *version += 1);
-                        Err(error)
-                    }
+                ensure!(
+                    !block_install_confirmation.load(std::sync::atomic::Ordering::Acquire),
+                    "injected failure while confirming ACP state replacement"
+                );
+                persistence::confirm(path, bytes, previous).await?;
+                let mut guard = inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let pending = guard
+                    .unconfirmed_write
+                    .take()
+                    .expect("the persistence gate preserves the candidate");
+                pending
+                    .record
+                    .publish(&mut guard, &updates, &interaction_wakes);
+            }
+            let prepared = {
+                let mut guard = inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                prepare(&mut guard)?
+            };
+            let PreparedWrite { record, value } = match prepared {
+                PreparedRecord::Ready(value) => return Ok(value),
+                PreparedRecord::Write(write) => *write,
+            };
+            let path = resources_dir.join(record.install.file_name());
+            #[cfg(test)]
+            let fail_after_install =
+                fail_after_install.swap(false, std::sync::atomic::Ordering::AcqRel);
+            #[cfg(not(test))]
+            let fail_after_install = false;
+            match persistence::install(path, record.bytes.clone(), fail_after_install).await? {
+                persistence::Attempt::Durable => {
+                    let mut guard = inner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    record.publish(&mut guard, &updates, &interaction_wakes);
+                    Ok(value)
+                }
+                persistence::Attempt::Unconfirmed { previous, error } => {
+                    inner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .unconfirmed_write = Some(Box::new(UnconfirmedWrite { record, previous }));
+                    // A subscriber can now repair the candidate even when no tool or UI
+                    // caller returns. This is not an admitted ACP reminder.
+                    interaction_wakes.send_modify(|version| *version += 1);
+                    Err(error)
                 }
             }
-            .await;
-            let _ = tx.send(outcome);
-        });
-        rx.await
-            .context("ACP persist task ended before reporting a result")?
+        })
+        .await
+        .context("ACP persist task failed to join")?
     }
 }
 

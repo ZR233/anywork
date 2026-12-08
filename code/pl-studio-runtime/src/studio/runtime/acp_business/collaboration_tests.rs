@@ -1098,7 +1098,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     assert!(owner.observed_thread(identity.thread_id.as_str()).is_none());
     let parent_close = parent_resources.close().await;
     assert!(
-        parent_close.local_complete,
+        parent_close.local_complete(),
         "ACP root cleanup retained local resources: {parent_close:?}"
     );
     assert!(parent_close.driver_error.is_none(), "{parent_close:?}");

@@ -253,7 +253,11 @@ async fn s2_stale_failed_retry_cannot_close_replacement_owner() {
         let (paused, release) = control.pause().await;
         let first = {
             let owner = owner.clone();
-            tokio::spawn(async move { owner.close_failed_preparation(id).await })
+            tokio::spawn(async move {
+                owner
+                    .close_failed_preparation(id, AcpCloseWait::Bounded)
+                    .await
+            })
         };
         paused.await.unwrap();
         assert!(
@@ -281,7 +285,7 @@ async fn s2_stale_failed_retry_cannot_close_replacement_owner() {
         let cancellation = running.await.unwrap();
         // The retained phase can resume after lookup even when a later cleanup has retired it.
         owner
-            .settle_retained_failed_preparation(id, old)
+            .settle_retained_failed_preparation(id, old, AcpCloseWait::Bounded)
             .await
             .unwrap();
         assert!(
@@ -412,7 +416,12 @@ async fn native_close_releases_operation_gate_and_joins_retained_producer() {
             })
             .await
             .unwrap();
-        let close = owner.close_thread_for_purpose(id, operation, ClosePurpose::Preserve);
+        let close = owner.close_thread_for_purpose(
+            id,
+            operation,
+            ClosePurpose::Preserve,
+            AcpCloseWait::Bounded,
+        );
         tokio::pin!(close);
         tokio::select! {
             result = &mut close => panic!("close escaped retained producer: {result:?}"),

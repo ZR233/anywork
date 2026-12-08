@@ -391,6 +391,9 @@ impl SessionRuntime {
     pub(crate) fn begin_operation_close(&self, id: &str, purpose: super::ClosePurpose) {
         if purpose == super::ClosePurpose::Delete {
             self.review_dispatcher().begin_deletion(id);
+            if let Ok(Some(acp)) = self.resident_acp(id) {
+                acp.request_delete();
+            }
             self.0.changed.notify_waiters();
         }
     }

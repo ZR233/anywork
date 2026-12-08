@@ -172,9 +172,26 @@ impl SessionRuntime {
     pub(crate) fn ensure_acp_recovery_admitted(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let state = self.0.state();
         if state.close.closing || state.close.sealed_agents.contains_key(id) {
-            return Err(ThreadAssemblyError::Closed);
+            return Err(Self::acp_recovery_busy());
         }
         Ok(())
+    }
+
+    fn acp_recovery_busy() -> ThreadAssemblyError {
+        ThreadAssemblyError::AcpClose(crate::StudioError::new(
+            crate::StudioErrorCode::Busy,
+            "ACP member admission is held by a lifecycle operation",
+            true,
+        ))
+    }
+
+    pub(crate) async fn acp_recovery_operation(
+        &self,
+        id: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, ThreadAssemblyError> {
+        tokio::time::timeout(AcpResources::CLOSE_OBSERVATION, self.agent_operation(id))
+            .await
+            .map_err(|_| Self::acp_recovery_busy())
     }
 
     /// Reclaim one settled incarnation. A failed close leaves the same owner
@@ -190,24 +207,36 @@ impl SessionRuntime {
         {
             return Ok(());
         }
-        self.close_prepared_resources(id, &PreparedResources::Acp(acp.clone()))
+        let purpose =
+            self.operation_close_purpose(id, crate::thread_assembler::ClosePurpose::Preserve);
+        Self::close_acp_resources(acp, purpose, crate::thread_assembler::AcpCloseWait::Bounded)
             .await?;
+        #[cfg(all(test, target_os = "linux"))]
+        acp.retirement_pause.reach(id).await;
         // Close admission validates the target and fixes its root/child scope under
         // this same permit. The resource waits above must stay outside it.
-        let _operation = self.agent_operation(id).await;
+        let _operation = self.acp_recovery_operation(id).await?;
         let mut state = self.0.state();
-        if state.members.entries.get(id).is_some_and(|entry| {
+        if state.close.closing || state.close.sealed_agents.contains_key(id) {
+            return Err(Self::acp_recovery_busy());
+        }
+        let retired = if state.members.entries.get(id).is_some_and(|entry| {
             matches!(&entry.runtime, AgentRuntime::Acp(current) if Arc::ptr_eq(current, acp))
         }) {
             // Keep by_agent so a materialized descendant can still find its parent.
             state.members.entries.remove(id);
-        }
-        if state.activation.failed_preparations.get(id).is_some_and(|failed| {
-            matches!(&failed.resources, PreparedResources::Acp(current) if Arc::ptr_eq(current, acp))
-        }) {
+            state.child_wake_leases.take_all(id)
+        } else if !state.members.entries.contains_key(id)
+            && !state.activation.creating.contains_key(id)
+            && state.activation.failed_preparations.get(id).is_some_and(|failed| {
+                matches!(&failed.resources, PreparedResources::Acp(current) if Arc::ptr_eq(current, acp))
+            })
+        {
             state.activation.failed_preparations.remove(id);
-        }
-        let retired = state.child_wake_leases.take_all(id);
+            state.child_wake_leases.take_all(id)
+        } else {
+            Vec::new()
+        };
         drop(state);
         drop(retired);
         Ok(())
@@ -223,6 +252,7 @@ impl SessionRuntime {
                 identity.thread_id.to_string(),
             ));
         }
+        let _ = resources.thread_id.set(identity.thread_id.to_string());
         let parent = if let Some(parent_agent) = &identity.parent_agent_id {
             let parent = {
                 let state = self.0.state();
