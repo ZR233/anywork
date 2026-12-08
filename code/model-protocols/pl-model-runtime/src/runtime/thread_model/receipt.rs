@@ -303,8 +303,12 @@ fn failure_details(receipt: &ModelFailureReceipt) -> pl_model_types::context::Op
 pub struct ModelRequestReceipt {
     #[serde(default)]
     pub billing_policy: Option<crate::model::BillingPolicy>,
-    #[serde(default)]
-    pub standard_tariff: Option<crate::model::StandardTariff>,
+    #[serde(
+        default,
+        alias = "standardTariff",
+        deserialize_with = "pl_model_types::model::deserialize_standard_tariffs"
+    )]
+    pub standard_tariffs: Vec<crate::model::StandardTariff>,
     pub binding: ModelCallBinding,
     pub tools: Vec<crate::completion::ToolSpec>,
     pub tool_choice: String,
@@ -368,7 +372,7 @@ pub(super) fn request_metadata(
     #[serde(rename_all = "camelCase")]
     struct RequestMetadata<'a> {
         billing_policy: &'a crate::model::BillingPolicy,
-        standard_tariff: &'a Option<crate::model::StandardTariff>,
+        standard_tariffs: &'a Vec<crate::model::StandardTariff>,
         binding: &'a ModelCallBinding,
         tools: &'a [crate::completion::ToolSpec],
         tool_choice: &'a str,
@@ -381,7 +385,7 @@ pub(super) fn request_metadata(
     }
     let content = serde_json::to_string(&RequestMetadata {
         billing_policy: &runtime.billing_context.billing_policy,
-        standard_tariff: &runtime.billing_context.standard_tariff,
+        standard_tariffs: &runtime.billing_context.standard_tariffs,
         binding,
         tools: &request.tools,
         tool_choice: &request.tool_choice,

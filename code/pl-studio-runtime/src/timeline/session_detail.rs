@@ -281,11 +281,23 @@ mod tests {
         let plan_head = feed.session_meta_snapshot().plan.unwrap();
         assert_eq!(plan_head.revision, 4);
         assert!(plan_head.document.is_none());
-        let _ = feed.next_event().await; // Initial Reset
-        let _ = feed.next_event().await; // Initial LiveStatus
         assert!(matches!(
             feed.next_event().await,
-            Some(crate::ConversationEvent::SessionMeta(meta)) if meta.plan == Some(plan_head)
+            Some(crate::ConversationEvent::Timeline(crate::TimelinePatch::Reset { items, .. }))
+                if items.is_empty()
+        ));
+        assert!(matches!(
+            feed.next_event().await,
+            Some(crate::ConversationEvent::SessionMeta(meta))
+                if meta.thread_id == "details"
+                    && meta.owner_epoch == "owner-5"
+                    && meta.revision == 5
+                    && meta.plan == Some(plan_head)
+        ));
+        assert!(matches!(
+            feed.next_event().await,
+            Some(crate::ConversationEvent::LiveStatus(snapshot))
+                if snapshot == crate::timeline::LiveStatusSnapshot::default()
         ));
         let window = feed.read_session_detail(SessionDetailKind::Plan, 0, 4096)?;
         assert_eq!(window.bytes, expected);

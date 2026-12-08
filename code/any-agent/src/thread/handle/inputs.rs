@@ -8,9 +8,30 @@ impl AgentHost {
         request: ResumeRequest,
         options: input::InputDriverOptions,
     ) -> Result<ContinuationOperation, ThreadError> {
+        self.resume_with_basis(request, options, None).await
+    }
+
+    /// Takes over the same operation that observed a saved checkpoint before owner activation.
+    /// The owner verifies the exact saved epoch and token against its still-current restored point.
+    pub async fn resume_from_checkpoint(
+        &self,
+        request: ResumeRequest,
+        options: input::InputDriverOptions,
+        saved_epoch: current::RuntimeEpoch,
+    ) -> Result<ContinuationOperation, ThreadError> {
+        self.resume_with_basis(request, options, Some(saved_epoch))
+            .await
+    }
+
+    async fn resume_with_basis(
+        &self,
+        request: ResumeRequest,
+        options: input::InputDriverOptions,
+        saved_epoch: Option<current::RuntimeEpoch>,
+    ) -> Result<ContinuationOperation, ThreadError> {
         let (reply, response) = oneshot::channel();
         self.user_commands
-            .send(UserCommand::Resume(request, options, reply))
+            .send(UserCommand::Resume(request, options, saved_epoch, reply))
             .await
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
@@ -58,7 +79,7 @@ impl AgentHost {
     }
 
     /// Admits immutable input with its requested purpose. A message starts execution when
-    /// idle (if `drive` is provided), softly preempts the current step, or wakes a wait.
+    /// idle (if `drive` is provided), is included at the next model step, or wakes a wait.
     /// A queued input starts a separate Turn. An interrupting input first stops the active Turn.
     ///
     /// # Errors

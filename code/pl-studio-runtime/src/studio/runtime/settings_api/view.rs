@@ -468,7 +468,7 @@ outputPerMtok = 3
         );
         let standard = model
             .standard_pricing
-            .as_ref()
+            .first()
             .context("independent official quote")?;
         assert_ne!(standard.source, quote.source);
         assert_ne!(standard.currency, quote.currency);

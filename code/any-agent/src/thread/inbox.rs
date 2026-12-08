@@ -195,6 +195,13 @@ pub(super) fn has_pending_wake(state: &ThreadSnapshot) -> bool {
     state.wake_messages_through > state.consumed_messages
 }
 
+#[derive(Debug)]
+pub(in crate::thread) enum MessageWake {
+    None,
+    ActiveTurnOnly,
+    Resume(input::InputDriverOptions),
+}
+
 impl Owner {
     pub(super) fn receive_message_with_extensions(
         &mut self,
@@ -277,7 +284,7 @@ impl Owner {
     pub(super) fn receive_message(
         &mut self,
         message: ThreadMessage,
-        drive: Option<input::InputDriverOptions>,
+        wake: MessageWake,
         receipt_extension_id: Option<&str>,
     ) -> Result<u64, ThreadError> {
         if self.state.lifecycle != ThreadLifecycle::Open {
@@ -322,7 +329,7 @@ impl Owner {
             self.state = candidate;
         }
         if let Some(sequence) = previous {
-            self.request_message_wakeup(sequence, drive);
+            self.request_message_wakeup(sequence, wake);
             self.publish()?;
             self.publish_snapshot();
             return Ok(sequence);
@@ -330,18 +337,28 @@ impl Owner {
         // The commit that admits the message is also the commit that will carry its claim and the
         // durable watermark that claim owes, so all three facts are fixed together.
         let sequence = admit_message(&mut self.state, message)?;
-        self.request_message_wakeup(sequence, drive);
+        self.request_message_wakeup(sequence, wake);
         self.publish()?;
         self.publish_snapshot();
         Ok(sequence)
     }
 
-    fn request_message_wakeup(&mut self, sequence: u64, drive: Option<input::InputDriverOptions>) {
-        if sequence > self.state.consumed_messages
-            && let Some(options) = drive
-        {
-            self.state.wake_messages_through = self.state.wake_messages_through.max(sequence);
-            self.driver.wake(options);
+    fn request_message_wakeup(&mut self, sequence: u64, wake: MessageWake) {
+        if sequence <= self.state.consumed_messages {
+            return;
+        }
+        match wake {
+            MessageWake::None => {}
+            MessageWake::ActiveTurnOnly => {
+                if self.active.is_some() {
+                    self.state.wake_messages_through =
+                        self.state.wake_messages_through.max(sequence);
+                }
+            }
+            MessageWake::Resume(options) => {
+                self.state.wake_messages_through = self.state.wake_messages_through.max(sequence);
+                self.driver.wake(options);
+            }
         }
     }
 
@@ -349,7 +366,7 @@ impl Owner {
         &mut self,
         id: &str,
         sequence: u64,
-        options: input::InputDriverOptions,
+        wake: MessageWake,
     ) -> Result<bool, ThreadError> {
         if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.is_closing() {
             return Err(ThreadError::Closed);
@@ -365,7 +382,7 @@ impl Owner {
         {
             return Err(ThreadError::InvalidIdentity);
         }
-        self.request_message_wakeup(sequence, Some(options));
+        self.request_message_wakeup(sequence, wake);
         self.publish()?;
         self.publish_snapshot();
         Ok(true)

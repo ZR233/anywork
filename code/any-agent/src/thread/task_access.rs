@@ -785,7 +785,8 @@ impl TaskAccess {
         response.await.map_err(|_| ThreadError::Closed)?
     }
 
-    /// Lists current Process records permitted by the calling Program's frozen bindings.
+    /// Lists current Process records permitted by the frozen bindings of the calling Program
+    /// or of the Program that invoked this tool.
     pub async fn list_processes(
         &self,
         domain: Option<&str>,

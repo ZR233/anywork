@@ -4,8 +4,8 @@ use pl_tool::command::{CommandBackend, ExecutorCommandBackend};
 #[cfg(unix)]
 use pl_tool::command::{
     CommandCaptureState, CommandCaptureStream, CommandProcessManager, CommandStartRequest,
-    MAX_CAPTURE_BYTES, ProcessControl, ProcessEncoding, ProcessErrorCode, ProcessReadOptions,
-    ProcessStatus, ProcessWaitResult,
+    MAX_CAPTURE_BYTES, ProcessEncoding, ProcessErrorCode, ProcessReadOptions, ProcessStatus,
+    ProcessWaitResult,
 };
 use pl_tool::workspace_file::{
     WorkspaceFileBackend, WorkspaceFileReadBytesRequest, WorkspaceFileReadRequest,
@@ -476,9 +476,12 @@ async fn exercise_stdio(backend: Arc<ExecutorCommandBackend>) -> anyhow::Result<
     command.interactive = true;
     let control = async {
         tokio::time::timeout(Duration::from_secs(5), manager.wait_for_registration(id)).await??;
-        let info = manager.ps(Some(id), None).await?.remove(0);
+        let info = manager.process_result(id, None, 0).await?.info;
         anyhow::ensure!(info.pid == id && info.status == ProcessStatus::Running);
-        let wrong_domain = manager.ps(Some(id), Some("host")).await.unwrap_err();
+        let wrong_domain = manager
+            .process_result(id, Some("host"), 0)
+            .await
+            .unwrap_err();
         anyhow::ensure!(wrong_domain.code == ProcessErrorCode::DomainMismatch);
         let no_output_yet = manager.read(id, 1, ProcessReadOptions::default()).await?;
         anyhow::ensure!(no_output_yet.data.is_empty() && !no_output_yet.eof);
@@ -506,7 +509,8 @@ async fn exercise_stdio(backend: Arc<ExecutorCommandBackend>) -> anyhow::Result<
         anyhow::ensure!(receipt.written_bytes == 13);
         for _ in 0..2 {
             anyhow::ensure!(
-                ProcessControl::close(&manager, id, 0, None, CancellationToken::new())
+                manager
+                    .close_stdin(id, 0, None, CancellationToken::new())
                     .await?
                     .closed
             );
@@ -564,10 +568,11 @@ async fn exercise_stdio(backend: Arc<ExecutorCommandBackend>) -> anyhow::Result<
     let id = "pid:kill";
     let mut command = request("cat; printf should-not-run".into(), "kill");
     command.interactive = true;
+    let cancellation = CancellationToken::new();
+    command.cancellation_token = Some(cancellation.clone());
     let kill = async {
         tokio::time::timeout(Duration::from_secs(5), manager.wait_for_registration(id)).await??;
-        let receipt = manager.kill(id, None).await?;
-        anyhow::ensure!(receipt.id == id && receipt.cancel_requested);
+        cancellation.cancel();
         Ok::<_, anyhow::Error>(())
     };
     let (snapshot, ()) = tokio::time::timeout(Duration::from_secs(5), async {

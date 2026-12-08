@@ -119,6 +119,16 @@ async fn empty_pending_resume_uses_confirmed_context_and_replays_only_the_receip
             .filter(|r| matches!(r.source, any_agent::context::ContextSource::User))
             .count()
     );
+    let resumed_note = snapshots[1]
+        .records
+        .iter()
+        .filter(|r| {
+            matches!(&r.source, any_agent::context::ContextSource::RuntimeFact { source_id }
+            if source_id == "execution-continuation")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(resumed_note.len(), 1);
+    assert!(resumed_note[0].tool_calls.is_empty());
     assert!(thread.snapshot().inputs.is_empty());
     assert!(thread.snapshot().terminal_inputs.is_empty());
     let replay = thread
@@ -193,6 +203,104 @@ async fn stop_before_admission_settles_scheduled_resume_without_calling_the_mode
     settled(&thread).await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn closing_a_user_stopped_thread_preserves_its_reason_and_previously_accepted_input() {
+    use any_agent::thread::{
+        ContinuationReason,
+        input::{InputPurpose, InputState, ThreadInput},
+    };
+
+    let (thread, calls, _) = paused().await;
+    let hold = preparation::HoldPreparation::install(&thread).await;
+    let started = thread
+        .resume_execution(request(&thread, "prepare"), options())
+        .await
+        .unwrap();
+    hold.entered().await;
+    thread
+        .interrupt_execution(started.execution_id)
+        .await
+        .unwrap();
+    settled(&thread).await;
+
+    let text = "already confirmed but not consumed";
+    thread
+        .submit_input(
+            ThreadInput {
+                id: "accepted-before-close".into(),
+                purpose: InputPurpose::Message,
+                payload: any_agent::context::OpaquePayload::text(text),
+                context: vec![support::text(text)],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let stopped = thread.snapshot().continuation.unwrap();
+    thread.close().await.unwrap();
+    let current = thread
+        .capture_current(tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap();
+    let saved_stop = current.state.continuation.unwrap();
+    assert_eq!(saved_stop.id, stopped.id);
+    assert_eq!(saved_stop.reason, Some(ContinuationReason::UserStop));
+    assert!(current.state.inputs.iter().any(|input| {
+        input.input.id == "accepted-before-close" && input.state == InputState::Pending
+    }));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn cold_resume_accepts_only_the_matching_checkpoint_and_keeps_original_operation() {
+    let (thread, calls, requests) = paused().await;
+    let original = request(&thread, "cold-operation");
+    let current = thread
+        .capture_current(tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap();
+    let epoch = current.saved_runtime_epoch;
+    thread.close().await.unwrap();
+    let restored = support::restore_current(
+        current,
+        Some(DynModelSession::new(ContinuingModel {
+            calls: calls.clone(),
+            requests,
+        })),
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        restored.resume_execution(original.clone(), options()).await,
+        Err(ThreadError::StaleContinuation)
+    ));
+    assert!(matches!(
+        restored
+            .resume_from_checkpoint(
+                original.clone(),
+                options(),
+                any_agent::thread::current::RuntimeEpoch::new()
+            )
+            .await,
+        Err(ThreadError::StaleContinuation)
+    ));
+    let accepted = restored
+        .resume_from_checkpoint(original.clone(), options(), epoch)
+        .await
+        .unwrap();
+    settled(&restored).await;
+    let ContinuationRead::Known(seen) = restored.read_resume(original.clone()).await.unwrap()
+    else {
+        panic!("original receipt was not retained");
+    };
+    assert_eq!(accepted.execution_id, seen.execution_id);
+    assert_eq!(seen.disposition, ContinuationDisposition::Effective);
+    assert_eq!(seen.request, original);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    restored.close().await.unwrap();
 }
 
 #[tokio::test]

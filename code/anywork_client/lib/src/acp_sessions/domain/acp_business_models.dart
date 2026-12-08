@@ -380,10 +380,13 @@ final class AcpSessionInfoSnapshotView {
   );
 }
 
+enum AcpLocalStopView { user, replacement, closing }
+
 final class AcpCompletedRunView {
   AcpCompletedRunView({
     required this.run,
     required this.completionSequence,
+    this.localStop,
     required this.result,
     required this.summary,
     required this.truncated,
@@ -395,6 +398,7 @@ final class AcpCompletedRunView {
   }
   final AcpRunIdView run;
   final BigInt completionSequence;
+  final AcpLocalStopView? localStop;
   final AcpResultView<AcpPromptResponseView> result;
   final String summary;
   final bool truncated;
@@ -557,6 +561,12 @@ final class AcpPendingPlanConfirmationView extends AcpPendingInteractionView {
 }
 
 /// Admission of a host prompt in this observation's original SDK session.
+final class AcpRunStoppingEventView extends AcpSessionEventView {
+  const AcpRunStoppingEventView(this.run, this.stopping);
+  final AcpRunIdView run;
+  final bool stopping;
+}
+
 final class AcpHostPromptStartedEventView extends AcpSessionEventView {
   const AcpHostPromptStartedEventView(this.run);
   final AcpRunIdView run;
@@ -601,6 +611,7 @@ final class AcpAcceptedFrameView extends AcpSessionFrameView {
     required this.hasObservation,
     this.historyIncomplete = false,
     this.activeRun,
+    this.stoppingRun,
     this.infoSnapshot,
     this.workflowState,
     this.activeSkills = const [],
@@ -609,6 +620,7 @@ final class AcpAcceptedFrameView extends AcpSessionFrameView {
   final bool hasObservation;
   final bool historyIncomplete;
   final AcpRunIdView? activeRun;
+  final AcpRunIdView? stoppingRun;
   final AcpSessionInfoSnapshotView? infoSnapshot;
   final AcpWorkflowStateView? workflowState;
   final List<String> activeSkills;
@@ -634,6 +646,7 @@ final class AcpBusinessSnapshotView {
     Iterable<AcpSessionConfigOptionView>? configOptions,
     this.modes,
     this.activeRun,
+    this.stoppingRun,
     this.lastCompleted,
     this.observationGap,
     this.infoSnapshot,
@@ -653,6 +666,7 @@ final class AcpBusinessSnapshotView {
   final List<AcpSessionConfigOptionView>? configOptions;
   final AcpSessionModeStateView? modes;
   final AcpRunIdView? activeRun;
+  final AcpRunIdView? stoppingRun;
   final AcpCompletedRunView? lastCompleted;
   final AcpObservationGapView? observationGap;
   final AcpSessionInfoSnapshotView? infoSnapshot;

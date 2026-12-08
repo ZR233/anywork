@@ -14,7 +14,7 @@ pub(crate) fn has_native_surface(body: &Value) -> bool {
         .map(|tool| tool["name"].as_str().unwrap_or_default())
         .collect::<Vec<_>>();
     names.sort_unstable();
-    names == ["discover_tools", "run_code", "task"]
+    names == ["discover_tools", "end_turn", "run_code", "task", "wait"]
 }
 
 /// Control names plus Program guidance from exact, committed discovery calls.

@@ -55,6 +55,31 @@ pub struct ApiCallEvent {
     pub payload: OpaquePayload,
 }
 
+/// Typed cause category for a model transport disconnection or reconnection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelConnectionReasonKind {
+    ConnectionLimitReached,
+    Timeout,
+    ConnectionReset,
+    ServiceUnavailable,
+    PartialStream,
+    TransportError,
+}
+
+impl ModelConnectionReasonKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ConnectionLimitReached => "connectionLimitReached",
+            Self::Timeout => "timeout",
+            Self::ConnectionReset => "connectionReset",
+            Self::ServiceUnavailable => "serviceUnavailable",
+            Self::PartialStream => "partialStream",
+            Self::TransportError => "transportError",
+        }
+    }
+}
+
 /// Kind of model transport connection boundary observed during an attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,12 +101,14 @@ impl ModelConnectionEventKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelConnectionFact {
     pub generation: u32,
+    pub incident_id: u32,
     pub kind: ModelConnectionEventKind,
     pub transport: String,
     pub fallback_transport: Option<String>,
     pub retry: u32,
     pub max_retries: u32,
     pub recoverable: bool,
+    pub reason_kind: Option<ModelConnectionReasonKind>,
     pub reason: Option<String>,
     pub duration_ms: Option<u64>,
 }
@@ -93,6 +120,8 @@ pub struct ModelConnectionEvent {
     pub turn_id: String,
     pub attempt_id: String,
     pub generation: u32,
+    #[serde(default)]
+    pub incident_id: u32,
     pub kind: ModelConnectionEventKind,
     pub transport: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +129,8 @@ pub struct ModelConnectionEvent {
     pub retry: u32,
     pub max_retries: u32,
     pub recoverable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_kind: Option<ModelConnectionReasonKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

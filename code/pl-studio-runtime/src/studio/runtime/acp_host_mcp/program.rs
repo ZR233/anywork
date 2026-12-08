@@ -28,7 +28,7 @@ struct RunInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WaitInput {
     cursor: Option<String>,
-    #[schemars(range(min = 1, max = 10000))]
+    #[schemars(range(min = 1, max = 300_000))]
     timeout_ms: Option<u64>,
 }
 
@@ -64,7 +64,6 @@ impl Operation {
                 let fields = schema.as_object_mut().expect("fixed task schema");
                 for union in ["oneOf", "anyOf"] {
                     if let Some(variants) = fields.get_mut(union).and_then(Value::as_array_mut) {
-                        variants.retain(|item| item["properties"]["op"]["const"] != "wait");
                         if let Some(mut read_event) = variants
                             .iter()
                             .find(|item| item["properties"]["op"]["const"] == "read")
@@ -86,7 +85,6 @@ impl Operation {
                     .get_mut("properties")
                     .and_then(|p| p["op"]["enum"].as_array_mut())
                 {
-                    ops.retain(|op| op != "wait");
                     ops.push(json!("readEvent"));
                 }
                 if let Some(properties) =
@@ -99,16 +97,44 @@ impl Operation {
                 }
                 ToolDefinition::json(
                     "task",
-                    "List top-level Programs, inspect status, read original output pages, or request cancellation. list and cancel apply only to top-level Programs; get and read also accept nested child task IDs (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. A successful Program lists every call it made in details.nestedCallIds; prefix such a call ID with task: to read that call's full text or media, which is how an MCP tool that returned no structured output is recovered. Check child status before replaying side effects. Use readEvent with the messageRef to read an Inbox original. Use wait to observe new events.",
+                    "List top-level Programs, inspect status, read original output pages, or request cancellation. list and cancel apply only to top-level Programs; get and read also accept nested child task IDs (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. A successful Program lists every call it made in details.nestedCallIds; prefix such a call ID with task: to read that call's full text or media, which is how an MCP tool that returned no structured output is recovered. Check child status before replaying side effects. Use readEvent with the messageRef to read an Inbox original. Use anywork_wait to observe new Program and child agent events.",
                     schema,
                 )?
             }
             Self::Wait => ToolDefinition::json(
                 "wait",
-                "Observe the next deliverable Thread events. Send the last received cursor to confirm its batch. A timeout does not stop work.",
+                "Observe the next deliverable Thread events, including run_code Programs and direct child agent completion, failure, or interaction reports. Send the last received cursor to confirm its batch; omit cursor or reconcile state via list_agents, get_agent_detail, and task(op=list) if a cursor mismatch or restart gap occurs. A timeout does not stop work.",
                 input_schema_for::<WaitInput>(),
             )?,
         })
+    }
+}
+
+struct WaitCursorGapError {
+    source: any_agent::thread::ThreadError,
+}
+
+impl std::fmt::Debug for WaitCursorGapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WaitCursorGapError")
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
+impl std::fmt::Display for WaitCursorGapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: cursor no longer matches the active session frontier or epoch; reconcile state with list_agents, get_agent_detail, and task(op=list), then call wait without a cursor to continue from the current frontier",
+            self.source
+        )
+    }
+}
+
+impl std::error::Error for WaitCursorGapError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
     }
 }
 
@@ -196,8 +222,8 @@ impl Tool for ProgramControl {
             }
             Operation::Wait => {
                 let request: WaitInput = input.decode()?;
-                let timeout = request.timeout_ms.unwrap_or(5000);
-                if !(1..=10000).contains(&timeout) {
+                let timeout = request.timeout_ms.unwrap_or(60_000);
+                if !(1..=300_000).contains(&timeout) {
                     return Err(ToolError::new(
                         any_agent::thread::ThreadError::InvalidWaitTimeout,
                     ));
@@ -210,7 +236,13 @@ impl Tool for ProgramControl {
                         context.cancellation,
                     )
                     .await
-                    .map_err(ToolError::new)?;
+                    .map_err(|error| {
+                        if matches!(error, any_agent::thread::ThreadError::InvalidEventCursor) {
+                            ToolError::new(WaitCursorGapError { source: error })
+                        } else {
+                            ToolError::new(error)
+                        }
+                    })?;
                 crate::tool_json::json_output(&batch)
             }
         }
@@ -471,6 +503,91 @@ mod tests {
         assert_eq!(diagnostic.code, "interrupted");
         assert!(original.is_error);
         assert_eq!(original.result.data(), Some(&json!({"partial":"retained"})));
+        owner.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn anywork_wait_accepts_300s_timeout_and_guides_cursor_recovery() -> Result<()> {
+        let wait_def = Operation::Wait.definition()?;
+        assert_eq!(
+            input_schema_for::<WaitInput>()["properties"]["timeoutMs"]["maximum"],
+            300_000
+        );
+        let owner = AgentHost::start_external("wait-300s-and-gap".into())?;
+        let tool = ProgramControl {
+            operation: Operation::Wait,
+            definition: wait_def,
+            owner: owner.clone(),
+        };
+        let reject = tool
+            .execute(
+                OpaquePayload::new(
+                    "application/json",
+                    1,
+                    json!({"timeoutMs": 300_001}).to_string(),
+                )?,
+                Input {
+                    cancellation: CancellationToken::new(),
+                    prompt_id: None,
+                },
+            )
+            .await
+            .expect_err("timeoutMs above 300_000 must be rejected");
+        assert_eq!(
+            reject.to_string(),
+            any_agent::thread::ThreadError::InvalidWaitTimeout.to_string()
+        );
+
+        let mismatch = tool
+            .execute(
+                OpaquePayload::new(
+                    "application/json",
+                    1,
+                    json!({"cursor": "stale:0", "timeoutMs": 100}).to_string(),
+                )?,
+                Input {
+                    cancellation: CancellationToken::new(),
+                    prompt_id: None,
+                },
+            )
+            .await
+            .expect_err("stale cursor must return cursor recovery guidance");
+        let text = mismatch.to_string();
+        assert!(
+            text.contains("list_agents")
+                && text.contains("get_agent_detail")
+                && text.contains("task(op=list)"),
+            "missing cursor recovery guidance: {text}"
+        );
+
+        owner
+            .send_message(any_agent::thread::inbox::ThreadMessage {
+                id: "acp-child-report:1".into(),
+                source_id: "agent:child-1".into(),
+                kind: any_agent::context::AgentMessageKind::Report,
+                payload: OpaquePayload::text(r#"{"agentId":"worker-1","summary":"done"}"#),
+                context: vec![any_agent::context::ContextContent::Text {
+                    text: r#"{"agentId":"worker-1","summary":"done"}"#.into(),
+                }],
+            })
+            .await?;
+        let delivered = tool
+            .execute(
+                OpaquePayload::new(
+                    "application/json",
+                    1,
+                    json!({"timeoutMs": 300_000}).to_string(),
+                )?,
+                Input {
+                    cancellation: CancellationToken::new(),
+                    prompt_id: None,
+                },
+            )
+            .await?;
+        let batch = delivered.data().context("wait output JSON")?;
+        assert_eq!(batch["events"].as_array().map(Vec::len), Some(1));
+        assert_eq!(batch["events"][0]["messageId"], "acp-child-report:1");
         owner.close().await?;
         Ok(())
     }

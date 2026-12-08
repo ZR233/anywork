@@ -453,6 +453,7 @@ ThreadStatusView _threadStatusFromFrb(frb.BridgeThreadStatus value) {
 /// 目录行与主会话运行时的执行身份；阶段是规范枚举，不按轮次投影推导。
 AgentExecutionView _agentExecutionFromFrb(frb.BridgeAgentExecution execution) =>
     AgentExecutionView(
+      followupPending: execution.followupPending,
       id: execution.id,
       phase: switch (execution.phase) {
         frb.BridgeAgentExecutionPhase.preparing =>

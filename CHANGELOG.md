@@ -22,6 +22,38 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.81.0](https://github.com/ZR233/anywork/compare/v6.80.0...v6.81.0) (2026-12-07)
+
+
+### Features
+
+* **model:** 支持多价格表计费与 balanced 选模 ([#799](https://github.com/ZR233/anywork/issues/799)) ([0d6fc09](https://github.com/ZR233/anywork/commit/0d6fc098f7ff8efecb3bc2060e969bbea410bfd7))
+
+
+### Bug Fixes
+
+* **studio:** 统一会话停止、继续与插入生命周期 ([#801](https://github.com/ZR233/anywork/issues/801)) ([73f317d](https://github.com/ZR233/anywork/commit/73f317d76d255e80982602e1fd03e9e9ed6c39dd))
+
+
+### Refactoring
+
+* **studio:** 基于唤醒管理器重构异步等待并移除 wait_agent ([#808](https://github.com/ZR233/anywork/issues/808)) ([4ce781a](https://github.com/ZR233/anywork/commit/4ce781a8512bd0416adee7aa080e63e8851c09b3))
+* **studio:** 重设计重连实时状态与主时间线历史展示 ([#800](https://github.com/ZR233/anywork/issues/800)) ([33ed522](https://github.com/ZR233/anywork/commit/33ed522501f8d70488b54f5a6181bb6300d43498))
+
+## [6.80.0](https://github.com/ZR233/anywork/compare/v6.79.0...v6.80.0) (2026-12-07)
+
+
+### Bug Fixes
+
+* **model:** 提前触发 MiniMax 内置模型的自动压缩 ([#795](https://github.com/ZR233/anywork/issues/795)) ([5b2e8d8](https://github.com/ZR233/anywork/commit/5b2e8d8cca682781f095d6cbfe8e22ef210fcf6c))
+* **studio:** ACP 宿主指令与状态块按变化、压缩与私有通道交付 ([#794](https://github.com/ZR233/anywork/issues/794)) ([7062632](https://github.com/ZR233/anywork/commit/70626326467901b34f55f826c2f81227a63a8a93))
+* **studio:** 统一代码执行工作项展示 ([#797](https://github.com/ZR233/anywork/issues/797)) ([e2e2a80](https://github.com/ZR233/anywork/commit/e2e2a80eef2d92f6c2841536549458890ac7ad4c))
+
+
+### Refactoring
+
+* **agent-runtime:** 统一 agent 命令生命周期归属与命令查询工具 ([#798](https://github.com/ZR233/anywork/issues/798)) ([b1e36cf](https://github.com/ZR233/anywork/commit/b1e36cf2bcf70b42eb31ae280c06f302ad27781c))
+
 ## [6.79.0](https://github.com/ZR233/anywork/compare/v6.78.0...v6.79.0) (2026-12-06)
 
 

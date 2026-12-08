@@ -222,6 +222,46 @@ declares no incremental charge; `unknown` explicitly says the policy is unknown.
 Neither changes official standard pricing. Subscription, authentication and a
 model listing alone do not establish included coverage or a zero charge.
 
+Official catalog prices are a list of independently sourced currency tables.
+Delegation compares only the resolved official USD unit rates at the current
+time with zero tokens for tier matching, not a zero-token total charge.
+The priority remains no-charge, subscription, then metered; comparing USD prices
+does not change the account's billing category or actual-charge currency.
+Do not write `extra.standard_tariff` or `extra.standard_tariffs`: these are not
+supported account configuration fields. Account `extra.pricing` and custom
+`billing_policy` tariffs remain account-rate declarations, not official prices.
+
+For an existing `metered` policy with `tariff.kind = "custom"` and its complete
+typed `tariff.value.pricing`, optional source validity and weekly conditions can
+be merged as follows. This is a shape example, not a provider offer or a complete
+standalone account; retain the existing currency and tiers:
+
+```toml
+[models.accounts.example.billing_policy.tariff.value.source]
+kind = "accountConfiguration"
+reference = "Example account contract"
+verifiedAt = 1796601600
+effectiveFrom = 1796601600
+effectiveUntil = 1798732800
+
+[models.accounts.example.billing_policy.tariff.value.pricing.weeklyAdjustment]
+timeZone = "Asia/Shanghai"
+weekdays = [1, 2, 3, 4, 5]
+windows = [{ startMinute = 1320, endMinute = 120 }]
+excludedDates = ["2026-12-25"]
+multiplier = "0.5"
+```
+
+Source validity uses Unix seconds with an inclusive start and exclusive end.
+Weekly adjustments also accept optional `effectiveFrom` and `effectiveUntil`.
+Use an IANA `timeZone`, or a fixed `utcOffsetMinutes`; do not combine a zone
+with a nonzero fixed offset. Weekdays use Monday = 1 through Sunday = 7.
+The example's Monday window extends from Monday 22:00 to Tuesday 02:00,
+excluding the endpoint; `excludedDates` checks the window's starting local
+date. Monetary rates and multipliers are exact decimal strings. Validate the
+saved tariff in Settings and inspect the matched rates; a reference estimate
+is not proof of the provider's final charge.
+
 To restore automatic Native inference, clear the override in Settings or remove
 the entire `billing_policy` table and its child tables from TOML. Setting
 `kind = "unknown"` instead is an explicit override and does not restore inference.
@@ -241,8 +281,8 @@ wire API `gemini_generate_content`, credential header `x-goog-api-key`) and reco
 `gemini-4-hydrogen` (`high` effort, 1M unified context, `512,000` default automatic compaction
 threshold, image/PDF/text inline input).
 The bundled catalog includes the Gemini 4 series: `gemini-4-hydrogen` and `gemini-4-neon`
-(default `high`; support `low`, `medium`, `high`, `xhigh`), plus `gemini-4-argon` and
-`gemini-4-carbon` (default `medium`; support `low`, `medium`, `high`). All four models default
+(default `high`; support `low`, `medium`, `high`, `xhigh`), plus
+`gemini-4-carbon` (default `medium`; support `low`, `medium`, `high`). All three models default
 to a `512,000`-token automatic compaction threshold (overridable per account/model up to 90% of
 the 1M context window, i.e. `943,718`). None of the Gemini 4 models support `minimal`, and
 official Google endpoints use implicit prefix caching:
@@ -253,6 +293,21 @@ official Google endpoints use implicit prefix caching:
 - `gemini`: Google Gemini Developer API / AI Studio (`base_url = "https://generativelanguage.googleapis.com/v1beta"`,
   `bearer_token_env = "GEMINI_API_KEY"`, catalog `"gemini"`). Supports paginated `/models`
   online discovery (`pageSize=1000`, `pageToken`).
+
+### MiMo and saved unavailable routes
+
+MiMo API and Token Plan templates retain protocol support and online model
+discovery, but have no bundled recommended model. Refresh the account's model
+list or manually add a currently supported exact model ID, then explicitly
+select a valid route.
+
+Removing a retired bundled model does not delete saved account routes, manual
+definitions, conversations or billing snapshots. A saved route whose model is
+no longer in the effective catalog remains identifiable but unavailable for
+execution; select a valid model explicitly. The application does not silently
+replace it with a successor. A separately configured manual model or a model
+reported by current online discovery follows the ordinary catalog rules;
+its presence alone does not prove the provider will accept a request.
 
 ### MiniMax 账号模板
 
@@ -270,7 +325,11 @@ official Google endpoints use implicit prefix caching:
 按量使用开放平台普通 API Key，M Plan 或仍有效的 Token Plan 使用订阅 Key；不能互换。
 保存后可刷新账号的模型列表与用量。M Plan 显示 API 实际返回的额度窗口；默认不按请求
 估算费用。仅显式选用 `metered` 才根据参考价做本地估算，不改变 Key、额度刷新或供应商扣费。
-内置 `MiniMax-M4` 和 `MiniMax-M3.1-Flash`；
+四个模板中，`MiniMax-M4` 和 `MiniMax-M3.1-Flash` 的默认自动压缩阈值分别为
+735,808 和 473,664 token。Anywork 按普通请求的内置输出预算另留 2,048 token
+计算该默认值，不代表供应商的硬容量。可用
+`[models.accounts.<id>.catalog.auto_compact_overrides]` 按模型 ID 设置阈值，
+在安全上限内可高于默认值；移除覆盖即恢复默认。
 默认推理强度为 `max`，也可选 `low`、`medium`、`high`、`xhigh`。
 聊天可发送图片和视频，官方端点支持原生视频上传；将 URL 改为自定义网关不会继承
 原生上传或用量查询。不需要配置单独的文件服务或通用文档上传。

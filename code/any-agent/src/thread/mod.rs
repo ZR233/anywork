@@ -35,7 +35,9 @@ mod loop_events;
 pub use loop_events::{LoopEventBatch, LoopEventSubscription};
 mod observation;
 pub use observation::{AgentCommittedEvent, AgentSnapshot, CommittedEvents, EventReadError};
+mod owned_resource;
 mod owner;
+pub use owned_resource::ThreadResource;
 pub mod permissions;
 mod process_delivery;
 mod runtime_bundle;
@@ -74,8 +76,10 @@ mod replacement;
 mod tool_admission;
 mod tool_execution;
 mod types;
+mod wake;
 pub use model_calls::{ApiCallEventSink, ModelCallPort};
 pub use types::*;
+pub use wake::WakeLease;
 
 #[cfg(test)]
 mod native_tests;

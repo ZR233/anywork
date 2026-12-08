@@ -1,16 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use pl_protocol::PureError;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, Notify};
-use tokio_util::{
-    sync::CancellationToken,
-    task::{TaskTracker, task_tracker::TaskTrackerToken},
-};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::backend::{
     CommandBackend, CommandOutputSizes, CommandOutputTarget, CommandSpawnRequest, CommandWriter,
@@ -29,9 +25,9 @@ mod state;
 mod stream_io;
 use lifecycle::{CommandLifecycle, spawn_lifecycle_task};
 pub use pl_tool_command::process::{
-    ProcessCancelReceipt, ProcessCloseReceipt, ProcessControl, ProcessEncoding, ProcessError,
-    ProcessErrorCode, ProcessInfo, ProcessReadOptions, ProcessReadPage, ProcessResult,
-    ProcessStatus, ProcessWaitResult, ProcessWaitTimeout, ProcessWriteReceipt,
+    CommandProcessInfo, ProcessCloseReceipt, ProcessEncoding, ProcessError, ProcessErrorCode,
+    ProcessInfo, ProcessReadOptions, ProcessReadPage, ProcessResult, ProcessStatus,
+    ProcessWaitResult, ProcessWaitTimeout, ProcessWriteReceipt,
 };
 pub use proc::CommandTerminalHandoff;
 pub(crate) use proc::{capture_page, retained_capture_reference};
@@ -47,7 +43,6 @@ use stream_io::{read_stderr, read_stdout};
 const INTERNAL_BUFFER_BYTES: usize = 64 * 1024;
 /// Execution-side raw stdout/stderr share this per-command budget.
 pub const MAX_CAPTURE_BYTES: u64 = 16 * 1024 * 1024;
-static NEXT_START_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ProcessManagerLifecycle {
@@ -108,8 +103,25 @@ struct RetiredProcessAccess {
     domain: String,
     authorization: Option<ToolAuthorization>,
     executor: Option<Weak<pl_remote_helper::Executor>>,
-    interactive: bool,
+    invocation: Arc<CommandInvocationFacts>,
     stdin_closed: bool,
+}
+
+/// Facts frozen when the physical manager starts a command, independent of its capture.
+#[derive(Clone)]
+pub struct CommandInvocationFacts {
+    pub command: String,
+    pub requested_cwd: Option<PathBuf>,
+    pub resolved_cwd: Option<String>,
+    pub interactive: bool,
+}
+
+impl std::fmt::Debug for CommandInvocationFacts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandInvocationFacts")
+            .field("interactive", &self.interactive)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -129,7 +141,6 @@ pub(crate) struct PreparedCommandAdmission<B> {
     pub(crate) target: Arc<CommandTarget<B>>,
     thread_id: String,
     reservation: StartReservation<B>,
-    startup: TaskTrackerToken,
 }
 
 impl<B> Drop for StartReservation<B> {
@@ -176,9 +187,8 @@ pub(crate) struct CommandProcessEntry<B> {
     process_id: String,
     started_at: tokio::time::Instant,
     finished_at: OnceLock<tokio::time::Instant>,
-    started_sequence: u64,
     cancellation: CancellationToken,
-    interactive: bool,
+    invocation: Arc<CommandInvocationFacts>,
     target: Arc<CommandTarget<B>>,
     execution: ToolExecutionMetadata,
     capacity: std::sync::Mutex<Option<StartReservation<B>>>,
@@ -293,6 +303,20 @@ impl Drop for ManagerLifetime {
     }
 }
 
+impl<B: CommandBackend> any_agent::thread::ThreadResource for CommandProcessManager<B> {
+    fn begin_shutdown(&self) {
+        CommandProcessManager::begin_shutdown(self);
+    }
+
+    fn stop_and_join(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(CommandProcessManager::stop_and_join(self))
+    }
+
+    fn release(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async { self.release() })
+    }
+}
+
 impl<B> CommandProcessManager<B>
 where
     B: CommandBackend,
@@ -333,9 +357,8 @@ where
             .lifecycle
     }
 
-    /// Ends admission and joins the physical process trees and I/O while preserving their entries.
-    /// The result owner can still retry retention before releasing the manager.
-    pub async fn stop_and_join(&self) {
+    /// Ends admission and requests cancellation without waiting for process I/O.
+    pub fn begin_shutdown(&self) {
         {
             let mut state = self
                 .state
@@ -348,6 +371,12 @@ where
         }
         self.lifetime.0.cancel();
         self.tasks.close();
+    }
+
+    /// Joins the physical process trees and I/O while preserving their entries.
+    /// The result owner can still retry retention before releasing the manager.
+    pub async fn stop_and_join(&self) {
+        self.begin_shutdown();
         self.tasks.wait().await;
     }
 
@@ -355,6 +384,10 @@ where
     /// Safe to invoke concurrently or repeatedly.
     pub async fn close(&self) {
         self.stop_and_join().await;
+        self.release();
+    }
+
+    fn release(&self) {
         let entries = {
             let mut state = self
                 .state
@@ -427,7 +460,7 @@ where
         task_id: &str,
     ) -> Result<PreparedCommandAdmission<B>, CommandAdmissionError> {
         target.check_available()?;
-        let (reservation, startup) = self.reserve_start(
+        let reservation = self.reserve_start(
             task_id,
             &target.stable_endpoint,
             target.authorization().cloned(),
@@ -436,7 +469,6 @@ where
             target,
             thread_id: thread_id.to_owned(),
             reservation,
-            startup,
         })
     }
 
@@ -548,9 +580,20 @@ where
         let PreparedCommandAdmission {
             target,
             reservation,
-            startup: _startup,
             ..
         } = prepared;
+        // Holding a reservation while approval or History is pending cannot spawn a child.
+        // Track physical startup only once the author crosses the same gate shutdown seals.
+        let _startup = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.lifecycle != ProcessManagerLifecycle::Open {
+                return Err(tool_error("exec", "Task cancelled before admission").into());
+            }
+            self.tasks.token()
+        };
         if request
             .cancellation_token
             .as_ref()
@@ -563,11 +606,6 @@ where
         // The transferred reservation and tracker token protect this same startup until entry
         // registration or rejected-child cleanup. Approval time is excluded from the clock below.
         let started_at = tokio::time::Instant::now();
-        let started_sequence = NEXT_START_SEQUENCE
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |sequence| {
-                sequence.checked_add(1)
-            })
-            .map_err(|_| tool_error("exec", "process start sequence exhausted"))?;
         let backend = &target.backend;
         let preparation = async {
             let working_directory = backend
@@ -630,6 +668,12 @@ where
             model_output_bytes_cap,
             execution,
         ) = prepared?;
+        let invocation = Arc::new(CommandInvocationFacts {
+            command: request.command.clone(),
+            requested_cwd: request.cwd,
+            resolved_cwd: execution.resolved_cwd.clone(),
+            interactive: request.interactive,
+        });
         let child = backend
             .spawn(CommandSpawnRequest {
                 start_control: start_control.clone(),
@@ -666,9 +710,8 @@ where
             process_id: process_id.clone(),
             started_at,
             finished_at: OnceLock::new(),
-            started_sequence,
             cancellation: cancellation.clone(),
-            interactive: request.interactive,
+            invocation,
             execution,
             target,
             capacity: std::sync::Mutex::new(Some(reservation)),
@@ -740,7 +783,7 @@ where
         task_id: &str,
         endpoint: &str,
         authorization: Option<ToolAuthorization>,
-    ) -> Result<(StartReservation<B>, TaskTrackerToken), CommandAdmissionError> {
+    ) -> Result<StartReservation<B>, CommandAdmissionError> {
         let mut state = self
             .state
             .lock()
@@ -780,13 +823,10 @@ where
                 authorization,
             },
         );
-        Ok((
-            StartReservation {
-                state: Arc::downgrade(&self.state),
-                id,
-            },
-            self.tasks.token(),
-        ))
+        Ok(StartReservation {
+            state: Arc::downgrade(&self.state),
+            id,
+        })
     }
 
     async fn entry(&self, process_id: &str) -> Option<Arc<CommandProcessEntry<B>>> {
@@ -976,7 +1016,7 @@ mod admission_tests {
         let proc = manager
             .reserve_start("pid:original", "endpoint-a", None)
             .unwrap();
-        assert_eq!(proc.0.id, "pid:original");
+        assert_eq!(proc.id, "pid:original");
         assert!(matches!(
             manager.reserve_start("pid:a", "endpoint-a", None),
             Err(CommandAdmissionError::Capacity)
@@ -992,15 +1032,10 @@ mod admission_tests {
             manager.reserve_start("pid:other", "endpoint-a", None),
             Err(CommandAdmissionError::Capacity)
         ));
-        let mut close = Box::pin(manager.close());
-        assert!(
-            futures::poll!(close.as_mut()).is_pending(),
-            "close waits for admitted starts"
-        );
+        manager.close().await;
         assert!(manager.reserve_start("pid:c", "endpoint-c", None).is_err());
         drop(task_a);
         drop(task);
-        close.await;
         assert_eq!(manager.lifecycle(), ProcessManagerLifecycle::Closed);
     }
 

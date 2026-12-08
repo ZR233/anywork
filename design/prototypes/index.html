@@ -839,7 +839,7 @@
           <mdui-chip class="chip-tag" tabindex="-1">核心交互稿</mdui-chip>
           <h2>会话时间线与实时状态栏</h2>
         </div>
-        <span class="sec-cnt">共享 conversation-shared · 15 个时间线场景</span>
+        <span class="sec-cnt">共享 conversation-shared · 17 个时间线场景</span>
       </div>
       <div class="grid-2">
         <mdui-card variant="outlined" clickable href="live-status/index.html" class="proto-card">
@@ -914,6 +914,21 @@
             <mdui-chip class="chip-tag" tabindex="-1">只读问答回执</mdui-chip>
             <mdui-chip class="chip-tag" tabindex="-1">独立折叠终态</mdui-chip>
             <mdui-chip class="chip-tag" tabindex="-1">唯一主操作按钮</mdui-chip>
+          </div>
+        </mdui-card>
+
+        <mdui-card variant="outlined" clickable href="live-status/index.html?scenario=reconnect-history" class="proto-card">
+          <div>
+            <div class="card-top">
+              <h3>连接中断配对与重连状态<span class="card-zh">Plan B 紧凑条 / 实时重连</span></h3>
+              <span class="card-arrow"><i data-lucide="arrow-up-right" aria-hidden="true"></i></span>
+            </div>
+            <p>同一故障 entity_id 下紧邻的断开与恢复合并为单条「已中断并恢复」摘要（WS → HTTP / 次数 / 耗时），未恢复断连以左竖条错误高亮；实时状态栏保持 34px 顶行收敛英文原文到按需详情面板。</p>
+          </div>
+          <div class="tags">
+            <mdui-chip class="chip-tag" tabindex="-1">同故障配对收敛</mdui-chip>
+            <mdui-chip class="chip-tag" tabindex="-1">原因分级胶囊</mdui-chip>
+            <mdui-chip class="chip-tag" tabindex="-1">按需复制诊断</mdui-chip>
           </div>
         </mdui-card>
       </div>

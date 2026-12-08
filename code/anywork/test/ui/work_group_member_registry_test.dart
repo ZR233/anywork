@@ -21,7 +21,6 @@ import 'package:anywork/src/features/conversation/timeline/work_group/work_group
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_badges.dart';
-import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork_client/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -113,14 +112,15 @@ void main() {
       );
       expect(reads, 0);
       expect(find.textContaining('/host/probe'), findsOneWidget);
-      await tester.tap(find.textContaining('host · '));
-      await tester.pumpAndSettle();
-      final command = find.descendant(
-        of: find.byKey(const ValueKey(('call:command', 'command'))),
+      final summary = find.ancestor(
+        of: find.textContaining('host · '),
         matching: find.byType(TimelineActivityRow),
       );
-      await tester.ensureVisible(command);
-      await tester.tap(command);
+      expect(summary, findsOneWidget);
+      await tester.ensureVisible(summary);
+      expect(reads, 0);
+      expect(find.textContaining('argument storage offline'), findsNothing);
+      await tester.tap(summary);
       await tester.pumpAndSettle();
       expect(reads, 1);
       expect(find.textContaining('argument storage offline'), findsOneWidget);
@@ -546,7 +546,7 @@ void main() {
                 status: 'running',
                 summary: 'exec',
                 arguments: '{"command":"cargo test"}',
-                resultPreview: '[stderr] compiling crate',
+                resultPreview: '[stdout]  starting\n[stderr] compiling crate\n',
                 payloadJson: payload,
                 startedAtMs: 1000,
               ),
@@ -562,10 +562,16 @@ void main() {
         await tester.tap(find.byType(TimelineActivityRow));
         await tester.pump(const Duration(milliseconds: 300));
         expect(
-          tester
-              .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
-              .map((block) => block.text),
-          ['cargo test', '[stderr] compiling crate'],
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is StudioMarkdownCodeBlock &&
+                widget.code == 'cargo test',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text('[stdout]  starting\n[stderr] compiling crate\n'),
+          findsOneWidget,
         );
         expect(find.textContaining('[stderr] compiling crate'), findsOneWidget);
       },

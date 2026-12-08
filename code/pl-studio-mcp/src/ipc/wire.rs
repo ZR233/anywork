@@ -144,10 +144,10 @@ mod tests {
     #[test]
     fn domain_decode_rejects_authority_fields_without_an_operation_whitelist() {
         for request in [
-            json!({"tool_id":"anywork_wait_agent","arguments":{},"caller":"forged"}),
-            json!({"tool_id":"anywork_wait_agent","arguments":{},"call_id":"forged"}),
-            json!({"tool_id":"anywork_wait_agent","arguments":{},"input_responses":{"decision":"approve"}}),
-            json!({"operation":"wait_agent","arguments":{}}),
+            json!({"tool_id":"anywork_fixture_echo","arguments":{},"caller":"forged"}),
+            json!({"tool_id":"anywork_fixture_echo","arguments":{},"call_id":"forged"}),
+            json!({"tool_id":"anywork_fixture_echo","arguments":{},"input_responses":{"decision":"approve"}}),
+            json!({"operation":"fixture_echo","arguments":{}}),
         ] {
             assert!(matches!(
                 Envelope::json(&request).unwrap().value::<HostInvocation>(),

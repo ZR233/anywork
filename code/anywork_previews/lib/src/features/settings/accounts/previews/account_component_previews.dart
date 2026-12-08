@@ -622,7 +622,7 @@ Widget accountModelPricingMissingPreview() => accountPreviewHost(
     padding: const EdgeInsets.all(12),
     child: AccountModelPricing(
       value: AccountPreviewFixtures.model.copyWith(
-        standardPricing: null,
+        standardPricing: const [],
         accountPricing: null,
       ),
     ),
@@ -665,7 +665,8 @@ Widget accountModelPriceRowLongTitlePreview() => accountPreviewHost(
         cacheRead: '0.2',
         label: 'Synthetic extended-context tier title for layout wrapping demonstration; no additional pricing claim',
       ),
-      currency: AccountPreviewFixtures.model.standardPricing?.currency,
+      currency:
+          AccountPreviewFixtures.model.standardPricing.firstOrNull?.currency,
     ),
   ),
   scenarioIdentity: 'price-row-long-tier-title-narrow',

@@ -46,6 +46,10 @@ pub enum Event {
     ModeSet(SessionModeId),
     /// A host prompt was accepted by the local session owner.
     HostPromptStarted(RunId),
+    RunStopping {
+        run: RunId,
+        stopping: bool,
+    },
     /// On reattachment, the latest completion precedes Ready and is included
     /// in the snapshot counters.
     Completed(Completed),
@@ -777,6 +781,7 @@ mod tests {
 
     fn completion(run: RunId) -> Event {
         Event::Completed(Completed {
+            local_stop: None,
             run,
             completion_sequence: run.sequence,
             result: Ok(PromptResponse::new(StopReason::EndTurn)),

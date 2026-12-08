@@ -305,33 +305,6 @@ fn lifecycle_audit_events(
             any_agent::thread::input::InputState::Pending => {}
         }
     }
-    // 1b. Soft step preemption audit meta-events (Hidden = 0).
-    for (index, preemption) in effect.step_preemptions.iter().enumerate() {
-        let event_id = format!("step-preempted:{run_str}:{}:{index}", effect.sequence);
-        let mut ev = HistoryEvent::new(
-            event_id,
-            HistoryEventKind::StepPreempted,
-            HistoryTimelineRole::Hidden,
-            recorded_at,
-        );
-        ev.occurred_at = Some(recorded_at);
-        ev.run_id = Some(run_str.clone());
-        ev.turn_id = Some(preemption.turn_id.clone());
-        ev.attempt_id = preemption.attempt_id.clone();
-        ev.entity_id = preemption.attempt_id.clone();
-        ev.payload_schema = "anywork.business/1".into();
-        ev.payload_json = serde_json::json!({
-            "factType": "step_preempted",
-            "turnId": preemption.turn_id,
-            "attemptId": preemption.attempt_id,
-            "phase": preemption.phase,
-            "triggerInputIds": preemption.trigger_input_ids,
-            "partialRecordId": preemption.partial_record_id,
-        })
-        .to_string();
-        events.push(ev);
-    }
-
     events
 }
 
@@ -612,6 +585,8 @@ impl ProvenanceLedger {
             history_event.run_id = Some(run.to_string());
             history_event.turn_id = Some(conn.turn_id.clone());
             history_event.attempt_id = Some(conn.attempt_id.clone());
+            let incident_id = conn.incident_id.max(1);
+            let entity_id = format!("conn:model:{run}:{}:{incident_id}", conn.attempt_id);
             let mut data = serde_json::Map::new();
             data.insert(
                 "state".into(),
@@ -640,6 +615,12 @@ impl ProvenanceLedger {
                 "recoverable".into(),
                 serde_json::Value::Bool(conn.recoverable),
             );
+            if let Some(reason_kind) = conn.reason_kind {
+                data.insert(
+                    "reasonKind".into(),
+                    serde_json::Value::String(reason_kind.as_str().to_owned()),
+                );
+            }
             if let Some(reason) = &conn.reason {
                 data.insert("reason".into(), serde_json::Value::String(reason.clone()));
             }
@@ -651,6 +632,7 @@ impl ProvenanceLedger {
             }
             crate::studio::runtime::chat_item::build_connection_event(
                 &mut history_event,
+                entity_id,
                 serde_json::Value::Object(data),
             )
             .map_err(|error| ProjectionError::History(error.to_string()))?;

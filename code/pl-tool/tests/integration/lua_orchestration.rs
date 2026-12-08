@@ -1235,7 +1235,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         let tools = &requests[0].body["tools"];
         let count = tools.as_array().unwrap().len();
         let bytes = serde_json::to_vec(tools).unwrap();
-        assert_eq!(count, 3);
+        assert_eq!(count, 5);
         eprintln!(
             "MCP family size {family_size}: first request tools = {count}, compact JSON = {} B",
             bytes.len()
@@ -1317,7 +1317,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             );
             assert!(tools.iter().all(|tool| matches!(
                 tool["name"].as_str(),
-                Some("run_code" | "discover_tools" | "task")
+                Some("run_code" | "discover_tools" | "task" | "wait" | "end_turn")
             )));
         }
     }
@@ -1574,8 +1574,10 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
     assert!(requests.lock().unwrap().iter().all(|request| {
         request.tools.iter().map(|tool| tool.tool_id.as_str()).eq([
             "discover_tools",
+            "end_turn",
             "run_code",
             "task",
+            "wait",
         ])
     }));
     thread.close().await.unwrap();

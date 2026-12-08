@@ -241,8 +241,11 @@ pub enum DelegationModelResult {
 pub struct DelegationModelDetail {
     pub account_id: String,
     pub account_name: String,
-    /// 该账号有效目录中的完整模型投影（含 `enabled`、价格、能力与上下文）。
+    /// 该账号有效目录中的模型投影；选模工具通过 officialUsdPrice 单独返回解析价。
     pub descriptor: ModelDescriptor,
+    /// 当次批次时点与零 token 基线下的官方 USD 单价；缺失表示未知。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub official_usd_price: Option<pl_model::model::pricing::ModelPriceQuote>,
     /// 该模型当前是否可作为执行选择；与路由可用性来自同一次准入结果。
     pub available: bool,
     /// 不可用原因（禁用、类型不合格、缺少合法 effort 或连接、缺少凭据等）；

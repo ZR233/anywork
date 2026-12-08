@@ -1,6 +1,5 @@
 import 'dart:typed_data';
 
-import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -52,9 +51,6 @@ AcpComposerBlocker? _computeBlocker({
 
 @riverpod
 class AcpComposerViewModel extends _$AcpComposerViewModel {
-  AcpRunIdView? _interruptRun;
-  bool _interruptCommandPending = false;
-
   @override
   AcpComposerViewState build(String threadId) {
     final client = ref.watch(anyworkClientProvider);
@@ -71,11 +67,7 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
         state?.disconnected == true ||
         state?.observationEnded == true ||
         (state?.error != null && state?.ready != true);
-    if (!_interruptCommandPending &&
-        (state?.activeRun != _interruptRun || canRecover)) {
-      _interruptRun = null;
-    }
-    final interrupting = _interruptCommandPending || _interruptRun != null;
+    final interrupting = !canRecover && state?.stoppingRun != null;
     final caps = state?.capabilities;
     final session = (
       hasState: state != null,
@@ -86,7 +78,7 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       configPending: state?.configPending ?? false,
       configError: state?.configError,
       sendPending: state?.sendPending ?? false,
-      isRunning: state?.activeRun != null,
+      isRunning: state?.activeRun != null || interrupting,
       imageCap: caps?.image ?? false,
       embeddedCap: caps?.embeddedContext ?? false,
     );
@@ -137,8 +129,7 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       canSend:
           (blocker == null || canRecover) &&
           !session.sendPending &&
-          !draft.isSubmissionPending &&
-          !interrupting,
+          !draft.isSubmissionPending,
       isRunning: session.isRunning && !canRecover,
       interrupting: interrupting,
       canInterrupt:
@@ -201,37 +192,13 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       .cancelSubmission();
 
   Future<void> interrupt() async {
-    if (!state.canInterrupt ||
-        _interruptCommandPending ||
-        _interruptRun != null) {
-      return;
-    }
+    if (!state.canInterrupt) return;
     final client = ref.read(anyworkClientProvider);
-    final run = client.acpSessions
-        .conversationForThread(threadId)
-        ?.state
-        .activeRun;
-    if (run == null) return;
-    _interruptRun = run;
-    _interruptCommandPending = true;
-    state = state.copyWith(
-      interrupting: true,
-      canInterrupt: false,
-      canSend: false,
+    await coordinateAcpSessionCommand(
+      client,
+      threadId,
+      (owner) => owner.interrupt(),
     );
-    try {
-      await coordinateAcpSessionCommand(client, threadId, (owner) async {
-        try {
-          await owner.interrupt();
-        } catch (_) {
-          _interruptRun = null;
-          rethrow;
-        }
-      });
-    } finally {
-      _interruptCommandPending = false;
-      if (ref.mounted) ref.invalidateSelf();
-    }
   }
 
   Future<void> pickLocalAttachments(

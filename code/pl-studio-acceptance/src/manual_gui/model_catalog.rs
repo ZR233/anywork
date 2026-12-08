@@ -301,7 +301,7 @@ cargo xtask manual-gui --preset gui --model-catalog-inventory reject-all
 cargo xtask manual-gui --preset gui --model-catalog-inventory a
 ```
 
-1. 控制文件 MiMo 段包含 `mimo-v2.5-pro`、`mimo-v2.5`、`mimo-v2.6-pro` 以及 4 个媒体 model_id。
+1. 控制文件 MiMo 段包含 `fixture-mimo-chat`、`mimo-v2.6-pro` 以及 4 个媒体 model_id。
 2. 启动后打开 `catalog-mimo`。
 3. 应观察：供应商设置保留 TTS/ASR 四个 model_id 与其他在线 model_id；会话和 Agent 菜单只列出最终合并后支持文本输入、文本输出且解析上下文为正数的模型，模式切换不得改变该选择项集合。已保存的不合格选择保留并展示筛选原因。
 4. 证据：MiMo 列表截图、`<evidence>/model-catalog-requests.json`（path/status/account/hits/rejected；`account` 为实例名 `openai`/`openai-second`/`deepseek`/`mimo`）、`{cache}` 下 `model.json`、studio 日志。不要使用严格脚本的 `requests.json`。

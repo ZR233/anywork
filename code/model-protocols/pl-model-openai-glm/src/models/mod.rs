@@ -75,6 +75,8 @@ impl Definition {
             None
         } else {
             Some(pl_model_wire::model::StandardTariff {
+                reference_only: false,
+                requires_cache_write_usage: false,
                 model_identity: pl_model_wire::model::CanonicalModelId::new("zhipu", self.id)
                     .expect("catalog identity"),
                 pricing: ModelPricing::rates(
@@ -87,9 +89,55 @@ impl Definition {
                     verified_at: 1_788_566_400,
                     service_tier: None,
                     version: None,
+                    effective_from: None,
+                    effective_until: None,
                 },
             })
         };
+        let mut standard_tariffs: Vec<_> = pricing.into_iter().collect();
+        // The international USD reference does not imply a mainland account is billed in USD.
+        let international = match self.id {
+            "glm-5.3" | "glm-5.2" => Some(("1.4", "4.4", "0.26")),
+            "glm-5.3-flash" => Some(("0.15", "0.50", "0.03")),
+            "glm-5" => Some(("1", "3.2", "0.2")),
+            "glm-4.7" | "glm-4.6" => Some(("0.6", "2.2", "0.11")),
+            "glm-4.7-flash" | "glm-4.6v-flash" | "glm-4.5-flash" => Some(("0", "0", "0")),
+            "glm-4.7-flashx" => Some(("0.07", "0.4", "0.01")),
+            "glm-4.6v" => Some(("0.3", "0.9", "0.05")),
+            "glm-4.5-air" => Some(("0.2", "1.1", "0.03")),
+            "glm-4.5-airx" => Some(("1.1", "4.5", "0.22")),
+            _ => None,
+        };
+        if let Some((input, output, cached)) = international {
+            use pl_model_wire::model::{
+                CanonicalModelId, Currency, StandardTariff, TariffSource, TariffSourceKind,
+                parse_decimal,
+            };
+            let decimal = |value| parse_decimal(value).expect("static catalog rate");
+            standard_tariffs.push(StandardTariff {
+                reference_only: true,
+                requires_cache_write_usage: false,
+                model_identity: CanonicalModelId::new("zhipu", self.id).expect("catalog identity"),
+                pricing: ModelPricing::rates(
+                    Currency::new("USD").expect("catalog currency"),
+                    vec![TokenPriceTier::flat(
+                        decimal(input),
+                        decimal(output),
+                        Some(decimal(cached)),
+                        None,
+                    )],
+                ),
+                source: TariffSource {
+                    kind: TariffSourceKind::Official,
+                    reference: "https://docs.z.ai/guides/overview/pricing".into(),
+                    verified_at: 1_796_601_600,
+                    service_tier: None,
+                    version: None,
+                    effective_from: None,
+                    effective_until: None,
+                },
+            });
+        }
         family.instantiate(ModelInstanceSpec {
             model_id: self.id,
             display_name: self.name,
@@ -97,7 +145,7 @@ impl Definition {
             context_window: self.context,
             max_context_window: self.context,
             max_output_tokens: self.max_output_tokens,
-            pricing,
+            standard_tariffs,
         })
     }
 }

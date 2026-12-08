@@ -24,6 +24,20 @@ String? _trimOrNull(String? value) {
 
 (AcpStopReasonKind?, String?) _mapStopReason(AcpCompletedRunView? completed) {
   if (completed == null) return (null, null);
+  if (completed.result case AcpFailureView<AcpPromptResponseView>(
+    :final error,
+  )) {
+    return (AcpStopReasonKind.other, formatAcpError(error));
+  }
+  switch (completed.localStop) {
+    case AcpLocalStopView.user:
+      return (AcpStopReasonKind.cancelled, null);
+    case AcpLocalStopView.replacement:
+    case AcpLocalStopView.closing:
+      return (null, null);
+    case null:
+      break;
+  }
   final result = completed.result;
   if (result case AcpSuccessView<AcpPromptResponseView>(:final value)) {
     return (
@@ -44,8 +58,9 @@ String? _trimOrNull(String? value) {
   AcpCompletedRunView? completed,
   String? rawStopReason,
 ) {
-  final mapped = _mapStopReason(completed);
-  if (mapped.$1 != null || mapped.$2 != null) return mapped;
+  // A structured completion can intentionally suppress an internal stop.
+  // Only a snapshot without that completion needs the peer's raw reason.
+  if (completed != null) return _mapStopReason(completed);
   final raw = _trimOrNull(rawStopReason);
   if (raw == null) return (null, null);
   return switch (raw) {
@@ -121,6 +136,7 @@ AcpStatusBarViewState acpStatusBarViewModel(Ref ref, String threadId) {
             asyncState.hasError ||
             (state?.error != null && state?.ready != true),
         isRunning: state?.activeRun != null,
+        stopping: state?.stoppingRun != null,
         stopReason: _mapStopReason(state?.lastCompleted),
         history: state?.history,
       );
@@ -137,6 +153,8 @@ AcpStatusBarViewState acpStatusBarViewModel(Ref ref, String threadId) {
       ? AcpSessionStatusPhase.ended
       : selected.loading || !selected.ready
       ? AcpSessionStatusPhase.connecting
+      : selected.stopping
+      ? AcpSessionStatusPhase.stopping
       : selected.isRunning
       ? AcpSessionStatusPhase.running
       : stopReason != null

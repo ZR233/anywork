@@ -124,10 +124,20 @@ fn state(
             started,
             at,
             at,
-            if record.elapsed_ms.is_some() {
-                crate::TurnCancellationCause::Interrupted
-            } else {
-                crate::TurnCancellationCause::Recovery
+            match snapshot
+                .continuation
+                .as_ref()
+                .filter(|point| point.source_turn_id.as_deref() == Some(record.turn_id.as_str()))
+                .and_then(|point| point.reason)
+            {
+                Some(any_agent::thread::ContinuationReason::UserStop) => {
+                    crate::TurnCancellationCause::UserRequested
+                }
+                Some(any_agent::thread::ContinuationReason::HostShutdown) => {
+                    crate::TurnCancellationCause::RuntimeShutdown
+                }
+                _ if record.elapsed_ms.is_some() => crate::TurnCancellationCause::Interrupted,
+                _ => crate::TurnCancellationCause::Recovery,
             },
         )),
         CoreTurnState::Failed {

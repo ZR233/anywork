@@ -9,6 +9,7 @@ use crate::{
     execution_domain::ThreadExecutionDomains,
 };
 use any_agent::context::ContextContent;
+use pl_tool_command::list_commands::ListCommandsArgs;
 use pl_tool_lua::{ProcessCall, ProcessError, ProcessOutput, ReadEncoding};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -47,13 +48,18 @@ impl ProcessBackend {
         .with_resources(self.resources.clone());
         let wait_lifetime = call.wait_lifetime();
         let value = match call {
-            ProcessCall::Ps { pid, domain } => {
-                let domain = domain.as_deref();
-                let result = processes
-                    .ps(pid.as_deref(), domain)
-                    .await
-                    .map_err(backend_error)?;
-                if pid.is_some() {
+            ProcessCall::Ps {
+                pid,
+                domain,
+                active_only,
+            } => {
+                let args = ListCommandsArgs {
+                    pid,
+                    domain,
+                    active_only,
+                };
+                let result = processes.ps(&args).await.map_err(backend_error)?;
+                if args.pid.is_some() {
                     let info = result.into_iter().next().ok_or_else(|| {
                         ProcessError::new("not_found", "process information is unavailable")
                     })?;
@@ -109,7 +115,7 @@ impl ProcessBackend {
             }
             ProcessCall::Kill { pid, domain } => {
                 let cancellation = processes
-                    .cancel(&pid, domain.as_deref())
+                    .kill(&pid, domain.as_deref())
                     .await
                     .map_err(backend_error)?;
                 json!({"id": pid, "cancellation": cancellation})

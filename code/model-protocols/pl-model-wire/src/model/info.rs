@@ -32,8 +32,12 @@ pub struct ModelExtras {
     #[serde(skip_serializing_if = "is_default")]
     /// Account-specific rate candidate; never an official standard tariff.
     pub pricing: super::ModelPricing,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub standard_tariff: Option<super::StandardTariff>,
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        alias = "standard_tariff",
+        deserialize_with = "pl_model_types::model::deserialize_standard_tariffs"
+    )]
+    pub standard_tariffs: Vec<super::StandardTariff>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_pricing_source: Option<super::TariffSource>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -565,7 +569,7 @@ impl ModelDefinition {
                 protocol: self.extra.binding.transport.protocol,
             });
         }
-        if let Some(tariff) = &self.extra.standard_tariff {
+        for tariff in &self.extra.standard_tariffs {
             tariff
                 .pricing
                 .validate()

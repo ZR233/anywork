@@ -26,8 +26,10 @@ final class AgentExecutionView {
     required this.id,
     required this.phase,
     this.turnId,
+    this.followupPending = false,
   });
 
+  final bool followupPending;
   final String id;
   final AgentExecutionPhase phase;
 
@@ -42,10 +44,11 @@ final class AgentExecutionView {
       other is AgentExecutionView &&
           id == other.id &&
           phase == other.phase &&
-          turnId == other.turnId;
+          turnId == other.turnId &&
+          followupPending == other.followupPending;
 
   @override
-  int get hashCode => Object.hash(id, phase, turnId);
+  int get hashCode => Object.hash(id, phase, turnId, followupPending);
 }
 
 sealed class StudioAgentState {

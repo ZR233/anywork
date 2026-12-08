@@ -508,6 +508,7 @@ ConversationRuntimeSnapshot _conversationRuntimeFromFrb(
 ) => ConversationRuntimeSnapshot(
   threadId: value.threadId,
   deferred: value.deferred_.map(_currentStateFieldFromFrb),
+  pendingInputIds: value.pendingInputIds,
   usage: _conversationRuntimeUsageFromFrb(value.usage),
   liveUsage: _liveUsageFromFrb(value.liveUsage),
   turnCompletionTokens: exactTimelineInt(

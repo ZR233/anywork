@@ -53,6 +53,13 @@ abstract interface class AcpBusinessPort {
 
   /// Registers the frozen operation. Only the returned handle can submit it.
   Future<AcpPreparedComposer> prepareComposer(AcpComposerRequest request);
+
+  /// Only queries the original host admission; absence is not rejection.
+  Future<AcpComposerReceipt?> readComposerReceipt(
+    AcpSessionTargetView target,
+    String operationId,
+  );
+
   Future<AcpRunIdView> replace(AcpReplaceRequestView request);
   Future<void> interrupt(AcpInterruptRequestView request);
   Future<void> configure(AcpConfigureRequestView request);

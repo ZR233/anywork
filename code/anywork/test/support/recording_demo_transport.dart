@@ -336,6 +336,8 @@ SessionMetaSnapshot sessionMetaFixture(
   SessionMetaSnapshot base, {
   ThreadWorkspace? workspace,
   ThreadStatusView? status,
+  int? revision,
+  List<String>? pendingInputIds,
   WorkflowRuntimeView? workflow,
   bool clearExecution = false,
   List<PendingInteraction>? interactions,
@@ -374,6 +376,8 @@ SessionMetaSnapshot sessionMetaFixture(
           threadId: base.threadId,
           deferred: runtime?.deferred ?? current?.deferred ?? const [],
           usage: usage,
+          pendingInputIds:
+              pendingInputIds ?? current?.pendingInputIds ?? const [],
           liveUsage: runtime == null ? current?.liveUsage : runtime.liveUsage,
           turnCompletionTokens:
               runtime?.turnCompletionTokens ??
@@ -418,7 +422,7 @@ SessionMetaSnapshot sessionMetaFixture(
     parentThreadId: base.parentThreadId,
     rootThreadId: base.rootThreadId,
     ownerEpoch: base.ownerEpoch,
-    revision: workspace?.revision ?? base.revision,
+    revision: revision ?? workspace?.revision ?? base.revision,
     activeTurn: workspace == null ? base.activeTurn : workspace.activeTurn,
     lastTurn: workspace == null ? base.lastTurn : workspace.lastTurn,
     activity: workspace == null ? base.activity : workspace.activity,

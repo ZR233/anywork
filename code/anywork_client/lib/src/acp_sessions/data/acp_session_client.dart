@@ -159,6 +159,27 @@ final class AcpSessionClient {
     }
   }
 
+  /// Reads the original result without reopening the member or dispatching.
+  Future<AcpComposerReceipt?> readComposerReceipt(
+    AcpSessionTargetView target,
+    String operationId,
+  ) async {
+    _requireOpen();
+    final receipt = await _port.readComposerReceipt(target, operationId);
+    if (receipt == null ||
+        receipt.operationId != operationId ||
+        receipt.targetInstance != target.instance) {
+      return null;
+    }
+    if (!_disposed) {
+      _conversations[target.threadId]?._acceptReconciledComposer(
+        target,
+        receipt,
+      );
+    }
+    return receipt;
+  }
+
   /// Returns the same open's pull resource without awaiting its Settled frame.
   ///
   /// An in-flight admission is not cancellable by abandoning its Dart Future.

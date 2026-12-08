@@ -39,6 +39,7 @@ pub(super) enum PrimaryCompletion {
     ExecutionsJoined(
         crate::tool::task::ExecutionTasks<super::tool_execution::ToolExecutionCompletion>,
     ),
+    OwnedResourcesReleased,
     ClosedModel {
         model: DynModelSession,
         result: Result<(), ModelError>,
@@ -80,6 +81,12 @@ impl RunReply {
 #[derive(Default)]
 struct DispatchSummary {
     immediate_wake: bool,
+    end_turn: bool,
+}
+
+pub(super) struct InlineOutcome {
+    pub(super) wake: WakePolicy,
+    pub(super) end_turn: bool,
 }
 
 enum JoinResult {
@@ -106,6 +113,7 @@ pub(super) struct ActiveRun {
     pub(super) operation_id: Option<String>,
     pub(super) start_stops: u64,
     pub(super) restored: bool,
+    pub(super) recovery_context: Option<ContextRecord>,
     // Own the cancellation installation until all primary work really returns.
     pub(super) _cancellation: cancellation::ActiveExecution,
 }
@@ -364,6 +372,7 @@ impl Owner {
                 Ok(interrupted)
             }
             StopScope::Shutdown { deleting } => {
+                self.revoke_stopped_followup(ContinuationNotExecuted::Closed)?;
                 if deleting {
                     self.interrupt.begin_delete();
                 } else {
@@ -628,7 +637,7 @@ impl Owner {
                 .pending
                 .get(&call.call_id)
                 .map(|pending| pending.executor.execution_mode());
-            let wake = match self.start_dispatch_call(call, mode, &cancellation) {
+            let outcome = match self.start_dispatch_call(call, mode, &cancellation) {
                 Ok(execution) if mode == Some(ExecutionMode::Inline) => {
                     self.primary = Some(PrimaryWork::new(false, async move {
                         PrimaryCompletion::InlineTool(execution.await)
@@ -642,14 +651,21 @@ impl Owner {
                 Ok(execution) => {
                     // Program admission already paired the task receipt in start_task.
                     self.background.push(execution);
-                    WakePolicy::Passive
+                    InlineOutcome {
+                        wake: WakePolicy::Passive,
+                        end_turn: false,
+                    }
                 }
                 Err(error) => {
                     self.reject_control_call(call, &turn_id, error, receipt_operation)?;
-                    WakePolicy::Wake
+                    InlineOutcome {
+                        wake: WakePolicy::Wake,
+                        end_turn: false,
+                    }
                 }
             };
-            summary.immediate_wake |= wake == WakePolicy::Wake;
+            summary.immediate_wake |= outcome.wake == WakePolicy::Wake;
+            summary.end_turn |= outcome.end_turn;
         }
         Ok(summary)
     }
@@ -780,8 +796,9 @@ impl Owner {
                 self.pending.clear();
                 self.retry_plan = None;
                 let executions = std::mem::take(&mut self.executions);
+                let interrupt = self.interrupt.clone();
                 self.primary = Some(PrimaryWork::new(false, async move {
-                    executions.join().await;
+                    tokio::join!(executions.join(), interrupt.join_owned_resources());
                     PrimaryCompletion::ExecutionsJoined(executions)
                 }));
             }
@@ -851,6 +868,14 @@ impl Owner {
                 if !self.maintenance.is_empty() {
                     return Ok(false);
                 }
+                if deleting && self.interrupt.has_owned_resources() {
+                    let interrupt = self.interrupt.clone();
+                    self.primary = Some(PrimaryWork::new(false, async move {
+                        interrupt.release_owned_resources().await;
+                        PrimaryCompletion::OwnedResourcesReleased
+                    }));
+                    return Ok(false);
+                }
                 self.state.lifecycle = ThreadLifecycle::Closed;
                 let waiters = match std::mem::replace(&mut self.lifecycle, LifecycleControl::Closed)
                 {
@@ -869,9 +894,19 @@ impl Owner {
 
     pub(super) fn start_run(
         &mut self,
+        input: TurnInput,
+        reply: RunReply,
+        primary_input_id: Option<String>,
+    ) -> Result<(), (ThreadError, RunReply)> {
+        self.start_run_with_execution(input, reply, primary_input_id, None)
+    }
+
+    pub(super) fn start_run_with_execution(
+        &mut self,
         mut input: TurnInput,
         reply: RunReply,
         primary_input_id: Option<String>,
+        reserved_execution_id: Option<String>,
     ) -> Result<(), (ThreadError, RunReply)> {
         if self.active.is_some() || self.primary.is_some() {
             return Err((ThreadError::InputRequiresIdle, reply));
@@ -896,7 +931,7 @@ impl Owner {
         let cancellation = self.interrupt.activate(&input.cancellation);
         let turn_cancel = cancellation.token.clone();
         input.cancellation = turn_cancel.clone();
-        if let Err(error) = self.begin_execution() {
+        if let Err(error) = self.begin_execution(reserved_execution_id) {
             return Err((error, reply));
         }
         let first = StepInput {
@@ -926,6 +961,7 @@ impl Owner {
             operation_id: None,
             start_stops: self.interrupt.stops(),
             restored: false,
+            recovery_context: self.continuation_context(),
             next_attempt: Some(first.attempt_id),
             recovery_used: false,
             review_report_committed: false,
@@ -1034,7 +1070,7 @@ impl Owner {
             if let Some(outcome) = self.step_boundary_completion(&output)? {
                 return Ok(self.turn_completion(output, outcome));
             }
-            match self.join_next(io, &output, dispatch).await? {
+            match self.join_next(io, dispatch).await? {
                 JoinResult::Continue => {
                     next = StepSeed::next();
                     starting_next_step = true;
@@ -1110,45 +1146,64 @@ impl Owner {
         }
     }
 
+    fn try_finish_turn(&mut self, limit: bool) -> Result<bool, ThreadError> {
+        self.ephemeral_wake_timer = None;
+        let run = self.active.as_mut().unwrap();
+        if !self.tools.requires_review_report() || run.review_report_committed {
+            return Ok(true);
+        }
+        if limit || run.review_report_reminded {
+            return Err(ThreadError::RequiredReviewReportMissing);
+        }
+        run.review_report_reminded = true;
+        let turn_id = run.input.turn_id.clone();
+        self.queue_review_report_reminder(&turn_id)?;
+        Ok(false)
+    }
+
     async fn join_next(
         &mut self,
         io: &mut OwnerIo,
-        output: &ModelStepOutput,
         dispatch: DispatchSummary,
     ) -> Result<JoinResult, ThreadError> {
         self.pump_until(io, |owner, _| {
             loop {
                 owner.install_ready_bundle();
                 if let Err(error) = owner.check_turn_terminal() {
+                    owner.ephemeral_wake_timer = None;
                     return Some(Err(error));
                 }
                 let run = owner.active.as_ref().unwrap();
                 let limit = run.input.max_model_steps.reached(run.steps);
+                if dispatch.end_turn && !dispatch.immediate_wake && !owner.has_pending_interaction()
+                {
+                    match owner.try_finish_turn(limit) {
+                        Ok(true) => return Some(Ok(JoinResult::Finished)),
+                        Ok(false) => continue,
+                        Err(error) => return Some(Err(error)),
+                    }
+                }
                 if !limit
                     && owner.model_boundary_open()
                     && !owner.turn_admission_held()
                     && (dispatch.immediate_wake || owner.ready_for_step())
                 {
+                    owner.ephemeral_wake_timer = None;
                     return Some(Ok(JoinResult::Continue));
                 }
-                if output.tool_calls.is_empty()
-                    && !owner.has_live_program()
+                let can_finish = !dispatch.immediate_wake
                     && !owner.has_pending_interaction()
-                    && (limit || !owner.has_pending_deliverable_work())
-                {
-                    let run = owner.active.as_mut().unwrap();
-                    if !owner.tools.requires_review_report() || run.review_report_committed {
-                        return Some(Ok(JoinResult::Finished));
+                    && if limit {
+                        !owner.has_live_program()
+                    } else {
+                        !owner.has_active_wake_sources() && !owner.has_pending_deliverable_work()
+                    };
+                if can_finish {
+                    match owner.try_finish_turn(limit) {
+                        Ok(true) => return Some(Ok(JoinResult::Finished)),
+                        Ok(false) => continue,
+                        Err(error) => return Some(Err(error)),
                     }
-                    if limit || run.review_report_reminded {
-                        return Some(Err(ThreadError::RequiredReviewReportMissing));
-                    }
-                    run.review_report_reminded = true;
-                    let turn_id = run.input.turn_id.clone();
-                    if let Err(error) = owner.queue_review_report_reminder(&turn_id) {
-                        return Some(Err(error));
-                    }
-                    continue;
                 }
                 if owner.state.model_execution.is_some() {
                     owner.state.model_execution = None;
@@ -1170,6 +1225,7 @@ impl Owner {
                 self.executions = executions;
                 self.advance_close_stage(CloseStage::JoinTasks, CloseStage::CloseModel);
             }
+            PrimaryCompletion::OwnedResourcesReleased => {}
             PrimaryCompletion::ClosedModel { model, result } => {
                 if let Err(error) = result {
                     self.model = Some(model);
@@ -1192,6 +1248,7 @@ impl Owner {
         run: ActiveRun,
         result: Result<TurnCompletion, ThreadError>,
     ) -> Result<(), ThreadError> {
+        self.ephemeral_wake_timer = None;
         let turn_id = &run.input.turn_id;
         let was_stopping = self.stopping_turn.as_ref() == Some(turn_id);
         if let Some(attempt_id) = self
@@ -1273,7 +1330,7 @@ impl Owner {
             }
             self.state.turns = turns.into();
         }
-        if let Some(reason) = self.turn_continuation_reason(&result) {
+        if let Some(reason) = self.turn_continuation_reason(turn_id, &result) {
             self.form_continuation(reason, Some(turn_id.clone()), &format!("turn:{turn_id}"));
         }
         if let Some(id) = &run.operation_id
@@ -1303,10 +1360,12 @@ impl Owner {
             self.settle_operation_output(&operation);
         }
         self.clear_output_capacity_pause();
-        let cleared_execution = self.state.execution.as_ref().is_some_and(|execution| {
-            execution.turn_id.is_none() || execution.turn_id.as_deref() == Some(turn_id)
-        });
-        self.finish_execution_with_emit(turn_id, false);
+        let waits_for_cleanup = was_stopping && self.stop_cleanup_pending(turn_id);
+        let cleared_execution = if waits_for_cleanup {
+            None
+        } else {
+            self.finish_execution_with_emit(turn_id, false)
+        };
         self.finish_current_work_if_idle();
         let result = match self.publish() {
             Ok(()) => result,
@@ -1315,9 +1374,9 @@ impl Owner {
                 Err(error)
             }
         };
-        if cleared_execution {
+        if let Some(execution_id) = cleared_execution {
             self.event_bus.emit(events::CoreEvent::Live(
-                events::CoreLiveEvent::RunActivity { execution: None },
+                events::CoreLiveEvent::ExecutionEnded { execution_id },
             ));
             self.publish_snapshot();
         }
@@ -1349,13 +1408,7 @@ impl Owner {
                 let _ = reply.send(result.map(|_| self.state.context.clone()));
             }
         }
-        if was_stopping
-            && !self
-                .state
-                .tasks
-                .values()
-                .any(|task| task.turn_id == run.input.turn_id && !task.status.is_terminal())
-        {
+        if was_stopping && !waits_for_cleanup {
             self.stopping_turn = None;
             self.publish_snapshot();
         }

@@ -197,13 +197,17 @@ TimelineItem _timelineItemFromFrb(
       id: row.id,
       seq: exactTimelineInt(row.seq, 'sequence'),
       turnId: row.turnId,
+      entityId: row.entityId,
       scope: row.scope,
       state: row.state,
       transport: row.transport,
       fallbackTransport: row.fallbackTransport,
+      target: row.target,
+      code: row.code,
       attempt: row.attempt,
       maxAttempts: row.maxAttempts,
       recoverable: row.recoverable,
+      reasonKind: row.reasonKind,
       reason: row.reason,
       reasonRef: row.reasonRef == null
           ? null
@@ -212,6 +216,10 @@ TimelineItem _timelineItemFromFrb(
         row.durationMs,
         'connection duration',
       ),
+      incidentResolved: row.incidentResolved,
+      disconnectedAtMs: _timelineMillisFromFrb(row.disconnectedAtMs),
+      disconnectAttempt: row.disconnectAttempt,
+      reconnectedAtMs: _timelineMillisFromFrb(row.reconnectedAtMs),
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_TurnOutcome row =>
@@ -492,6 +500,10 @@ LiveStatusSnapshot _liveStatusFromFrb(
         ),
         attempt: phase.attempt,
         maxAttempts: phase.maxAttempts,
+        transport: phase.transport,
+        fallbackTransport: phase.fallbackTransport,
+        reasonKind: phase.reasonKind,
+        startedAtMs: _timelineMillisFromFrb(phase.startedAtMs),
       ),
     final frb_presentation.BridgeLiveStatusPhase_Stopping phase =>
       LiveStatusStopping(

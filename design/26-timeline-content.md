@@ -26,13 +26,15 @@ flowchart TD
     Feed --> UI["FRB／HTTP 与 Flutter"]
 ```
 
+同一阅读流中的会话元数据与实时状态必须归属于同一个执行所有者身份。发布新执行的动态状态前，先交付该执行对应的控制资格；不能出现新执行已经显示为运行中、停止操作仍引用旧执行的窗口。尚不能与元数据匹配的动态状态等待原投影追上，不借用旧身份，也不放宽停止入口的陈旧身份校验。重新绑定观察来源时隔离原总线代次，旧来源的迟到状态不能覆盖新来源。身份与发布顺序由 Rust 阅读流负责，Client 和 Flutter 不另建执行身份源。
+
 ## 26.2 `timeline_role` 作为唯一分组隔断定义
 
 主时间线以历史事件的 `timeline_role` 分类决定展示与封组。实时追加按已提交 SQLite 事件的分类和序号推进。冷启动和按需历史查询使用同一分类在历史记录上重建分组，不解码旧时间线表或从迁移备份拼装内容；旧记录的转换由[独占存储维护](./17-studio-storage.md#172-启动与按需激活)负责。当前格式沿用以下分类：
 
 - **`timeline_role = 2`（`Boundary`，直接展示与天然隔断）**：用户输入（`input_accepted`）、助手可见完成正文（`text_completed`）、上下文压缩完成（`compaction_completed`）、计划公开决议（`plan_resolved`）、模型或 SSH 连接状态迁移（`connection_disconnected` / `connection_reconnected`）、轮次异常/中断回执（`turn_receipt_recorded`）以及具备独立展示资格的终态工具（问答回执、媒体展示等）。
 - **`timeline_role = 1`（`Work`，折叠工作项）**：工具生命周期（`tool_called` / `tool_waiting_approval` / `tool_backgrounded` / `tool_cancel_requested` / `tool_completed`）、推理终态（`reasoning_completed`）、子智能体终态（`agent_completed`）与等待/技能/文件过程事件。不直接推送给主时间线。
-- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、`input_consumed`、`input_discarded` 等事件不进入主时间线，也不触发封组。旧历史中的 `step_preempted` 及其非终局 `Commentary` 正文沿用原读取规则。
+- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、`input_consumed`、`input_discarded` 等事件不进入主时间线，也不触发封组。现役执行不再产生 `step_preempted`；旧历史中的该记录、原 payload 及其非终局 `Commentary` 正文沿用原读取规则，不为清理生产链删除历史。
 
 工作组稳定身份使用组内**第一条工作事件的单调序号 `work:<first_work_seq>`**，边界事件使用 `msg:<seq>`。实时和历史都以接下来的 `Boundary` 封组。最新边界之后尚未封口的工作保留为待封组摘要，重开或重启时继续等待下一条边界。分页接缝按同一边界归属分组。
 
@@ -45,9 +47,13 @@ flowchart TD
 1. **执行启动即入思考态（`Working`）**：一旦收到 `RunActivity` 进入执行、`TurnStarted`、`InputAccepted` 或后端仍处在等待 API / 轮次准备 / 推理 / 工具 / 等待阶段，立即切入 `Working`。标题默认展示**「思考中」**与**趴卧摇尾猫**图标；一旦本组出现最新有效思考摘要 `reasoningPreview`（单行 Markdown），顶行立即原位替换为该思考摘要，工作容器仍可折叠展开查看全部工作成员。
 2. **复用 `Work` 角色与统一 `WorkGroupMember` 累加工作项**：持久化层 `timeline_role = 1`（`Work`：工具生命周期、推理终态、子智能体起止、文件变更与技能激活）与实时 `ReasoningDelta` / `ToolProgress` 进入当前 `Working` 容器；前端同时将仍在运行的 `Program`（`run_code`）、`Process`（`exec`）及活动工具按稳定 `callId` 折叠合入 `LiveStatusWorkingState.items`，不再在状态栏下方额外堆叠命令条。`LiveStatusPhase::Working.items` 直接使用与历史详情相同的强类型 `WorkGroupMember`（`Reasoning`、`ToolCall`、`Agent`、`FileChange`、`Skill`、`Fallback`，已移除旧 `LiveWorkItem`/`LiveWorkMember`），经共享 `member_decoder` 解码并按调用/实体身份原位更新（保留初次开始时间；`is_summary` 思考摘要优先于原始正文片段，已有有效进展摘要不被终态参数回退覆盖）；`latest_reasoning_summary_preview` 仅提取最新非空单行及其最新强调片段，超长时从右端安全截断并在需要时补全闭合 `**`，避免 `****` 乱码或左端截断破坏 Markdown 语法；未匹配到前序开始的终态事件直接追加为已完成；处于 `Idle` 非执行态的迟到终态事件不重开 `Working`（防止状态栏误弹）。
 3. **展示类／边界事件天然切分工作组，脱离进程不在非 `Working` 态展示**：任意展示类信号（`TextStreamStarted` / `TextStreamDelta`、`CompactionStarted`、`ModelRecovery`、`RunActivity(Stopping)`）或持久化 `timeline_role = 2`（`Boundary`）到达时，立即切换对应相位并清空前序 `Working` 容器，无需等待在途工具全部收齐终态；脱离前序 Turn 仍在后台运行的 `Process`（`exec`）在 `Idle` / `Streaming` / `Compacting` / `Reconnecting` / `Stopping` 相位下**不在实时状态栏单独展示**，避免打断状态栏互斥切换，并在下次重新进入 `Working` 时自动回到当前 `Working` 工作组内展示（同时长期常驻于智能体详情右侧栏「后台任务」分区，随当前运行中子线程列表一并供随时查看与跳转）。
-4. **`Stopping` 锁存与归零**：执行阶段进入停止中即切入 `Stopping` 并锁存，屏蔽迟到的推理/工具/文本增量，直到执行彻底结束（`RunActivity(None)`、`TurnEnded`、`RunEnded` 或 `TurnReceiptRecorded`）归位 `Idle`。
+4. **`Stopping` 与执行收束**：执行阶段进入停止中即切入 `Stopping` 并绑定所属执行身份，屏蔽该执行迟到的推理/工具/文本增量。已跟踪执行只有收到执行所有者发布、匹配该执行身份的结束事实才归位 `Idle`；空活动基线、历史轮次结束或轮次回执不代证所属执行及工具已经收束。旧执行事件不能结束新执行，迟到回执也不能重新开启已结束执行。停止展示由 Rust 执行投影及关联操作回执派生，不能成为 Flutter 独立维护的运行事实。
 
 `ToolProgress` 只更新已经开启的 `Working` 容器，不创建或恢复前台生命周期。执行结束后的迟到进度，以及空闲基线中仍存活后台任务的进度，都不能重新打开 `Working`；实时事件与基线回放遵循同一规则，后台任务原事实及智能体详情中的可见性不受影响。
+
+停止、继续与插入采用 [14.6.1](./14-runtime-host.md#1461-会话执行输入与恢复的状态边界) 的状态和原因，不以通用失败卡片替代正常操作。用户补充输入保留普通消息身份，确有待处理事实时在消息附近提供紧凑状态；已处理后不永久追加成功说明。主动停止在对应回复末尾保留中性终态，继续操作由主要操作区提供，当前停止、恢复或发送状态不在多处重复。内部替换不是用户主动停止或异常失败；实际错误、未知结果及恢复动作仍可达，部分正文和原始历史不得因此删除或改写。技术原因由结构化事实映射为本地化展示，不向主时间线直接输出实现侧调试说明。
+
+Native 消息已进入 History 不等于输入已被模型请求消费。消息旁待处理标记依据 Core 持久输入状态，经同一 Rust 运行元数据投影发布，以 `inputId` 与不可变历史消息逐行关联；实时更新、冷恢复与历史分页沿用该关联，不按正文匹配，也不回写历史或重建输入队列。提交展示交接不清除该标记；停止或关闭本身不是消费，尚未消费的已受理输入在无活动执行时仍保持标记。请求准入消费或明确撤销后仅移除原行标记，不生成第二条消息；标记移除不宣称对端已接收或模型已阅读。
 
 ```mermaid
 stateDiagram-v2
@@ -87,13 +93,17 @@ stateDiagram-v2
 
 Flutter 侧只依据上述快照配合权威待决交互与存储状态投影为 **7 态扁平互斥展示态**（`Hidden`、`Working`、`Streaming`、`Compacting`、`Reconnecting`、`Stopping`、`StorageBlocked`）：任何存在待决交互的会话（根线程由交互 Dock 承载、子线程由底部只读面板 `AgentReadOnlyDockView` 承载详情）均收敛为 `Hidden`；`LiveStatusSurfaceView` 直接呈现实时成员。主时间线 `CompletionRunConnector` 先呈现历史成员摘要，展开详情后与实时工作组共用 `WorkGroupMemberView`、成员注册表和专用适配器，实时工作组采用 `AnimatedList` + 按条目 `ValueNotifier<WorkGroupMemberPresentation>` 与槽位子树缓存（`cachedChild`），新条目插入或单条输出更新时保持外层折叠外壳 `TimelineWorkGroupShell` 实例、展开状态与已展开条目详情不被整体重刷，兄弟节点零重建；工作组折叠内容直接呈现在实时容器导轨内（单行紧凑条目，无二级描述，无冗余 `思考 · ` 前缀，完成态保留类别图标、失败仅图标变红而不覆写命令、子智能体与协作工具不裸露 `thread-...`，并支持实时组内按需展开查看详情），`StreamingText` 按 `itemId` 复用同一个有界响应窗口随增量刷新，停止、重连与存储阻塞各由独立单态承接而不堆叠多行；持续存在的后台任务（`Program` / `Process`）与当前智能体运行中子线程列表统一展示于智能体详情右侧栏 `AgentInfoPanelView`。
 
-通用工具和终端命令的成功状态统一为「已完成」。终端命令将操作对象放在行首，失败时显示失败状态及可用退出码。
+通用工具和终端命令的真实成功终态统一为「已完成」；执行已受理不代表已完成。执行项在同一标题行呈现操作对象与状态，失败时优先呈现可用失败原因和退出码。
 
-运行时根据 `run_code` 实际调用和返回的结果判断外层输出是否可以收起；对于经原生可空投影进入 Lua 视图的子工具结果，转发等价比对以投影后的 Lua 视图为准，无法证明等价时安全退化为不转发。仅转交子调用结果的成功 Program 可在终态输出描述中提供 `forwardedCallIds`。实时与历史工作组共用展示规则。对应调用均可在当前成员页确认、都已结束且可展示时，外层详情收进显示顺序里的第一项操作。跨页的外层记录保留独立条目。每项操作保留自己的行与状态。独立输出、失败、进行中、跨组或缺少可靠关联的外层记录有自己的条目。工具调用及原始结果仍各自保存。
+普通会话与 ACP 的代码执行工作项共用 Flutter 执行项布局；两条入口只映射各自已交付的字段，不共享或补造分组、状态、耗时、退出码等业务事实。工作项展开后正文直接显示已有 Lua 源码、命令与有效结果，按内容出现且不重复，不为缺少的字段留空区。源码与命令复用 Markdown 组件的代码块并直接传入原文，不将其重新解析成 Markdown。截断的源码预览不提供复制，查看完整已交付内容时可复制原文。权限请求、终端、文件与差异等原有操作能力保持可达，协议和资源的所有权不变。
+
+执行结果在同一个展开正文内按语义呈现：已有失败原因优先，普通返回文本保留原文，明确交付的标准错误和可用诊断单独显示。已识别的结果信封只提取面向用户的输出和错误，不把封装格式、空字段或内部计量当作结果。协议或工具确实以结构化数据交付的公开结果可以简洁地分字段呈现；字段只是返回内容，不自动成为执行状态或退出码。日志、Lua 返回的字符串以及资源窗口中的 JSON 字样仍是原文，不作二次结构化解释。完整已交付正文或公开原始结果通过原有按需入口保留，不额外读取或改变资源归属。
+
+运行时根据 `run_code` 实际调用和返回的结果判断外层输出是否可以收起；对于经原生可空投影进入 Lua 视图的子工具结果，转发等价比对以投影后的 Lua 视图为准，无法证明等价时安全退化为不转发。仅转交子调用结果的成功 Program 可在终态输出描述中提供 `forwardedCallIds`。实时与历史工作组共用展示规则。对应调用均可在当前成员页确认、都已结束且可展示时，外层详情归入显示顺序里的第一项操作：已有 Lua 源码直接进入该工作项展开后的正文，不嵌套完整工具卡或另设源码折叠，独有信息仍可查看。跨页的外层记录保留独立条目。每项操作保留自己的行与状态。独立输出、失败、进行中、跨组或缺少可靠关联的外层记录有自己的条目。工具调用及原始结果仍各自保存。
 
 普通问答沿同一回执交付原问题、选项和实际回答。Lua Program 保留透传结果及其子调用身份，界面据此避免重复展示。公开资源窗口读取接口 `read_resource_window(thread_id, resource_id, offset, max_bytes)` 按范围读取已获本线程授权的资源；资源引用、读取校验与授权边界统一见 [17.26 资源单一事实源与 UUID 引用迁移](./17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移)。
 
-终端命令与补丁调用在具备真实执行证据时展示执行域标识（如 `workspace` / `host` 或扩展域 ID）与目标工作目录：实时运行与后台任务消费冻结目标后提交的结构化执行元数据（不混入 `ToolProgress` 文本预览），终态与历史记录消费与模型程序值同源的冻结执行事实；`apply_patch` 的 Diff 展示剥离 `*** Domain:` 路由头并单独呈现执行域。历史旧记录若缺失目标执行域证据，一律隐藏徽章或显示未知，禁止根据当前工作区配置反向猜测。终端命令的展开详情按执行顺序呈现：顶部用可选择、可横向滚动的等宽代码块呈现完整命令，输出区只显示实际存在的标准输出、标准错误、诊断和读取状态。标准错误单独标识，退出码在摘要与详情之间避免重复。命令本身的换行和空格保留。纯文本结果保持原样，只有工具明确交付的结构化值用于拆分流，文本窗口中的 JSON 字样仍是普通输出。历史与实时沿用有界、按需的正文读取。折叠在实际操作下的外层 `exec` 仍可展开查看原编排和独有信息，已展示的命令结果保留可按需读取的原始详情。
+终端命令与补丁调用在具备真实执行证据时展示执行域标识（如 `workspace` / `host` 或扩展域 ID）与目标工作目录：实时运行与后台任务消费冻结目标后提交的结构化执行元数据（不混入 `ToolProgress` 文本预览），终态与历史记录消费与模型程序值同源的冻结执行事实；`apply_patch` 的 Diff 展示剥离 `*** Domain:` 路由头并单独呈现执行域。历史旧记录若缺失目标执行域证据，一律隐藏徽章或显示未知，禁止根据当前工作区配置反向猜测。展开详情优先显示已有失败原因；命令用可选择、可横向滚动的等宽代码块呈现，保留换行和空格。输出区只显示实际存在的标准输出、标准错误、诊断和读取状态。标准错误单独标识，退出码不重复。纯文本结果保持原样，只有工具明确交付的结构化值用于拆分流，文本窗口中的 JSON 字样仍是普通输出。历史与实时沿用有界、按需的正文读取；长代码和输出直接呈现有界片段，完整内容与独立的原始详情可按需查看。
 
 ### 26.3.2 主时间线天然封组状态机（`TimelineDataLayer`）
 
@@ -162,4 +172,5 @@ Flutter 侧 `TimelineSessionOwner` 与 `TimelineMessageController` 仅维持一�
 - `TimelineView` 缓存稳定的 `Builders` 实例，行按消息 ID 标识。连接层以展示代次复用行的构建和资源读取回调，分页状态、临时发送回显或滚动模式变化时可复用未变化的行内容；
 - 直接使用 `ChatAnimatedList(reversed: true, ...)`（ACP 会话继续沿用其既有 Flyer Chat 反向列表与内容投影）；用户上滑进入历史浏览模式时暂停应用新到的 `Append`，将其暂存在有界缓冲队列（上限 64 条）并点亮“回到最新”提示；回到底缘时若未溢出直接增量 `insertAllMessages` 补齐，溢出才调用 `reset_to_latest`；
 - 时间线滚动条沿用 Flyer Chat 列表从 Flutter 滚动配置获得的桌面滚动条。用户滚动时显示滑块，停止后自动淡出，使用同一个列表滚动控制器。
-- 保留全部内置工具适配器（`timeline/tools/items/` 独立实现 + `tool_item_registry.dart` 集中索引，含 `collaboration/` 下全部子智能体协作工具适配器，未知工具回退 `generic@1`，旧工具记录可用历史呈现或通用组件读取）、工作组成员统一注册分派（`timeline/work_group/` 独立实现 + `WorkGroupMemberRegistry` + `WorkGroupMemberView`，供实时状态栏与历史已封存工作组共用）、单条未知/损坏 `payload_json` 原地降级回退、待确认 Plan 摘要卡、交互表单/回执、发送临时回显结算（按 `input_id` 消费 `InputPresented`）、子智能体只读底栏、以及底部 `LiveStatusBar`（直连 `LiveStatusSnapshot`，包括模型重试断连倒计时，零触碰主时间线）。
+- 保留全部内置工具适配器（`timeline/tools/items/` 独立实现 + `tool_item_registry.dart` 集中索引，含 `collaboration/` 下全部子智能体协作工具适配器，未知工具回退 `generic@1`，旧工具记录可用历史呈现或通用组件读取）、工作组成员统一注册分派（`timeline/work_group/` 独立实现 + `WorkGroupMemberRegistry` + `WorkGroupMemberView`，供实时状态栏与历史已封存工作组共用）、单条未知/损坏 `payload_json` 原地降级回退、待确认 Plan 摘要卡、交互表单/回执、发送临时回显结算（按 `input_id` 消费 `InputPresented`）、子智能体只读底栏、以及底部 `LiveStatusBar`（直连 `LiveStatusSnapshot`，零触碰主时间线）；
+- **连接断连／重连状态迁移与紧邻同故障配对**：同一次模型或 SSH 连接故障的 `connection_disconnected` 与 `connection_reconnected` 共享稳定故障 `entity_id` 并携带类型化 `reasonKind`、`transport`／`fallbackTransport` 与 `durationMs`。当两者在 `TimelineDataLayer` 内紧邻且中间无折叠工作组或其他 `Boundary` 时，冷加载阶段就地合并为单条 `TimelineItem::ConnectionNotice { incident_resolved: true }`，实时阶段则在收到匹配的 `connection_reconnected` 时发出 `TimelinePatch::Update` 原地收敛既有断连行；中间夹有工作组或不同 `entity_id` 时仍保留独立行。实时重试阶段由 `LiveStatusDataLayer` 通过 `LiveStatusPhase::Reconnecting` 传递 `transport`、`fallback_transport`、`reason_kind`、`started_at_ms` 与 `retry_after_ms`，供 `LiveStatusSurfaceView` 与主时间线 `TimelineConnectionStrip` 共用结构化详情面板与原始诊断复制。

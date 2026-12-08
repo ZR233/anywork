@@ -292,7 +292,11 @@ final class AcpHostInstructionsInfo {
   final int byteCount;
 }
 
-enum AcpHostInstructionsDelivery { systemPromptAppend, promptAssistantContext }
+enum AcpHostInstructionsDelivery {
+  systemPromptAppend,
+  antigravitySystemPromptAppend,
+  promptAssistantContext,
+}
 
 enum AcpHostInstructionsState {
   deliveredOnOpen,

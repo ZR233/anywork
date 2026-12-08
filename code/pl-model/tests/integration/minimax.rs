@@ -379,6 +379,38 @@ fn minimax_templates_publish_four_distinct_identities_with_two_shared_catalogs()
             entry.account.billing_policy.is_none(),
             "default is not a persisted override"
         );
+
+        let mut account = entry.account.clone();
+        let models = account.effective_catalog(None).unwrap();
+        for (model_id, output, threshold) in [(M4, 262_144, 735_808), (FLASH, 524_288, 473_664)] {
+            let entry = models
+                .iter()
+                .find(|entry| entry.model.base.slug == model_id)
+                .unwrap();
+            assert_eq!(entry.model.base.context_window, Some(1_000_000));
+            assert_eq!(entry.model.base.max_context_window, Some(1_000_000));
+            assert_eq!(entry.model.extra.max_output_tokens, Some(output));
+            assert_eq!(
+                entry.context.auto_compact_limit,
+                Some(threshold),
+                "{id}/{model_id}"
+            );
+        }
+        for (override_limit, expected_limit) in [(Some(800_000), 800_000), (None, 735_808)] {
+            account
+                .set_model_auto_compact_override(M4, override_limit)
+                .unwrap();
+            let models = account.effective_catalog(None).unwrap();
+            let model = models
+                .iter()
+                .find(|entry| entry.model.base.slug == M4)
+                .unwrap();
+            assert_eq!(
+                model.context.auto_compact_limit,
+                Some(expected_limit),
+                "{id}/{M4}"
+            );
+        }
     }
     assert_eq!(minimax::account_template("https://api.minimax.io/v1"), None);
     assert_eq!(minimax::account_template("minimax-cn-other"), None);
@@ -415,7 +447,7 @@ fn minimax_subscription_keeps_reference_rates_but_does_not_estimate_call_cost() 
         let ModelPricing::Rates {
             currency: standard_currency,
             ..
-        } = &m4.extra.standard_tariff.as_ref().unwrap().pricing
+        } = &m4.extra.standard_tariffs.first().unwrap().pricing
         else {
             panic!("expected the published regional rates");
         };
@@ -457,7 +489,7 @@ fn minimax_subscription_keeps_reference_rates_but_does_not_estimate_call_cost() 
             route.endpoint.service_capabilities.files,
             FileUploadCapability::NONE
         );
-        assert!(route.model.extra.standard_tariff.is_none());
+        assert!(route.model.extra.standard_tariffs.is_empty());
     }
 }
 
@@ -478,7 +510,7 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
                 let model = &bundled.iter().find(|entry| entry.model.base.slug == id).unwrap().model;
                 assert_eq!(model.base.context_window, Some(1_000_000));
                 assert_eq!(model.extra.max_output_tokens, Some(output));
-                let tariff = model.extra.standard_tariff.as_ref().unwrap();
+                let tariff = model.extra.standard_tariffs.first().unwrap();
                 let ModelPricing::Rates { currency: rate_currency, tiers, .. } = &tariff.pricing
                 else {
                     panic!("expected published rates");
@@ -486,7 +518,7 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
                 assert_eq!(rate_currency.as_str(), currency);
                 let host = if currency == "USD" { "platform.minimax.io" } else { "platform.minimax.cn" };
                 assert_eq!(tariff.source.reference, format!("https://{host}/docs/pricing/overview.md"));
-                assert_eq!(tariff.source.verified_at, 1_796_342_400);
+                assert_eq!(tariff.source.verified_at, 1_796_601_600);
                 let tier = &tiers[0];
                 assert_eq!((tier.input_per_mtok,tier.output_per_mtok,tier.cache_read_per_mtok,tier.cache_write_per_mtok), (parse_decimal(input_rate).unwrap(), parse_decimal(output_rate).unwrap(), Some(parse_decimal(read_rate).unwrap()), None));
             }
@@ -496,7 +528,7 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
             let other = if region == "minimax" { "https://api.minimax.cn/v1" } else { "https://api.minimax.io/v1" };
             account.base_url = other.into();
             assert_eq!(account.service_capabilities().unwrap().files, FileUploadCapability::NONE);
-            assert!(account.effective_catalog(None).unwrap().iter().all(|entry| entry.model.extra.standard_tariff.is_none()));
+            assert!(account.effective_catalog(None).unwrap().iter().all(|entry| entry.model.extra.standard_tariffs.is_empty()));
 
             let server = Loopback::new().await;
             account.base_url = server.base();
@@ -519,18 +551,18 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
             assert_eq!(m4.base.context_window, Some(1_000_000));
             assert_eq!(m4.extra.max_output_tokens, Some(262_144));
             assert!(m4.extra.capabilities.supports_input_modality(ModelModality::Video));
-            assert!(m4.extra.standard_tariff.is_none());
+            assert!(m4.extra.standard_tariffs.is_empty());
             let old = &effective.iter().find(|entry| entry.model.base.slug == M3).unwrap().model;
             assert!(!old.extra.capabilities.reasoning);
             assert!(!old.extra.capabilities.supports_input_modality(ModelModality::Video));
-            assert!(old.extra.standard_tariff.is_none());
+            assert!(old.extra.standard_tariffs.is_empty());
 
             account.base_url = official_base.into();
             let restored = account.effective_catalog(None).unwrap();
             let m4 = &restored.iter().find(|entry| entry.model.base.slug == M4).unwrap().model;
             assert_eq!(
-                m4.extra.standard_tariff,
-                bundled.iter().find(|entry| entry.model.base.slug == M4).unwrap().model.extra.standard_tariff
+                m4.extra.standard_tariffs,
+                bundled.iter().find(|entry| entry.model.base.slug == M4).unwrap().model.extra.standard_tariffs
             );
         }
     }).await.unwrap();

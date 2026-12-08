@@ -21,7 +21,7 @@ pub const RECOMMENDED_MODEL: &str = "gemini-4-hydrogen";
 const MAX_INLINE_MEDIA_BYTES: u64 = 15 * 1024 * 1024;
 const NATIVE_CONTEXT_FAMILY: &str = "gemini-generate-content";
 const PRICING_SOURCE: &str = "https://ai.google.dev/gemini-api/docs/pricing";
-const VERIFIED_AT: i64 = 1_795_564_800; // 2026-11-25 UTC
+const VERIFIED_AT: i64 = 1_796_601_600; // 2026-12-07 UTC // 2026-11-25 UTC
 const UNIFIED_CONTEXT_WINDOW: u64 = 1_048_576;
 const STREAMING_MAX_OUTPUT: u64 = 65_536;
 // Matches Google Antigravity's 512K automatic compaction ceiling for Gemini 4 models,
@@ -82,26 +82,6 @@ const MODELS: &[Definition] = &[
         ),
     },
     Definition {
-        id: "gemini-4-argon",
-        name: "Gemini 4 Argon",
-        description: "Efficient Gemini 4 frontier reasoning model with faster responses and lower token spend per turn than Carbon.",
-        context: UNIFIED_CONTEXT_WINDOW,
-        // Streaming single-hop default limit is 65,536 (live /models metadata reports 32,768 for non-streaming hops).
-        max_output: STREAMING_MAX_OUTPUT,
-        auto_compact_token_limit: DEFAULT_AUTO_COMPACT_TOKEN_LIMIT,
-        thinking_levels: LEVEL_STANDARD,
-        default_thinking_level: "medium",
-        // Published introductory rate through 2026-11-30; standard rate starts 2026-12-01.
-        pricing: TokenPriceTier::flat(
-            pl_model_wire::model::Decimal::from_parts(200, 0, 0, false, 2),
-            pl_model_wire::model::Decimal::from_parts(1000, 0, 0, false, 2),
-            Some(pl_model_wire::model::Decimal::from_parts(
-                10, 0, 0, false, 2,
-            )),
-            None,
-        ),
-    },
-    Definition {
         id: "gemini-4-carbon",
         name: "Gemini 4 Carbon",
         description: "Strongest Gemini 4 reasoning model for complex software engineering, multimodal knowledge work, scientific reasoning, and cybersecurity defense.",
@@ -111,12 +91,11 @@ const MODELS: &[Definition] = &[
         auto_compact_token_limit: DEFAULT_AUTO_COMPACT_TOKEN_LIMIT,
         thinking_levels: LEVEL_STANDARD,
         default_thinking_level: "medium",
-        // Published introductory rate through 2026-11-30; standard rate starts 2026-12-01.
         pricing: TokenPriceTier::flat(
-            pl_model_wire::model::Decimal::from_parts(200, 0, 0, false, 2),
-            pl_model_wire::model::Decimal::from_parts(1000, 0, 0, false, 2),
+            pl_model_wire::model::Decimal::from_parts(400, 0, 0, false, 2),
+            pl_model_wire::model::Decimal::from_parts(2000, 0, 0, false, 2),
             Some(pl_model_wire::model::Decimal::from_parts(
-                10, 0, 0, false, 2,
+                20, 0, 0, false, 2,
             )),
             None,
         ),
@@ -126,6 +105,8 @@ const MODELS: &[Definition] = &[
 impl Definition {
     fn instantiate(&self, family: &ModelFamily) -> ModelDefinition {
         let pricing = Some(pl_model_wire::model::StandardTariff {
+            reference_only: false,
+            requires_cache_write_usage: false,
             model_identity: pl_model_wire::model::CanonicalModelId::new("google", self.id)
                 .expect("catalog identity"),
             pricing: ModelPricing::rates(
@@ -138,6 +119,8 @@ impl Definition {
                 verified_at: VERIFIED_AT,
                 service_tier: None,
                 version: None,
+                effective_from: None,
+                effective_until: None,
             },
         });
         let mut model = family.instantiate(ModelInstanceSpec {
@@ -147,7 +130,7 @@ impl Definition {
             context_window: self.context,
             max_context_window: self.context,
             max_output_tokens: Some(self.max_output),
-            pricing,
+            standard_tariffs: pricing.into_iter().collect(),
         });
         model.base.auto_compact_token_limit = Some(self.auto_compact_token_limit);
         model.set_parameters(vec![thinking_effort_parameter(
@@ -287,12 +270,7 @@ mod tests {
             .collect();
         assert_eq!(
             slugs,
-            [
-                "gemini-4-hydrogen",
-                "gemini-4-neon",
-                "gemini-4-argon",
-                "gemini-4-carbon",
-            ]
+            ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon",]
         );
 
         let expected = [
@@ -313,20 +291,12 @@ mod tests {
                 pl_model_wire::model::parse_decimal("0.15").unwrap(),
             ),
             (
-                "gemini-4-argon",
-                &["low", "medium", "high"][..],
-                "medium",
-                pl_model_wire::model::parse_decimal("2.00").unwrap(),
-                pl_model_wire::model::parse_decimal("10.00").unwrap(),
-                pl_model_wire::model::parse_decimal("0.10").unwrap(),
-            ),
-            (
                 "gemini-4-carbon",
                 &["low", "medium", "high"][..],
                 "medium",
-                pl_model_wire::model::parse_decimal("2.00").unwrap(),
-                pl_model_wire::model::parse_decimal("10.00").unwrap(),
-                pl_model_wire::model::parse_decimal("0.10").unwrap(),
+                pl_model_wire::model::parse_decimal("4.00").unwrap(),
+                pl_model_wire::model::parse_decimal("20.00").unwrap(),
+                pl_model_wire::model::parse_decimal("0.20").unwrap(),
             ),
         ];
 
@@ -379,7 +349,7 @@ mod tests {
                 assert!(wire.remove.is_empty());
             }
 
-            let tariff = model.extra.standard_tariff.as_ref().unwrap();
+            let tariff = model.extra.standard_tariffs.first().unwrap();
             assert_eq!(tariff.model_identity.provider_id(), "google");
             assert_eq!(tariff.model_identity.model_id(), slug);
             let ModelPricing::Rates {

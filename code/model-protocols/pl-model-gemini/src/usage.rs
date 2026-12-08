@@ -149,14 +149,14 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let tariff = hydrogen.extra.standard_tariff.clone().unwrap();
+        let tariff = hydrogen.extra.standard_tariffs.first().unwrap().clone();
         let ctx = BillingContext {
             account_id: pl_model_types::config::AccountId::new("test").unwrap(),
             account_model_id: None,
             model_identity: tariff.model_identity.clone(),
             started_at: 0,
             service_tier: None,
-            standard_tariff: Some(tariff),
+            standard_tariffs: vec![tariff],
             billing_policy: BillingPolicy::Metered {
                 tariff: AccountTariff::Standard,
             },

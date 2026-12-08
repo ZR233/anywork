@@ -194,6 +194,10 @@ pub struct ThreadRuntimeSnapshot {
     /// Explicitly deferred fields, owned and versioned by the original State publisher.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred: Vec<crate::CurrentStateField>,
+    /// IDs of accepted message inputs not yet consumed by model-request admission.
+    /// This is a projection of Current, not evidence that a peer read any message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_input_ids: Vec<String>,
     pub usage: ThreadRuntimeUsage,
     /// Best-effort usage for the currently running attempt. Durable totals remain in `usage`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

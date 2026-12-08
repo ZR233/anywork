@@ -155,12 +155,25 @@ impl AgentHost {
 
     /// Stops the Programs of a specific external prompt and closes that scope's admission.
     pub async fn stop_external_scope(&self, scope: String) -> Result<(), ThreadError> {
+        let mut snapshots = self.subscribe();
         let (reply, response) = oneshot::channel();
         self.user_commands
-            .send(UserCommand::StopExternalScope(scope, reply))
+            .send(UserCommand::StopExternalScope(scope.clone(), reply))
             .await
             .map_err(|_| ThreadError::Closed)?;
-        response.await.map_err(|_| ThreadError::Closed)?
+        response.await.map_err(|_| ThreadError::Closed)??;
+        // Cancellation admission closes this scope atomically. Wait for the original tasks'
+        // terminal records, not just delivery of the cancellation signal.
+        while let Some(snapshot) = snapshots.next_shared().await {
+            if !snapshot
+                .tasks
+                .values()
+                .any(|task| task.turn_id == scope && !task.status.is_terminal())
+            {
+                return Ok(());
+            }
+        }
+        Err(ThreadError::Closed)
     }
 
     pub(crate) async fn external_task_reader(

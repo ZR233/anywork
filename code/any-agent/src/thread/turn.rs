@@ -5,6 +5,7 @@ impl Owner {
     /// The continuation a Turn's terminal outcome leaves behind, if it leaves one.
     pub(super) fn turn_continuation_reason(
         &self,
+        turn_id: &str,
         result: &Result<TurnCompletion, ThreadError>,
     ) -> Option<ContinuationReason> {
         if self.interrupt.is_deleting() {
@@ -17,7 +18,10 @@ impl Owner {
             // A close that had to cut live work leaves that same owed work behind, under its own
             // reason, so a restart offers an explicit continuation instead of silently dropping it.
             Err(ThreadError::Cancelled) if self.interrupt.is_closing() => {
-                Some(ContinuationReason::HostShutdown)
+                (!self.state.continuation.as_ref().is_some_and(|point| {
+                    point.same_fact(Some(turn_id), Some(ContinuationReason::UserStop))
+                }))
+                .then_some(ContinuationReason::HostShutdown)
             }
             // A cancellation that latched a real failure is that failure, exactly like the terminal
             // state records it; the run itself reports cancellation.

@@ -5,12 +5,8 @@ use pl_agent_tool::Tool;
 use pl_tool_command::exec::{ExecContext, ExecTool, exec_definition};
 use pl_tool_command::process::{
     CancellationToken, CommandCaptureResult, CommandCaptureState, CommandCapturedStream,
-    CommandInputOutcome, CommandInputReceipt, CommandOutputSnapshot, CommandProcessFinalResult,
-    CommandProcessLifecycle, FinalCommandProcess, InputRequest, InputTarget, ProcessExecutor,
-    ProcessInput, ProcessRequest, RunningCommandProcess, StdinCloseState,
-};
-use pl_tool_command::write_stdin::{
-    StdinContext, StdinResult, WriteStdinTool, write_stdin_definition,
+    CommandOutputSnapshot, CommandProcessFinalResult, CommandProcessLifecycle, FinalCommandProcess,
+    ProcessExecutor, ProcessRequest, ProcessResult, ProcessStatus, RunningCommandProcess,
 };
 use pl_tool_lsp::capabilities::{LspCapabilitiesTool, lsp_capabilities_definition};
 use pl_tool_lsp::query::{LspQueryTool, QueryError, lsp_query_definition};
@@ -45,7 +41,7 @@ struct PipeState {
 fn observation() -> CommandOutputSnapshot {
     CommandOutputSnapshot {
         state: CommandProcessLifecycle::Running(RunningCommandProcess::healthy()),
-        process_id: None,
+        process_id: "fixture-pipe".into(),
         stdout: pl_tool_command::process::TruncatedOutput::empty(),
         stderr: pl_tool_command::process::TruncatedOutput::empty(),
         stdout_omission_marker: None,
@@ -58,7 +54,8 @@ fn observation() -> CommandOutputSnapshot {
         output_revision: 0,
         exit_code: None,
         signal: None,
-        input_receipt: None,
+        elapsed_ms: 0,
+        cancel_requested: false,
         stdout_text_lossy: false,
         stderr_text_lossy: false,
         output_artifacts: vec![],
@@ -72,8 +69,8 @@ fn observation() -> CommandOutputSnapshot {
 impl ProcessExecutor for PipeOwner {
     type Error = io::Error;
     async fn run(&self, request: ProcessRequest) -> io::Result<CommandOutputSnapshot> {
-        assert_eq!(request.timeout.as_secs(), 17);
-        assert_eq!(request.max_output_bytes, 65536);
+        assert_eq!(request.timeout, Some(std::time::Duration::from_secs(17)));
+        assert_eq!(request.max_output_bytes, 50000);
         assert_eq!(request.domain.as_deref(), Some("cloud-gpu"));
         assert!(!request.cancellation.is_cancelled());
         let mut child = tokio::process::Command::new("sh")
@@ -86,6 +83,7 @@ impl ProcessExecutor for PipeOwner {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()?;
         self.0.starts.fetch_add(1, Ordering::SeqCst);
         *self.0.stdin.lock().await = child.stdin.take();
@@ -114,77 +112,36 @@ impl ProcessExecutor for PipeOwner {
         Ok(snapshot)
     }
 }
-impl ProcessInput for PipeOwner {
-    type Target = ();
-    type Error = io::Error;
-    fn resolve(&self, receipt: &str, terminal_eof: bool) -> io::Result<InputTarget<()>> {
-        assert_eq!(receipt, "original-receipt");
-        assert!(!terminal_eof);
-        Ok(InputTarget::Live(()))
-    }
-    async fn write(&self, request: InputRequest<()>) -> io::Result<CommandOutputSnapshot> {
-        assert_eq!(request.max_output_bytes, 7);
-        let mut lock = self.0.stdin.lock().await;
-        let stdin = lock.as_mut().expect("same owner's existing stdin");
-        stdin.write_all(request.chars.as_bytes()).await?;
-        if request.close_stdin {
-            stdin.shutdown().await?;
-            *lock = None;
-        }
-        let mut snapshot = observation();
-        snapshot.input_receipt = Some(CommandInputReceipt {
-            accepted_bytes: request.chars.len() as u64,
-            close_state: Some(StdinCloseState::Closed),
-            outcome: CommandInputOutcome::Complete,
-            detail: None,
-        });
-        Ok(snapshot)
-    }
-}
-
 #[tokio::test]
 async fn exec_and_stdin_use_one_actual_pipe_and_preserve_domain_output() {
     let owner = PipeOwner::default();
     let exec = ExecTool::<PipeOwner>::new(exec_definition());
     let exec_owner = owner.clone();
-    let running = tokio::spawn(async move {
+    let mut running = tokio::spawn(async move {
         exec.execute(
-            r#"{"command":"cat; printf err >&2","domain":"cloud-gpu","interactive":true,"timeoutSeconds":17,"maxOutputChars":100000}"#
+            r#"{"command":"cat; printf err >&2","domain":"cloud-gpu","interactive":true,"timeoutMs":17000,"maxOutputBytes":50000}"#
                 .into(),
             ExecContext {
                 process: exec_owner,
-
                 cancellation: CancellationToken::new(),
             },
         )
         .await
         .unwrap()
     });
-    owner.0.ready.notified().await;
-    let input = WriteStdinTool::<PipeOwner>::new(write_stdin_definition()).execute(
-        r#"{"taskId":"original-receipt","chars":"汉字\n","closeStdin":true,"maxOutputChars":7}"#.into(),
-        StdinContext { processes: owner.clone(), cancellation: CancellationToken::new() },
-    ).await.unwrap();
-    let authored_input = input.result(Some("input-receipt"));
-    let input_record = authored_input.data().unwrap();
-    assert_eq!(input_record["taskId"], "input-receipt");
-    assert_eq!(input_record["targetTaskId"], "original-receipt");
-    let StdinResult::Observed {
-        snapshot,
-        outcome,
-        target_receipt,
-        ..
-    } = input
-    else {
-        panic!("live input");
-    };
-    assert_eq!(target_receipt, "original-receipt");
-    assert_eq!(
-        outcome,
-        pl_tool_command::write_stdin::InputOutcome::Complete
-    );
-    let receipt = snapshot.input_receipt.unwrap();
-    assert_eq!(receipt.accepted_bytes, 7);
+    tokio::select! {
+        result = &mut running => panic!("exec returned before exposing stdin: {result:?}"),
+        () = owner.0.ready.notified() => {}
+        () = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+            running.abort();
+            let _ = running.await;
+            panic!("exec did not expose stdin");
+        }
+    }
+    let mut stdin = owner.0.stdin.lock().await.take().expect("original stdin");
+    stdin.write_all("汉字\n".as_bytes()).await.unwrap();
+    stdin.shutdown().await.unwrap();
+    drop(stdin);
     let result = tokio::time::timeout(std::time::Duration::from_secs(5), running)
         .await
         .unwrap()
@@ -197,15 +154,27 @@ async fn exec_and_stdin_use_one_actual_pipe_and_preserve_domain_output() {
         pl_tool_command::exec::ExecOutcome::Succeeded
     );
     let authored = result
-        .result::<String>(&[], Some("original-receipt"))
+        .result_with_execution::<String>(
+            &[],
+            Some("original-receipt"),
+            Some(&serde_json::json!({"domain": "cloud-gpu"})),
+            None,
+        )
         .unwrap();
     let record = &authored.details().unwrap()["command"];
-    assert_eq!(authored.data().unwrap()["stdout"], "汉字\n");
+    let value = authored.data().unwrap();
+    let wait: ProcessResult = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(wait.info.pid, "original-receipt");
+    assert_eq!(wait.info.domain, "cloud-gpu");
+    assert_eq!(wait.info.status, ProcessStatus::Exited);
+    assert_eq!(wait.info.code, Some(0));
+    assert_eq!(wait.stdout, "汉字\n");
+    assert_eq!(serde_json::to_value(wait).unwrap(), *value);
     assert_eq!(authored.data().unwrap()["stderr"], "err");
     assert_eq!(record["stdout"]["displayedBytes"], 7);
     assert_eq!(record["stderr"]["displayedBytes"], 3);
-    assert_eq!(record["requestedBodyBytes"], 100000);
-    assert_eq!(record["effectiveBodyBytes"], 65536);
+    assert_eq!(record["requestedBodyBytes"], 50000);
+    assert_eq!(record["effectiveBodyBytes"], 50000);
 }
 
 #[tokio::test]
@@ -213,8 +182,8 @@ async fn invalid_exec_never_admits_a_process() {
     let owner = PipeOwner::default();
     let tool = ExecTool::<PipeOwner>::new(exec_definition());
     for raw in [
-        r#"{"command":"cat","timeoutSeconds":0}"#,
-        r#"{"command":"cat","maxOutputChars":0}"#,
+        r#"{"command":"cat","timeoutMs":0}"#,
+        r#"{"command":"cat","maxOutputBytes":0}"#,
         r#"{"command":"  "}"#,
     ] {
         let error = tool
@@ -222,7 +191,6 @@ async fn invalid_exec_never_admits_a_process() {
                 raw.into(),
                 ExecContext {
                     process: owner.clone(),
-
                     cancellation: CancellationToken::new(),
                 },
             )

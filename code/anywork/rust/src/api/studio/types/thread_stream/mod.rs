@@ -219,6 +219,7 @@ pub struct BridgeTurnBudgetUsage {
 pub struct BridgeThreadRuntimeSnapshot {
     pub thread_id: String,
     pub deferred: Vec<BridgeCurrentStateField>,
+    pub pending_input_ids: Vec<String>,
     pub usage: BridgeThreadRuntimeUsage,
     pub live_usage: Option<BridgeThreadRuntimeLiveUsage>,
     pub turn_completion_tokens: u64,

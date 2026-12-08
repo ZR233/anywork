@@ -659,6 +659,10 @@ final class WeeklyPriceAdjustment {
     required this.weekdays,
     required this.windows,
     required this.multiplier,
+    this.timeZone,
+    this.excludedDates = const [],
+    this.effectiveFrom,
+    this.effectiveUntil,
   });
   factory WeeklyPriceAdjustment.fromJson(Object? json) {
     final reader = _JsonReader(json);
@@ -672,16 +676,30 @@ final class WeeklyPriceAdjustment {
         weekdays: reader.array('weekdays', _JsonReader._unsigned),
         windows: reader.objectList('windows', DailyPriceWindow._read),
         multiplier: reader.moneyDecimal('multiplier'),
+        timeZone: reader.optionalNonBlankString('timeZone'),
+        excludedDates:
+            reader.optionalArray('excludedDates', _JsonReader._text) ??
+            const [],
+        effectiveFrom: reader.optionalInteger('effectiveFrom'),
+        effectiveUntil: reader.optionalInteger('effectiveUntil'),
       );
   final int utcOffsetMinutes;
   final List<int> weekdays;
   final List<DailyPriceWindow> windows;
   final String multiplier;
+  final String? timeZone;
+  final List<String> excludedDates;
+  final int? effectiveFrom;
+  final int? effectiveUntil;
   Map<String, Object?> toJson() => {
     'utcOffsetMinutes': utcOffsetMinutes,
     'weekdays': weekdays,
     'windows': [for (final item in windows) item.toJson()],
     'multiplier': multiplier,
+    if (timeZone != null) 'timeZone': timeZone,
+    if (excludedDates.isNotEmpty) 'excludedDates': excludedDates,
+    if (effectiveFrom != null) 'effectiveFrom': effectiveFrom,
+    if (effectiveUntil != null) 'effectiveUntil': effectiveUntil,
   };
   @override
   bool operator ==(Object other) =>
@@ -689,13 +707,21 @@ final class WeeklyPriceAdjustment {
       utcOffsetMinutes == other.utcOffsetMinutes &&
       listEquals(weekdays, other.weekdays) &&
       listEquals(windows, other.windows) &&
-      multiplier == other.multiplier;
+      multiplier == other.multiplier &&
+      timeZone == other.timeZone &&
+      listEquals(excludedDates, other.excludedDates) &&
+      effectiveFrom == other.effectiveFrom &&
+      effectiveUntil == other.effectiveUntil;
   @override
   int get hashCode => Object.hash(
     utcOffsetMinutes,
     Object.hashAll(weekdays),
     Object.hashAll(windows),
     multiplier,
+    timeZone,
+    Object.hashAll(excludedDates),
+    effectiveFrom,
+    effectiveUntil,
   );
 }
 
@@ -713,6 +739,8 @@ final class TariffSource {
     required this.verifiedAt,
     this.serviceTier,
     this.version,
+    this.effectiveFrom,
+    this.effectiveUntil,
   });
   factory TariffSource.fromJson(Object? json) {
     final reader = _JsonReader(json);
@@ -726,18 +754,24 @@ final class TariffSource {
     verifiedAt: reader.integer('verifiedAt'),
     serviceTier: reader.optionalNonBlankString('serviceTier'),
     version: reader.optionalNonBlankString('version'),
+    effectiveFrom: reader.optionalInteger('effectiveFrom'),
+    effectiveUntil: reader.optionalInteger('effectiveUntil'),
   );
   final TariffSourceKind kind;
   final String reference;
   final int verifiedAt;
   final String? serviceTier;
   final String? version;
+  final int? effectiveFrom;
+  final int? effectiveUntil;
   Map<String, Object?> toJson() => {
     'kind': kind.name,
     'reference': reference,
     'verifiedAt': verifiedAt,
     'serviceTier': serviceTier,
     'version': version,
+    if (effectiveFrom != null) 'effectiveFrom': effectiveFrom,
+    if (effectiveUntil != null) 'effectiveUntil': effectiveUntil,
   };
   @override
   bool operator ==(Object other) =>
@@ -746,10 +780,19 @@ final class TariffSource {
       reference == other.reference &&
       verifiedAt == other.verifiedAt &&
       serviceTier == other.serviceTier &&
-      version == other.version;
+      version == other.version &&
+      effectiveFrom == other.effectiveFrom &&
+      effectiveUntil == other.effectiveUntil;
   @override
-  int get hashCode =>
-      Object.hash(kind, reference, verifiedAt, serviceTier, version);
+  int get hashCode => Object.hash(
+    kind,
+    reference,
+    verifiedAt,
+    serviceTier,
+    version,
+    effectiveFrom,
+    effectiveUntil,
+  );
 }
 
 final class CanonicalModelId {
@@ -788,6 +831,8 @@ final class TariffSnapshot {
     required this.tier,
     this.weeklyAdjustment,
     required this.multiplier,
+    this.resolvedAt,
+    this.resolvedRates,
   });
   factory TariffSnapshot.fromJson(Object? json) {
     final reader = _JsonReader(json);
@@ -806,6 +851,11 @@ final class TariffSnapshot {
       WeeklyPriceAdjustment._read,
     ),
     multiplier: reader.moneyDecimal('multiplier'),
+    resolvedAt: reader.optionalInteger('resolvedAt'),
+    resolvedRates: reader.optionalObject(
+      'resolvedRates',
+      ModelPriceTierView._read,
+    ),
   );
   final CanonicalModelId modelIdentity;
   final String currency;
@@ -814,6 +864,8 @@ final class TariffSnapshot {
   final TokenPriceTier tier;
   final WeeklyPriceAdjustment? weeklyAdjustment;
   final String multiplier;
+  final int? resolvedAt;
+  final ModelPriceTierView? resolvedRates;
   Map<String, Object?> toJson() => {
     'modelIdentity': modelIdentity.toJson(),
     'currency': currency,
@@ -822,6 +874,8 @@ final class TariffSnapshot {
     'tier': tier.toJson(),
     'weeklyAdjustment': weeklyAdjustment?.toJson(),
     'multiplier': multiplier,
+    if (resolvedAt != null) 'resolvedAt': resolvedAt,
+    if (resolvedRates != null) 'resolvedRates': resolvedRates!.toJson(),
   };
   @override
   bool operator ==(Object other) =>
@@ -832,7 +886,9 @@ final class TariffSnapshot {
       source == other.source &&
       tier == other.tier &&
       weeklyAdjustment == other.weeklyAdjustment &&
-      multiplier == other.multiplier;
+      multiplier == other.multiplier &&
+      resolvedAt == other.resolvedAt &&
+      resolvedRates == other.resolvedRates;
   @override
   int get hashCode => Object.hash(
     modelIdentity,
@@ -842,6 +898,8 @@ final class TariffSnapshot {
     tier,
     weeklyAdjustment,
     multiplier,
+    resolvedAt,
+    resolvedRates,
   );
 }
 
@@ -1386,6 +1444,24 @@ final class ModelPriceTierView {
     'cacheReadPerMtok': cacheReadPerMtok,
     'cacheWritePerMtok': cacheWritePerMtok,
   };
+  @override
+  bool operator ==(Object other) =>
+      other is ModelPriceTierView &&
+      label == other.label &&
+      serviceTier == other.serviceTier &&
+      inputPerMtok == other.inputPerMtok &&
+      outputPerMtok == other.outputPerMtok &&
+      cacheReadPerMtok == other.cacheReadPerMtok &&
+      cacheWritePerMtok == other.cacheWritePerMtok;
+  @override
+  int get hashCode => Object.hash(
+    label,
+    serviceTier,
+    inputPerMtok,
+    outputPerMtok,
+    cacheReadPerMtok,
+    cacheWritePerMtok,
+  );
 }
 
 final class ModelPricingView {
@@ -1394,6 +1470,9 @@ final class ModelPricingView {
     required this.source,
     required this.verifiedAt,
     required this.tiers,
+    this.sourceVersion,
+    this.effectiveFrom,
+    this.effectiveUntil,
   });
 
   factory ModelPricingView.fromJson(Object? json) {
@@ -1403,6 +1482,9 @@ final class ModelPricingView {
       source: reader.nonBlankString('source'),
       verifiedAt: reader.integer('verifiedAt'),
       tiers: reader.objectList('tiers', ModelPriceTierView._read),
+      sourceVersion: reader.optionalNonBlankString('sourceVersion'),
+      effectiveFrom: reader.optionalInteger('effectiveFrom'),
+      effectiveUntil: reader.optionalInteger('effectiveUntil'),
     );
     reader.finish();
     return value;
@@ -1412,11 +1494,17 @@ final class ModelPricingView {
   final String source;
   final int verifiedAt;
   final List<ModelPriceTierView> tiers;
+  final String? sourceVersion;
+  final int? effectiveFrom;
+  final int? effectiveUntil;
 
   Map<String, Object?> toJson() => {
     'currency': currency,
     'source': source,
     'verifiedAt': verifiedAt,
+    if (sourceVersion != null) 'sourceVersion': sourceVersion,
+    if (effectiveFrom != null) 'effectiveFrom': effectiveFrom,
+    if (effectiveUntil != null) 'effectiveUntil': effectiveUntil,
     'tiers': [for (final tier in tiers) tier.toJson()],
   };
 }

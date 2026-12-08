@@ -289,6 +289,7 @@ class TimelineToolRowSummary {
     required this.label,
     this.meta,
     this.essentialMeta,
+    this.keepEssentialMetaExpanded = false,
     this.active = false,
     this.isIssue = false,
     this.isStopped = false,
@@ -303,6 +304,7 @@ class TimelineToolRowSummary {
 
   /// A terminal failure must remain readable when optional metadata is hidden.
   final String? essentialMeta;
+  final bool keepEssentialMetaExpanded;
   final bool active;
   final bool isIssue;
   final bool isStopped;
@@ -498,6 +500,8 @@ class TimelineToolItemContext {
 /// collapsed single-line label, and expanded body presentation.
 abstract class TimelineToolItemAdapter {
   const TimelineToolItemAdapter();
+
+  bool get prioritizesError => false;
 
   /// Unique stable identifier for this adapter (typically the contract name).
   String get id;

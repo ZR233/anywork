@@ -41,6 +41,7 @@ pub(in crate::thread) enum UserCommand {
     Resume(
         ResumeRequest,
         input::InputDriverOptions,
+        Option<current::RuntimeEpoch>,
         oneshot::Sender<Result<ContinuationOperation, ThreadError>>,
     ),
     InterruptTurn {
@@ -143,7 +144,7 @@ impl UserCommand {
             Self::ContinueMessage(_, _, _, reply) => {
                 let _ = reply.send(Err(error));
             }
-            Self::Resume(_, _, reply) => {
+            Self::Resume(_, _, _, reply) => {
                 let _ = reply.send(Err(error));
             }
             Self::InterruptTurn { reply, .. }
@@ -321,7 +322,7 @@ pub(in crate::thread) enum LoopEvent {
     RetryOutputStorage(oneshot::Sender<super::cold::OutputRetryReply>),
     Message(
         inbox::ThreadMessage,
-        Option<input::InputDriverOptions>,
+        inbox::MessageWake,
         oneshot::Sender<Result<u64, ThreadError>>,
     ),
     MessageWithExtensions {
@@ -338,7 +339,7 @@ pub(in crate::thread) enum LoopEvent {
     WakeAcceptedMessage {
         id: String,
         sequence: u64,
-        options: input::InputDriverOptions,
+        wake: inbox::MessageWake,
         reply: oneshot::Sender<Result<bool, ThreadError>>,
     },
     ContextPreparation(

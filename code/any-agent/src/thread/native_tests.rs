@@ -1,7 +1,7 @@
 //! Controlled model and author futures around the real serial Thread Owner.
 use super::*;
 use crate::{
-    control::{ProgramTiming, discover_tools, register_run_code, task_control},
+    control::{ProgramTiming, discover_tools, end_turn, register_run_code, task_control, wait},
     model::{ModelSession, ModelToolCall, PreparedModelCall},
     tool::{
         ToolOutput,
@@ -73,6 +73,8 @@ where
         run_code,
         discover_tools::register().unwrap(),
         task_control::register().unwrap(),
+        end_turn::register().unwrap(),
+        wait::register().unwrap(),
     ];
     thread
         .register_tools(controls.into_iter().chain(extra).collect())
@@ -196,7 +198,10 @@ async fn next_step(steps: &mut mpsc::UnboundedReceiver<ModelStep>) -> ModelStep 
         .map(|tool| tool.definition.name())
         .collect::<Vec<_>>();
     names.sort_unstable();
-    assert_eq!(names, ["discover_tools", "run_code", "task"]);
+    assert_eq!(
+        names,
+        ["discover_tools", "end_turn", "run_code", "task", "wait"]
+    );
     step
 }
 
@@ -1325,9 +1330,7 @@ async fn program_ticks_respect_the_deadline_and_yield_to_terminal_during_model_w
     assert_eq!(delivered[0]["elapsedMs"], 300_000);
     assert_eq!(delivered[0]["status"], "running");
     assert_no_step(&mut steps);
-    tick.respond
-        .send(vec![call("wait-on-tick", "task", json!({"op": "wait"}))])
-        .unwrap();
+    tick.respond.send(vec![]).unwrap();
     let parked = waiting(&thread).await;
     assert_eq!(parked.attempts.len(), 2);
     assert_no_step(&mut steps);
@@ -1347,9 +1350,7 @@ async fn program_ticks_respect_the_deadline_and_yield_to_terminal_during_model_w
     })
     .await;
     assert_no_step(&mut steps);
-    tick.respond
-        .send(vec![call("wait-on-program", "task", json!({"op": "wait"}))])
-        .unwrap();
+    tick.respond.send(vec![]).unwrap();
     let terminal = next_step(&mut steps).await;
     let delivered = reports(&terminal.request.context);
     assert_eq!(
@@ -1359,19 +1360,6 @@ async fn program_ticks_respect_the_deadline_and_yield_to_terminal_during_model_w
             .collect::<Vec<_>>(),
         ["task_tick", "task_tick", "task_completed"]
     );
-    for id in ["wait-on-tick", "wait-on-program"] {
-        let mut matching = terminal.request.context.records.iter().filter(|record| {
-            matches!(&record.source, ContextSource::ToolResult { call_id, tool_id }
-                if call_id == id && tool_id == "task")
-        });
-        assert_eq!(
-            matching.next().unwrap().content,
-            [ContextContent::Text {
-                text: r#"{"status":"waiting"}"#.into(),
-            }]
-        );
-        assert!(matching.next().is_none());
-    }
     terminal.respond.send(vec![]).unwrap();
     assert_eq!(complete(running).await.model_steps, 4);
     assert_no_step(&mut steps);
@@ -1743,7 +1731,7 @@ async fn process_completed_before_registration_of_wait_is_observed_without_extra
 }
 
 #[tokio::test(start_paused = true)]
-async fn task_wait_delivers_its_receipt_with_the_next_inbox_event() {
+async fn ephemeral_wait_delivers_its_receipt_with_the_next_inbox_event_and_cancels_timer() {
     for event_already_ready in [false, true] {
         let (thread, mut steps) = model_thread();
         install_idle_controls(&thread).await;
@@ -1775,7 +1763,7 @@ async fn task_wait_delivers_its_receipt_with_the_next_inbox_event() {
         };
         first
             .respond
-            .send(vec![call("wait", "task", json!({"op": "wait"}))])
+            .send(vec![call("wait", "wait", json!({"delayMs": 600_000}))])
             .unwrap();
         let sequence = match ready_sequence {
             Some(sequence) => sequence,
@@ -1784,6 +1772,8 @@ async fn task_wait_delivers_its_receipt_with_the_next_inbox_event() {
                 assert_no_step(&mut steps);
                 assert!(!running.is_finished());
                 assert_eq!(parked.consumed_messages, 0);
+                tokio::time::advance(Duration::from_secs(120)).await;
+                assert_no_step(&mut steps);
                 send_event().await
             }
         };
@@ -1799,18 +1789,19 @@ async fn task_wait_delivers_its_receipt_with_the_next_inbox_event() {
             .iter()
             .find(|record| {
                 matches!(&record.source, ContextSource::ToolResult { call_id, tool_id }
-                if call_id == "wait" && tool_id == "task")
+                if call_id == "wait" && tool_id == "wait")
             })
             .expect("paired wait receipt");
         assert_eq!(
             receipt.content,
             [ContextContent::Text {
-                text: r#"{"status":"waiting"}"#.into()
+                text: r#"{"delayMs":600000,"status":"timer_scheduled"}"#.into()
             }]
         );
         second.respond.send(vec![]).unwrap();
         assert_eq!(complete(running).await.model_steps, 2);
         assert_eq!(thread.snapshot().consumed_messages, sequence);
+        tokio::time::advance(Duration::from_secs(600)).await;
         assert_no_step(&mut steps);
         thread.close().await.unwrap();
     }
@@ -1825,9 +1816,9 @@ async fn passive_receipts_in_a_batch_allow_an_active_receipt_to_wake_once() {
         .await
         .respond
         .send(vec![
-            call("wait-first", "task", json!({"op": "wait"})),
+            call("wait-first", "wait", json!({"delayMs": 60_000})),
             call("list", "task", json!({"op": "list"})),
-            call("wait-last", "task", json!({"op": "wait"})),
+            call("wait-last", "wait", json!({"delayMs": 60_000})),
         ])
         .unwrap();
     let resumed = next_step(&mut steps).await;
@@ -1840,27 +1831,39 @@ async fn passive_receipts_in_a_batch_allow_an_active_receipt_to_wake_once() {
             let ContextSource::ToolResult { call_id, tool_id } = &record.source else {
                 return None;
             };
-            assert_eq!(tool_id, "task");
             let [ContextContent::Text { text }] = record.content.as_slice() else {
                 panic!("malformed task receipt");
             };
             Some((
                 call_id.as_str(),
+                tool_id.as_str(),
                 serde_json::from_str::<Value>(text).unwrap(),
             ))
         })
         .collect::<Vec<_>>();
     assert_eq!(
-        paired.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-        ["wait-first", "list", "wait-last"]
+        paired
+            .iter()
+            .map(|(id, tool, _)| (*id, *tool))
+            .collect::<Vec<_>>(),
+        [
+            ("wait-first", "wait"),
+            ("list", "task"),
+            ("wait-last", "wait")
+        ]
     );
-    assert_eq!(paired[0].1, json!({"status": "waiting"}));
-    assert_eq!(paired[1].1, json!({"tasks": [], "nextCursor": null}));
-    assert_eq!(paired[2].1, paired[0].1);
+    assert_eq!(
+        paired[0].2,
+        json!({"delayMs": 60_000, "status": "timer_scheduled"})
+    );
+    assert_eq!(paired[1].2, json!({"tasks": [], "nextCursor": null}));
+    assert_eq!(paired[2].2, paired[0].2);
     assert_eq!(thread.snapshot().consumed_messages, 0);
     assert_no_step(&mut steps);
     resumed.respond.send(vec![]).unwrap();
     assert_eq!(complete(running).await.model_steps, 2);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert_no_step(&mut steps);
     thread.close().await.unwrap();
 }
 
@@ -3827,6 +3830,8 @@ async fn raw_args_program_failure_summary_omits_child_dynamic_text_while_get_rea
             run_code,
             discover_tools::register().unwrap(),
             task_control::register().unwrap(),
+            end_turn::register().unwrap(),
+            wait::register().unwrap(),
             ok_reg,
             err_reg,
         ])
@@ -4120,3 +4125,200 @@ mod process_admission;
 mod process_observation;
 
 mod run_boundaries;
+
+#[tokio::test(start_paused = true)]
+async fn wake_lease_holds_turn_suspended_for_twenty_minutes_without_wait() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let lease = thread.acquire_wake_lease("child:worker").unwrap();
+    let running = run(&thread);
+    next_step(&mut steps).await.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_secs(1_200)).await;
+    assert_no_step(&mut steps);
+    thread
+        .send_message_wake_if_active(inbox::ThreadMessage {
+            id: "child-done".into(),
+            source_id: "child:worker".into(),
+            kind: crate::context::AgentMessageKind::Report,
+            payload: OpaquePayload::text("worker done"),
+            context: vec![ContextContent::Text {
+                text: r#"{"event":"agent_completed"}"#.into(),
+            }],
+        })
+        .await
+        .unwrap();
+    lease.release();
+    let woken = next_step(&mut steps).await;
+    assert_eq!(
+        reports(&woken.request.context),
+        [json!({"event": "agent_completed"})]
+    );
+    woken.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_wake_lease_without_report_finishes_parked_turn() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let lease = thread.acquire_wake_lease("child:worker").unwrap();
+    let running = run(&thread);
+    next_step(&mut steps).await.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+    drop(lease);
+    assert_eq!(complete(running).await.model_steps, 1);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn ephemeral_wait_timer_fires_at_deadline_when_no_earlier_event_arrives() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "timer",
+            "wait",
+            json!({"delayMs": 600_000, "reason": "check deploy"}),
+        )])
+        .unwrap();
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_millis(599_999)).await;
+    assert_no_step(&mut steps);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let woken = next_step(&mut steps).await;
+    let events = reports(&woken.request.context);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"], "timer_fired");
+    assert_eq!(events[0]["delayMs"], 600_000);
+    assert_eq!(events[0]["reason"], "check deploy");
+    woken.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn end_turn_finishes_turn_immediately_while_wake_lease_remains_active() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let lease = thread.acquire_wake_lease("child:worker").unwrap();
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call("done", "end_turn", json!({}))])
+        .unwrap();
+    assert_eq!(complete(running).await.model_steps, 1);
+    assert_no_step(&mut steps);
+    drop(lease);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_message_wake_if_active_does_not_start_idle_thread() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    next_step(&mut steps).await.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 1);
+    let seq = thread
+        .send_message_wake_if_active(inbox::ThreadMessage {
+            id: "idle-msg".into(),
+            source_id: "child:worker".into(),
+            kind: crate::context::AgentMessageKind::Report,
+            payload: OpaquePayload::text("fact"),
+            context: vec![ContextContent::Text {
+                text: r#"{"event":"agent_question_resolved"}"#.into(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_no_step(&mut steps);
+    let snap = thread.snapshot();
+    assert_eq!(snap.execution, None);
+    assert_eq!(snap.consumed_messages, 0);
+    assert_eq!(snap.inbox.len(), 1);
+    assert_eq!(snap.inbox[0].sequence, seq);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn end_turn_leaves_later_child_report_silent_until_next_user_turn() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let lease = thread.acquire_wake_lease("child:worker").unwrap();
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call("done", "end_turn", json!({}))])
+        .unwrap();
+    assert_eq!(complete(running).await.model_steps, 1);
+
+    let msg_id = "child-report-after-end-turn";
+    let seq = thread
+        .send_message(inbox::ThreadMessage {
+            id: msg_id.into(),
+            source_id: "child:worker".into(),
+            kind: crate::context::AgentMessageKind::Report,
+            payload: OpaquePayload::text("worker done"),
+            context: vec![ContextContent::Text {
+                text: r#"{"event":"agent_completed"}"#.into(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert!(
+        thread
+            .wake_accepted_message_if_active(msg_id, seq)
+            .await
+            .unwrap()
+    );
+    lease.release();
+    assert_no_step(&mut steps);
+    assert_eq!(thread.snapshot().consumed_messages, 0);
+
+    let next_turn = run_with_limit(&thread, "turn-2", ModelStepLimit::Unlimited);
+    let step = next_step(&mut steps).await;
+    assert_eq!(
+        reports(&step.request.context),
+        [json!({"event": "agent_completed"})]
+    );
+    step.respond.send(vec![]).unwrap();
+    assert_eq!(complete(next_turn).await.model_steps, 1);
+    assert_eq!(thread.snapshot().consumed_messages, seq);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupt_execution_while_parked_on_wait_timer_clears_timer() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call("wait", "wait", json!({"delayMs": 600_000}))])
+        .unwrap();
+    let parked = waiting(&thread).await;
+    let exec_id = parked
+        .execution
+        .as_ref()
+        .expect("active execution")
+        .id
+        .clone();
+    assert!(thread.interrupt_execution(exec_id).await.unwrap());
+    let outcome = tokio::time::timeout(Duration::from_secs(1), running)
+        .await
+        .expect("Turn settled")
+        .unwrap();
+    assert!(matches!(outcome, Err(ThreadError::Cancelled)));
+    tokio::time::advance(Duration::from_secs(600)).await;
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}

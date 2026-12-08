@@ -106,9 +106,10 @@ List<String> toolDiagnostics(
   BuildContext context,
   TimelineToolPresentation item, {
   bool includeAttachments = true,
+  bool includeExitCode = true,
 }) {
   return [
-        if (item.exitCode != null)
+        if (includeExitCode && item.exitCode != null)
           context.l10n.timelineToolExitCode(item.exitCode!),
         if (item.timedOut) context.l10n.timelineToolTimedOut,
         if (includeAttachments) _attachmentDetail(context, item),

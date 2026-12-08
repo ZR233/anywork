@@ -1,6 +1,6 @@
 use pl_model::completion::ModelTextChannel;
 use pl_model::completion::{ToolCallCaller, ToolResultRecord};
-use pl_model::model::CostValue;
+use pl_model::model::{CostUnknownReason, CostValue};
 use pl_model::{
     completion::{
         AttachmentInput, AttachmentModality, AttachmentSource, CompletionPresentationItemKind,
@@ -3218,7 +3218,7 @@ async fn failed_stream_retains_every_received_item_beyond_the_live_window() {
     assert_eq!(progress.observation().generation, 1);
     assert_eq!(progress.observation().failed.len(), 1);
     assert_eq!(
-        progress.observation().recovery.unwrap().phase,
+        progress.observation().recovery.as_ref().unwrap().phase,
         pl_model_types::model::ModelRecoveryPhase::Failed
     );
     let retained = &progress.observation().failed[0].parts;
@@ -3517,7 +3517,7 @@ async fn coding_plan_uses_responses_http_and_model_effort_not_chat_thinking() {
 }
 
 #[tokio::test]
-async fn openai_image_is_sent_as_replayable_input_image_and_cache_usage_is_billed() {
+async fn openai_image_is_replayable_and_records_cache_usage_without_write_price() {
     let bytes = tiny_png();
     let mut events = responses_text("a pixel", "image-1", "gpt-6-luna");
     events.last_mut().unwrap()["response"]["usage"]["input_tokens_details"]["cache_write_tokens"] =
@@ -3548,13 +3548,11 @@ async fn openai_image_is_sent_as_replayable_input_image_and_cache_usage_is_bille
     assert_eq!(result.content.as_deref(), Some("a pixel"));
     assert_eq!(result.accounting.usage.cache_read_tokens, Some(2));
     assert_eq!(result.accounting.usage.cache_write_tokens, Some(3));
-    assert!(
-        matches!(
-            result.accounting.costs.standard.value,
-            CostValue::Known { .. }
-        ),
-        "{:?}",
-        result.accounting.costs.standard.value
+    assert_eq!(
+        result.accounting.costs.standard.value,
+        CostValue::Unknown {
+            reason: CostUnknownReason::MissingPrice
+        }
     );
     let records = fixture.finish().await.unwrap();
     assert!(records[0].body["prompt_cache_key"].as_str().is_some());
@@ -3700,6 +3698,7 @@ async fn attachment_preparation_and_inference_share_retry_budget_and_keep_succes
         .unwrap()
         .observation()
         .recovery
+        .as_ref()
         .unwrap();
     assert_eq!(
         recovery.phase,

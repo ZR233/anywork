@@ -170,6 +170,11 @@ impl CleanupBudget {
         }
     }
 
+    /// The configured duration; unlike `deadline`, this never starts session shutdown.
+    pub(crate) fn duration(&self) -> Duration {
+        self.timeout
+    }
+
     /// 首次调用开始关闭；克隆对象共享该时刻，不能为下个阶段重新计时。
     pub fn deadline(&self) -> tokio::time::Instant {
         *self
@@ -600,7 +605,8 @@ mod tests {
                         let mut observed = observed.lock().unwrap_or_else(PoisonError::into_inner);
                         observed.initializes += 1;
                         observed.default_capabilities = request.client_capabilities == agent_client_protocol::v1::schema::ClientCapabilities::new().session(
-                            agent_client_protocol::v1::schema::ClientSessionCapabilities::new().config_options(
+                            agent_client_protocol::v1::schema::ClientSessionCapabilities::new()
+                                .compaction(agent_client_protocol::v1::schema::CompactionCapabilities::new()).config_options(
                                 agent_client_protocol::v1::schema::SessionConfigOptionsCapabilities::new().boolean(
                                     agent_client_protocol::v1::schema::BooleanConfigOptionCapabilities::new())));
                     }

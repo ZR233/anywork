@@ -31,22 +31,20 @@ const STANDARD_CONTEXT: u64 = 272_000;
 const COMMON_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const OPTIONAL_EFFORTS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
 const PRICING_SOURCE: &str = "https://developers.openai.com/api/docs/pricing";
+// Cache-write charges depend on retention; aggregated write usage is not a
+// retention observation. No built-in tier advertises an unconditional write rate.
 const SOL_TIERS: [TokenPriceTier; 2] = context_tiers(
     TokenPriceTier::flat(
         pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
         pl_model_wire::model::Decimal::from_parts(100, 0, 0, false, 1),
         Some(pl_model_wire::model::Decimal::from_parts(1, 0, 0, false, 1)),
-        Some(pl_model_wire::model::Decimal::from_parts(
-            25, 0, 0, false, 1,
-        )),
+        None,
     ),
     TokenPriceTier::flat(
         pl_model_wire::model::Decimal::from_parts(40, 0, 0, false, 1),
         pl_model_wire::model::Decimal::from_parts(150, 0, 0, false, 1),
         Some(pl_model_wire::model::Decimal::from_parts(2, 0, 0, false, 1)),
-        Some(pl_model_wire::model::Decimal::from_parts(
-            50, 0, 0, false, 1,
-        )),
+        None,
     ),
 );
 
@@ -84,7 +82,9 @@ impl Definition {
             context_window: self.context,
             max_context_window: self.context,
             max_output_tokens: self.max_output_tokens,
-            pricing: Some(pl_model_wire::model::StandardTariff {
+            standard_tariffs: vec![pl_model_wire::model::StandardTariff {
+                reference_only: false,
+                requires_cache_write_usage: self.cache_write_tokens,
                 model_identity: pl_model_wire::model::CanonicalModelId::new("openai", self.id)
                     .expect("catalog identity"),
                 pricing: ModelPricing::Rates {
@@ -95,11 +95,17 @@ impl Definition {
                 source: pl_model_wire::model::TariffSource {
                     kind: pl_model_wire::model::TariffSourceKind::Official,
                     reference: self.pricing_source.into(),
-                    verified_at: self.verified_at,
+                    verified_at: match self.id {
+                        "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6-astra" | "gpt-6.1-sol"
+                        | "gpt-6.1-terra" | "gpt-6-luna" => 1_796_601_600,
+                        _ => self.verified_at,
+                    },
                     service_tier: None,
                     version: None,
+                    effective_from: None,
+                    effective_until: None,
                 },
-            }),
+            }],
         });
         model.base.auto_compact_token_limit = self.auto_compact_token_limit;
         model.extra.capabilities.prompt_cache.cache_write_tokens = self.cache_write_tokens;

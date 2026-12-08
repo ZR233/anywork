@@ -111,25 +111,27 @@ abstract final class AccountPreviewFixtures {
       ],
       context: [AccountDisplayFact(label: '上下文窗口', value: '1,050,000 tokens')],
     ),
-    standardPricing: ModelPricingView(
-      currency: 'CNY',
-      source: 'https://example.invalid/official',
-      verifiedAt: 1785248000,
-      tiers: [
-        ModelPriceTierView(
-          label: '≤ 128K',
-          inputPerMtok: '2',
-          outputPerMtok: '3',
-          cacheReadPerMtok: '0.2',
-        ),
-        ModelPriceTierView(
-          label: '> 128K',
-          inputPerMtok: '4',
-          outputPerMtok: '6',
-          cacheReadPerMtok: '0.4',
-        ),
-      ],
-    ),
+    standardPricing: [
+      ModelPricingView(
+        currency: 'CNY',
+        source: 'https://example.invalid/official',
+        verifiedAt: 1785248000,
+        tiers: [
+          ModelPriceTierView(
+            label: '≤ 128K',
+            inputPerMtok: '2',
+            outputPerMtok: '3',
+            cacheReadPerMtok: '0.2',
+          ),
+          ModelPriceTierView(
+            label: '> 128K',
+            inputPerMtok: '4',
+            outputPerMtok: '6',
+            cacheReadPerMtok: '0.4',
+          ),
+        ],
+      ),
+    ],
     accountPricing: ModelPricingView(
       currency: 'USD',
       source: 'https://example.invalid/account',

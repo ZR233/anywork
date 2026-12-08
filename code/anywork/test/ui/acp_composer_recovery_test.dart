@@ -233,16 +233,29 @@ void main() {
     );
     await pumpClientFuture(tester, changed, 'replacement owner Accepted');
     await tester.pump();
-    expect(button().onPressed, isNull);
+    expect(button().onPressed, isNotNull);
+    expect(button().tooltip, '取消发送准备');
     expect(
       container.read(acpStatusBarViewModelProvider('thread')).phase,
       AcpSessionStatusPhase.connecting,
     );
     await tester.enterText(find.byType(TextField), 'later edit');
     await tester.pump();
-    expect(button().onPressed, isNull);
+    expect(button().onPressed, isNotNull);
+    expect(button().tooltip, '取消发送准备');
+    await tester.testTextInput.receiveAction(TextInputAction.send);
+    await tester.pump();
     expect(h.port.calls.where((call) => call.$1 == 'open'), hasLength(2));
     expect(h.port.calls.where((call) => call.$1 == 'prompt'), hasLength(1));
+    expect(
+      h.port.calls.where(
+        (call) =>
+            call.$1 == 'submitComposer' ||
+            call.$1 == 'cancelComposer' ||
+            call.$1 == 'interrupt',
+      ),
+      isEmpty,
+    );
 
     _push(
       replacement,

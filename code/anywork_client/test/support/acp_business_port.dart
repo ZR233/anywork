@@ -25,6 +25,8 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
   Completer<AcpRunIdView>? promptResult;
   Future<void> Function(AcpComposerRequest request)? onPrepareComposer;
   Future<bool> Function(AcpComposerRequest request)? onCancelComposer;
+  Future<AcpComposerReceipt?> Function(AcpSessionTargetView, String)?
+  onReadComposerReceipt;
   final enteredComposerPrepare = Completer<void>();
   Completer<AcpComposerReceipt>? composerResult;
   final enteredComposer = Completer<void>();
@@ -69,6 +71,15 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
     if (!enteredComposerPrepare.isCompleted) enteredComposerPrepare.complete();
     if (onPrepareComposer case final prepare?) await prepare(request);
     return _ControlledPreparedComposer(this, request);
+  }
+
+  @override
+  Future<AcpComposerReceipt?> readComposerReceipt(
+    AcpSessionTargetView target,
+    String operationId,
+  ) async {
+    calls.add(('readComposerReceipt', (target, operationId)));
+    return onReadComposerReceipt?.call(target, operationId);
   }
 
   Future<AcpComposerReceipt> _submitComposer(AcpComposerRequest request) async {

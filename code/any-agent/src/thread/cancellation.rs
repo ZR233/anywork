@@ -1,4 +1,5 @@
 //! A narrow live cancellation capability; canonical execution state remains actor-owned.
+use super::{ThreadError, ThreadResource, owned_resource::OwnedResources};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
@@ -7,12 +8,15 @@ pub(super) struct InterruptHandle {
     state: Arc<Mutex<InterruptState>>,
     shutdown: CancellationToken,
     deletion: CancellationToken,
+    resource_release: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Default)]
 struct InterruptState {
     active: Option<CancellationToken>,
     closing: Option<super::owner::ClosePurpose>,
+    resources_sealed: bool,
+    resources: OwnedResources,
     /// Monotonic count of stop requests issued against this Thread.
     ///
     /// Explicit stops advance this count; internal draining cancels only its original token.
@@ -59,10 +63,65 @@ impl InterruptHandle {
                 state.closing = Some(purpose);
             }
         }
+        self.begin_owned_resource_shutdown();
         if purpose == super::owner::ClosePurpose::Delete {
             self.deletion.cancel();
         }
         self.request_shutdown();
+    }
+
+    pub(super) fn register_owned_resource(
+        &self,
+        resource: Arc<dyn ThreadResource>,
+    ) -> Result<(), ThreadError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.closing.is_some() || state.resources_sealed {
+            return Err(ThreadError::Closed);
+        }
+        state.resources.insert(resource);
+        Ok(())
+    }
+
+    pub(super) fn begin_owned_resource_shutdown(&self) {
+        let resources = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.resources_sealed = true;
+            state.resources.clone()
+        };
+        resources.begin_shutdown();
+    }
+
+    fn owned_resources(&self) -> OwnedResources {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resources
+            .clone()
+    }
+
+    pub(super) fn has_owned_resources(&self) -> bool {
+        !self.owned_resources().is_empty()
+    }
+
+    pub(super) async fn join_owned_resources(&self) {
+        self.owned_resources().stop_and_join().await;
+    }
+
+    pub(super) async fn release_owned_resources(&self) {
+        let _release = self.resource_release.lock().await;
+        let resources = self.owned_resources();
+        resources.stop_and_join().await;
+        resources.release().await;
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resources = OwnedResources::default();
     }
 
     pub(super) fn is_deleting(&self) -> bool {

@@ -122,8 +122,8 @@ impl ModelRuntime {
                 account_model_id: None,
                 model_identity: model
                     .extra
-                    .standard_tariff
-                    .as_ref()
+                    .standard_tariffs
+                    .first()
                     .map(|tariff| tariff.model_identity.clone())
                     .unwrap_or(
                         CanonicalModelId::new("unresolved", model.base.slug.clone())
@@ -131,7 +131,7 @@ impl ModelRuntime {
                     ),
                 started_at: 0,
                 service_tier: None,
-                standard_tariff: model.extra.standard_tariff.clone(),
+                standard_tariffs: model.extra.standard_tariffs.clone(),
                 billing_policy: BillingPolicy::Unknown,
             },
             model,

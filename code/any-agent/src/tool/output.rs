@@ -54,6 +54,12 @@ pub(crate) enum WakePolicy {
     Passive,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WakeTimerRequest {
+    pub(crate) delay: std::time::Duration,
+    pub(crate) reason: Option<String>,
+}
+
 /// Complete tool data and the exact content selected for the original model delivery.
 ///
 /// The Thread supplies call identity and the tool-result role. Neither program values nor
@@ -64,6 +70,8 @@ pub struct ToolOutput {
     result: Arc<ToolResult<ContextContent>>,
     #[serde(skip)]
     wake_policy: WakePolicy,
+    #[serde(skip)]
+    wake_timer: Option<WakeTimerRequest>,
     #[serde(default)]
     control: ToolControl,
     #[serde(default)]
@@ -84,6 +92,7 @@ impl ToolOutput {
         Self {
             result: Arc::new(result),
             wake_policy: WakePolicy::default(),
+            wake_timer: None,
             control: ToolControl::Continue,
             extension_mutations: Vec::new(),
             revealed_tools: Vec::new(),
@@ -98,8 +107,25 @@ impl ToolOutput {
         self
     }
 
-    pub(crate) fn take_wake_policy(&mut self) -> WakePolicy {
-        std::mem::take(&mut self.wake_policy)
+    pub(crate) fn wake_policy(&self) -> WakePolicy {
+        self.wake_policy
+    }
+
+    pub(crate) fn with_wake_timer(
+        mut self,
+        delay: std::time::Duration,
+        reason: Option<String>,
+    ) -> Self {
+        self.wake_timer = Some(WakeTimerRequest { delay, reason });
+        self
+    }
+
+    pub(crate) fn has_wake_timer(&self) -> bool {
+        self.wake_timer.is_some()
+    }
+
+    pub(crate) fn wake_timer(&self) -> Option<&WakeTimerRequest> {
+        self.wake_timer.as_ref()
     }
 
     pub fn from_data(value: Value, content: Vec<ContextContent>) -> Self {
@@ -191,6 +217,7 @@ impl ToolOutput {
     pub(crate) fn take_committed_external_effect(&mut self) -> bool {
         std::mem::take(&mut self.committed_external_effect)
             && self.control == ToolControl::Continue
+            && self.wake_timer.is_none()
             && self.extension_mutations.is_empty()
             && self.revealed_tools.is_empty()
             && self.interaction.is_none()

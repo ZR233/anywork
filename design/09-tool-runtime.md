@@ -56,11 +56,11 @@ History 的公共工具元信息由原 Thread/runtime 提供。作者可在现�
 
 工具调用以 `ToolDiagnostic` 表达公开错误码、原因、可用的参数路径与修复建议，原始类型化错误仍归调用所有者。参数路径由解码器给出。直接调用、任务查询、Lua 和宿主 MCP 复用同一诊断。宿主 MCP 把结构化诊断放入 `_meta["io.anywork/error"]`，业务结构与部分结果仍遵循作者输出声明。Lua 的 `pcall` 还可读取已观测结果。错误向外传播时，程序增加真实工具身份和 Lua 栈行号。原始参数模式保留安全分类和位置，动态原因与路径由授权的子调用回执持有。程序失败只记录决议，不重放已执行的调用。
 
-`tools.exec` 与 `proc` 共享同一个线程进程所有者。工具换代不释放仍由受管进程持有的服务。MCP 传输代次租约与 Anywork 授权身份分别维护，冻结作者按实际能力代次接纳调用。
+`tools.exec`、`list_commands` 与 `proc` 共享同一个线程进程所有者（`CommandProcessManager`），并作为线程级 `ThreadResource` 登记在 `AgentHost` / `ThreadHandle` 生命周期上，独立于热刷新的工具目录。工具换代不释放仍由受管进程持有的服务；线程关闭或最后句柄释放时由 `AgentHost` 统一封闭准入、终止并汇合所辖命令进程。MCP 传输代次租约与 Anywork 授权身份分别维护，冻结作者按实际能力代次接纳调用。
 
 声明与内部注册身份先准备并校验，再无失败地附着实例。`Registration::prepare` 接收稳定的内部 ID、经过校验的 `ToolDefinition` 和供应商编排资格。`PreparedRegistration::attach` 接管已完成静态适配的 `RuntimeTool`。读回声明时使用与作者构造声明相同的校验。模型适配层在准备请求时将冻结声明转为模型协议所需的形状。后续批量拒绝、目录替换、取消及关闭失败仍由原 Thread 的候选清理、在途租约与同实例重试负责。内部 ID 和模型可见名称各自保有身份。
 
-Native 顶层固定为 `run_code`、`discover_tools` 和 `task`。冻结的业务目录决定 Lua 绑定，业务能力通过 `tools` 或 `mcp` 调用。原租约、执行策略和控制权限仍由作者及宿主边界核验。报告提交、用户交互和扩展更新由所属 Thread 串行提交。`run_code` 声明的内容独立于目录大小和本轮选择。
+Native 顶层固定为 `run_code`、`discover_tools`、`task`、`wait` 与 `end_turn`。冻结的业务目录决定 Lua 绑定，业务能力通过 `tools` 或 `mcp` 调用。原租约、执行策略和控制权限仍由作者及宿主边界核验。报告提交、用户交互和扩展更新由所属 Thread 串行提交。`run_code` 声明的内容独立于目录大小和本轮选择。
 
 typed 输入 schema 在绑定时按反序列化语义生成一次，保留完整作者文档；动态工具族同样将已准备的 `ToolDefinition` 同时交给模型投影与实例冻结，不在实例构造时再次从 Rust 参数类型生成 schema，也不以全局缓存代替单次绑定准备。执行时直接解码原始字符串，保留上游字段/索引路径、JSON source 及尾部检查，不逐调用生成 schema 或扫描 properties。普通 flatten 与开放 map 遵循 Serde；需要严格未知字段拒绝的共享业务结构通过私有非 flatten wire 参数与无失败转换适配。schema 生成不等于运行全部 JSON Schema 约束，业务校验仍归作者。特殊 exec 诊断、原始补丁、动态 MCP 和角色化 finish 工具保留各自的 raw/dynamic 适配。
 
@@ -90,7 +90,7 @@ Native 工具执行沿用现有 Thread effect window 和 Current owner。每个�
 
 ### 原子替换与租约延续
 
-Native 和 ACP Host MCP 由同一工作区注册入口选择 `exec`、补丁、Git 与 Lua 程序作者。入口使用已冻结的工作区执行域、命令管理器和资源库。Native 附加自身的权限与工具展示，ACP 对同一批注册施加宿主许可，再由无模型的 External AgentHost 原子登记。Native 热更新由 Core 的 `RuntimeBundle` 提交。
+Native 和 ACP Host MCP 由同一工作区注册入口选择 `exec`、`list_commands`、补丁、Git 与 Lua 程序作者。入口使用已冻结的工作区执行域、命令管理器和资源库。Native 附加自身的权限与工具展示，ACP 对同一批注册施加宿主许可，再由无模型的 External AgentHost 原子登记。Native 热更新由 Core 的 `RuntimeBundle` 提交。
 
 工具的动态注册与撤销在线程所有者的串行边界内完成，准备失败时不发布残缺目录。连接重连不改变工具声明身份，已冻结的模型调用继续持有旧执行器租约；但在准入前、执行前与控制结果提交前，系统仍会再次核验该工具权限是否已被撤销。
 
@@ -114,7 +114,7 @@ MCP 按配置作用域观察有效授权。原 Thread 的 MCP 运行单元在发
 
 ## 9.3 Native 控制工具与授权目录
 
-每次 Native 模型请求仅声明 `run_code`、`discover_tools` 和 `task`。初次调用、恢复、重配、切换模型、子会话及审查会话使用同一准则。Provider hosted tools 不进入 Native 请求。模型猜测业务工具名时得到该调用的未执行错误。业务工具经 Lua Host 调用，外部 ACP 通过 [Host MCP](./28-acp.md#2812-host-mcp-与宿主指令) 接入同一物理能力。
+每次 Native 模型请求仅声明 `run_code`、`discover_tools`、`task`、`wait` 与 `end_turn`。初次调用、恢复、重配、切换模型、子会话及审查会话使用同一准则。Provider hosted tools 不进入 Native 请求。模型猜测业务工具名时得到该调用的未执行错误。业务工具经 Lua Host 调用，外部 ACP 通过 [Host MCP](./28-acp.md#2812-host-mcp-与宿主指令) 接入同一物理能力。
 
 注册由宿主决定暴露面和执行语义。控制面查询或提交不等待业务终态。普通业务工具暂停原 Lua 协程并等待完成。启动类业务工具经受管任务准入后交付独立句柄。`parallel` 按冻结的并行权限重叠执行，单个脚本中的普通语句按程序顺序履行依赖。Lua 交互继续使用原审批及输入身份，回答恢复原协程。业务状态控制仍需宿主授权并在可靠提交中校验。
 
@@ -122,7 +122,7 @@ MCP 按配置作用域观察有效授权。原 Thread 的 MCP 运行单元在发
 
 工具说明首行是独立概要，表达对象、动作、适用场景和影响选择的主要效果。内置静态概要在编译时按 Unicode 字符校验，最多 120 个字符。动态详情拼接在检查后的静态概要之后。第三方提供的过长首行生成同一长度上限内的列表预览，详情仍完整保留原文。概要后的详情包含跨工具调用顺序、结果处理、操作影响及必要示例。逐字段含义、来源、单位、默认值和输入约束来自输入声明。调用形式与实际绑定同源，输出声明由作者的结果类型生成。
 
-`task` 控制当前 Thread 的 Program，并支持按完整 ID 回读当前 Thread（或当前 External 实例代次）下归属于 Program 的嵌套子任务原件。`list` 与 `cancel` 仅面向顶层 `Program`（按启动顺序分页、幂等提交取消请求）；`get` 返回已提交状态、预览与原件可用性，`read` 按最终 ToolResult JSON 的 UTF-8 字节页读取，两者除顶层 `Program` 外亦允许按完整 `task:nested:...` ID 查询已准入的嵌套子调用与受管子进程回执（跨会话或过期运行代次一律拒绝），`wait` 让当前轮次等待下一个可交付事件。调用 `task({op: "wait"})` 立即配对 `{"status":"waiting"}` 回执。该回执本身不触发模型请求。若同批工具有可唤醒的结果，或已有可交付的输入或 Inbox 消息，Owner 在整批配对后继续。终态可从可靠存储读取，结果不可用时返回明确错误。运行期间 `read` 标记 `terminal=false`。受管进程的运行期 I/O 与终止控制仍由 `proc` 负责。任务容量与存储背压在真实准入时核验，已经产生副作用的工作不自动重放。
+`task` 控制当前 Thread 的 Program，并支持按完整 ID 回读当前 Thread（或当前 External 实例代次）下归属于 Program 的嵌套子任务原件。`list` 与 `cancel` 仅面向顶层 `Program`（按启动顺序分页、幂等提交取消请求）；`get` 返回已提交状态、预览与原件可用性，`read` 按最终 ToolResult JSON 的 UTF-8 字节页读取，两者除顶层 `Program` 外亦允许按完整 `task:nested:...` ID 查询已准入的嵌套子调用与受管子进程回执（跨会话或过期运行代次一律拒绝）。`task` 不再提供 `wait` 操作。只要当前轮仍存在活跃 Program、宿主唤醒租约或显式 `wait` 定时器，Owner 在 Step 结束时自动挂起（`ExecutionPhase::Waiting`）并在下一可交付事件到达时唤醒继续，无需为等待内部任务额外调用工具。`wait({delayMs, reason?})` 仅用于无内部事件源时安排单次定时唤醒（`1..=86_400_000` 毫秒），任何更早到达的可交付事件都会自动取消该未到期定时；`end_turn({})` 用于在仍存在活跃唤醒源时显式提前结束当前 Turn。终态可从可靠存储读取，结果不可用时返回明确错误。运行期间 `read` 标记 `terminal=false`。受管进程的运行期 I/O 与终止控制仍由 `proc` 负责。任务容量与存储背压在真实准入时核验，已经产生副作用的工作不自动重放。
 
 ## 9.4 受管命令进程与执行域
 
@@ -130,18 +130,20 @@ MCP 按配置作用域观察有效授权。原 Thread 的 MCP 运行单元在发
 
 | Lua 函数 | 行为 |
 | --- | --- |
-| `proc.ps([options])` | 稳定顺序列出受管进程，可按 `domain` 过滤或按 `pid` 查询单项。 |
+| `proc.ps([options])` | 稳定顺序列出本 Agent 打开的受管命令（含不透明 `pid` 句柄、原始 `command`、已解析 `cwd`、`interactive`、状态、时间与来源 Program），支持按 `domain`、`activeOnly` 过滤或按 `pid` 查询单项。 |
 | `proc.wait(pid[, options])` | 等待最终结果。等待期限到只放弃本次观察，进程继续。 |
 | `proc.kill(pid[, options])` | 请求终止受管进程树，返回取消回执。最终状态使用 `proc.wait`。 |
 | `proc.read(pid, fd[, options])` | 读取 fd 1 或 2 的有界字节页，支持 UTF-8 和 base64。 |
 | `proc.write(pid, 0, data[, options])` | 写入 stdin 并返回实际接纳字节数。 |
 | `proc.close(pid, 0[, options])` | 发送 stdin EOF，相同句柄的已关闭记录可幂等确认。 |
 
-PID 永远绑定已登记的域与连接租约。省略 `domain` 时跟随原身份，显式域不符返回 `domain_mismatch`。访问前核对 Thread、当前授权和域权限。远端断开后原进程结算 `interrupted`，可读已保留事实。会话关闭和域撤销回收所辖资源。各进程的物理状态、管道、双流捕获和退出由同一个 `CommandProcessManager` 持有。Owner 发布相应任务投影与可靠结果。恢复历史不重新挂接物理 PID。
+共享工作区工具目录在 `exec` 同级提供可发现工具 `list_commands`（`tools.list_commands({pid?, domain?, activeOnly?})`），与 `proc.ps` 共用同一授权查询与命令记录投影，不新增 Native 顶层工具或 ACP 顶层 MCP 入口；返回的不透明 `pid` 句柄可直接用于后续 `proc.wait`、`proc.read`、`proc.write`、`proc.close`、`proc.kill`。
+
+PID 永远绑定已登记的域与连接租约。省略 `domain` 时跟随原身份，显式域不符返回 `domain_mismatch`。访问前核对 Thread、当前授权和域权限。远端断开后原进程结算 `interrupted`，可读已保留事实。会话关闭、最后句柄释放和域撤销通过 `AgentHost` 登记的 `ThreadResource` 统一回收所辖资源。各进程的物理状态、管道、双流捕获和退出由同一个 `CommandProcessManager` 持有。Owner 发布相应任务投影与可靠结果。恢复历史不重新挂接物理 PID。
 
 PID 已受理且物理启动尚未完成时，已授权的 `proc.read` 在两路输出的游标起点返回空页、原游标和 `eof=false`。启动完成后可沿同一游标继续读取。
 
-进程退出后归还原并发名额。共享 History 提交确认同一 PID 的终态与两路可回读捕获后，进程管理器释放物理条目和缓冲。保存型 Native 关闭先停止并等待生产者，保有原绑定与捕获，直至 History 完成可靠交接。归档未确认时继续保留原捕获供重试。
+进程退出后归还原并发名额。共享 History 提交确认同一 PID 的终态与两路可回读捕获后，进程管理器释放物理条目和缓冲。`ThreadResource` 关闭遵循两阶段语义：进入关闭或最后句柄 `Drop` 时先同步 `begin_shutdown()` 封闭准入并请求取消，随后在 `JoinTasks` 阶段通过 `stop_and_join()` 等待进程与双流捕获排空；删除型关闭自动执行 `release()` 清理条目，保存型 Native 关闭保有原绑定与捕获直至 History 完成可靠交接，再通过 `release_owned_resources()` 释放，归档准备失败时准入保持封闭并保留原捕获供重试。
 
 Native 单路捕获补存沿原 History 写入器提交。补存记录在原资源事件中绑定原调用、PID、执行域、fd、确认字节数和可回读资源引用，保留原终态与模型结果。读取原结果缺失的流时核对这份已提交证明。两路使用相同资源内容时，各自确认原 fd 和范围。后续 `proc.wait`、`proc.read` 和 `proc.ps` 使用原任务与归档，继续受同一域和租约权限约束。
 
@@ -159,7 +161,7 @@ Native 单路捕获补存沿原 History 写入器提交。补存记录在原资�
 
 示例 `return proc.wait(tools.exec{command="pwd"})` 使用同一个程序完成命令启动和等待。需要跨程序控制时，先返回 `tools.exec{command=...}` 的 PID，后续通过原 PID 等待、读取输出、写入 stdin 或终止。已成功返回终态给 Lua 观察者的进程完成不再唤醒模型。创建者已终态且无人等待或消费时，进程完成由原 Owner 提交一次通知，时序见 [14](./14-runtime-host.md)。
 
-程序作者结果包含 `output`、`error` 及失败时可用的 `diagnostic`。文本来自 `print`、`return` 和真实失败；作者输出默认预算 32,768 字节。完成事件只提供事件类型、任务 ID、任务类别和终态，原始模型内容作为后续内容块交付一次。主动查询任务的预览最多 4,096 字节，完整原件支持分页读取。完整可靠结果和媒体资源沿用统一 ToolDelivery。当 Program 在最终终态裁决后（含晚到取消/超时与本地恢复）以 `Failed`、`Cancelled`、`TimedOut` 或 `Interrupted` 结束且期间已准入至少一个子调用时，Thread Owner/恢复路径在终态模型输出中**前置**有界子调用摘要（优先展示最近最多 16 条事实，含真实 `task:nested:...` ID、`tool_id`、权威 `kind` 或无驻留任务记录时的 `unknown`、已确认终态或冷恢复本地未确证中断态 `unconfirmed_interrupted`，非 `args=raw` 模式附简短单行预览/错误，`args=raw` 模式省略子工具动态文本以避免回显原始参数；准确统计总省略数及其中已淘汰出热内存的条目数，并附禁止盲目重放与按当前入口 `task` / `anywork_task` 执行 `get`/`read` 查询原件的指引；活跃 Program 的 `Current` 快照最多携带最近 16 条已完成子调用的受限紧凑摘要，正文与错误均截断至 64 字节或在 `args=raw` 下置空/静态化且不复制取消错误链，完整原件与最新终态仍由已附加的 `History` 存储经既有 `get`/`read` 边界提供，无 History 附加时明确提示原件可能不可用），让模型先看到已执行子调用及失败原因，再看到长作者输出，同时不伪造 ID、不新建平行存储、不扩张 `ThreadSnapshot` 字段、不重复复制大段子输出或错误链；编译/准入期失败（0 子调用）与运行期错误明确区分，运行期行号来自 Lua 调用栈，编译期沿用解析器诊断。原始参数模式保留安全分类和可用行号，动态错误和参数路径按前述规则保存在子调用回执。程序回执配对原始模型 call ID，自动完成通知独立进入 Inbox。较长结果经 `task.read` 分页访问。被事件唤醒后仍需等待时，顶层 `task` 的 `op: wait` 继续等待可交付事件。新记录使用 `builtin.run_code@3` 展示源码。旧记录由时间线通用条目展示，原始供应商记录和结果仍用于历史回放。
+程序作者结果包含 `output`、`error` 及失败时可用的 `diagnostic`。文本来自 `print`、`return` 和真实失败；作者输出默认预算 32,768 字节。完成事件只提供事件类型、任务 ID、任务类别和终态，原始模型内容作为后续内容块交付一次。主动查询任务的预览最多 4,096 字节，完整原件支持分页读取。完整可靠结果和媒体资源沿用统一 ToolDelivery。当 Program 在最终终态裁决后（含晚到取消/超时与本地恢复）以 `Failed`、`Cancelled`、`TimedOut` 或 `Interrupted` 结束且期间已准入至少一个子调用时，Thread Owner/恢复路径在终态模型输出中**前置**有界子调用摘要（优先展示最近最多 16 条事实，含真实 `task:nested:...` ID、`tool_id`、权威 `kind` 或无驻留任务记录时的 `unknown`、已确认终态或冷恢复本地未确证中断态 `unconfirmed_interrupted`，非 `args=raw` 模式附简短单行预览/错误，`args=raw` 模式省略子工具动态文本以避免回显原始参数；准确统计总省略数及其中已淘汰出热内存的条目数，并附禁止盲目重放与按当前入口 `task` / `anywork_task` 执行 `get`/`read` 查询原件的指引；活跃 Program 的 `Current` 快照最多携带最近 16 条已完成子调用的受限紧凑摘要，正文与错误均截断至 64 字节或在 `args=raw` 下置空/静态化且不复制取消错误链，完整原件与最新终态仍由已附加的 `History` 存储经既有 `get`/`read` 边界提供，无 History 附加时明确提示原件可能不可用），让模型先看到已执行子调用及失败原因，再看到长作者输出，同时不伪造 ID、不新建平行存储、不扩张 `ThreadSnapshot` 字段、不重复复制大段子输出或错误链；编译/准入期失败（0 子调用）与运行期错误明确区分，运行期行号来自 Lua 调用栈，编译期沿用解析器诊断。原始参数模式保留安全分类和可用行号，动态错误和参数路径按前述规则保存在子调用回执。程序回执配对原始模型 call ID，自动完成通知独立进入 Inbox。较长结果经 `task.read` 分页访问。存在活跃 Program 或其它唤醒源时，模型响应后自动保持当前 Turn 挂起并在下个事件到达时继续，无需再额外调用 `wait`。新记录使用 `builtin.run_code@3` 展示源码。旧记录由时间线通用条目展示，原始供应商记录和结果仍用于历史回放。
 
 ## 9.6 MCP 能力声明、Thread 独占运行时与轮次租约
 

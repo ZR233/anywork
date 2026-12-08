@@ -186,8 +186,38 @@ final class ComposerPrimaryAction {
         submissionPending ||
         (stopPending && !stopUnconfirmed) ||
         (execution == null && continuationPending);
-    // 停止已受理但清理未结束：既不继续也不提交，且不再提供停止入口。
     if (stopAccepted || (execution?.phase.isStopping ?? false)) {
+      if (execution?.followupPending == true) {
+        return ComposerPrimaryAction(
+          kind: ComposerPrimaryActionKind.stop,
+          enabled: inputEnabled && !stopPending,
+          busy: stopPending,
+          blocker: blocker,
+        );
+      }
+      // The original execution is still draining; the owner admits at most one successor.
+      if (execution?.phase.isStopping == true &&
+          hasContent &&
+          continuation != null) {
+        return ComposerPrimaryAction(
+          kind: ComposerPrimaryActionKind.sendAndContinue,
+          enabled: submitEnabled,
+          busy: requestBusy,
+          blocker: blocker,
+        );
+      }
+      if (execution?.phase.isStopping == true &&
+          continuation != null &&
+          !continuationAccepted &&
+          !continuationPending &&
+          !submissionPending) {
+        return ComposerPrimaryAction(
+          kind: ComposerPrimaryActionKind.continueConversation,
+          enabled: inputEnabled && !blocked && !stopPending,
+          busy: stopPending,
+          blocker: blocker,
+        );
+      }
       return ComposerPrimaryAction(
         kind: ComposerPrimaryActionKind.stopping,
         enabled: false,

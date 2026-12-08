@@ -3,7 +3,10 @@ use super::*;
 
 enum InitialState {
     FreshCurrent(Box<current::ThreadCurrent>),
-    RestoredCurrent(Box<current::ThreadCurrent>),
+    RestoredCurrent(
+        Box<current::ThreadCurrent>,
+        Option<super::continuation::RestoredContinuation>,
+    ),
 }
 
 impl AgentHost {
@@ -138,11 +141,21 @@ impl AgentHost {
         model: Option<DynModelSession>,
     ) -> Result<Self, current::CurrentError> {
         let id = current.thread_id.clone();
+        let saved_epoch = current.saved_runtime_epoch;
+        let saved_point = current.recovery_continuation();
         let current = current.activate_paused(&id)?;
+        let continuation =
+            saved_point
+                .zip(current.state.continuation.as_ref())
+                .map(|(saved, live)| super::continuation::RestoredContinuation {
+                    saved_epoch,
+                    saved_token: saved.id,
+                    live_token: live.id.clone(),
+                });
         Self::spawn_owner(
             id,
             model,
-            InitialState::RestoredCurrent(Box::new(current)),
+            InitialState::RestoredCurrent(Box::new(current), continuation),
             true,
             external::DriverMode::Native,
         )
@@ -170,10 +183,14 @@ impl AgentHost {
         if id.is_empty() {
             return Err(ThreadError::InvalidIdentity);
         }
-        let resumed = matches!(&initial, InitialState::RestoredCurrent(_));
-        let current_paused = matches!(&initial, InitialState::RestoredCurrent(_));
+        let resumed = matches!(&initial, InitialState::RestoredCurrent(..));
+        let current_paused = resumed;
+        let restored_continuation = match &initial {
+            InitialState::RestoredCurrent(_, continuation) => continuation.clone(),
+            InitialState::FreshCurrent(_) => None,
+        };
         let (published, state, restored_current) = match initial {
-            InitialState::FreshCurrent(current) | InitialState::RestoredCurrent(current) => {
+            InitialState::FreshCurrent(current) | InitialState::RestoredCurrent(current, _) => {
                 let state = current.state.to_paused_snapshot();
                 (state.clone(), state, Some(current))
             }
@@ -214,6 +231,7 @@ impl AgentHost {
         let (current_dirty, current_dirty_rx) = watch::channel(0);
         let authorization_dirty = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let call_events = super::super::model_calls::CallEvents::default();
+        let wake_registry = Arc::new(super::super::wake::WakeRegistry::default());
         let mut owner = Owner {
             driver_mode,
             validated_context: None,
@@ -228,6 +246,7 @@ impl AgentHost {
             current_model_running: false,
             current_snapshot_missing: false,
             is_current_owner,
+            restored_continuation,
             current_saved_execution: restored_current
                 .as_ref()
                 .filter(|_| current_paused)
@@ -263,6 +282,7 @@ impl AgentHost {
             effect_window: effect_window.clone(),
             permission_leases: Default::default(),
             stopping_turn: None,
+            stopped_followup: None,
             turn_admission: Default::default(),
             turn_admission_inbox_through: 0,
             driver: if resumed {
@@ -289,6 +309,8 @@ impl AgentHost {
             nested_interactions: Default::default(),
             interaction_wakes: Default::default(),
             program_clocks: Default::default(),
+            ephemeral_wake_timer: None,
+            wake_registry: Arc::clone(&wake_registry),
             process_delivery: Default::default(),
             nested_plans: Default::default(),
             background: Default::default(),
@@ -329,11 +351,16 @@ impl AgentHost {
         owner.publish()?;
         owner.publish_snapshot();
         tokio::spawn(owner.run(user_rx, event_rx));
+        let lifetime = Arc::new(HandleLifetime {
+            interrupt: interrupt.clone(),
+            owner_exit: final_current_rx.clone(),
+            runtime: tokio::runtime::Handle::current(),
+        });
         Ok(Self {
             runtime_epoch,
             final_current: final_current_rx,
             current_dirty: current_dirty_rx,
-            _lifetime: Arc::new(HandleLifetime(interrupt.clone())),
+            _lifetime: lifetime,
             user_commands,
             events,
             domain_events,
@@ -343,6 +370,7 @@ impl AgentHost {
             snapshots,
             authorization_dirty,
             effect_window,
+            wake_registry,
         })
     }
 
@@ -594,7 +622,41 @@ impl AgentHost {
     pub async fn send_message(&self, message: inbox::ThreadMessage) -> Result<u64, ThreadError> {
         let (reply, response) = oneshot::channel();
         self.events
-            .send(LoopEvent::Message(message, None, reply))
+            .send(LoopEvent::Message(message, inbox::MessageWake::None, reply))
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
+    /// Acquires an RAII wake lease keeping any active Turn suspended while host-owned work runs.
+    ///
+    /// # Errors
+    /// Rejects closed Threads before issuing a lease.
+    pub fn acquire_wake_lease(
+        &self,
+        label: impl Into<String>,
+    ) -> Result<super::wake::WakeLease, ThreadError> {
+        if self.snapshot().lifecycle != ThreadLifecycle::Open {
+            return Err(ThreadError::Closed);
+        }
+        Ok(self.wake_registry.acquire(label.into()))
+    }
+
+    /// Delivers a runtime message and wakes an already-active Turn without resuming a paused Thread.
+    ///
+    /// # Errors
+    /// Rejects conflicting identities, invalid identities or a closed owner.
+    pub async fn send_message_wake_if_active(
+        &self,
+        message: inbox::ThreadMessage,
+    ) -> Result<u64, ThreadError> {
+        let (reply, response) = oneshot::channel();
+        self.events
+            .send(LoopEvent::Message(
+                message,
+                inbox::MessageWake::ActiveTurnOnly,
+                reply,
+            ))
             .await
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
@@ -636,7 +698,11 @@ impl AgentHost {
     ) -> Result<u64, ThreadError> {
         let (reply, response) = oneshot::channel();
         self.events
-            .send(LoopEvent::Message(message, Some(options), reply))
+            .send(LoopEvent::Message(
+                message,
+                inbox::MessageWake::Resume(options),
+                reply,
+            ))
             .await
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
@@ -654,12 +720,37 @@ impl AgentHost {
         sequence: u64,
         options: input::InputDriverOptions,
     ) -> Result<bool, ThreadError> {
+        self.wake_accepted_message_with_policy(id, sequence, inbox::MessageWake::Resume(options))
+            .await
+    }
+
+    /// Wakes an already accepted, still unconsumed message only if a Turn is currently active.
+    /// When the Thread is idle or paused, the message remains silently in the inbox until the
+    /// next explicit input or resume.
+    ///
+    /// # Errors
+    /// Rejects closed owners and pending identities that do not match the accepted message.
+    pub async fn wake_accepted_message_if_active(
+        &self,
+        id: &str,
+        sequence: u64,
+    ) -> Result<bool, ThreadError> {
+        self.wake_accepted_message_with_policy(id, sequence, inbox::MessageWake::ActiveTurnOnly)
+            .await
+    }
+
+    async fn wake_accepted_message_with_policy(
+        &self,
+        id: &str,
+        sequence: u64,
+        wake: inbox::MessageWake,
+    ) -> Result<bool, ThreadError> {
         let (reply, response) = oneshot::channel();
         self.events
             .send(LoopEvent::WakeAcceptedMessage {
                 id: id.to_owned(),
                 sequence,
-                options,
+                wake,
                 reply,
             })
             .await
@@ -1241,7 +1332,44 @@ impl AgentHost {
         response.await.map_err(|_| ThreadError::Closed)?
     }
 
-    /// Drains accepted commands and closes the model. A failed close keeps the owner available.
+    /// Registers an instance-owned resource before admitting work that uses it.
+    /// Catalog replacements do not affect this registration.
+    ///
+    /// Returns `Closed` once shutdown has sealed registration; the caller retains responsibility
+    /// for the rejected resource.
+    pub fn register_owned_resource(
+        &self,
+        resource: Arc<dyn ThreadResource>,
+    ) -> Result<(), ThreadError> {
+        self.interrupt.register_owned_resource(resource)
+    }
+
+    /// Seals and cancels instance-owned resources while leaving the actor open for host
+    /// preservation work. This does not await physical exit or release retained data.
+    /// Call [`Self::close`] to join the resources and finish closing the actor.
+    pub fn begin_owned_resource_shutdown(&self) {
+        self.interrupt.begin_owned_resource_shutdown();
+    }
+
+    /// Stops and joins instance-owned resources without closing the actor or releasing
+    /// retained data. A host can use this on a failed preservation preflight, while
+    /// keeping the original actor available to retry its storage handoff.
+    pub async fn stop_and_join_owned_resources(&self) {
+        self.begin_owned_resource_shutdown();
+        self.interrupt.join_owned_resources().await;
+    }
+
+    /// Releases retained resources after a preserving close and the host's archival handoff.
+    /// An invocation before the owner has finished closing does not release anything.
+    pub async fn release_owned_resources(&self) {
+        if self.final_current.borrow().is_some() {
+            self.interrupt.release_owned_resources().await;
+        }
+    }
+
+    /// Drains accepted commands and closes the model. Owned captures remain available until
+    /// [`Self::release_owned_resources`] or the last handle is dropped.
+    /// A failed close keeps the owner available.
     ///
     /// # Errors
     /// Returns model close failure or an unavailable owner.
@@ -1258,8 +1386,12 @@ impl AgentHost {
     /// # Errors
     /// Returns resource close failure or an unavailable owner.
     pub async fn close_for_deletion(&self) -> Result<(), ThreadError> {
-        self.close_with_purpose(crate::thread::owner::ClosePurpose::Delete)
-            .await
+        let result = self
+            .close_with_purpose(crate::thread::owner::ClosePurpose::Delete)
+            .await;
+        // Also cover an upgrade racing the final transition of an earlier preserving close.
+        self.release_owned_resources().await;
+        result
     }
 
     /// Seals deletion and cancels running work before the host joins its other producers.
@@ -1279,11 +1411,20 @@ impl AgentHost {
             crate::thread::owner::ClosePurpose::Delete => self.interrupt.begin_delete(),
         }
         let (reply, response) = oneshot::channel();
-        self.user_commands
-            .send(UserCommand::Close(purpose, reply))
-            .await
-            .map_err(|_| ThreadError::Closed)?;
-        response.await.map_err(|_| ThreadError::Closed)?
+        let result = async {
+            self.user_commands
+                .send(UserCommand::Close(purpose, reply))
+                .await
+                .map_err(|_| ThreadError::Closed)?;
+            response.await.map_err(|_| ThreadError::Closed)?
+        }
+        .await;
+        if result.is_err() {
+            // A retryable Core failure can pause the close machine before JoinTasks. The
+            // underlying resources must still be stopped without consuming Preserve captures.
+            self.interrupt.join_owned_resources().await;
+        }
+        result
     }
 }
 

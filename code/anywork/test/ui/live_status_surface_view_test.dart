@@ -12,6 +12,7 @@ Widget _host(
   LiveStatusState state, {
   bool reducedMotion = false,
   bool expanded = true,
+  DateTime Function()? now,
   Widget Function(String, String)? bodyBuilder,
 }) => MaterialApp(
   theme: pureStudioTheme(),
@@ -32,6 +33,7 @@ Widget _host(
         child: LiveStatusSurfaceView(
           state: state,
           liveWorkInitiallyExpanded: expanded,
+          now: now,
           bodyBuilder: bodyBuilder,
         ),
       ),
@@ -466,13 +468,14 @@ void main() {
           attempt: 2,
           maxAttempts: 5,
         );
-    final label = find.text('模型连接断开，正在重连（2/5）');
+    final label = find.text('模型连接中断，正在重连');
     final row = find.ancestor(
       of: label,
       matching: find.byType(TimelineActivityRow),
     );
     await tester.pumpWidget(_host(_project(retry('first failure'))));
     expect(find.text('思考中'), findsNothing);
+    expect(find.text('第 2/5 次重连'), findsOneWidget);
     final element = tester.element(row);
     expect(
       tester.widget<TimelineActivityRow>(row).semanticsLabel,
@@ -590,6 +593,54 @@ void main() {
       expect(find.byType(StudioCodeBlock), findsNothing);
       expect(
         find.textContaining('local r = 1', findRichText: true),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'model recovery shows concise localized pills and expands raw diagnostic on demand',
+    (tester) async {
+      final projected = _project(
+        const feed.LiveStatusReconnecting(
+          attemptId: 'att-1',
+          message: 'Responses websocket connection limit reached (60 minutes). Create a new websocket connection to continue.',
+          attempt: 1,
+          maxAttempts: 5,
+          transport: 'ws',
+          fallbackTransport: 'http',
+          reasonKind: 'connectionLimitReached',
+          startedAtMs: 1_700_000_000_000,
+        ),
+      );
+      await tester.pumpWidget(
+        _host(
+          projected,
+          now: () => DateTime.fromMillisecondsSinceEpoch(1_700_000_002_000),
+        ),
+      );
+
+      expect(find.text('模型连接中断，正在重连'), findsOneWidget);
+      expect(find.text('第 1/5 次重连'), findsOneWidget);
+      expect(find.text('WS → HTTP'), findsOneWidget);
+      expect(find.text('· WebSocket 连接已达时长上限'), findsOneWidget);
+      expect(find.text('2 秒'), findsOneWidget);
+      expect(
+        find.textContaining('Responses websocket connection limit reached'),
+        findsNothing,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('live-reconnecting-toggle')));
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('live-reconnecting-details')),
+        findsOneWidget,
+      );
+      expect(find.text('原始诊断信息'), findsOneWidget);
+      expect(find.text('复制诊断信息'), findsOneWidget);
+      expect(
+        find.textContaining('Responses websocket connection limit reached'),
         findsOneWidget,
       );
     },

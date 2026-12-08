@@ -171,4 +171,39 @@ impl Owner {
         }
         Ok(())
     }
+
+    /// A nested query may read through its live parent Program's frozen catalog. It cannot use
+    /// this path to spawn, wait on, acknowledge or cancel Process tasks.
+    pub(super) fn authorize_process_read(
+        &self,
+        caller: &str,
+        authority: &ExecutionAuthority,
+        tool_id: &str,
+    ) -> Result<(), ThreadError> {
+        let parent = self.state.tasks.get(caller).and_then(|task| {
+            if let task::LifetimeOwner::Program(parent) = &task.lifetime_owner {
+                Some(parent)
+            } else {
+                None
+            }
+        });
+        let Some(parent) = parent else {
+            return self.authorize_process(caller, authority, tool_id);
+        };
+        if self
+            .executions
+            .token(caller)
+            .is_none_or(|token| token.is_cancelled())
+        {
+            return Err(ThreadError::TaskAccessExpired);
+        }
+        if !authority.remains_authorized(&self.tools) {
+            return Err(ThreadError::ToolPermissionRevoked);
+        }
+        let scope = self
+            .nested_plans
+            .get(parent)
+            .ok_or(ThreadError::TaskAccessExpired)?;
+        self.authorize_process(parent, &scope.authority, tool_id)
+    }
 }

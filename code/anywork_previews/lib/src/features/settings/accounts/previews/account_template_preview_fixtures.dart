@@ -95,7 +95,6 @@ abstract final class AccountTemplatePreviewFixtures {
       'deepseek' => 'deepseek-flash',
       'xai' => 'grok-4.7',
       'zhipu' || 'zhipu-coding-plan' => 'glm-5.3',
-      'mimo-api' || 'mimo-token-plan' => 'mimo-v2.5-pro',
       'vertex-ai' || 'gemini' => 'gemini-4-hydrogen',
       _ => 'my-custom-model',
     };
@@ -115,7 +114,13 @@ abstract final class AccountTemplatePreviewFixtures {
   }
 
   static List<AccountModelPresentation> declaredModels(String id) {
-    if (id == 'openai-compatible') return const [];
+    if (const {
+      'openai-compatible',
+      'mimo-api',
+      'mimo-token-plan',
+    }.contains(id)) {
+      return const [];
+    }
     if (id == 'vertex-ai' || id == 'gemini') {
       return [
         AccountModelPresentation(
@@ -130,13 +135,6 @@ abstract final class AccountTemplatePreviewFixtures {
           name: 'Gemini 4 Neon',
           origin: AccountModelOrigin.bundled,
           summary: 'Frontier-level Gemini 4 model balancing deep reasoning with fast end-to-end completion.',
-          canToggle: true,
-        ),
-        AccountModelPresentation(
-          key: AccountModelKey(account: key(id), modelId: 'gemini-4-argon'),
-          name: 'Gemini 4 Argon',
-          origin: AccountModelOrigin.bundled,
-          summary: 'Efficient Gemini 4 frontier reasoning model with faster responses and lower token spend per turn than Carbon.',
           canToggle: true,
         ),
         AccountModelPresentation(

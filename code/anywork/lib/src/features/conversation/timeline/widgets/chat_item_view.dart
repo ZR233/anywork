@@ -23,6 +23,7 @@ import 'content_layout_witness.dart';
 import 'timeline_activity_row.dart';
 import '../../../../shared/studio_markdown.dart';
 import 'timeline_outcome_card.dart';
+import 'timeline_connection_strip.dart';
 import 'timeline_reasoning_view.dart';
 import 'timeline_display_unit_view.dart';
 
@@ -43,6 +44,7 @@ class ChatItemView extends StatefulWidget {
     this.onExpansionChanged,
     this.initiallyExpanded = false,
     this.promptBubble = false,
+    this.inputStatus,
   });
   final ChatItemPresentation item;
   final Widget Function(String id, String text)? bodyBuilder;
@@ -58,6 +60,7 @@ class ChatItemView extends StatefulWidget {
   final ValueChanged<bool>? onExpansionChanged;
   final bool initiallyExpanded;
   final bool promptBubble;
+  final Widget? inputStatus;
   @override
   State<ChatItemView> createState() => _ChatItemViewState();
 }
@@ -199,45 +202,13 @@ class _ChatItemViewState extends State<ChatItemView> {
   };
 
   Widget _connection(BuildContext context) {
-    final l10n = context.l10n;
-    final state = item.data['state'] as String?;
-    final scope = item.data['scope'] as String?;
-    final disconnected = state == 'disconnected';
-    final recoverable = item.data['recoverable'] as bool? ?? true;
-    final label = switch ((scope, disconnected)) {
-      ('model', true) => l10n.timelineConnectionModelDisconnected,
-      ('model', false) => l10n.timelineConnectionModelReconnected,
-      ('ssh', true) => l10n.timelineConnectionSshDisconnected,
-      ('ssh', false) => l10n.timelineConnectionSshReconnected,
-      (_, true) => l10n.timelineConnectionGenericDisconnected,
-      (_, false) => l10n.timelineConnectionGenericReconnected,
-    };
-    final target = item.data['target'] as String?;
-    final transport = item.data['transport'] as String?;
-    final attempt = item.data['attempt'];
-    final maxAttempts = item.data['maxAttempts'];
-    final reason = item.data['reason'] as String?;
-    final metaParts = <String>[
-      if (target != null && target.isNotEmpty) target,
-      if (transport != null && transport.isNotEmpty) transport,
-      if (attempt is int && maxAttempts is int && maxAttempts > 0)
-        '$attempt/$maxAttempts',
-      if (disconnected && reason != null && reason.isNotEmpty) reason,
-    ];
-    final row = TimelineActivityRow(
-      icon: disconnected ? Icons.link_off_outlined : Icons.link_outlined,
-      label: label,
-      meta: metaParts.isEmpty ? null : metaParts.join(' · '),
-      isIssue: disconnected && !recoverable,
-      expandable: false,
+    final reasonBody = item.body('reason');
+    final strip = TimelineConnectionStrip(item: item);
+    if (reasonBody == null) return strip;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [strip, _body(reasonBody)],
     );
-    if (item.body('reason') case final reasonBody?) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [row, _body(reasonBody)],
-      );
-    }
-    return row;
   }
 
   Widget _text() => _textLayout(
@@ -252,7 +223,12 @@ class _ChatItemViewState extends State<ChatItemView> {
       final recovery? => TimelineModelRecoveryStatus(notice: recovery),
       null => null,
     },
-    trailing: _media(),
+    trailing: widget.inputStatus == null
+        ? _media()
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [_media(), widget.inputStatus!],
+          ),
   );
 
   /// An input's single Body owns its footer. Frame the content and attachments
@@ -402,6 +378,13 @@ class _ChatItemViewState extends State<ChatItemView> {
         itemId: item.id,
         summary: summary,
         rawRecord: rawRecord,
+      );
+    }
+    if (summary.cancellation?.causeKind == 'userRequested') {
+      return _disclosure(
+        Icons.stop_circle_outlined,
+        context.l10n.timelineTurnStopped,
+        [rawRecord],
       );
     }
     final title = switch (state) {

@@ -618,7 +618,7 @@ impl AccountConfig {
             // The catalog remains useful for model limits, but a gateway (or a differently
             // priced region) cannot inherit the template's official token rates.
             for model in &mut models {
-                model.extra.standard_tariff = None;
+                model.extra.standard_tariffs = Vec::new();
             }
         }
         Ok(models)
@@ -709,8 +709,9 @@ impl AccountConfig {
             }
             model.base.display_name =
                 observation::resolve_display_name(observed, declared.map(|entry| &entry.model));
-            model.extra.standard_tariff =
-                declared.and_then(|entry| entry.model.extra.standard_tariff.clone());
+            model.extra.standard_tariffs = declared
+                .map(|entry| entry.model.extra.standard_tariffs.clone())
+                .unwrap_or_default();
             if self.protocol == minimax::ID {
                 // The online list has no price evidence. Resolve rates under the current
                 // endpoint and region, independently of when the overlay was collected.

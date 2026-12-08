@@ -307,15 +307,22 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
             )
         })
         .expect("TurnFinished durable event emitted");
+    let CoreEvent::Live(CoreLiveEvent::RunActivity {
+        execution: Some(started),
+    }) = &events[run_started_pos]
+    else {
+        unreachable!("matched the start event")
+    };
     let run_cleared_pos = events
         .iter()
-        .rposition(|e| {
+        .rposition(|event| {
             matches!(
-                e,
-                CoreEvent::Live(CoreLiveEvent::RunActivity { execution: None })
+                event,
+                CoreEvent::Live(CoreLiveEvent::ExecutionEnded { execution_id })
+                    if execution_id == &started.id
             )
         })
-        .expect("RunActivity(None) emitted");
+        .expect("matching ExecutionEnded emitted");
 
     assert!(run_started_pos < reasoning_pos);
     assert!(reasoning_pos <= text_start_pos);

@@ -248,6 +248,7 @@ impl ModelRuntime {
                     .latest()
                     .observation()
                     .recovery
+                    .as_ref()
                     .is_some_and(|status| {
                         status.phase == pl_model_types::model::ModelRecoveryPhase::Exhausted
                     })

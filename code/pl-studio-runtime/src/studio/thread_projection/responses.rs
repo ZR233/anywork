@@ -173,7 +173,6 @@ pub(super) fn project_attempt(
     snapshot: &ThreadSnapshot,
     stamp: AttemptStamp<'_>,
     finalize: &BTreeSet<String>,
-    soft_preempted: bool,
 ) -> Result<Vec<ExecutionItem>, ProjectionError> {
     let AttemptStamp {
         thread_id,
@@ -190,38 +189,20 @@ pub(super) fn project_attempt(
         items.push(opaque);
         return Ok(items);
     }
-    let Some((mut response, mut lifecycle, channel)) = select_response(snapshot, stamp)? else {
+    let Some((mut response, lifecycle, channel)) = select_response(snapshot, stamp)? else {
         return Ok(items);
     };
-    if soft_preempted {
-        response.cancelled_failure = None;
-        lifecycle = ThreadContentLifecycle::completed(stamp.updated_at);
-        for item in &mut response.presentation_items {
-            if let CompletionPresentationItemKind::Text(_) = item.kind {
-                item.kind = CompletionPresentationItemKind::Text(
-                    any_agent::model::ModelTextChannel::Commentary,
-                );
-            }
-        }
-        if response.text.is_empty() && response.presentation_items.is_empty() {
-            let partial_id = format!("{}:partial", attempt.attempt_id);
-            if let Some(record) = snapshot.context.records.iter().find(|r| {
-                r.id == partial_id
-                    && matches!(r.source, any_agent::context::ContextSource::Assistant)
-            }) {
-                for item in &record.content {
-                    if let ContextContent::Text { text } = item {
-                        response.text.push_str(text);
-                    }
-                }
-            }
-        }
+    let user_stopped = snapshot.continuation.as_ref().is_some_and(|point| {
+        point.source_turn_id.as_deref() == Some(attempt.turn_id.as_str())
+            && point.reason == Some(any_agent::thread::ContinuationReason::UserStop)
+    });
+    if !user_stopped {
+        items.extend(project_recovery(
+            stamp,
+            &response.observation,
+            response.cancelled_failure.take(),
+        )?);
     }
-    items.extend(project_recovery(
-        stamp,
-        &response.observation,
-        response.cancelled_failure.take(),
-    )?);
     project_response_channels(stamp, finalize, response, lifecycle, channel, &mut items)?;
     Ok(items)
 }
@@ -694,7 +675,7 @@ pub(super) fn recovery_notices(
     observation: &any_agent::model::ModelObservation,
 ) -> Vec<(String, String, crate::ModelRecoveryNotice)> {
     use any_agent::model::ModelRecoveryPhase;
-    let Some(status) = observation.recovery else {
+    let Some(status) = observation.recovery.as_ref() else {
         return Vec::new();
     };
     let notice = |decision: Option<&pl_model::runtime::ModelRecoveryDecision>, retry, phase| {

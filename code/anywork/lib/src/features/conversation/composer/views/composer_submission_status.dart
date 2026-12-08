@@ -26,9 +26,7 @@ class ComposerSubmissionStatus extends StatelessWidget {
         ComposerSubmissionPhase.accepted => Tooltip(
           message: label,
           child: Icon(
-            phase == ComposerSubmissionPhase.sending
-                ? Icons.schedule_rounded
-                : Icons.done_rounded,
+            Icons.schedule_rounded,
             size: 16,
             color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),

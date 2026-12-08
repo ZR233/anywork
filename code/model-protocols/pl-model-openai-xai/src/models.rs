@@ -142,7 +142,9 @@ impl Definition {
             context_window: self.context,
             max_context_window: self.context,
             max_output_tokens: None,
-            pricing: Some(pl_model_wire::model::StandardTariff {
+            standard_tariffs: vec![pl_model_wire::model::StandardTariff {
+                reference_only: false,
+                requires_cache_write_usage: false,
                 model_identity: pl_model_wire::model::CanonicalModelId::new("xai", self.id)
                     .expect("catalog identity"),
                 pricing: ModelPricing::Rates {
@@ -153,11 +155,17 @@ impl Definition {
                 source: pl_model_wire::model::TariffSource {
                     kind: pl_model_wire::model::TariffSourceKind::Official,
                     reference: "https://docs.x.ai/developers/pricing".into(),
-                    verified_at: 1_760_227_200,
+                    verified_at: if self.id == "grok-build-0.1" {
+                        1_760_227_200
+                    } else {
+                        1_796_601_600
+                    },
                     service_tier: None,
                     version: None,
+                    effective_from: None,
+                    effective_until: None,
                 },
-            }),
+            }],
         });
         if !self.efforts.is_empty() {
             model.extra.capabilities.reasoning = true;

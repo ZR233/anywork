@@ -138,6 +138,8 @@ impl StudioThreadTools {
         registrations.push(resources.program);
         registrations.push(crate::agent_host::tools::discovery()?);
         registrations.push(pl_tool::task_control::register()?);
+        registrations.push(pl_tool::end_turn::register()?);
+        registrations.push(pl_tool::wait::register()?);
         crate::agent_host::tools::session_notes(&mut registrations)?;
         Ok(Self {
             execution_facts,
@@ -393,16 +395,28 @@ impl WorkspaceRegistrationSink<'_> {
                 Error = any_agent::tool::opaque::ToolError,
             >,
     {
-        let PreparedWorkspaceRegistration {
-            registration,
-            metadata,
-        } = prepared;
         let author = pl_tool::binding::NativeWorkspaceTool::new(author);
-        let author = if metadata.records_skill_view {
+        let author = if prepared.metadata.records_skill_view {
             author.with_skill_view_effect()
         } else {
             author
         };
+        self.attach_native(prepared, author);
+    }
+
+    pub(crate) fn attach_native<T>(&mut self, prepared: PreparedWorkspaceRegistration, author: T)
+    where
+        T: pl_agent_tool::Tool<
+                Input = any_agent::context::OpaquePayload,
+                Context = any_agent::tool::opaque::CallContext,
+                Output = any_agent::tool::ToolOutput,
+                Error = any_agent::tool::opaque::ToolError,
+            >,
+    {
+        let PreparedWorkspaceRegistration {
+            registration,
+            metadata,
+        } = prepared;
         let mut registration = registration.attach(ToolHandle::new(author));
         if let Some(contract) = metadata.presentation {
             registration =
@@ -451,7 +465,7 @@ mod tests {
                 .iter()
                 .map(|tool| tool.tool_id.as_str())
                 .collect::<Vec<_>>(),
-            ["discover_tools", "run_code", "task"]
+            ["discover_tools", "end_turn", "run_code", "task", "wait"]
         );
         let call = ModelToolCall {
             call_id: id.into(),
@@ -835,6 +849,8 @@ mod tests {
                 pl_tool::lua::LuaTool::new().registration()?,
                 crate::agent_host::tools::discovery()?,
                 pl_tool::task_control::register()?,
+                pl_tool::end_turn::register()?,
+                pl_tool::wait::register()?,
             ])
             .await?;
         let exercise = async {

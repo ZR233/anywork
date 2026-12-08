@@ -6,15 +6,18 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_markdown.dart';
 import '../state/chat_item_presentation.dart';
+import '../state/timeline_connection_spec.dart';
 import '../widgets/conversation_activity_bar.dart';
 import '../widgets/conversation_activity_viewport.dart';
 import '../widgets/conversation_current_views.dart';
 import '../widgets/timeline_activity_clock.dart';
 import '../widgets/timeline_activity_row.dart';
 import '../widgets/timeline_activity_section.dart';
+import '../widgets/timeline_connection_strip.dart';
 import '../widgets/timeline_reasoning_view.dart';
 import '../widgets/timeline_work_group_shell.dart';
 import '../work_group/work_group_members_view.dart';
+import 'live_status_header_spec.dart';
 import 'live_status_state.dart';
 
 /// 实时状态栏唯一纯 UI 表面：直接消费 7 态互斥 [LiveStatusState]。
@@ -83,11 +86,19 @@ class LiveStatusSurfaceView extends StatelessWidget {
       contentKey: const ValueKey('live-compacting'),
       child: _CompactingRow(compacting: compacting, now: now),
     ),
-    final LiveStatusReconnectingState reconnecting => _SingleStatusCard(
-      viewportKey: viewportKey,
-      contentKey: const ValueKey('live-reconnecting'),
-      child: _ReconnectingRow(reconnecting: reconnecting, now: now),
-    ),
+    final LiveStatusReconnectingState reconnecting =>
+      ConversationActivityViewport(
+        key: viewportKey,
+        child: ConversationActivityBar(
+          children: [
+            Flexible(
+              key: const ValueKey('live-reconnecting'),
+              fit: FlexFit.loose,
+              child: _ReconnectingRow(reconnecting: reconnecting, now: now),
+            ),
+          ],
+        ),
+      ),
     final LiveStatusStoppingState stopping => _SingleStatusCard(
       viewportKey: viewportKey,
       contentKey: const ValueKey('live-stopping'),
@@ -279,48 +290,127 @@ class _CompactingRow extends StatelessWidget {
   }
 }
 
-class _ReconnectingRow extends StatelessWidget {
+class _ReconnectingRow extends StatefulWidget {
   const _ReconnectingRow({required this.reconnecting, required this.now});
 
   final LiveStatusReconnectingState reconnecting;
   final DateTime Function()? now;
 
   @override
+  State<_ReconnectingRow> createState() => _ReconnectingRowState();
+}
+
+class _ReconnectingRowState extends State<_ReconnectingRow> {
+  bool _expanded = false;
+
+  @override
   Widget build(BuildContext context) {
-    final reducedMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final l10n = context.l10n;
-    final label = reconnecting.maxAttempts > 0
-        ? l10n.liveStatusModelReconnecting(
-            reconnecting.attempt,
-            reconnecting.maxAttempts,
+    final reconnecting = widget.reconnecting;
+    final hasAttempt = reconnecting.attempt > 0;
+    final isModelRecovery =
+        hasAttempt ||
+        reconnecting.maxAttempts > 0 ||
+        reconnecting.transport != null ||
+        reconnecting.fallbackTransport != null ||
+        reconnecting.reasonKind != null;
+    final details = isModelRecovery
+        ? TimelineConnectionSpec.buildLiveDetails(
+            l10n,
+            transport: reconnecting.transport,
+            fallbackTransport: reconnecting.fallbackTransport,
+            attempt: hasAttempt ? reconnecting.attempt : null,
+            maxAttempts: reconnecting.maxAttempts > 0
+                ? reconnecting.maxAttempts
+                : null,
+            reasonKind: reconnecting.reasonKind,
           )
-        : l10n.liveStatusConnectionReconnecting;
-    return _RetryCountdown(
-      retryAfterMs: reconnecting.retryAfterMs,
-      now: now,
-      builder: (context, seconds) {
-        final retryMeta = seconds == null
-            ? null
-            : l10n.timelineRetryAfterSeconds('$seconds');
-        return TimelineActivityRow(
-          label: label,
-          icon: Icons.sync_outlined,
-          iconColor: StudioTone.warning.indicator(context),
-          indicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
-          active: !reducedMotion,
-          emphasized: true,
-          header: true,
-          expandable: false,
-          meta: retryMeta,
-          metaKey: const ValueKey('conversation-activity-trailing-meta'),
-          semanticsLabel: {
-            label,
-            if (reconnecting.message.trim().isNotEmpty)
-              reconnecting.message.trim(),
-            ?retryMeta,
-          }.join('\n'),
-        );
-      },
+        : const <TimelineConnectionKv>[];
+    final trimmedMessage = reconnecting.message.trim();
+    final rawDiagnostic = isModelRecovery && trimmedMessage.isNotEmpty
+        ? trimmedMessage
+        : null;
+    final hasExpandable = details.isNotEmpty || rawDiagnostic != null;
+
+    Widget buildWithMeta({String? metaOverride, int? seconds}) {
+      final spec = LiveStatusHeaderSpec.forReconnecting(
+        context,
+        reconnecting.message,
+        attempt: hasAttempt ? reconnecting.attempt : null,
+        maxAttempts: reconnecting.maxAttempts > 0
+            ? reconnecting.maxAttempts
+            : null,
+        transport: reconnecting.transport,
+        fallbackTransport: reconnecting.fallbackTransport,
+        reasonKind: reconnecting.reasonKind,
+        metaOverride: metaOverride,
+        seconds: seconds,
+      );
+      final headerRow = TimelineActivityRow(
+        label: spec.label,
+        icon: spec.icon,
+        iconColor: spec.iconColor,
+        labelColor: spec.labelColor,
+        labelWidget: spec.labelWidget,
+        indicatorStyle: spec.indicatorStyle,
+        isIssue: spec.isIssue,
+        active: spec.active,
+        emphasized: spec.emphasized,
+        expandable: hasExpandable,
+        expanded: _expanded,
+        header: true,
+        meta: spec.meta,
+        metaKey: const ValueKey('conversation-activity-trailing-meta'),
+        semanticsLabel: spec.semanticsLabel,
+      );
+      final interactiveHeader = hasExpandable
+          ? InkWell(
+              key: const ValueKey('live-reconnecting-toggle'),
+              onTap: () => setState(() => _expanded = !_expanded),
+              borderRadius: BorderRadius.circular(StudioRadii.md),
+              child: headerRow,
+            )
+          : headerRow;
+
+      return TimelineActivitySection(
+        header: interactiveHeader,
+        body: hasExpandable && _expanded
+            ? Padding(
+                padding: const EdgeInsetsDirectional.only(
+                  start: TimelineActivityRow.headerContentIndent,
+                  top: 6,
+                  bottom: 4,
+                ),
+                child: TimelineConnectionDetailsPanel(
+                  key: const ValueKey('live-reconnecting-details'),
+                  showRail: false,
+                  details: details,
+                  rawDiagnostic: rawDiagnostic,
+                  accentColor: StudioTone.warning.indicator(context),
+                ),
+              )
+            : null,
+      );
+    }
+
+    if (reconnecting.retryAfterMs != null && reconnecting.retryAfterMs! > 0) {
+      return _RetryCountdown(
+        retryAfterMs: reconnecting.retryAfterMs,
+        now: widget.now,
+        builder: (context, seconds) {
+          final retryMeta = seconds == null
+              ? null
+              : l10n.timelineRetryAfterSeconds('$seconds');
+          return buildWithMeta(metaOverride: retryMeta);
+        },
+      );
+    }
+
+    return TimelineActivityClock(
+      startedAtMillis: reconnecting.startedAtMs,
+      running: reconnecting.startedAtMs != null,
+      now: widget.now,
+      builder: (context, seconds) => buildWithMeta(seconds: seconds),
     );
   }
 }

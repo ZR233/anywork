@@ -61,8 +61,13 @@ pub enum CoreLiveEvent {
     ModelRecoveryCleared {
         attempt_id: String,
     },
+    /// Owner's live execution or the empty state at a subscription baseline.
     RunActivity {
         execution: Option<ActiveExecution>,
+    },
+    /// The named live execution has relinquished its foreground scope.
+    ExecutionEnded {
+        execution_id: String,
     },
 }
 
@@ -153,10 +158,10 @@ impl ModelProgressTracker {
         }
         self.generation = generation;
 
-        let next_recovery = progress.observation().recovery;
-        match (self.last_recovery, next_recovery) {
-            (prev, Some(status)) if prev != Some(status) => {
-                self.last_recovery = Some(status);
+        let next_recovery = progress.observation().recovery.clone();
+        match (&self.last_recovery, next_recovery) {
+            (prev, Some(status)) if prev.as_ref() != Some(&status) => {
+                self.last_recovery = Some(status.clone());
                 bus.emit(CoreEvent::Live(CoreLiveEvent::ModelRecovery {
                     attempt_id: attempt_id.to_owned(),
                     status,

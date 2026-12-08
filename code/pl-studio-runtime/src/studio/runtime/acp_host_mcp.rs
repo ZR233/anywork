@@ -440,6 +440,9 @@ impl HostMcp {
         let program_owner = any_agent::thread::AgentHost::start_external(
             self.host.identity.thread_id.as_str().to_owned(),
         )?;
+        if let Some(workspace) = &workspace {
+            program_owner.register_owned_resource(workspace.commands.clone())?;
+        }
         self.program_owner = Some(program_owner.clone());
         if let Some(history) = history {
             // Initial opens own the prepared resource store before the catalog publishes the
@@ -607,9 +610,10 @@ impl HostMcp {
         instructions.push_str(
             "\nDiscover available host-managed agent operations with `anywork_discover_tools`. Call the discovered \
              tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
-             confirms acceptance; use `tools.wait_agent` and its report cursor to observe \
-             the child's actual completion. In Lua, check optional result fields before use; \
-             absent optional fields are nil.\n",
+             confirms acceptance; use `anywork_wait` (and its returned cursor) to observe both \
+             Program completion and direct child agent completion, failure, or interaction reports, \
+             and use `list_agents` or `get_agent_detail` to inspect agent state. In Lua, check \
+             optional result fields before use; absent optional fields are nil.\n",
         );
         if self.tools.contains_key("anywork_plan_current") {
             instructions.push_str(
@@ -683,6 +687,7 @@ impl HostMcp {
                     ClosePurpose::Delete => history.stop_and_join_for_deletion().await?,
                 }
             }
+            owner.release_owned_resources().await;
         }
         Ok(())
     }
@@ -2233,7 +2238,10 @@ mod tests {
                     .map(|tool| tool.tool_id.as_str())
                     .collect();
                 tools.sort_unstable();
-                assert_eq!(tools, ["discover_tools", "run_code", "task"]);
+                assert_eq!(
+                    tools,
+                    ["discover_tools", "end_turn", "run_code", "task", "wait"]
+                );
                 let (tool_calls, content) = match self.0.take() {
                     Some(args) => (
                         vec![ModelToolCall {
@@ -2287,6 +2295,8 @@ mod tests {
             registrations.push(pl_tool::lua::LuaTool::new().registration()?);
             registrations.push(any_agent::control::discover_tools::register()?);
             registrations.push(any_agent::control::task_control::register()?);
+            registrations.push(any_agent::control::end_turn::register()?);
+            registrations.push(any_agent::control::wait::register()?);
             let host = AgentHost::start(h.target.thread_id.clone(), DynModelSession::new(TransferModel(Some(json!({
                 "action": "start", "source": {"kind":"attached_source", "authorization_id":id},
                 "destination": {"domain":"workspace", "path":"native-delivery.txt"},
@@ -2755,7 +2765,7 @@ return tools.transfer_file({
                     .filter(|word| word.starts_with("anywork_") && *word != "anywork_")
                     .collect();
                 assert_eq!(named_tools, advertised);
-                assert!(instructions.contains("tools.wait_agent"));
+                assert!(instructions.contains("anywork_wait"));
                 let discovery = peer
                     .tool(
                         "anywork_discover_tools",
@@ -2851,6 +2861,100 @@ return proc.wait(pid)"#;
                 assert_eq!(
                     tokio::fs::read_to_string(workspace.root.join("marker.txt")).await?,
                     "marker"
+                );
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn acp_queries_commands_across_programs_and_reaps_on_member_close() -> Result<()> {
+        const INTERACTIVE: &str = r#"read -r line; printf '%s' "$line"; exec sleep 60"#;
+        const BACKGROUND: &str = "echo $$ > auto-close.pid; exec sleep 60";
+        with_ssh_workspace(|workspace| {
+            Box::pin(async move {
+                let mut peer = workspace.start_default().await?;
+                let (service, tools) = workspace.services.last().context("Host MCP service")?;
+                let owner = service.program_owner().context("Program owner")?;
+                let discovered = peer.tool("anywork_discover_tools", json!({
+                    "op":"details", "ids":["list_commands"]
+                })).await?;
+                assert_eq!(discovered["tools"][0]["id"], "list_commands");
+
+                let source = pl_provider_fixture::source_with_args(r#"
+                    local interactive = tools.exec({command=args.interactive, cwd='.', interactive=true})
+                    local background = tools.exec({command=args.background})
+                    return {interactive=interactive, background=background}
+                "#, &json!({"interactive": INTERACTIVE, "background": BACKGROUND}));
+                let created = peer.tool("anywork_run_code", json!({"input":source})).await?;
+                let origin = created["id"].as_str().context("creator Program id")?;
+                let delivery = owner.wait_task(origin, CancellationToken::new()).await?;
+                assert!(matches!(delivery.outcome, any_agent::thread::ToolOutcome::Succeeded), "{delivery:?}");
+                let ids: Value = serde_json::from_str(
+                    delivery.output.data().context("creator output")?["output"].as_str()
+                    .context("serialized PIDs")?
+                )?;
+
+                let source = pl_provider_fixture::source_with_args(r#"
+                    local rows
+                    repeat
+                        rows = tools.list_commands({domain='workspace', activeOnly=true}).commands
+                        if #rows ~= 2 or rows[1].status ~= 'running' or rows[2].status ~= 'running' then
+                            sleep(5)
+                        else
+                            break
+                        end
+                    until false
+                    local by_pid = {}
+                    for _, row in ipairs(proc.ps()) do by_pid[row.pid] = row end
+                    for _, row in ipairs(rows) do
+                        local same = assert(by_pid[row.pid])
+                        assert(same.command==row.command and same.cwd==row.cwd and same.interactive==row.interactive)
+                        assert(row.status=='running' and row.domain=='workspace' and row.cwd==args.cwd)
+                        assert(row.originProgramId==args.origin and row.startedAtMs)
+                        if row.pid==args.ids.interactive then
+                            assert(row.command==args.interactive and row.interactive)
+                        else
+                            assert(row.pid==args.ids.background and row.command==args.background and row.interactive==false)
+                        end
+                    end
+                    local pid = tools.list_commands{pid=args.ids.interactive}.commands[1].pid
+                    assert(proc.write(pid, 0, 'from ACP\n').writtenBytes==9)
+                    while proc.read(pid, 1).data~='from ACP' do sleep(5) end
+                    assert(proc.kill(pid).cancellation=='requested')
+                    local done = proc.wait(pid, {timeoutMs=5000})
+                    assert(done.pid==pid and done.cancelRequested and done.stdout=='from ACP')
+                    assert(#tools.list_commands({pid=pid, activeOnly=true}).commands==0)
+                    assert(tools.list_commands({pid=pid}).commands[1].originProgramId==args.origin)
+                    return 'commands queried and controlled'
+                "#, &json!({
+                    "origin": origin, "ids": ids, "cwd": workspace.root.canonicalize()?,
+                    "interactive": INTERACTIVE, "background": BACKGROUND,
+                }));
+                let id = peer.tool("anywork_run_code", json!({
+                    "input": format!("--! timeout_ms=10000\n{source}"),
+                })).await?;
+                let query = owner.wait_task(id["id"].as_str().context("query Program id")?, CancellationToken::new()).await?;
+                assert!(matches!(query.outcome, any_agent::thread::ToolOutcome::Succeeded), "{query:?}");
+                assert_eq!(query.output.data().context("query output")?["output"], "commands queried and controlled");
+                let os_pid = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        if let Ok(pid) = tokio::fs::read_to_string(workspace.root.join("auto-close.pid")).await
+                            && let Ok(pid) = pid.trim().parse::<u32>()
+                        {
+                            break PathBuf::from(format!("/proc/{pid}"));
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                }).await?;
+                assert!(os_pid.exists());
+                service.close_program(crate::thread_assembler::ClosePurpose::Preserve).await?;
+                assert!(!os_pid.exists(), "member close left {os_pid:?} running");
+                assert_eq!(
+                    tools.commands.process_result(ids["background"].as_str().context("background PID")?, None, 0)
+                        .await.unwrap_err().code,
+                    pl_tool::command::ProcessErrorCode::NotFound
                 );
                 Ok(())
             })
@@ -3371,7 +3475,7 @@ mod host_mcp_match {
 
     fn catalog() -> BTreeMap<String, HostBinding> {
         let mut tools = BTreeMap::new();
-        for name in ["list_agents", "wait_agent", "exec_command"] {
+        for name in ["list_agents", "get_agent_detail", "exec_command"] {
             let definition = ToolDefinition::text(name, "match catalog").expect("tool name");
             let projection = pl_studio_mcp::ToolProjection::prepare(
                 &definition,
@@ -3414,7 +3518,7 @@ mod host_mcp_match {
             "is_mcp_tool_call": true,
         }));
         let waiting = meta(serde_json::json!({
-            "mcp": {"server": "anywork", "tool": "anywork_wait_agent"},
+            "mcp": {"server": "anywork", "tool": "anywork_get_agent_detail"},
             "is_mcp_tool_call": true,
         }));
         let flag_only = meta(serde_json::json!({"is_mcp_tool_call": true}));
@@ -3547,7 +3651,6 @@ mod host_mcp_match {
 #[cfg(test)]
 mod future_sizes {
     use super::*;
-    use crate::thread_assembler::agent_wait::WaitAgentRequest;
     use pl_tool::collaboration::thread::{AgentCloseOptions, AgentControlHost, AgentSpawn};
     use rmcp::{RoleServer, ServerHandler, model::CallToolRequestParams, service::RequestContext};
 
@@ -3561,7 +3664,7 @@ mod future_sizes {
     fn host_mcp_handler_future_sizes() {
         bounded(
             |(handler, value, context): (&'static Handler, Value, AgentCallContext)| {
-                handler.invoke_domain("anywork_wait_agent", value, context, None)
+                handler.invoke_domain("anywork_wait", value, context, None)
             },
         );
         let request = bounded(
@@ -3581,13 +3684,6 @@ mod future_sizes {
             |(host, context): (&'static StudioAgentHost, AgentCallContext)| {
                 host.close(context, "child", AgentCloseOptions::skip_evaluation(false))
             },
-        );
-        bounded(
-            |(host, context, request): (
-                &'static StudioAgentHost,
-                AgentCallContext,
-                WaitAgentRequest,
-            )| { host.wait_agent(context, request) },
         );
         bounded(
             |(host, context, request): (

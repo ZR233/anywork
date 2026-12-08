@@ -202,6 +202,7 @@ impl StudioRuntime {
 
         if let Some(current) = self.store.load_current_read_only(thread).await? {
             let mut paused = current.state.to_paused_snapshot();
+            paused.continuation = current.recovery_continuation();
             crate::studio::producer_migration::prepare_plan_current(&mut paused.extensions)?;
             meta.usage = crate::studio::thread_projection::conversation_usage(
                 &committed_usage,

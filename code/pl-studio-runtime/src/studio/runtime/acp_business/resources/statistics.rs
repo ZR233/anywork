@@ -415,7 +415,7 @@ impl AcpStatistics {
             model_identity: CanonicalModelId::new("unresolved", "acp").expect("fixed sentinel"),
             started_at: 0,
             service_tier: None,
-            standard_tariff: None,
+            standard_tariffs: Vec::new(),
             billing_policy: self.billing_policy.clone(),
         };
         let mut costs =

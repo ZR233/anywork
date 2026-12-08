@@ -361,7 +361,7 @@ pub(super) async fn responses(
         let decision = if request.is_title() {
             journeys::Decision::answer("title", "Delegation acceptance")
         } else {
-            ensure!(crate::lua::has_native_surface(&body), "Native delegation model surface must contain exactly three controls");
+            ensure!(crate::lua::has_native_surface(&body), "Native delegation model surface must contain the five controls");
             journeys::decide(&request, &state.delegation)?
         };
         state.delegation.review_gates.before_record(&decision.note, &state.stopping).await?;

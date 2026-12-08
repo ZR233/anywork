@@ -59,12 +59,7 @@ fn builtin_catalog_includes_and_validates_vertex_ai_and_gemini() {
     let gemini_desc = snap.templates.iter().find(|t| t.id == "gemini").unwrap();
     assert!(gemini_desc.supports_model_discovery);
 
-    let expected_ids = [
-        "gemini-4-hydrogen",
-        "gemini-4-neon",
-        "gemini-4-argon",
-        "gemini-4-carbon",
-    ];
+    let expected_ids = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"];
     for catalog_id in ["gemini", "vertex-ai"] {
         let models = &snap.model_catalogs[catalog_id].models;
         let ids: Vec<&str> = models.iter().map(|m| m.model_id.as_str()).collect();
@@ -75,7 +70,7 @@ fn builtin_catalog_includes_and_validates_vertex_ai_and_gemini() {
             assert_eq!(m.context.auto_compact_limit, Some(512_000));
             let pricing = m
                 .standard_pricing
-                .as_ref()
+                .first()
                 .expect("gemini 4 pricing must be populated");
             assert_eq!(pricing.currency.as_str(), "USD");
             assert!(bundled_selection_guide(catalog_id, &m.model_id).is_some());
@@ -679,6 +674,7 @@ async fn malformed_gemini_recovery_respects_retry_budget_and_cancellation() {
                     .unwrap()
                     .observation()
                     .recovery
+                    .as_ref()
                     .unwrap()
                     .phase,
                 pl_model_types::model::ModelRecoveryPhase::Exhausted
@@ -1285,7 +1281,12 @@ async fn a_started_request_keeps_its_tariff_and_policy_when_account_catalog_chan
         .unwrap()
     };
     let route = resolve();
-    let original_tariff = route.billing_context.standard_tariff.clone().unwrap();
+    let original_tariff = route
+        .billing_context
+        .standard_tariffs
+        .first()
+        .unwrap()
+        .clone();
     let runtime = pl_model::runtime::from_route(&route).unwrap();
     let changed = shared.clone();
     let context =
@@ -1321,11 +1322,11 @@ async fn a_started_request_keeps_its_tariff_and_policy_when_account_catalog_chan
     let receipt: pl_model::runtime::ModelSubAttemptReceipt =
         serde_json::from_str(response.settlements[0].content()).unwrap();
     let frozen = receipt.billing.billing_context.as_ref().unwrap();
-    assert_eq!(frozen.standard_tariff.as_ref(), Some(&original_tariff));
+    assert_eq!(frozen.standard_tariffs.first(), Some(&original_tariff));
     assert_eq!(frozen.billing_policy, BillingPolicy::NoCharge);
     let newer = resolve();
     assert_eq!(newer.billing_context.billing_policy, BillingPolicy::Unknown);
-    assert!(newer.billing_context.standard_tariff.is_none());
+    assert!(newer.billing_context.standard_tariffs.is_empty());
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), server)
             .await

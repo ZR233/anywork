@@ -773,24 +773,192 @@ void main() {
     expect(composer.state.draft, isEmpty);
   });
 
+  test('unknown prompt preserves the original input after edits but admits distinct input', () async {
+    final h = _Harness();
+    await h.open();
+    final composer = await h.composer();
+    composer.updateDraft('first');
+    h.port.commandError = const AcpCommandOutcomeUnknown(
+      command: 'prompt',
+      cause: 'lost',
+    );
+    await composer.submit();
+    expect(composer.state.draft, 'first');
+    composer.updateDraft('edited');
+    composer.updateDraft('first');
+    h.port.commandError = null;
+    await composer.submit();
+    expect(h.submissions, hasLength(1));
+    expect(composer.state.draft, 'first');
+    expect(composer.state.error, contains('outcome is unknown'));
+    composer.updateDraft('edited');
+    await composer.submit();
+    expect(h.submissions.last.text, 'edited');
+    expect(h.submissions, hasLength(2));
+    expect(composer.state.draft, isEmpty);
+  });
+
   test(
-    'unknown prompt preserves draft and blocks resend even after edits',
+    'ACP readback settles the original input without consuming newer edits',
     () async {
       final h = _Harness();
-      await h.open();
+      final owner = await h.open();
       final composer = await h.composer();
-      composer.updateDraft('first');
+      composer.updateDraft('input A');
       h.port.commandError = const AcpCommandOutcomeUnknown(
-        command: 'prompt',
-        cause: 'lost',
+        command: 'submitComposer',
+        cause: 'lost receipt',
       );
       await composer.submit();
-      expect(composer.state.draft, 'first');
-      composer.updateDraft('edited');
+      expect(composer.state.error, contains('outcome unknown'));
+      final original = h.submissions.single;
+      final originalRun = h.port.run;
       h.port.commandError = null;
+
+      final enteredRead = Completer<void>();
+      final heldReceipt = Completer<AcpComposerReceipt>();
+      h.port.onReadComposerReceipt = (_, _) {
+        enteredRead.complete();
+        return heldReceipt.future;
+      };
+      final retry = composer.submit();
+      await enteredRead.future;
+      composer.updateDraft('input B');
+      await composer.addRemoteAttachment('https://example.test/newer.bin');
+      final newerAttachment = composer.state.attachments.single;
+      heldReceipt.complete(
+        AcpComposerReceipt(
+          operationId: original.operationId,
+          targetInstance: original.target.instance,
+          run: originalRun,
+          submittedPresentation: const [],
+        ),
+      );
+      await retry;
+      expect(composer.state.draft, 'input B');
+      expect(composer.state.attachments, [newerAttachment]);
+      final reconciled =
+          owner.state.content.single as AcpConversationMessageItem;
+      expect(reconciled.operationId, original.operationId);
+      expect(reconciled.targetInstance, original.target.instance);
+      expect(reconciled.run, originalRun);
+      expect(h.calls('prepareComposer'), hasLength(1));
+      expect(h.submissions, [original]);
+
+      // The confirmed receipt need not remain available in the host's window.
+      h.port.onReadComposerReceipt = null;
+      h.port.run = AcpRunIdView(
+        instance: _target.instance,
+        sequence: BigInt.two,
+      );
       await composer.submit();
-      expect(h.submissions, hasLength(1));
-      expect(composer.state.draft, 'edited');
+      final newer = h.submissions.last;
+      expect(newer.text, 'input B');
+      expect(newer.operationId, isNot(original.operationId));
+      expect(newer.attachments.single.id, newerAttachment.id);
+      expect(composer.state.attachments, isEmpty);
+      expect(composer.state.draft, isEmpty);
+
+      composer.updateDraft('input A');
+      await composer.submit();
+      expect(composer.state.draft, isEmpty);
+      expect(composer.state.error, isNull);
+      expect(h.calls('prepareComposer'), hasLength(2));
+      expect(h.submissions, [original, newer]);
+      expect(h.calls('readComposerReceipt'), [
+        (original.target, original.operationId),
+      ]);
+      final originalMessages = owner.state.content
+          .whereType<AcpConversationMessageItem>()
+          .where((item) => item.operationId == original.operationId);
+      expect(originalMessages.single.run, originalRun);
+    },
+  );
+
+  test(
+    'two unknown ACP prompts do not permit redispatch of the first',
+    () async {
+      final h = _Harness();
+      final owner = await h.open();
+      final composer = await h.composer();
+      h.port.commandError = const AcpCommandOutcomeUnknown(
+        command: 'submitComposer',
+        cause: 'lost',
+      );
+      for (final text in ['input A', 'input B']) {
+        composer.updateDraft(text);
+        await composer.submit();
+      }
+      final originals = h.submissions.toList();
+      expect(originals.map((prompt) => prompt.text), ['input A', 'input B']);
+      expect(originals[0].operationId, isNot(originals[1].operationId));
+
+      h.port.commandError = null;
+      composer.updateDraft('input A');
+      await composer.submit();
+      expect(
+        h.submissions,
+        hasLength(2),
+        reason: 'A must never be issued with a new operation ID',
+      );
+      expect(composer.state.draft, 'input A');
+      expect(composer.state.error, contains('outcome is unknown'));
+
+      final newest = AcpRunIdView(
+        instance: _target.instance,
+        sequence: BigInt.from(3),
+      );
+      h.port.run = newest;
+      composer.updateDraft('different input C');
+      await composer.submit();
+      expect(h.submissions.map((prompt) => prompt.text), [
+        'input A',
+        'input B',
+        'different input C',
+      ]);
+      expect(composer.state.draft, isEmpty);
+      final originalA = originals.first;
+      final originalB = originals.last;
+      AcpComposerReceipt receipt(String id, BigInt instance) =>
+          AcpComposerReceipt(
+            operationId: id,
+            targetInstance: instance,
+            run: AcpRunIdView(instance: instance, sequence: BigInt.one),
+            submittedPresentation: const [],
+          );
+      for (final unrelated in [
+        receipt(originalB.operationId, originalA.target.instance),
+        receipt(originalA.operationId, originalA.target.instance + BigInt.one),
+      ]) {
+        h.port.onReadComposerReceipt = (_, _) async => unrelated;
+        composer.updateDraft('input A');
+        await composer.submit();
+        expect(composer.state.error, contains('outcome is unknown'));
+        expect(composer.state.draft, 'input A');
+        expect(h.submissions, hasLength(3));
+      }
+      h.port.onReadComposerReceipt = (target, id) async {
+        expect((target, id), (originalA.target, originalA.operationId));
+        return receipt(id, target.instance);
+      };
+      await composer.submit();
+      expect(composer.state.draft, isEmpty);
+      expect(
+        owner.state.activeRun,
+        newest,
+        reason: 'readback is not execution admission',
+      );
+      expect(h.submissions, hasLength(3));
+
+      h.port.onReadComposerReceipt = null;
+      composer.updateDraft('input B');
+      await composer.submit();
+      expect(h.calls('readComposerReceipt').last, (
+        originalB.target,
+        originalB.operationId,
+      ));
+      expect(h.submissions, hasLength(3));
+      expect(composer.state.error, contains('outcome is unknown'));
     },
   );
 
@@ -823,11 +991,14 @@ void main() {
     );
     await owner.source.waitFor((state) => state.lastCompleted?.run == oldRun);
     h.port.commandError = null;
-    composer.updateDraft('different draft');
     await composer.submit();
     expect(h.submissions, hasLength(1));
-    expect(composer.state.draft, 'different draft');
+    expect(composer.state.draft, 'replacement');
     expect(composer.state.error, contains('outcome is unknown'));
+    composer.updateDraft('different draft');
+    await composer.submit();
+    expect(h.submissions.last.text, 'different draft');
+    expect(h.submissions, hasLength(2));
   });
 
   for (final completedBeforeReceipt in [false, true]) {
@@ -880,19 +1051,19 @@ void main() {
         );
         await sending;
         h.port.promptResult = null;
-        composer.updateDraft('different new input');
         if (!completedBeforeReceipt) {
           await composer.submit();
           expect(
             h.submissions,
             hasLength(1),
-            reason: 'no new completion evidence in the original instance',
+            reason: 'without the original receipt this input stays sealed',
           );
           h.push(completed(unknownRun));
           await owner.source.waitFor(
             (state) => state.lastCompleted?.run == unknownRun,
           );
         }
+        composer.updateDraft('different new input');
         h.port.run = AcpRunIdView(
           instance: previousRun.instance,
           sequence: BigInt.from(3),
@@ -967,23 +1138,29 @@ void main() {
       _accepted,
     ]);
     h.port.sources.add(replacement);
-    composer.updateDraft('new input after real completion');
+    composer.updateDraft('different input after reconnect');
+    h.port.run = AcpRunIdView(
+      instance: unknownRun.instance,
+      sequence: unknownRun.sequence + BigInt.one,
+    );
     await composer.submit();
     final owner = h.sessions.conversationForThread('thread')!;
     expect(owner, isNot(same(original)));
     expect(owner.state.target, _target);
     expect(
       h.submissions,
-      hasLength(1),
-      reason: 'reattachment alone is not completion',
+      hasLength(2),
+      reason: 'a distinct explicit input may proceed after reattachment',
     );
     expect(owner.state.lastCompleted, same(original.state.lastCompleted));
+    composer.updateDraft('sealed original input');
     await composer.submit();
     expect(
       h.submissions,
-      hasLength(1),
-      reason: 'old completion cannot unlock input',
+      hasLength(2),
+      reason: 'reattachment cannot unseal the original',
     );
+    expect(composer.state.error, contains('outcome is unknown'));
     replacement.read!.complete(
       const AcpEventFrameView(
         AcpGapEventView(AcpObservationGapView.disconnected),
@@ -1010,22 +1187,14 @@ void main() {
     expect(latest, isNot(same(owner)));
     expect(latest.state.target, _target);
     expect(latest.state.lastCompleted?.run, unknownRun);
-    expect(h.submissions, hasLength(1), reason: 'completion never sends');
+    expect(h.submissions, hasLength(2), reason: 'completion never sends');
     expect(latest.state.activeRun, isNull);
     expect(latest.state.pendingPermissions, isEmpty);
-    h.port.run = AcpRunIdView(
-      instance: unknownRun.instance,
-      sequence: unknownRun.sequence + BigInt.one,
-    );
     await composer.submit();
     expect(h.calls('open'), hasLength(3));
     expect(h.submissions, hasLength(2));
-    expect(h.submissions.last.text, 'new input after real completion');
-    expect(composer.state.draft, isEmpty);
-    composer.updateDraft('sealed original input');
-    await composer.submit();
-    expect(h.submissions, hasLength(2));
     expect(composer.state.draft, 'sealed original input');
+    expect(composer.state.error, contains('outcome is unknown'));
     // A different Rust instance must start without the old terminal or active run.
     final nextTarget = AcpSessionTargetView(
       sessionId: _target.sessionId,
@@ -1117,9 +1286,25 @@ void main() {
     expect(h.calls('open'), hasLength(3));
     expect(
       h.submissions,
-      hasLength(1),
-      reason: 'same runtime cannot retire an unknown prompt outcome',
+      hasLength(2),
+      reason: 'same instance can accept a different input without settling the original',
     );
+    final sameInstance = h.sessions.conversationForThread('thread')!;
+    expect((await sameInstance.closeMember()).localComplete, isTrue);
+    composer.updateDraft('original unknown input');
+    await composer.submit();
+    expect(
+      h.submissions,
+      hasLength(2),
+      reason: 'closing a member is not an original receipt',
+    );
+    expect(composer.state.error, contains('outcome is unknown'));
+    expect(
+      h.calls('open'),
+      hasLength(3),
+      reason: 'receipt checks must not recover or send',
+    );
+
     reattached.read!.complete(
       const AcpEventFrameView(
         AcpGapEventView(AcpObservationGapView.disconnected),
@@ -1142,16 +1327,25 @@ void main() {
         _accepted,
       ]),
     );
+    composer.updateDraft('distinct input in next instance');
+    h.port.run = AcpRunIdView(
+      instance: nextTarget.instance,
+      sequence: BigInt.one,
+    );
     await composer.submit();
     expect(h.calls('open'), hasLength(4));
     final prompts = h.submissions.toList();
-    expect(prompts, hasLength(2));
+    expect(prompts, hasLength(3));
     expect(prompts.last.target, nextTarget);
-    expect(prompts.last.text, 'different explicit input');
+    expect(prompts.last.text, 'distinct input in next instance');
     expect(composer.state.draft, isEmpty);
     composer.updateDraft('original unknown input');
     await composer.submit();
-    expect(h.submissions, hasLength(2), reason: 'never replay unknown input');
+    expect(h.submissions, hasLength(3), reason: 'never replay unknown input');
+    expect(h.calls('readComposerReceipt').last, (
+      _target,
+      prompts.first.operationId,
+    ));
     expect(composer.state.draft, 'original unknown input');
   });
 
@@ -1197,30 +1391,60 @@ void main() {
     expect(composer.state.attachments.single, ref);
   });
 
-  test(
-    'known prompt rejection keeps attachments and permits an explicit retry',
-    () async {
-      final h = _Harness();
-      await h.open();
-      final composer = await h.composer();
-      await composer.addRemoteAttachment('https://example.test/data.bin');
-      h.port.commandError = AcpBusinessFailureView(
-        kind: AcpBusinessFailureKindView.invalidOption,
-        message: 'rejected',
-      );
-      await composer.submit();
-      expect(
-        composer.state.attachments.single.source,
-        isA<RemoteUrlAttachmentSource>(),
-      );
-      expect(h.transport.attachmentRpcCalls, 0);
-      h.port.commandError = null;
-      await composer.submit();
-      expect(h.submissions, hasLength(2));
-      expect(composer.state.attachments, isEmpty);
-      expect(h.transport.attachmentRpcCalls, 0);
-    },
-  );
+  for (final duringPrepare in [true, false]) {
+    test(
+      'known ${duringPrepare ? 'preparation failure' : 'prompt rejection'} keeps attachments and permits an explicit retry',
+      () async {
+        final h = _Harness();
+        await h.open();
+        final composer = await h.composer();
+        await composer.addRemoteAttachment('https://example.test/data.bin');
+        if (duringPrepare) {
+          h.port.onPrepareComposer = (_) async {
+            throw StateError('preparation failed');
+          };
+        } else {
+          h.port.commandError = AcpBusinessFailureView(
+            kind: AcpBusinessFailureKindView.invalidOption,
+            message: 'rejected',
+          );
+        }
+        await composer.submit();
+        expect(
+          composer.state.failure,
+          isA<AcpBusinessFailureView>().having(
+            (failure) => failure.kind,
+            'kind',
+            duringPrepare
+                ? AcpBusinessFailureKindView.preparation
+                : AcpBusinessFailureKindView.invalidOption,
+          ),
+        );
+        final original =
+            h.calls('prepareComposer').single as AcpComposerRequest;
+        expect(h.submissions, hasLength(duringPrepare ? 0 : 1));
+        expect(
+          composer.state.attachments.single.source,
+          isA<RemoteUrlAttachmentSource>(),
+        );
+        expect(h.transport.attachmentRpcCalls, 0);
+        h.port.onPrepareComposer = null;
+        h.port.commandError = null;
+        await composer.submit();
+        expect(h.calls('readComposerReceipt'), isEmpty);
+        expect(h.calls('prepareComposer'), hasLength(2));
+        expect(h.submissions, hasLength(duringPrepare ? 1 : 2));
+        expect(h.submissions.last.operationId, isNot(original.operationId));
+        expect(
+          h.submissions.last.attachments.single.id,
+          original.attachments.single.id,
+        );
+        expect(composer.state.attachments, isEmpty);
+        expect(composer.state.error, isNull);
+        expect(h.transport.attachmentRpcCalls, 0);
+      },
+    );
+  }
 
   test(
     'pending and failed configuration prevent sending old configuration',

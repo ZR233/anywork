@@ -97,6 +97,8 @@ async fn planning_progress_continues_to_real_plan_confirmation() -> anyhow::Resu
         pl_tool::lua::LuaTool::new().registration()?,
         crate::agent_host::tools::discovery()?,
         pl_tool::task_control::register()?,
+        pl_tool::end_turn::register()?,
+        pl_tool::wait::register()?,
     ]);
     thread.register_tools(tools).await?;
     thread
@@ -319,6 +321,8 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
         pl_tool::lua::LuaTool::new().registration()?,
         crate::agent_host::tools::discovery()?,
         pl_tool::task_control::register()?,
+        pl_tool::end_turn::register()?,
+        pl_tool::wait::register()?,
         barrier_registration,
     ]);
     thread.register_tools(tools).await?;
@@ -532,13 +536,7 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
             document["contentHash"],
             plan.plan.document.as_ref().unwrap().hash
         );
-        next.respond
-            .send(vec![confirmation_call(
-                "await-original-plan",
-                "task",
-                json!({"op":"wait"}),
-            )])
-            .unwrap();
+        next.respond.send(vec![]).unwrap();
         resumed_release.notify_one();
         stage = "original Lua continuation";
         let original = thread
@@ -560,7 +558,7 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
             decode_plan_state(&thread.snapshot().extensions[PLAN_EXTENSION].payload)?,
             approved
         );
-        stage = "model receives the original Lua result after task.wait";
+        stage = "model receives the original Lua result after automatic Wake Manager suspension";
         let terminal = steps
             .recv()
             .await

@@ -1527,15 +1527,71 @@ async fn restored_current_waits_for_continue_and_uses_current_services() {
             stream: OpaquePayload::text("unconfirmed old partial"),
         },
     ));
-    saved.state.context.records = vec![ContextRecord {
-        id: "confirmed".into(),
-        turn_id: None,
-        source: ContextSource::User,
-        content: vec![text("confirmed input")],
-        tool_data: Default::default(),
-        tool_calls: Vec::new(),
-    }]
+    saved.state.execution = Some(any_agent::thread::ActiveExecution {
+        id: saved
+            .model_call
+            .as_ref()
+            .unwrap()
+            .source_execution_id
+            .clone(),
+        phase: any_agent::thread::ExecutionPhase::Running,
+        turn_id: Some("turn".into()),
+    });
+    saved.state.context.records = vec![
+        ContextRecord {
+            id: "confirmed".into(),
+            turn_id: None,
+            source: ContextSource::User,
+            content: vec![text("confirmed input")],
+            tool_data: Default::default(),
+            tool_calls: Vec::new(),
+        },
+        ContextRecord {
+            id: "committed-tool-calls".into(),
+            turn_id: Some("turn".into()),
+            source: ContextSource::Assistant,
+            content: vec![],
+            tool_data: Default::default(),
+            tool_calls: ["not-started", "cancelled", "partial", "unknown"]
+                .into_iter()
+                .map(call)
+                .collect(),
+        },
+    ]
     .into();
+    // The saved owner knows these three local results. The fourth call has no
+    // recoverable outcome: preparation must never re-run it to fill the gap.
+    let mut not_started = delivery("not-started", ToolDeliveryTarget::CallResult);
+    not_started.outcome = ToolOutcome::Failed(Arc::new(any_agent::tool::opaque::ToolError::new(
+        std::io::Error::other("preflight refused"),
+    )));
+    not_started.output = any_agent::tool::ToolOutput::json(
+        serde_json::json!({"error": "preflight refused", "notStarted": true}),
+    );
+    not_started.delivered_context = not_started.output.content().to_vec();
+    let mut cancelled = delivery("cancelled", ToolDeliveryTarget::CallResult);
+    cancelled.outcome = ToolOutcome::Cancelled;
+    cancelled.output = any_agent::tool::ToolOutput::from_data(serde_json::Value::Null, vec![]);
+    cancelled.delivered_context = vec![text("Task was cancelled.")];
+    let mut partial = delivery("partial", ToolDeliveryTarget::CallResult);
+    partial.outcome = ToolOutcome::Cancelled;
+    partial.output = any_agent::tool::ToolOutput::from_data(
+        serde_json::json!("confirmed partial tool output"),
+        vec![text("confirmed partial tool output")],
+    );
+    partial.delivered_context = vec![
+        text("confirmed partial tool output"),
+        text("Task was cancelled."),
+    ];
+    saved.state.deliveries = vec![not_started, cancelled, partial].into();
+    saved
+        .state
+        .tasks
+        .insert("task:cancelled".into(), task_record("cancelled", 1));
+    saved
+        .state
+        .tasks
+        .insert("task:partial".into(), task_record("partial", 2));
     let session = RecordingSession::new(FirstReply::Succeed);
     let tool_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let thread =
@@ -1572,7 +1628,7 @@ async fn restored_current_waits_for_continue_and_uses_current_services() {
     assert_eq!(requests.len(), 1);
     assert_eq!(
         requests[0].tools.len(),
-        3,
+        5,
         "the current catalog replaces the saved empty catalog"
     );
     assert_eq!(
@@ -1586,7 +1642,53 @@ async fn restored_current_waits_for_continue_and_uses_current_services() {
         requests[0].context.records[0].content,
         vec![text("confirmed input")]
     );
+    let records = &requests[0].context.records;
     assert!(!format!("{:?}", requests[0].context).contains("unconfirmed old partial"));
+    let results = records
+        .iter()
+        .filter_map(|record| match &record.source {
+            ContextSource::ToolResult { call_id, .. } => Some((call_id.as_str(), record)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        results.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        ["not-started", "cancelled", "partial", "unknown"],
+        "each original tool call is paired once, in the original order",
+    );
+    assert_eq!(
+        results[0].1.tool_data.as_value(),
+        Some(&serde_json::json!({"error": "preflight refused", "notStarted": true})),
+    );
+    assert_eq!(results[1].1.content, vec![text("Task was cancelled.")]);
+    assert_eq!(
+        results[2].1.content,
+        vec![
+            text("confirmed partial tool output"),
+            text("Task was cancelled.")
+        ],
+        "confirmed partial output must be qualified by cancellation",
+    );
+    assert!(results[3].1.tool_data.is_absent());
+    assert!(matches!(&results[3].1.content[..],
+        [ContextContent::Text { text }] if text.contains("结果未知") && text.contains("未重新执行")));
+    let facts = records
+        .iter()
+        .filter(|record| {
+            matches!(&record.source,
+                ContextSource::RuntimeFact { source_id } if source_id == "execution-continuation"
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(facts.len(), 1);
+    assert!(
+        matches!(&facts[0].content[..], [ContextContent::Text { text }]
+        if text.contains("previous process ended before execution settled")
+            && text.contains("Some tool outcomes are unknown")
+            && text.contains("Cancellation does not undo effects already produced")
+            && text.contains("verify actual side effects"))
+    );
+
     assert_eq!(tool_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(
         thread

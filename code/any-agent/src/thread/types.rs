@@ -322,6 +322,9 @@ pub struct ThreadSnapshot {
     /// Independent of committed effects and never persisted or compared across owners.
     #[serde(skip)]
     pub observation_revision: u64,
+    /// The stopping execution has one accepted, not-yet-started successor.
+    #[serde(skip)]
+    pub execution_followup_pending: bool,
     /// Resource installation state for this live incarnation only.
     #[serde(skip)]
     pub runtime_bundle: super::RuntimeBundleState,
@@ -1202,28 +1205,6 @@ pub enum AttemptOutcome {
     },
 }
 
-/// Phase at which a running step was softly preempted by new immediate input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PreemptedStepPhase {
-    Preparing,
-    Streaming,
-}
-
-/// Canonical meta-event emitted when a step is softly preempted inside an active Turn.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StepPreemptionEvent {
-    pub seq: u64,
-    pub turn_id: String,
-    pub attempt_id: Option<String>,
-    pub phase: PreemptedStepPhase,
-    #[serde(default)]
-    pub trigger_input_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub partial_record_id: Option<String>,
-}
-
 impl RequestAttempt {
     /// Creates a body-free execution record for replay and checkpoint construction.
     pub fn new(
@@ -1617,7 +1598,9 @@ pub enum ThreadError {
     InputConsumed,
     #[error("history cannot be attached after the in-memory event window has discarded commits")]
     HistoryAlreadyEvicted,
-    #[error("the Native model request needs run_code, discover_tools and task controls")]
+    #[error(
+        "the Native model request needs run_code, discover_tools, task, wait and end_turn controls"
+    )]
     MissingNativeControls,
     #[error("review Turn ended without a valid structured report")]
     RequiredReviewReportMissing,

@@ -754,8 +754,44 @@
             this.updateTextFollow();
           }, { passive: true });
         } else if (kind === 'reconnecting') {
-          const title = live.maxAttempts ? `模型连接断开，正在重连（${live.attempt}/${live.maxAttempts}）` : '实时同步连接已断开，正在重连';
-          surface.append(node(`<div class="cv-thinking-header">${activityIndicator('circularProgress')}<span class="cv-live-title">${escape(title)}</span><span class="cv-tabular"></span></div>`));
+          const box = node(`
+            <div class="cv-live-reconnecting">
+              <div class="cv-live-reconnecting-header" role="button" tabindex="0">
+                <span class="cv-activity-slot">${activityIndicator('circularProgress')}</span>
+                <span class="cv-live-reconnecting-main">
+                  <span class="cv-live-title">${escape(live.title || (live.maxAttempts ? '模型连接中断，正在重连' : '实时同步连接已断开，正在重连'))}</span>
+                  ${(live.attemptLabel || (live.maxAttempts ? `第 ${live.attempt}/${live.maxAttempts} 次重连` : '')) ? `<span class="cv-conn-pill is-primary">${escape(live.attemptLabel || `第 ${live.attempt}/${live.maxAttempts} 次重连`)}</span>` : ''}
+                  ${live.transportLabel ? `<span class="cv-conn-pill">${escape(live.transportLabel)}</span>` : ''}
+                  ${live.reasonSummary ? `<span class="cv-conn-reason">· ${escape(live.reasonSummary)}</span>` : ''}
+                </span>
+                <span class="cv-tabular"></span>
+                <span class="cv-chevron">${icon('chevron-right')}</span>
+              </div>
+              <div class="cv-live-reconnecting-details" hidden>
+                <div class="cv-conn-details">
+                  <div class="cv-conn-kv-grid">
+                    <div class="cv-conn-kv-item"><label>范围</label><div>模型推理通道</div></div>
+                    <div class="cv-conn-kv-item"><label>传输通道</label><div class="is-mono">${escape(live.transportLabel || 'WS')}</div></div>
+                    <div class="cv-conn-kv-item"><label>重试情况</label><div>${escape(live.attemptDetail || (live.maxAttempts ? `第 ${live.attempt} 次（上限 ${live.maxAttempts} 次）` : '第 1 次（上限 5 次）'))}</div></div>
+                    <div class="cv-conn-kv-item"><label>当前状态</label><div>${escape(live.reasonSummary || '等待自动重连')}</div></div>
+                  </div>
+                  ${live.rawDiagnostic ? `<div style="display:flex;align-items:center;justify-content:space-between;"><span class="cv-conn-section-label">原始诊断信息</span></div><div class="cv-conn-raw-box">${escape(live.rawDiagnostic)}</div>` : ''}
+                </div>
+              </div>
+            </div>
+          `);
+          const toggle = box.querySelector('.cv-live-reconnecting-header');
+          const detailsPanel = box.querySelector('.cv-live-reconnecting-details');
+          if (live.rawDiagnostic) {
+            const rawHeader = detailsPanel.querySelector('.cv-conn-details > div:nth-child(2)');
+            rawHeader?.append(button('复制诊断信息', 'copy', () => this.actions.copy(live.rawDiagnostic), 'cv-quiet'));
+          }
+          toggle.addEventListener('click', () => {
+            const nextOpen = detailsPanel.hidden;
+            detailsPanel.hidden = !nextOpen;
+            toggle.querySelector('.cv-chevron')?.classList.toggle('is-open', nextOpen);
+          });
+          surface.append(box);
         } else if (kind === 'stopping') {
           surface.append(node(`<div class="cv-thinking-header">${activityIndicator('circularProgress')}<span class="cv-live-title">停止中</span><span class="cv-tabular"></span></div>`));
         } else if (kind === 'storageBlocked') {

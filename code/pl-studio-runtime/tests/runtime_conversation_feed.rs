@@ -112,7 +112,9 @@ struct PublicHistory {
     recoveries: Vec<(pl_studio_runtime::ModelRecoveryNotice, OutputOriginal)>,
 }
 
-async fn connection_boundaries(reader: &HistoryReader) -> Result<Vec<(String, serde_json::Value)>> {
+async fn connection_boundaries(
+    reader: &HistoryReader,
+) -> Result<Vec<(String, Option<String>, serde_json::Value)>> {
     let mut events = Vec::new();
     let mut cursor = None;
     let demand = HistoryDemand {
@@ -133,7 +135,7 @@ async fn connection_boundaries(reader: &HistoryReader) -> Result<Vec<(String, se
                     "connection boundary must not be indexed as Original"
                 );
                 let envelope = decode_event_envelope(&record)?;
-                events.push((record.event_id, envelope.data));
+                events.push((record.event_id, record.entity_id, envelope.data));
             }
         }
         if page.next.is_none() {
@@ -541,13 +543,19 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
         );
         ensure!(
             conn_events.len() == 2
-                && conn_events[0].1["state"] == "reconnected"
-                && conn_events[0].1["scope"] == "model"
-                && conn_events[0].1["transport"] == "ws"
-                && conn_events[1].1["state"] == "disconnected"
-                && conn_events[1].1["scope"] == "model"
-                && conn_events[1].1["transport"] == "ws"
-                && conn_events[1].1["recoverable"] == true,
+                && conn_events[0].1 == conn_events[1].1
+                && conn_events[0]
+                    .1
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("conn:model:"))
+                && conn_events[0].2["state"] == "reconnected"
+                && conn_events[0].2["scope"] == "model"
+                && conn_events[0].2["transport"] == "ws"
+                && conn_events[1].2["state"] == "disconnected"
+                && conn_events[1].2["scope"] == "model"
+                && conn_events[1].2["transport"] == "ws"
+                && conn_events[1].2["recoverable"] == true
+                && conn_events[1].2["reasonKind"] == "connectionLimitReached",
             "websocket reconnect changed connection boundary events: {conn_events:?}"
         );
         history.close().await;

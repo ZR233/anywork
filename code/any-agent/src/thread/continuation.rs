@@ -44,6 +44,26 @@ pub enum ContinuationRead {
     NotAccepted,
 }
 
+/// Proof retained only by the freshly restored owner, never written to Current.
+#[derive(Clone)]
+pub(super) struct RestoredContinuation {
+    pub saved_epoch: current::RuntimeEpoch,
+    pub saved_token: String,
+    pub live_token: String,
+}
+
+/// One explicitly accepted successor, while the prior execution still owns cleanup.
+pub(super) enum StoppedFollowup {
+    Message {
+        input_id: String,
+        options: input::InputDriverOptions,
+    },
+    Resume {
+        operation_id: String,
+        options: input::InputDriverOptions,
+    },
+}
+
 impl Owner {
     pub(super) fn read_resume(
         &self,
@@ -81,11 +101,29 @@ impl Owner {
         &mut self,
         request: ResumeRequest,
         options: input::InputDriverOptions,
+        saved_epoch: Option<current::RuntimeEpoch>,
     ) -> Result<ContinuationOperation, ThreadError> {
         if request.operation_id.is_empty() {
             return Err(ThreadError::InvalidIdentity);
         }
-        match self.read_resume(&request)? {
+        let observed = match self.read_resume(&request) {
+            Err(ThreadError::StaleContinuation)
+                if self.current_saved_lifecycle.is_some()
+                    && self.restored_continuation.as_ref().is_some_and(|restored| {
+                        Some(restored.saved_epoch) == saved_epoch
+                            && restored.saved_token == request.expected_continuation_token
+                            && self
+                                .state
+                                .continuation
+                                .as_ref()
+                                .is_some_and(|point| point.id == restored.live_token)
+                    }) =>
+            {
+                ContinuationRead::NotAccepted
+            }
+            observed => observed?,
+        };
+        match observed {
             ContinuationRead::Known(operation) => {
                 if operation.request != request {
                     return Err(ThreadError::InvalidIdentity);
@@ -98,22 +136,61 @@ impl Owner {
         if self.turn_admission_held() {
             return Err(ThreadError::TurnAdmissionHeld);
         }
-        if self.active.is_some()
-            || self.primary.is_some()
-            || self.state.tasks.values().any(|t| {
-                !t.status.is_terminal()
-                    && self
-                        .executions
-                        .token(&t.id)
-                        .is_some_and(|token| token.is_cancelled())
-            })
+        let follows_stop = self.is_user_stop_settling();
+        if self.stopped_followup.is_some()
+            || (!follows_stop
+                && (self.active.is_some()
+                    || self.primary.is_some()
+                    || self.state.tasks.values().any(|task| {
+                        !task.status.is_terminal()
+                            && self
+                                .executions
+                                .token(&task.id)
+                                .is_some_and(|token| token.is_cancelled())
+                    })))
         {
             return Err(ThreadError::InputRequiresIdle);
         }
-        let turn_id = uuid::Uuid::new_v4().to_string();
+        let operation = ContinuationOperation {
+            request,
+            acceptance_epoch: self.runtime_epoch,
+            execution_id: uuid::Uuid::new_v4().to_string(),
+            turn_id: uuid::Uuid::new_v4().to_string(),
+            accepted_revision: self
+                .state
+                .commit_sequence
+                .checked_add(1)
+                .ok_or(ThreadError::RevisionExhausted)?,
+            disposition: ContinuationDisposition::Scheduled,
+        };
+        if follows_stop {
+            self.stopped_followup = Some(StoppedFollowup::Resume {
+                operation_id: operation.request.operation_id.clone(),
+                options,
+            });
+        } else {
+            self.start_resumed_run(&operation, options)?;
+        }
+        self.state
+            .continuation_operations
+            .push_back(operation.clone());
+        while self.state.continuation_operations.len() > 64 {
+            self.state.continuation_operations.pop_front();
+        }
+        self.publish()?;
+        Ok(operation)
+    }
+
+    pub(super) fn start_resumed_run(
+        &mut self,
+        operation: &ContinuationOperation,
+        options: input::InputDriverOptions,
+    ) -> Result<(), ThreadError> {
+        self.validate_continuation_admission()?;
+        let turn_id = operation.turn_id.clone();
         let mut input = TurnInput {
             turn_id: turn_id.clone(),
-            attempt_prefix: turn_id.clone(),
+            attempt_prefix: turn_id,
             content: Vec::new(),
             max_model_steps: options.max_model_steps,
             cancellation: CancellationToken::new(),
@@ -125,40 +202,98 @@ impl Owner {
                 .map_err(|e| ThreadError::CurrentResume(Arc::new(e)))?;
         }
         let primary_input_id = self.first_pending_input_id();
-        let accepted_revision = self
-            .state
-            .commit_sequence
-            .checked_add(1)
-            .ok_or(ThreadError::RevisionExhausted)?;
+        self.start_run_with_execution(
+            input,
+            super::execution::RunReply::Driver,
+            primary_input_id,
+            Some(operation.execution_id.clone()),
+        )
+        .map_err(|(error, _)| error)?;
         self.driver.enable(options);
-        self.start_run(input, super::execution::RunReply::Driver, primary_input_id)
-            .map_err(|(error, _)| error)?;
-        let execution_id = self
+        let run = self.active.as_mut().expect("resumed run");
+        run.restored = restored;
+        run.operation_id = Some(operation.request.operation_id.clone());
+        self.state.continuation = None;
+        Ok(())
+    }
+
+    pub(super) fn is_user_stop_settling(&self) -> bool {
+        self.stopping_turn.is_some()
+            && self
+                .state
+                .continuation
+                .as_ref()
+                .is_some_and(|point| point.reason == Some(ContinuationReason::UserStop))
+    }
+
+    pub(super) fn interrupt_execution(&mut self, expected: &str) -> Result<bool, ThreadError> {
+        let execution = self
             .state
             .execution
             .as_ref()
-            .ok_or(ThreadError::InvalidIdentity)?
-            .id
-            .clone();
-        let operation = ContinuationOperation {
-            request,
-            acceptance_epoch: self.runtime_epoch,
-            execution_id,
-            turn_id,
-            accepted_revision,
-            disposition: ContinuationDisposition::Scheduled,
-        };
-        self.active.as_mut().unwrap().restored = restored;
-        self.active.as_mut().unwrap().operation_id = Some(operation.request.operation_id.clone());
-        self.state.continuation = None;
-        self.state
-            .continuation_operations
-            .push_back(operation.clone());
-        while self.state.continuation_operations.len() > 64 {
-            self.state.continuation_operations.pop_front();
+            .filter(|execution| execution.id == expected)
+            .ok_or(ThreadError::InvalidIdentity)?;
+        if execution.phase == ExecutionPhase::Stopping && self.is_user_stop_settling() {
+            let revoked = self.revoke_stopped_followup(ContinuationNotExecuted::Stopped)?;
+            self.publish()?;
+            return Ok(revoked);
         }
-        self.publish()?;
-        Ok(operation)
+
+        let turn_id = execution
+            .turn_id
+            .clone()
+            .or_else(|| self.active.as_ref().map(|run| run.input.turn_id.clone()));
+        self.note_execution_phase(ExecutionPhase::Stopping);
+        self.ephemeral_wake_timer = None;
+        self.pause_execution();
+        let source = turn_id
+            .as_ref()
+            .map_or_else(|| "execution".to_owned(), |id| format!("turn:{id}"));
+        self.form_continuation(ContinuationReason::UserStop, turn_id.clone(), &source);
+        let tasks = turn_id.as_ref().map_or(Ok(()), |turn_id| {
+            self.stopping_turn = Some(turn_id.clone());
+            self.cancel_turn_tasks(turn_id)
+        });
+        let cancelled = self.interrupt.interrupt();
+        self.publish().and(tasks).map(|()| cancelled)
+    }
+
+    pub(super) fn settle_unstarted_resume(
+        &mut self,
+        operation_id: &str,
+        reason: ContinuationNotExecuted,
+    ) {
+        if let Some(operation) = self
+            .state
+            .continuation_operations
+            .iter_mut()
+            .find(|op| op.request.operation_id == operation_id)
+        {
+            operation.disposition = ContinuationDisposition::NotExecuted(reason);
+        }
+    }
+
+    pub(super) fn revoke_stopped_followup(
+        &mut self,
+        reason: ContinuationNotExecuted,
+    ) -> Result<bool, ThreadError> {
+        match self.stopped_followup.take() {
+            None => return Ok(false),
+            Some(StoppedFollowup::Message { input_id, .. }) => {
+                // Closing invalidates RAM authorization but preserves already accepted input.
+                if reason == ContinuationNotExecuted::Stopped
+                    && self.state.inputs.iter().any(|input| {
+                        input.input.id == input_id && input.state == input::InputState::Pending
+                    })
+                {
+                    self.change_input(&input_id, input::InputState::Discarded, false)?;
+                }
+            }
+            Some(StoppedFollowup::Resume { operation_id, .. }) => {
+                self.settle_unstarted_resume(&operation_id, reason);
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn mark_resume_effective(&mut self) {
@@ -190,7 +325,8 @@ impl Owner {
             return Ok(sequence);
         }
         self.validate_continuation_admission()?;
-        let sequence = self.receive_message(message, Some(options), receipt)?;
+        let sequence =
+            self.receive_message(message, inbox::MessageWake::Resume(options), receipt)?;
         self.driver.enable(options);
         self.publish_snapshot();
         Ok(sequence)
@@ -241,6 +377,54 @@ impl Owner {
         Ok(())
     }
 
+    /// Describe the interrupted source, not a new user turn. Detailed, ordered tool results
+    /// already live in the confirmed context; the note only adds the recovery decision.
+    pub(super) fn continuation_context(&self) -> Option<ContextRecord> {
+        let point = self.state.continuation.as_ref()?;
+        let reason = match point.reason? {
+            ContinuationReason::UserStop => "The user stopped the previous execution.",
+            ContinuationReason::HostShutdown => {
+                "The host stopped the previous execution during shutdown."
+            }
+            ContinuationReason::ProcessInterrupted => {
+                "The previous process ended before execution settled."
+            }
+            ContinuationReason::StepLimit => "The previous execution reached its step limit.",
+            ContinuationReason::ExecutionFailed => {
+                "The previous execution failed before completing."
+            }
+        };
+        let source = point.source_turn_id.as_deref().unwrap_or(&point.id);
+        let unknown = self.state.context.records.iter().any(|record| {
+            record.turn_id == point.source_turn_id && record.id.starts_with("current:unknown:")
+        });
+        let cancellation = self.state.tasks.values().any(|task| {
+            point.source_turn_id.as_deref() == Some(task.turn_id.as_str())
+                && matches!(
+                    task.status,
+                    task::TaskStatus::Cancelled | task::TaskStatus::Interrupted
+                )
+        });
+        let mut text = reason.to_owned();
+        if unknown {
+            text.push_str(" Some tool outcomes are unknown; those operations were not replayed.");
+        }
+        if cancellation {
+            text.push_str(" Cancellation does not undo effects already produced.");
+        }
+        text.push_str(" Use confirmed results and new user input; verify actual side effects before repeating unfinished operations.");
+        Some(ContextRecord {
+            id: format!("continuation-context:{source}"),
+            turn_id: None,
+            source: ContextSource::RuntimeFact {
+                source_id: "execution-continuation".into(),
+            },
+            content: vec![ContextContent::Text { text: text.into() }],
+            tool_data: Default::default(),
+            tool_calls: Vec::new(),
+        })
+    }
+
     pub(super) fn form_continuation(
         &mut self,
         reason: ContinuationReason,
@@ -265,27 +449,32 @@ impl Owner {
         self.state.continuation = Some(point);
     }
 
+    pub(super) fn stop_cleanup_pending(&self, turn_id: &str) -> bool {
+        self.state.tasks.values().any(|task| {
+            !task.status.is_terminal()
+                && self
+                    .executions
+                    .token(&task.id)
+                    .is_some_and(|token| task.turn_id == turn_id || token.is_cancelled())
+        })
+    }
+
     /// Wait in the owner loop for explicit stop cleanup, servicing the owner throughout.
     pub(super) fn continuation_ready(&mut self) -> bool {
-        let Some(turn_id) = &self.stopping_turn else {
+        let Some(turn_id) = self.stopping_turn.as_deref() else {
             return true;
         };
         if self
             .state
             .turns
             .iter()
-            .any(|turn| &turn.turn_id == turn_id && turn.state == TurnState::Running)
-            || self.state.tasks.values().any(|task| {
-                !task.status.is_terminal()
-                    && self
-                        .executions
-                        .token(&task.id)
-                        .is_some_and(|token| &task.turn_id == turn_id || token.is_cancelled())
-            })
+            .any(|turn| turn.turn_id == turn_id && turn.state == TurnState::Running)
+            || self.stop_cleanup_pending(turn_id)
         {
             return false;
         }
-        self.stopping_turn = None;
+        let turn_id = self.stopping_turn.take().expect("checked stopping turn");
+        self.finish_execution(&turn_id);
         self.publish_snapshot();
         true
     }

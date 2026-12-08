@@ -246,6 +246,15 @@ fn project_with_mode(
     Ok(ThreadRuntimeSnapshot {
         thread_id: thread_id.into(),
         deferred: Vec::new(),
+        pending_input_ids: state
+            .inputs
+            .iter()
+            .filter(|record| {
+                record.state == any_agent::thread::input::InputState::Pending
+                    && record.input.purpose != any_agent::thread::input::InputPurpose::Continuation
+            })
+            .map(|record| record.input.id.clone())
+            .collect(),
         // The execution identity is a fact of this Thread's own state, so the same per-Thread
         // projection that publishes usage also publishes what a precise stop would target.
         execution: super::agent_directory::project_execution(state),

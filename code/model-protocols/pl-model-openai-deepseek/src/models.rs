@@ -19,37 +19,109 @@ const FLASH: &str = "deepseek-flash";
 const CONTEXT: u64 = 1_000_000;
 const MAX_OUTPUT_TOKENS: Option<u64> = Some(384_000);
 
-fn pricing(model: &str, rate: TokenPriceTier) -> Option<pl_model_wire::model::StandardTariff> {
-    Some(pl_model_wire::model::StandardTariff {
-        model_identity: pl_model_wire::model::CanonicalModelId::new("deepseek", model)
-            .expect("catalog identity"),
-        pricing: ModelPricing::Rates {
-            currency: pl_model_wire::model::Currency::new("CNY").expect("catalog currency"),
-            tiers: vec![rate],
-            weekly_adjustment: Some(WeeklyPriceAdjustment {
-                utc_offset_minutes: 8 * 60,
-                weekdays: vec![1, 2, 3, 4, 5],
-                windows: vec![
-                    DailyPriceWindow {
-                        start_minute: 9 * 60,
-                        end_minute: 12 * 60,
-                    },
-                    DailyPriceWindow {
-                        start_minute: 14 * 60,
-                        end_minute: 18 * 60,
-                    },
-                ],
-                multiplier: pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
-            }),
-        },
-        source: pl_model_wire::model::TariffSource {
-            kind: pl_model_wire::model::TariffSourceKind::Official,
-            reference: "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/".into(),
-            verified_at: 1_789_084_800,
+fn pricing(
+    model: &str,
+    cny: TokenPriceTier,
+    usd: (&str, &str, &str),
+) -> Vec<pl_model_wire::model::StandardTariff> {
+    use pl_model_wire::model::{
+        CanonicalModelId, Currency, Decimal, StandardTariff, TariffSource, TariffSourceKind,
+        parse_decimal,
+    };
+
+    // 国办发明电〔2025〕7号, https://www.beijing.gov.cn/zhengce/zhengcefagui/202511/t20251104_4258873.html
+    // The provider excludes public holidays and weekends (even make-up work weekends).
+    let excluded_dates = [
+        "2026-01-01",
+        "2026-01-02",
+        "2026-01-03",
+        "2026-02-15",
+        "2026-02-16",
+        "2026-02-17",
+        "2026-02-18",
+        "2026-02-19",
+        "2026-02-20",
+        "2026-02-21",
+        "2026-02-22",
+        "2026-02-23",
+        "2026-04-04",
+        "2026-04-05",
+        "2026-04-06",
+        "2026-05-01",
+        "2026-05-02",
+        "2026-05-03",
+        "2026-05-04",
+        "2026-05-05",
+        "2026-06-19",
+        "2026-06-20",
+        "2026-06-21",
+        "2026-09-25",
+        "2026-09-26",
+        "2026-09-27",
+        "2026-10-01",
+        "2026-10-02",
+        "2026-10-03",
+        "2026-10-04",
+        "2026-10-05",
+        "2026-10-06",
+        "2026-10-07",
+    ];
+    let schedule = WeeklyPriceAdjustment {
+        utc_offset_minutes: 0,
+        time_zone: Some("Asia/Shanghai".into()),
+        effective_from: None,
+        effective_until: None,
+        excluded_dates: excluded_dates.into_iter().map(String::from).collect(),
+        weekdays: vec![1, 2, 3, 4, 5],
+        windows: vec![
+            DailyPriceWindow {
+                start_minute: 9 * 60,
+                end_minute: 12 * 60,
+            },
+            DailyPriceWindow {
+                start_minute: 14 * 60,
+                end_minute: 18 * 60,
+            },
+        ],
+        multiplier: Decimal::TWO,
+    };
+    let decimal = |value| parse_decimal(value).expect("static catalog rate");
+    let (input, output, cached) = usd;
+    [
+        (
+            "CNY",
+            "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+            cny,
+        ),
+        (
+            "USD",
+            "https://api-docs.deepseek.com/quick_start/pricing/",
+            TokenPriceTier::flat(decimal(input), decimal(output), Some(decimal(cached)), None),
+        ),
+    ]
+    .into_iter()
+    .map(|(currency, source, tier)| StandardTariff {
+        reference_only: currency != "CNY",
+        requires_cache_write_usage: false,
+        model_identity: CanonicalModelId::new("deepseek", model).expect("catalog identity"),
+        pricing: ModelPricing::rates(
+            Currency::new(currency).expect("catalog currency"),
+            vec![tier],
+        )
+        .with_weekly_adjustment(schedule.clone()),
+        source: TariffSource {
+            kind: TariffSourceKind::Official,
+            reference: source.into(),
+            verified_at: 1_796_601_600,
             service_tier: None,
-            version: None,
+            version: Some("2026 holiday calendar (国办发明电〔2025〕7号)".into()),
+            // Do not imply the definition was effective before it was verified, or price 2027
+            // requests without a verified holiday calendar.
+            effective_from: Some(1_796_601_600),
+            effective_until: Some(1_798_732_800), // 2027-01-01 00:00 Asia/Shanghai
         },
     })
+    .collect()
 }
 
 fn text_family() -> ModelFamily {
@@ -133,7 +205,7 @@ static CATALOG: LazyLock<Result<BundledModelDefinition, ModelDefinitionError>> =
             context_window: CONTEXT,
             max_context_window: CONTEXT,
             max_output_tokens: MAX_OUTPUT_TOKENS,
-            pricing: pricing(
+            standard_tariffs: pricing(
                 FLASH,
                 TokenPriceTier::flat(
                     pl_model_wire::model::Decimal::from_parts(10, 0, 0, false, 1),
@@ -141,6 +213,7 @@ static CATALOG: LazyLock<Result<BundledModelDefinition, ModelDefinitionError>> =
                     Some(pl_model_wire::model::Decimal::from_parts(2, 0, 0, false, 2)),
                     None,
                 ),
+                ("0.15", "0.6", "0.003"),
             ),
         });
         let pro = text.instantiate(ModelInstanceSpec {
@@ -150,7 +223,7 @@ static CATALOG: LazyLock<Result<BundledModelDefinition, ModelDefinitionError>> =
             context_window: CONTEXT,
             max_context_window: CONTEXT,
             max_output_tokens: MAX_OUTPUT_TOKENS,
-            pricing: pricing(
+            standard_tariffs: pricing(
                 "deepseek-v4-pro",
                 TokenPriceTier::flat(
                     pl_model_wire::model::Decimal::from_parts(45, 0, 0, false, 1),
@@ -160,6 +233,7 @@ static CATALOG: LazyLock<Result<BundledModelDefinition, ModelDefinitionError>> =
                     )),
                     None,
                 ),
+                ("0.66", "1.98", "0.022"),
             ),
         });
         BundledModelDefinition::new(vec![flash, pro], FLASH, Some("high"))

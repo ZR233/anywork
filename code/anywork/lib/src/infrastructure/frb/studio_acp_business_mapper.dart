@@ -455,6 +455,12 @@ AcpCompletedRunView _completed(b.BridgeAcpCompletedRun v) =>
     AcpCompletedRunView(
       run: acpRunFromFrb(v.run),
       completionSequence: v.completionSequence,
+      localStop: switch (v.localStop) {
+        b.BridgeAcpLocalStop.user => AcpLocalStopView.user,
+        b.BridgeAcpLocalStop.replacement => AcpLocalStopView.replacement,
+        b.BridgeAcpLocalStop.closing => AcpLocalStopView.closing,
+        null => null,
+      },
       result: _promptResult(v.result),
       summary: v.summary,
       truncated: v.truncated,
@@ -549,6 +555,7 @@ AcpBusinessSnapshotView acpSnapshotFromFrb(
   configOptions: v.configOptions?.map(acpConfigFromFrb),
   modes: v.modes == null ? null : acpModesFromFrb(v.modes!),
   activeRun: v.activeRun == null ? null : acpRunFromFrb(v.activeRun!),
+  stoppingRun: v.stoppingRun == null ? null : acpRunFromFrb(v.stoppingRun!),
   lastCompleted: v.lastCompleted == null ? null : _completed(v.lastCompleted!),
   observationGap: v.observationGap == null ? null : _gap(v.observationGap!),
   infoSnapshot: v.infoSnapshot == null ? null : _infoSnapshot(v.infoSnapshot!),
@@ -587,6 +594,7 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
     :final hasObservation,
     :final historyIncomplete,
     :final activeRun,
+    :final stoppingRun,
     :final infoSnapshot,
     :final workflowState,
     :final activeSkills,
@@ -596,6 +604,7 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
       hasObservation: hasObservation,
       historyIncomplete: historyIncomplete,
       activeRun: activeRun == null ? null : acpRunFromFrb(activeRun),
+      stoppingRun: stoppingRun == null ? null : acpRunFromFrb(stoppingRun),
       infoSnapshot: infoSnapshot == null ? null : _infoSnapshot(infoSnapshot),
       workflowState: workflowState == null
           ? null
@@ -697,6 +706,8 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
       b.BridgeAcpSessionEvent_ActiveSkillsUpdated(:final activeSkills) =>
         AcpActiveSkillsUpdatedEventView(activeSkills),
       b.BridgeAcpSessionEvent_Gap(:final gap) => AcpGapEventView(_gap(gap)),
+      b.BridgeAcpSessionEvent_RunStopping(:final run, :final stopping) =>
+        AcpRunStoppingEventView(acpRunFromFrb(run), stopping),
       b.BridgeAcpSessionEvent_HostPromptStarted(:final run) =>
         AcpHostPromptStartedEventView(acpRunFromFrb(run)),
     },

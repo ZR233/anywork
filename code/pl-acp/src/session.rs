@@ -5,7 +5,7 @@
 //! 协议结果；丢弃调用 future 不取消已经受理的命令，丢弃 driver 更不表示进程已回收。
 //! [`Session::close`] 只确认开始关闭；完整关闭事实从 driver join 的 [`Exit`] 读取。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -102,6 +102,23 @@ pub enum AcceptedPermission {
 
 type OnPermissionAnswered = Box<dyn FnOnce(AcceptedPermission) + Send>;
 
+/// Ordered transport lifecycle for host-owned prompt context. Runs under the
+/// session lock; callbacks must be short and must not reenter the session.
+pub enum HostContextEvent<'a> {
+    /// Before publication of a user prompt. The host may remove redundant
+    /// context blocks; admission is still reported only after publication.
+    Preparing {
+        run: RunId,
+        context: &'a mut Vec<ContentBlock>,
+    },
+    /// Only a business response confirms delivery, including Cancelled.
+    Responded { run: RunId, received: bool },
+    /// A new completed compaction invalidated all earlier context deliveries.
+    Compacted,
+}
+
+pub type OnHostContext = Box<dyn FnMut(HostContextEvent<'_>) + Send>;
+
 /// Values prepared by the host for this connection; bearer headers must never be logged.
 #[derive(Default)]
 pub struct OpenSetup {
@@ -110,6 +127,7 @@ pub struct OpenSetup {
     pub allow_once_for_tool: Option<AllowOnceForTool>,
     pub project_observed_tool_call: Option<ProjectObservedToolCall>,
     pub on_permission_cancelled: Option<OnPermissionCancelled>,
+    pub on_host_context: Option<OnHostContext>,
 }
 
 #[derive(Clone)]
@@ -243,10 +261,18 @@ impl From<agent_client_protocol::Error> for Error {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalStop {
+    User,
+    Replacement,
+    Closing,
+}
+
 #[derive(Debug, Clone)]
 pub struct Completed {
     pub run: RunId,
     pub completion_sequence: u64,
+    pub local_stop: Option<LocalStop>,
     pub result: Result<PromptResponse, agent_client_protocol::Error>,
     pub summary: String,
     pub truncated: bool,
@@ -518,6 +544,7 @@ pub struct Snapshot {
     pub config_options: Option<Vec<SessionConfigOption>>,
     pub modes: Option<SessionModeState>,
     pub active_run: Option<RunId>,
+    pub stopping_run: Option<RunId>,
     pub last_completed: Option<Completed>,
     pub host_instructions: Option<HostInstructionsSnapshot>,
     pub observation_gap: Option<Gap>,
@@ -533,10 +560,12 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostInstructionsDelivery {
     SystemPromptAppend,
+    AntigravitySystemPromptAppend,
     PromptAssistantContext,
 }
 
-/// 本实例准备的宿主指令，以及是否已通过选定的协议路径交付。
+/// 本实例准备的宿主指令，以及是否已通过选定的协议路径确认交付。
+/// Prompt 上下文仅在对端返回业务响应（含 Cancelled）后确认；RPC/传输错误不确认。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostInstructionsSnapshot {
     pub text: Arc<str>,
@@ -626,8 +655,7 @@ impl PromptCommand {
     }
 }
 
-type ReplacementCleanup =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send>>;
+type RunCleanup = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send>>;
 
 /// Metadata and host cleanup for a replacement user prompt.
 #[derive(Default)]
@@ -636,10 +664,11 @@ pub struct ReplaceOptions {
     pub admission: Option<UserPromptAdmission>,
     /// Polled outside the session lock only if the observed run is still active
     /// and cancellation was accepted. It must succeed before the new prompt starts.
-    pub cancel_cleanup: Option<ReplacementCleanup>,
+    pub cancel_cleanup: Option<RunCleanup>,
 }
 
 struct Replacement {
+    predecessor: RunId,
     prompt: PromptCommand,
     admission: Option<UserPromptAdmission>,
 }
@@ -652,8 +681,8 @@ impl Replacement {
 
 enum Command {
     Submit(PromptOrigin, PromptCommand),
-    Replace(RunId, Replacement, Option<ReplacementCleanup>),
-    Interrupt(RunId, Reply<()>),
+    Replace(RunId, Replacement, Option<RunCleanup>),
+    Interrupt(RunId, Option<RunCleanup>, Reply<()>),
     Config(SessionConfigId, SessionConfigOptionValue, Reply<()>),
     Mode(SessionModeId, Reply<()>),
     Permission(
@@ -757,7 +786,7 @@ impl PromptInput {
         let active = state
             .active
             .as_mut()
-            .filter(|active| active.id == self.run && !active.cancelling)
+            .filter(|active| active.id == self.run && active.local_stop.is_none())
             .ok_or(Error::Stale)?;
         if active.waiting_for_host_input {
             return Err(Error::Busy);
@@ -956,6 +985,7 @@ impl Session {
             Command::Replace(
                 run,
                 Replacement {
+                    predecessor: run,
                     admission: options.admission,
                     prompt: PromptCommand {
                         content: PromptContent {
@@ -974,7 +1004,18 @@ impl Session {
     }
 
     pub async fn interrupt(&self, run: RunId) -> Result<(), Error> {
-        self.call(|reply| Command::Interrupt(run, reply)).await
+        self.interrupt_with_cleanup(run, None).await
+    }
+
+    /// Accepts a stop for the named run. The driver owns the cleanup until it settles, even
+    /// after the peer's terminal response; subsequent prompts cannot cross that boundary.
+    pub async fn interrupt_with_cleanup(
+        &self,
+        run: RunId,
+        cleanup: Option<RunCleanup>,
+    ) -> Result<(), Error> {
+        self.call(|reply| Command::Interrupt(run, cleanup, reply))
+            .await
     }
 
     pub async fn set_config(
@@ -1206,7 +1247,7 @@ impl Session {
             .active
             .as_ref()
             .filter(|run| {
-                !run.cancelling
+                run.local_stop.is_none()
                     && !run.input_lifetime.is_cancelled()
                     && state.events.gap().is_none()
             })
@@ -1328,6 +1369,9 @@ fn make_channel<O>(
         title_changes: Some(title_changes),
         activity_changes: Some(activity_changes),
         host_instructions: None,
+        on_host_context: None,
+        completed_compactions: HashSet::new(),
+        context_generation: 0,
         on_text_performance: request.on_text_performance.clone(),
         on_statistics_observation: request.on_statistics_observation.clone(),
         statistics,
@@ -1339,6 +1383,8 @@ fn make_channel<O>(
         permissions: Vec::new(),
         permission_bytes: Arc::new(Semaphore::new(PERMISSION_BYTES)),
         replacement: None,
+        stopping_run: None,
+        recovery_prompt: None,
         config_pending: false,
         config_reply: None,
         list_reply: None,
@@ -1392,7 +1438,7 @@ struct Active {
     waiting_for_host_input: bool,
     summary: String,
     truncated: bool,
-    cancelling: bool,
+    local_stop: Option<LocalStop>,
     started: tokio::time::Instant,
     started_at: SystemTime,
     prompt_text: Option<PromptTextFingerprints>,
@@ -1408,7 +1454,7 @@ impl Active {
     fn text_performance(&self) -> Option<TextPerformance> {
         let characters = self.text_characters.filter(|count| *count > 0)?;
         let response_millis = u64::try_from(self.started.elapsed().as_millis()).ok()?;
-        (response_millis > 0 && !self.cancelling).then_some(TextPerformance {
+        (response_millis > 0 && self.local_stop.is_none()).then_some(TextPerformance {
             characters,
             response_millis,
         })
@@ -1498,6 +1544,9 @@ pub(crate) struct State {
     title_changes: Option<watch::Sender<Option<SessionTitleUpdate>>>,
     activity_changes: Option<watch::Sender<Option<PromptActivity>>>,
     host_instructions: Option<HostInstructionsSnapshot>,
+    on_host_context: Option<OnHostContext>,
+    completed_compactions: HashSet<CompactionId>,
+    context_generation: u64,
     on_text_performance: Option<OnTextPerformance>,
     on_statistics_observation: Option<OnStatisticsObservation>,
     /// Statistics hook settlement: claims are counted under this lock and
@@ -1511,6 +1560,8 @@ pub(crate) struct State {
     permissions: Vec<Permission>,
     permission_bytes: Arc<Semaphore>,
     replacement: Option<Replacement>,
+    stopping_run: Option<RunId>,
+    recovery_prompt: Option<(RunId, bool)>,
     config_pending: bool,
     config_reply: Option<ReplySlot<()>>,
     list_reply: Option<ReplySlot<ListSessionsResponse>>,
@@ -1539,7 +1590,7 @@ impl State {
             .as_ref()
             .filter(|_| !self.closing && !self.finished)
             .map(|active| {
-                if active.cancelling {
+                if active.local_stop.is_some() {
                     PromptActivity::Cancelling
                 } else if !self.permissions.is_empty()
                     || (active.waiting_for_host_input
@@ -1551,6 +1602,11 @@ impl State {
                     PromptActivity::Running
                 }
             });
+        let activity = activity.or_else(|| {
+            self.stopping_run
+                .filter(|_| !self.closing && !self.finished)
+                .map(|_| PromptActivity::Cancelling)
+        });
         if let Some(changes) = &self.activity_changes {
             changes.send_if_modified(|previous| {
                 if *previous == activity {
@@ -1609,7 +1665,7 @@ impl State {
                     model: run.model.clone(),
                     effort: run.effort.clone(),
                     reason,
-                    cancel_requested: run.cancelling,
+                    cancel_requested: run.local_stop.is_some(),
                     closed_at: SystemTime::now(),
                 })
             })
@@ -1710,6 +1766,7 @@ impl State {
             config_options: self.config_options.clone(),
             modes: self.modes.clone(),
             active_run: self.active.as_ref().map(|run| run.id),
+            stopping_run: self.stopping_run,
             last_completed: self.last_completed.clone(),
             host_instructions: self.host_instructions.clone(),
             observation_gap: self.events.gap(),
@@ -1748,6 +1805,21 @@ impl State {
         let mut text_performance = None;
         let mut pending = None;
         match &notification.update {
+            SessionUpdate::CompactionUpdate(update)
+                if update.status == CompactionStatus::Completed
+                    && self
+                        .completed_compactions
+                        .insert(update.compaction_id.clone()) =>
+            {
+                self.context_generation += 1;
+                if let Some(instructions) = &mut self.host_instructions {
+                    instructions.sent = false;
+                    instructions.delivery = HostInstructionsDelivery::PromptAssistantContext;
+                }
+                if let Some(notify) = &mut self.on_host_context {
+                    notify(HostContextEvent::Compacted);
+                }
+            }
             SessionUpdate::SessionInfoUpdate(update) if !self.closing => {
                 let title = match &update.title {
                     MaybeUndefined::Undefined => None,
@@ -1911,7 +1983,11 @@ impl State {
                 self.modes = response.modes.clone();
                 self.ready = true;
                 if let Some(instructions) = &mut self.host_instructions
-                    && instructions.delivery == HostInstructionsDelivery::SystemPromptAppend
+                    && matches!(
+                        instructions.delivery,
+                        HostInstructionsDelivery::SystemPromptAppend
+                            | HostInstructionsDelivery::AntigravitySystemPromptAppend
+                    )
                 {
                     instructions.sent = true;
                 }
@@ -1967,7 +2043,11 @@ impl State {
     fn renew_input_after_observation_loss(&mut self) {
         self.lose_observation();
         self.observation_lost = false;
-        if let Some(active) = self.active.as_mut().filter(|active| !active.cancelling) {
+        if let Some(active) = self
+            .active
+            .as_mut()
+            .filter(|active| active.local_stop.is_none())
+        {
             // Old interaction claims remain cancelled; a new window can admit input.
             active.input_lifetime = CancellationToken::new();
         }
@@ -2047,7 +2127,7 @@ impl State {
         let run = self
             .active
             .as_ref()
-            .filter(|run| !run.cancelling)
+            .filter(|run| run.local_stop.is_none())
             .map(|run| run.id);
         let Some(run) = run.filter(|_| {
             observable
@@ -2279,7 +2359,8 @@ impl Driver {
         let state = self.state.clone();
         let wake = lock(&state).wake.clone();
         let mut preparing: Option<OpenSetupFuture> = None;
-        let mut cleaning_replacement: Option<ReplacementCleanup> = None;
+        let mut cleaning_run: Option<RunCleanup> = None;
+        let mut stop_deadline = None;
         loop {
             let mut prepare_capabilities = None;
             let observation_lost;
@@ -2322,7 +2403,23 @@ impl Driver {
                 if matches!(owner.reason, Some(ExitReason::OpenFailed(_))) {
                     break;
                 }
+                if owner.active.is_none()
+                    && cleaning_run.is_none()
+                    && let Some(run) = owner.stopping_run.take()
+                {
+                    stop_deadline = None;
+                    owner.emit(Event::RunStopping {
+                        run,
+                        stopping: false,
+                    });
+                    owner.publish_activity();
+                }
+                if !owner.closing && owner.stopping_run.is_some() && stop_deadline.is_none() {
+                    stop_deadline =
+                        Some(tokio::time::Instant::now() + self.request.cleanup.duration());
+                }
                 if owner.closing {
+                    stop_deadline = None;
                     // No lifecycle request has been sent while preparation is pending.
                     // Drop the host future, but retain the normal SDK cleanup path.
                     if preparing.take().is_some() || prepare_capabilities.take().is_some() {
@@ -2332,9 +2429,10 @@ impl Driver {
                     if let Some(run) = owner
                         .active
                         .as_ref()
-                        .filter(|run| !run.cancelling)
+                        .filter(|run| run.local_stop.is_none())
                         .map(|run| run.id)
-                        && let Err(error) = cancel_owned_run(&connection, &mut owner, run)
+                        && let Err(error) =
+                            cancel_owned_run(&connection, &mut owner, run, LocalStop::Closing)
                     {
                         owner.close_error.get_or_insert(error);
                     }
@@ -2344,8 +2442,8 @@ impl Driver {
                     if owner.close_done && owner.active.is_none() {
                         break;
                     }
-                } else if cleaning_replacement.is_none() && owner.replacement.is_some() {
-                    if owner.active.is_none() {
+                } else if owner.replacement.is_some() {
+                    if owner.active.is_none() && cleaning_run.is_none() {
                         let replacement = owner.replacement.take().expect("pending replacement");
                         replacement.prompt.start(
                             &connection,
@@ -2379,13 +2477,29 @@ impl Driver {
             let watch_observation = observation_lost.is_some();
             let watch_replacement_cancellation = replacement_cancellation.is_some();
             tokio::select! {
-                result = async { cleaning_replacement.as_mut().expect("guarded cleanup").await },
-                    if cleaning_replacement.is_some() => {
-                    cleaning_replacement = None;
-                    if let Err(error) = result
-                        && let Some(replacement) = lock(&state).replacement.take()
-                    {
-                        replacement.reject(error);
+                () = async { tokio::time::sleep_until(stop_deadline.expect("guarded stop deadline")).await },
+                    if stop_deadline.is_some() => {
+                    let mut owner = lock(&state);
+                    let error = Error::Preparation("ACP prompt cancellation did not settle within the cleanup budget".into());
+                    if let Some(replacement) = owner.replacement.take() {
+                        replacement.reject(error.clone());
+                    }
+                    owner.close_error.get_or_insert(error);
+                    // Normal close retains the original cleanup future. A timeout cannot
+                    // authorize a successor or report that remote work has stopped.
+                    begin_close(&connection, &mut owner);
+                }
+                result = async { cleaning_run.as_mut().expect("guarded cleanup").await },
+                    if cleaning_run.is_some() => {
+                    cleaning_run = None;
+                    if let Err(error) = result {
+                        let mut owner = lock(&state);
+                        if let Some(replacement) = owner.replacement.take() {
+                            replacement.reject(error.clone());
+                        }
+                        // Unconfirmed retirement is not permission to start another run.
+                        owner.close_error.get_or_insert(error);
+                        begin_close(&connection, &mut owner);
                     }
                 }
                 () = async { replacement_cancellation.expect("guarded cancellation").cancelled().await },
@@ -2423,7 +2537,7 @@ impl Driver {
                         if let Some(command) = command {
                             self.command(
                                 &connection, &mut owner, command, &mut pending_statistics,
-                                &mut cleaning_replacement,
+                                &mut cleaning_run,
                             );
                         } else {
                             begin_close(&connection, &mut owner);
@@ -2435,7 +2549,7 @@ impl Driver {
                 }
             }
         }
-        if let Some(cleanup) = cleaning_replacement {
+        if let Some(cleanup) = cleaning_run {
             // Once we cancelled the old run, settle its host cleanup even if
             // the peer shuts down before replying. The driver's normal cleanup
             // deadline still bounds the wait, and no replacement can start here.
@@ -2469,11 +2583,24 @@ impl Driver {
         owner.allow_once_for_tool = setup.allow_once_for_tool;
         owner.project_observed_tool_call = setup.project_observed_tool_call;
         owner.on_permission_cancelled = setup.on_permission_cancelled;
+        owner.on_host_context = setup.on_host_context;
         let append = owner
             .capabilities
             .session_capabilities
             .system_prompt
             .is_some();
+        // Antigravity retains and stacks append on load (verified with agy 1.5.25).
+        // Reopening must use a fresh prompt prefix rather than stacking another append.
+        let private_append = !append
+            && matches!(self.request.intent, Open::New)
+            && owner
+                .capabilities
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("antigravity"))
+                .and_then(|value| value.pointer("/systemPrompt/append"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
         owner.host_instructions = setup
             .instructions
             .filter(|text| !text.is_empty())
@@ -2481,6 +2608,8 @@ impl Driver {
                 text: text.into(),
                 delivery: if append {
                     HostInstructionsDelivery::SystemPromptAppend
+                } else if private_append {
+                    HostInstructionsDelivery::AntigravitySystemPromptAppend
                 } else {
                     HostInstructionsDelivery::PromptAssistantContext
                 },
@@ -2497,6 +2626,16 @@ impl Driver {
                     ))])
                     .mode(SystemPromptMode::Append)
                 });
+        let meta = owner
+            .host_instructions
+            .as_ref()
+            .filter(|_| private_append)
+            .map(|instructions| {
+                Meta::from_iter([(
+                    "antigravity".into(),
+                    serde_json::json!({"systemPrompt": {"append": instructions.text.as_ref()}}),
+                )])
+            });
         let state = self.state.clone();
         let account = self.connection.clone().expect("registered connection");
         let cwd = &self.request.cwd;
@@ -2505,7 +2644,8 @@ impl Driver {
                 let request = connection.prepare_request(
                     NewSessionRequest::new(cwd)
                         .mcp_servers(setup.mcp_servers)
-                        .system_prompt(system_prompt),
+                        .system_prompt(system_prompt)
+                        .meta(meta),
                 );
                 owner.open_request = Some(request.raw_id().clone());
                 let result = request.on_receiving_result(async move |result| {
@@ -2607,7 +2747,7 @@ impl Driver {
         owner: &mut State,
         command: Command,
         pending_statistics: &mut Vec<PendingStatistics>,
-        cleaning_replacement: &mut Option<ReplacementCleanup>,
+        cleaning_run: &mut Option<RunCleanup>,
     ) {
         match command {
             Command::Close(reply) => {
@@ -2615,50 +2755,84 @@ impl Driver {
                 let _ = reply.send(Ok(()));
             }
             Command::Submit(origin, prompt) => {
-                if owner.replacement.is_some() {
+                if owner.replacement.is_some() || cleaning_run.is_some() {
                     prompt.reject(Error::Busy);
                 } else {
                     prompt.start(connection, &self.state, owner, origin, pending_statistics);
                 }
             }
-            Command::Interrupt(run, reply) => {
-                let _ = reply.send(cancel(connection, owner, run));
+            Command::Interrupt(run, cleanup, reply) => {
+                let result = owner.ready().and_then(|_| {
+                    let revokes = owner
+                        .replacement
+                        .as_ref()
+                        .is_some_and(|slot| slot.predecessor == run);
+                    if revokes {
+                        owner.replacement.take().unwrap().reject(Error::Cancelled);
+                    }
+                    match owner.active.as_ref().filter(|active| active.id == run) {
+                        Some(active) if active.local_stop.is_none() => {
+                            *cleaning_run = cleanup;
+                            let cancelled =
+                                cancel_owned_run(connection, owner, run, LocalStop::User);
+                            if let Err(error) = &cancelled {
+                                owner.close_error.get_or_insert_with(|| error.clone());
+                                begin_close(connection, owner);
+                            }
+                            cancelled
+                        }
+                        Some(_) => {
+                            if revokes {
+                                owner.active.as_mut().unwrap().local_stop = Some(LocalStop::User);
+                            }
+                            Ok(())
+                        }
+                        None if revokes => Ok(()),
+                        None => Err(Error::Stale),
+                    }
+                });
+                let _ = reply.send(result);
             }
-            Command::Replace(run, pending, cleanup) => {
+            Command::Replace(run, pending, mut cleanup) => {
+                let mut attempted_cancel = false;
                 let result = owner.ready().and_then(|_| {
                     if owner.replacement.is_some() {
                         return Err(Error::Busy);
                     }
-                    let needs_cancel = match owner.active.as_ref() {
-                        Some(active) if active.id == run => true,
+                    let (needs_cancel, waits_for_run) = match owner.active.as_ref() {
+                        Some(active) if active.id == run => (active.local_stop.is_none(), true),
                         None if owner
                             .last_completed
                             .as_ref()
                             .is_some_and(|done| done.run == run)
                             && owner.next_run == run.sequence =>
                         {
-                            false
+                            (false, cleaning_run.is_some())
                         }
                         _ => return Err(Error::Stale),
                     };
-                    if needs_cancel {
+                    if waits_for_run {
                         pending
                             .prompt
                             .content
                             .validate(&owner.capabilities.prompt_capabilities)?;
-                        let mut cancel_old = || cancel_owned_run(connection, owner, run);
+                        let mut prepare = || {
+                            if needs_cancel {
+                                attempted_cancel = true;
+                                *cleaning_run = cleanup.take();
+                                cancel_owned_run(connection, owner, run, LocalStop::Replacement)?;
+                            }
+                            Ok(())
+                        };
                         match &pending.admission {
-                            Some(admission) => admission.while_pending(false, cancel_old)?,
-                            None => cancel_old()?,
+                            Some(admission) => admission.while_pending(false, prepare)?,
+                            None => prepare()?,
                         }
                     }
-                    Ok(needs_cancel)
+                    Ok(waits_for_run)
                 });
                 match result {
-                    Ok(true) => {
-                        *cleaning_replacement = cleanup;
-                        owner.replacement = Some(pending);
-                    }
+                    Ok(true) => owner.replacement = Some(pending),
                     Ok(false) => pending.prompt.start(
                         connection,
                         &self.state,
@@ -2666,7 +2840,13 @@ impl Driver {
                         PromptOrigin::User(pending.admission),
                         pending_statistics,
                     ),
-                    Err(error) => pending.reject(error),
+                    Err(error) => {
+                        if attempted_cancel {
+                            owner.close_error.get_or_insert_with(|| error.clone());
+                            begin_close(connection, owner);
+                        }
+                        pending.reject(error);
+                    }
                 }
             }
             Command::Config(id, value, reply) => {
@@ -2765,10 +2945,25 @@ fn start_prompt(
         host: mut content,
         client_input_id,
     } = prompt;
-    let prompt_instructions = owner.host_instructions.as_mut().filter(|instructions| {
-        matches!(origin, PromptOrigin::User(_))
-            && instructions.delivery == HostInstructionsDelivery::PromptAssistantContext
-    });
+    let id = RunId {
+        instance: owner.instance,
+        sequence: owner.next_run + 1,
+    };
+    if matches!(origin, PromptOrigin::User(_))
+        && let Some(notify) = &mut owner.on_host_context
+    {
+        notify(HostContextEvent::Preparing {
+            run: id,
+            context: &mut content,
+        });
+    }
+    let context_generation = owner.context_generation;
+    // A systemPrompt append is confirmed during open. After compaction there
+    // is no new open request, so resend through assistant-only prompt context.
+    let prompt_instructions = owner
+        .host_instructions
+        .as_ref()
+        .filter(|instructions| matches!(origin, PromptOrigin::User(_)) && !instructions.sent);
     if let Some(instructions) = &prompt_instructions {
         content.insert(
             0,
@@ -2778,11 +2973,21 @@ fn start_prompt(
             ),
         );
     }
+    let delivers_host_instructions = prompt_instructions.is_some();
+    let recovery = owner
+        .recovery_prompt
+        .filter(|_| client_input_id.is_some() && matches!(origin, PromptOrigin::User(_)));
+    if let Some((_, received)) = recovery {
+        let text = if received {
+            "The previous prompt was stopped locally. Keep confirmed results and verify any interrupted tool effects before repeating them."
+        } else {
+            "The previous prompt was stopped locally but its peer outcome is unknown. Verify actual effects before repeating unfinished work."
+        };
+        content.push(ContentBlock::Text(
+            TextContent::new(text).annotations(Annotations::new().audience(vec![Role::Assistant])),
+        ));
+    }
     content.extend(user.iter().cloned());
-    let id = RunId {
-        instance: owner.instance,
-        sequence: owner.next_run + 1,
-    };
     let selected = |category| {
         owner.config_options.as_ref()?.iter().find_map(|option| {
             if option.category.as_ref() == Some(&category)
@@ -2802,7 +3007,7 @@ fn start_prompt(
         waiting_for_host_input: false,
         summary: String::new(),
         truncated: false,
-        cancelling: false,
+        local_stop: None,
         started: tokio::time::Instant::now(),
         started_at: SystemTime::now(),
         prompt_text,
@@ -2820,93 +3025,120 @@ fn start_prompt(
             .on_receiving_result(async move |result| {
                 // The owner settles the completion under the lock; the statistics
                 // hook is only invoked after the guard is released.
-                let pending =
+                let pending = {
+                    let mut owner = lock(&state);
+                    if owner.finished || owner.active.as_ref().map(|run| run.id) != Some(id) {
+                        return Ok(());
+                    }
+                    // SDK callback registration can succeed even when publication
+                    // fails. Only a business response confirms delivery; every
+                    // stop reason counts, independently of turn success.
+                    if result.is_ok()
+                        && owner.context_generation == context_generation
+                        && delivers_host_instructions
+                        && let Some(instructions) = &mut owner.host_instructions
                     {
-                        let mut owner = lock(&state);
-                        if owner.finished || owner.active.as_ref().map(|run| run.id) != Some(id) {
-                            return Ok(());
-                        }
-                        let active = owner.active.take().expect("matched run");
-                        active.input_lifetime.cancel();
-                        owner.cancel_permissions();
-                        let success =
-                            result.as_ref().ok().is_some_and(|response| {
-                                response.stop_reason == StopReason::EndTurn
-                            }) && !active.cancelling;
-                        let completed_at = SystemTime::now();
-                        let successful_prompt_window =
-                            active.prompt_text.filter(|_| success).map(|text| {
-                                SuccessfulPromptWindow {
-                                    started_at: active.started_at,
-                                    finished_at: completed_at,
-                                    text,
-                                }
-                            });
-                        let text_performance = success.then(|| active.text_performance()).flatten();
-                        if let (Some(report), Some(performance)) =
-                            (&owner.on_text_performance, text_performance)
-                        {
-                            report(id, performance, active.model.clone(), active.effort.clone());
-                        }
-                        let now = unix_seconds();
-                        if let Some(performance) = text_performance {
-                            owner.latest_text_performance = Some(TimedTextPerformance {
-                                run: id,
-                                performance,
-                                updated_at: now,
-                            });
-                        }
-                        if result.is_ok() {
-                            owner.completed_turns = owner.completed_turns.saturating_add(1);
-                        }
-                        owner.updated_at = Some(now);
-                        let completed = Completed {
+                        instructions.sent = true;
+                    }
+                    if let Some(notify) = &mut owner.on_host_context {
+                        notify(HostContextEvent::Responded {
                             run: id,
-                            completion_sequence: owner
-                                .last_completed
-                                .as_ref()
-                                .map_or(1, |last| last.completion_sequence + 1),
-                            result,
-                            summary: active.summary,
-                            truncated: active.truncated,
-                            text_performance,
-                            successful_prompt_window,
-                        };
-                        let outcome = if active.cancelling {
-                            PromptOutcome::Cancelled
-                        } else if success {
-                            PromptOutcome::Succeeded
-                        } else if matches!(
-                            completed.result,
-                            Ok(ref response) if response.stop_reason == StopReason::Cancelled
-                        ) {
-                            PromptOutcome::Cancelled
-                        } else {
-                            PromptOutcome::Failed
-                        };
-                        let pending = owner.pending(|| {
-                            StatisticsObservation::PromptCompleted(Box::new(PromptCompleted {
-                                run: id,
-                                started_at: active.started_at,
-                                completed_at,
-                                outcome,
-                                model: active.model.clone(),
-                                effort: active.effort.clone(),
-                                successful_prompt_window,
-                                text_performance,
-                                usage: owner.latest_usage,
-                                cost: owner.latest_cost.clone(),
-                            }))
+                            received: result.is_ok(),
                         });
-                        owner.emit(Event::Completed(completed.clone()));
-                        let sequence = completed.completion_sequence;
-                        owner.last_completed = Some(completed);
-                        if let Some(changes) = &owner.completion_changes {
-                            changes.send_replace(sequence);
-                        }
-                        owner.wake.notify_one();
-                        pending
+                    }
+                    let active = owner.active.take().expect("matched run");
+                    if result.is_ok() && recovery.is_some() && owner.recovery_prompt == recovery {
+                        owner.recovery_prompt = None;
+                    }
+                    if matches!(
+                        active.local_stop,
+                        Some(LocalStop::User | LocalStop::Replacement)
+                    ) {
+                        owner.recovery_prompt = Some((id, result.is_ok()));
+                    }
+                    active.input_lifetime.cancel();
+                    owner.cancel_permissions();
+                    let success = result
+                        .as_ref()
+                        .ok()
+                        .is_some_and(|response| response.stop_reason == StopReason::EndTurn)
+                        && active.local_stop.is_none();
+                    let completed_at = SystemTime::now();
+                    let successful_prompt_window =
+                        active
+                            .prompt_text
+                            .filter(|_| success)
+                            .map(|text| SuccessfulPromptWindow {
+                                started_at: active.started_at,
+                                finished_at: completed_at,
+                                text,
+                            });
+                    let text_performance = success.then(|| active.text_performance()).flatten();
+                    if let (Some(report), Some(performance)) =
+                        (&owner.on_text_performance, text_performance)
+                    {
+                        report(id, performance, active.model.clone(), active.effort.clone());
+                    }
+                    let now = unix_seconds();
+                    if let Some(performance) = text_performance {
+                        owner.latest_text_performance = Some(TimedTextPerformance {
+                            run: id,
+                            performance,
+                            updated_at: now,
+                        });
+                    }
+                    if result.is_ok() {
+                        owner.completed_turns = owner.completed_turns.saturating_add(1);
+                    }
+                    owner.updated_at = Some(now);
+                    let completed = Completed {
+                        run: id,
+                        completion_sequence: owner
+                            .last_completed
+                            .as_ref()
+                            .map_or(1, |last| last.completion_sequence + 1),
+                        result,
+                        local_stop: active.local_stop,
+                        summary: active.summary,
+                        truncated: active.truncated,
+                        text_performance,
+                        successful_prompt_window,
                     };
+                    let outcome = if active.local_stop.is_some() {
+                        PromptOutcome::Cancelled
+                    } else if success {
+                        PromptOutcome::Succeeded
+                    } else if matches!(
+                        completed.result,
+                        Ok(ref response) if response.stop_reason == StopReason::Cancelled
+                    ) {
+                        PromptOutcome::Cancelled
+                    } else {
+                        PromptOutcome::Failed
+                    };
+                    let pending = owner.pending(|| {
+                        StatisticsObservation::PromptCompleted(Box::new(PromptCompleted {
+                            run: id,
+                            started_at: active.started_at,
+                            completed_at,
+                            outcome,
+                            model: active.model.clone(),
+                            effort: active.effort.clone(),
+                            successful_prompt_window,
+                            text_performance,
+                            usage: owner.latest_usage,
+                            cost: owner.latest_cost.clone(),
+                        }))
+                    });
+                    owner.emit(Event::Completed(completed.clone()));
+                    let sequence = completed.completion_sequence;
+                    owner.last_completed = Some(completed);
+                    if let Some(changes) = &owner.completion_changes {
+                        changes.send_replace(sequence);
+                    }
+                    owner.wake.notify_one();
+                    pending
+                };
                 if let Some(pending) = pending {
                     pending.deliver();
                 }
@@ -2925,9 +3157,6 @@ fn start_prompt(
         return Err(error);
     }
     owner.next_run = id.sequence;
-    if let Some(instructions) = prompt_instructions {
-        instructions.sent = true;
-    }
     if matches!(origin, PromptOrigin::Host(_)) {
         // The response callback takes the same owner lock before completing
         // this run, so even a prompt with no updates has an ordered start.
@@ -2948,16 +3177,12 @@ fn start_prompt(
     Ok(id)
 }
 
-fn cancel(connection: &ConnectionTo<Agent>, owner: &mut State, id: RunId) -> Result<(), Error> {
-    owner.ready()?;
-    cancel_owned_run(connection, owner, id)
-}
-
 /// Internal close control remains legal after business admission has been revoked.
 fn cancel_owned_run(
     connection: &ConnectionTo<Agent>,
     owner: &mut State,
     id: RunId,
+    reason: LocalStop,
 ) -> Result<(), Error> {
     let session_id = owner.session_id.clone().ok_or(Error::NotReady)?;
     let active = owner
@@ -2965,10 +3190,15 @@ fn cancel_owned_run(
         .as_mut()
         .filter(|active| active.id == id)
         .ok_or(Error::Stale)?;
-    if !active.cancelling {
-        active.cancelling = true;
+    if active.local_stop.is_none() {
+        active.local_stop = Some(reason);
         active.input_lifetime.cancel();
+        owner.stopping_run = Some(id);
         owner.cancel_permissions();
+        owner.emit(Event::RunStopping {
+            run: id,
+            stopping: true,
+        });
         connection.send_notification(CancelNotification::new(session_id))?;
     }
     Ok(())
@@ -2980,7 +3210,7 @@ fn begin_close(connection: &ConnectionTo<Agent>, owner: &mut State) {
     }
     owner.closing = true;
     if let Some(run) = owner.active.as_ref().map(|run| run.id)
-        && let Err(error) = cancel_owned_run(connection, owner, run)
+        && let Err(error) = cancel_owned_run(connection, owner, run, LocalStop::Closing)
     {
         owner.close_error = Some(error);
     }
@@ -3189,7 +3419,7 @@ fn reject_unready(command: Command) {
             prompt.reject(Error::NotReady);
         }
         Command::Replace(_, replacement, _) => replacement.reject(Error::NotReady),
-        Command::Interrupt(_, reply)
+        Command::Interrupt(_, _, reply)
         | Command::Config(_, _, reply)
         | Command::Mode(_, reply)
         | Command::Permission(_, _, _, reply)
@@ -3319,6 +3549,7 @@ mod tests {
     struct PeerState {
         opens: Vec<&'static str>,
         setups: Vec<(Vec<McpServer>, Option<SystemPrompt>)>,
+        setup_requests: Vec<serde_json::Value>,
         prompt_requests: Vec<PromptRequest>,
         prompts: Vec<Responder<PromptResponse>>,
         config_requests: Vec<SetSessionConfigOptionRequest>,
@@ -3437,6 +3668,7 @@ mod tests {
                 .on_receive_request(async move |request: NewSessionRequest, responder: Responder<NewSessionResponse>, connection: ConnectionTo<Client>| {
                     assert_eq!(request.cwd.to_str(), Some("/workspace/real-business"));
                     peer_lock(&new_state).opens.push("new");
+                    peer_lock(&new_state).setup_requests.push(serde_json::to_value(&request).unwrap());
                     peer_lock(&new_state).setups.push((request.mcp_servers, request.system_prompt));
                     if new_scenario.auth_required { return responder.respond_with_error(RpcError::auth_required()); }
                     connection.send_notification(update("business", text("unbound must not be claimed")))?;
@@ -3447,6 +3679,7 @@ mod tests {
                 .on_receive_request(async move |request: LoadSessionRequest, responder: Responder<LoadSessionResponse>, connection: ConnectionTo<Client>| {
                     assert_eq!(request.session_id.to_string(), "business");
                     peer_lock(&load_state).opens.push("load");
+                    peer_lock(&load_state).setup_requests.push(serde_json::to_value(&request).unwrap());
                     peer_lock(&load_state).setups.push((request.mcp_servers, request.system_prompt));
                     if load_scenario.load_replay {
                         connection.send_notification(update("foreign", text("must not bind")))?;
@@ -3463,6 +3696,7 @@ mod tests {
                 }, agent_client_protocol::on_receive_request!())
                 .on_receive_request(async move |request: ResumeSessionRequest, responder: Responder<ResumeSessionResponse>, _: ConnectionTo<Client>| {
                     peer_lock(&resume_state).opens.push("resume");
+                    peer_lock(&resume_state).setup_requests.push(serde_json::to_value(&request).unwrap());
                     peer_lock(&resume_state).setups.push((request.mcp_servers, request.system_prompt));
                     responder.respond(ResumeSessionResponse::new().config_options(resume_scenario.config.clone())
                         .modes(resume_scenario.modes.clone()))
@@ -3592,7 +3826,7 @@ mod tests {
         async fn event(&mut self) -> Event {
             loop {
                 let event = self.event_including_samples().await;
-                if !matches!(event, Event::TextPerformance(_)) {
+                if !matches!(event, Event::TextPerformance(_) | Event::RunStopping { .. }) {
                     return event;
                 }
             }
@@ -4037,6 +4271,7 @@ mod tests {
                 Open::New,
                 Open::Load("business".into()),
                 Open::Resume("business".into()),
+                Open::Recover("business".into()),
             ] {
                 let calls = Arc::new(AtomicU64::new(0));
                 let callback_calls = calls.clone();
@@ -4061,7 +4296,7 @@ mod tests {
                         })
                     })
                 }));
-                let mut harness = Harness::new(intent, scenario);
+                let mut harness = Harness::new(intent, scenario.clone());
                 harness.ready().await;
                 let expected_instructions = HostInstructionsSnapshot {
                     text: Arc::from("Host instructions\n保持原文"),
@@ -4096,7 +4331,7 @@ mod tests {
                 assert_eq!(
                     admitted.host_instructions,
                     Some(HostInstructionsSnapshot {
-                        sent: true,
+                        sent: system_prompt,
                         ..expected_instructions.clone()
                     })
                 );
@@ -4137,13 +4372,14 @@ mod tests {
                 harness.wait(|peer| peer.prompt_requests.len() == 2).await;
                 {
                     let peer = peer_lock(&harness.state);
-                    for (request, original) in peer
+                    for (index, (request, original)) in peer
                         .prompt_requests
                         .iter()
                         .zip([&source, &replacement_source])
+                        .enumerate()
                     {
                         let mut expected = Vec::new();
-                        if !system_prompt {
+                        if !system_prompt && index == 0 {
                             expected.push(ContentBlock::Text(
                                 TextContent::new("Host instructions\n保持原文").annotations(
                                     Annotations::new().audience(vec![Role::Assistant]),
@@ -4178,10 +4414,453 @@ mod tests {
                     matches!(harness.event().await, Event::Completed(value) if value.run == second)
                 );
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
+                let third = input("third user input");
+                harness.session.submit(third.clone()).await.unwrap();
+                harness.wait(|peer| peer.prompt_requests.len() == 3).await;
+                assert_eq!(peer_lock(&harness.state).prompt_requests[2].prompt, third);
+                harness.complete(StopReason::EndTurn).await;
+                completion_changed(&mut changes).await.unwrap();
                 harness.finish().await;
                 assert!(completion_changed(&mut changes).await.is_err());
+
+                // Opening the same remote session creates a fresh delivery snapshot.
+                let mut reopened = Harness::new(Open::Recover("business".into()), scenario);
+                reopened.ready().await;
+                let source = input("first user input after reopen");
+                reopened.session.submit(source.clone()).await.unwrap();
+                reopened.wait(|peer| peer.prompt_requests.len() == 1).await;
+                let mut expected = Vec::new();
+                if !system_prompt {
+                    expected.push(ContentBlock::Text(
+                        TextContent::new("Host instructions\n保持原文")
+                            .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                    ));
+                }
+                expected.extend(source);
+                assert_eq!(
+                    peer_lock(&reopened.state).prompt_requests[0].prompt,
+                    expected
+                );
+                assert_eq!(calls.load(Ordering::SeqCst), 2);
+                reopened.complete(StopReason::EndTurn).await;
+                reopened.finish().await;
             }
         }
+    }
+
+    fn antigravity_meta(append: serde_json::Value) -> Meta {
+        Meta::from_iter([(
+            "antigravity".into(),
+            serde_json::json!({"systemPrompt": {"append": append}}),
+        )])
+    }
+
+    #[tokio::test]
+    async fn antigravity_append_negotiates_strictly_and_never_stacks_on_reopen() {
+        for meta in [
+            None,
+            Some(Meta::new()),
+            Some(Meta::from_iter([(
+                "antigravity".into(),
+                serde_json::json!(true),
+            )])),
+            Some(Meta::from_iter([(
+                "antigravity".into(),
+                serde_json::json!({"systemPrompt": true}),
+            )])),
+            Some(antigravity_meta(serde_json::Value::Null)),
+            Some(antigravity_meta(serde_json::json!("true"))),
+            Some(antigravity_meta(serde_json::json!(false))),
+            Some(antigravity_meta(serde_json::json!(true))),
+        ] {
+            for standard in [false, true] {
+                for intent in [
+                    Open::New,
+                    Open::Load("business".into()),
+                    Open::Resume("business".into()),
+                    Open::Recover("business".into()),
+                ] {
+                    let private = !standard
+                        && matches!(intent, Open::New)
+                        && meta == Some(antigravity_meta(serde_json::json!(true)));
+                    let mut scenario = fallback_instruction_scenario();
+                    scenario.capabilities.meta = meta.clone();
+                    if standard {
+                        scenario.capabilities.session_capabilities.system_prompt =
+                            Some(SessionSystemPromptCapabilities::new());
+                    }
+                    let mut harness = Harness::new(intent, scenario);
+                    harness.ready().await;
+                    let delivery = if standard {
+                        HostInstructionsDelivery::SystemPromptAppend
+                    } else if private {
+                        HostInstructionsDelivery::AntigravitySystemPromptAppend
+                    } else {
+                        HostInstructionsDelivery::PromptAssistantContext
+                    };
+                    let snapshot = harness.session.host_instructions().unwrap();
+                    assert_eq!(snapshot.delivery, delivery);
+                    assert_eq!(snapshot.sent, standard || private);
+                    {
+                        let peer = peer_lock(&harness.state);
+                        let request = &peer.setup_requests[0];
+                        if standard {
+                            assert_eq!(
+                                request["systemPrompt"],
+                                serde_json::json!({
+                                    "mode": "append",
+                                    "content": [{"type": "text", "text": "Host instructions"}]
+                                })
+                            );
+                        } else {
+                            assert!(request.get("systemPrompt").is_none(), "{request}");
+                        }
+                        if private {
+                            assert_eq!(
+                                request["_meta"],
+                                serde_json::json!({
+                                    "antigravity": {"systemPrompt": {"append": "Host instructions"}}
+                                })
+                            );
+                        } else {
+                            assert!(request.get("_meta").is_none(), "{request}");
+                        }
+                    }
+                    let mut changes = harness.session.completion_changes();
+                    for (index, text) in ["first", "second"].into_iter().enumerate() {
+                        harness.session.submit(input(text)).await.unwrap();
+                        harness
+                            .wait(|peer| peer.prompt_requests.len() == index + 1)
+                            .await;
+                        {
+                            let peer = peer_lock(&harness.state);
+                            let request = &peer.prompt_requests[index];
+                            let expected = if index == 0 && !standard && !private {
+                                fallback_prompt(text)
+                            } else {
+                                input(text)
+                            };
+                            assert_eq!(request.prompt, expected);
+                            assert!(request.meta.is_none());
+                        }
+                        harness.complete(StopReason::EndTurn).await;
+                        completion_changed(&mut changes).await.unwrap();
+                        assert!(harness.session.host_instructions().unwrap().sent);
+                    }
+                    harness.finish().await;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn host_instructions_retry_rpc_errors_but_accept_every_business_stop_reason() {
+        for reason in [
+            StopReason::EndTurn,
+            StopReason::MaxTokens,
+            StopReason::Refusal,
+            StopReason::Cancelled,
+        ] {
+            let mut harness = Harness::new(Open::New, fallback_instruction_scenario());
+            harness.ready().await;
+            let mut changes = harness.session.completion_changes();
+            harness.session.submit(input("rejected")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+            assert!(!harness.session.host_instructions().unwrap().sent);
+            assert!(matches!(
+                harness.session.submit(input("busy")).await,
+                Err(Error::Busy)
+            ));
+            let failure = RpcError::internal_error().data("peer rejected prompt");
+            harness
+                .control
+                .send(PeerCommand::FailPrompt(failure.clone()))
+                .await
+                .unwrap();
+            completion_changed(&mut changes).await.unwrap();
+            let snapshot = harness.session.snapshot().await.unwrap();
+            assert!(
+                matches!(snapshot.last_completed.unwrap().result, Err(error) if error == failure)
+            );
+            assert!(!snapshot.host_instructions.unwrap().sent);
+
+            harness.session.submit(input("retry")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+            {
+                let peer = peer_lock(&harness.state);
+                for (request, user) in peer.prompt_requests.iter().zip(["rejected", "retry"]) {
+                    assert_eq!(request.prompt, fallback_prompt(user));
+                }
+            }
+            harness.complete(reason).await;
+            completion_changed(&mut changes).await.unwrap();
+            assert!(harness.session.host_instructions().unwrap().sent);
+            harness
+                .session
+                .submit(input("after confirmation"))
+                .await
+                .unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 3).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[2].prompt,
+                input("after confirmation")
+            );
+            harness.complete(StopReason::EndTurn).await;
+            harness.finish().await;
+        }
+    }
+
+    fn fallback_instruction_scenario() -> Scenario {
+        Scenario {
+            prepare: Some(Arc::new(|_| {
+                Box::pin(async {
+                    Ok(OpenSetup {
+                        instructions: Some("Host instructions".into()),
+                        ..OpenSetup::default()
+                    })
+                })
+            })),
+            ..Scenario::default()
+        }
+    }
+
+    async fn observe_compaction(harness: &mut Harness, notification_update: SessionUpdate) {
+        harness
+            .updates(vec![update("business", notification_update.clone())])
+            .await;
+        loop {
+            if let Event::Update(notification, _) = harness.event().await
+                && notification.update == notification_update
+            {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_compaction_resends_instructions_next_turn_once_even_during_a_prompt() {
+        for delivery in ["prompt", "standard", "antigravity"] {
+            let mut scenario = fallback_instruction_scenario();
+            if delivery == "standard" {
+                scenario.capabilities.session_capabilities.system_prompt =
+                    Some(SessionSystemPromptCapabilities::new());
+            } else if delivery == "antigravity" {
+                scenario.capabilities.meta = Some(antigravity_meta(serde_json::json!(true)));
+            }
+            let mut harness = Harness::new(Open::New, scenario);
+            harness.ready().await;
+            let mut changes = harness.session.completion_changes();
+            harness.session.submit(input("first")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+            harness.complete(StopReason::EndTurn).await;
+            completion_changed(&mut changes).await.unwrap();
+
+            for status in [
+                CompactionStatus::InProgress,
+                CompactionStatus::Failed,
+                CompactionStatus::Cancelled,
+            ] {
+                observe_compaction(
+                    &mut harness,
+                    SessionUpdate::CompactionUpdate(CompactionUpdate::new("compact-1", status)),
+                )
+                .await;
+                assert!(harness.session.host_instructions().unwrap().sent);
+            }
+            observe_compaction(
+                &mut harness,
+                SessionUpdate::CompactionSummaryChunk(CompactionSummaryChunk::new(
+                    "compact-1",
+                    ContentBlock::from("summary"),
+                )),
+            )
+            .await;
+            assert!(harness.session.host_instructions().unwrap().sent);
+            let completed = |id| {
+                SessionUpdate::CompactionUpdate(CompactionUpdate::new(
+                    id,
+                    CompactionStatus::Completed,
+                ))
+            };
+            observe_compaction(&mut harness, completed("compact-1")).await;
+            assert!(!harness.session.host_instructions().unwrap().sent);
+            harness.session.submit(input("second")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[1].prompt,
+                fallback_prompt("second")
+            );
+
+            // This reset must survive the response to the already dispatched prompt.
+            observe_compaction(&mut harness, completed("compact-2")).await;
+            assert_eq!(peer_lock(&harness.state).prompt_requests.len(), 2);
+            harness.complete(StopReason::Cancelled).await;
+            completion_changed(&mut changes).await.unwrap();
+            assert!(!harness.session.host_instructions().unwrap().sent);
+            harness.session.submit(input("third")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 3).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[2].prompt,
+                fallback_prompt("third")
+            );
+            harness.complete(StopReason::EndTurn).await;
+            completion_changed(&mut changes).await.unwrap();
+            observe_compaction(&mut harness, completed("compact-2")).await;
+            assert!(harness.session.host_instructions().unwrap().sent);
+            harness.session.submit(input("fourth")).await.unwrap();
+            harness.wait(|peer| peer.prompt_requests.len() == 4).await;
+            assert_eq!(
+                peer_lock(&harness.state).prompt_requests[3].prompt,
+                input("fourth")
+            );
+            harness.complete(StopReason::EndTurn).await;
+            harness.finish().await;
+        }
+    }
+
+    fn fallback_prompt(user: &str) -> Vec<ContentBlock> {
+        vec![
+            ContentBlock::Text(
+                TextContent::new("Host instructions")
+                    .annotations(Annotations::new().audience(vec![Role::Assistant])),
+            ),
+            ContentBlock::Text(TextContent::new(user)),
+        ]
+    }
+
+    #[tokio::test]
+    async fn host_instructions_remain_pending_after_transport_loss_and_recover_on_reopen() {
+        let mut harness = Harness::new(Open::New, fallback_instruction_scenario());
+        harness.ready().await;
+        let session = harness.session.clone();
+        session.submit(input("response lost")).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            fallback_prompt("response lost")
+        );
+        harness.control.send(PeerCommand::Eof).await.unwrap();
+        harness.join().await;
+        let snapshot = session.snapshot().await.unwrap();
+        assert!(snapshot.last_completed.unwrap().result.is_err());
+        assert!(!snapshot.host_instructions.unwrap().sent);
+
+        let mut reopened = Harness::new(
+            Open::Recover("business".into()),
+            fallback_instruction_scenario(),
+        );
+        reopened.ready().await;
+        reopened
+            .session
+            .submit(input("after transport loss"))
+            .await
+            .unwrap();
+        reopened.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&reopened.state).prompt_requests[0].prompt,
+            fallback_prompt("after transport loss")
+        );
+        reopened.complete(StopReason::EndTurn).await;
+        reopened.finish().await;
+    }
+
+    #[tokio::test]
+    async fn host_instructions_retry_after_real_sdk_publication_failure() {
+        // Keep the SDK close callback open: its consumer queue still accepts
+        // callbacks, but EOF makes RequestPublication reject the outgoing request.
+        let (closing, closed) = oneshot::channel();
+        let release = Arc::new(Notify::new());
+        let gate = release.clone();
+        let sdk = tokio::spawn(async move {
+            Client
+                .v1()
+                .on_close(async move |connection| {
+                    closing.send(connection).unwrap();
+                    gate.notified().await;
+                    Ok(())
+                })
+                .connect_to(ByteStreams::new(
+                    tokio::io::sink().compat_write(),
+                    tokio::io::empty().compat(),
+                ))
+                .await
+        });
+        let closing = tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .unwrap()
+            .unwrap();
+        let deliveries = Arc::new(Mutex::new(Vec::new()));
+        let delivered = deliveries.clone();
+        let mut scenario = fallback_instruction_scenario();
+        scenario.prepare = Some(Arc::new(move |_| {
+            let delivered = delivered.clone();
+            Box::pin(async move {
+                Ok(OpenSetup {
+                    instructions: Some("Host instructions".into()),
+                    on_host_context: Some(Box::new(move |event| {
+                        if let HostContextEvent::Responded { received, .. } = event {
+                            delivered.lock().unwrap().push(received);
+                        }
+                    })),
+                    ..OpenSetup::default()
+                })
+            })
+        }));
+        let mut harness = Harness::new(Open::New, scenario);
+        harness.ready().await;
+        let mut changes = harness.session.completion_changes();
+        // Inject only the failing transport handle at the real session/SDK
+        // boundary; the original owner and its subsequent public submit stay live.
+        {
+            let mut owner = lock(&harness.session.state);
+            start_prompt(
+                &closing,
+                &harness.session.state,
+                &mut owner,
+                PromptContent {
+                    user: input("not enqueued"),
+                    host: input("unpublished host state"),
+                    client_input_id: None,
+                },
+                PromptOrigin::User(None),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        }
+        completion_changed(&mut changes).await.unwrap();
+        let snapshot = harness.session.snapshot().await.unwrap();
+        assert!(snapshot.ready);
+        assert!(
+            matches!(snapshot.last_completed.unwrap().result, Err(error) if agent_client_protocol::is_incoming_transport_closed(&error))
+        );
+        assert!(!snapshot.host_instructions.unwrap().sent);
+        assert!(peer_lock(&harness.state).prompt_requests.is_empty());
+        assert_eq!(
+            *deliveries.lock().unwrap(),
+            [false],
+            "SDK publication failure must not confirm business-owned context"
+        );
+        harness
+            .session
+            .submit(input("retry after enqueue failure"))
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            fallback_prompt("retry after enqueue failure")
+        );
+        harness.complete(StopReason::EndTurn).await;
+        completion_changed(&mut changes).await.unwrap();
+        assert!(harness.session.host_instructions().unwrap().sent);
+        assert_eq!(*deliveries.lock().unwrap(), [false, true]);
+        harness.finish().await;
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), sdk)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
@@ -4639,6 +5318,12 @@ mod tests {
                 .unwrap()
                 .to_untyped_message()
                 .unwrap();
+            assert!(
+                initialize.params["clientCapabilities"]["session"]["compaction"]
+                    .as_object()
+                    .unwrap()
+                    .is_empty()
+            );
             assert!(
                 initialize.params["clientCapabilities"]["session"]["configOptions"]["boolean"]
                     .as_object()
@@ -5890,7 +6575,19 @@ mod tests {
             .await;
         assert!(matches!(harness.event().await, Event::Update(..)));
         harness.complete(StopReason::Cancelled).await;
-        assert!(matches!(harness.event().await, Event::Completed(_)));
+        let stopped = match harness.event().await {
+            Event::Completed(completed) => completed,
+            event => panic!("{event:?}"),
+        };
+        assert_eq!(stopped.run, first);
+        assert_eq!(stopped.local_stop, Some(LocalStop::Replacement));
+        assert!(
+            matches!(stopped.result, Ok(response) if response.stop_reason == StopReason::Cancelled)
+        );
+        assert!(
+            stopped.successful_prompt_window.is_none(),
+            "the observed tail is not a successful reply"
+        );
         assert!(matches!(
             harness
                 .session
@@ -5928,10 +6625,21 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(
-            peer_lock(&harness.state).prompt_requests[1].prompt,
-            input("replacement")
-        );
+        {
+            let peer = peer_lock(&harness.state);
+            let prompt = &peer.prompt_requests[1].prompt;
+            assert!(
+                matches!(
+                    prompt.first(),
+                    Some(ContentBlock::Text(fact))
+                        if fact.annotations.as_ref().and_then(|a| a.audience.as_deref())
+                            == Some(&[Role::Assistant])
+                        && fact.text == "The previous prompt was stopped locally. Keep confirmed results and verify any interrupted tool effects before repeating them."
+                ),
+                "the stopped predecessor supplies exactly one assistant-only recovery fact before user input: {prompt:?}"
+            );
+            assert_eq!(&prompt[1..], input("replacement").as_slice());
+        }
         let exit = harness.finish().await;
         assert_eq!(exit.last_completed.unwrap().run, second);
     }
@@ -6032,6 +6740,72 @@ mod tests {
             input("retry")
         );
         harness.complete(StopReason::EndTurn).await;
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn second_stop_revokes_only_the_queued_replacement_after_peer_completion() {
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        harness.ready().await;
+        let session = harness.session.clone();
+        let first = session.submit(input("first")).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        let cleanup_started = CancellationToken::new();
+        let release_cleanup = CancellationToken::new();
+        let replace = {
+            let session = session.clone();
+            let cleanup_started = cleanup_started.clone();
+            let release_cleanup = release_cleanup.clone();
+            tokio::spawn(async move {
+                session
+                    .replace_with_admission(
+                        first,
+                        input("revoked"),
+                        Vec::new(),
+                        ReplaceOptions {
+                            cancel_cleanup: Some(Box::pin(async move {
+                                cleanup_started.cancel();
+                                release_cleanup.cancelled().await;
+                                Ok(())
+                            })),
+                            ..ReplaceOptions::default()
+                        },
+                        |_| panic!("revoked replacement reached the peer"),
+                    )
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), cleanup_started.cancelled())
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.cancels == 1).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(done)
+            if done.run == first
+                && done.local_stop == Some(LocalStop::Replacement)
+                && done.result.as_ref().is_ok_and(|result| result.stop_reason == StopReason::EndTurn)));
+        let settling = session.snapshot().await.unwrap();
+        assert!(settling.active_run.is_none());
+        assert_eq!(settling.stopping_run, Some(first));
+        session.interrupt(first).await.unwrap();
+        assert!(matches!(replace.await.unwrap(), Err(Error::Cancelled)));
+        assert!(matches!(
+            session.submit(input("too early")).await,
+            Err(Error::Busy)
+        ));
+        release_cleanup.cancel();
+        let mut activity = session.activity_changes();
+        tokio::time::timeout(Duration::from_secs(5), activity.wait_for(Option::is_none))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(peer_lock(&harness.state).prompt_requests.len(), 1);
+        let next = session.submit(input("next")).await.unwrap();
+        assert!(matches!(session.interrupt(first).await, Err(Error::Stale)));
+        harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(done) if done.run == next));
+        assert_eq!(peer_lock(&harness.state).cancels, 1);
         harness.finish().await;
     }
 
@@ -8024,7 +8798,20 @@ mod tests {
     async fn cancellation_wins_against_a_queued_user_prompt_and_loses_after_send() {
         use std::{future::Future, task::Poll};
 
-        let mut harness = Harness::new(Open::New, Scenario::default());
+        let mut harness = Harness::new(
+            Open::New,
+            Scenario {
+                prepare: Some(Arc::new(|_| {
+                    Box::pin(async {
+                        Ok(OpenSetup {
+                            instructions: Some("Host instructions".into()),
+                            ..OpenSetup::default()
+                        })
+                    })
+                })),
+                ..Scenario::default()
+            },
+        );
         harness.ready().await;
         let admission = UserPromptAdmission::new(CancellationToken::new());
         let session = harness.session.clone();
@@ -8044,6 +8831,8 @@ mod tests {
         })
         .await;
         assert!(matches!(queued.await, Err(Error::Cancelled)));
+        assert!(!session.host_instructions().unwrap().sent);
+        assert!(peer_lock(&harness.state).prompt_requests.is_empty());
 
         let admission = UserPromptAdmission::new(CancellationToken::new());
         let (admitted, callback) = oneshot::channel();
@@ -8065,7 +8854,13 @@ mod tests {
         harness.wait(|peer| !peer.prompt_requests.is_empty()).await;
         assert_eq!(
             peer_lock(&harness.state).prompt_requests[0].prompt,
-            input("sent")
+            vec![
+                ContentBlock::Text(
+                    TextContent::new("Host instructions")
+                        .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                ),
+                input("sent").remove(0),
+            ]
         );
         assert_eq!(
             entry_page(&mut harness.observer).await,
@@ -8076,6 +8871,58 @@ mod tests {
                 client_input_id: Some(Arc::from("sent-id")),
                 chunks: vec![chunk("sent")],
             }]
+        );
+        harness.complete(StopReason::EndTurn).await;
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn host_prompt_before_user_input_preserves_pending_host_instructions() {
+        let mut harness = Harness::new(
+            Open::New,
+            Scenario {
+                prepare: Some(Arc::new(|_| {
+                    Box::pin(async {
+                        Ok(OpenSetup {
+                            instructions: Some("Host instructions".into()),
+                            ..OpenSetup::default()
+                        })
+                    })
+                })),
+                ..Scenario::default()
+            },
+        );
+        harness.ready().await;
+        let mut changes = harness.session.completion_changes();
+        let reminder = input("Host reminder");
+        harness
+            .session
+            .submit_host_prompt(reminder.clone(), &CancellationToken::new())
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            reminder
+        );
+        assert!(!harness.session.host_instructions().unwrap().sent);
+        harness.complete(StopReason::EndTurn).await;
+        completion_changed(&mut changes).await.unwrap();
+        harness
+            .session
+            .submit(input("First user input"))
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[1].prompt,
+            vec![
+                ContentBlock::Text(
+                    TextContent::new("Host instructions")
+                        .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                ),
+                ContentBlock::Text(TextContent::new("First user input")),
+            ]
         );
         harness.complete(StopReason::EndTurn).await;
         harness.finish().await;
@@ -8591,7 +9438,7 @@ mod tests {
             waiting_for_host_input: false,
             summary: String::new(),
             truncated: false,
-            cancelling: false,
+            local_stop: None,
             started: tokio::time::Instant::now(),
             started_at: SystemTime::now(),
             prompt_text: None,

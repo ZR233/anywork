@@ -150,6 +150,8 @@ TariffSource _source(frb.BridgeTariffSource v) => TariffSource(
   verifiedAt: v.verifiedAt.toInt(),
   serviceTier: v.serviceTier,
   version: v.version,
+  effectiveFrom: v.effectiveFrom?.toInt(),
+  effectiveUntil: v.effectiveUntil?.toInt(),
 );
 TokenPriceTier _tier(frb.BridgeTokenPriceTier v) => TokenPriceTier(
   serviceTier: v.serviceTier,
@@ -166,6 +168,10 @@ WeeklyPriceAdjustment? _weekly(frb.BridgeWeeklyPriceAdjustment? v) => v == null
     ? null
     : WeeklyPriceAdjustment(
         utcOffsetMinutes: v.utcOffsetMinutes,
+        timeZone: v.timeZone,
+        excludedDates: List.unmodifiable(v.excludedDates),
+        effectiveFrom: v.effectiveFrom?.toInt(),
+        effectiveUntil: v.effectiveUntil?.toInt(),
         weekdays: v.weekdays,
         windows: [
           for (final w in v.windows)
@@ -251,6 +257,12 @@ frb.BridgeAccountTariffDefinition _definition(AccountTariffDefinition v) {
       verifiedAt: PlatformInt64Util.from(source.verifiedAt),
       serviceTier: source.serviceTier,
       version: source.version,
+      effectiveFrom: source.effectiveFrom == null
+          ? null
+          : PlatformInt64Util.from(source.effectiveFrom!),
+      effectiveUntil: source.effectiveUntil == null
+          ? null
+          : PlatformInt64Util.from(source.effectiveUntil!),
     ),
     pricing: switch (pricing.kind) {
       ModelPricingKind.unknown => const frb.BridgeTariffRates.unknown(),
@@ -277,6 +289,14 @@ frb.BridgeAccountTariffDefinition _definition(AccountTariffDefinition v) {
         weeklyAdjustment: switch (pricing.weeklyAdjustment) {
           final w? => frb.BridgeWeeklyPriceAdjustment(
             utcOffsetMinutes: w.utcOffsetMinutes,
+            timeZone: w.timeZone,
+            excludedDates: w.excludedDates,
+            effectiveFrom: w.effectiveFrom == null
+                ? null
+                : PlatformInt64Util.from(w.effectiveFrom!),
+            effectiveUntil: w.effectiveUntil == null
+                ? null
+                : PlatformInt64Util.from(w.effectiveUntil!),
             weekdays: Uint8List.fromList(w.weekdays),
             windows: [
               for (final d in w.windows)

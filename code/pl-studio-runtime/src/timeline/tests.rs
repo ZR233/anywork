@@ -503,7 +503,7 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     let reader = HistoryStore::open_reader(&db_path, "thread-1", HistoryLimits::default()).await?;
     let feed = open_test_feed("thread-1", reader, Some(bus.clone()), meta, 64).await?;
 
-    // Drain initial Reset + LiveStatus(Idle) + SessionMeta.
+    // Drain initial Reset + SessionMeta + LiveStatus(Idle).
     let reset = feed.next_event().await.unwrap();
     assert!(matches!(
         reset,
@@ -972,7 +972,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     )
     .await?;
 
-    // Drain initial Reset + LiveStatus + SessionMeta on both feeds.
+    // Drain initial Reset + SessionMeta + LiveStatus on both feeds.
     for f in [&feed1, &feed2] {
         for _ in 0..3 {
             let _ = f.next_event().await.unwrap();
@@ -1276,8 +1276,8 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     };
     assert_eq!(items.len(), 1);
     let older_cursor = older_cursor.expect("cold cut must have an older page");
-    let _ = feed.next_event().await.unwrap(); // initial Idle LiveStatus
     let _ = feed.next_event().await.unwrap(); // initial SessionMeta
+    let _ = feed.next_event().await.unwrap(); // initial Idle LiveStatus
 
     // Now start a live bus, admit an early commit BEFORE sending bus on watch (testing catchup!),
     // then attach it and emit a live streaming event.
@@ -1907,7 +1907,7 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
         if items.is_empty() && reasoning_preview.is_none()
     ));
 
-    // Stopping latches until RunActivity(None) arrives.
+    // Stopping latches until ExecutionEnded arrives.
     let stopping = layer
         .on_live_event(&CoreLiveEvent::RunActivity {
             execution: Some(ActiveExecution {
@@ -1934,9 +1934,11 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
         LiveStatusPhase::Stopping { .. }
     ));
 
-    // RunActivity(None) resets Stopping -> Idle.
+    // ExecutionEnded resets Stopping -> Idle.
     let idle = layer
-        .on_live_event(&CoreLiveEvent::RunActivity { execution: None })
+        .on_live_event(&CoreLiveEvent::ExecutionEnded {
+            execution_id: "exec-1".into(),
+        })
         .unwrap();
     assert!(matches!(idle.phase, LiveStatusPhase::Idle));
 
@@ -1944,45 +1946,65 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
 }
 
 #[test]
-fn live_status_resets_streaming_text_to_working_on_step_preempted() {
+fn old_execution_settlement_cannot_clear_or_reopen_the_new_status() {
+    use any_agent::thread::{ActiveExecution, ExecutionPhase};
     let layer = LiveStatusDataLayer::new();
+    let activity = |id: &str, phase| CoreLiveEvent::RunActivity {
+        execution: Some(ActiveExecution {
+            id: id.into(),
+            phase,
+            turn_id: Some(format!("turn-{id}")),
+        }),
+    };
+    layer
+        .on_live_event(&activity("a", ExecutionPhase::Stopping))
+        .unwrap();
+    let end = CoreLiveEvent::ExecutionEnded {
+        execution_id: "a".into(),
+    };
     assert!(
         layer
-            .on_live_event(&CoreLiveEvent::ReasoningDelta {
-                attempt_id: "att-1".into(),
-                item_id: "reason-1".into(),
-                generation: 0,
-                text: "old reasoning summary".into(),
-                replace: false,
-                is_summary: true,
-            })
-            .is_some()
-    );
-    assert!(
-        layer
-            .on_live_event(&CoreLiveEvent::TextStreamStarted {
-                attempt_id: "att-1".into(),
-                item_id: "item-1".into(),
-                generation: 0,
-            })
-            .is_some()
-    );
-    assert!(
-        layer
-            .on_live_event(&CoreLiveEvent::TextStreamDelta {
-                attempt_id: "att-1".into(),
-                item_id: "item-1".into(),
-                generation: 0,
-                text: "partial delta".into(),
-                replace: false,
-            })
+            .on_live_event(&CoreLiveEvent::RunActivity { execution: None })
             .is_none()
     );
+    assert!(matches!(
+        layer.on_live_event(&end).unwrap().phase,
+        LiveStatusPhase::Idle
+    ));
+    layer
+        .on_live_event(&activity("b", ExecutionPhase::Running))
+        .unwrap();
+    let mut receipt = HistoryEvent::new(
+        "a:receipt",
+        HistoryEventKind::TurnReceiptRecorded,
+        HistoryTimelineRole::Boundary,
+        2_000,
+    );
+    receipt.turn_id = Some("turn-a".into());
+    assert!(layer.on_history_record(&receipt.to_record()).is_none());
+    assert!(layer.on_live_event(&end).is_none());
+    assert!(
+        layer
+            .on_live_event(&activity("a", ExecutionPhase::Stopping))
+            .is_none()
+    );
+    assert!(matches!(
+        layer.snapshot().phase,
+        LiveStatusPhase::Working { .. }
+    ));
+}
 
-    let mut record = crate::protocol::history::HistoryEventRecord {
+#[test]
+fn legacy_hidden_preemption_remains_readable_without_changing_live_phase() {
+    let layer = LiveStatusDataLayer::new();
+    let kind: HistoryEventKind = serde_json::from_str(r#""step_preempted""#).unwrap();
+    assert_eq!(kind, HistoryEventKind::Other("step_preempted".into()));
+    assert_eq!(serde_json::to_string(&kind).unwrap(), r#""step_preempted""#);
+    let payload = r#"{ "phase":"tools", "attemptId":"att-1", "source":"legacy" }"#;
+    let record = crate::protocol::history::HistoryEventRecord {
         seq: 1,
         event_id: "step-preempted:1".into(),
-        kind: HistoryEventKind::StepPreempted,
+        kind,
         timeline_role: HistoryTimelineRole::Hidden,
         occurred_at: Some(2_000),
         recorded_at: 2_000,
@@ -1998,44 +2020,19 @@ fn live_status_resets_streaming_text_to_working_on_step_preempted() {
         row_scope: None,
         row_key: None,
         payload_schema: "anywork.business/1".into(),
-        payload_json: "{}".into(),
+        payload_json: payload.into(),
     };
-    let snapshot = layer
-        .on_history_record(&record)
-        .expect("StepPreempted should immediately transition StreamingText -> Working");
-    assert!(matches!(
-        &snapshot.phase,
-        LiveStatusPhase::Working {
-            items,
-            reasoning_preview: None,
-            ..
-        } if items.is_empty()
-    ));
-    assert!(
-        layer.flush_coalesced().is_none(),
-        "stale buffered stream_text must not re-emit StreamingText after preemption"
+    let encoded = serde_json::to_string(&record).unwrap();
+    let decoded: crate::protocol::history::HistoryEventRecord =
+        serde_json::from_str(&encoded).unwrap();
+    assert_eq!(
+        decoded.kind,
+        HistoryEventKind::Other("step_preempted".into())
     );
-
-    let stopping = layer
-        .on_live_event(&CoreLiveEvent::RunActivity {
-            execution: Some(any_agent::thread::ActiveExecution {
-                id: "exec-1".into(),
-                phase: any_agent::thread::ExecutionPhase::Stopping,
-                turn_id: Some("turn-1".into()),
-            }),
-        })
-        .expect("RunActivity(Stopping) should latch Stopping");
-    assert!(matches!(stopping.phase, LiveStatusPhase::Stopping { .. }));
-    assert!(
-        layer.on_history_record(&record).is_none(),
-        "StepPreempted must be ignored while Stopping is latched"
-    );
-
-    record.kind = HistoryEventKind::TurnEnded;
-    let idle = layer
-        .on_history_record(&record)
-        .expect("TurnEnded should transition Stopping -> Idle");
-    assert!(matches!(idle.phase, LiveStatusPhase::Idle));
+    assert_eq!(decoded.timeline_role, HistoryTimelineRole::Hidden);
+    assert_eq!(decoded.payload_json, payload);
+    assert!(layer.on_history_record(&decoded).is_none());
+    assert!(matches!(layer.snapshot().phase, LiveStatusPhase::Idle));
 }
 
 #[test]
@@ -2347,7 +2344,9 @@ fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> R
         other => panic!("expected Working, got {other:?}"),
     }
 
-    let ended = CoreLiveEvent::RunActivity { execution: None };
+    let ended = CoreLiveEvent::ExecutionEnded {
+        execution_id: "exec-1".into(),
+    };
     let late_progress = CoreLiveEvent::ToolProgress {
         task_id: "task-sed".into(),
         call_id: "call-sed".into(),
@@ -3481,4 +3480,226 @@ async fn work_member_pages_scale_without_a_group_cache() -> Result<()> {
     reader.close().await;
     store.close().await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_live() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("connection-pairing.sqlite");
+    let store = HistoryStore::open(&path, "thread", HistoryLimits::default()).await?;
+
+    let make_conn = |event_id: &str,
+                     entity_id: &str,
+                     kind: HistoryEventKind,
+                     occurred_at: i64,
+                     data: serde_json::Value|
+     -> Result<HistoryEvent> {
+        let mut ev = HistoryEvent::new(event_id, kind, HistoryTimelineRole::Boundary, occurred_at);
+        ev.occurred_at = Some(occurred_at);
+        crate::studio::runtime::chat_item::build_connection_event(
+            &mut ev,
+            entity_id.to_owned(),
+            data,
+        )?;
+        Ok(ev)
+    };
+
+    // Incident 1: adjacent same entity_id disconnect -> reconnect (cold-load paired).
+    let d1 = make_conn(
+        "conn-d1",
+        "conn:model:run1:att1:1",
+        HistoryEventKind::ConnectionDisconnected,
+        1_000,
+        serde_json::json!({
+            "state": "disconnected",
+            "scope": "model",
+            "transport": "ws",
+            "attempt": 1,
+            "maxAttempts": 5,
+            "recoverable": true,
+            "reasonKind": "connectionLimitReached",
+            "reason": "limit reached"
+        }),
+    )?;
+    let r1 = make_conn(
+        "conn-r1",
+        "conn:model:run1:att1:1",
+        HistoryEventKind::ConnectionReconnected,
+        3_200,
+        serde_json::json!({
+            "state": "reconnected",
+            "scope": "model",
+            "transport": "ws",
+            "fallbackTransport": "http",
+            "attempt": 2,
+            "maxAttempts": 5,
+            "recoverable": true,
+            "durationMs": 2_200
+        }),
+    )?;
+    // Incident 2: unclosed disconnect left open at end of cold load, closed live afterwards.
+    let d2 = make_conn(
+        "conn-d2",
+        "conn:ssh:obs:1",
+        HistoryEventKind::ConnectionDisconnected,
+        5_000,
+        serde_json::json!({
+            "state": "disconnected",
+            "scope": "ssh",
+            "transport": "ssh",
+            "target": "dev-box",
+            "recoverable": true,
+            "reasonKind": "sshDisconnected"
+        }),
+    )?;
+    store.accept_batch(&[d1, r1, d2]).await?;
+
+    let reader = store.reader();
+    let mut layer = super::TimelineDataLayer::new();
+    let initial = layer.load_initial_page(&reader, 64).await?;
+    let TimelinePatch::Reset { items, .. } = initial else {
+        panic!("expected Reset patch");
+    };
+    assert_eq!(items.len(), 2, "paired incident 1 + open disconnect 2");
+    assert!(matches!(
+        &items[0],
+        TimelineItem::ConnectionNotice {
+            incident_resolved: true,
+            state,
+            fallback_transport: Some(fb),
+            attempt: 2,
+            disconnect_attempt: Some(1),
+            reason_kind: Some(rk),
+            reason: Some(reason),
+            duration_ms: Some(2_200),
+            disconnected_at_ms: Some(1_000),
+            reconnected_at_ms: Some(3_200),
+            ..
+        } if state == "reconnected"
+            && fb == "http"
+            && rk == "connectionLimitReached"
+            && reason == "limit reached"
+    ));
+
+    // Live adjacent matching reconnect emits TimelinePatch::Update on the open disconnect row.
+    let mut r2 = make_conn(
+        "conn-r2",
+        "conn:ssh:obs:1",
+        HistoryEventKind::ConnectionReconnected,
+        6_500,
+        serde_json::json!({
+            "state": "reconnected",
+            "scope": "ssh",
+            "transport": "ssh",
+            "target": "dev-box",
+            "durationMs": 1_500
+        }),
+    )?;
+    let r2_seq = store.accept_batch(&[r2.clone()]).await?[0];
+    r2.seq = r2_seq;
+    let out = layer.on_history_record(&r2.to_record(), None, None);
+    assert_eq!(out.len(), 1);
+    assert!(matches!(
+        &out[0],
+        super::models::ConversationEvent::Timeline(TimelinePatch::Update {
+            item: TimelineItem::ConnectionNotice {
+                id,
+                incident_resolved: true,
+                state,
+                target: Some(target),
+                reason_kind: Some(rk),
+                duration_ms: Some(1_500),
+                ..
+            }
+        }) if id == items[1].id()
+            && state == "reconnected"
+            && target == "dev-box"
+            && rk == "sshDisconnected"
+    ));
+
+    // Different entity_id does not pair even if adjacent.
+    let mut d3 = make_conn(
+        "conn-d3",
+        "conn:model:run1:att2:1",
+        HistoryEventKind::ConnectionDisconnected,
+        7_000,
+        serde_json::json!({
+            "state": "disconnected",
+            "scope": "model",
+            "transport": "ws",
+            "recoverable": true
+        }),
+    )?;
+    let mut r3_other = make_conn(
+        "conn-r3",
+        "conn:model:run1:att2:2",
+        HistoryEventKind::ConnectionReconnected,
+        8_000,
+        serde_json::json!({
+            "state": "reconnected",
+            "scope": "model",
+            "transport": "ws"
+        }),
+    )?;
+    let seqs = store.accept_batch(&[d3.clone(), r3_other.clone()]).await?;
+    d3.seq = seqs[0];
+    r3_other.seq = seqs[1];
+    let ev_d3 = layer.on_history_record(&d3.to_record(), None, None);
+    let ev_r3 = layer.on_history_record(&r3_other.to_record(), None, None);
+    assert!(matches!(
+        ev_d3.as_slice(),
+        [super::models::ConversationEvent::Timeline(
+            TimelinePatch::Append { .. }
+        )]
+    ));
+    assert!(matches!(
+        ev_r3.as_slice(),
+        [super::models::ConversationEvent::Timeline(
+            TimelinePatch::Append { .. }
+        )]
+    ));
+
+    reader.close().await;
+    store.close().await?;
+    Ok(())
+}
+
+#[test]
+fn live_status_projects_typed_model_recovery_metadata() {
+    let layer = super::live_status_layer::LiveStatusDataLayer::new();
+    let status = any_agent::model::ModelRecoveryStatus {
+        phase: any_agent::model::ModelRecoveryPhase::Repairing,
+        retry: 2,
+        max_retries: 5,
+        message: Some("websocket connection limit reached".into()),
+        transport: Some("ws".into()),
+        fallback_transport: Some("http".into()),
+        reason_kind: Some(any_agent::model::ModelConnectionReasonKind::ConnectionLimitReached),
+        started_at_ms: Some(1_700_000_000_000),
+        retry_after_ms: Some(1_200),
+    };
+    let snap = layer
+        .on_live_event(&CoreLiveEvent::ModelRecovery {
+            attempt_id: "att-1".into(),
+            status,
+        })
+        .expect("reconnecting snapshot");
+    assert!(matches!(
+        snap.phase,
+        LiveStatusPhase::Reconnecting {
+            ref attempt_id,
+            ref message,
+            retry_after_ms: Some(1_200),
+            attempt: 2,
+            max_attempts: 5,
+            transport: Some(ref tr),
+            fallback_transport: Some(ref fb),
+            reason_kind: Some(ref rk),
+            started_at_ms: Some(1_700_000_000_000),
+        } if attempt_id == "att-1"
+            && message == "websocket connection limit reached"
+            && tr == "ws"
+            && fb == "http"
+            && rk == "connectionLimitReached"
+    ));
 }

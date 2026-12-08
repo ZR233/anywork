@@ -47,7 +47,7 @@ pub enum BridgeTariffRates {
     Rates {
         currency: String,
         tiers: Vec<BridgeTokenPriceTier>,
-        weekly_adjustment: Option<BridgeWeeklyPriceAdjustment>,
+        weekly_adjustment: Option<Box<BridgeWeeklyPriceAdjustment>>,
     },
 }
 
@@ -68,6 +68,10 @@ pub struct BridgeTariffSource {
     pub verified_at: i64,
     pub service_tier: Option<String>,
     pub version: Option<String>,
+    #[serde(default)]
+    pub effective_from: Option<i64>,
+    #[serde(default)]
+    pub effective_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +92,14 @@ pub struct BridgeTokenPriceTier {
 #[serde(rename_all = "camelCase")]
 pub struct BridgeWeeklyPriceAdjustment {
     pub utc_offset_minutes: i16,
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    #[serde(default)]
+    pub excluded_dates: Vec<String>,
+    #[serde(default)]
+    pub effective_from: Option<i64>,
+    #[serde(default)]
+    pub effective_until: Option<i64>,
     pub weekdays: Vec<u8>,
     pub windows: Vec<BridgeDailyPriceWindow>,
     pub multiplier: String,

@@ -30,6 +30,16 @@ pub(crate) struct InvocationReport {
     pub(crate) usage_is_terminal: bool,
 }
 
+struct PendingReconnect {
+    incident_id: u32,
+    disconnected_at: std::time::Instant,
+    disconnected_unix_ms: i64,
+    initial_transport: String,
+    fallback_transport: Option<String>,
+    retry: u32,
+    reason_kind: pl_model_types::model::ModelConnectionReasonKind,
+}
+
 impl ModelRuntime {
     pub(super) async fn complete_inner(
         &self,
@@ -118,7 +128,8 @@ impl ModelRuntime {
         let mut http_fallbacks = 0_u64;
         let mut previous: Option<CompletionFailure> = None;
         let mut attachment_repair = None;
-        let mut pending_reconnect: Option<(std::time::Instant, u32, Option<String>)> = None;
+        let mut incident_seq = 0_u32;
+        let mut pending_reconnect: Option<PendingReconnect> = None;
         'recovery: loop {
             if cancellation.is_cancelled() {
                 report.stop = Some(ModelRecoveryStopReason::Cancelled);
@@ -194,20 +205,22 @@ impl ModelRuntime {
                     let inference_timer = InferenceTimer::start();
                     let generation = sent;
                     let mut reconnected_emitted = false;
-                    let reconnect_arg = pending_reconnect.as_ref().map(|(at, retry, fallback)| {
+                    let reconnect_arg = pending_reconnect.as_ref().map(|pending| {
                         (
                             pl_model_types::model::ModelConnectionFact {
                                 generation,
+                                incident_id: pending.incident_id,
                                 kind: pl_model_types::model::ModelConnectionEventKind::Reconnected,
-                                transport: transport.trace_label().to_owned(),
-                                fallback_transport: fallback.clone(),
-                                retry: *retry,
+                                transport: pending.initial_transport.clone(),
+                                fallback_transport: pending.fallback_transport.clone(),
+                                retry: pending.retry,
                                 max_retries: MODEL_MAX_RETRIES,
                                 recoverable: true,
+                                reason_kind: Some(pending.reason_kind),
                                 reason: None,
                                 duration_ms: None,
                             },
-                            *at,
+                            pending.disconnected_at,
                             &mut reconnected_emitted,
                         )
                     });
@@ -256,13 +269,19 @@ impl ModelRuntime {
                         Ok(response) => response.model_observation.as_ref(),
                         Err(error) => error.model_observation.as_deref(),
                     };
+                    if let Some(tier) = reported
+                        .and_then(|observation| observation.reported_service_tier.as_deref())
+                    {
+                        // OpenAI reports `default` for the ordinary unnamed table.
+                        billing_context.service_tier = (tier != "default").then(|| tier.to_owned());
+                    }
                     if reported.is_some_and(|observation| {
                         observation.sent_model != billing_context.model_identity.model_id()
                             || observation.reported_model.as_deref().is_some_and(|model| {
                                 model != billing_context.model_identity.model_id()
                             })
                     }) {
-                        billing_context.standard_tariff = None;
+                        billing_context.standard_tariffs = Vec::new();
                     }
                     let accounting = crate::model::account_usage(
                         usage,
@@ -351,14 +370,17 @@ impl ModelRuntime {
                         }
                     }
                     if pending_reconnect.is_none() {
+                        incident_seq = incident_seq.saturating_add(1);
                         let fact = pl_model_types::model::ModelConnectionFact {
                             generation: context.current_generation(),
+                            incident_id: incident_seq,
                             kind: pl_model_types::model::ModelConnectionEventKind::Disconnected,
                             transport: transport.trace_label().to_owned(),
                             fallback_transport,
                             retry,
                             max_retries: MODEL_MAX_RETRIES,
                             recoverable: false,
+                            reason_kind: Some(classify_connection_reason(&error)),
                             reason: Some(error.to_string()),
                             duration_ms: None,
                         };
@@ -418,6 +440,31 @@ impl ModelRuntime {
                 ProviderRecovery::None => failure.retry.is_retryable(),
             };
             if !retryable {
+                if let Some(pending) = pending_reconnect.take() {
+                    let fact = pl_model_types::model::ModelConnectionFact {
+                        generation: context.current_generation(),
+                        incident_id: pending.incident_id,
+                        kind: pl_model_types::model::ModelConnectionEventKind::Disconnected,
+                        transport: pending.initial_transport,
+                        fallback_transport: pending.fallback_transport,
+                        retry,
+                        max_retries: MODEL_MAX_RETRIES,
+                        recoverable: false,
+                        reason_kind: Some(classify_connection_reason(&error)),
+                        reason: Some(error.to_string()),
+                        duration_ms: Some(
+                            u64::try_from(pending.disconnected_at.elapsed().as_millis())
+                                .unwrap_or(u64::MAX),
+                        ),
+                    };
+                    if let Err(pl_model_types::model::ModelMemberError::Cancelled) =
+                        context.admit_connection(fact, current.as_deref_mut()).await
+                    {
+                        error.cancelled = true;
+                        report.stop = Some(ModelRecoveryStopReason::Cancelled);
+                        return Err(preserve_recovery_failure(attachment_repair.take(), error));
+                    }
+                }
                 report.stop = Some(if attachment_repair.is_some() {
                     ModelRecoveryStopReason::RepairFailed
                 } else {
@@ -426,6 +473,31 @@ impl ModelRuntime {
                 return Err(preserve_recovery_failure(attachment_repair.take(), error));
             }
             if retry >= MODEL_MAX_RETRIES {
+                if let Some(pending) = pending_reconnect.take() {
+                    let fact = pl_model_types::model::ModelConnectionFact {
+                        generation: context.current_generation(),
+                        incident_id: pending.incident_id,
+                        kind: pl_model_types::model::ModelConnectionEventKind::Disconnected,
+                        transport: pending.initial_transport,
+                        fallback_transport: pending.fallback_transport,
+                        retry,
+                        max_retries: MODEL_MAX_RETRIES,
+                        recoverable: false,
+                        reason_kind: Some(classify_connection_reason(&error)),
+                        reason: Some(error.to_string()),
+                        duration_ms: Some(
+                            u64::try_from(pending.disconnected_at.elapsed().as_millis())
+                                .unwrap_or(u64::MAX),
+                        ),
+                    };
+                    if let Err(pl_model_types::model::ModelMemberError::Cancelled) =
+                        context.admit_connection(fact, current.as_deref_mut()).await
+                    {
+                        error.cancelled = true;
+                        report.stop = Some(ModelRecoveryStopReason::Cancelled);
+                        return Err(preserve_recovery_failure(attachment_repair.take(), error));
+                    }
+                }
                 report.stop = Some(ModelRecoveryStopReason::BudgetExhausted);
                 if let Some(progress) = &context.progress {
                     progress.finish_recovery(pl_model_types::model::ModelRecoveryPhase::Exhausted);
@@ -459,19 +531,48 @@ impl ModelRuntime {
             } else {
                 ModelRecoveryPhase::Waiting
             };
+            let effective_wait_millis =
+                u64::try_from(deadline.saturating_duration_since(now).as_millis())
+                    .unwrap_or(u64::MAX);
+            let reason_kind = is_connection_failure.then(|| classify_connection_reason(&error));
+            let now_unix_ms = self
+                .clock
+                .unix_seconds()
+                .map_or(0, |secs| secs.saturating_mul(1000));
+            let started_at_ms = pending_reconnect
+                .as_ref()
+                .map_or(now_unix_ms, |pending| pending.disconnected_unix_ms);
+            let recovery_meta = pl_model_types::model::ModelRecoveryMeta {
+                transport: Some(pending_reconnect.as_ref().map_or_else(
+                    || transport.trace_label().to_owned(),
+                    |pending| pending.initial_transport.clone(),
+                )),
+                fallback_transport: (recovery == ProviderRecovery::HttpFallback)
+                    .then(|| OpenAiTransport::Http.trace_label().to_owned())
+                    .or_else(|| {
+                        pending_reconnect
+                            .as_ref()
+                            .and_then(|pending| pending.fallback_transport.clone())
+                    }),
+                reason_kind,
+                started_at_ms: Some(started_at_ms),
+                retry_after_ms: (effective_wait_millis > 0).then_some(effective_wait_millis),
+            };
             let decision = crate::runtime::ModelRecoveryDecision {
                 failure_kind: failure.kind,
                 provider_failure: Some(failure.clone()),
                 recovery,
                 retry,
                 max_retries: MODEL_MAX_RETRIES,
-                effective_wait_millis: u64::try_from(
-                    deadline.saturating_duration_since(now).as_millis(),
-                )
-                .unwrap_or(u64::MAX),
+                effective_wait_millis,
             };
-            if let Err(local) = context.begin_retry(&mut error, decision, phase, preparation_failed)
-            {
+            if let Err(local) = context.begin_retry(
+                &mut error,
+                decision,
+                phase,
+                preparation_failed,
+                recovery_meta,
+            ) {
                 report.stop = Some(ModelRecoveryStopReason::RepairFailed);
                 return Err(preserve_recovery_failure(
                     attachment_repair.take(),
@@ -507,28 +608,43 @@ impl ModelRuntime {
                 ProviderRecovery::FullContext | ProviderRecovery::None => {}
             }
             if is_connection_failure && !preparation_failed {
+                let conn_reason_kind =
+                    reason_kind.unwrap_or_else(|| classify_connection_reason(&error));
                 let fallback = (recovery == ProviderRecovery::HttpFallback)
                     .then(|| OpenAiTransport::Http.trace_label().to_owned());
-                if let Some((_, pending_retry, pending_fallback)) = pending_reconnect.as_mut() {
-                    *pending_retry = retry;
+                if let Some(pending) = pending_reconnect.as_mut() {
+                    pending.retry = retry;
+                    pending.reason_kind = conn_reason_kind;
                     if fallback.is_some() {
-                        *pending_fallback = fallback;
+                        pending.fallback_transport = fallback;
                     }
                 } else {
+                    incident_seq = incident_seq.saturating_add(1);
+                    let incident_id = incident_seq;
                     let fact = pl_model_types::model::ModelConnectionFact {
                         generation: context.current_generation(),
+                        incident_id,
                         kind: pl_model_types::model::ModelConnectionEventKind::Disconnected,
                         transport: transport.trace_label().to_owned(),
                         fallback_transport: fallback.clone(),
                         retry,
                         max_retries: MODEL_MAX_RETRIES,
                         recoverable: true,
+                        reason_kind: Some(conn_reason_kind),
                         reason: Some(error.to_string()),
                         duration_ms: None,
                     };
                     match context.admit_connection(fact, current.as_deref_mut()).await {
                         Ok(()) => {
-                            pending_reconnect = Some((std::time::Instant::now(), retry, fallback))
+                            pending_reconnect = Some(PendingReconnect {
+                                incident_id,
+                                disconnected_at: std::time::Instant::now(),
+                                disconnected_unix_ms: now_unix_ms,
+                                initial_transport: transport.trace_label().to_owned(),
+                                fallback_transport: fallback,
+                                retry,
+                                reason_kind: conn_reason_kind,
+                            });
                         }
                         Err(pl_model_types::model::ModelMemberError::Cancelled) => {
                             error.cancelled = true;
@@ -721,5 +837,71 @@ async fn wait_for_retry(deadline: Instant, cancellation: &tokio_util::sync::Canc
         biased;
         () = cancellation.cancelled() => (),
         () = tokio::time::sleep_until(deadline) => (),
+    }
+}
+
+fn classify_connection_reason(
+    error: &CompletionFailure,
+) -> pl_model_types::model::ModelConnectionReasonKind {
+    use pl_model_types::model::ModelConnectionReasonKind as Kind;
+
+    if let Some(failure) = error.source.provider_failure_ref() {
+        if let Some(code) = failure.code.as_deref() {
+            if code.eq_ignore_ascii_case("websocket_connection_limit_reached") {
+                return Kind::ConnectionLimitReached;
+            }
+            let lower = code.to_ascii_lowercase();
+            if lower.contains("timeout") {
+                return Kind::Timeout;
+            }
+            if matches!(
+                lower.as_str(),
+                "server_error"
+                    | "service_unavailable"
+                    | "overloaded"
+                    | "rate_limit_exceeded"
+                    | "too_many_requests"
+            ) {
+                return Kind::ServiceUnavailable;
+            }
+        }
+        if matches!(
+            failure.kind,
+            ProviderFailureKind::RateLimit | ProviderFailureKind::ServiceBusy
+        ) || matches!(failure.http_status, Some(429) | Some(500..=599))
+        {
+            if matches!(failure.http_status, Some(504)) {
+                return Kind::Timeout;
+            }
+            return Kind::ServiceUnavailable;
+        }
+        if matches!(failure.http_status, Some(408)) {
+            return Kind::Timeout;
+        }
+        let lower_msg = failure.message.to_ascii_lowercase();
+        if lower_msg.contains("timed out") || lower_msg.contains("timeout") {
+            return Kind::Timeout;
+        }
+        if failure.context.stage == ProviderFailureStage::Stream
+            || lower_msg.contains("reset")
+            || lower_msg.contains("closed")
+            || lower_msg.contains("eof")
+            || lower_msg.contains("broken pipe")
+        {
+            return Kind::ConnectionReset;
+        }
+        return Kind::TransportError;
+    }
+
+    let lower_msg = error.to_string().to_ascii_lowercase();
+    if lower_msg.contains("timed out") || lower_msg.contains("timeout") {
+        Kind::Timeout
+    } else if lower_msg.contains("reset")
+        || lower_msg.contains("closed")
+        || lower_msg.contains("eof")
+    {
+        Kind::ConnectionReset
+    } else {
+        Kind::TransportError
     }
 }

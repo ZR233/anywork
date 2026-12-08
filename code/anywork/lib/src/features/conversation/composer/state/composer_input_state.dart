@@ -19,7 +19,6 @@ final class ComposerInputState {
     this.blocker,
     this.failure,
     this.stopCommand,
-    this.queuedStopStartedAtMs,
     this.submissionLocked = false,
     this.preparingOperationId,
     required this.nowMs,
@@ -37,7 +36,6 @@ final class ComposerInputState {
   final ComposerBlocker? blocker;
   final ComposerBlocker? failure;
   final CommandStatus? stopCommand;
-  final int? queuedStopStartedAtMs;
   final bool submissionLocked;
   final String? preparingOperationId;
   final int nowMs;
@@ -58,13 +56,15 @@ final class ComposerInputState {
       stopCommand!.target.label == execution!.id;
 
   bool get stopAwaitingReceipt =>
-      stopPending && !stopAccepted && !(execution?.phase.isStopping ?? false);
+      stopPending &&
+      !stopAccepted &&
+      !(stopCommand?.waitingForDispatch ?? false) &&
+      !(execution?.phase.isStopping ?? false);
 
   bool get stopUnconfirmed {
     final started = stopCommand?.startedAtMs ?? 0;
     return stopAwaitingReceipt &&
         started != 0 &&
-        queuedStopStartedAtMs != started &&
         nowMs - started >= stopUnconfirmedAfter.inMilliseconds;
   }
 

@@ -84,6 +84,11 @@ pub(super) fn completed(completed: sdk::Completed) -> AcpCompletedRun {
     AcpCompletedRun {
         run: run(completed.run),
         completion_sequence: completed.completion_sequence,
+        local_stop: completed.local_stop.map(|reason| match reason {
+            sdk::LocalStop::User => AcpLocalStop::User,
+            sdk::LocalStop::Replacement => AcpLocalStop::Replacement,
+            sdk::LocalStop::Closing => AcpLocalStop::Closing,
+        }),
         result: completed
             .result
             .map_err(|error| failure(sdk::Error::Rpc(error))),
@@ -300,6 +305,7 @@ pub(super) fn snapshot(
         config_options: snapshot.config_options,
         modes: snapshot.modes,
         active_run: snapshot.active_run.map(run),
+        stopping_run: snapshot.stopping_run.map(run),
         last_completed: snapshot.last_completed.map(completed),
         observation_gap: snapshot.observation_gap.map(gap),
         auth_methods: methods(snapshot.auth_methods),
@@ -355,6 +361,7 @@ mod tests {
             config_options: None,
             modes: None,
             active_run: None,
+            stopping_run: None,
             last_completed: None,
             host_instructions: None,
             observation_gap: None,
@@ -444,6 +451,7 @@ mod tests {
             truncated: false,
             text_performance: None,
             successful_prompt_window: None,
+            local_stop: None,
         });
         sdk_snap.config_options = Some(vec![
             SessionConfigOption::new(

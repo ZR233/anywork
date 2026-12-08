@@ -67,7 +67,7 @@ pub fn turn(id: &str) -> TurnInput {
     }
 }
 
-/// The real Native catalog requires all three control authors on every request.
+/// The real Native catalog requires all five control authors on every request.
 pub fn native_tools(
     lua: pl_tool::lua::LuaTool,
     business_tools: impl IntoIterator<Item = any_agent::tool::opaque::Registration>,
@@ -76,6 +76,8 @@ pub fn native_tools(
         lua.registration().unwrap(),
         any_agent::control::discover_tools::register().unwrap(),
         any_agent::control::task_control::register().unwrap(),
+        any_agent::control::end_turn::register().unwrap(),
+        any_agent::control::wait::register().unwrap(),
     ]
     .into_iter()
     .chain(business_tools)

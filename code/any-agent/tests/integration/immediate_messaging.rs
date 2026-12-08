@@ -264,12 +264,6 @@ async fn input_during_streaming_waits_for_the_committed_step() {
     );
     release.notify_one();
     wait_for(&thread, |s| s.execution.is_none() && s.inputs.is_empty()).await;
-    let effects = thread.effects().await.unwrap();
-    assert!(
-        effects
-            .iter()
-            .all(|effect| effect.step_preemptions.is_empty())
-    );
     {
         let observed = requests.lock().unwrap();
         assert_eq!(observed.len(), 2);

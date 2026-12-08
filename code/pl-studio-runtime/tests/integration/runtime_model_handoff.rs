@@ -201,8 +201,8 @@ async fn active_root_route_save_then_stop_and_submit_hands_off_the_cancelled_pro
         ensure!(
             old.id == source_turn.id
                 && matches!(&old.state, TurnState::Cancelled(state)
-                    if *state.cause() == TurnCancellationCause::Interrupted),
-            "old Turn was not interrupted: {:?}",
+                    if *state.cause() == TurnCancellationCause::UserRequested),
+            "explicit stop did not cancel the original Turn as user-requested: {:?}",
             old.state
         );
 

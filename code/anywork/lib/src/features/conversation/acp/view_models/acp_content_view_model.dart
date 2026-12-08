@@ -247,15 +247,30 @@ TimelineToolPresentation mapAcpToolPresentation(
     meta: meta,
     isHostExecution: isHostExecution,
   );
+  // The owner path carries bounded source text directly. The provider's
+  // identified Host MCP call carries its published `input` parameter.
+  final hostName = identity.hostToolName;
+  final source = switch (fields.rawInput) {
+    AcpJsonString(:final value) when isHostExecution => value,
+    AcpJsonObject(:final values) when !isHostExecution =>
+      switch (values['input']) {
+        AcpJsonString(:final value) => value,
+        _ => null,
+      },
+    _ => null,
+  };
   return TimelineToolPresentation(
     id: id.value,
     toolCallId: id.value,
     name:
-        identity.hostToolName ??
+        hostName ??
         identity.literalTitle ??
         _firstNonBlank(fields.title, fields.name) ??
         id.value,
-    acpHostToolName: identity.hostToolName,
+    acpHostToolName: hostName,
+    acpProgram: hostName == 'anywork_run_code'
+        ? (ownerObservation: isHostExecution, source: source)
+        : null,
     presentationContract: fields.kind != null
         ? 'acp.tool.${fields.kind!.name}'
         : 'acp.tool.other',
@@ -268,7 +283,72 @@ TimelineToolPresentation mapAcpToolPresentation(
     },
     arguments: formatAcpJsonText(fields.rawInput),
     output: formatAcpJsonText(fields.rawOutput),
+    acpResult:
+        fields.kind == AcpToolKindView.execute || hostName == 'anywork_run_code'
+        ? _projectAcpExecutionResult(
+            fields.rawOutput,
+            isHostMcp: hostName != null && !isHostExecution,
+          )
+        : null,
   );
+}
+
+// ACP has already distinguished objects from strings. Never parse text from a
+// peer, owner observation, or an MCP text block back into JSON.
+({String? text, bool isError, Map<String, String> fields})?
+_projectAcpExecutionResult(AcpJsonValue? result, {required bool isHostMcp}) {
+  if (result is! AcpJsonObject) return null;
+  final values = result.values;
+  final content = values['content'];
+  if (isHostMcp && content is AcpJsonArray) {
+    final blocks = content.values;
+    if (!values.keys.every(const {'content', 'isError'}.contains) ||
+        (values['isError'] != null && values['isError'] is! AcpJsonBool)) {
+      // A mixed MCP envelope can include non-text public content. Preserve it.
+      return null;
+    }
+    final text = <String>[];
+    for (final block in blocks) {
+      if (block
+          case AcpJsonObject(
+            values: {
+              'type': AcpJsonString(value: 'text'),
+              'text': AcpJsonString(value: final value),
+            },
+          )
+          when block.values.length == 2) {
+        text.add(value);
+      } else {
+        return null;
+      }
+    }
+    if (text.isEmpty || text.every((line) => line.isEmpty)) return null;
+    return (
+      text: text.join('\n'),
+      isError: switch (values['isError']) {
+        AcpJsonBool(:final value) => value,
+        _ => false,
+      },
+      fields: const {},
+    );
+  }
+
+  // Compact objects of scalars are meaningful as fields. For other shapes,
+  // keep the public original instead of guessing how to pick apart a tree.
+  if (values.isEmpty || values.length > 8) return null;
+  final fields = <String, String>{};
+  for (final MapEntry(:key, :value) in values.entries) {
+    if (key.trim().isEmpty ||
+        key.length > 80 ||
+        value is AcpJsonArray ||
+        value is AcpJsonObject) {
+      return null;
+    }
+    final text = formatAcpJsonText(value);
+    if (text.length > 256 || '\n'.allMatches(text).length > 3) return null;
+    fields[key] = text.isEmpty ? '""' : text;
+  }
+  return (text: null, isError: false, fields: Map.unmodifiable(fields));
 }
 
 AcpToolStatusKind mapAcpToolStatus(AcpToolCallStatusView? status) =>
