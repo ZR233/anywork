@@ -1,8 +1,7 @@
-import 'dart:async';
-
 import '../../../models.dart';
 import '../../../observations.dart';
-import '../../observation/observation_client.dart' show onObservationRelease;
+import '../../observation/observation_client.dart'
+    show attachObservationProjection;
 import '../anywork_client.dart';
 import '../stores/domain_sync.dart';
 
@@ -15,38 +14,23 @@ final class StudioChannels {
   ObservationLease<T> _project<T extends Object>(
     Object? key,
     void Function(T, ResourceStamp) accept, {
+    void Function()? prepare,
     void Function(DomainSyncStatus)? transport,
     void Function()? retire,
   }) {
     final lease = _client.observe<T>(key);
-    ResourceStamp? applied;
-    void update(ObservationState<T> state) {
-      if ((state.value, state.stamp) case (final value?, final stamp?)
-          when stamp != applied) {
-        applied = stamp;
-        accept(value, stamp);
-      }
-      transport?.call(DomainSyncStatus.fromObservation(state));
-    }
-
-    var released = false;
-    final watch = lease.state.watch(update);
-    onObservationRelease(lease, () {
-      released = true;
-      watch.cancel();
-      // Page leases can be released while Riverpod disposes providers.
-      scheduleMicrotask(() {
-        if (_client.observations.demandCount<T>(key) != 0) return;
-        if (retire != null) {
-          retire();
-        } else {
-          transport?.call(const DomainSyncStatus());
+    attachObservationProjection<T>(lease, () {
+      prepare?.call();
+      ResourceStamp? applied;
+      return (state) {
+        if ((state.value, state.stamp) case (final value?, final stamp?)
+            when stamp != applied) {
+          applied = stamp;
+          accept(value, stamp);
         }
-      });
-    });
-    scheduleMicrotask(() {
-      if (!released) update(lease.current);
-    });
+        transport?.call(DomainSyncStatus.fromObservation(state));
+      };
+    }, retire ?? () => transport?.call(const DomainSyncStatus()));
     return lease;
   }
 
@@ -64,12 +48,12 @@ final class StudioChannels {
   }
 
   ObservationLease<SessionAgentsState> observeSessionAgents(String sessionId) {
-    _client.admitSessionAgents(sessionId);
     return _project<SessionAgentsState>(
       sessionId,
       (value, _) {
         _client.applySessionAgents(sessionId, value.directory);
       },
+      prepare: () => _client.admitSessionAgents(sessionId),
       transport: (sync) => _client.applySessionAgentsTransport(sessionId, sync),
       retire: () => _client.retireSessionAgents(sessionId),
     );
@@ -94,24 +78,30 @@ final class StudioChannels {
   }
 
   ObservationLease<McpCatalogSnapshot> observeMcpCatalog(McpScope scope) {
-    final store = _client.mcpCatalog(scope);
-    return _project<McpCatalogSnapshot>(scope, (value, _) {
-      store.apply(value);
-    }, transport: (sync) => store.applyTransport(sync));
+    return _project<McpCatalogSnapshot>(
+      scope,
+      (value, _) => _client.mcpCatalog(scope).apply(value),
+      prepare: () => _client.mcpCatalog(scope),
+      transport: (sync) => _client.mcpCatalog(scope).applyTransport(sync),
+    );
   }
 
   ObservationLease<ThreadMcpStateSnapshot> observeThreadMcp(String threadId) {
-    final store = _client.threadMcp(threadId);
-    return _project<ThreadMcpStateSnapshot>(threadId, (value, _) {
-      store.apply(value);
-    }, transport: (sync) => store.applyTransport(sync));
+    return _project<ThreadMcpStateSnapshot>(
+      threadId,
+      (value, _) => _client.threadMcp(threadId).apply(value),
+      prepare: () => _client.threadMcp(threadId),
+      transport: (sync) => _client.threadMcp(threadId).applyTransport(sync),
+    );
   }
 
   ObservationLease<ThreadLspStateSnapshot> observeThreadLsp(String threadId) {
-    final store = _client.threadLsp(threadId);
-    return _project<ThreadLspStateSnapshot>(threadId, (value, _) {
-      store.apply(value);
-    }, transport: (sync) => store.applyTransport(sync));
+    return _project<ThreadLspStateSnapshot>(
+      threadId,
+      (value, _) => _client.threadLsp(threadId).apply(value),
+      prepare: () => _client.threadLsp(threadId),
+      transport: (sync) => _client.threadLsp(threadId).applyTransport(sync),
+    );
   }
 
   ObservationLease<LspStateSnapshot> observeLsp() {
@@ -121,10 +111,12 @@ final class StudioChannels {
   }
 
   ObservationLease<SkillsStateSnapshot> observeSkills(String workspaceId) {
-    final store = _client.skills(workspaceId);
-    return _project<SkillsStateSnapshot>(workspaceId, (value, _) {
-      store.apply(value);
-    }, transport: (sync) => store.applyTransport(sync));
+    return _project<SkillsStateSnapshot>(
+      workspaceId,
+      (value, _) => _client.skills(workspaceId).apply(value),
+      prepare: () => _client.skills(workspaceId),
+      transport: (sync) => _client.skills(workspaceId).applyTransport(sync),
+    );
   }
 
   ObservationLease<ThreadModeCatalogView> observeThreadModeCatalog() {
@@ -136,13 +128,14 @@ final class StudioChannels {
   ObservationLease<SessionCostsStateView> observeSessionCosts(
     String sessionId,
   ) {
-    final store = _client.sessionCosts(sessionId);
     return _project<SessionCostsStateView>(
       sessionId,
       (value, stamp) {
         _client.applySessionCosts(value, stamp: stamp);
       },
-      transport: (sync) => store.applyTransport(sync),
+      prepare: () => _client.sessionCosts(sessionId),
+      transport: (sync) =>
+          _client.existingSessionCosts(sessionId)?.applyTransport(sync),
       retire: () => _client.retireSessionCosts(sessionId),
     );
   }
@@ -150,10 +143,13 @@ final class StudioChannels {
   ObservationLease<ChildInteractionsStateView> observeChildInteractions(
     String hostThreadId,
   ) {
-    final store = _client.childInteractions(hostThreadId);
-    return _project<ChildInteractionsStateView>(hostThreadId, (value, _) {
-      store.accept(value);
-    }, transport: (sync) => store.applyTransport(sync));
+    return _project<ChildInteractionsStateView>(
+      hostThreadId,
+      (value, _) => _client.childInteractions(hostThreadId).accept(value),
+      prepare: () => _client.childInteractions(hostThreadId),
+      transport: (sync) =>
+          _client.childInteractions(hostThreadId).applyTransport(sync),
+    );
   }
 
   ObservationLease<UpdaterStateSnapshot> observeUpdater() {

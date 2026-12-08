@@ -190,6 +190,11 @@ void main() {
         expect(states, [
           deleted ? ObservationPhase.deleted : ObservationPhase.closed,
         ]);
+        if (!deleted) {
+          expect(watch.isCancelled, isTrue);
+          expect(source.closes, [source.resourceId]);
+          expect(counts(c), (0, 0));
+        }
         await lease.release();
       },
     );
@@ -261,19 +266,60 @@ void main() {
     await lease.release();
   });
 
-  test('close immediately forgets a synchronous acquire, cancels waiters, and leaves the parent usable', () async {
-    final c = client();
-    final lease = c.observe<Speed>(Agent.a);
-    final cancelled = expectLater(
-      lease.state.waitFor((_) => false),
-      throwsA(isA<ClientResourceClosed>()),
+  for (final withBaseline in [false, true]) {
+    test(
+      'close seals old lease views ${withBaseline ? 'after baseline' : 'before open'}',
+      () async {
+        final c = client();
+        final lease = c.observe<Speed>(Agent.a);
+        final view = lease.state;
+        final source = withBaseline ? await transport.opening(0) : null;
+        if (source != null) {
+          source.send(snapshot(1, 12.0));
+          await view.waitFor((state) => state.hasValue);
+        }
+        final states = <ObservationPhase>[];
+        final watch = view.watch((state) => states.add(state.phase));
+        final cancelled = expectLater(
+          view.waitFor((_) => false),
+          throwsA(isA<ClientResourceClosed>()),
+        );
+
+        expect((await c.close(budget: budget())).complete, isTrue);
+        expect(counts(c), (0, 0));
+        expect(states, [ObservationPhase.closed]);
+        expect(watch.isCancelled, isTrue);
+        if (source == null) {
+          expect(transport.opened, isEmpty);
+        } else {
+          expect(source.closes, [source.resourceId]);
+        }
+        expect(view.value.phase, ObservationPhase.closed);
+        expect(view.value.value, withBaseline ? 12.0 : null);
+        expect(
+          () => view.watch(
+            (state) => states.add(state.phase),
+            fireImmediately: true,
+          ),
+          throwsA(isA<ClientResourceClosed>()),
+        );
+        expect(
+          () => view.watchLatest((state) => states.add(state.phase)),
+          throwsA(isA<ClientResourceClosed>()),
+        );
+        await expectLater(
+          view.waitFor((_) => true),
+          throwsA(isA<ClientResourceClosed>()),
+        );
+        expect(states, [ObservationPhase.closed]);
+        await cancelled;
+        await lease.release();
+        await lease.release();
+        expect(counts(c), (0, 0));
+        await scope.child('sibling').close(budget: budget());
+      },
     );
-    expect((await c.close(budget: budget())).complete, isTrue);
-    expect(counts(c), (0, 0));
-    expect(transport.opened, isEmpty);
-    await cancelled;
-    await scope.child('sibling').close(budget: budget());
-  });
+  }
 
   test(
     'an already-admitted open that returns late is closed by the same report',

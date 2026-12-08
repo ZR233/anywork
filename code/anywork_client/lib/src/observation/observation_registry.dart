@@ -21,6 +21,11 @@ abstract interface class ObservationStateDemand implements ClientLease {
   ValueObservation<ObservationState<Object>> get state;
   bool get isTerminal;
   StackTrace? get errorStack;
+
+  void attachProjection(
+    void Function(ObservationState<Object>) Function() create,
+    void Function() retire,
+  );
 }
 
 final class _Source {
@@ -180,6 +185,9 @@ final class ObservationRegistry {
   }
 
   void _forget(_ObservationEntry entry) {
+    // Keep the entry addressable until any deferred Store detachment, so a
+    // same-turn reacquisition cannot create a competing projection.
+    if (entry._projection != null) return;
     if (identical(_entries[entry._logical], entry)) {
       _entries.remove(entry._logical);
     }
@@ -219,6 +227,7 @@ final class _ObservationEntry {
   final Set<_StateDemand> _states = {};
 
   int _demand = 0;
+  _Projection? _projection;
   _Source? _source;
   bool _failed = false;
   StackTrace? _errorStack;
@@ -246,6 +255,14 @@ final class _ObservationEntry {
       _reconnectAttempts = 0;
       _reconnectPending = false;
       _lastError = null;
+      // An entry kept only for deferred Store detachment must not lend
+      // a retired native epoch to a new raw or projected demand.
+      if (_source == null && _projection != null) {
+        _errorStack = null;
+        _state.publish(
+          const ObservationState<Object>(phase: ObservationPhase.connecting),
+        );
+      }
       _ensureSource();
     }
   }
@@ -529,6 +546,48 @@ final class _ObservationEntry {
     return source;
   }
 
+  void _attachProjection(
+    void Function(ObservationState<Object>) Function() create,
+    void Function() retire,
+  ) {
+    final existing = _projection;
+    if (existing != null) {
+      if (existing.demands++ == 0) {
+        if (existing.refresh case final refresh?) scheduleMicrotask(refresh);
+      }
+      return;
+    }
+
+    final projection = _projection = _Projection(retire);
+    final update = create();
+    if (_registry._disposed) return;
+    void deliver(ObservationState<Object> state) {
+      if (projection.demands != 0) update(state);
+    }
+
+    projection.refresh = () => deliver(_state.value);
+    projection.watch = _state.watch(deliver);
+    scheduleMicrotask(projection.refresh!);
+  }
+
+  void _releaseProjection() {
+    final projection = _projection!;
+    if (--projection.demands == 0) _scheduleProjectionRetirement(projection);
+  }
+
+  void _scheduleProjectionRetirement(_Projection projection) {
+    // Riverpod can release page leases during provider disposal. Defer only
+    // the Store mutation; zero projection demand stops delivery immediately.
+    scheduleMicrotask(() {
+      if (projection.demands != 0 || !identical(_projection, projection))
+        return;
+      _projection = null;
+      projection.watch?.cancel();
+      if (_demand == 0 && _source == null) _registry._forget(this);
+      projection.retire();
+    });
+  }
+
   void _sealForShutdown() {
     _demand = 0;
     _stopTimers();
@@ -539,8 +598,24 @@ final class _ObservationEntry {
     }
     if (!_deleted) _publish(ObservationPhase.closed);
     _failWaiters(const ClientResourceClosed(), StackTrace.current);
+    for (final demand in _states) {
+      demand._seal();
+    }
     _states.clear();
+    if (_projection case final projection? when projection.demands != 0) {
+      projection.demands = 0;
+      _scheduleProjectionRetirement(projection);
+    }
   }
+}
+
+final class _Projection {
+  _Projection(this.retire);
+
+  final void Function() retire;
+  int demands = 1;
+  Observation? watch;
+  void Function()? refresh;
 }
 
 final class _StateDemand
@@ -552,6 +627,7 @@ final class _StateDemand
   final _ObservationEntry _entry;
   Future<void>? _releasing;
   bool _released = false;
+  bool _projects = false;
   _Source? _retired;
   List<ClientResourceId> _retirementResourceIds = const [];
 
@@ -567,6 +643,9 @@ final class _StateDemand
     if (!_released) {
       _released = true;
       _withdraw();
+      if (_projects && !_entry._registry._disposed) {
+        _entry._releaseProjection();
+      }
       final source = _retired = _entry._retireDemand();
       if (source != null && !source.acquisition.isClosed) {
         _retirementResourceIds = List.unmodifiable([
@@ -623,7 +702,17 @@ final class _StateDemand
     bool fireImmediately = false,
   }) {
     _checkOpen();
-    final watch = _LeaseWatch(_watches, _entry._state.watch(listener));
+    late final _LeaseWatch watch;
+    watch = _LeaseWatch(
+      _watches,
+      _entry._state.watch((state) {
+        try {
+          listener(state);
+        } finally {
+          if (state.phase == ObservationPhase.closed) watch.cancel();
+        }
+      }),
+    );
     _watches.add(watch);
     if (fireImmediately) Zone.current.runUnaryGuarded(listener, value);
     return watch;
@@ -673,8 +762,25 @@ final class _StateDemand
   }
 
   void _checkOpen() {
-    if (_last != null) {
+    if (_released || _entry._registry._disposed) {
       throw const ClientResourceClosed();
+    }
+  }
+
+  @override
+  void attachProjection(
+    void Function(ObservationState<Object>) Function() create,
+    void Function() retire,
+  ) {
+    _checkOpen();
+    _projects = true;
+    _entry._attachProjection(create, retire);
+  }
+
+  void _seal() {
+    _last = _entry._state.value;
+    for (final watch in List.of(_watches)) {
+      watch.seal();
     }
   }
 
@@ -691,8 +797,7 @@ final class _StateDemand
   }
 
   void _withdraw() {
-    if (_last != null) return;
-    _last = _entry._state.value;
+    _last ??= _entry._state.value;
     _entry._states.remove(this);
     for (final watch in List.of(_watches)) {
       watch.cancel();
@@ -707,6 +812,12 @@ final class _LeaseWatch implements Observation {
 
   final Set<_LeaseWatch> _owner;
   final Observation _inner;
+  bool _sealed = false;
+
+  void seal() {
+    _sealed = true;
+    if (!isPaused) cancel();
+  }
 
   @override
   bool get isCancelled => _inner.isCancelled;
@@ -718,7 +829,13 @@ final class _LeaseWatch implements Observation {
   void pause() => _inner.pause();
 
   @override
-  void resume() => _inner.resume();
+  void resume() {
+    try {
+      _inner.resume();
+    } finally {
+      if (_sealed) cancel();
+    }
+  }
 
   @override
   void cancel() {

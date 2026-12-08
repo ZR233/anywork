@@ -95,7 +95,6 @@ final class ObservationLease<T extends Object> implements ClientLease {
   ObservationLease._(this._demand);
 
   final ObservationStateDemand _demand;
-  void Function()? _onRelease;
 
   /// The state of the same synchronous registration transaction.
   ObservationState<T> get current => _typedState<T>(_demand.state.value);
@@ -114,21 +113,20 @@ final class ObservationLease<T extends Object> implements ClientLease {
   /// the returned future joins the real close acknowledgement and never
   /// assumes that closing has already completed.
   @override
-  Future<void> release() {
-    final release = _demand.release();
-    final detached = _onRelease;
-    _onRelease = null;
-    detached?.call();
-    return release;
-  }
+  Future<void> release() => _demand.release();
 }
 
-/// Attaches an SDK read-model projection to the lifetime of its demand.
-void onObservationRelease(
-  ObservationLease<Object> lease,
-  void Function() detach,
+/// Attaches a shared SDK read-model projection to this lease. Only leases
+/// that explicitly attach it keep it alive, not other borrows of the source.
+void attachObservationProjection<T extends Object>(
+  ObservationLease<T> lease,
+  void Function(ObservationState<T>) Function() create,
+  void Function() retire,
 ) {
-  lease._onRelease = detach;
+  lease._demand.attachProjection(() {
+    final update = create();
+    return (state) => update(_typedState<T>(state));
+  }, retire);
 }
 
 final class _TypedState<T extends Object>

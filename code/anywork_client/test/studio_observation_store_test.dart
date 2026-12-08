@@ -4,7 +4,11 @@ import 'support/studio_observation_fixture.dart';
 import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/observation_composition.dart';
 import 'package:anywork_client/observations.dart'
-    show ObservationPhase, ObservationProtocolMismatch;
+    show
+        ObservationKeyRejected,
+        ObservationLease,
+        ObservationPhase,
+        ObservationProtocolMismatch;
 
 import 'dart:async';
 
@@ -23,7 +27,6 @@ final class _TopicTransport implements StudioTransport, ObservationTransport {
   late final ClientScope ownerScope;
   final List<_TopicSource> sources = [];
   final List<Completer<_TopicSource>> _opened = [];
-  Completer<void>? nextOpenGate;
   final threadLspResetRequests =
       <({String threadId, String bindingId, String serverId})>[];
   final threadLspResetStarted = Completer<void>();
@@ -275,7 +278,109 @@ SessionCostsStateView _costs(
   cost: null,
 );
 
+void _testSharedProjection<T extends Object>(
+  String label, {
+  required ObservationLease<T> Function(AnyworkClient, String) project,
+  required T Function(String, int) snapshot,
+  required Object? Function(AnyworkClient, String) store,
+  required int? Function(AnyworkClient, String) revision,
+}) {
+  for (final rawFirst in [false, true]) {
+    test(
+      '$label retires at last projection release (${rawFirst ? 'raw first' : 'projection first'})',
+      () async {
+        final transport = _TopicTransport();
+        final client = _client(transport, 'mixed-$label');
+        const id = 'session';
+        final page = project(client, id);
+        final sibling = project(client, id);
+        final raw = client.observe<T>(id);
+        final original = store(client, id);
+        expect(original, isNotNull);
+        final source = await transport.opened(0);
+
+        Future<void> send(_TopicSource source, int next) => source.emit(
+          observationSnapshot(source.topic, snapshot(id, next), next),
+        );
+        void expectResources(int count) {
+          expect(client.observations.entryCount, count);
+          expect(client.observations.openSourceCount, count);
+        }
+
+        await send(source, 1);
+        expect(revision(client, id), 1);
+        expect(raw.current.stamp?.revision, 1);
+        await sibling.release();
+        expect(store(client, id), same(original));
+
+        if (rawFirst) {
+          await raw.release();
+          await send(source, 2);
+          expect(revision(client, id), 2);
+          expectResources(1);
+          await page.release();
+          await source.nativeAcknowledged.future;
+          expectResources(0);
+        } else {
+          await page.release();
+          expect(store(client, id), isNull);
+          await send(source, 2);
+          expect(raw.current.stamp?.revision, 2);
+          expectResources(1);
+        }
+        expect(store(client, id), isNull);
+
+        final returned = project(client, id);
+        expect(store(client, id), isNotNull);
+        expect(store(client, id), isNot(same(original)));
+        final reopened = rawFirst ? await transport.opened(1) : source;
+        await send(reopened, 3);
+        expect(revision(client, id), 3);
+        await returned.release();
+        if (!rawFirst) await raw.release();
+        await reopened.nativeAcknowledged.future;
+        expectResources(0);
+        expect(store(client, id), isNull);
+        expect(transport.sources, hasLength(rawFirst ? 2 : 1));
+        expect(transport.sources.map((it) => it.cancelCalls), everyElement(1));
+      },
+    );
+  }
+}
+
 void main() {
+  _testSharedProjection<SessionCostsStateView>(
+    'session costs',
+    project: (client, id) => client.channels.observeSessionCosts(id),
+    snapshot: _costs,
+    store: (client, id) => client.existingSessionCosts(id),
+    revision: (client, id) => client.existingSessionCosts(id)?.state.revision,
+  );
+  _testSharedProjection<SessionAgentsState>(
+    'session agents',
+    project: (client, id) => client.channels.observeSessionAgents(id),
+    snapshot: (id, revision) =>
+        SessionAgentsState(id, AgentDirectoryState(revision: revision)),
+    store: (client, id) => client.sessionAgentSource(id),
+    revision: (client, id) => client.existingSessionAgents(id)?.revision,
+  );
+
+  test('rejected session projection installs no mirror', () async {
+    final transport = _TopicTransport();
+    final client = _client(transport, 'rejected-session-projection');
+    expect(
+      () => client.channels.observeSessionCosts(' '),
+      throwsA(isA<ObservationKeyRejected>()),
+    );
+    expect(
+      () => client.channels.observeSessionAgents(' '),
+      throwsA(isA<ObservationKeyRejected>()),
+    );
+    expect(client.existingSessionCosts(' '), isNull);
+    expect(client.sessionAgentSource(' '), isNull);
+    expect(client.observations.entryCount, 0);
+  });
+
   test(
     'cost reconnect adopts a lower revision from the new owner epoch',
     () async {
@@ -799,43 +904,64 @@ void main() {
     expect(view.state.revision, 1);
   });
 
-  test('child observation released before baseline advances once', () {
-    final store = ChildInteractionStore('host-a');
-    store.applyTransport(
-      const DomainSyncStatus(phase: DomainSyncPhase.connecting),
-    );
-    store.applyTransport(const DomainSyncStatus());
+  test('leaving child interactions before baseline invalidates that observation once', () async {
+    final transport = _TopicTransport();
+    final client = _client(transport, 'child-before-baseline');
+    const host = 'host-a';
+    final lease = client.channels.observeChildInteractions(host);
+    final store = client.existingChildInteractions(host)!;
+    final source = await transport.opened(0);
+
+    expect(store.state.canonical.sync.phase, DomainSyncPhase.connecting);
+    expect(store.state.observationGeneration, 0);
+    await lease.release();
+    await lease.release();
     expect(store.state.hasCurrentBaseline, isFalse);
     expect(store.state.observationGeneration, 1);
     expect(store.state.canonical.sync.phase, DomainSyncPhase.idle);
-    final released = store.state;
-    store.applyTransport(const DomainSyncStatus());
-    expect(identical(store.state, released), isTrue);
+    expect(source.cancelCalls, 1);
   });
 
-  test('persistence queue streaming follows explicit display demand', () async {
+  test('closing the queue display idles only its projection while raw observation continues', () async {
     final transport = _BootstrapTopicTransport();
     final client = _client(transport, 'queue-display');
     await client.bootstrap();
-
-    expect(client.observations.demandCount<PersistenceQueueStateView>(), 0);
-
-    final lease = client.channels.observePersistenceQueue();
-    final queue = await transport.opened(5);
+    final store = client.persistence;
+    expect(store.state.queueSync.phase, DomainSyncPhase.idle);
     expect(
-      queue.topic,
-      isA<ObservationRequest<Null>>().having(
-        StudioObservation.of,
-        "export",
-        StudioObservation.persistenceQueue,
+      transport.sources.map((it) => StudioObservation.of(it.topic)),
+      isNot(contains(StudioObservation.persistenceQueue)),
+    );
+
+    final raw = client.observe<PersistenceQueueStateView>();
+    final source = await transport.opened(5);
+    final lease = client.channels.observePersistenceQueue();
+    expect(
+      StudioObservation.of(source.topic),
+      StudioObservation.persistenceQueue,
+    );
+    Future<void> send(int revision) => source.emit(
+      observationSnapshot(
+        source.topic,
+        PersistenceQueueStateView(
+          revision: revision,
+          queue: const PersistenceQueueSnapshot.empty(),
+        ),
+        revision,
       ),
     );
-    expect(client.observations.demandCount<PersistenceQueueStateView>(), 1);
+    await send(1);
+    expect(store.state.queueRevision, 1);
+    expect(store.state.queueSync.phase, DomainSyncPhase.ready);
 
     await lease.release();
-    expect(queue.cancelCalls, 1);
-    expect(client.observations.demandCount<PersistenceQueueStateView>(), 0);
-    expect((await client.close(budget: _budget())).complete, isTrue);
+    expect(store.state.queueSync.phase, DomainSyncPhase.idle);
+    await send(2);
+    expect(raw.current.value?.revision, 2);
+    expect(store.state.queueRevision, 1);
+    expect(source.cancelCalls, 0);
+    await raw.release();
+    expect(source.cancelCalls, 1);
   });
 
   test(
