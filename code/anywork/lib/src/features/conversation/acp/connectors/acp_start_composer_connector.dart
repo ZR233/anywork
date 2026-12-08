@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/routing/app_route.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/clipboard_attachments.dart';
+import '../../../../platform/clipboard_image_preprocessor.dart';
 import '../../../../platform/dropped_attachments.dart';
 import '../../../../platform/dropped_file.dart';
 import '../../../../platform/file_picking.dart';
@@ -55,7 +56,21 @@ class _AcpStartComposerConnectorState
     bool Function() isCurrent,
   ) async {
     if (!isCurrent()) return;
+    final workKey = 'start:${widget.workspaceId}';
+    await ClipboardImageWork.run(workKey, () async {
+      await _pasteWork(notifier, mode, pasteText, isCurrent);
+    });
+  }
+
+  Future<void> _pasteWork(
+    AcpStartComposerViewModel notifier,
+    ThreadModeId mode,
+    Future<void> Function() pasteText,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent()) return;
     final failure = context.l10n.composerClipboardReadFailed;
+    final imageFailure = context.l10n.composerClipboardImageProcessingFailed;
     try {
       final attachment = await ref
           .read(clipboardAttachmentReaderProvider)
@@ -64,13 +79,24 @@ class _AcpStartComposerConnectorState
       switch (attachment) {
         case ClipboardAttachmentFiles(:final paths):
           await notifier.addLocalAttachments(paths, mode, isCurrent);
-        case ClipboardAttachmentImage(:final pngBytes):
-          await notifier.pasteImage(pngBytes, mode, isCurrent);
+        case ClipboardAttachmentImage(:final encodedBytes):
+          final processed = await ClipboardImageWork.processImage(
+            () => preprocessClipboardImage(encodedBytes),
+          );
+          if (!isCurrent()) return;
+          await notifier.pasteImage(processed, mode, isCurrent);
         case null:
           await pasteText();
       }
-    } catch (_) {
-      if (isCurrent()) notifier.reportFailure(StateError(failure));
+    } catch (error) {
+      if (isCurrent()) {
+        ClipboardImageWork.markFailed('start:${widget.workspaceId}');
+        notifier.reportFailure(
+          error is ClipboardImageProcessingException
+              ? StateError(imageFailure)
+              : StateError(failure),
+        );
+      }
     }
   }
 
@@ -217,7 +243,16 @@ class _AcpStartComposerConnectorState
             ).push<void>(context)
           : null,
       onDraftChanged: ref.read(provider.notifier).updateDraft,
-      onSubmit: () => unawaited(ref.read(provider.notifier).submit()),
+      onSubmit: () => unawaited(
+        ClipboardImageWork.submitAfterPending(
+          'start:$workspaceId',
+          () async {
+            if (mounted && widget.workspaceId == workspaceId) {
+              await ref.read(provider.notifier).submit();
+            }
+          },
+        ),
+      ),
       onRemoveAttachment: (id) =>
           unawaited(ref.read(provider.notifier).removeAttachment(id)),
     );

@@ -6159,6 +6159,12 @@ abstract class AppLocalizations {
   /// **'Unable to read the clipboard.'**
   String get composerClipboardReadFailed;
 
+  /// No description provided for @composerClipboardImageProcessingFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to process the clipboard image. Check that it is valid and within the safety limits.'**
+  String get composerClipboardImageProcessingFailed;
+
   /// No description provided for @settingsModelOutputCapabilities.
   ///
   /// In en, this message translates to:
