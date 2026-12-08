@@ -548,7 +548,7 @@ impl<'a> Flow<'a> {
         label: &str,
         child: &Spawn,
         message: &str,
-        after: u64,
+        after: usize,
     ) -> Progress<Report> {
         // A report can arrive with the spawn/send receipt. Do not wait for a
         // *second* delivery after already consuming its immutable terminal fact.
@@ -558,7 +558,7 @@ impl<'a> Flow<'a> {
             .into_iter()
             .filter(|report| {
                 report.child_id == child.agent_id
-                    && report.commit_sequence > after
+                    && report.ordinal > after
                     && if child.profile_id == "reviewer" {
                         report
                             .review
@@ -569,10 +569,7 @@ impl<'a> Flow<'a> {
                     }
             })
             .collect();
-        if let Some(report) = matches
-            .into_iter()
-            .max_by_key(|report| report.commit_sequence)
-        {
+        if let Some(report) = matches.into_iter().max_by_key(|report| report.ordinal) {
             report.completed()?;
             if child.profile_id == "reviewer" {
                 let review = report
@@ -600,7 +597,7 @@ impl<'a> Flow<'a> {
         label: &str,
         child: &Spawn,
         summary: &str,
-        after: u64,
+        after: usize,
     ) -> Progress<Report> {
         let report = self.report(label, child, summary, after)?;
         report
@@ -609,6 +606,111 @@ impl<'a> Flow<'a> {
             .context("legacy review lacks conclusion")?
             .require_legacy(summary, &report)?;
         Ok(report)
+    }
+
+    pub fn read_body_full(
+        &self,
+        label: &str,
+        target: &str,
+        event_id: &str,
+        body_key: &str,
+    ) -> Progress<String> {
+        let mut offset = 0u64;
+        let mut assembled = String::new();
+        for chunk in 0..64 {
+            let slice: SavedBodySlice = self.read(
+                &format!("{label}-slice-{chunk}"),
+                "read_agent_session",
+                json!({
+                    "target": target,
+                    "eventId": event_id,
+                    "bodyKey": body_key,
+                    "offset": offset,
+                    "maxBytes": 32_768
+                }),
+            )?;
+            require(
+                slice.agent_id == target
+                    && slice.event_id == event_id
+                    && slice.body_key == body_key
+                    && slice.offset == offset,
+                "read_agent_session body slice returned mismatched identity or offset",
+            )?;
+            assembled.push_str(&slice.content);
+            if !slice.has_more {
+                return Ok(assembled);
+            }
+            offset = slice
+                .next_offset
+                .context("body slice indicated hasMore=true without nextOffset")?;
+        }
+        Err(anyhow::anyhow!("body slice exceeded 64 chunks").into())
+    }
+
+    pub fn parent_report_fact(
+        &self,
+        label: &str,
+        child_id: &str,
+        turn_id: &str,
+    ) -> Progress<TurnReportFact> {
+        let mut cursor = None;
+        let mut checked = 0usize;
+        for page_index in 0..4 {
+            let page: SavedPage = self.read(
+                &format!("{label}-page-{page_index}"),
+                "read_agent_session",
+                json!({
+                    "target": child_id,
+                    "includeHidden": true,
+                    "order": "descending",
+                    "limit": 50,
+                    "cursor": cursor
+                }),
+            )?;
+            require(
+                page.agent_id == child_id
+                    && page.include_hidden
+                    && matches!(page.order, SavedOrder::Descending),
+                "parent_report_fact query lost target/includeHidden/order contract",
+            )?;
+            for entry in page.items {
+                if entry.kind != "parent_report" {
+                    continue;
+                }
+                let raw_fact = self.read_body_full(
+                    &format!("{label}-fact-{checked}"),
+                    child_id,
+                    &entry.event_id,
+                    "deliveryRef",
+                )?;
+                checked += 1;
+                let outer: SavedOpaquePayload = serde_json::from_str(&raw_fact)
+                    .context("decode parent_report outer OpaquePayload")?;
+                require(
+                    outer.format == "pl.studio.parent-report" && outer.version == 1,
+                    "parent_report outer payload format mismatch",
+                )?;
+                let msg: SavedParentReportMessage = serde_json::from_str(&outer.content)
+                    .context("decode parent_report ThreadMessage")?;
+                require(
+                    msg.payload.format == "pl.studio.turn-report" && msg.payload.version == 3,
+                    "parent_report TurnReport payload format mismatch",
+                )?;
+                let fact: TurnReportFact = serde_json::from_str(&msg.payload.content)
+                    .context("decode canonical TurnReportFact v3")?;
+                if fact.child_id == child_id && fact.turn_id == turn_id {
+                    return Ok(fact);
+                }
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Err(anyhow::anyhow!(
+            "hidden parent_report fact missing for child {child_id} turn {turn_id}"
+        )
+        .into())
     }
 
     pub fn evaluate(
@@ -643,7 +745,7 @@ impl<'a> Flow<'a> {
             LatestTurnCheck {
                 row,
                 child,
-                turn_id: &report.turn.turn_id,
+                turn_id: &report.turn_id,
                 history: TurnHistory::WhenMissing,
             },
         )?;
@@ -665,7 +767,7 @@ impl<'a> Flow<'a> {
                 && receipt.evaluation.agent_id == child.agent_id
                 && receipt.evaluation.model == child.model
                 && receipt.evaluation.profile_id == child.profile_id
-                && receipt.evaluation.turn_id == report.turn.turn_id,
+                && receipt.evaluation.turn_id == report.turn_id,
             "evaluation did not bind the exact child frozen identity and final Turn",
         )?;
         require(
@@ -691,10 +793,10 @@ impl<'a> Flow<'a> {
             label,
             check.child,
             check.output,
-            check.previous.commit_sequence,
+            check.previous.ordinal,
         )?;
         require(
-            report.turn.turn_id != check.previous.turn.turn_id,
+            report.turn_id != check.previous.turn_id,
             "continuation reused the previous terminal Turn",
         )?;
         require(
@@ -728,7 +830,7 @@ impl<'a> Flow<'a> {
             LatestTurnCheck {
                 row,
                 child: check.child,
-                turn_id: &report.turn.turn_id,
+                turn_id: &report.turn_id,
                 history: TurnHistory::WhenMissing,
             },
         )?;
@@ -962,37 +1064,46 @@ impl<'a> Flow<'a> {
     ) -> Progress<()> {
         let mut cursor = None;
         let mut through = None;
-        let mut previous_ordinal = None;
+        let mut previous_seq = None;
         for index in 0..4 {
-            let page: SavedPage = self.read(&format!("{label}-{index}"), "read_agent_session",
-                json!({"target":child.agent_id,"order":"descending","detail":"full","limit":50,"cursor":cursor}))?;
+            let page: SavedPage = self.read(
+                &format!("{label}-{index}"),
+                "read_agent_session",
+                json!({"target":child.agent_id,"order":"descending","includeHidden":true,"limit":50,"cursor":cursor}),
+            )?;
             require(
                 page.agent_id == child.agent_id
                     && page.path == [root, child.agent_id.as_str()]
                     && matches!(page.order, SavedOrder::Descending)
-                    && matches!(page.detail, SavedDetail::Full)
-                    && page.through_sequence > 0
-                    && through.is_none_or(|value| value == page.through_sequence)
+                    && page.include_hidden
+                    && page.history_through_seq > 0
+                    && through.is_none_or(|value| value == page.history_through_seq)
                     && page.items.len() <= 50
                     && page.has_more == page.next_cursor.is_some(),
                 "saved child Turn query lost its target/parent/order/watermark contract",
             )?;
-            through = Some(page.through_sequence);
+            through = Some(page.history_through_seq);
             for item in page.items {
                 require(
-                    !item.id.trim().is_empty()
-                        && item.thread_id == child.agent_id
-                        && previous_ordinal.is_none_or(|ordinal| item.ordinal < ordinal),
-                    "saved child Turn page is unordered or belongs to another target",
+                    !item.event_id.trim().is_empty()
+                        && previous_seq.is_none_or(|seq| item.seq < seq),
+                    "saved child Turn page is unordered or invalid",
                 )?;
-                previous_ordinal = Some(item.ordinal);
-                if let SavedItemState::Turn { data: turn } = item.state {
-                    require(
-                        item.turn_id == turn_id
-                            && matches!(turn.state, SavedTurnState::Completed {data: SavedCompleted {completed_at, completion: SavedCompletion::Normal}} if completed_at > 0),
-                        "child history has a different or non-completed latest Turn",
-                    )?;
-                    return Ok(());
+                previous_seq = Some(item.seq);
+                if item.kind == "turn_ended" {
+                    let data = item.data.context("turn_ended event lacks head data")?;
+                    let head: SavedBusinessHead =
+                        serde_json::from_value(data).context("decode turn_ended business head")?;
+                    if let SavedBusinessHead::Turn(turn) = head {
+                        require(
+                            item.turn_id.as_deref() == Some(turn_id)
+                                && turn.turn_id == turn_id
+                                && turn.state == SavedTurnState::Completed
+                                && turn.finished_at.is_some_and(|at| at > 0),
+                            "child history has a different or non-completed latest Turn",
+                        )?;
+                        return Ok(());
+                    }
                 }
             }
             cursor = page.next_cursor;
@@ -1086,7 +1197,7 @@ pub(super) fn evaluation_arguments(
     revision: u64,
     comment: &str,
 ) -> Value {
-    json!({"target":child.agent_id,"evaluation":{"expectedTurnId":report.turn.turn_id,"expectedRevision":revision,"taskCategory":"general","outcome":"passed","quality":4,"instructionFollowing":5,"comment":comment}})
+    json!({"target":child.agent_id,"evaluation":{"expectedTurnId":report.turn_id,"expectedRevision":revision,"taskCategory":"general","outcome":"passed","quality":4,"instructionFollowing":5,"comment":comment}})
 }
 
 pub(super) fn select(models: &[Model], suffix: &str, model_id: &str) -> Result<Route> {

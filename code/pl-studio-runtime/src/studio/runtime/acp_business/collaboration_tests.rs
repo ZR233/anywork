@@ -91,19 +91,38 @@ async fn native_inbox_report(
         resources.generation,
         completed.completion_sequence
     );
+    let response = completed
+        .result
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("ACP completion failed: {error}"))?;
+    let status_text = serde_json::to_value(response.stop_reason)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{:?}", response.stop_reason));
+    let truncated_suffix = if completed.truncated {
+        " truncated=true"
+    } else {
+        ""
+    };
     let text = serde_json::to_string(&serde_json::json!({
         "agentId": child.agent_id, "backend": "acp", "generation": resources.generation,
         "run": {"instance": completed.run.instance, "sequence": completed.run.sequence},
         "completionSequence": completed.completion_sequence,
-        "result": completed.result.as_ref().map_err(|error| anyhow::anyhow!("ACP completion failed: {error}"))?,
+        "result": response,
         "summary": completed.summary, "truncated": completed.truncated,
     }))?;
+    let context_text = format!(
+        "[child_report] childId={} backend=acp status={}{}\n\n{}",
+        child.agent_id, status_text, truncated_suffix, completed.summary
+    );
     let expected = any_agent::thread::inbox::ThreadMessage {
         kind: any_agent::context::AgentMessageKind::Report,
         id: expected_id.clone(),
         source_id: format!("agent:{}", child.thread_id),
-        payload: any_agent::context::OpaquePayload::text(text.clone()),
-        context: vec![any_agent::context::ContextContent::Text { text: text.into() }],
+        payload: any_agent::context::OpaquePayload::text(text),
+        context: vec![any_agent::context::ContextContent::Text {
+            text: context_text.into(),
+        }],
     };
     let parent = runtime
         .ensure_thread_owner(caller.thread_id.as_str())

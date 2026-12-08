@@ -33,6 +33,29 @@ pub struct HistoryReader {
     inner: Arc<ReaderInner>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct HistorySessionWindowFilter {
+    pub include_boundary: bool,
+    pub include_work: bool,
+    pub include_hidden: bool,
+    pub turn_id: Option<String>,
+    pub call_id: Option<String>,
+    pub after_seq: Option<u64>,
+    pub before_seq: Option<u64>,
+}
+
+pub(crate) struct HistorySessionWindowItem {
+    pub record: HistoryEventRecord,
+    pub work_after: Option<(Option<u64>, Option<u64>, u64)>,
+}
+
+pub(crate) struct HistorySessionWindowPage {
+    pub through: u64,
+    pub items: Vec<HistorySessionWindowItem>,
+    pub work_before_oldest: Option<(Option<u64>, Option<u64>, u64)>,
+    pub has_more: bool,
+}
+
 // An admitted query keeps the connection and its operation accounting alive.
 struct ReaderQuery {
     inner: Arc<ReaderInner>,
@@ -1002,6 +1025,198 @@ impl ReaderQuery {
 }
 
 impl HistoryReader {
+    pub(crate) async fn session_window(
+        &self,
+        filter: HistorySessionWindowFilter,
+        through: Option<u64>,
+        pivot: Option<u64>,
+        ascending: bool,
+        limit: usize,
+    ) -> Result<HistorySessionWindowPage> {
+        if limit == 0 {
+            return Err(HistoryError::InvalidDemand(
+                "session_window limit must be positive".into(),
+            ));
+        }
+        if filter.before_seq == Some(0) {
+            return Err(HistoryError::InvalidDemand(
+                "beforeSeq must be positive".into(),
+            ));
+        }
+        if let (Some(after), Some(before)) = (filter.after_seq, filter.before_seq)
+            && after >= before
+        {
+            return Err(HistoryError::InvalidDemand(
+                "afterSeq must be less than beforeSeq".into(),
+            ));
+        }
+        self.run(move |reader| async move {
+            let snapshot = reader.snapshot().await?;
+            let ceiling = match through {
+                Some(through) => {
+                    if through > snapshot.head {
+                        return Err(HistoryError::InvalidCursor);
+                    }
+                    through
+                }
+                None => snapshot.head,
+            };
+            let base_min = filter.after_seq.unwrap_or(0);
+            let base_max = filter
+                .before_seq
+                .map_or(ceiling, |b| b.saturating_sub(1).min(ceiling));
+            if base_min >= base_max {
+                snapshot.tx.commit().await?;
+                return Ok(HistorySessionWindowPage {
+                    through: ceiling,
+                    items: Vec::new(),
+                    work_before_oldest: None,
+                    has_more: false,
+                });
+            }
+            let (min_excl, max_incl) = if ascending {
+                (pivot.map_or(base_min, |p| base_min.max(p)), base_max)
+            } else {
+                let max_incl = match pivot {
+                    Some(0) => {
+                        snapshot.tx.commit().await?;
+                        return Ok(HistorySessionWindowPage {
+                            through: ceiling,
+                            items: Vec::new(),
+                            work_before_oldest: None,
+                            has_more: false,
+                        });
+                    }
+                    Some(p) => p.saturating_sub(1).min(base_max),
+                    None => base_max,
+                };
+                (base_min, max_incl)
+            };
+
+            let fetch_limit = limit + 1;
+            let mut rows = db::events_session_filtered(
+                &snapshot.tx,
+                &filter,
+                min_excl,
+                max_incl,
+                ascending,
+                fetch_limit,
+            )
+            .await?;
+            let has_more = rows.len() > limit;
+            rows.truncate(limit);
+
+            let compute_work_ranges = filter.include_boundary
+                && !filter.include_work
+                && !filter.include_hidden
+                && filter.call_id.is_none();
+
+            let mut items = Vec::with_capacity(rows.len());
+            let mut work_before_oldest = None;
+
+            if compute_work_ranges {
+                let window_upper_excl = base_max.saturating_add(1);
+                let turn_filter = filter.turn_id.as_deref();
+
+                for (idx, row) in rows.iter().enumerate() {
+                    let entry_seq = row.record.seq;
+                    let adjacent_next = if ascending {
+                        rows.get(idx + 1).map(|next| next.record.seq)
+                    } else if idx > 0 {
+                        rows.get(idx - 1).map(|prev| prev.record.seq)
+                    } else {
+                        None
+                    };
+                    let next_bound_seq = match adjacent_next {
+                        Some(seq) => Some(seq),
+                        None => {
+                            db::next_boundary_seq_after(
+                                &snapshot.tx,
+                                entry_seq,
+                                window_upper_excl,
+                                turn_filter,
+                            )
+                            .await?
+                        }
+                    };
+                    let upper_excl = next_bound_seq.unwrap_or(window_upper_excl);
+                    let count =
+                        db::count_work_in_range(&snapshot.tx, entry_seq, upper_excl, turn_filter)
+                            .await?;
+                    let work_after = (count > 0).then(|| {
+                        (
+                            Some(entry_seq),
+                            next_bound_seq.or(filter.before_seq),
+                            count,
+                        )
+                    });
+                    items.push(HistorySessionWindowItem {
+                        record: public_event(row.record.clone())?,
+                        work_after,
+                    });
+                }
+
+                let at_oldest_edge = (!ascending && !has_more) || (ascending && pivot.is_none());
+                if at_oldest_edge {
+                    let oldest_upper_excl = if items.is_empty() {
+                        window_upper_excl
+                    } else if ascending {
+                        items[0].record.seq
+                    } else {
+                        items.last().expect("non-empty items").record.seq
+                    };
+                    let count = db::count_work_in_range(
+                        &snapshot.tx,
+                        base_min,
+                        oldest_upper_excl,
+                        turn_filter,
+                    )
+                    .await?;
+                    if count > 0 {
+                        let before = if items.is_empty() {
+                            filter.before_seq
+                        } else {
+                            Some(oldest_upper_excl)
+                        };
+                        work_before_oldest = Some((filter.after_seq, before, count));
+                    }
+                }
+            } else {
+                for row in rows {
+                    items.push(HistorySessionWindowItem {
+                        record: public_event(row.record)?,
+                        work_after: None,
+                    });
+                }
+            }
+
+            snapshot.tx.commit().await?;
+            Ok(HistorySessionWindowPage {
+                through: ceiling,
+                items,
+                work_before_oldest,
+                has_more,
+            })
+        })
+        .await
+    }
+
+    pub(crate) async fn read_event_public(&self, event_id: String) -> Result<HistoryEventRecord> {
+        if event_id.is_empty() {
+            return Err(HistoryError::InvalidDemand("empty event identity".into()));
+        }
+        self.run(move |reader| async move {
+            let snapshot = reader.snapshot().await?;
+            let found = db::event(&snapshot.tx, &event_id)
+                .await?
+                .ok_or_else(|| HistoryError::NotFound(event_id.clone()))?;
+            let event = public_event(found.record)?;
+            snapshot.tx.commit().await?;
+            Ok(event)
+        })
+        .await
+    }
+
     pub async fn events_page(
         &self,
         query: HistoryEventsQuery,

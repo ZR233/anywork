@@ -49,14 +49,14 @@ pub(crate) struct Baseline {
     pub message_sequence: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Location {
     pub agent_id: String,
     pub turn_id: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ConclusionReason {
     MissingConclusion,
@@ -75,7 +75,37 @@ where
     Option::<T>::deserialize(deserializer)
 }
 
-impl Review {
+/// Compact context representation parsed from `[review_report]` header + summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompactReview {
+    pub target_agent_id: Option<String>,
+    pub disposition: Disposition,
+    pub summary: String,
+    pub reviewed_version: Option<String>,
+    pub reason: Option<ConclusionReason>,
+    pub full_report: Location,
+}
+
+pub(super) fn parse_disposition(value: &str) -> Result<Disposition> {
+    match value {
+        "approved" => Ok(Disposition::Approved),
+        "needsChanges" => Ok(Disposition::NeedsChanges),
+        "inconclusive" => Ok(Disposition::Inconclusive),
+        other => anyhow::bail!("unknown review disposition token: {other}"),
+    }
+}
+
+pub(super) fn parse_reason(value: &str) -> Result<ConclusionReason> {
+    match value {
+        "missingConclusion" => Ok(ConclusionReason::MissingConclusion),
+        "abnormalTerminal" => Ok(ConclusionReason::AbnormalTerminal),
+        "unsettledWork" => Ok(ConclusionReason::UnsettledWork),
+        "invalidFrozenBinding" => Ok(ConclusionReason::InvalidFrozenBinding),
+        other => anyhow::bail!("unknown review conclusion reason token: {other}"),
+    }
+}
+
+impl CompactReview {
     pub fn require_valid(&self, report: &Report) -> Result<()> {
         require(
             self.full_report.agent_id == report.child_id
@@ -95,8 +125,56 @@ impl Review {
         )
     }
 
-    pub fn require_binding(&self, report: &Report, target: &Spawn) -> Result<&Baseline> {
+    pub fn require_legacy(&self, summary: &str, report: &Report) -> Result<()> {
         self.require_valid(report)?;
+        let expected = match summary {
+            "delegation independent review: changes requested" => Disposition::NeedsChanges,
+            "delegation independent review: approved"
+            | "delegation recovery independent review: approved" => Disposition::Approved,
+            _ => anyhow::bail!("unknown legacy review expectation"),
+        };
+        let target_agent_id = self
+            .target_agent_id
+            .as_deref()
+            .context("legacy review lost its frozen target")?;
+        require(
+            self.summary == summary
+                && self.disposition == expected
+                && self.reason.is_none()
+                && self
+                    .reviewed_version
+                    .as_ref()
+                    .is_some_and(|version| version.starts_with("work/review-surface.txt sha256:"))
+                && self.full_report.agent_id == report.child_id
+                && self.full_report.turn_id == report.turn_id
+                && !target_agent_id.is_empty(),
+            "legacy journey did not receive its real typed review conclusion/version/identity",
+        )
+    }
+}
+
+impl Review {
+    pub fn require_valid(&self, fact: &TurnReportFact) -> Result<()> {
+        require(
+            self.full_report.agent_id == fact.child_id
+                && self.full_report.turn_id == fact.turn_id
+                && fact.message == self.summary
+                && fact.last_tool.is_none()
+                && !self.summary.trim().is_empty()
+                && self.summary.chars().count() <= 512
+                && if self.reason.is_some() {
+                    self.disposition == Disposition::Inconclusive
+                } else {
+                    self.reviewed_version.as_ref().is_some_and(|version| {
+                        !version.trim().is_empty() && version.chars().count() <= 2048
+                    })
+                },
+            "compact review lost its identity/summary/full-history location",
+        )
+    }
+
+    pub fn require_binding(&self, fact: &TurnReportFact, target: &Spawn) -> Result<&Baseline> {
+        self.require_valid(fact)?;
         let binding = self
             .target
             .as_ref()
@@ -115,68 +193,8 @@ impl Review {
         )?;
         Ok(baseline)
     }
-
-    pub fn require_legacy(&self, summary: &str, report: &Report) -> Result<()> {
-        self.require_valid(report)?;
-        let expected = match summary {
-            "delegation independent review: changes requested" => Disposition::NeedsChanges,
-            "delegation independent review: approved"
-            | "delegation recovery independent review: approved" => Disposition::Approved,
-            _ => anyhow::bail!("unknown legacy review expectation"),
-        };
-        let target = self
-            .target
-            .as_ref()
-            .context("legacy review lost its frozen target")?;
-        require(
-            self.summary == summary
-                && self.disposition == expected
-                && self.reason.is_none()
-                && self
-                    .reviewed_version
-                    .as_ref()
-                    .is_some_and(|version| version.starts_with("work/review-surface.txt sha256:"))
-                && self.full_report.agent_id == report.child_id
-                && self.full_report.turn_id == report.turn_id
-                && !target.agent_id.is_empty()
-                && target.baseline.is_some()
-                && target.feedback.is_none(),
-            "legacy journey did not receive its real typed review conclusion/version/identity",
-        )
-    }
 }
 
-// Live and cold host reports deliberately carry different Turn payloads. The
-// explicit outer identities are checked by Report; neither variant is a fallback
-// for a missing latest Turn or a malformed/non-normal completed state.
 pub(super) fn terminal_turn<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Turn, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum WireTurn {
-        Live(Turn),
-        Saved(ColdTurn),
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct ColdTurn {
-        id: String,
-        input_id: Option<String>,
-        state: SavedTurnState,
-    }
-    match WireTurn::deserialize(deserializer)? {
-        WireTurn::Live(turn) => Ok(turn),
-        WireTurn::Saved(turn) => {
-            if !matches!(turn.state, SavedTurnState::Completed { data: SavedCompleted { completed_at, completion: SavedCompletion::Normal } } if completed_at > 0)
-            {
-                return Err(serde::de::Error::custom(
-                    "cold terminal report is not a normal completed Turn",
-                ));
-            }
-            Ok(Turn {
-                turn_id: turn.id,
-                input_id: turn.input_id,
-                state: TurnState::Finished("completed".into()),
-            })
-        }
-    }
+    Turn::deserialize(deserializer)
 }

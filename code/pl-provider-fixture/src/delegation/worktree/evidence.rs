@@ -143,11 +143,22 @@ enum ObservedPermission {
 }
 
 impl TerminalReport {
-    pub fn observed(report: Report) -> Result<Self> {
-        report.completed()?;
+    pub fn observed(report: TurnReportFact) -> Result<Self> {
+        anyhow::ensure!(
+            !report.child_id.trim().is_empty()
+                && report.commit_sequence > 0
+                && !report.turn_id.trim().is_empty()
+                && report.turn_id == report.turn.turn_id
+                && report.input_id == report.turn.input_id,
+            "terminal report fact lacks committed child/Turn identity"
+        );
         let TurnState::Finished(outcome) = report.turn.state else {
-            anyhow::bail!("terminal report changed after validation")
+            anyhow::bail!("terminal report is not finished")
         };
+        anyhow::ensure!(
+            outcome == "completed",
+            "child stopped without completing: {outcome}"
+        );
         Ok(Self {
             child_id: report.child_id,
             commit_sequence: report.commit_sequence,

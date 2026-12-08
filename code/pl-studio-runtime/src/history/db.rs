@@ -830,6 +830,137 @@ pub(super) async fn events_filtered(
     rows.into_iter().map(decode_row).collect()
 }
 
+pub(super) async fn events_session_filtered(
+    db: &impl ConnectionTrait,
+    filter: &super::reader::HistorySessionWindowFilter,
+    min_excl: u64,
+    max_incl: u64,
+    ascending: bool,
+    limit: usize,
+) -> Result<Vec<Record>> {
+    if min_excl >= max_incl || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut clauses = Vec::new();
+    let mut values: Vec<Value> = Vec::new();
+    let mut roles = Vec::new();
+    if filter.include_boundary {
+        roles.push(HistoryTimelineRole::Boundary.as_db_int());
+    }
+    if filter.include_work {
+        roles.push(HistoryTimelineRole::Work.as_db_int());
+    }
+    if filter.include_hidden {
+        roles.push(HistoryTimelineRole::Hidden.as_db_int());
+    }
+    if roles.is_empty() {
+        return Ok(Vec::new());
+    }
+    if roles.len() < 3 {
+        let placeholders = vec!["?"; roles.len()].join(",");
+        clauses.push(format!("timeline_role IN ({placeholders})"));
+        for role in roles {
+            values.push(role.into());
+        }
+    }
+    if let Some(turn_id) = &filter.turn_id {
+        clauses.push("turn_id=?".into());
+        values.push(turn_id.clone().into());
+    }
+    if let Some(call_id) = &filter.call_id {
+        clauses.push("call_id=?".into());
+        values.push(call_id.clone().into());
+    }
+    clauses.push("seq>? AND seq<=?".into());
+    values.push(number(min_excl)?.into());
+    values.push(number(max_incl)?.into());
+    values.push(number(limit as u64)?.into());
+    let predicate = clauses.join(" AND ");
+    let order = if ascending { "ASC" } else { "DESC" };
+    let rows = db
+        .query_all_raw(statement(
+            &format!(
+                "SELECT {COLUMNS} FROM history_events \
+                 WHERE {predicate} ORDER BY seq {order} LIMIT ?"
+            ),
+            values,
+        ))
+        .await
+        .inspect(|_| {
+            tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "history SQL read completed");
+        })?;
+    rows.into_iter().map(decode_row).collect()
+}
+
+pub(super) async fn count_work_in_range(
+    db: &impl ConnectionTrait,
+    lower_excl: u64,
+    upper_excl: u64,
+    turn_id: Option<&str>,
+) -> Result<u64> {
+    if lower_excl.saturating_add(1) >= upper_excl {
+        return Ok(0);
+    }
+    let mut values = vec![number(lower_excl)?.into(), number(upper_excl)?.into()];
+    let turn_clause = if let Some(turn_id) = turn_id {
+        values.push(turn_id.to_owned().into());
+        " AND turn_id=?"
+    } else {
+        ""
+    };
+    let row = db
+        .query_one_raw(statement(
+            &format!(
+                "SELECT COUNT(*) AS cnt FROM history_events \
+                 WHERE timeline_role=1 AND seq>? AND seq<?{turn_clause}"
+            ),
+            values,
+        ))
+        .await
+        .inspect(|_| {
+            tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "history SQL read completed");
+        })?
+        .ok_or_else(|| HistoryError::Integrity("count_work_in_range returned no row".into()))?;
+    u64::try_from(row.try_get::<i64>("", "cnt")?)
+        .map_err(|_| HistoryError::Integrity("negative work count".into()))
+}
+
+pub(super) async fn next_boundary_seq_after(
+    db: &impl ConnectionTrait,
+    after_seq: u64,
+    upper_excl: u64,
+    turn_id: Option<&str>,
+) -> Result<Option<u64>> {
+    if after_seq.saturating_add(1) >= upper_excl {
+        return Ok(None);
+    }
+    let mut values = vec![number(after_seq)?.into(), number(upper_excl)?.into()];
+    let turn_clause = if let Some(turn_id) = turn_id {
+        values.push(turn_id.to_owned().into());
+        " AND turn_id=?"
+    } else {
+        ""
+    };
+    let row = db
+        .query_one_raw(statement(
+            &format!(
+                "SELECT seq FROM history_events \
+                 WHERE timeline_role=2 AND seq>? AND seq<?{turn_clause} \
+                 ORDER BY seq ASC LIMIT 1"
+            ),
+            values,
+        ))
+        .await
+        .inspect(|_| {
+            tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "history SQL read completed");
+        })?;
+    row.map(|row| {
+        u64::try_from(row.try_get::<i64>("", "seq")?)
+            .map_err(|_| HistoryError::Integrity("negative boundary seq".into()))
+    })
+    .transpose()
+}
+
 pub(super) async fn insert_event(
     db: &impl ConnectionTrait,
     event: &HistoryEvent,

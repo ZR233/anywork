@@ -54,7 +54,7 @@ Studio 的普通桌面根智能体（`root`）、外部机器人根智能体、�
 
 会话目录中的继承路径表达所属根会话关系，不等同于子智能体的实际执行根。创建、恢复和最终关闭分别核验该目录关系、冻结的工作区 assignment、实际物理身份，以及所属工作树或借用收据；独立子工作树与其 reviewer 的 assignment 可以不同于继承路径。不得要求二者相等，也不得为通过退休校验改写既有目录身份。
 
-子智能体历史由 schema 25 `HistoryReader` 交付。Full 在原会话授权范围内使用 `ChatScope::All`；Text 使用显式文本原件查询。二者固定 `HistoryCut` 并按 event seq/keyset 分页。父报告按真实 message/Turn 身份读取 ParentReport 或 ReviewDelivery 的 canonical event 与不可变 body，不展开展示组。
+会话历史由 schema 29 `HistoryReader`（配合 `FileResourceStore`）通过统一工具 `read_agent_session`（ACP 侧为 `anywork_read_agent_session`）向同会话树的父/子智能体（省略 `target` 查自身，传入 `target` 查后代）交付，不激活冷成员、不跨树越权。查询按固定 `HistoryCut` 与 keyset 游标分页，列表默认按 `descending` 返回最新一页 `boundary`（`timeline_role = 2`）可见条目并附带 `workAfter`（及必要时 `workBeforeOldest`）折叠过程区间坐标；通过正交开关 `includeWork`、`includeHidden` 及 `turnId`、`callId`、`afterSeq`/`beforeSeq` 分层钻取，并支持传入 `eventId`（及 `bodyKey`/`offset`/`maxBytes`）按 UTF-8 字符边界分段读取内联或外置分块正文。列表输出直接投影扁平字段，不透传双层转义的 `payloadJson` 或冗余空字段；父报告机器原件仍按真实身份保存于 `ParentReport`/`ReviewDelivery` canonical event 中。
 
 ## 12.2 用户预设（Profile）与系统内置预设
 
@@ -150,7 +150,7 @@ ACP 报告的持久消息身份和 cursor 使用每次实例新建的 UUID 代�
 
 ### 轮次终态报告与等待唤醒
 
-- **轮次终态报告与双元身份**：子智能体不挂载 `plan_*` 或 `request_user_input`。Lua 中 `tools.submit_report({message, review?})` 保存完整非空正文和可选审查结论。Turn 由 Owner 按正常回复与待处理程序状态结算。宿主从真实终态生成 canonical ParentReport History 事件，再以 recipient Current marker 保证精确投递，保留子智能体、轮次/输入、停止原因、未完成工作及权限记录。审查报告使用紧凑投影，完整正文保存在审查者 History。跨子智能体证据使用 `(agentId, turnId)` 复合身份，不以正常停止推断任务完成。
+- **轮次终态报告与双元身份**：子智能体不挂载 `plan_*` 或 `request_user_input`。Lua 中 `tools.submit_report({message, review?})` 保存完整非空正文于 `pl.tool.finish-turn` v2 `payload`（回显给子智能体自身的工具输出仅保留简短提交确认 `"Turn report submitted."`，不重复整份正文）和可选审查结论。Turn 由 Owner 按正常回复与待处理程序状态结算。宿主从真实终态生成 canonical ParentReport History 事件（`ThreadMessage.payload` 保持 `pl.studio.turn-report` v3 不可变机器事实，供恢复、审计与审查派发消费），再以 recipient Current marker 保证精确投递；而送入父模型上下文的 `ThreadMessage.context` 使用紧凑纯文本头（`[child_report]` / `[review_report]`，仅包含关键身份与非空告警）+ 原始未转义 Markdown 正文或审查摘要，不包裹外层 JSON 或空数组。审查报告使用紧凑投影，完整正文保存在审查者 History。跨子智能体证据使用 `(agentId, turnId)` 复合身份，不以正常停止推断任务完成。
 - **完成、空闲与投递分层**：当不再存在任何活跃 Program、`WakeLease` 或定时唤醒时正常结束本轮；存在活跃唤醒源而模型仍需提前交还控制权时，通过顶层 `end_turn` 控制结束本轮。工具函数返回、Turn 结束、线程空闲、业务通过和消息受理不是同一个事实。结束后释放本轮执行，没有其他已准入工作时可为空闲，有新输入时可直接进入下一 Turn，不制造必须可见的空闲间隙。独立后台任务及交互按实际状态保留，宿主可靠保存与投递责任不延长模型的业务 Turn，也不隐式退休成员。
 - **结果与通知**：子智能体终态和审查报告由原宿主可靠投递（含 ACP 子成员向 Native 父会话的实时交付，均按 `ActiveTurnOnly` 语义唤醒仍活跃／挂起中的父 Turn，绝不在父会话已通过 `end_turn` 提前结束或被 `UserStop` 暂停后擅自拉起新轮）。`needsChanges` 可在授权时转交被审者，创建者仍会收到简短结论。消息进入 Inbox 并按需要唤醒，返修另按实际执行结果验收。
 - **子会话停止与主智能体调度**：用户对子智能体的唯一操作是在会话列表中停止其当前执行；子会话页面只读，不提供输入、继续、发送、答题或审批入口。停止只影响该成员当前执行，不停止父或兄弟，不永久关闭，也不清理工作区。普通续跑由主智能体经 `send_message` 调度；仅下述创建期显式授权的审查回送可以由宿主复用该发送能力触发执行。回送不撤销用户停止或新的任务安排，运行时不因历史浏览自行恢复模型。
@@ -221,7 +221,7 @@ SSH 工作树的文件访问与 Git 命令在执行边界共用远端 POSIX 路�
 - **安全清理与强制授权**：默认校验工作树真实 Git 注册、所属仓库/common-dir、管理目录反向关联、路径及租约稳定身份，不将当前分支或创建分支作为归属证明。内容保护独立要求无未提交、未合并或未跟踪业务改动，且子工作树 `HEAD` 已被主智能体实际交付目录的 `HEAD` 包含；detached 和合法分支切换不跳过这一交付检查。cherry-pick 或 squash 无法由提交可达性证明时保守拒绝，不自行推断补丁等价。`force=true` 仅授权丢弃该绑定工作树中的未交付内容，不绕过身份、Git 锁、活跃工作区使用者、进程退出或可靠保存确认。只通过 Git 删除工作树及对应注册，不额外删除独立分支/ref、不全仓 prune、不用文件系统递归删除兜底。清理受阻可再次 close 重试，不能沿陈旧身份删除替代资源。
 - **工作区借用与资源归属**：关闭子树按真实依赖收束；若子树外仍有活跃审查成员借用目标工作树，拒绝删除并报告成员身份。审查成员从不拥有被审工作树，只释放运行期借用。本阶段 directory/unrestricted/review 关闭不删除磁盘资源；共享会话根、项目源码、其他成员目录、Git 对象库和共享服务均保留。
 - **进程关停与显式关闭严格分离**：正常退出只释放当次内存所有者，未显式关闭的子智能体在重启后仍可通过 `send_message` 按原身份与冻结路由恢复续跑。显式关闭意图持久化后永久拒绝执行激活、续跑与新评价写入；资源清理失败或目录发布失败不能撤销封口。
-- **历史保留与重启恢复**：最终关闭保留完整 schema 25 History、自足 Current、可靠附件、统计、报告及已有评价，不切换到精简归档来源。列表和 `read_agent_session` 按 Current/History 读取，不激活模型，也不依赖已删除工作树存在。无自有工作树时不删除；绑定路径已不存在时不重建、不猜其他路径或扫描补删，残余注册和分支如实报告。
+- **历史保留与重启恢复**：最终关闭保留完整 schema 29 History、`FileResourceStore` 可靠附件、自足 Current、统计、报告及已有评价，不切换到精简归档来源。列表和 `read_agent_session` 按 Current/History 读取，不激活模型，也不依赖已删除工作树存在。无自有工作树时不删除；绑定路径已不存在时不重建、不猜其他路径或扫描补删，残余注册和分支如实报告。
 - **恢复诊断的最小影响**：保留现场、归档后清理待重试和未知归属残留资源均可见，但不连带阻止健康根会话导航或执行。工作区问题绑定实际 owner；界面按根会话汇总不改变影响范围。阻塞能力由独立的权威操作影响声明，不能根据 `Repository` 类别推断（见 [18](./18-studio-state.md) §18.3）。
 
 旧版显式关闭记录、`preserved` 工作树和完整历史不会因升级、浏览或恢复扫描自动进入破坏性回收。只有新的明确关闭/清理请求才授权对应转换；旧记录在版本化边界保全解码，不从内核 `Closed`、归档标记或租约状态猜测新授权。
