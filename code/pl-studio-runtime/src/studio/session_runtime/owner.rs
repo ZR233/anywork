@@ -1,15 +1,16 @@
 //! Saved agent identities, explicit cold activation and read-only history/Profile queries.
 pub(crate) mod query;
-#[cfg(test)]
-use super::host_agent_tools::query::{Kind, QueryTool};
 use super::*;
-use crate::AgentSessionPage;
 use crate::studio::thread_factory::is_workspace_preparation_failure;
 #[cfg(test)]
-use any_agent::tool::opaque::CallContext;
+use crate::{AgentSessionBodySlice, AgentSessionPage};
+#[cfg(test)]
+use any_agent::tool::ToolOutput;
+#[cfg(test)]
+use any_agent::tool::opaque::{CallContext, ToolError};
 use anyhow::{Context, Result, bail};
 #[cfg(test)]
-use pl_agent_tool::{Tool, ToolDefinition};
+use pl_agent_tool::Tool;
 use query::*;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -128,6 +129,51 @@ impl super::agents::StudioAgentHost {
             .map_err(|error| {
                 pl_tool::collaboration::control::ControlError::service(ServiceError(error))
             })
+    }
+
+    pub(crate) async fn read_agent_session(
+        &self,
+        context: pl_tool::collaboration::control::AgentCallContext,
+        input: SessionInput,
+    ) -> Result<SessionQueryResult> {
+        self.caller(&context)?;
+        let services = self
+            .owner()?
+            .0
+            .state()
+            .agent_services
+            .clone()
+            .context("agent product queries were not configured")?;
+        let resolved_thread = match input.target.as_deref() {
+            None => self.identity.thread_id.to_string(),
+            Some(target) => {
+                anyhow::ensure!(
+                    !target.trim().is_empty(),
+                    "read_agent_session target must not be empty"
+                );
+                let target_id = crate::AgentId::new(target)?;
+                services
+                    .events
+                    .member_identity(&self.identity.session_id, &target_id)
+                    .context("agent session target is outside the caller's session")?
+                    .thread_id
+                    .to_string()
+            }
+        };
+        let (_, target_binding, _) = services
+            .events
+            .agent_execution_identity(&resolved_thread)
+            .context("agent directory identity is missing")?;
+        anyhow::ensure!(
+            matches!(target_binding, crate::AgentBinding::Native(_)),
+            "read_agent_session only supports Native agents"
+        );
+        let path = services
+            .authorize(self.identity.thread_id.as_str(), &resolved_thread)
+            .await?;
+        services
+            .session_query(input, resolved_thread, path, &context.cancellation)
+            .await
     }
 }
 
@@ -399,14 +445,19 @@ mod tests {
         }
     }
 
-    fn tool(owner: &SessionRuntime) -> Result<QueryTool> {
+    fn session_tool_for(
+        owner: &SessionRuntime,
+        id: &str,
+    ) -> Result<
+        impl Tool<Input = OpaquePayload, Context = CallContext, Output = ToolOutput, Error = ToolError>,
+    > {
         let (identity, resources) = {
             let state = owner.0.state();
             let entry = state
                 .members
                 .entries
-                .get("root")
-                .context("root is not assembled")?;
+                .get(id)
+                .with_context(|| format!("{id} is not assembled"))?;
             (entry.identity.clone(), entry.native()?.resources.clone())
         };
         let host = owner.native_agent_host(
@@ -415,27 +466,68 @@ mod tests {
             &owner.agent_profiles_snapshot()?,
             Default::default(),
         )?;
-        Ok(QueryTool {
-            definition: ToolDefinition::json(
-                "read_agent_session",
-                "Read saved history",
-                pl_agent_tool::typed::input_schema_for::<SessionInput>(),
-            )?,
-            host: Arc::new(host),
-            kind: Kind::Session,
-        })
+        super::host_agent_tools::test_session_tool(Arc::new(host))
     }
 
     fn input(value: serde_json::Value) -> OpaquePayload {
         OpaquePayload::new("application/json", 1, value.to_string()).unwrap()
     }
 
-    async fn query(tool: &QueryTool, value: serde_json::Value) -> Result<AgentSessionPage> {
-        let result = tokio::time::timeout(
+    async fn call_raw<T>(
+        tool: &T,
+        caller: &str,
+        value: serde_json::Value,
+        cancellation: CancellationToken,
+    ) -> std::result::Result<ToolOutput, ToolError>
+    where
+        T: Tool<
+                Input = OpaquePayload,
+                Context = CallContext,
+                Output = ToolOutput,
+                Error = ToolError,
+            >,
+    {
+        tokio::time::timeout(
             Duration::from_secs(5),
-            tool.execute(input(value), context("root", CancellationToken::new())),
+            tool.execute(input(value), context(caller, cancellation)),
         )
-        .await??;
+        .await
+        .expect("read_agent_session test call timed out")
+    }
+
+    async fn query_page<T>(
+        tool: &T,
+        caller: &str,
+        value: serde_json::Value,
+    ) -> Result<AgentSessionPage>
+    where
+        T: Tool<
+                Input = OpaquePayload,
+                Context = CallContext,
+                Output = ToolOutput,
+                Error = ToolError,
+            >,
+    {
+        let result = call_raw(tool, caller, value, CancellationToken::new()).await?;
+        Ok(serde_json::from_value(
+            result.data().context("query data")?.clone(),
+        )?)
+    }
+
+    async fn query_slice<T>(
+        tool: &T,
+        caller: &str,
+        value: serde_json::Value,
+    ) -> Result<AgentSessionBodySlice>
+    where
+        T: Tool<
+                Input = OpaquePayload,
+                Context = CallContext,
+                Output = ToolOutput,
+                Error = ToolError,
+            >,
+    {
+        let result = call_raw(tool, caller, value, CancellationToken::new()).await?;
         Ok(serde_json::from_value(
             result.data().context("query data")?.clone(),
         )?)
@@ -589,11 +681,18 @@ mod tests {
             .await?;
         root.flush().await?;
         wait_history_projection(&store, "root").await?;
-        let tool = tool(&owner)?;
-        let before = query(&tool, serde_json::json!({"target":"root", "detail":"full"})).await?;
+        let tool = session_tool_for(&owner, "root")?;
+        let before = query_page(&tool, "root", serde_json::json!({})).await?;
         assert!(
             !before.items.is_empty(),
-            "the original writer must have saved real execution history"
+            "self-query omitting target must return saved boundary items"
+        );
+        assert!(
+            before
+                .items
+                .iter()
+                .all(|item| item.role == crate::history::HistoryTimelineRole::Boundary),
+            "default view must exclude work and hidden items"
         );
         let path = store.registered_session_paths("root")?.history_database();
         let options = crate::studio::paths::sqlite_file_options(
@@ -642,14 +741,19 @@ mod tests {
             )
             .await
             .context("running owner must admit the pending runtime fact")??;
-            let page = query(&tool, serde_json::json!({"target":"root", "detail":"full"})).await;
-            let page = page?;
-            assert!(page.history_through_seq >= saved.0);
-            assert!(page.items.starts_with(&saved.1));
-            assert!(page.history_through_seq >= before.history_through_seq);
-            let first = query(
+            let page = query_page(
                 &tool,
-                serde_json::json!({"target":"root", "detail":"full", "limit":1}),
+                "root",
+                serde_json::json!({"includeWork":true, "includeHidden":true}),
+            )
+            .await?;
+            assert!(page.history_through_seq >= saved.0);
+            assert!(page.items.len() >= saved.1.len());
+            assert!(page.history_through_seq >= before.history_through_seq);
+            let first = query_page(
+                &tool,
+                "root",
+                serde_json::json!({"includeWork":true, "includeHidden":true, "limit":1}),
             )
             .await?;
             assert_eq!(first.items, page.items[..1]);
@@ -657,10 +761,11 @@ mod tests {
                 first.has_more,
                 "the real execution supplies multiple entries"
             );
-            let next = query(
+            let next = query_page(
                 &tool,
+                "root",
                 serde_json::json!({
-                    "target":"root", "detail":"full", "limit":1,
+                    "includeWork":true, "includeHidden":true, "limit":1,
                     "cursor":first.next_cursor.context("continuation")?,
                 }),
             )
@@ -668,7 +773,7 @@ mod tests {
             assert_eq!(next.history_through_seq, first.history_through_seq);
             assert_eq!(next.items, page.items[1..2]);
             assert!(
-                query(&tool, serde_json::json!({"target":"root", "limit":0}),)
+                query_page(&tool, "root", serde_json::json!({"limit":0}))
                     .await
                     .is_err()
             );
@@ -731,8 +836,8 @@ mod tests {
         activation.agent.session_id = owner.id().clone();
         owner.install_explicit_activation(activation);
         owner.assemble(spec).await?;
-        let tool = tool(&owner)?;
-        let page = query(&tool, serde_json::json!({"target":"cold"})).await?;
+        let tool = session_tool_for(&owner, "root")?;
+        let page = query_page(&tool, "root", serde_json::json!({"target":"cold"})).await?;
         assert_eq!(
             (page.history_through_seq, page.items.len(), page.has_more),
             (0, 0, false)
@@ -752,11 +857,16 @@ mod tests {
         assert!(services.authorize("cold", "root").await.is_err());
         let cursor = Cursor {
             database_id: None,
-            version: 4,
+            version: 5,
             target: "cold".into(),
             through: 0,
             order: Order::Descending,
-            detail: Detail::Text,
+            include_work: false,
+            include_hidden: false,
+            turn_id: None,
+            call_id: None,
+            after_seq: None,
+            before_seq: None,
             anchor: 1,
         };
         let cursor =
@@ -764,33 +874,40 @@ mod tests {
         for value in [
             serde_json::json!({"target":"sibling", "cursor":cursor}),
             serde_json::json!({"target":"cold", "cursor":cursor, "order":"ascending"}),
-            serde_json::json!({"target":"cold", "cursor":cursor, "detail":"full"}),
+            serde_json::json!({"target":"cold", "cursor":cursor, "includeWork":true}),
+            serde_json::json!({"target":"cold", "cursor":cursor, "includeHidden":true}),
+            serde_json::json!({"target":"cold", "cursor":cursor, "turnId":"t-1"}),
+            serde_json::json!({"target":"cold", "cursor":cursor, "callId":"c-1"}),
+            serde_json::json!({"target":"cold", "cursor":cursor, "afterSeq":1}),
+            serde_json::json!({"target":"cold", "cursor":cursor, "beforeSeq":5}),
             serde_json::json!({"target":"cold", "limit":0}),
             serde_json::json!({"target":"missing"}),
+            serde_json::json!({"target":""}),
         ] {
-            assert!(query(&tool, value).await.is_err());
+            assert!(query_page(&tool, "root", value).await.is_err());
         }
         let cancellation = CancellationToken::new();
         cancellation.cancel();
-        let error = tool
-            .execute(
-                input(serde_json::json!({"target":"sibling"})),
-                context("root", cancellation),
-            )
-            .await
-            .expect_err("cancelled original request");
+        let error = call_raw(
+            &tool,
+            "root",
+            serde_json::json!({"target":"sibling"}),
+            cancellation,
+        )
+        .await
+        .expect_err("cancelled original request");
         assert!(matches!(
             error
                 .source
                 .downcast_ref::<any_agent::thread::ThreadError>(),
             Some(any_agent::thread::ThreadError::Cancelled)
         ));
-        let page = query(&tool, serde_json::json!({"target":"sibling"})).await?;
+        let page = query_page(&tool, "root", serde_json::json!({"target":"sibling"})).await?;
         assert!(page.items.is_empty());
         // Real storage damage remains an error at the tool boundary.
         tokio::fs::create_dir_all(path.parent().unwrap()).await?;
         tokio::fs::write(&path, b"invalid SQLite database").await?;
-        let error = query(&tool, serde_json::json!({"target":"cold"}))
+        let error = query_page(&tool, "root", serde_json::json!({"target":"cold"}))
             .await
             .expect_err("real storage errors must survive the tool boundary");
         assert!(
@@ -802,6 +919,431 @@ mod tests {
         );
         assert!(owner.thread("cold").is_none());
         assert!(owner.thread("sibling").is_none());
+        assert!(owner.close_session().await.is_empty());
+        fixture.shutdown().await?;
+        store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_agent_session_layers_work_ranges_child_self_read_and_body_slices() -> Result<()> {
+        use crate::history::{
+            EVENT_SCHEMA, EventPayloadEnvelope, HistoryDelivery, HistoryEntityKind,
+            HistoryEntityState, HistoryEvent, HistoryEventKind, HistoryEventMeta,
+            HistoryTimelineRole, HistoryToolIdentity,
+        };
+
+        let dir = tempfile::tempdir()?;
+        let store = StudioStore::open(dir.path().join("data/studio.sqlite")).await?;
+        for (id, parent) in [
+            ("root", None),
+            ("child", Some("root")),
+            ("sibling", Some("root")),
+        ] {
+            persist_test_thread(&store, &record(id, parent, dir.path())).await?;
+        }
+        let fixture = close_factory(&store)?;
+        let owner = SessionRuntime::open(crate::SessionId::new("root")?);
+        fixture.install(&owner)?;
+        for (id, parent) in [("root", None), ("child", Some("root"))] {
+            let mut spec = super::super::agents::archive_tests::spec(
+                id.into(),
+                parent.map(str::to_owned),
+                dir.path(),
+            );
+            spec.initial_extensions.insert(
+                crate::studio::delegation::EXTENSION.into(),
+                crate::studio::delegation::encode(Default::default())?,
+            );
+            let mut activation = ThreadActivation::native_test(id, parent);
+            activation.agent.session_id = owner.id().clone();
+            owner.install_explicit_activation(activation);
+            owner.assemble(spec).await?;
+        }
+
+        // Write layered Schema 29 events into child history (1 leading work, 2 boundaries with 2 work between,
+        // 1 boundary with >16 KiB externalized Chinese body, and 1 hidden turn_ended).
+        let child_history = store.history("child").await?;
+        let child_resources = store.session_resources("child")?;
+
+        let make_text_event = |event_id: &str,
+                               turn_id: &str,
+                               channel: crate::ThreadTextChannel,
+                               text_value: serde_json::Value,
+                               at: i64|
+         -> Result<HistoryEvent> {
+            let mut ev = HistoryEvent::new(
+                event_id,
+                HistoryEventKind::TextCompleted,
+                HistoryTimelineRole::Boundary,
+                at,
+            );
+            ev.entity_id = Some(event_id.into());
+            ev.turn_id = Some(turn_id.into());
+            ev.occurred_at = Some(at);
+            let mut fields = serde_json::Map::new();
+            fields.insert("text".into(), text_value);
+            let env = EventPayloadEnvelope {
+                contract: EVENT_SCHEMA.into(),
+                item_type: "text".into(),
+                meta: HistoryEventMeta {
+                    entity_id: event_id.into(),
+                    entity_kind: HistoryEntityKind::Text,
+                    delivery: HistoryDelivery::Independent,
+                    state: HistoryEntityState::KnownTerminal {
+                        outcome: crate::ChatTerminalOutcome::Completed,
+                    },
+                    started_at: Some(at),
+                    finished_at: Some(at),
+                    text_channel: Some(channel),
+                    model_recovery: None,
+                    single_visibility: Some(crate::history::HistorySingleVisibility::Content),
+                    presentation_contract: None,
+                    source_order: None,
+                    content_present: Some(true),
+                    wait: None,
+                    tool: None,
+                },
+                head: None,
+                data: serde_json::json!({}),
+                source_order: None,
+                turn_id: Some(turn_id.into()),
+                captured_at: None,
+                receipt_ref: None,
+                fields,
+            };
+            ev.payload_schema = EVENT_SCHEMA.into();
+            ev.payload_json = serde_json::to_string(&env)?;
+            Ok(ev)
+        };
+
+        let make_tool_event = |event_id: &str,
+                               turn_id: &str,
+                               call_id: &str,
+                               kind: HistoryEventKind,
+                               result_text: &str,
+                               at: i64|
+         -> Result<HistoryEvent> {
+            let mut ev = HistoryEvent::new(event_id, kind, HistoryTimelineRole::Work, at);
+            ev.entity_id = Some(call_id.into());
+            ev.turn_id = Some(turn_id.into());
+            ev.call_id = Some(call_id.into());
+            ev.tool_name = Some("exec_command".into());
+            ev.occurred_at = Some(at);
+            let mut fields = serde_json::Map::new();
+            fields.insert(
+                "result".into(),
+                serde_json::Value::String(result_text.to_owned()),
+            );
+            let env = EventPayloadEnvelope {
+                contract: EVENT_SCHEMA.into(),
+                item_type: "tool".into(),
+                meta: HistoryEventMeta {
+                    entity_id: call_id.into(),
+                    entity_kind: HistoryEntityKind::ToolCall,
+                    delivery: HistoryDelivery::Foreground,
+                    state: HistoryEntityState::KnownTerminal {
+                        outcome: crate::ChatTerminalOutcome::Completed,
+                    },
+                    started_at: Some(at),
+                    finished_at: Some(at),
+                    text_channel: None,
+                    model_recovery: None,
+                    single_visibility: None,
+                    presentation_contract: Some("generic@1".into()),
+                    source_order: None,
+                    content_present: Some(true),
+                    wait: None,
+                    tool: Some(HistoryToolIdentity {
+                        name: "exec_command".into(),
+                        call_id: call_id.into(),
+                    }),
+                },
+                head: Some(crate::history::EventDisplayHead {
+                    status: "completed".into(),
+                    preview: None,
+                }),
+                data: serde_json::json!({}),
+                source_order: None,
+                turn_id: Some(turn_id.into()),
+                captured_at: None,
+                receipt_ref: None,
+                fields,
+            };
+            ev.payload_schema = EVENT_SCHEMA.into();
+            ev.payload_json = serde_json::to_string(&env)?;
+            Ok(ev)
+        };
+
+        let large_chinese = "中文长报告段落：测试多字节边界与外置分块读取。\n".repeat(400);
+        assert!(large_chinese.len() > 16 * 1024);
+        let large_ref = child_resources
+            .store_bytes_if_non_empty(large_chinese.as_bytes(), "text/markdown; charset=utf-8")?
+            .context("non-empty large body")?;
+
+        let mut hidden_turn = HistoryEvent::new(
+            "evt-hidden-turn",
+            HistoryEventKind::TurnEnded,
+            HistoryTimelineRole::Hidden,
+            600,
+        );
+        hidden_turn.turn_id = Some("t-1".into());
+        hidden_turn.payload_schema = "anywork.business/1".into();
+        hidden_turn.payload_json =
+            serde_json::json!({"type":"turn_ended","data":{"outcome":"completed"}}).to_string();
+
+        let batch = vec![
+            make_tool_event(
+                "evt-lead",
+                "t-1",
+                "call-lead",
+                HistoryEventKind::ToolCalled,
+                "lead",
+                100,
+            )?,
+            make_text_event(
+                "evt-b1",
+                "t-1",
+                crate::ThreadTextChannel::Commentary,
+                serde_json::Value::String("阶段一：开始检查".into()),
+                200,
+            )?,
+            make_tool_event(
+                "evt-w1",
+                "t-1",
+                "call-1",
+                HistoryEventKind::ToolCalled,
+                "arg1",
+                300,
+            )?,
+            make_tool_event(
+                "evt-w2",
+                "t-1",
+                "call-1",
+                HistoryEventKind::ToolCompleted,
+                "stdout ok",
+                400,
+            )?,
+            make_text_event(
+                "evt-b2",
+                "t-1",
+                crate::ThreadTextChannel::Final,
+                serde_json::to_value(&large_ref)?,
+                500,
+            )?,
+            hidden_turn,
+        ];
+        child_history.accept_batch(&batch).await?;
+
+        let root_tool = session_tool_for(&owner, "root")?;
+        let child_tool = session_tool_for(&owner, "child")?;
+
+        // Child self-read works without target; cannot read parent or sibling.
+        let child_self = query_page(&child_tool, "child", serde_json::json!({})).await?;
+        assert_eq!(child_self.items.len(), 2);
+        assert_eq!(child_self.items[0].event_id, "evt-b2");
+        assert!(
+            call_raw(
+                &child_tool,
+                "child",
+                serde_json::json!({"target": "root"}),
+                CancellationToken::new(),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            call_raw(
+                &child_tool,
+                "child",
+                serde_json::json!({"target": "sibling"}),
+                CancellationToken::new(),
+            )
+            .await
+            .is_err()
+        );
+
+        // Root reads child default page: boundary-only, descending, with workAfter & workBeforeOldest.
+        let page = query_page(&root_tool, "root", serde_json::json!({"target": "child"})).await?;
+        assert!(!page.include_work && !page.include_hidden);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].event_id, "evt-b2");
+        assert_eq!(page.items[0].channel, Some(crate::ThreadTextChannel::Final));
+        assert_eq!(page.items[0].truncated, Some(true));
+        assert_eq!(page.items[0].body_key.as_deref(), Some("text"));
+        assert!(
+            page.items[0]
+                .text
+                .as_deref()
+                .is_some_and(|t| t.starts_with("中文长报告"))
+        );
+        assert!(page.items[0].work_after.is_none());
+
+        assert_eq!(page.items[1].event_id, "evt-b1");
+        assert_eq!(page.items[1].text.as_deref(), Some("阶段一：开始检查"));
+        let work_after = page.items[1]
+            .work_after
+            .clone()
+            .context("missing workAfter")?;
+        assert_eq!(work_after.count, 2);
+        assert_eq!(work_after.after_seq, Some(page.items[1].seq));
+        assert_eq!(work_after.before_seq, Some(page.items[0].seq));
+        let leading = page
+            .work_before_oldest
+            .context("missing workBeforeOldest")?;
+        assert_eq!(leading.count, 1);
+
+        // Expand workAfter interval in ascending order.
+        let work_page = query_page(
+            &root_tool,
+            "root",
+            serde_json::json!({
+                "target": "child",
+                "afterSeq": work_after.after_seq,
+                "beforeSeq": work_after.before_seq,
+                "includeWork": true,
+                "order": "ascending"
+            }),
+        )
+        .await?;
+        assert_eq!(work_page.items.len(), 2);
+        assert_eq!(work_page.items[0].event_id, "evt-w1");
+        assert_eq!(work_page.items[1].event_id, "evt-w2");
+        assert_eq!(work_page.items[1].bodies[0].key, "result");
+        assert_eq!(
+            work_page.items[1].bodies[0].preview.as_deref(),
+            Some("stdout ok")
+        );
+
+        // callId filter auto-includes work events even when includeWork is omitted.
+        let by_call = query_page(
+            &root_tool,
+            "root",
+            serde_json::json!({"target": "child", "callId": "call-1"}),
+        )
+        .await?;
+        assert!(by_call.include_work);
+        assert_eq!(by_call.items.len(), 2);
+
+        // includeHidden exposes turn_ended.
+        let with_hidden = query_page(
+            &root_tool,
+            "root",
+            serde_json::json!({"target": "child", "includeHidden": true}),
+        )
+        .await?;
+        assert!(
+            with_hidden
+                .items
+                .iter()
+                .any(|item| item.event_id == "evt-hidden-turn")
+        );
+
+        // Read >16 KiB externalized multi-byte UTF-8 body in chunks via eventId.
+        let mut offset = 0u64;
+        let mut reassembled = String::new();
+        loop {
+            let slice = query_slice(
+                &root_tool,
+                "root",
+                serde_json::json!({
+                    "target": "child",
+                    "eventId": "evt-b2",
+                    "offset": offset,
+                    "maxBytes": 4099
+                }),
+            )
+            .await?;
+            assert_eq!(slice.body_key, "text");
+            assert_eq!(slice.total_bytes, large_chinese.len() as u64);
+            reassembled.push_str(&slice.content);
+            if !slice.has_more {
+                assert!(slice.next_offset.is_none());
+                break;
+            }
+            offset = slice.next_offset.context("nextOffset")?;
+        }
+        assert_eq!(reassembled, large_chinese);
+
+        // Also test inline body slicing (evt-b1 <= 16 KiB).
+        let inline_slice = query_slice(
+            &child_tool,
+            "child",
+            serde_json::json!({"eventId": "evt-b1", "maxBytes": 10}),
+        )
+        .await?;
+        assert!(inline_slice.has_more);
+        let rest_slice = query_slice(
+            &child_tool,
+            "child",
+            serde_json::json!({
+                "eventId": "evt-b1",
+                "offset": inline_slice.next_offset.unwrap(),
+                "maxBytes": 100
+            }),
+        )
+        .await?;
+        assert!(!rest_slice.has_more);
+        assert_eq!(
+            format!("{}{}", inline_slice.content, rest_slice.content),
+            "阶段一：开始检查"
+        );
+
+        child_history.close().await?;
+        assert!(owner.close_session().await.is_empty());
+        fixture.shutdown().await?;
+        store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_child_registers_only_read_agent_session_without_root_controls() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = StudioStore::open(dir.path().join("data/studio.sqlite")).await?;
+        for (id, parent) in [("root", None), ("child", Some("root"))] {
+            persist_test_thread(&store, &record(id, parent, dir.path())).await?;
+        }
+        let fixture = close_factory(&store)?;
+        let owner = SessionRuntime::open(crate::SessionId::new("root")?);
+        fixture.install(&owner)?;
+
+        let mut root_spec =
+            super::super::agents::archive_tests::spec("root".into(), None, dir.path());
+        root_spec.initial_extensions.insert(
+            crate::studio::delegation::EXTENSION.into(),
+            crate::studio::delegation::encode(Default::default())?,
+        );
+        let mut root_activation = ThreadActivation::native_test("root", None);
+        root_activation.agent.session_id = owner.id().clone();
+        owner.install_explicit_activation(root_activation);
+        owner.assemble(root_spec).await?;
+
+        let child_spec = super::super::agents::archive_tests::spec(
+            "child".into(),
+            Some("root".into()),
+            dir.path(),
+        );
+        let mut child_activation = ThreadActivation::native_test("child", Some("root"));
+        child_activation.agent.session_id = owner.id().clone();
+        owner.install_explicit_activation(child_activation);
+        let child_thread = owner.assemble(child_spec).await?;
+
+        let controls = owner.child_session_tools_for_thread("child", &child_thread)?;
+        let ids: Vec<&str> = controls.iter().map(|reg| reg.tool_id()).collect();
+        assert_eq!(ids, vec!["read_agent_session"]);
+
+        let mut bad_child_spec = super::super::agents::archive_tests::spec(
+            "bad-child".into(),
+            Some("root".into()),
+            dir.path(),
+        );
+        bad_child_spec.agent_controls = controls;
+        let mut bad_activation = ThreadActivation::native_test("bad-child", Some("root"));
+        bad_activation.agent.session_id = owner.id().clone();
+        owner.install_explicit_activation(bad_activation);
+        let err = owner.assemble(bad_child_spec).await.unwrap_err();
+        assert!(matches!(err, ThreadAssemblyError::ChildDepth));
+
         assert!(owner.close_session().await.is_empty());
         fixture.shutdown().await?;
         store.close().await?;

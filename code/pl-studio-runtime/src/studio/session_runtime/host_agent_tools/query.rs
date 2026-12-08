@@ -1,20 +1,15 @@
-//! Native adapters for saved-session queries and task evaluations.
+//! Native adapter for post-completion child evaluation.
 use super::*;
-use crate::studio::session_runtime::owner::{ServiceError, query::*};
+use crate::studio::session_runtime::owner::ServiceError;
 use crate::thread_assembler::{SessionRuntime, ThreadAssemblyError};
-use anyhow::Context as _;
 use serde::Serialize;
-#[derive(Debug)]
-pub(crate) enum Kind {
-    Session,
-    Evaluate,
-}
+
 #[derive(Debug)]
 pub(crate) struct QueryTool {
     pub(crate) definition: ToolDefinition,
     pub(crate) host: Arc<crate::studio::session_runtime::agents::StudioAgentHost>,
-    pub(crate) kind: Kind,
 }
+
 impl Tool for QueryTool {
     type Input = any_agent::context::OpaquePayload;
     type Context = CallContext;
@@ -33,19 +28,21 @@ impl Tool for QueryTool {
         if context.cancellation.is_cancelled() {
             return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
-        self.query(input, context)
+        self.evaluate(input, context)
             .await
             .map_err(|error| match error.downcast::<ToolError>() {
                 Ok(error) => error,
                 Err(error) => ToolError::new(ServiceError(error)),
             })
     }
+
     async fn close(&self) -> Result<(), ToolError> {
         Ok(())
     }
 }
+
 impl QueryTool {
-    async fn query(
+    async fn evaluate(
         &self,
         input: any_agent::context::OpaquePayload,
         context: CallContext,
@@ -61,59 +58,17 @@ impl QueryTool {
         };
         self.host.caller(&call)?;
         let owner = self.host.owner()?;
-        let services = {
-            let state = owner.0.state();
-            state
-                .agent_services
-                .clone()
-                .context("agent product queries were not configured")?
-        };
-        if matches!(self.kind, Kind::Evaluate) {
-            anyhow::ensure!(
-                self.host.identity.parent_agent_id.is_none(),
-                "delegation tools are root-only"
-            );
-        }
-        match &self.kind {
-            Kind::Session => {
-                let mut input: SessionInput = any_agent::binding::decode_tool_input(&input)?;
-                let caller = services.identity(&context.thread_id)?;
-                let target = crate::AgentId::new(&input.target)?;
-                input.target = services
-                    .events
-                    .member_identity(&caller.session_id, &target)
-                    .context("agent session target is outside the caller's session")?
-                    .thread_id
-                    .to_string();
-                let read = async {
-                    let path = services
-                        .authorize(&context.thread_id, &input.target)
-                        .await?;
-                    output(
-                        &services
-                            .session_page(input, path, &context.cancellation)
-                            .await?,
-                    )
-                };
-                tokio::select! {
-                    biased;
-                    () = context.cancellation.cancelled() => {
-                        Err(ToolError::new(any_agent::thread::ThreadError::Cancelled).into())
-                    }
-                    result = read => result,
-                }
-            }
-            Kind::Evaluate => output(
-                &owner
-                    .evaluate_agent(
-                        context.thread_id,
-                        any_agent::binding::decode_tool_input(&input)?,
-                    )
-                    .await?,
-            ),
-        }
+        output(
+            &owner
+                .evaluate_agent(
+                    context.thread_id,
+                    any_agent::binding::decode_tool_input(&input)?,
+                )
+                .await?,
+        )
     }
 }
+
 impl SessionRuntime {
     pub(crate) fn evaluate_agent_tool(
         &self,
@@ -143,11 +98,7 @@ impl SessionRuntime {
         let prepared =
             prepare_registration("evaluate_agent", &definition, ToolCallPolicy::DirectOnly)?;
         Ok(prepared
-            .attach(ToolHandle::new(QueryTool {
-                definition,
-                host,
-                kind: Kind::Evaluate,
-            }))
+            .attach(ToolHandle::new(QueryTool { definition, host }))
             .with_presentation_contract(any_agent::model::ToolPresentationContract::new(
                 "builtin.evaluate_agent@1",
             )))
@@ -166,44 +117,11 @@ impl SessionRuntime {
                 )),
             });
         }
-        let definitions = vec![(
-            "read_agent_session",
-            const {
-                pl_agent_tool::checked_tool_description(
-                    "Read an agent's saved timeline without activating it.\nCall tools.read_agent_session{target=agentId}. Filter returned items by turnId when checking a known turn. Continuation cursors keep the original history watermark and filters.",
-                )
-            },
-            Kind::Session,
-            pl_agent_tool::typed::input_schema_for::<SessionInput>(),
-        )];
-        let include_evaluation = has_native_child && host.identity.parent_agent_id.is_none();
-        definitions
-            .into_iter()
-            .map(|(name, description, kind, schema)| {
-                let definition = ToolDefinition::json(name, description, schema)?;
-                let prepared = prepare_registration(name, &definition, ToolCallPolicy::DirectOnly)?;
-                let contract = match &kind {
-                    Kind::Session => "builtin.read_agent_session@1",
-                    Kind::Evaluate => "builtin.evaluate_agent@1",
-                };
-                let registration = prepared
-                    .attach(ToolHandle::new(QueryTool {
-                        definition,
-                        host: host.clone(),
-                        kind,
-                    }))
-                    .with_presentation_contract(any_agent::model::ToolPresentationContract::new(
-                        contract,
-                    ));
-                Ok(registration)
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .and_then(|mut registrations| {
-                if include_evaluation {
-                    registrations.push(self.evaluate_agent_tool(host)?);
-                }
-                Ok(registrations)
-            })
+        if has_native_child {
+            Ok(vec![self.evaluate_agent_tool(host)?])
+        } else {
+            Ok(Vec::new())
+        }
     }
 }
 

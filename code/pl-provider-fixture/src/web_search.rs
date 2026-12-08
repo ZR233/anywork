@@ -332,8 +332,9 @@ fn declared_mcp_tool(tools: &[String]) -> Option<String> {
 /// prompt this Turn was started by.
 fn is_child_report_user_item(item: &Value) -> bool {
     item.get("role").and_then(Value::as_str) == Some("user")
-        && content_text(item.get("content"))
-            .is_some_and(|text| text.contains("\"childId\"") && text.contains("\"commitSequence\""))
+        && content_text(item.get("content")).is_some_and(|text| {
+            text.starts_with("[child_report] ") || text.starts_with("[review_report] ")
+        })
 }
 
 /// `call_id`s of committed `function_call_output` items that belong to the
@@ -775,13 +776,19 @@ pub(super) async fn responses(
                     );
                     return StatusCode::BAD_REQUEST.into_response();
                 };
+                let expected_child_token = format!("childId={child}");
                 let reported = items[start..]
                     .iter()
                     .filter(|item| is_child_report_user_item(item))
                     .any(|item| {
-                        content_text(item.get("content"))
-                            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                            .is_some_and(|report| report["childId"] == child)
+                        content_text(item.get("content")).is_some_and(|text| {
+                            text.lines().next().is_some_and(|line| {
+                                line.starts_with("[child_report] ")
+                                    && line
+                                        .split_whitespace()
+                                        .any(|token| token == expected_child_token)
+                            })
+                        })
                     });
                 if !reported {
                     record(

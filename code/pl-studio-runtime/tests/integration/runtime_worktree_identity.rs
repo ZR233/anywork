@@ -1,7 +1,7 @@
 use crate::support;
 
 use anyhow::{Context, Result, ensure};
-use pl_provider_fixture::{Protocol, ReplyStage, Step};
+use pl_provider_fixture::{Protocol, RealtimeToolCall, Reply, ReplyStage, Step};
 use pl_studio_runtime::{
     ChatAtomKind, ChatScope, ObservedResourceKind, StudioErrorCode, StudioPromptInput,
     StudioRecoveryImpact, StudioRecoveryIssueAction, StudioRecoveryIssueCategory,
@@ -11,6 +11,33 @@ use pl_studio_runtime::{
 };
 use std::{path::Path, time::Duration};
 use support::{Environment, completed_prompt, git, held_reply, prompt_step, reached};
+
+fn end_turn_events(call_id: &str) -> Vec<serde_json::Value> {
+    let calls = [RealtimeToolCall {
+        item_id: call_id,
+        call_id,
+        name: "end_turn",
+        arguments: "{}".into(),
+    }];
+    pl_provider_fixture::responses_tool_calls(call_id, support::MODEL, &calls)
+}
+
+/// Keep a child wake source active while the parent explicitly ends its Turn.
+fn gated_end_turn_reply(stage: &ReplyStage, call_id: &str) -> Reply {
+    let mut events = end_turn_events(call_id);
+    let prefix = events.remove(0);
+    stage.gated(vec![prefix], events)
+}
+
+fn end_turn_reply(call_id: &str) -> Reply {
+    Reply::Sse(end_turn_events(call_id))
+}
+
+fn gated_text_reply(stage: &ReplyStage, text: &str, id: &str) -> Reply {
+    let mut events = pl_provider_fixture::responses_text(text, id, support::MODEL);
+    let prefix = events.remove(0);
+    stage.gated(vec![prefix], events)
+}
 
 #[derive(Debug, PartialEq)]
 struct PublicHistoryItem {
@@ -381,7 +408,7 @@ async fn parent_send_confirms_cold_clean_dirty_and_legacy_child_bindings() -> Re
                     "cold-spawn",
                     "agentId",
                     1,
-                    held_reply(&spawned, "cold-spawned"),
+                    gated_end_turn_reply(&spawned, "cold-end-turn"),
                 ),
             ],
             vec![
@@ -410,8 +437,13 @@ async fn parent_send_confirms_cold_clean_dirty_and_legacy_child_bindings() -> Re
             }
             let head = git(&path, &["rev-parse", "HEAD"])?;
             let status = git(&path, &["status", "--porcelain", "--ignored"])?;
+            ensure!(
+                !child_initial.is_released(),
+                "child's initial SSE tail must remain gated while ending the parent Turn"
+            );
             spawned.release();
-            completed_prompt(&env.runtime, &root.thread.id, "cold-spawn").await?;
+            support::completed(&env, &root.thread.id, "cold-spawn").await?;
+            only_completed_parent_turn(&env.runtime, &root.thread.id, "input-cold-spawn").await?;
             env.runtime.shutdown_runtime().await?;
             let original = lease_fact(&env.home, &id, false).await?;
             ensure!(
@@ -716,7 +748,7 @@ async fn existing_hot_spawn_and_cold_child_binding_do_not_depend_on_creation_bra
                 "identity-spawn",
                 "agentId",
                 1,
-                held_reply(&spawned, "identity-spawned"),
+                gated_end_turn_reply(&spawned, "identity-end-turn"),
             ),
         ],
         vec![prompt_step(
@@ -759,8 +791,19 @@ async fn existing_hot_spawn_and_cold_child_binding_do_not_depend_on_creation_bra
         git(child_path, &["commit", "-am", "child advance"])?;
         std::fs::write(child_path.join("untracked.txt"), "keep child content\n")?;
         let head = git(child_path, &["rev-parse", "HEAD"])?;
+        ensure!(
+            !child_running.is_released(),
+            "child response tail must remain gated while ending the parent Turn"
+        );
         spawned.release();
-        completed_prompt(&env.runtime, &root.thread.id, "identity-spawn").await?;
+        support::completed(&env, &root.thread.id, "identity-spawn").await?;
+        let sole_parent_turn =
+            only_completed_parent_turn(&env.runtime, &root.thread.id, "input-identity-spawn")
+                .await?;
+        ensure!(matches!(
+            sole_parent_turn.state,
+            pl_studio_runtime::TurnState::Completed(_)
+        ));
         env.restart().await?;
         child_running.release();
         let before = support::saved(&env.home, id).await?;
@@ -1222,6 +1265,52 @@ async fn completed_turns(
     observed?
 }
 
+async fn only_completed_parent_turn(
+    runtime: &pl_studio_runtime::StudioRuntime,
+    id: &str,
+    input_id: &str,
+) -> Result<pl_studio_runtime::Turn> {
+    let mut turns = completed_turns(runtime, id, 1).await?;
+    ensure!(
+        turns.len() == 1,
+        "expected the initial user input to be the only completed parent Turn, got {turns:?}"
+    );
+    let turn = turns.pop().context("initial completed parent Turn")?;
+    ensure!(
+        turn.input_id.as_deref() == Some(input_id),
+        "completed parent Turn belongs to {:?}, expected {input_id}",
+        turn.input_id
+    );
+    Ok(turn)
+}
+
+async fn submit_prompt_without_wait(
+    runtime: &pl_studio_runtime::StudioRuntime,
+    id: &str,
+    prompt: &str,
+) -> Result<()> {
+    let revision = runtime
+        .thread_snapshot(id)
+        .await?
+        .model_route
+        .context("frozen model route")?
+        .revision;
+    runtime
+        .submit_prompt_command(
+            id.to_owned(),
+            SubmitPromptRequest {
+                input: StudioPromptInput {
+                    input_id: format!("input-{prompt}"),
+                    text: prompt.to_owned(),
+                    attachments: vec![],
+                },
+                expected_model_route_revision: revision,
+            },
+        )
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result<()> {
     let spawned = ReplyStage::new();
@@ -1240,7 +1329,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 "eval-spawn",
                 "agentId",
                 1,
-                held_reply(&spawned, "eval-parent-spawned"),
+                gated_end_turn_reply(&spawned, "eval-parent-end-turn"),
             ),
         ],
         vec![
@@ -1288,9 +1377,14 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
         let receipt = support::receipt(&env.root_provider, "eval-spawn")?;
         let child_id = support::child_id(&receipt)?.to_owned();
 
-        spawned.release();
         reached(&child_round1_done).await?;
+        ensure!(
+            !child_round1_done.is_released(),
+            "child Round 1 report must remain gated during parent Turn completion and controls discovery"
+        );
+        spawned.release();
         support::completed(&env, &root.thread.id, "eval-parent-1").await?;
+        only_completed_parent_turn(&env.runtime, &root.thread.id, "input-eval-parent-1").await?;
 
         // Child publication triggers asynchronous replacement of the parent's tool bundle.
         // Keep the first child report gated until real discovery sees both follow-up tools.
@@ -1299,6 +1393,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 let step = env.root_provider.live_status().expected_steps;
                 let prompt = format!("eval-discover-controls-{step}");
                 let call = format!("eval-discovery-{step}");
+                let end_turn = format!("eval-discovery-end-turn-{step}");
                 env.root_provider.extend_script(vec![
                     prompt_step(
                         &prompt,
@@ -1317,7 +1412,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                         &call,
                         "\"unavailableIds\"",
                         step + 1,
-                        support::text_reply("catalog observed", &format!("eval-observed-{step}")),
+                        end_turn_reply(&end_turn),
                     ),
                 ]);
                 support::submit(&env, &root.thread.id, &prompt).await?;
@@ -1336,9 +1431,8 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
 
         let step = env.root_provider.live_status().expected_steps;
         env.root_provider.extend_script(vec![
-            Step::agent_report(
-                Protocol::ResponsesHttp,
-                "released",
+            prompt_step(
+                "eval-send-child-followup",
                 step,
                 support::program_reply(
                     "send_message",
@@ -1357,7 +1451,35 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 held_reply(&send2_done, "eval-parent-send2-done"),
             ),
         ]);
+        let root_requests_before_child_completion = env.root_provider.recorded().len();
         child_round1_done.release();
+        let first_child_turn = completed_turns(&env.runtime, &child_id, 1).await?;
+        ensure!(
+            first_child_turn.len() == 1,
+            "child Round 1 did not complete as one scripted Turn: {first_child_turn:?}"
+        );
+        ensure!(
+            env.root_provider.recorded().len() == root_requests_before_child_completion,
+            "child report restarted the ended parent before a user follow-up"
+        );
+        let parent = env.runtime.thread_snapshot(&root.thread.id).await?;
+        env.runtime
+            .submit_prompt_command(
+                root.thread.id.clone(),
+                SubmitPromptRequest {
+                    input: StudioPromptInput {
+                        input_id: "input-eval-send-child-followup".into(),
+                        text: "eval-send-child-followup".into(),
+                        attachments: vec![],
+                    },
+                    expected_model_route_revision: parent
+                        .model_route
+                        .as_ref()
+                        .context("saved parent model route")?
+                        .revision,
+                },
+            )
+            .await?;
         reached(&send2_done).await?;
         let send = support::receipt(&env.root_provider, "eval-send-2")?;
         ensure!(send["target"] == child_id);
@@ -1383,9 +1505,10 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
         );
 
         env.root_provider.extend_script(vec![
-            Step::agent_report(
+            Step::agent_report_identity(
                 Protocol::ResponsesHttp,
-                "short-followup-complete",
+                child_id.as_str(),
+                turn2.id.as_str(),
                 step + 2,
                 support::program_reply(
                     "evaluate_agent",
@@ -1504,6 +1627,8 @@ return err.output"#,
 async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_worktree_and_keeps_history()
 -> Result<()> {
     let spawned = ReplyStage::new();
+    let child_done = ReplyStage::new();
+    let report_followup = ReplyStage::new();
     let mut env = Environment::new(
         vec![
             prompt_step(
@@ -1516,19 +1641,29 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
                 "dirty-spawn",
                 "agentId",
                 1,
-                held_reply(&spawned, "dirty-root-spawned"),
+                gated_end_turn_reply(&spawned, "dirty-root-end-turn"),
             ),
-            Step::agent_report(
-                Protocol::ResponsesHttp,
-                "dirty-child-done",
+            prompt_step(
+                "dirty-child-report-followup",
                 2,
-                support::text_reply("ack-dirty-child", "ack-dirty-child"),
+                support::tool_reply(
+                    "discover_tools",
+                    "dirty-discovery",
+                    serde_json::json!({"op": "details", "ids": ["close_agent"]}),
+                ),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "dirty-discovery",
+                "\"unavailableIds\"",
+                3,
+                held_reply(&report_followup, "dirty-discovery-held"),
             ),
         ],
         vec![prompt_step(
             "dirty-child-init",
             0,
-            support::text_reply("dirty-child-done", "dirty-child-done"),
+            gated_text_reply(&child_done, "dirty-child-done", "dirty-child-done"),
         )],
     )
     .await?;
@@ -1538,12 +1673,54 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
             .start(ThreadWorkspaceMode::Worktree, "dirty-close-root-1")
             .await?;
         reached(&spawned).await?;
+        reached(&child_done).await?;
         let receipt = support::receipt(&env.root_provider, "dirty-spawn")?;
         let child_id = support::child_id(&receipt)?.to_owned();
         let child_path = support::child_path(&receipt)?.to_owned();
+        ensure!(!child_done.is_released(), "child report SSE tail must remain gated");
         spawned.release();
         support::completed(&env, &root.thread.id, "dirty-close-root-1").await?;
+        only_completed_parent_turn(
+            &env.runtime,
+            &root.thread.id,
+            "input-dirty-close-root-1",
+        )
+        .await?;
+        ensure!(
+            env.root_provider.recorded().len() == 2,
+            "ended parent made an extra request before child completion"
+        );
+        submit_prompt_without_wait(
+            &env.runtime,
+            &root.thread.id,
+            "dirty-child-report-followup",
+        )
+        .await?;
+        reached(&report_followup).await?;
+        child_done.release();
         let turns = completed_turns(&env.runtime, &child_id, 1).await?;
+        ensure!(turns.len() == 1, "child terminal Turn was not completed: {turns:?}");
+        env.root_provider.extend_script(vec![Step::agent_report_identity(
+            Protocol::ResponsesHttp,
+            child_id.clone(),
+            turns[0].id.clone(),
+            4,
+            support::text_reply("dirty-report-consumed", "dirty-report-consumed"),
+        )]);
+        report_followup.release();
+        support::completed(&env, &root.thread.id, "dirty-child-report-followup").await?;
+        let parent_turns = completed_turns(&env.runtime, &root.thread.id, 2).await?;
+        ensure!(
+            parent_turns.len() == 2
+                && parent_turns[0].input_id.as_deref() == Some("input-dirty-close-root-1")
+                && parent_turns[1].input_id.as_deref()
+                    == Some("input-dirty-child-report-followup"),
+            "child report did not complete the explicit parent follow-up Turn: {parent_turns:?}"
+        );
+        ensure!(
+            env.root_provider.recorded().len() == 5,
+            "expected the two initial requests, follow-up tool cycle, and child report"
+        );
         let evaluation = serde_json::json!({
             "expectedTurnId": turns.last().context("child terminal Turn")?.id,
             "expectedRevision": 0,
@@ -1553,24 +1730,32 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
             "instructionFollowing": 5,
             "comment": "The child delivered the expected result."
         });
-        completed_turns(&env.runtime, &root.thread.id, 2).await?;
-
         std::fs::write(child_path.join("untracked-dirty.txt"), "dirty change\n")?;
+        let close_step = env.root_provider.live_status().expected_steps;
         env.root_provider.extend_script(vec![
             prompt_step(
                 "close-non-force",
-                3,
+                close_step,
                 dirty_close_reply("close-call-1", &child_id, Some(&evaluation)),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
                 "close-call-1",
                 &child_id,
-                4,
+                close_step + 1,
                 support::text_reply("non-force-done", "non-force-done"),
             ),
         ]);
         support::submit(&env, &root.thread.id, "close-non-force").await?;
+        let parent_turns = completed_turns(&env.runtime, &root.thread.id, 3).await?;
+        ensure!(
+            parent_turns.len() == 3
+                && parent_turns[0].input_id.as_deref() == Some("input-dirty-close-root-1")
+                && parent_turns[1].input_id.as_deref()
+                    == Some("input-dirty-child-report-followup")
+                && parent_turns[2].input_id.as_deref() == Some("input-close-non-force"),
+            "dirty close follow-up did not complete the expected parent Turn sequence: {parent_turns:?}"
+        );
 
         let non_force_thread = env.runtime.read_thread(&child_id).await?;
         ensure!(
@@ -1617,7 +1802,7 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
         env.root_provider.extend_script(vec![
             prompt_step(
                 "close-force",
-                5,
+                close_step + 2,
                 support::tool_reply(
                     "run_code",
                     "close-call-2",
@@ -1634,7 +1819,7 @@ return closed"#,
                 Protocol::ResponsesHttp,
                 "close-call-2",
                 &child_id,
-                6,
+                close_step + 3,
                 support::text_reply("force-done", "force-done"),
             ),
         ]);
@@ -1694,12 +1879,16 @@ return closed"#,
     .await;
 
     spawned.release();
+    child_done.release();
+    report_followup.release();
     env.finish(result).await
 }
 
 #[tokio::test]
 async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() -> Result<()> {
     let spawned = ReplyStage::new();
+    let child_done = ReplyStage::new();
+    let report_followup = ReplyStage::new();
     let mut env = Environment::new(
         vec![
             prompt_step(
@@ -1712,19 +1901,33 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
                 "cold-close-spawn",
                 "agentId",
                 1,
-                held_reply(&spawned, "cold-close-spawned"),
+                gated_end_turn_reply(&spawned, "cold-close-end-turn"),
             ),
-            Step::agent_report(
-                Protocol::ResponsesHttp,
-                "cold-close-child-done",
+            prompt_step(
+                "cold-close-child-report-followup",
                 2,
-                support::text_reply("ack-cold-close-child", "ack-cold-close-child"),
+                support::tool_reply(
+                    "discover_tools",
+                    "cold-close-discovery",
+                    serde_json::json!({"op": "details", "ids": ["close_agent"]}),
+                ),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "cold-close-discovery",
+                "\"unavailableIds\"",
+                3,
+                held_reply(&report_followup, "cold-close-discovery-held"),
             ),
         ],
         vec![prompt_step(
             "cold-close-child-init",
             0,
-            support::text_reply("cold-close-child-done", "cold-close-child-done"),
+            gated_text_reply(
+                &child_done,
+                "cold-close-child-done",
+                "cold-close-child-done",
+            ),
         )],
     )
     .await?;
@@ -1734,30 +1937,76 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
             .start(ThreadWorkspaceMode::Worktree, "cold-close-root-1")
             .await?;
         reached(&spawned).await?;
+        reached(&child_done).await?;
         let receipt = support::receipt(&env.root_provider, "cold-close-spawn")?;
         let child_id = support::child_id(&receipt)?.to_owned();
         let child_path = support::child_path(&receipt)?.to_owned();
+        ensure!(
+            !child_done.is_released(),
+            "child report SSE tail must remain gated"
+        );
         spawned.release();
         support::completed(&env, &root.thread.id, "cold-close-root-1").await?;
-        completed_turns(&env.runtime, &child_id, 1).await?;
-        completed_turns(&env.runtime, &root.thread.id, 2).await?;
-
+        only_completed_parent_turn(&env.runtime, &root.thread.id, "input-cold-close-root-1")
+            .await?;
+        ensure!(env.root_provider.recorded().len() == 2);
+        submit_prompt_without_wait(
+            &env.runtime,
+            &root.thread.id,
+            "cold-close-child-report-followup",
+        )
+        .await?;
+        reached(&report_followup).await?;
+        child_done.release();
+        let child_turns = completed_turns(&env.runtime, &child_id, 1).await?;
+        ensure!(child_turns.len() == 1);
+        env.root_provider.extend_script(vec![Step::agent_report_identity(
+            Protocol::ResponsesHttp,
+            child_id.clone(),
+            child_turns[0].id.clone(),
+            4,
+            support::text_reply("cold-report-consumed", "cold-report-consumed"),
+        )]);
+        report_followup.release();
+        support::completed(&env, &root.thread.id, "cold-close-child-report-followup").await?;
+        let parent_turns = completed_turns(&env.runtime, &root.thread.id, 2).await?;
+        ensure!(
+            parent_turns.len() == 2
+                && parent_turns[0].input_id.as_deref() == Some("input-cold-close-root-1")
+                && parent_turns[1].input_id.as_deref()
+                    == Some("input-cold-close-child-report-followup"),
+            "child report did not complete the explicit parent follow-up Turn"
+        );
+        ensure!(
+            env.root_provider.recorded().len() == 5,
+            "expected the two initial requests, follow-up tool cycle, and child report"
+        );
         std::fs::write(child_path.join("cold-dirty.txt"), "remove before restart\n")?;
+        let close_step = env.root_provider.live_status().expected_steps;
         env.root_provider.extend_script(vec![
             prompt_step(
                 "cold-close-attempt",
-                3,
+                close_step,
                 dirty_close_reply("cold-close-call-1", &child_id, None),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
                 "cold-close-call-1",
                 &child_id,
-                4,
+                close_step + 1,
                 support::text_reply("cold-close-attempt-done", "cold-close-attempt-done"),
             ),
         ]);
         support::submit(&env, &root.thread.id, "cold-close-attempt").await?;
+        let parent_turns = completed_turns(&env.runtime, &root.thread.id, 3).await?;
+        ensure!(
+            parent_turns.len() == 3
+                && parent_turns[0].input_id.as_deref() == Some("input-cold-close-root-1")
+                && parent_turns[1].input_id.as_deref()
+                    == Some("input-cold-close-child-report-followup")
+                && parent_turns[2].input_id.as_deref() == Some("input-cold-close-attempt"),
+            "cold close follow-up did not complete the expected parent Turn sequence: {parent_turns:?}"
+        );
         ensure!(
             env.runtime.read_thread(&child_id).await?.status
                 == pl_studio_runtime::ThreadStatus::CloseFailed
@@ -1785,17 +2034,25 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
         );
         ensure!(!child_path.exists());
         ensure!(!public_history(&env.runtime, &child_id).await?.is_empty());
+        ensure!(
+            env.root_provider.recorded().len() == close_step + 2,
+            "cold recovery resumed model execution after restarting the runtime"
+        );
         Ok(())
     }
     .await;
 
     spawned.release();
+    child_done.release();
+    report_followup.release();
     env.finish(result).await
 }
 
 #[tokio::test]
 async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close() -> Result<()> {
     let spawned = ReplyStage::new();
+    let child_done = ReplyStage::new();
+    let report_followup = ReplyStage::new();
     let mut env = Environment::new(
         vec![
             prompt_step(
@@ -1808,19 +2065,32 @@ async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close(
                 "idle-spawn",
                 "agentId",
                 1,
-                held_reply(&spawned, "idle-spawned"),
+                gated_end_turn_reply(&spawned, "idle-end-turn"),
             ),
-            Step::agent_report(
-                Protocol::ResponsesHttp,
-                "idle-child-done",
+            prompt_step(
+                "idle-child-report-followup",
                 2,
-                support::text_reply("ack-idle-child", "ack-idle-child"),
+                support::tool_reply(
+                    "discover_tools",
+                    "idle-discovery",
+                    serde_json::json!({
+                        "op": "details",
+                        "ids": ["send_message", "close_agent"],
+                    }),
+                ),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "idle-discovery",
+                "\"unavailableIds\"",
+                3,
+                held_reply(&report_followup, "idle-discovery-held"),
             ),
         ],
         vec![prompt_step(
             "idle-child-init",
             0,
-            support::text_reply("idle-child-done", "idle-child-done"),
+            gated_text_reply(&child_done, "idle-child-done", "idle-child-done"),
         )],
     )
     .await?;
@@ -1830,13 +2100,42 @@ async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close(
             .start(ThreadWorkspaceMode::Worktree, "idle-preserve-root-1")
             .await?;
         reached(&spawned).await?;
+        reached(&child_done).await?;
         let receipt = support::receipt(&env.root_provider, "idle-spawn")?;
         let child_id = support::child_id(&receipt)?.to_owned();
         let child_path = support::child_path(&receipt)?.to_owned();
+        ensure!(
+            !child_done.is_released(),
+            "child report SSE tail must remain gated"
+        );
         spawned.release();
         support::completed(&env, &root.thread.id, "idle-preserve-root-1").await?;
-        completed_turns(&env.runtime, &child_id, 1).await?;
-        completed_turns(&env.runtime, &root.thread.id, 2).await?;
+        only_completed_parent_turn(&env.runtime, &root.thread.id, "input-idle-preserve-root-1")
+            .await?;
+        ensure!(env.root_provider.recorded().len() == 2);
+        submit_prompt_without_wait(&env.runtime, &root.thread.id, "idle-child-report-followup")
+            .await?;
+        reached(&report_followup).await?;
+        child_done.release();
+        let child_turns = completed_turns(&env.runtime, &child_id, 1).await?;
+        ensure!(child_turns.len() == 1);
+        env.root_provider
+            .extend_script(vec![Step::agent_report_identity(
+                Protocol::ResponsesHttp,
+                child_id.clone(),
+                child_turns[0].id.clone(),
+                4,
+                support::text_reply("idle-report-consumed", "idle-report-consumed"),
+            )]);
+        report_followup.release();
+        support::completed(&env, &root.thread.id, "idle-child-report-followup").await?;
+        let parent_turns = completed_turns(&env.runtime, &root.thread.id, 2).await?;
+        ensure!(
+            parent_turns.len() == 2
+                && parent_turns[0].input_id.as_deref() == Some("input-idle-preserve-root-1")
+                && parent_turns[1].input_id.as_deref() == Some("input-idle-child-report-followup"),
+            "explicit follow-up did not consume the idle child report"
+        );
 
         ensure!(
             env.runtime.read_thread(&child_id).await?.status
@@ -1859,11 +2158,17 @@ async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close(
                 .iter()
                 .any(|issue| issue.id == format!("agent-close:{child_id}"))
         );
+        ensure!(
+            env.root_provider.recorded().len() == 5,
+            "idle-child recovery resumed model execution"
+        );
         ensure!(!public_history(&env.runtime, &child_id).await?.is_empty());
         Ok(())
     }
     .await;
 
     spawned.release();
+    child_done.release();
+    report_followup.release();
     env.finish(result).await
 }

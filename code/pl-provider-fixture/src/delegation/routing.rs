@@ -292,7 +292,12 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str) -> Progress<Decision> {
                 },
             "final evaluation lost the frozen root delegation mode",
         )?;
-        observed.push(json!({"childId":child.agent_id,"model":child.model,"turnId":report.turn.turn_id,"commitSequence":report.commit_sequence}));
+        let fact = flow.parent_report_fact(
+            &format!("routing-fact-{index}"),
+            &child.agent_id,
+            &report.turn_id,
+        )?;
+        observed.push(json!({"childId":child.agent_id,"model":child.model,"turnId":report.turn_id,"commitSequence":fact.commit_sequence}));
         flow.close(&format!("routing-close-review-{index}"), &reviewer)?;
         flow.close(&format!("routing-close-{index}"), &child)?;
     }

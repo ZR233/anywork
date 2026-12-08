@@ -408,6 +408,7 @@ impl AcpBusinessOwner {
                         .take()
                         .expect("single observation")
                         .send(Ok(observer));
+                    let publication = resources.open_publication.lock().await;
                     resources
                         .start(account, prepared.protocol, usage)
                         .await
@@ -419,12 +420,12 @@ impl AcpBusinessOwner {
                         biased;
                         result = session.open_outcome() => result,
                         () = resources.cancellation.cancelled() => {
-                            let _ = resources.close().await;
+                            resources.begin_close(crate::thread_assembler::ClosePurpose::Preserve);
                             session.open_outcome().await
                         },
                     };
                     if matches!(outcome, sdk::OpenOutcome::Unknown(_)) {
-                        let _ = resources.close().await;
+                        resources.begin_close(crate::thread_assembler::ClosePurpose::Preserve);
                         outcome = session.open_outcome().await;
                     }
                     let opened = match outcome {
@@ -464,7 +465,7 @@ impl AcpBusinessOwner {
                     }
                     // Preserve a successful peer identity even if final publication loses to close.
                     resources
-                        .retain_association(session_record, agent, baseline)
+                        .retain_association(events.clone(), session_record, agent, baseline)
                         .await;
                     let configuration_result = if let Some(root) = initial.as_ref() {
                         let draft = root.draft.clone();
@@ -516,14 +517,12 @@ impl AcpBusinessOwner {
                             .start_measurement_worker(source, session, &remote_id.0)
                             .await;
                     }
-                    resources
-                        .settle_association(events)
-                        .await
-                        .map_err(|error| {
-                            let mut failure = projection::preparation(&error.to_string());
-                            failure.kind = AcpBusinessFailureKind::Publication;
-                            failure
-                        })?;
+                    drop(publication);
+                    resources.settle_association().await.map_err(|error| {
+                        let mut failure = projection::preparation(&error.to_string());
+                        failure.kind = AcpBusinessFailureKind::Publication;
+                        failure
+                    })?;
                     preparation
                         .publish()
                         .map_err(|_| projection::preparation("ACP publication was closed"))?;
@@ -572,10 +571,10 @@ impl AcpBusinessOwner {
                 .unwrap_or_else(|_| Err(projection::preparation("ACP preparation panicked")));
             if result.is_err() {
                 let outcome = resources.close().await;
-                if let (Err(error), Some(exit)) = (&mut result, outcome.exit) {
-                    error.auth_methods = projection::methods(exit.auth_methods);
+                if let (Err(error), Some(exit)) = (&mut result, &outcome.exit) {
+                    error.auth_methods = projection::methods(exit.auth_methods.clone());
                 }
-                if outcome.local_complete
+                if outcome.local_complete()
                     && let (Some(root), Err(error)) = (&initial, &result)
                 {
                     let known = match resources.session() {

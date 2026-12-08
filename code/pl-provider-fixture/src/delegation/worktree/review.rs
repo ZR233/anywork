@@ -68,11 +68,18 @@ pub(super) fn full_git(
         .as_ref()
         .context("physical reviewer lacks typed conclusion")?;
     review.require_valid(report)?;
+    let fact =
+        flow.parent_report_fact(&format!("{label}-fact"), &child.agent_id, &report.turn_id)?;
+    let fact_review = fact
+        .review
+        .as_ref()
+        .context("physical reviewer fact lacks typed conclusion")?;
+    fact_review.require_valid(&fact)?;
     require(
         review.disposition == Disposition::Approved
             && review.reason.is_none()
             && review.summary == SUMMARY
-            && review
+            && fact_review
                 .target
                 .as_ref()
                 .is_some_and(|target| target.feedback.is_none() && target.baseline.is_some()),
@@ -80,41 +87,51 @@ pub(super) fn full_git(
     )?;
     let mut cursor = None;
     let mut through = None;
-    let mut ordinal = None;
+    let mut previous_seq = None;
     for index in 0..4 {
         let page: SavedPage = flow.read(
             &format!("{label}-git-full-{index}"),
             "read_agent_session",
-            json!({"target":review.full_report.agent_id,"order":"descending","detail":"full",
-                "limit":50,"cursor":cursor}),
+            json!({"target":review.full_report.agent_id,"order":"descending","turnId":report.turn_id,"limit":50,"cursor":cursor}),
         )?;
         require(
             page.agent_id == child.agent_id
                 && page.path.len() == 2
                 && page.path.last() == Some(&child.agent_id)
-                && page.through_sequence > 0
-                && through.is_none_or(|value| value == page.through_sequence)
+                && page.history_through_seq > 0
+                && through.is_none_or(|value| value == page.history_through_seq)
                 && matches!(page.order, SavedOrder::Descending)
-                && matches!(page.detail, SavedDetail::Full)
+                && !page.include_work
+                && !page.include_hidden
                 && page.items.len() <= 50
                 && page.has_more == page.next_cursor.is_some(),
             "physical full-history page lost its exact reviewer/path/watermark",
         )?;
-        through = Some(page.through_sequence);
+        through = Some(page.history_through_seq);
         let mut git = None;
         for item in page.items {
             require(
-                item.thread_id == child.agent_id
-                    && ordinal.is_none_or(|value| item.ordinal < value),
-                "physical reviewer history is unordered or foreign",
+                previous_seq.is_none_or(|value| item.seq < value),
+                "physical reviewer history is unordered",
             )?;
-            ordinal = Some(item.ordinal);
-            if item.turn_id == report.turn_id
-                && let SavedItemState::Text { data } = item.state
-                && matches!(data.channel, SavedTextChannel::Final)
+            previous_seq = Some(item.seq);
+            if item.turn_id.as_deref() == Some(report.turn_id.as_str())
+                && item.kind == "text_completed"
+                && matches!(item.channel, Some(SavedTextChannel::Final))
             {
                 require(git.is_none(), "physical review has multiple final bodies")?;
-                let observed: Git = serde_json::from_str(&data.text)
+                let raw_text = if item.truncated == Some(true) {
+                    flow.read_body_full(
+                        &format!("{label}-git-body"),
+                        &review.full_report.agent_id,
+                        &item.event_id,
+                        item.body_key.as_deref().unwrap_or("text"),
+                    )?
+                } else {
+                    item.text
+                        .context("physical review final text entry missing body")?
+                };
+                let observed: Git = serde_json::from_str(&raw_text)
                     .context("explicit public full read did not contain actual Git JSON")?;
                 require(
                     observed.kind == "worktreeEvidence"

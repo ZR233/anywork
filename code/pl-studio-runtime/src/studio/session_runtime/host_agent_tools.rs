@@ -17,7 +17,7 @@ use pl_tool::{
     collaboration::thread::{AgentControlKind, AgentToolContext, ThreadAgentControl},
 };
 
-use super::StudioAgentHost;
+use super::{StudioAgentHost, owner::query::SessionInput};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct AgentToolOptions {
@@ -133,8 +133,14 @@ pub(crate) fn register<S: AgentToolSink>(
             ),
         );
     }
-    for kind in [QueryKind::Profiles, QueryKind::Models, QueryKind::Model] {
+    for kind in [
+        QueryKind::Session,
+        QueryKind::Profiles,
+        QueryKind::Models,
+        QueryKind::Model,
+    ] {
         let available = match kind {
+            QueryKind::Session => true,
             QueryKind::Profiles => allow_spawn,
             QueryKind::Models | QueryKind::Model => {
                 allow_spawn
@@ -147,31 +153,57 @@ pub(crate) fn register<S: AgentToolSink>(
         if !available {
             continue;
         }
-        let definition = kind.definition()?;
-        let prepared = sink.prepare(
-            &definition,
-            AgentToolOptions {
-                presentation: match kind {
-                    QueryKind::Model => Some("builtin.get_delegation_models@1"),
-                    _ => None,
-                },
-            },
-        )?;
-        sink.attach(
-            prepared,
-            AgentQuery::<S::Context> {
-                definition,
-                host: host.clone(),
-                kind,
-                context: PhantomData,
-            },
-        );
+        register_query_kind(host.clone(), kind, sink)?;
     }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn test_session_tool(
+    host: Arc<StudioAgentHost>,
+) -> Result<
+    impl Tool<Input = OpaquePayload, Context = CallContext, Output = ToolOutput, Error = ToolError>,
+> {
+    let definition = QueryKind::Session.definition()?;
+    Ok(AgentQuery {
+        definition,
+        host,
+        kind: QueryKind::Session,
+        context: PhantomData,
+    })
+}
+
+fn register_query_kind<S: AgentToolSink>(
+    host: Arc<StudioAgentHost>,
+    kind: QueryKind,
+    sink: &mut S,
+) -> Result<()> {
+    let definition = kind.definition()?;
+    let prepared = sink.prepare(
+        &definition,
+        AgentToolOptions {
+            presentation: match kind {
+                QueryKind::Session => Some("builtin.read_agent_session@1"),
+                QueryKind::Model => Some("builtin.get_delegation_models@1"),
+                _ => None,
+            },
+        },
+    )?;
+    sink.attach(
+        prepared,
+        AgentQuery::<S::Context> {
+            definition,
+            host,
+            kind,
+            context: PhantomData,
+        },
+    );
     Ok(())
 }
 
 #[derive(Clone, Copy)]
 enum QueryKind {
+    Session,
     Profiles,
     Models,
     Model,
@@ -184,6 +216,15 @@ struct Empty {}
 impl QueryKind {
     fn definition(self) -> Result<ToolDefinition> {
         let (name, description, schema) = match self {
+            Self::Session => (
+                const { pl_agent_tool::checked_tool_description("read_agent_session") },
+                const {
+                    pl_agent_tool::checked_tool_description(
+                        "Read saved Native timeline history of yourself or a descendant.\nOmit target to read your own history, or pass target for a descendant. Defaults to the latest page of visible boundary items (text/input/plan) with workAfter fold ranges (afterSeq, beforeSeq, count). Drill down with includeWork=true, includeHidden=true, turnId, callId, or afterSeq/beforeSeq. Pass eventId (+ optional bodyKey/offset/maxBytes) to read an item's full body in UTF-8 slices without flushing or activating the target.",
+                    )
+                },
+                pl_agent_tool::typed::input_schema_for::<SessionInput>(),
+            ),
             Self::Profiles => (
                 const { pl_agent_tool::checked_tool_description("list_agent_profiles") },
                 const {
@@ -212,16 +253,29 @@ impl QueryKind {
                 pl_agent_tool::typed::input_schema_for::<crate::GetDelegationModelsRequest>(),
             ),
         };
-        let output_schema = match self {
+        let mut definition = ToolDefinition::json(name, description, schema)?;
+        match self {
+            Self::Session => {}
             Self::Profiles => {
-                pl_agent_tool::typed::output_schema_for::<super::owner::Profiles<'static>>()
+                definition =
+                    definition.with_output_schema(pl_agent_tool::typed::output_schema_for::<
+                        super::owner::Profiles<'static>,
+                    >())?;
             }
-            Self::Models => pl_agent_tool::typed::output_schema_for::<crate::DelegationModelList>(),
+            Self::Models => {
+                definition =
+                    definition.with_output_schema(pl_agent_tool::typed::output_schema_for::<
+                        crate::DelegationModelList,
+                    >())?;
+            }
             Self::Model => {
-                pl_agent_tool::typed::output_schema_for::<crate::DelegationModelDetails>()
+                definition =
+                    definition.with_output_schema(pl_agent_tool::typed::output_schema_for::<
+                        crate::DelegationModelDetails,
+                    >())?;
             }
-        };
-        Ok(ToolDefinition::json(name, description, schema)?.with_output_schema(output_schema)?)
+        }
+        Ok(definition)
     }
 }
 
@@ -248,8 +302,26 @@ impl<C: AgentToolContext> Tool for AgentQuery<C> {
             .bind(&self.host.identity)
             .map_err(ToolError::new)?
             .call;
+        if matches!(self.kind, QueryKind::Session) && call.cancellation.is_cancelled() {
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
+        }
         self.host.caller(&call).map_err(ToolError::new)?;
         match self.kind {
+            QueryKind::Session => {
+                Box::pin(async move {
+                    let request: SessionInput = decode_json(input).map_err(ToolError::new)?;
+                    let result =
+                        self.host
+                            .read_agent_session(call, request)
+                            .await
+                            .map_err(|error| match error.downcast::<ToolError>() {
+                                Ok(error) => error,
+                                Err(error) => ToolError::new(super::owner::ServiceError(error)),
+                            })?;
+                    output(result)
+                })
+                .await
+            }
             QueryKind::Profiles => {
                 let _: Empty = decode_json(input).map_err(ToolError::new)?;
                 output(

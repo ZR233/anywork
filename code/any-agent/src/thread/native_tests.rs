@@ -1792,11 +1792,12 @@ async fn ephemeral_wait_delivers_its_receipt_with_the_next_inbox_event_and_cance
                 if call_id == "wait" && tool_id == "wait")
             })
             .expect("paired wait receipt");
+        let [ContextContent::Text { text }] = receipt.content.as_slice() else {
+            panic!("wait receipt must contain exactly one text item");
+        };
         assert_eq!(
-            receipt.content,
-            [ContextContent::Text {
-                text: r#"{"delayMs":600000,"status":"timer_scheduled"}"#.into()
-            }]
+            serde_json::from_str::<Value>(text).expect("wait receipt should be JSON"),
+            json!({"delayMs":600000,"status":"timer_scheduled"})
         );
         second.respond.send(vec![]).unwrap();
         assert_eq!(complete(running).await.model_steps, 2);

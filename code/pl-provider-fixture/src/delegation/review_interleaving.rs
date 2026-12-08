@@ -315,16 +315,20 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, case: &str) -> Pro
         attempt.target == executor.agent_id && !attempt.parent.is_empty(),
         "interleaving identity changed",
     )?;
+    let initial_fact =
+        flow.parent_report_fact("rf-held-initial-fact", &executor.agent_id, &initial.turn_id)?;
     let review_report = feedback::review_report(flow, "rf-held-review", &reviewer, &executor)?;
-    let review = review_report
-        .review
-        .as_ref()
-        .context("held review missing")?;
-    let baseline = review.require_binding(&review_report, &executor)?;
+    let review_fact = flow.parent_report_fact(
+        "rf-held-review-fact",
+        &reviewer.agent_id,
+        &review_report.turn_id,
+    )?;
+    let review = review_fact.review.as_ref().context("held review missing")?;
+    let baseline = review.require_binding(&review_fact, &executor)?;
     require(
         baseline.turn_id == initial.turn_id
             && baseline.input_id == initial.input_id
-            && baseline.terminal_sequence == initial.commit_sequence
+            && baseline.terminal_sequence == initial_fact.commit_sequence
             && review.disposition == Disposition::NeedsChanges
             && review.reason.is_none()
             && review.summary == super::review_child::summary(case)
@@ -442,8 +446,7 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, case: &str) -> Pro
             .reports()?
             .iter()
             .filter(|report| {
-                report.child_id == executor.agent_id
-                    && report.commit_sequence > expected.commit_sequence
+                report.child_id == executor.agent_id && report.ordinal > expected.ordinal
             })
             .count()
             == 0,
@@ -453,12 +456,17 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, case: &str) -> Pro
     if case != "closed" {
         flow.close("rf-close-executor", &executor)?;
     }
+    let expected_fact = flow.parent_report_fact(
+        "rf-exception-latest-fact",
+        &executor.agent_id,
+        &expected.turn_id,
+    )?;
     let first = review_reopen::ExceptionFirst {
         case: case.into(),
         root: attempt.parent.clone(),
         target: executor.clone(),
-        latest: feedback::Identity::new(expected),
-        reviewer: feedback::Identity::new(&review_report),
+        latest: feedback::Identity::from_fact(&expected_fact),
+        reviewer: feedback::Identity::from_fact(&review_fact),
         submission: review_report.raw.clone(),
         exception: notice,
         all_child_requests: feedback::child_counts(environment)?,
@@ -468,7 +476,7 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, case: &str) -> Pro
         &format!("review feedback {case} complete"),
     );
     decision.receipt = Some(
-        json!({"first":first,"before":attempt,"afterTarget":feedback::Identity::new(expected),"reviewer":feedback::Identity::new(&review_report),"review":review,"providerRequestsAfter":target_requests(environment, case)?,"ownInput":own_input.as_ref().map(|input| &input.receipt),"feedbackAddedProviderRequests":0}),
+        json!({"first":first,"before":attempt,"afterTarget":first.latest,"reviewer":first.reviewer,"review":review,"providerRequestsAfter":target_requests(environment, case)?,"ownInput":own_input.as_ref().map(|input| &input.receipt),"feedbackAddedProviderRequests":0}),
     );
     Ok(decision)
 }

@@ -1566,6 +1566,31 @@ impl SessionRuntime {
         )
     }
 
+    fn native_thread_identity_and_resources(
+        &self,
+        id: &str,
+        thread: &any_agent::thread::AgentHost,
+    ) -> Result<
+        (
+            crate::AgentThreadIdentity,
+            Arc<crate::session::NativeResources>,
+        ),
+        ThreadAssemblyError,
+    > {
+        let state = self.0.state();
+        let entry = state
+            .members
+            .entries
+            .get(id)
+            .filter(|entry| {
+                entry
+                    .native()
+                    .is_ok_and(|native| native.thread.same_instance(thread))
+            })
+            .ok_or(ThreadAssemblyError::Closed)?;
+        Ok((entry.identity.clone(), entry.native()?.resources.clone()))
+    }
+
     pub(crate) fn agent_control_tools_for_thread(
         &self,
         id: &str,
@@ -1573,21 +1598,46 @@ impl SessionRuntime {
         profiles: &crate::config::AgentProfilesSnapshot,
         selection: crate::DelegationSettings,
     ) -> Result<Vec<Registration>, ThreadAssemblyError> {
-        let (identity, resources) = {
-            let state = self.0.state();
-            let entry = state
-                .members
-                .entries
-                .get(id)
-                .filter(|entry| {
-                    entry
-                        .native()
-                        .is_ok_and(|native| native.thread.same_instance(thread))
-                })
-                .ok_or(ThreadAssemblyError::Closed)?;
-            (entry.identity.clone(), entry.native()?.resources.clone())
-        };
+        let (identity, resources) = self.native_thread_identity_and_resources(id, thread)?;
         self.agent_control_tools(&identity, &resources, profiles, selection)
+    }
+
+    /// Creates session query tools for an active Native child thread without requiring root
+    /// delegation profiles or selection state.
+    pub(crate) fn child_session_tools_for_thread(
+        &self,
+        id: &str,
+        thread: &any_agent::thread::AgentHost,
+    ) -> Result<Vec<Registration>, ThreadAssemblyError> {
+        let (identity, resources) = self.native_thread_identity_and_resources(id, thread)?;
+        self.child_session_tools(&identity, &resources)
+    }
+
+    /// Registers `read_agent_session` for a Native child through the unified `host_agent_tools`
+    /// catalog so root-only delegation controls remain gated by `parent_agent_id.is_none()`.
+    pub(crate) fn child_session_tools(
+        &self,
+        caller: &crate::AgentThreadIdentity,
+        resources: &Arc<crate::session::NativeResources>,
+    ) -> Result<Vec<Registration>, ThreadAssemblyError> {
+        if caller.parent_agent_id.is_none() {
+            return Err(ThreadAssemblyError::Identity(caller.thread_id.to_string()));
+        }
+        let host = Arc::new(StudioAgentHost {
+            registry: Arc::downgrade(&self.0),
+            identity: caller.clone(),
+            resources: AgentHostResources::Native(Arc::downgrade(resources)),
+            catalog: Default::default(),
+            selection: Default::default(),
+        });
+        let mut sink = super::host_agent_tools::NativeAgentTools(Vec::new());
+        super::host_agent_tools::register(host, false, false, &mut sink).map_err(|source| {
+            ThreadAssemblyError::Resource {
+                operation: "prepare child session query tools",
+                source: source.into_boxed_dyn_error(),
+            }
+        })?;
+        Ok(sink.0)
     }
 
     /// Creates control frontends and a query view from one published Profile generation.

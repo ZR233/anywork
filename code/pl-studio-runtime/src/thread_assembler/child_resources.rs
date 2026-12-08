@@ -290,11 +290,12 @@ impl super::SessionRuntime {
         // This retained disposal task owns only its cleanup gate, not the identity operation
         // permit. close_thread consumes that permit and may release it while joining producers.
         let operation = self.agent_operation(id).await;
-        self.close_thread_for_purpose(id, operation, purpose)
+        self.close_thread_for_purpose(id, operation, purpose, super::AcpCloseWait::Bounded)
             .await?;
         self.close_prepared_resources(
             id,
             &crate::session::PreparedResources::Native(pending.workspace.native_resources()),
+            super::AcpCloseWait::Bounded,
         )
         .await?;
         let services = { self.0.state().agent_services.clone() };
