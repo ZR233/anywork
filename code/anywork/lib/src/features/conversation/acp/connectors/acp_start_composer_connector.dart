@@ -244,14 +244,11 @@ class _AcpStartComposerConnectorState
           : null,
       onDraftChanged: ref.read(provider.notifier).updateDraft,
       onSubmit: () => unawaited(
-        ClipboardImageWork.submitAfterPending(
-          'start:$workspaceId',
-          () async {
-            if (mounted && widget.workspaceId == workspaceId) {
-              await ref.read(provider.notifier).submit();
-            }
-          },
-        ),
+        ClipboardImageWork.submitAfterPending('start:$workspaceId', () async {
+          if (mounted && widget.workspaceId == workspaceId) {
+            await ref.read(provider.notifier).submit();
+          }
+        }),
       ),
       onRemoveAttachment: (id) =>
           unawaited(ref.read(provider.notifier).removeAttachment(id)),
