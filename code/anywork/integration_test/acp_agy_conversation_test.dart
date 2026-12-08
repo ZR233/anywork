@@ -119,17 +119,17 @@ void main() {
       if (programOnly && (remote != null || managed || titleOnly)) {
         throw StateError('Program acceptance requires local command ACP New');
       }
+      final statisticsOnly =
+          Platform.environment['ANYWORK_AGY_STATISTICS_ONLY'] == '1';
       final verifySpeed =
           remote == null &&
-          !managed &&
+          (!managed || statisticsOnly) &&
           !titleOnly &&
           !draftOnly &&
           !programOnly;
-      final statisticsOnly =
-          Platform.environment['ANYWORK_AGY_STATISTICS_ONLY'] == '1';
       if (statisticsOnly && !verifySpeed) {
         throw StateError(
-          'Statistics-only acceptance requires the local AGY CLI',
+          'Statistics-only acceptance requires a local AGY conversation',
         );
       }
       if (remote != null && managed) {
@@ -771,6 +771,7 @@ void main() {
       if (verifySpeed) {
         final agent = AgentKey(sessionId: row.sessionId, agentId: row.agentId);
         final requireMeasurement =
+            managed ||
             Platform.environment['ANYWORK_AGY_REQUIRE_MEASUREMENT'] == '1';
         final expectedReportedModel =
             Platform.environment['ANYWORK_AGY_EXPECT_REPORTED_MODEL'];
@@ -804,6 +805,7 @@ void main() {
         // 速度读数统一来自 Agent 统计快照：尚未被 AGY 实测升级时必须是正文估算值
         // （界面标注 ≈），被实测升级后与估算分离，不再用估算冒充实测。
         expect(readout.tokensPerSecond, isNotNull);
+        if (requireMeasurement) expect(readout.estimated, isFalse);
         if (readout.estimated) {
           expect(readout.tokensPerSecond, closeTo(estimatedSpeed, 0.0001));
         } else {
@@ -831,7 +833,10 @@ void main() {
                 .toList() ??
             const [];
         await scene.until(
-          () => samples().isNotEmpty,
+          () => samples().any(
+            (sample) =>
+                !requireMeasurement || sample.source == StatisticsSource.agYLog,
+          ),
           'ACP speed reaches production statistics',
         );
         final historyRow = find.byKey(
@@ -847,6 +852,10 @@ void main() {
         if (requireMeasurement) {
           expect(sample.source, StatisticsSource.agYLog);
           expect(sample.callCount, greaterThan(0));
+          expect(
+            readout.tokensPerSecond,
+            closeTo(sample.tokensPerSecond!, 0.0001),
+          );
         }
         if (sample.isAcpTextEstimate) {
           expect(sample.evidence, StatisticsEvidence.estimated);

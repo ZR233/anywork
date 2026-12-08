@@ -666,9 +666,9 @@ impl StatisticsService {
         &self.inner.global
     }
 
-    /// 复用现有全局 feed。
-    pub(crate) fn subscribe_global(&self) -> StatisticsFeed {
-        self.inner.global.subscribe_statistics()
+    /// 从全局所有者采用的最新已提交性能材料打开 feed。
+    pub(crate) async fn subscribe_global(&self) -> StatisticsFeed {
+        self.inner.global.subscribe_statistics().await
     }
 
     /// 为一次物化执行登记租约并交付写端；AgentKey 由调用方在装配前解析，此后不可修改。

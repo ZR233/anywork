@@ -39,7 +39,7 @@ impl BridgeObservationFactory {
             .scope
             .open("statisticsFeeds", move |shutdown| async move {
                 Ok(BridgeStatisticsFeedInner {
-                    feed: source.open_statistics_feed(),
+                    feed: source.open_statistics_feed().await,
                     shutdown,
                     close_requested: AtomicBool::new(false),
                     events_started: AtomicBool::new(false),
