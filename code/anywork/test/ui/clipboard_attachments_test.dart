@@ -56,7 +56,7 @@ void main() {
       ),
     );
     final result = await tester.runAsync(reader.read);
-    final bytes = (result as ClipboardAttachmentImage).pngBytes;
+    final bytes = (result as ClipboardAttachmentImage).encodedBytes;
     expect(bytes, base64Decode(gifBase64));
     await tester.runAsync(() async {
       final codec = await ui.instantiateImageCodec(bytes);
@@ -103,6 +103,6 @@ void main() {
     failFiles = false;
     image = Uint8List.fromList([1, 2, 3]);
     final result = await tester.runAsync(reader.read);
-    expect((result as ClipboardAttachmentImage).pngBytes, [1, 2, 3]);
+    expect((result as ClipboardAttachmentImage).encodedBytes, [1, 2, 3]);
   });
 }

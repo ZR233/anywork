@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/clipboard_attachments.dart';
+import '../../../../platform/clipboard_image_preprocessor.dart';
 import '../../../../platform/desktop_drop_adapter.dart';
 import '../../../../platform/dropped_attachments.dart';
 import '../../../../platform/dropped_file.dart';
@@ -86,6 +87,23 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
         _targetGeneration == generation &&
         isInputCurrent();
     if (!isCurrent()) return;
+    await ClipboardImageWork.run('thread:$originThreadId', () async {
+      await _handleClipboardPasteWork(
+        originThreadId,
+        pasteText,
+        supportsImages,
+        isCurrent,
+      );
+    });
+  }
+
+  Future<void> _handleClipboardPasteWork(
+    String originThreadId,
+    Future<void> Function() pasteText,
+    bool supportsImages,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent()) return;
     final l10n = context.l10n;
     final clipboard = ref.read(clipboardAttachmentReaderProvider);
     final notifier = ref.read(
@@ -97,15 +115,24 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
       switch (attachment) {
         case ClipboardAttachmentFiles(:final paths):
           await notifier.addLocalAttachments(paths);
-        case ClipboardAttachmentImage(:final pngBytes):
-          await notifier.pasteImage(pngBytes);
+        case ClipboardAttachmentImage(:final encodedBytes):
+          final processed = await ClipboardImageWork.processImage(
+            () => preprocessClipboardImage(encodedBytes),
+          );
+          if (!isCurrent()) return;
+          await notifier.pasteImage(processed);
         case null:
           await pasteText();
       }
-    } catch (_) {
+    } catch (error) {
       // Clipboard plugin failures fall back to a user-visible draft diagnostic.
       if (!isCurrent()) return;
-      notifier.reportFailure(StateError(l10n.composerClipboardReadFailed));
+      ClipboardImageWork.markFailed('thread:$originThreadId');
+      notifier.reportFailure(
+        error is ClipboardImageProcessingException
+            ? StateError(l10n.composerClipboardImageProcessingFailed)
+            : StateError(l10n.composerClipboardReadFailed),
+      );
     }
   }
 
@@ -185,7 +212,13 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
           leadingEntries: [modeEntry],
         ),
         onDraftChanged: notifier.updateDraft,
-        onSubmit: () => unawaited(notifier.submit()),
+        onSubmit: () => unawaited(
+          ClipboardImageWork.submitAfterPending('thread:$threadId', () async {
+            if (mounted && widget.threadId == threadId) {
+              await notifier.submit();
+            }
+          }),
+        ),
         onInterrupt: () => unawaited(notifier.interrupt()),
         onCancelPreparation: () => unawaited(notifier.cancelPreparation()),
         onPickLocalAttachments: (capabilities) =>

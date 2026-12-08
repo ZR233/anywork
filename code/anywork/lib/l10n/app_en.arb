@@ -1729,6 +1729,7 @@
   "composerAttachmentRemoveTooltip": "Remove",
   "composerClipboardImageUnsupported": "The current model does not support pasted images.",
   "composerClipboardReadFailed": "Unable to read the clipboard.",
+  "composerClipboardImageProcessingFailed": "Unable to process the clipboard image. Check that it is valid and within the safety limits.",
   "settingsModelOutputCapabilities": "Outputs: {capabilities}",
   "@settingsModelOutputCapabilities": {
     "placeholders": {
