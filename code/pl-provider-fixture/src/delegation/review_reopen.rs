@@ -105,23 +105,27 @@ pub(super) fn exception(
     let reports = flow.request.reports()?;
     let report = reports
         .iter()
-        .find(|report| Identity::new(report) == first.reviewer)
+        .find(|report| first.reviewer.matches_report(report))
         .context("reopened exception root lost original review terminal")?;
     report.completed()?;
-    report
+    let report_fact = flow.parent_report_fact(
+        "rf-exception-reopen-fact",
+        &report.child_id,
+        &report.turn_id,
+    )?;
+    report_fact
         .review
         .as_ref()
         .context("reopened submitted conclusion missing")?
-        .require_binding(report, &first.target)?;
+        .require_binding(&report_fact, &first.target)?;
     let latest = reports
         .iter()
-        .find(|report| Identity::new(report) == first.latest)
+        .find(|report| first.latest.matches_report(report))
         .context("reopened exception root lost target's original latest terminal")?;
     latest.completed()?;
     require(
         !reports.iter().any(|report| {
-            report.child_id == first.target.agent_id
-                && report.commit_sequence > first.latest.commit_sequence
+            report.child_id == first.target.agent_id && report.ordinal > latest.ordinal
         }),
         "exception reopen added a target terminal",
     )?;
@@ -141,10 +145,15 @@ pub(super) fn exception(
         counts == final_first.all_child_requests,
         "exception reopen added a child provider request anywhere in the scene",
     )?;
+    let latest_fact = flow.parent_report_fact(
+        "rf-exception-reopen-latest-fact",
+        &latest.child_id,
+        &latest.turn_id,
+    )?;
     let checked = Checked {
         submission_after: report.raw.clone(),
         exception_after: notice,
-        latest_after: Identity::new(latest),
+        latest_after: Identity::from_fact(&latest_fact),
         all_child_requests_after: counts,
         first,
     };

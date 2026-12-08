@@ -226,7 +226,7 @@ impl NativeModelConfiguration {
             .extensions
             .contains_key(super::model_route::AGENT_PROFILE_EXTENSION);
         let controls = if child {
-            Vec::new()
+            session.child_session_tools_for_thread(id, thread)?
         } else {
             let selection = super::delegation::saved(snapshot)?
                 .context("Thread has no frozen delegation selection")?;
