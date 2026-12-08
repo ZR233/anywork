@@ -127,7 +127,7 @@ impl Model for ProbeModel {
 impl ModelSession for ProbeModel {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
         assert_eq!(binding(&self.reader), Some(self.label));
-        assert_eq!(request.tools.len(), 3);
+        assert_eq!(request.tools.len(), 5);
         let run_code = request
             .tools
             .iter()

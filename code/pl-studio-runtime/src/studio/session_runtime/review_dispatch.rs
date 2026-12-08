@@ -56,6 +56,8 @@ pub(crate) struct TerminalDelivery {
     pub revocation: Arc<AtomicU64>,
     pub channel: Option<Arc<HistoryChannel>>,
     pub wake: bool,
+    /// Child wake leases this exact terminal Turn settles.
+    pub settlement: crate::studio::session_runtime::wake_leases::NativeTerminalSettlement,
     pub _material: Option<Arc<TerminalMaterialRetention>>,
 }
 pub(crate) fn finish_material_bytes(finish: &SavedFinishTurn) -> u64 {
@@ -410,10 +412,21 @@ impl SessionRuntime {
             .parent_thread_id
             .as_deref()
             .context("terminal child has no parent")?;
-        self.acknowledge_review_exception(parent, original.clone(), terminal.wake)
+        let report = original_report(&original)?;
+        let is_failure = report.as_ref().is_some_and(|report| {
+            !matches!(
+                report.turn.state,
+                any_agent::thread::TurnState::Finished(any_agent::thread::TurnOutcome::Completed)
+            )
+        });
+        let wake = terminal.wake
+            && self.should_wake_parent_for_child(parent, &terminal.thread.id, is_failure);
+        self.acknowledge_review_exception(parent, original.clone(), wake)
             .await?;
-        let Some(report) = original_report(&original)?.filter(|report| report.review.is_some())
-        else {
+        // The report and its wake are handed over; only now does the ending Turn stop owing the
+        // deliveries it covered. A later Turn's lease stays untouched.
+        self.settle_native_child_wake_leases(&terminal.thread.id, terminal.settlement);
+        let Some(report) = report.filter(|report| report.review.is_some()) else {
             return Ok(());
         };
         self.perform_review_delivery(ReviewDispatch {
@@ -554,6 +567,10 @@ impl SessionRuntime {
                 revocation: Arc::new(AtomicU64::new(u64::MAX)),
                 channel: None,
                 wake: false,
+                // A replayed decision has no live Turn cut: it drains the leases still registered
+                // for this child without claiming any sequence.
+                settlement:
+                    crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::DrainExisting,
                 _material: Some(material.clone()),
             }))
             .await?;

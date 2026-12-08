@@ -2,8 +2,6 @@
 pub(crate) mod activation;
 pub(crate) mod agent_operations;
 pub(crate) use crate::studio::session_runtime::agent_review;
-#[cfg(test)]
-pub(crate) use crate::studio::session_runtime::agent_wait;
 pub(crate) use crate::studio::session_runtime::agents;
 pub(crate) use crate::studio::session_runtime::owner as agent_services;
 pub(crate) mod assembly;
@@ -54,6 +52,14 @@ pub(crate) enum ClosePurpose {
     Preserve,
     Delete,
 }
+
+/// The caller owns this observation choice; Session phase cannot change it.
+#[derive(Clone, Copy)]
+pub(crate) enum AcpCloseWait {
+    Bounded,
+    Join,
+}
+
 pub(crate) mod published_resources;
 pub use children::{ChildThreadRequest, StudioChildFactory};
 pub(crate) use published_resources::ArchiveScopeSeal;
@@ -175,6 +181,8 @@ pub enum ThreadAssemblyError {
     ActivationPanicked,
     #[error("Thread {0} has unpublished resources requiring cleanup")]
     Unpublished(String),
+    #[error(transparent)]
+    AcpClose(crate::StudioError),
     #[error("Studio resource operation failed: {operation}")]
     Resource {
         operation: &'static str,
@@ -263,6 +271,20 @@ pub(crate) enum EntryPurpose {
 
 use crate::session::AgentInstance;
 
+impl ThreadAssemblyError {
+    pub(crate) fn acp_close_error(&self) -> Option<&crate::StudioError> {
+        match self {
+            Self::AcpClose(error) => Some(error),
+            Self::ActivationFailed(error) => error.acp_close_error(),
+            Self::Cleanup { cleanup, .. } => cleanup.acp_close_error(),
+            Self::SubtreeClose { first, others, .. } => first
+                .acp_close_error()
+                .or_else(|| others.iter().find_map(|(_, error)| error.acp_close_error())),
+            _ => None,
+        }
+    }
+}
+
 type ActivationOutcome = Result<AgentHost, Arc<ThreadAssemblyError>>;
 #[derive(Debug)]
 pub(crate) struct Preparation {
@@ -294,6 +316,9 @@ pub(crate) struct State {
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
     pub(crate) observation: Option<observation::AssemblyObservation>,
     pub(crate) child_factory: Option<children::ChildFactory>,
+    pub(crate) child_wake_leases: crate::studio::session_runtime::wake_leases::ChildWakeLeases,
+    pub(crate) parent_wake_gates:
+        BTreeMap<String, crate::studio::session_runtime::wake_gate::ParentWakeGate>,
 }
 
 pub(crate) use activation::ActivationCoordinator;
@@ -522,6 +547,45 @@ impl SessionRuntime {
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn arm_parent_wake_gate_all(
+        &self,
+        parent_thread_id: &str,
+        pending_children: std::collections::BTreeSet<String>,
+    ) {
+        let gate =
+            crate::studio::session_runtime::wake_gate::ParentWakeGate::arm_all(pending_children);
+        let mut state = self.0.state();
+        if gate.is_any() {
+            state.parent_wake_gates.remove(parent_thread_id);
+        } else {
+            state
+                .parent_wake_gates
+                .insert(parent_thread_id.to_owned(), gate);
+        }
+    }
+
+    pub(crate) fn should_wake_parent_for_child(
+        &self,
+        parent_thread_id: &str,
+        child_thread_id: &str,
+        is_failure: bool,
+    ) -> bool {
+        let mut state = self.0.state();
+        let Some(gate) = state.parent_wake_gates.get_mut(parent_thread_id) else {
+            return true;
+        };
+        let wake = gate.record_child_settled(child_thread_id, is_failure);
+        if wake || gate.is_any() {
+            state.parent_wake_gates.remove(parent_thread_id);
+        }
+        wake
+    }
+
+    pub(crate) fn break_parent_wake_gate(&self, parent_thread_id: &str) {
+        self.0.state().parent_wake_gates.remove(parent_thread_id);
+    }
+
     pub(crate) fn native_resources(
         &self,
         thread: &AgentHost,
@@ -546,6 +610,7 @@ impl SessionRuntime {
     pub(crate) async fn close_failed_preparation(
         &self,
         id: &str,
+        wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
         let failed = self
             .0
@@ -557,15 +622,22 @@ impl SessionRuntime {
         let Some(failed) = failed else {
             return Ok(());
         };
-        self.settle_retained_failed_preparation(id, failed).await
+        self.settle_retained_failed_preparation(id, failed, wait)
+            .await
     }
 
     async fn settle_retained_failed_preparation(
         &self,
         id: &str,
         failed: Arc<FailedPreparation>,
+        wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
-        let _permit = failed.gate.lock().await;
+        // ACP already serializes its own close, including retries. Do not hold the
+        // preparation gate while waiting for its persistent coordinator.
+        let _permit = match &failed.resources {
+            crate::session::PreparedResources::Acp(_) => None,
+            crate::session::PreparedResources::Native(_) => Some(failed.gate.lock().await),
+        };
         // A waiter can retain an obsolete gate after another retry retired this owner.
         // Keep the qualified owner registered until cleanup ACKs so reserve stays blocked.
         if !self
@@ -581,7 +653,8 @@ impl SessionRuntime {
         if let Some(workspace) = &failed.settlement {
             self.settle_failed_activation(id, workspace).await?;
         } else {
-            self.close_prepared_resources(id, &failed.resources).await?;
+            self.close_prepared_resources(id, &failed.resources, wait)
+                .await?;
         }
         let mut state = self.0.state();
         if state
@@ -827,6 +900,10 @@ impl SessionRuntime {
 #[cfg(test)]
 #[path = "thread_assembler/close_tests.rs"]
 pub(crate) mod close_regression_tests;
+
+#[cfg(test)]
+#[path = "thread_assembler/wake_lease_tests.rs"]
+pub(crate) mod wake_lease_tests;
 
 #[cfg(test)]
 pub(crate) mod test_support;

@@ -327,72 +327,56 @@ pub(super) async fn program_catalog(
     Ok(registrations)
 }
 
-/// Joins one catalog installer before its Program closes.
-///
-/// The installer is aborted first, so no catalog replacement can race the Program shutdown and an
-/// interrupted build installs nothing. Its `JoinHandle` is then awaited on the shared cleanup
-/// deadline: an installer that has not exited keeps the same handle here and this call fails, so
-/// the caller must not continue to the Program close and must not mark the member's local state
-/// complete or release its workspace, SSH and account usage. The next close attempt waits for the
-/// same handle again.
-///
-/// The handle is borrowed in place, never taken, until the installer really reached its terminal
-/// state. A `JoinHandle` is `Unpin`, so the reborrow polls that same task without moving ownership
-/// out of its owner: cancelling this future (or the whole close) while it waits leaves the handle
-/// where the next close attempt and `Drop` still find it.
+/// Observe the original installer join. Cancellation of this waiter leaves it
+/// in the original slot; only observed termination consumes the handle.
 async fn join_installer(
     installer: &mut Option<JoinHandle<()>>,
-    deadline: tokio::time::Instant,
-) -> Result<()> {
-    let joined = {
-        let Some(installer) = installer.as_mut() else {
-            return Ok(());
-        };
-        installer.abort();
-        tokio::time::timeout_at(deadline, &mut *installer).await
+) -> std::result::Result<(), tokio::task::JoinError> {
+    let Some(handle) = installer.as_mut() else {
+        return Ok(());
     };
-    match joined {
-        // Exited on its own after the close cancellation, or was aborted here.
-        Ok(Ok(())) => {
-            *installer = None;
-            Ok(())
-        }
-        // A cancelled task is terminal: nothing of it can still replace the catalog.
-        Ok(Err(join)) if join.is_cancelled() => {
-            *installer = None;
-            Ok(())
-        }
-        // The task is gone and can no longer replace the catalog; a panic stays a visible close
-        // failure rather than an unreported lost installer.
-        Ok(Err(join)) => {
-            *installer = None;
-            Err(anyhow::Error::from(join).context("ACP Program catalog installer failed"))
-        }
-        // Not exited yet: the same handle keeps the responsibility for the next close, so this
-        // reports a pending close instead of a joined installer.
-        Err(_) => Err(anyhow::anyhow!(
-            "ACP Program catalog installer shutdown remains pending"
-        )),
+    handle.abort();
+    let result = handle.await;
+    *installer = None;
+    match result {
+        Err(error) if error.is_cancelled() => Ok(()),
+        result => result,
     }
 }
 
-pub(crate) struct HostMcp {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct HostTransportCloseError {
+    pub(super) kind: crate::StudioErrorCode,
+    /// Only a still-owned endpoint lease can be retried; driver joins are terminal.
+    pub(super) endpoint_pending: bool,
+}
+
+pub(super) struct HostTransport {
     shutdown: CancellationToken,
     join: Option<JoinHandle<std::io::Result<()>>>,
     sessions: Option<Arc<LocalSessionManager>>,
     ipc: Option<IpcServer>,
     handlers: TaskTracker,
+    // A failed join is still a failure after its JoinHandle has been consumed.
+    terminal_error: Option<crate::StudioErrorCode>,
+}
+
+pub(crate) struct HostMcp {
+    pub(super) transport: HostTransport,
+    pub(super) program: HostProgram,
     observed_calls: Arc<AtomicU64>,
     host: Arc<StudioAgentHost>,
     caller: crate::AgentId,
     domain_closed: CancellationToken,
-    tools: Arc<BTreeMap<String, HostBinding>>,
+    pub(super) tools: Arc<BTreeMap<String, HostBinding>>,
     interactions: Arc<InteractionCalls>,
-    protocol_closed: bool,
-    program_owner: Option<any_agent::thread::AgentHost>,
-    program_history: Option<Arc<crate::studio::storage::thread_writer::HistoryChannel>>,
+}
+
+pub(super) struct HostProgram {
+    owner: Option<any_agent::thread::AgentHost>,
+    pub(super) history: Option<Arc<crate::studio::storage::thread_writer::HistoryChannel>>,
     /// The single catalog installer of this physical instance, joined before the Program closes.
-    catalog_installer: Option<tokio::task::JoinHandle<()>>,
+    installer: Option<JoinHandle<()>>,
 }
 
 impl HostMcp {
@@ -403,21 +387,35 @@ impl HostMcp {
         domain_closed: CancellationToken,
     ) -> Self {
         Self {
-            shutdown: CancellationToken::new(),
-            join: None,
-            sessions: None,
-            ipc: None,
-            handlers: TaskTracker::new(),
+            transport: HostTransport {
+                shutdown: domain_closed.child_token(),
+                join: None,
+                sessions: None,
+                ipc: None,
+                handlers: TaskTracker::new(),
+                terminal_error: None,
+            },
+            program: HostProgram {
+                owner: None,
+                history: None,
+                installer: None,
+            },
             observed_calls: Arc::new(AtomicU64::new(0)),
             host: Arc::new(host),
             caller,
             domain_closed,
             tools: Arc::new(BTreeMap::new()),
             interactions: Arc::new(InteractionCalls::default()),
-            protocol_closed: false,
-            program_owner: None,
-            program_history: None,
-            catalog_installer: None,
+        }
+    }
+
+    pub(super) fn request_shutdown(&self) {
+        self.transport.shutdown.cancel();
+        if let Some(owner) = &self.program.owner {
+            owner.request_shutdown();
+        }
+        if let Some(installer) = &self.program.installer {
+            installer.abort();
         }
     }
 
@@ -428,7 +426,12 @@ impl HostMcp {
         workspace: Option<Arc<super::acp_workspace_tools::WorkspaceTools>>,
         workflow_plan: Option<Arc<super::acp_business::AcpWorkflowPlanOwner>>,
         history: Option<crate::history::HistoryStore>,
+        member: Option<&super::acp_business::AcpResources>,
     ) -> Result<schema::McpServer> {
+        anyhow::ensure!(
+            !self.domain_closed.is_cancelled(),
+            "ACP Host MCP preparation was closed"
+        );
         let tools = Arc::get_mut(&mut self.tools).context("Host MCP tools already published")?;
         Arc::get_mut(&mut self.interactions)
             .context("Host MCP interactions already published")?
@@ -440,10 +443,13 @@ impl HostMcp {
         let program_owner = any_agent::thread::AgentHost::start_external(
             self.host.identity.thread_id.as_str().to_owned(),
         )?;
+        self.program.owner = Some(program_owner.clone());
         if let Some(workspace) = &workspace {
             program_owner.register_owned_resource(workspace.commands.clone())?;
         }
-        self.program_owner = Some(program_owner.clone());
+        if let Some(member) = member {
+            member.attach_program_owner(program_owner.clone())?;
+        }
         if let Some(history) = history {
             // Initial opens own the prepared resource store before the catalog publishes the
             // member. Program history and tool results use that same resource store.
@@ -453,7 +459,7 @@ impl HostMcp {
                 .binding
                 .store
                 .clone();
-            self.program_history = Some(
+            self.program.history = Some(
                 crate::studio::storage::thread_writer::ThreadStorageSink::attach_external(
                     history,
                     resources,
@@ -481,10 +487,10 @@ impl HostMcp {
         if let (Some(workspace), Some(catalog)) = (workspace.as_ref(), mcp_catalog) {
             let changes = catalog.changes.clone();
             // One installer per physical instance: a replaced handle must not keep running.
-            if let Some(previous) = self.catalog_installer.take() {
+            if let Some(previous) = self.program.installer.take() {
                 previous.abort();
             }
-            self.catalog_installer = Some(
+            self.program.installer = Some(
                 super::acp_mcp_catalog::AcpCatalogInstaller::new(
                     workspace.clone(),
                     catalog,
@@ -495,6 +501,15 @@ impl HostMcp {
                 )
                 .spawn(changes),
             );
+            if let Some(member) = member {
+                member.attach_catalog_installer(
+                    self.program
+                        .installer
+                        .as_ref()
+                        .expect("attached installer")
+                        .abort_handle(),
+                )?;
+            }
         }
         let allow_interaction = is_root
             && workspace
@@ -511,12 +526,13 @@ impl HostMcp {
             program_owner,
             domain_closed: self.domain_closed.clone(),
             observed_calls: self.observed_calls.clone(),
-            _lifetime: self.handlers.token(),
+            _lifetime: self.transport.handlers.token(),
         };
         if let Some(command) = frontend {
             use pl_studio_mcp::{IPC_CAPABILITY_ENV, IPC_ENDPOINT_ENV, STDIO_ARG};
-            self.ipc = Some(IpcServer::bind(handler, self.shutdown.clone()).await?);
-            let ipc = self.ipc.as_ref().expect("attached IPC owner");
+            self.transport.ipc =
+                Some(IpcServer::bind(handler, self.transport.shutdown.clone()).await?);
+            let ipc = self.transport.ipc.as_ref().expect("attached IPC owner");
             return Ok(schema::McpServer::Stdio(
                 schema::McpServerStdio::new(SERVER_NAME, command)
                     .args(vec![STDIO_ARG.into()])
@@ -537,7 +553,7 @@ impl HostMcp {
         let sessions = Arc::new(LocalSessionManager::default());
         let handler = HostMcpService::new(handler);
         let mut server_config = StreamableHttpServerConfig::default();
-        server_config.cancellation_token = self.shutdown.clone();
+        server_config.cancellation_token = self.transport.shutdown.clone();
         server_config.json_response = true;
         let service = StreamableHttpService::new(
             move || Ok(handler.clone()),
@@ -560,13 +576,13 @@ impl HostMcp {
                     }
                 },
             ));
-        let stopped = self.shutdown.clone();
-        self.join = Some(tokio::spawn(async move {
+        let stopped = self.transport.shutdown.clone();
+        self.transport.join = Some(tokio::spawn(async move {
             axum::serve(listener, app)
                 .with_graceful_shutdown(stopped.cancelled_owned())
                 .await
         }));
-        self.sessions = Some(sessions);
+        self.transport.sessions = Some(sessions);
         Ok(schema::McpServer::Http(
             schema::McpServerHttp::new(SERVER_NAME, format!("http://{address}/mcp")).headers(vec![
                 schema::HttpHeader::new("Authorization", format!("Bearer {bearer}")),
@@ -591,8 +607,9 @@ impl HostMcp {
         |_| false
     }
 
+    #[cfg(test)]
     pub(super) fn program_owner(&self) -> Option<&any_agent::thread::AgentHost> {
-        self.program_owner.as_ref()
+        self.program.owner.as_ref()
     }
 
     pub(super) fn append_tool_instructions(&self, instructions: &mut String) {
@@ -610,9 +627,10 @@ impl HostMcp {
         instructions.push_str(
             "\nDiscover available host-managed agent operations with `anywork_discover_tools`. Call the discovered \
              tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
-             confirms acceptance; use `tools.wait_agent` and its report cursor to observe \
-             the child's actual completion. In Lua, check optional result fields before use; \
-             absent optional fields are nil.\n",
+             confirms acceptance; use `anywork_wait` (and its returned cursor) to observe both \
+             Program completion and direct child agent completion, failure, or interaction reports, \
+             and use `list_agents` or `get_agent_detail` to inspect agent state. In Lua, check \
+             optional result fields before use; absent optional fields are nil.\n",
         );
         if self.tools.contains_key("anywork_plan_current") {
             instructions.push_str(
@@ -636,16 +654,17 @@ impl HostMcp {
         if self.tools.contains_key("anywork_request_user_input") {
             instructions.push_str(
                 "\nFor a necessary local question, call `anywork_request_user_input`. \
-                 To request overall Plan approval, call `anywork_plan_transition`: set `targetState` to \
-                 `awaitingConfirmation` and send Markdown `content` and the current \
-                 `expectedRevision`. For an internal draft use targetState=drafting without requesting approval. Submit each interaction once, on its own. A pending \
-                 receipt means Studio is showing the card. End this turn and wait for Studio \
-                 to notify this session when the user responds. On notification, read \
-                 `anywork_interaction_status` with the interaction ID. If submission timed out \
-                 before you received an ID, call `anywork_interaction_status` without an ID \
-                 before submitting again. Use the recorded answer or revision feedback. \
-                 Continue work that requires Plan approval only after `anywork_plan_current` \
-                 shows the submitted version approved.\n",
+                 To request overall Plan approval, call `anywork_plan_transition` with \
+                 `targetState=\"awaitingConfirmation\"`, `force=false`, Markdown `content` \
+                 starting with a concise `# ` title, and \
+                 the current `expectedRevision`. Use `targetState=\"drafting\"` for an internal \
+                 draft. Submit each interaction once, on its own. If submission times out before \
+                 returning an ID, call `anywork_interaction_status` without an ID before \
+                 submitting again. A pending receipt means Studio is showing the card; end this \
+                 turn and wait for Studio to notify this session when the user responds. On \
+                 notification, read `anywork_interaction_status` with the interaction ID, and \
+                 continue work that requires Plan approval only once `anywork_plan_current` shows \
+                 the submitted version approved.\n",
             );
         }
         if let Some(preference) =
@@ -655,50 +674,34 @@ impl HostMcp {
         }
     }
 
-    /// Joins this instance's single catalog installer before its Program is closed.
-    pub(super) async fn join_catalog_installer(
-        &mut self,
-        deadline: tokio::time::Instant,
-    ) -> Result<()> {
-        join_installer(&mut self.catalog_installer, deadline).await
-    }
-
-    pub(super) async fn close_program(
-        &self,
-        purpose: crate::thread_assembler::ClosePurpose,
-    ) -> Result<()> {
-        use crate::thread_assembler::ClosePurpose;
-        if let Some(owner) = &self.program_owner {
-            if owner.snapshot().lifecycle != any_agent::thread::ThreadLifecycle::Closed {
-                match purpose {
-                    ClosePurpose::Preserve => owner.close().await?,
-                    ClosePurpose::Delete => owner.close_for_deletion().await?,
+    #[cfg(test)]
+    async fn close_program(&self, purpose: crate::thread_assembler::ClosePurpose) -> Result<()> {
+        self.program.close(purpose).await?;
+        if let Some(history) = &self.program.history {
+            use crate::thread_assembler::ClosePurpose;
+            match purpose {
+                ClosePurpose::Preserve => {
+                    history
+                        .drain_isolated_for_close(self.host.identity.thread_id.as_str())
+                        .await?;
+                    history.stop_and_join().await?;
                 }
+                ClosePurpose::Delete => history.stop_and_join_for_deletion().await?,
             }
-            if let Some(history) = &self.program_history {
-                match purpose {
-                    ClosePurpose::Preserve => {
-                        history
-                            .drain_isolated_for_close(self.host.identity.thread_id.as_str())
-                            .await?;
-                        history.stop_and_join().await?;
-                    }
-                    ClosePurpose::Delete => history.stop_and_join_for_deletion().await?,
-                }
-            }
-            owner.release_owned_resources().await;
         }
+        self.program.release().await;
         Ok(())
     }
 
-    pub(super) fn protocol_closed(&self) -> bool {
-        self.protocol_closed
+    #[cfg(test)]
+    async fn close_tools(&self) -> Result<()> {
+        Self::close_attached_tools(&self.tools).await
     }
 
     /// The owning resources call this only after accepted business tasks have joined.
-    pub(super) async fn close_tools(&self) -> Result<()> {
+    pub(super) async fn close_attached_tools(tools: &BTreeMap<String, HostBinding>) -> Result<()> {
         let mut failure = None;
-        for binding in self.tools.values() {
+        for binding in tools.values() {
             if let Err(error) = binding.close().await {
                 failure.get_or_insert(error);
             }
@@ -714,13 +717,60 @@ impl HostMcp {
         u32::try_from(self.tools.len()).unwrap_or(u32::MAX)
     }
 
-    /// Join the selected transport and original handler lifetimes in place.
+    #[cfg(test)]
     pub(crate) async fn close(&mut self) -> Result<()> {
-        if let Some(owner) = &self.program_owner {
-            owner.request_shutdown();
+        self.request_shutdown();
+        self.transport
+            .close()
+            .await
+            .map_err(|_| anyhow::anyhow!("Host MCP transport failed"))
+    }
+}
+
+impl HostProgram {
+    pub(super) fn has_installer(&self) -> bool {
+        self.installer.is_some()
+    }
+
+    pub(super) async fn join_installer(
+        &mut self,
+    ) -> std::result::Result<(), tokio::task::JoinError> {
+        join_installer(&mut self.installer).await
+    }
+
+    pub(super) fn exists(&self) -> bool {
+        self.owner.is_some()
+    }
+
+    pub(super) async fn close(&self, purpose: crate::thread_assembler::ClosePurpose) -> Result<()> {
+        use crate::thread_assembler::ClosePurpose;
+        if let Some(owner) = &self.owner
+            && owner.snapshot().lifecycle != any_agent::thread::ThreadLifecycle::Closed
+        {
+            match purpose {
+                ClosePurpose::Preserve => owner.close().await?,
+                ClosePurpose::Delete => owner.close_for_deletion().await?,
+            }
         }
+        Ok(())
+    }
+
+    pub(super) async fn release(&self) {
+        if let Some(owner) = &self.owner {
+            owner.release_owned_resources().await;
+        }
+    }
+}
+
+impl HostTransport {
+    pub(super) fn exists(&self) -> bool {
+        self.join.is_some() || self.ipc.is_some() || self.terminal_error.is_some()
+    }
+
+    /// Join the selected transport and drain all handlers even when a join fails.
+    pub(super) async fn close(&mut self) -> Result<(), HostTransportCloseError> {
+        use crate::StudioErrorCode;
         self.shutdown.cancel();
-        let mut failure = None;
         if let Some(sessions) = self.sessions.as_ref() {
             let ids = sessions
                 .sessions
@@ -730,44 +780,65 @@ impl HostMcp {
                 .cloned()
                 .collect::<Vec<_>>();
             for id in ids {
-                if let Err(error) = sessions.close_session(&id).await {
-                    failure.get_or_insert_with(|| anyhow::anyhow!(error));
+                if sessions.close_session(&id).await.is_err() {
+                    self.terminal_error.get_or_insert(StudioErrorCode::Protocol);
                 }
             }
+            self.sessions = None;
         }
+
+        let mut endpoint_pending = false;
         if let Some(ipc) = self.ipc.as_mut() {
-            match ipc.close().await {
-                Ok(()) => self.ipc = None,
-                Err(error) => {
-                    failure.get_or_insert_with(|| anyhow::anyhow!(error));
+            if let Err(error) = ipc.close().await {
+                endpoint_pending = error.endpoint().is_some();
+                if let Some(driver) = error.driver() {
+                    let kind = if driver.get_ref().is_some_and(|error| {
+                        error
+                            .downcast_ref::<tokio::task::JoinError>()
+                            .is_some_and(tokio::task::JoinError::is_panic)
+                    }) {
+                        StudioErrorCode::Internal
+                    } else {
+                        StudioErrorCode::Unavailable
+                    };
+                    self.terminal_error.get_or_insert(kind);
                 }
+            }
+            if !endpoint_pending {
+                self.ipc = None;
             }
         }
         if let Some(join) = self.join.as_mut() {
-            let result = join
-                .await
-                .context("Host MCP HTTP task failed")
-                .and_then(|result| result.map_err(anyhow::Error::from));
+            let joined = join.await;
             self.join = None;
-            if let Err(error) = result {
-                failure.get_or_insert(error);
+            match joined {
+                Ok(Ok(())) => {}
+                Err(error) if error.is_panic() => {
+                    self.terminal_error = Some(StudioErrorCode::Internal)
+                }
+                _ => self.terminal_error = Some(StudioErrorCode::Unavailable),
             }
         }
         self.handlers.close();
         self.handlers.wait().await;
-        self.protocol_closed = failure.is_none();
-        failure.map_or(Ok(()), Err)
+        if endpoint_pending {
+            return Err(HostTransportCloseError {
+                kind: StudioErrorCode::Storage,
+                endpoint_pending,
+            });
+        }
+        self.terminal_error.map_or(Ok(()), |kind| {
+            Err(HostTransportCloseError {
+                kind,
+                endpoint_pending: false,
+            })
+        })
     }
 }
 
 impl Drop for HostMcp {
     fn drop(&mut self) {
-        self.shutdown.cancel();
-        // A close path that never reached `join_catalog_installer` must not leave the installer
-        // holding this Program and workspace after its owner is gone.
-        if let Some(installer) = self.catalog_installer.take() {
-            installer.abort();
-        }
+        self.request_shutdown();
     }
 }
 
@@ -1876,7 +1947,7 @@ mod tests {
         ) -> Result<(Self, schema::McpServer)> {
             let mut service = Self::pending(host, caller, domain_closed);
             match service
-                .launch(is_root, frontend, workspace, workflow_plan, None)
+                .launch(is_root, frontend, workspace, workflow_plan, None, None)
                 .await
             {
                 Ok(definition) => Ok((service, definition)),
@@ -2237,7 +2308,10 @@ mod tests {
                     .map(|tool| tool.tool_id.as_str())
                     .collect();
                 tools.sort_unstable();
-                assert_eq!(tools, ["discover_tools", "run_code", "task"]);
+                assert_eq!(
+                    tools,
+                    ["discover_tools", "end_turn", "run_code", "task", "wait"]
+                );
                 let (tool_calls, content) = match self.0.take() {
                     Some(args) => (
                         vec![ModelToolCall {
@@ -2291,6 +2365,8 @@ mod tests {
             registrations.push(pl_tool::lua::LuaTool::new().registration()?);
             registrations.push(any_agent::control::discover_tools::register()?);
             registrations.push(any_agent::control::task_control::register()?);
+            registrations.push(any_agent::control::end_turn::register()?);
+            registrations.push(any_agent::control::wait::register()?);
             let host = AgentHost::start(h.target.thread_id.clone(), DynModelSession::new(TransferModel(Some(json!({
                 "action": "start", "source": {"kind":"attached_source", "authorization_id":id},
                 "destination": {"domain":"workspace", "path":"native-delivery.txt"},
@@ -2759,7 +2835,7 @@ return tools.transfer_file({
                     .filter(|word| word.starts_with("anywork_") && *word != "anywork_")
                     .collect();
                 assert_eq!(named_tools, advertised);
-                assert!(instructions.contains("tools.wait_agent"));
+                assert!(instructions.contains("anywork_wait"));
                 let discovery = peer
                     .tool(
                         "anywork_discover_tools",
@@ -3072,7 +3148,7 @@ return proc.wait(pid)"#;
                     workspace.host.clone(), workspace.caller.clone(), workspace.cancellation.clone(),
                     true, Some(&frontend), Some(tools.clone()),
                 ).await?;
-                let ipc = service.ipc.as_ref().context("stdio IPC endpoint")?;
+                let ipc = service.transport.ipc.as_ref().context("stdio IPC endpoint")?;
                 let (endpoint, capability) = (ipc.endpoint().to_owned(), ipc.capability().to_owned());
                 let counter = service.observed_counter();
                 workspace.services.push((service, tools));
@@ -3119,6 +3195,57 @@ return proc.wait(pid)"#;
                 Ok(())
             })
         }).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_transport_retries_the_original_ipc_endpoint_lease() -> Result<()> {
+        with_ssh_workspace(|workspace| {
+            Box::pin(async move {
+                let tools = WorkspaceTools::new(workspace.binding.clone(), &workspace.config);
+                let frontend = std::env::current_exe()?;
+                let (service, _) = HostMcp::start_bound(
+                    workspace.host.clone(),
+                    workspace.caller.clone(),
+                    workspace.cancellation.clone(),
+                    true,
+                    Some(&frontend),
+                    Some(tools.clone()),
+                )
+                .await?;
+                workspace.services.push((service, tools));
+                let (service, _) = workspace.services.last_mut().unwrap();
+                let socket = std::path::PathBuf::from(
+                    service
+                        .transport
+                        .ipc
+                        .as_ref()
+                        .context("stdio transport")?
+                        .endpoint(),
+                );
+                let parent = socket.parent().context("socket parent")?;
+                let parked = parent.with_extension("held");
+                std::fs::rename(parent, &parked)?;
+                std::fs::write(parent, b"temporarily not a directory")?;
+                let first = service.transport.close().await;
+                let retained =
+                    service.transport.ipc.as_ref().map(|ipc| ipc.endpoint()) == socket.to_str();
+                std::fs::remove_file(parent)?;
+                std::fs::rename(parked, parent)?;
+                assert_eq!(
+                    first,
+                    Err(super::HostTransportCloseError {
+                        kind: crate::StudioErrorCode::Storage,
+                        endpoint_pending: true,
+                    })
+                );
+                assert!(retained && socket.exists());
+                assert_eq!(service.transport.close().await, Ok(()));
+                assert!(service.transport.ipc.is_none() && !parent.exists());
+                Ok(())
+            })
+        })
+        .await
     }
 
     #[tokio::test]
@@ -3469,7 +3596,7 @@ mod host_mcp_match {
 
     fn catalog() -> BTreeMap<String, HostBinding> {
         let mut tools = BTreeMap::new();
-        for name in ["list_agents", "wait_agent", "exec_command"] {
+        for name in ["list_agents", "get_agent_detail", "exec_command"] {
             let definition = ToolDefinition::text(name, "match catalog").expect("tool name");
             let projection = pl_studio_mcp::ToolProjection::prepare(
                 &definition,
@@ -3512,7 +3639,7 @@ mod host_mcp_match {
             "is_mcp_tool_call": true,
         }));
         let waiting = meta(serde_json::json!({
-            "mcp": {"server": "anywork", "tool": "anywork_wait_agent"},
+            "mcp": {"server": "anywork", "tool": "anywork_get_agent_detail"},
             "is_mcp_tool_call": true,
         }));
         let flag_only = meta(serde_json::json!({"is_mcp_tool_call": true}));
@@ -3645,7 +3772,6 @@ mod host_mcp_match {
 #[cfg(test)]
 mod future_sizes {
     use super::*;
-    use crate::thread_assembler::agent_wait::WaitAgentRequest;
     use pl_tool::collaboration::thread::{AgentCloseOptions, AgentControlHost, AgentSpawn};
     use rmcp::{RoleServer, ServerHandler, model::CallToolRequestParams, service::RequestContext};
 
@@ -3659,7 +3785,7 @@ mod future_sizes {
     fn host_mcp_handler_future_sizes() {
         bounded(
             |(handler, value, context): (&'static Handler, Value, AgentCallContext)| {
-                handler.invoke_domain("anywork_wait_agent", value, context, None)
+                handler.invoke_domain("anywork_wait", value, context, None)
             },
         );
         let request = bounded(
@@ -3679,13 +3805,6 @@ mod future_sizes {
             |(host, context): (&'static StudioAgentHost, AgentCallContext)| {
                 host.close(context, "child", AgentCloseOptions::skip_evaluation(false))
             },
-        );
-        bounded(
-            |(host, context, request): (
-                &'static StudioAgentHost,
-                AgentCallContext,
-                WaitAgentRequest,
-            )| { host.wait_agent(context, request) },
         );
         bounded(
             |(host, context, request): (
@@ -3714,7 +3833,15 @@ mod catalog_installer_join {
 
     use tokio::task::JoinHandle;
 
-    use super::join_installer;
+    async fn join_installer(
+        installer: &mut Option<JoinHandle<()>>,
+        deadline: tokio::time::Instant,
+    ) -> anyhow::Result<()> {
+        tokio::time::timeout_at(deadline, super::join_installer(installer))
+            .await
+            .map_err(|_| anyhow::anyhow!("catalog installer remains pending"))??;
+        Ok(())
+    }
 
     fn deadline_in(duration: Duration) -> tokio::time::Instant {
         tokio::time::Instant::now() + duration
@@ -3848,6 +3975,30 @@ mod catalog_installer_join {
     }
 
     #[tokio::test]
+    async fn close_failure_survives_its_join_slot_for_host_transport() {
+        let mut transport = super::HostTransport {
+            shutdown: Default::default(),
+            join: Some(tokio::spawn(async {
+                Err(std::io::Error::other("fixture I/O failure"))
+            })),
+            sessions: None,
+            ipc: None,
+            handlers: Default::default(),
+            terminal_error: None,
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                transport.close().await,
+                Err(super::HostTransportCloseError {
+                    kind: crate::StudioErrorCode::Unavailable,
+                    endpoint_pending: false
+                })
+            );
+            assert!(transport.join.is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn a_panicking_installer_is_a_visible_close_failure() {
         let mut installer = Some(tokio::spawn(async {
             panic!("catalog installer regression failure")
@@ -3858,7 +4009,9 @@ mod catalog_installer_join {
             .await
             .expect_err("a panicked installer must fail the close");
         assert!(
-            format!("{error:?}").contains("ACP Program catalog installer failed"),
+            error
+                .downcast_ref::<tokio::task::JoinError>()
+                .is_some_and(tokio::task::JoinError::is_panic),
             "the panic stays a visible close failure: {error:?}"
         );
         assert!(installer.is_none());

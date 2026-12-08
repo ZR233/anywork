@@ -639,7 +639,7 @@ impl Owner {
             self.model_call_port(Some(input.turn_id.clone()), input.attempt_id.clone()),
         );
         let tools = plan.declarations();
-        if tools.len() != 3 {
+        if tools.len() != 5 {
             return Err(ThreadError::MissingNativeControls);
         }
         let mut member_call =

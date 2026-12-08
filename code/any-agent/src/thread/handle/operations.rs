@@ -231,6 +231,7 @@ impl AgentHost {
         let (current_dirty, current_dirty_rx) = watch::channel(0);
         let authorization_dirty = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let call_events = super::super::model_calls::CallEvents::default();
+        let wake_registry = Arc::new(super::super::wake::WakeRegistry::default());
         let mut owner = Owner {
             driver_mode,
             validated_context: None,
@@ -308,6 +309,8 @@ impl AgentHost {
             nested_interactions: Default::default(),
             interaction_wakes: Default::default(),
             program_clocks: Default::default(),
+            ephemeral_wake_timer: None,
+            wake_registry: Arc::clone(&wake_registry),
             process_delivery: Default::default(),
             nested_plans: Default::default(),
             background: Default::default(),
@@ -367,6 +370,7 @@ impl AgentHost {
             snapshots,
             authorization_dirty,
             effect_window,
+            wake_registry,
         })
     }
 
@@ -618,7 +622,41 @@ impl AgentHost {
     pub async fn send_message(&self, message: inbox::ThreadMessage) -> Result<u64, ThreadError> {
         let (reply, response) = oneshot::channel();
         self.events
-            .send(LoopEvent::Message(message, None, reply))
+            .send(LoopEvent::Message(message, inbox::MessageWake::None, reply))
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
+    /// Acquires an RAII wake lease keeping any active Turn suspended while host-owned work runs.
+    ///
+    /// # Errors
+    /// Rejects closed Threads before issuing a lease.
+    pub fn acquire_wake_lease(
+        &self,
+        label: impl Into<String>,
+    ) -> Result<super::wake::WakeLease, ThreadError> {
+        if self.snapshot().lifecycle != ThreadLifecycle::Open {
+            return Err(ThreadError::Closed);
+        }
+        Ok(self.wake_registry.acquire(label.into()))
+    }
+
+    /// Delivers a runtime message and wakes an already-active Turn without resuming a paused Thread.
+    ///
+    /// # Errors
+    /// Rejects conflicting identities, invalid identities or a closed owner.
+    pub async fn send_message_wake_if_active(
+        &self,
+        message: inbox::ThreadMessage,
+    ) -> Result<u64, ThreadError> {
+        let (reply, response) = oneshot::channel();
+        self.events
+            .send(LoopEvent::Message(
+                message,
+                inbox::MessageWake::ActiveTurnOnly,
+                reply,
+            ))
             .await
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
@@ -660,7 +698,11 @@ impl AgentHost {
     ) -> Result<u64, ThreadError> {
         let (reply, response) = oneshot::channel();
         self.events
-            .send(LoopEvent::Message(message, Some(options), reply))
+            .send(LoopEvent::Message(
+                message,
+                inbox::MessageWake::Resume(options),
+                reply,
+            ))
             .await
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
@@ -678,12 +720,37 @@ impl AgentHost {
         sequence: u64,
         options: input::InputDriverOptions,
     ) -> Result<bool, ThreadError> {
+        self.wake_accepted_message_with_policy(id, sequence, inbox::MessageWake::Resume(options))
+            .await
+    }
+
+    /// Wakes an already accepted, still unconsumed message only if a Turn is currently active.
+    /// When the Thread is idle or paused, the message remains silently in the inbox until the
+    /// next explicit input or resume.
+    ///
+    /// # Errors
+    /// Rejects closed owners and pending identities that do not match the accepted message.
+    pub async fn wake_accepted_message_if_active(
+        &self,
+        id: &str,
+        sequence: u64,
+    ) -> Result<bool, ThreadError> {
+        self.wake_accepted_message_with_policy(id, sequence, inbox::MessageWake::ActiveTurnOnly)
+            .await
+    }
+
+    async fn wake_accepted_message_with_policy(
+        &self,
+        id: &str,
+        sequence: u64,
+        wake: inbox::MessageWake,
+    ) -> Result<bool, ThreadError> {
         let (reply, response) = oneshot::channel();
         self.events
             .send(LoopEvent::WakeAcceptedMessage {
                 id: id.to_owned(),
                 sequence,
-                options,
+                wake,
                 reply,
             })
             .await

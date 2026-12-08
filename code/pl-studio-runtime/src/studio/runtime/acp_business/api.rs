@@ -429,11 +429,8 @@ impl StudioRuntime {
                     thread_id,
                     resources,
                 } => {
-                    // A dead connection can still be settling an admitted prompt.
-                    // Wait for its driver to finish without sending a cancel or holding admission.
-                    if let Ok(session) = resources.session() {
-                        session.wait_for_termination().await;
-                    }
+                    #[cfg(all(test, target_os = "linux"))]
+                    resources.recover_retire_pause.reach(&thread_id).await;
                     owner.retire_acp_instance(&thread_id, &resources).await?;
                 }
             }
@@ -481,13 +478,36 @@ impl StudioRuntime {
             validate_existing_member(request, &session, &agent)?;
             let owner = self
                 .sessions
-                .materialize(&crate::SessionId::new(session.session_id.clone())?)?;
+                .materialize(&crate::SessionId::new(session.session_id.clone())?)
+                .map_err(|error| match error {
+                    // SessionTable rejects a Closing generation before acquiring
+                    // any member permit. Retain this as a typed admission result.
+                    crate::thread_assembler::ThreadAssemblyError::Closed if recovering => {
+                        crate::thread_assembler::ThreadAssemblyError::AcpClose(
+                            crate::StudioError::new(
+                                crate::StudioErrorCode::Busy,
+                                "ACP Session admission is closing",
+                                true,
+                            ),
+                        )
+                    }
+                    error => error,
+                })?;
             // The existing per-member admission permit serializes cold preparation
             // registration, not protocol open or product publication.
+            if recovering {
+                owner.ensure_acp_recovery_admitted(&agent.thread_id)?;
+            }
             _member_admission = Some(tokio::select! {
                 biased;
                 () = self.shutdown_latch.committed() => return Err(projection::failure(sdk::Error::Closed).into()),
-                permit = owner.agent_operation(&agent.thread_id) => permit,
+                permit = async {
+                    if recovering {
+                        owner.acp_recovery_operation(&agent.thread_id).await
+                    } else {
+                        Ok(owner.agent_operation(&agent.thread_id).await)
+                    }
+                } => permit?,
             });
             let (session, agent) = self
                 .agent_facility
@@ -1107,7 +1127,15 @@ impl StudioRuntime {
         let _seal = owner.seal_agent_operation(&target.thread_id);
         drop(operation);
         let report = if is_root {
-            owner.close_session().await
+            tokio::time::timeout(AcpResources::CLOSE_OBSERVATION, owner.close_session())
+                .await
+                .map_err(|_| {
+                    crate::StudioError::new(
+                        crate::StudioErrorCode::Busy,
+                        "ACP Session is still closing",
+                        true,
+                    )
+                })?
         } else {
             Arc::new(
                 owner
@@ -1124,7 +1152,18 @@ impl StudioRuntime {
             self.publish_worktree_recovery(Some("ACP worktree retained after close"), &lease)
                 .await;
         }
-        let mut result = projection::close(resources.outcome().await);
+        let outcome = resources.outcome().await;
+        for (_, failure) in report.iter() {
+            if let Some(error) = failure.acp_close_error() {
+                return Err(error.clone().into());
+            }
+        }
+        // If a dependency prevented close admission, keep that original report.
+        // A member already admitted to close returns its typed local outcome.
+        if resources.cancellation.is_cancelled() && report.is_empty() {
+            outcome.require_complete()?;
+        }
+        let mut result = projection::close(outcome);
         result.owner_failures = report
             .iter()
             .map(|(thread_id, error)| AcpMemberCloseFailure {

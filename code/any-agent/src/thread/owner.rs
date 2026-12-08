@@ -53,6 +53,7 @@ pub(super) struct OwnerIo {
     user_rx: mpsc::Receiver<UserCommand>,
     event_rx: mpsc::Receiver<LoopEvent>,
     pub(super) pressure_updates: Option<watch::Receiver<()>>,
+    pub(super) wake_updates: watch::Receiver<u64>,
     pressure_subscribed: bool,
     user_open: bool,
     stop_seen: bool,
@@ -120,6 +121,8 @@ pub(super) struct Owner {
     pub(super) background:
         futures::stream::FuturesUnordered<super::tool_execution::ToolExecutionFuture>,
     pub(super) program_clocks: std::collections::BTreeMap<String, super::background::ProgramClock>,
+    pub(super) ephemeral_wake_timer: Option<super::wake::WakeTimer>,
+    pub(super) wake_registry: Arc<super::wake::WakeRegistry>,
     pub(super) process_delivery: super::process_delivery::ProcessDelivery,
     pub(super) nested_plans: std::collections::BTreeMap<String, NestedScope>,
     pub(super) executions:
@@ -453,6 +456,7 @@ impl Owner {
             user_rx,
             event_rx,
             pressure_updates: self.subscribe_pressure(),
+            wake_updates: self.wake_registry.subscribe(),
             pressure_subscribed: self.cold.is_some(),
             user_open: true,
             stop_seen: false,
@@ -522,6 +526,10 @@ impl Owner {
         if let Err(error) = self.poll_program_clocks() {
             self.fail_owner_work(error);
         }
+        if let Err(error) = self.poll_wake_timers() {
+            self.fail_owner_work(error);
+        }
+        let _ = io.wake_updates.borrow_and_update();
         if self.driver_mode.is_external()
             && let Err(error) = self.prepare_inbox_delivery()
         {
@@ -577,7 +585,7 @@ impl Owner {
         use futures::StreamExt;
         let settlements = Arc::clone(&self.auxiliary_settlements);
         let cancelled = self.interrupt.active_token().filter(|_| !io.stop_seen);
-        let program_deadline = self.next_program_deadline();
+        let wake_deadline = self.next_wake_deadline();
         tokio::select! {
             () = async { match cancelled { Some(token) => token.cancelled().await, None => std::future::pending().await } } => self.publish_snapshot(),
             command = io.user_rx.recv(), if io.user_open => match command {
@@ -601,7 +609,8 @@ impl Owner {
             Some(wait) = self.process_delivery.dropped.next(), if !self.process_delivery.dropped.is_empty() => {
                 if let Err(error) = self.drop_process_wait(wait) { self.fail_owner_work(error); }
             },
-            () = async { match program_deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
+            () = async { match wake_deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
+            changed = io.wake_updates.changed() => if changed.is_ok() { let _ = io.wake_updates.borrow_and_update(); },
             Some(admission) = async { match self.model_members.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.model_members.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_model_member(admission),
             Some(reply) = async { match self.compaction_call.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.compaction_call.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_context_compaction(reply),
             changed = async { match self.model_progress.as_mut() { Some((_, receiver)) => receiver.changed().await, None => std::future::pending().await } } => {
@@ -892,7 +901,11 @@ impl Owner {
                     | LoopEvent::Retry { .. }
                     | LoopEvent::CompactContext(_, _, _)
                     | LoopEvent::InstallRuntimeBundle(_, _, _)
-                    | LoopEvent::Message(_, Some(_), _)
+                    | LoopEvent::Message(
+                        _,
+                        inbox::MessageWake::ActiveTurnOnly | inbox::MessageWake::Resume(_),
+                        _,
+                    )
                     | LoopEvent::WakeAcceptedMessage { .. }
             )
         {
@@ -1224,11 +1237,11 @@ impl Owner {
             LoopEvent::RetryOutputStorage(reply) => {
                 self.start_output_retry(reply);
             }
-            LoopEvent::Message(message, drive, reply) => {
+            LoopEvent::Message(message, wake, reply) => {
                 let result = if self.interrupt.is_closing() {
                     Err(ThreadError::Closed)
                 } else {
-                    self.receive_message(message, drive, None)
+                    self.receive_message(message, wake, None)
                 };
                 let _ = reply.send(result);
             }
@@ -1255,10 +1268,10 @@ impl Owner {
             LoopEvent::WakeAcceptedMessage {
                 id,
                 sequence,
-                options,
+                wake,
                 reply,
             } => {
-                let _ = reply.send(self.wake_accepted_message(&id, sequence, options));
+                let _ = reply.send(self.wake_accepted_message(&id, sequence, wake));
             }
             LoopEvent::ContextPreparation(preparation, reply) => {
                 self.context_preparation = preparation;
@@ -1815,6 +1828,12 @@ mod close_tests {
         }
     }
 
+    #[derive(Debug)]
+    struct FinalExportPause {
+        entered: tokio::sync::oneshot::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+
     #[derive(Debug, Default)]
     struct SaveProbe {
         admitted: AtomicU64,
@@ -1822,6 +1841,7 @@ mod close_tests {
         admissions: AtomicUsize,
         fail_admit: AtomicBool,
         block_backpressure: AtomicBool,
+        final_export_pause: std::sync::Mutex<Option<FinalExportPause>>,
     }
 
     impl HistorySink for Arc<SaveProbe> {
@@ -1851,6 +1871,13 @@ mod close_tests {
             None
         }
         fn admit(&self, _: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
+            if export.state.lifecycle == ThreadLifecycle::Closed {
+                let pause = self.final_export_pause.lock().unwrap().take();
+                if let Some(pause) = pause {
+                    let _ = pause.entered.send(());
+                    let _ = pause.release.recv();
+                }
+            }
             self.admissions.fetch_add(1, Ordering::SeqCst);
             if self.block_backpressure.load(Ordering::SeqCst) {
                 return Err(ColdStoreError {
@@ -2201,6 +2228,43 @@ mod close_tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delete_supersedes_preserve_sample_during_program_flush() {
+        let program = AgentHost::start_external("delete-during-program-flush".into()).unwrap();
+        let sink = Arc::new(SaveProbe::default());
+        program
+            .attach_history(HistorySinkHandle::new(sink.clone()))
+            .await
+            .unwrap();
+
+        let (entered, flushing) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        *sink.final_export_pause.lock().unwrap() = Some(FinalExportPause {
+            entered,
+            release: release_rx,
+        });
+        let closer = {
+            let program = program.clone();
+            tokio::spawn(async move { program.close().await })
+        };
+        let reached = tokio::time::timeout(std::time::Duration::from_secs(5), flushing).await;
+        if !matches!(reached, Ok(Ok(()))) {
+            drop(release);
+            panic!("Program did not enter its preserving final export: {reached:?}");
+        }
+        // This is the real close's final export. The actor already sampled Preserve
+        // and is synchronously admitting that export before check_flush_health.
+        // Seal deletion from the other worker without admitting a second close waiter.
+        program.prepare_close_for_deletion();
+        release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), closer)
+            .await
+            .expect("the same Program close must settle")
+            .expect("Program close task panicked")
+            .expect("deletion is not an unexpected Closed error");
+        assert_eq!(program.snapshot().lifecycle, ThreadLifecycle::Closed);
     }
 
     #[derive(Debug)]

@@ -332,23 +332,19 @@ impl Request {
     }
 
     pub fn reports(&self) -> Result<Vec<Report>> {
-        let reports: Vec<Report> = self
-            .input
-            .iter()
-            .filter(|item| item.role.as_deref() == Some("user"))
-            .filter_map(|item| item.content.as_ref().map(Text::joined))
-            .filter(|text| {
-                text.trim_start().starts_with('{')
-                    && text.contains("\"childId\"")
-                    && text.contains("\"commitSequence\"")
-            })
-            .map(|text| {
-                let mut report: Report = serde_json::from_str(&text)
-                    .context("decode complete production terminal report")?;
-                report.raw = text;
-                Ok(report)
-            })
-            .collect::<Result<_>>()?;
+        let mut reports = Vec::new();
+        for (index, item) in self.input.iter().enumerate() {
+            if item.role.as_deref() != Some("user") {
+                continue;
+            }
+            let Some(text) = item.content.as_ref().map(Text::joined) else {
+                continue;
+            };
+            let trimmed = text.trim_start();
+            if trimmed.starts_with("[child_report] ") || trimmed.starts_with("[review_report] ") {
+                reports.push(parse_report_context(index + 1, text)?);
+            }
+        }
         let mut identities = std::collections::BTreeSet::new();
         for report in &reports {
             report.validate_identity()?;
@@ -356,7 +352,7 @@ impl Request {
         ensure!(
             reports
                 .iter()
-                .all(|report| identities.insert((&report.child_id, &report.turn.turn_id))),
+                .all(|report| identities.insert((report.child_id.clone(), report.turn_id.clone()))),
             "the same child terminal Turn report was delivered more than once"
         );
         Ok(reports)
@@ -420,12 +416,33 @@ pub(crate) struct Spawn {
     pub message_sequence: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub(crate) struct Report {
     /// Exact model-visible producer bytes, never a reserialized approximation.
-    #[serde(skip)]
     pub raw: String,
+    pub ordinal: usize,
+    pub child_id: String,
+    pub turn: Turn,
+    pub turn_id: String,
+    pub input_id: Option<String>,
+    pub message: String,
+    pub(super) messages_header: Vec<MessageHeaderIdentity>,
+    pub running_tasks: Vec<String>,
+    pub pending_interactions: Vec<String>,
+    pub has_pending_permissions: bool,
+    pub review: Option<super::review_wire::CompactReview>,
+    pub last_tool: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct MessageHeaderIdentity {
+    pub id: String,
+    pub consumed: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TurnReportFact {
     pub child_id: String,
     pub commit_sequence: u64,
     #[serde(deserialize_with = "super::review_wire::terminal_turn")]
@@ -439,10 +456,10 @@ pub(crate) struct Report {
     pub pending_interactions: Vec<String>,
     pub(super) permissions: Vec<Permission>,
     pub review: Option<super::review_wire::Review>,
-    pub last_tool: Option<serde::de::IgnoredAny>,
+    pub last_tool: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Turn {
     #[serde(deserialize_with = "super::review_wire::required_option")]
@@ -451,7 +468,7 @@ pub(crate) struct Turn {
     pub state: TurnState,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub(crate) enum TurnState {
     Running,
@@ -488,14 +505,11 @@ impl Report {
     pub fn validate_identity(&self) -> Result<()> {
         ensure!(
             !self.child_id.trim().is_empty()
-                && self.commit_sequence > 0
                 && !self.turn_id.trim().is_empty()
                 && self.turn_id == self.turn.turn_id
                 && self.input_id == self.turn.input_id,
             "terminal report lacks committed child/Turn identity"
         );
-        // A message-triggered Turn has no chat inputId. Never infer an input
-        // identity by parsing the opaque turnId or the send receipt's messageId.
         ensure!(
             self.turn
                 .input_id
@@ -523,21 +537,247 @@ impl Report {
         ensure!(
             self.running_tasks.is_empty()
                 && self.pending_interactions.is_empty()
-                && self
-                    .permissions
-                    .iter()
-                    .all(|permission| permission.state != PermissionState::Pending),
+                && !self.has_pending_permissions,
             "terminal report still has pending work/interaction/permission"
         );
         ensure!(
-            self.messages.iter().all(|message| message.consumed
-                && message.sequence > 0
-                && !message.id.trim().is_empty()
-                && !message.source_id.trim().is_empty()),
+            self.messages_header
+                .iter()
+                .all(|message| message.consumed && !message.id.trim().is_empty()),
             "terminal report has an invalid or unconsumed projected message identity"
         );
         Ok(())
     }
+}
+
+fn parse_report_status(status: &str) -> Result<TurnState> {
+    match status {
+        "running" => Ok(TurnState::Running),
+        "completed" => Ok(TurnState::Finished("completed".into())),
+        "waitingInteraction" => Ok(TurnState::Finished("waitingInteraction".into())),
+        "stepLimit" => Ok(TurnState::Finished("stepLimit".into())),
+        "cancelled" => Ok(TurnState::Cancelled),
+        "interrupted" => Ok(TurnState::Interrupted),
+        other if other == "failed" || other.starts_with("failed(") => {
+            Ok(TurnState::Failed(Value::String(other.to_owned())))
+        }
+        other => anyhow::bail!("unknown child report status token: {other}"),
+    }
+}
+
+fn parse_alert_lines(
+    lines: &[&str],
+) -> (
+    Option<String>,
+    Vec<MessageHeaderIdentity>,
+    Vec<String>,
+    Vec<String>,
+    bool,
+    Option<String>,
+) {
+    let mut reviewed_version = None;
+    let mut messages = Vec::new();
+    let mut running_tasks = Vec::new();
+    let mut pending_interactions = Vec::new();
+    let mut has_pending_permissions = false;
+    let mut last_tool = None;
+    for line in lines {
+        if let Some(value) = line.strip_prefix("reviewedVersion=") {
+            reviewed_version = Some(value.to_owned());
+        } else if let Some(value) = line.strip_prefix("messages=") {
+            for item in value.split(',').filter(|part| !part.is_empty()) {
+                if let Some(id) = item.strip_suffix("(unconsumed)") {
+                    messages.push(MessageHeaderIdentity {
+                        id: id.to_owned(),
+                        consumed: false,
+                    });
+                } else {
+                    messages.push(MessageHeaderIdentity {
+                        id: item.to_owned(),
+                        consumed: true,
+                    });
+                }
+            }
+        } else if let Some(value) = line.strip_prefix("runningTasks=") {
+            running_tasks.extend(
+                value
+                    .split(',')
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_owned),
+            );
+        } else if let Some(value) = line.strip_prefix("pendingInteractions=") {
+            pending_interactions.extend(
+                value
+                    .split(',')
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_owned),
+            );
+        } else if let Some(value) = line.strip_prefix("permissions=") {
+            if value.split(',').any(|item| item.ends_with("(pending)")) {
+                has_pending_permissions = true;
+            }
+        } else if let Some(value) = line.strip_prefix("lastTool=") {
+            last_tool = Some(value.to_owned());
+        }
+    }
+    (
+        reviewed_version,
+        messages,
+        running_tasks,
+        pending_interactions,
+        has_pending_permissions,
+        last_tool,
+    )
+}
+
+fn parse_report_context(ordinal: usize, raw: String) -> Result<Report> {
+    let trimmed = raw.trim_start();
+    let (header_block, body_block) = trimmed
+        .split_once("\n\n")
+        .context("report plain-text block missing blank separator")?;
+    let mut header_lines = header_block.lines();
+    let first = header_lines.next().context("report header missing")?;
+    let rest_lines: Vec<&str> = header_lines.collect();
+    let (
+        reviewed_version,
+        messages_header,
+        running_tasks,
+        pending_interactions,
+        has_pending_permissions,
+        last_tool,
+    ) = parse_alert_lines(&rest_lines);
+
+    if let Some(rest) = first.strip_prefix("[child_report] ") {
+        let (meta_part, status_raw) = rest
+            .split_once(" status=")
+            .context("[child_report] header missing status=")?;
+        let tokens: Vec<&str> = meta_part.split_whitespace().collect();
+        let child_id = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("childId="))
+            .context("[child_report] header missing childId=")?
+            .to_owned();
+        let turn_id = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("turnId="))
+            .context("[child_report] header missing turnId=")?
+            .to_owned();
+        let input_id = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("inputId="))
+            .map(str::to_owned);
+        let state = parse_report_status(status_raw.trim())?;
+        let message = body_block.to_owned();
+        return Ok(Report {
+            raw,
+            ordinal,
+            child_id,
+            turn: Turn {
+                input_id: input_id.clone(),
+                turn_id: turn_id.clone(),
+                state,
+            },
+            turn_id,
+            input_id,
+            message,
+            messages_header,
+            running_tasks,
+            pending_interactions,
+            has_pending_permissions,
+            review: None,
+            last_tool,
+        });
+    }
+
+    if let Some(rest) = first.strip_prefix("[review_report] ") {
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        let child_id = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("childId="))
+            .context("[review_report] header missing childId=")?
+            .to_owned();
+        let turn_id = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("turnId="))
+            .context("[review_report] header missing turnId=")?
+            .to_owned();
+        let input_id = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("inputId="))
+            .map(str::to_owned);
+        let target_agent_id = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("target="))
+            .map(str::to_owned);
+        let disposition = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("disposition="))
+            .context("[review_report] header missing disposition=")
+            .and_then(super::review_wire::parse_disposition)?;
+        let reason = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("reason="))
+            .map(super::review_wire::parse_reason)
+            .transpose()?;
+        let (summary, hint) = body_block
+            .rsplit_once("\n(full report: read_agent_session ")
+            .context("[review_report] body missing full-report locator")?;
+        let hint_body = hint
+            .strip_suffix(')')
+            .context("[review_report] malformed full-report locator")?;
+        let hint_tokens: Vec<&str> = hint_body.split_whitespace().collect();
+        let hint_agent = hint_tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("target="))
+            .context("[review_report] locator missing target=")?
+            .to_owned();
+        let hint_turn = hint_tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("turnId="))
+            .context("[review_report] locator missing turnId=")?
+            .to_owned();
+        let state = if matches!(
+            reason,
+            Some(super::review_wire::ConclusionReason::AbnormalTerminal)
+        ) {
+            TurnState::Cancelled
+        } else {
+            TurnState::Finished("completed".into())
+        };
+        let summary = summary.to_owned();
+        let review = super::review_wire::CompactReview {
+            target_agent_id,
+            disposition,
+            summary: summary.clone(),
+            reviewed_version,
+            reason,
+            full_report: super::review_wire::Location {
+                agent_id: hint_agent,
+                turn_id: hint_turn,
+            },
+        };
+        return Ok(Report {
+            raw,
+            ordinal,
+            child_id,
+            turn: Turn {
+                input_id: input_id.clone(),
+                turn_id: turn_id.clone(),
+                state,
+            },
+            turn_id,
+            input_id,
+            message: summary,
+            messages_header,
+            running_tasks,
+            pending_interactions,
+            has_pending_permissions,
+            review: Some(review),
+            last_tool,
+        });
+    }
+
+    anyhow::bail!("unexpected report context header: {first}")
 }
 
 #[derive(Debug, Deserialize)]
@@ -738,66 +978,82 @@ pub(super) struct Sent {
     pub sequence: u64,
 }
 
-/// Minimal typed consumer of read_agent_session, not a private history reader.
-#[derive(Deserialize)]
+/// Minimal typed consumer of layered `read_agent_session`, not a private history reader.
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SavedPage {
     pub agent_id: String,
     pub path: Vec<String>,
-    pub through_sequence: u64,
+    pub history_through_seq: u64,
     pub order: SavedOrder,
-    pub detail: SavedDetail,
-    pub items: Vec<SavedItem>,
+    pub include_work: bool,
+    pub include_hidden: bool,
+    pub items: Vec<SavedEntry>,
+    pub work_before_oldest: Option<SavedWorkRange>,
     pub has_more: bool,
     pub next_cursor: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum SavedOrder {
+    Ascending,
     Descending,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum SavedDetail {
-    Full,
+pub(super) enum SavedTimelineRole {
+    Boundary,
+    Work,
+    Hidden,
 }
 
-#[derive(Deserialize)]
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SavedItem {
-    pub id: String,
-    pub thread_id: String,
-    pub turn_id: String,
-    pub ordinal: u64,
-    pub state: SavedItemState,
+pub(super) struct SavedWorkRange {
+    pub after_seq: Option<u64>,
+    pub before_seq: Option<u64>,
+    pub count: u64,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub(super) enum SavedItemState {
-    Turn {
-        data: SavedTurn,
-    },
-    Text {
-        data: SavedText,
-    },
-    // Non-Turn items are not evidence for a Turn. Their payload is irrelevant
-    // to this projection; their thread/ordinal fields are still validated.
-    // Internal tagging ignores their data object without treating malformed
-    // known Turn data as an unknown variant.
-    #[serde(other)]
-    Other,
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SavedBodyPreview {
+    pub key: String,
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub truncated: bool,
+    pub preview: Option<String>,
 }
 
-#[derive(Deserialize)]
-pub(super) struct SavedText {
-    pub channel: SavedTextChannel,
-    pub text: String,
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SavedEntry {
+    pub seq: u64,
+    pub event_id: String,
+    pub turn_id: Option<String>,
+    pub call_id: Option<String>,
+    pub role: SavedTimelineRole,
+    pub kind: String,
+    pub channel: Option<SavedTextChannel>,
+    pub tool_name: Option<String>,
+    pub status: Option<String>,
+    pub text: Option<String>,
+    pub truncated: Option<bool>,
+    pub total_bytes: Option<u64>,
+    pub body_key: Option<String>,
+    pub data: Option<Value>,
+    #[serde(default)]
+    pub bodies: Vec<SavedBodyPreview>,
+    pub work_after: Option<SavedWorkRange>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum SavedTextChannel {
     User,
@@ -806,30 +1062,57 @@ pub(super) enum SavedTextChannel {
     Final,
 }
 
-#[derive(Deserialize)]
-pub(super) struct SavedTurn {
-    pub state: SavedTurnState,
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SavedBodySlice {
+    pub agent_id: String,
+    pub event_id: String,
+    pub body_key: String,
+    pub offset: u64,
+    pub byte_length: u64,
+    pub total_bytes: u64,
+    pub has_more: bool,
+    pub next_offset: Option<u64>,
+    #[serde(default)]
+    pub available_bodies: Vec<String>,
+    pub content: String,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub(super) enum SavedTurnState {
-    Completed {
-        data: SavedCompleted,
-    },
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub(super) enum SavedBusinessHead {
+    Turn(SavedTurnHead),
     #[serde(other)]
-    NotCompleted,
+    Other,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SavedCompleted {
-    pub completed_at: i64,
-    pub completion: SavedCompletion,
+pub(super) struct SavedTurnHead {
+    pub turn_id: String,
+    pub state: SavedTurnState,
+    pub finished_at: Option<i64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum SavedCompletion {
-    Normal,
+pub(super) enum SavedTurnState {
+    Completed,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SavedOpaquePayload {
+    pub format: String,
+    pub version: u32,
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SavedParentReportMessage {
+    pub payload: SavedOpaquePayload,
 }

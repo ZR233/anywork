@@ -253,6 +253,8 @@ impl LiveProjection {
             retained_resources: retained_resources.into(),
             terminal_turn_id,
             parent_report: None,
+            parent_settlement:
+                crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::none(),
             parent_finish: None,
             terminal_retention: None,
             review_delivery: review_delivery.into(),

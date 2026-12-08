@@ -253,7 +253,11 @@ async fn s2_stale_failed_retry_cannot_close_replacement_owner() {
         let (paused, release) = control.pause().await;
         let first = {
             let owner = owner.clone();
-            tokio::spawn(async move { owner.close_failed_preparation(id).await })
+            tokio::spawn(async move {
+                owner
+                    .close_failed_preparation(id, AcpCloseWait::Bounded)
+                    .await
+            })
         };
         paused.await.unwrap();
         assert!(
@@ -281,7 +285,7 @@ async fn s2_stale_failed_retry_cannot_close_replacement_owner() {
         let cancellation = running.await.unwrap();
         // The retained phase can resume after lookup even when a later cleanup has retired it.
         owner
-            .settle_retained_failed_preparation(id, old)
+            .settle_retained_failed_preparation(id, old, AcpCloseWait::Bounded)
             .await
             .unwrap();
         assert!(
@@ -321,7 +325,12 @@ impl ModelSession for WaitingModel {
     }
 }
 
-fn register_member(owner: &SessionRuntime, id: &str, parent: Option<&str>, thread: AgentHost) {
+pub(crate) fn register_member(
+    owner: &SessionRuntime,
+    id: &str,
+    parent: Option<&str>,
+    thread: AgentHost,
+) {
     owner.0.state().members.insert_entry(
         id.into(),
         AgentInstance {
@@ -364,6 +373,8 @@ async fn start_turn(
             pl_tool::lua::LuaTool::new().registration().unwrap(),
             crate::agent_host::tools::discovery().unwrap(),
             pl_tool::task_control::register().unwrap(),
+            pl_tool::end_turn::register().unwrap(),
+            pl_tool::wait::register().unwrap(),
         ])
         .await
         .unwrap();
@@ -405,7 +416,12 @@ async fn native_close_releases_operation_gate_and_joins_retained_producer() {
             })
             .await
             .unwrap();
-        let close = owner.close_thread_for_purpose(id, operation, ClosePurpose::Preserve);
+        let close = owner.close_thread_for_purpose(
+            id,
+            operation,
+            ClosePurpose::Preserve,
+            AcpCloseWait::Bounded,
+        );
         tokio::pin!(close);
         tokio::select! {
             result = &mut close => panic!("close escaped retained producer: {result:?}"),

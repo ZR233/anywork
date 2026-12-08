@@ -40,7 +40,6 @@ pub enum TaskInput {
     Cancel {
         id: String,
     },
-    Wait {},
 }
 
 impl TaskControl {
@@ -51,9 +50,9 @@ impl TaskControl {
 
 impl pl_agent_tool::typed::TypedTool for TaskControl {
     const NAME: &'static str = "task";
-    const DESCRIPTION: &'static str = r#"Inspect, wait for or cancel a Lua program.
+    const DESCRIPTION: &'static str = r#"Inspect or cancel a Lua program.
 
-Call this tool directly. list and cancel apply only to top-level Programs. get and read accept a complete Program ID or a nested child task ID (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. Check child status before replaying side effects. If an event wakes you while a needed result is still pending, call {"op":"wait"} to wait for the next deliverable Thread event."#;
+Call this tool directly. list and cancel apply only to top-level Programs. get and read accept a complete Program ID or a nested child task ID (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. Check child status before replaying side effects. When Programs or child agents are still running, the runtime waits automatically without calling any wait tool."#;
     type Args = TaskInput;
     type Context = CallContext;
     type Output = ToolOutput;
@@ -114,9 +113,7 @@ pub async fn execute_external(
     key: Option<String>,
     cancellation: tokio_util::sync::CancellationToken,
 ) -> Result<ToolOutput, ToolError> {
-    if matches!(request, TaskInput::Wait {})
-        || (key.is_some() && !matches!(request, TaskInput::List { .. }))
-    {
+    if key.is_some() && !matches!(request, TaskInput::List { .. }) {
         return Err(ToolError::new(super::ControlInputError::InvalidArgument));
     }
     let (reader, request_task) = host
@@ -264,9 +261,6 @@ async fn execute(
             } else {
                 json!({"id": id, "cursor": start, "nextCursor": null, "content": "", "terminal": false})
             }
-        }
-        TaskInput::Wait {} => {
-            return Ok(ToolOutput::json(json!({"status": "waiting"})).passive());
         }
         TaskInput::Cancel { id } => {
             let receipt = access.cancel(&id).await.map_err(ToolError::new)?;

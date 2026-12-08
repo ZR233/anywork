@@ -63,6 +63,7 @@ impl StudioSessionOwner {
             // The original ACP result-delivery join may need the Native parent's inbox gate.
             drop(root_operation);
             let close = owner.close_with_permit(&target, operation).await;
+            owner.release_all_child_wake_leases(&target);
             let error = match close {
                 Ok(()) => match self.factory.finish_acp_child_close(&target).await {
                     Ok((fact, failure)) => {
@@ -157,6 +158,7 @@ impl StudioSessionOwner {
             .collect::<BTreeMap<_, _>>();
         for (_, id) in &targets {
             let record = records.get(id).context("close scope lost its record")?;
+            owner.release_all_child_wake_leases(id);
             let result = async {
                 let state = if self.store.agent_close(id).await?.is_some() {
                     None
@@ -377,6 +379,7 @@ impl StudioSessionOwner {
         if let Some(thread) = closing {
             drop(owner.prepare_close(&record.id, &thread));
         }
+        owner.release_all_child_wake_leases(&record.id);
         let operation = owner.agent_operation(&record.id).await;
         let receiver = owner
             .0

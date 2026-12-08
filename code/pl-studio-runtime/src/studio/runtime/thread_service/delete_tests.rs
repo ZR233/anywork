@@ -941,6 +941,8 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
             revocation: Arc::new(AtomicU64::new(0)),
             channel: None,
             wake: false,
+            settlement: crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::none(
+            ),
             _material: Some(Arc::new(TerminalMaterialRetention::new(move || {
                 released.cancel()
             }))),

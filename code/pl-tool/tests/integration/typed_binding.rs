@@ -366,6 +366,8 @@ async fn typed_business_tools_are_discoverable_and_callable_only_through_lua() {
             lua,
             any_agent::control::discover_tools::register().unwrap(),
             any_agent::control::task_control::register().unwrap(),
+            any_agent::control::end_turn::register().unwrap(),
+            any_agent::control::wait::register().unwrap(),
             any_agent::control::submit_report::register().unwrap(),
         ])
         .await
@@ -443,7 +445,7 @@ async fn typed_business_tools_are_discoverable_and_callable_only_through_lua() {
             .iter()
             .map(|tool| tool.tool_id.as_str())
             .collect::<Vec<_>>()
-            == ["discover_tools", "run_code", "task"]
+            == ["discover_tools", "end_turn", "run_code", "task", "wait"]
     }));
     thread.close().await.unwrap();
 }

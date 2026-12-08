@@ -56,7 +56,8 @@ fn authored(item: &Value) -> bool {
         && crate::runtime_event_name(item).is_none()
         && text(item).is_some_and(|text| {
             !text.starts_with("[当前宿主事实：")
-                && !(text.contains("\"childId\"") && text.contains("\"commitSequence\""))
+                && !text.starts_with("[child_report] ")
+                && !text.starts_with("[review_report] ")
         })
 }
 
@@ -99,34 +100,22 @@ pub(super) fn tool_output<'a>(body: &'a Value, call_id: &str) -> Result<Cow<'a, 
 }
 
 pub(super) fn has_child_report(body: &Value, id: &str) -> bool {
+    let expected = format!("childId={id}");
     crate::request_items(body).is_some_and(|items| {
         items.iter().any(|item| {
             item["role"] == "user"
-                && text(item)
-                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                    .is_some_and(|report| {
-                        report["childId"] == id && report["commitSequence"].is_u64()
+                && text(item).is_some_and(|text| {
+                    text.lines().next().is_some_and(|line| {
+                        (line.starts_with("[child_report] ")
+                            || line.starts_with("[review_report] "))
+                            && line.split_whitespace().any(|token| token == expected)
                     })
+                })
         })
     })
 }
 
 pub(super) fn child_report(body: &Value, id: &str, turn_id: &str, report: &str) -> Result<()> {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Report {
-        child_id: String,
-        commit_sequence: u64,
-        message: String,
-        turn: Turn,
-        running_tasks: Vec<String>,
-        pending_interactions: Vec<String>,
-    }
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Turn {
-        turn_id: String,
-    }
     let mut matching = Vec::new();
     for item in body
         .get("input")
@@ -139,31 +128,51 @@ pub(super) fn child_report(body: &Value, id: &str, turn_id: &str, report: &str) 
         let Some(text) = text(item) else {
             continue;
         };
-        if !(text.contains("\"childId\"") && text.contains("\"commitSequence\"")) {
+        if !text.starts_with("[child_report] ") {
             continue;
         }
-        let value: Value = serde_json::from_str(&text).context("malformed child report JSON")?;
-        if value.get("childId").and_then(Value::as_str) == Some(id)
-            && value.pointer("/turn/turnId").and_then(Value::as_str) == Some(turn_id)
-        {
-            matching.push(
-                serde_json::from_value::<Report>(value)
-                    .context("malformed current child report")?,
-            );
+        let (header_block, message) = text
+            .split_once("\n\n")
+            .context("malformed child report block")?;
+        let mut lines = header_block.lines();
+        let first = lines.next().context("malformed child report header")?;
+        let tokens: Vec<&str> = first
+            .strip_prefix("[child_report] ")
+            .context("missing [child_report] prefix")?
+            .split_whitespace()
+            .collect();
+        let child_id = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("childId="))
+            .context("child report header missing childId")?;
+        let parsed_turn_id = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("turnId="))
+            .context("child report header missing turnId")?;
+        let status = tokens
+            .iter()
+            .find_map(|token| token.strip_prefix("status="))
+            .unwrap_or_default();
+        let alerts: Vec<&str> = lines.collect();
+        if child_id == id && parsed_turn_id == turn_id {
+            matching.push((
+                status.to_owned(),
+                alerts.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                message.to_owned(),
+            ));
         }
     }
     ensure!(
         matching.len() == 1,
         "current child {id} Turn {turn_id} report missing/duplicated"
     );
-    let value = &matching[0];
+    let (status, alerts, message) = &matching[0];
+    let has_running = alerts.iter().any(|line| line.starts_with("runningTasks="));
+    let has_pending = alerts
+        .iter()
+        .any(|line| line.starts_with("pendingInteractions="));
     ensure!(
-        value.child_id == id
-            && value.turn.turn_id == turn_id
-            && value.commit_sequence > 0
-            && value.message == report
-            && value.running_tasks.is_empty()
-            && value.pending_interactions.is_empty(),
+        status == "completed" && message == report && !has_running && !has_pending,
         "current child report is incomplete or has wrong body"
     );
     Ok(())

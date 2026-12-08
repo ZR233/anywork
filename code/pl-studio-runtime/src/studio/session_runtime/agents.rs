@@ -396,6 +396,7 @@ async fn cleanup_spawn_failure(
     operation: ThreadAssemblyError,
 ) -> ControlError {
     let abort_reason = format!("child_spawn_aborted: {operation}");
+    owner.release_all_child_wake_leases(id);
     if let Some(services) = { owner.0.state().agent_services.clone() } {
         services
             .factory
@@ -563,7 +564,7 @@ impl StudioAgentHost {
             workspace_owner,
             id: reservation.id.clone(),
             cancellation: reservation.cancellation.clone(),
-            caller,
+            caller: caller.clone(),
             call_id: context.call_id.clone(),
             profile_id: request.profile_id.clone(),
             model_selection: None,
@@ -640,12 +641,14 @@ impl StudioAgentHost {
             if context.cancellation.is_cancelled() || resources.cancellation.is_cancelled() {
                 return Err(ControlError::Closed);
             }
-            session
+            let lease = owner.acquire_child_wake_lease(caller.as_str(), &reservation.id);
+            let run = session
                 .submit(vec![crate::acp_schema::ContentBlock::Text(
                     pl_acp::session::schema::TextContent::new(request.message),
                 )])
                 .await
                 .map_err(ControlError::service)?;
+            lease.bind_acp_run(run.into());
             Ok::<_, ControlError>(())
         }
         .await;
@@ -951,6 +954,7 @@ impl StudioAgentHost {
             }],
         };
         // The existing owner resolves only its bounded current identities.
+        let lease = owner.acquire_child_wake_lease(&caller, &id);
         let delivery = match owner.adjudicate_message(&id, &message) {
             DeliveryDisposition::Receipt(sequence) => Ok(sequence),
             DeliveryDisposition::New => match owner.prepare_input_admission(&id, &child).await {
@@ -965,7 +969,12 @@ impl StudioAgentHost {
             }
         };
         let (sequence, message_error) = match delivery {
-            Ok(sequence) => (Some(sequence), None),
+            Ok(sequence) => {
+                // A replay answers with the original receipt, whose sequence is already covered by
+                // a settled Turn: binding releases this acquisition instead of leaking it.
+                lease.bind_native_message(sequence);
+                (Some(sequence), None)
+            }
             Err(source) => (None, Some(ControlError::service(source))),
         };
         receipt.message_accepted = sequence.is_some();
@@ -1087,11 +1096,15 @@ impl AgentControlHost for StudioAgentHost {
             let content = vec![crate::acp_schema::ContentBlock::Text(
                 pl_acp::session::schema::TextContent::new(message.message),
             )];
-            match current.active_run {
+            let lease = owner.acquire_child_wake_lease(caller, &message.target);
+            let send_result = match current.active_run {
                 Some(run) => session.replace(run, content).await,
                 None => session.submit(content).await,
-            }
-            .map_err(ControlError::service)?;
+            };
+            let run = send_result.map_err(ControlError::service)?;
+            // The replaced run is already settled by its own terminal callback; only this run owns
+            // the acquisition.
+            lease.bind_acp_run(run.into());
             return Ok(AgentSendResult {
                 target: target_agent,
                 message_id: message.id,
@@ -1151,6 +1164,7 @@ impl AgentControlHost for StudioAgentHost {
             }],
         };
         // Admission uses the current owner, never a saved identity index.
+        let lease = owner.acquire_child_wake_lease(caller, &message.target);
         let sequence = match owner.adjudicate_message(&message.target, &delivery) {
             DeliveryDisposition::Receipt(sequence) => sequence,
             DeliveryDisposition::New => {
@@ -1161,6 +1175,7 @@ impl AgentControlHost for StudioAgentHost {
                 target
                     .send_message_and_continue(delivery, options)
                     .await
+                    .map_err(ThreadAssemblyError::from)
                     .map_err(ControlError::service)?
             }
             DeliveryDisposition::Conflict => {
@@ -1169,6 +1184,7 @@ impl AgentControlHost for StudioAgentHost {
                 )));
             }
         };
+        lease.bind_native_message(sequence);
         Ok(AgentSendResult {
             target: target_agent,
             message_id: message.id,
@@ -1550,6 +1566,31 @@ impl SessionRuntime {
         )
     }
 
+    fn native_thread_identity_and_resources(
+        &self,
+        id: &str,
+        thread: &any_agent::thread::AgentHost,
+    ) -> Result<
+        (
+            crate::AgentThreadIdentity,
+            Arc<crate::session::NativeResources>,
+        ),
+        ThreadAssemblyError,
+    > {
+        let state = self.0.state();
+        let entry = state
+            .members
+            .entries
+            .get(id)
+            .filter(|entry| {
+                entry
+                    .native()
+                    .is_ok_and(|native| native.thread.same_instance(thread))
+            })
+            .ok_or(ThreadAssemblyError::Closed)?;
+        Ok((entry.identity.clone(), entry.native()?.resources.clone()))
+    }
+
     pub(crate) fn agent_control_tools_for_thread(
         &self,
         id: &str,
@@ -1557,21 +1598,46 @@ impl SessionRuntime {
         profiles: &crate::config::AgentProfilesSnapshot,
         selection: crate::DelegationSettings,
     ) -> Result<Vec<Registration>, ThreadAssemblyError> {
-        let (identity, resources) = {
-            let state = self.0.state();
-            let entry = state
-                .members
-                .entries
-                .get(id)
-                .filter(|entry| {
-                    entry
-                        .native()
-                        .is_ok_and(|native| native.thread.same_instance(thread))
-                })
-                .ok_or(ThreadAssemblyError::Closed)?;
-            (entry.identity.clone(), entry.native()?.resources.clone())
-        };
+        let (identity, resources) = self.native_thread_identity_and_resources(id, thread)?;
         self.agent_control_tools(&identity, &resources, profiles, selection)
+    }
+
+    /// Creates session query tools for an active Native child thread without requiring root
+    /// delegation profiles or selection state.
+    pub(crate) fn child_session_tools_for_thread(
+        &self,
+        id: &str,
+        thread: &any_agent::thread::AgentHost,
+    ) -> Result<Vec<Registration>, ThreadAssemblyError> {
+        let (identity, resources) = self.native_thread_identity_and_resources(id, thread)?;
+        self.child_session_tools(&identity, &resources)
+    }
+
+    /// Registers `read_agent_session` for a Native child through the unified `host_agent_tools`
+    /// catalog so root-only delegation controls remain gated by `parent_agent_id.is_none()`.
+    pub(crate) fn child_session_tools(
+        &self,
+        caller: &crate::AgentThreadIdentity,
+        resources: &Arc<crate::session::NativeResources>,
+    ) -> Result<Vec<Registration>, ThreadAssemblyError> {
+        if caller.parent_agent_id.is_none() {
+            return Err(ThreadAssemblyError::Identity(caller.thread_id.to_string()));
+        }
+        let host = Arc::new(StudioAgentHost {
+            registry: Arc::downgrade(&self.0),
+            identity: caller.clone(),
+            resources: AgentHostResources::Native(Arc::downgrade(resources)),
+            catalog: Default::default(),
+            selection: Default::default(),
+        });
+        let mut sink = super::host_agent_tools::NativeAgentTools(Vec::new());
+        super::host_agent_tools::register(host, false, false, &mut sink).map_err(|source| {
+            ThreadAssemblyError::Resource {
+                operation: "prepare child session query tools",
+                source: source.into_boxed_dyn_error(),
+            }
+        })?;
+        Ok(sink.0)
     }
 
     /// Creates control frontends and a query view from one published Profile generation.

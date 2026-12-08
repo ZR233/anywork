@@ -492,7 +492,10 @@ fn assert_native_model_tools(requests: &[RecordedRequest]) {
             .map(|tool| tool["name"].as_str().expect("tool name"))
             .collect::<Vec<_>>();
         names.sort_unstable();
-        assert_eq!(names, ["discover_tools", "run_code", "task"]);
+        assert_eq!(
+            names,
+            ["discover_tools", "end_turn", "run_code", "task", "wait"]
+        );
     }
 }
 
@@ -1256,8 +1259,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                 }),
             ),
         ),
-        // Gate on the spawn receipt. Discovering wait_agent would make this export
-        // scenario also depend on when the parent sees the child in its tool catalog.
+        // Gate on the spawn receipt; WakeLease keeps the parent Turn suspended automatically.
         Step::tool_output(
             Protocol::ResponsesHttp,
             "spawn",
@@ -1278,8 +1280,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                 "root-after-child",
                 MODEL,
             )),
-        )
-        .optional(),
+        ),
     ])
     .await?;
 
@@ -1395,7 +1396,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     );
     assert_eq!(
         String::from_utf8(result.stdout)?,
-        format!("{huge_answer}\n")
+        format!("noted\n{huge_answer}\n")
     );
 
     let root_requests = root.finish().await?;

@@ -51,6 +51,14 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
     if let Some(error) = error.downcast_ref::<StudioError>() {
         return error.clone();
     }
+    if let Some(error) = error.chain().find_map(|cause| {
+        use crate::thread_assembler::ThreadAssemblyError;
+        cause
+            .downcast_ref::<ThreadAssemblyError>()?
+            .acp_close_error()
+    }) {
+        return error.clone();
+    }
     if let Some(error) = crate::studio::session_data_error::SessionDataError::find(error) {
         return StudioError::new(
             StudioErrorCode::Storage,

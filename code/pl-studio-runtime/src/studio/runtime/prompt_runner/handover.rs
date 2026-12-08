@@ -134,7 +134,9 @@ impl StudioRuntime {
             interaction.revision
         );
         let content = serde_json::to_string(&body)?;
-        self.require_session(host_thread_id)?
+        let session = self.require_session(host_thread_id)?;
+        session.break_parent_wake_gate(host_thread_id);
+        session
             .notify_parent(
                 host_thread_id,
                 any_agent::thread::inbox::ThreadMessage {
@@ -150,10 +152,13 @@ impl StudioRuntime {
                         text: notice_text(child_thread_id, interaction, status, &content).into(),
                     }],
                 },
-                // A paused main session consumes this fact only on its next explicit turn.
-                false,
+                // Wake an active/parked main Turn, while a paused main session consumes on next turn.
+                crate::studio::session_runtime::observation_delivery::ParentNotificationWake::ActiveTurnOnly,
             )
             .await?;
+        // Answering an interaction is not a child settlement: its own Turn stays alive and its
+        // wake lease is settled by the terminal delivery of that very Turn. Releasing it here
+        // would end the child's parked Turn (and any newer one) without the report it is waiting for.
         Ok(())
     }
 }

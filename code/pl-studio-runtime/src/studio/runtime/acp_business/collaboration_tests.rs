@@ -1,7 +1,6 @@
 //! Real collaboration paths; only the external ACP peer is replaced.
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 use crate::studio::runtime::discovery_fixture;
-use crate::thread_assembler::agent_wait::{WaitAgentRequest, WaitAgentResult};
 use crate::thread_assembler::{SessionRuntime, StudioAgentHost};
 use crate::{AcpOpenIntent, OpenAcpSessionRequest};
 use anyhow::{Context, Result};
@@ -92,19 +91,38 @@ async fn native_inbox_report(
         resources.generation,
         completed.completion_sequence
     );
+    let response = completed
+        .result
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("ACP completion failed: {error}"))?;
+    let status_text = serde_json::to_value(response.stop_reason)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{:?}", response.stop_reason));
+    let truncated_suffix = if completed.truncated {
+        " truncated=true"
+    } else {
+        ""
+    };
     let text = serde_json::to_string(&serde_json::json!({
         "agentId": child.agent_id, "backend": "acp", "generation": resources.generation,
         "run": {"instance": completed.run.instance, "sequence": completed.run.sequence},
         "completionSequence": completed.completion_sequence,
-        "result": completed.result.as_ref().map_err(|error| anyhow::anyhow!("ACP completion failed: {error}"))?,
+        "result": response,
         "summary": completed.summary, "truncated": completed.truncated,
     }))?;
+    let context_text = format!(
+        "[child_report] childId={} backend=acp status={}{}\n\n{}",
+        child.agent_id, status_text, truncated_suffix, completed.summary
+    );
     let expected = any_agent::thread::inbox::ThreadMessage {
         kind: any_agent::context::AgentMessageKind::Report,
         id: expected_id.clone(),
         source_id: format!("agent:{}", child.thread_id),
-        payload: any_agent::context::OpaquePayload::text(text.clone()),
-        context: vec![any_agent::context::ContextContent::Text { text: text.into() }],
+        payload: any_agent::context::OpaquePayload::text(text),
+        context: vec![any_agent::context::ContextContent::Text {
+            text: context_text.into(),
+        }],
     };
     let parent = runtime
         .ensure_thread_owner(caller.thread_id.as_str())
@@ -195,27 +213,43 @@ fn call(
     }
 }
 
-fn wait_report<'a>(
-    host: &'a StudioAgentHost,
+async fn acp_parent_report(
+    owner: &SessionRuntime,
     caller: &crate::AgentThreadIdentity,
-    target: &crate::AgentId,
-    call_id: &str,
-    after: Option<String>,
-) -> futures::future::BoxFuture<
-    'a,
-    std::result::Result<WaitAgentResult, pl_tool::collaboration::control::ControlError>,
-> {
-    let future = host.wait_agent(
-        call(host, caller, call_id),
-        WaitAgentRequest {
-            target: target.to_string(),
-            after,
-            timeout_ms: 20_000,
-        },
-    );
-    // The source reader owns its pending I/O; keep repeated read operations out of
-    // the long scenario's inline layout without spawning tasks or changing its stack.
-    Box::pin(future)
+    cursor: Option<String>,
+) -> Result<(String, serde_json::Value, serde_json::Value)> {
+    let resources = owner
+        .resident_acp(caller.thread_id.as_str())?
+        .context("ACP parent resources")?;
+    let core = resources
+        .program_owner
+        .get()
+        .context("ACP parent program owner")?;
+    let batch = core
+        .observe_next_event(
+            cursor,
+            tokio::time::Instant::now() + Duration::from_secs(20),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await?;
+    let event = batch
+        .events
+        .into_iter()
+        .next()
+        .context("expected delivered event on ACP parent stream")?;
+    let body_text = if let Some(reference) = event["messageRef"].as_str() {
+        core.read_external_event(reference, tokio_util::sync::CancellationToken::new())
+            .await?
+            .payload
+            .content()
+            .to_owned()
+    } else {
+        event["payloadPreview"]
+            .as_str()
+            .context("ACP parent event payloadPreview")?
+            .to_owned()
+    };
+    Ok((batch.cursor, event, serde_json::from_str(&body_text)?))
 }
 
 fn save_profile(fixture: &Fixture) -> Result<()> {
@@ -339,7 +373,6 @@ fn rebuild_native_parent_and_restore_child<'a>(
     caller: &'a crate::AgentThreadIdentity,
     child: &'a crate::AgentThreadIdentity,
     old_generation: String,
-    old_cursor: String,
     old_message_id: String,
 ) -> futures::future::BoxFuture<'a, Result<()>> {
     Box::pin(async move {
@@ -399,37 +432,6 @@ fn rebuild_native_parent_and_restore_child<'a>(
             assert_ne!(restored.generation, old_generation);
             let completed = completion(&restored, 0).await?;
             assert_eq!(completed.completion_sequence, 1);
-            let stale = wait_report(
-                &host,
-                caller,
-                &child.agent_id,
-                "rebuilt-stale-cursor",
-                Some(old_cursor.clone()),
-            )
-            .await
-            .expect_err("cursor must bind the previous resource generation");
-            assert!(
-                stale
-                    .to_string()
-                    .contains("invalid or stale agent report cursor"),
-                "{stale}"
-            );
-            let latest =
-                wait_report(&host, caller, &child.agent_id, "rebuilt-latest", None).await?;
-            assert!(!latest.timed_out && !latest.gap);
-            assert_eq!(latest.reports.len(), 1);
-            assert_eq!(latest.reports[0]["generation"], restored.generation);
-            assert_eq!(
-                latest.reports[0]["completionSequence"],
-                completed.completion_sequence
-            );
-            assert_eq!(latest.reports[0]["summary"], completed.summary);
-            assert_eq!(
-                latest.reports[0]["result"],
-                serde_json::to_value(&completed.result)?
-            );
-            assert!(latest.cursor.is_some());
-            assert_ne!(latest.cursor.as_deref(), Some(old_cursor.as_str()));
             let new_message_id =
                 native_inbox_report(&runtime, caller, child, &restored, &completed).await?;
             assert_ne!(new_message_id, old_message_id);
@@ -586,7 +588,21 @@ async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled
         }
 
         let revision = thread.snapshot().runtime_bundle.revision;
-        spawn_child(&fixture, &owner, &caller, &host, false).await?;
+        let (identity, resources, first) =
+            spawn_child(&fixture, &owner, &caller, &host, false).await?;
+        native_inbox_report(&fixture.runtime, &caller, &identity, &resources, &first).await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while owner
+                .0
+                .state()
+                .child_wake_leases
+                .tracks(identity.thread_id.as_str())
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .context("child wake lease did not release after ACP report delivery")?;
         let with_child =
             wait_for_agent_catalog(&thread, &mut provider, &ids, revision, |catalog| {
                 controls.iter().all(|id| catalog.found(id))
@@ -685,17 +701,12 @@ async fn native_and_acp_roots_control_and_observe_new_acp_children() -> Result<(
                 if native {
                     native_inbox_report(&fixture.runtime, &caller, &identity, &resources, &first)
                         .await?;
+                } else {
+                    let (_, _, report) = acp_parent_report(&owner, &caller, None).await?;
+                    assert_eq!(report["generation"], resources.generation);
+                    assert_eq!(report["completionSequence"], first.completion_sequence);
+                    assert_eq!(report["summary"], first.summary);
                 }
-                let observed = wait_report(&host, &caller, &agent, "first-wait", None).await?;
-                assert!(!observed.timed_out && !observed.gap);
-                assert_eq!(observed.reports.len(), 1);
-                assert_eq!(observed.reports[0]["generation"], resources.generation);
-                assert_eq!(
-                    observed.reports[0]["completionSequence"],
-                    first.completion_sequence
-                );
-                assert_eq!(observed.reports[0]["summary"], first.summary);
-                assert!(observed.cursor.is_some());
                 let rows = host
                     .list(call(&host, &caller, "list"))
                     .await
@@ -772,8 +783,13 @@ async fn native_and_acp_roots_restore_cold_children_with_new_report_generation()
             let agent = identity.agent_id.clone();
             let frozen_delegation = host.delegation();
             change_delegation_defaults(fixture)?;
-            let prior = wait_report(&host, &caller, &agent, "first-wait", None).await?;
-            let old_cursor = prior.cursor.context("first ACP report cursor")?;
+            let old_cursor = if !native {
+                let (cursor, _, first_report) = acp_parent_report(&owner, &caller, None).await?;
+                assert_eq!(first_report["generation"], resources.generation);
+                Some(cursor)
+            } else {
+                None
+            };
             let first_message_id = if native {
                 Some(native_inbox_report(&fixture.runtime, &caller, &identity, &resources, &first).await?)
             } else {
@@ -843,35 +859,19 @@ async fn native_and_acp_roots_restore_cold_children_with_new_report_generation()
                 cold_completed.completion_sequence,
                 first.completion_sequence
             );
-            let stale = wait_report(
-                &host,
-                &caller,
-                &agent,
-                "stale-cursor",
-                Some(old_cursor.clone()),
-            )
-            .await
-            .expect_err("a previous resource generation cannot read the new completion");
-            assert!(
-                stale
-                    .to_string()
-                    .contains("invalid or stale agent report cursor"),
-                "{stale}"
-            );
-            let observed = wait_report(&host, &caller, &agent, "restored-wait", None).await?;
-            assert!(!observed.timed_out && !observed.gap);
-            assert_eq!(observed.reports.len(), 1);
-            assert_eq!(observed.reports[0]["generation"], restored.generation);
-            assert_eq!(
-                observed.reports[0]["completionSequence"],
-                cold_completed.completion_sequence
-            );
-            assert_eq!(observed.reports[0]["summary"], cold_completed.summary);
-            assert_ne!(observed.cursor.as_deref(), Some(old_cursor.as_str()));
-            assert!(observed.cursor.is_some());
             if let Some(first_message_id) = first_message_id {
                 let message_id = native_inbox_report(&fixture.runtime, &caller, &identity, &restored, &cold_completed).await?;
                 assert_ne!(message_id, first_message_id);
+            } else {
+                let (new_cursor, _, report) =
+                    acp_parent_report(&owner, &caller, old_cursor.clone()).await?;
+                assert_eq!(report["generation"], restored.generation);
+                assert_eq!(
+                    report["completionSequence"],
+                    cold_completed.completion_sequence
+                );
+                assert_eq!(report["summary"], cold_completed.summary);
+                assert_ne!(Some(new_cursor.as_str()), old_cursor.as_deref());
             }
             assert!(
                 child_host
@@ -907,15 +907,10 @@ async fn rebuilt_native_runtime_restores_acp_child_and_delivers_a_new_inbox_repo
             let message_id =
                 native_inbox_report(&fixture.runtime, &caller, &identity, &resources, &first)
                     .await?;
-            let report =
-                wait_report(&host, &caller, &identity.agent_id, "before-restart", None).await?;
-            let cursor = report
-                .cursor
-                .context("ACP cursor before runtime reconstruction")?;
             let generation = resources.generation.clone();
             drop(resources);
             rebuild_native_parent_and_restore_child(
-                fixture, &caller, &identity, generation, cursor, message_id,
+                fixture, &caller, &identity, generation, message_id,
             )
             .await?;
             assert!(
@@ -1024,12 +1019,9 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     let identity = fixture.runtime.agent_facility.directory_state
         .member_identity(&caller.session_id, &agent).context("Native child identity")?;
     assert_eq!(identity.parent_agent_id.as_ref(), Some(&caller.agent_id));
-    let observed = wait_report(&host, &caller, &agent, "wait-native", None)
-        .await.context("ACP root wait_agent reads Native child's source report")?;
-    assert!(!observed.timed_out && !observed.gap);
-    assert_eq!(observed.reports.len(), 1);
-    let report: any_agent::thread::inbox::ThreadMessage = serde_json::from_value(observed.reports[0].clone())?;
-    let body: serde_json::Value = serde_json::from_str(report.payload.content())?;
+    let (_, event, body) = acp_parent_report(&owner, &caller, None)
+        .await
+        .context("ACP root anywork_wait reads Native child's source report")?;
     assert_eq!(body["childId"], identity.thread_id.as_str());
     assert_eq!(body["turn"]["state"]["kind"], "failed");
     assert!(body["review"].is_null(), "ordinary child must not create structured review");
@@ -1045,36 +1037,51 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
         .as_u64()
         .context("durable terminal sequence")?;
     assert_eq!(body["commitSequence"], terminal_sequence);
-    assert_eq!(report.id, crate::studio::agent_close::terminal_report_id(identity.thread_id.as_str(), terminal_sequence));
-    assert_eq!(report.source_id, format!("studio.child:{}", identity.thread_id));
+    assert_eq!(event["messageId"], crate::studio::agent_close::terminal_report_id(identity.thread_id.as_str(), terminal_sequence));
+    assert_eq!(event["sourceId"], format!("studio.child:{}", identity.thread_id));
     let child = owner.observed_thread(identity.thread_id.as_str()).context("Native child owner")?;
     assert!(child.snapshot().execution.is_none());
-    let turn_page = reader
-        .events_page(
-            crate::history::HistoryEventsQuery::Turn {
-                turn_id: turn_id.to_owned(),
-            },
-            None,
-            None,
-            crate::history::HistoryDemand {
-                max_rows: 16,
-                max_bytes: 1024 * 1024,
-            },
-        )
-        .await?;
+    let failed_turn_durable = || {
+        let reader = &reader;
+        async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let turn_page = reader
+                    .events_page(
+                        crate::history::HistoryEventsQuery::Turn {
+                            turn_id: turn_id.to_owned(),
+                        },
+                        None,
+                        None,
+                        crate::history::HistoryDemand {
+                            max_rows: 16,
+                            max_bytes: 1024 * 1024,
+                        },
+                    )
+                    .await?;
+                if turn_page.entries.iter().any(|entry| {
+                    entry.row_scope == Some(crate::history::HistoryBusinessRowScope::Turn)
+                        && matches!(
+                            crate::history::event::decode_business_head_from_record(entry),
+                            Ok(crate::history::HistoryBusinessRowHead::Turn(
+                                crate::history::HistoryTurnHead {
+                                    state: crate::history::HistoryTurnState::Failed,
+                                    ..
+                                }
+                            ))
+                        )
+                }) {
+                    return Ok::<bool, anyhow::Error>(true);
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Ok(false);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
     assert!(
-        turn_page.entries.iter().any(|entry| {
-            entry.row_scope == Some(crate::history::HistoryBusinessRowScope::Turn)
-                && matches!(
-                    crate::history::event::decode_business_head_from_record(entry),
-                    Ok(crate::history::HistoryBusinessRowHead::Turn(
-                        crate::history::HistoryTurnHead {
-                            state: crate::history::HistoryTurnState::Failed,
-                            ..
-                        }
-                    ))
-                )
-        }),
+        failed_turn_durable().await?,
         "the child's original failed Turn remains durable"
     );
     let protocol = fixture.runtime.agent_facility.directory_state
@@ -1110,7 +1117,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     assert!(owner.observed_thread(identity.thread_id.as_str()).is_none());
     let parent_close = parent_resources.close().await;
     assert!(
-        parent_close.local_complete,
+        parent_close.local_complete(),
         "ACP root cleanup retained local resources: {parent_close:?}"
     );
     assert!(parent_close.driver_error.is_none(), "{parent_close:?}");
@@ -1131,4 +1138,156 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
             }
         },
     }
+}
+
+#[tokio::test]
+async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -> Result<()> {
+    use any_agent::{
+        context::{ContextContent, OpaquePayload},
+        thread::{ExecutionPhase, ModelStepLimit, TurnInput, TurnOutcome},
+    };
+    use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
+
+    let report_body = serde_json::json!({
+        "agentId": "acp-worker-1",
+        "backend": "acp",
+        "generation": "gen-1",
+        "completionSequence": 1,
+        "summary": "acp done",
+    })
+    .to_string();
+
+    let fixture = Fixture::new("replay").await?;
+    let provider = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "delegate",
+            0,
+            Reply::Sse(responses_text("parked", "wake-step-1", "standalone-model")),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            report_body.clone(),
+            1,
+            Reply::Sse(responses_text(
+                "all done",
+                "wake-step-2",
+                "standalone-model",
+            )),
+        ),
+    ])
+    .await?;
+
+    let scenario = async {
+        save_profile(&fixture)?;
+        let config = discovery_fixture::configuration(&provider)?;
+        let (owner, caller, _host) =
+            Box::pin(host_with_model(&fixture, true, Some(config))).await?;
+        let thread = owner
+            .observed_thread(caller.thread_id.as_str())
+            .context("Native root thread")?;
+
+        // Acquire a wake lease on the Native parent for a pending child before the Turn starts.
+        let lease = owner.acquire_child_wake_lease(caller.thread_id.as_str(), "acp-held-child");
+        lease.bind_native_message(1);
+        let running = {
+            let thread = thread.clone();
+            tokio::spawn(async move {
+                thread
+                    .run_turn(TurnInput {
+                        turn_id: "wake-turn".into(),
+                        attempt_prefix: "wake-attempt".into(),
+                        content: vec![ContextContent::Text {
+                            text: "delegate".into(),
+                        }],
+                        max_model_steps: ModelStepLimit::Unlimited,
+                        cancellation: Default::default(),
+                    })
+                    .await
+            })
+        };
+
+        let mut snapshots = thread.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snap = snapshots.next().await.context("thread closed")?;
+                if snap
+                    .execution
+                    .as_ref()
+                    .is_some_and(|exec| exec.phase == ExecutionPhase::Waiting)
+                {
+                    break Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await??;
+
+        // Simulate ACP child terminal delivery via acp.rs live path (`deliver_parent_report(..., true)`).
+        let services = owner
+            .0
+            .state()
+            .agent_services
+            .clone()
+            .context("agent services")?;
+        let message = any_agent::thread::inbox::ThreadMessage {
+            kind: any_agent::context::AgentMessageKind::Report,
+            id: "studio.acp.12:acp-worker-1:gen-1:1".into(),
+            source_id: "agent:acp-held-child".into(),
+            payload: OpaquePayload::text(report_body.clone()),
+            context: vec![ContextContent::Text {
+                text: report_body.clone().into(),
+            }],
+        };
+        services
+            .deliver_parent_report(&owner, caller.thread_id.as_str(), message, true)
+            .await?;
+        // Settle only after the report and its wake were handed over.
+        owner.settle_native_child_wake_leases(
+            "acp-held-child",
+            crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::new(1),
+        );
+
+        let completion = tokio::time::timeout(Duration::from_secs(5), running)
+            .await??
+            .context("turn completion")?;
+        assert_eq!(completion.outcome, TurnOutcome::Completed);
+        assert_eq!(completion.model_steps, 2);
+
+        // Also verify ParentWakeGate All + failure break + ActiveTurnOnly on idle thread.
+        owner.arm_parent_wake_gate_all(
+            caller.thread_id.as_str(),
+            ["c1".to_owned(), "c2".to_owned()].into_iter().collect(),
+        );
+        assert!(!owner.should_wake_parent_for_child(caller.thread_id.as_str(), "c1", false));
+        assert!(owner.should_wake_parent_for_child(caller.thread_id.as_str(), "c2", true));
+
+        let delivery = owner
+            .notify_parent(
+                caller.thread_id.as_str(),
+                any_agent::thread::inbox::ThreadMessage {
+                    kind: any_agent::context::AgentMessageKind::Report,
+                    id: "child-interaction-idle".into(),
+                    source_id: "studio.child-interaction:child-x".into(),
+                    payload: OpaquePayload::text("resolved"),
+                    context: vec![ContextContent::Text {
+                        text: "resolved".into(),
+                    }],
+                },
+                crate::studio::session_runtime::observation_delivery::ParentNotificationWake::ActiveTurnOnly,
+            )
+            .await?;
+        assert!(matches!(
+            delivery,
+            crate::thread_assembler::observation::ParentMessageDelivery::Accepted { .. }
+        ));
+        // Idle parent must stay idle without spawning an automatic step.
+        assert!(thread.snapshot().execution.is_none());
+        Ok(())
+    };
+    let result = std::panic::AssertUnwindSafe(scenario).catch_unwind().await;
+    let closed = close_fixture(&fixture, result).await;
+    let requests = provider.finish().await;
+    closed?;
+    requests?;
+    Ok(())
 }

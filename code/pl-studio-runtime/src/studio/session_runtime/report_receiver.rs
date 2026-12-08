@@ -101,11 +101,24 @@ impl StudioSessionOwner {
     /// Deliver only the original ID/body and wait for the marker + Current inbox ACK. A normal
     /// or close-storage owner is borrowed; a cold recipient gets a separately identified temporary
     /// purpose in that same Entry registry, never an executable owner or a new permanent seal.
+    #[cfg(test)]
     pub(crate) async fn redeliver_parent_report(
         &self,
         owner: &SessionRuntime,
         parent: &str,
         message: ThreadMessage,
+    ) -> Result<()> {
+        self.deliver_parent_report(owner, parent, message, false)
+            .await
+    }
+
+    /// Deliver a child report to a Native parent inbox, waking it only when `wake` is true.
+    pub(crate) async fn deliver_parent_report(
+        &self,
+        owner: &SessionRuntime,
+        parent: &str,
+        message: ThreadMessage,
+        wake: bool,
     ) -> Result<()> {
         anyhow::ensure!(
             !self
@@ -126,7 +139,7 @@ impl StudioSessionOwner {
         self.deliver_pending_native(
             owner,
             parent,
-            PendingNativeDelivery::from_terminal_message(message, false)?,
+            PendingNativeDelivery::from_terminal_message(message, wake)?,
         )
         .await
     }
@@ -418,7 +431,12 @@ impl StudioSessionOwner {
                             {
                                 Recipient::Borrowed {
                                     thread: entry.native()?.thread.clone(),
-                                    wake: entry.native()?.ready && !closing_inbox,
+                                    // Readiness gates publication and model admission, not this
+                                    // wake: the wake only advances the accepted-message watermark,
+                                    // and `any-agent` refuses to start a model step across that
+                                    // boundary. Skipping it here would leave the report accepted
+                                    // but silent while its child lease is settled.
+                                    wake: !closing_inbox,
                                 }
                             }
                             EntryPurpose::Execution

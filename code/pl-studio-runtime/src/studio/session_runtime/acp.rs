@@ -172,9 +172,26 @@ impl SessionRuntime {
     pub(crate) fn ensure_acp_recovery_admitted(&self, id: &str) -> Result<(), ThreadAssemblyError> {
         let state = self.0.state();
         if state.close.closing || state.close.sealed_agents.contains_key(id) {
-            return Err(ThreadAssemblyError::Closed);
+            return Err(Self::acp_recovery_busy());
         }
         Ok(())
+    }
+
+    fn acp_recovery_busy() -> ThreadAssemblyError {
+        ThreadAssemblyError::AcpClose(crate::StudioError::new(
+            crate::StudioErrorCode::Busy,
+            "ACP member admission is held by a lifecycle operation",
+            true,
+        ))
+    }
+
+    pub(crate) async fn acp_recovery_operation(
+        &self,
+        id: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, ThreadAssemblyError> {
+        tokio::time::timeout(AcpResources::CLOSE_OBSERVATION, self.agent_operation(id))
+            .await
+            .map_err(|_| Self::acp_recovery_busy())
     }
 
     /// Reclaim one settled incarnation. A failed close leaves the same owner
@@ -190,23 +207,38 @@ impl SessionRuntime {
         {
             return Ok(());
         }
-        self.close_prepared_resources(id, &PreparedResources::Acp(acp.clone()))
+        let purpose =
+            self.operation_close_purpose(id, crate::thread_assembler::ClosePurpose::Preserve);
+        Self::close_acp_resources(acp, purpose, crate::thread_assembler::AcpCloseWait::Bounded)
             .await?;
+        #[cfg(all(test, target_os = "linux"))]
+        acp.retirement_pause.reach(id).await;
         // Close admission validates the target and fixes its root/child scope under
         // this same permit. The resource waits above must stay outside it.
-        let _operation = self.agent_operation(id).await;
+        let _operation = self.acp_recovery_operation(id).await?;
         let mut state = self.0.state();
-        if state.members.entries.get(id).is_some_and(|entry| {
+        if state.close.closing || state.close.sealed_agents.contains_key(id) {
+            return Err(Self::acp_recovery_busy());
+        }
+        let retired = if state.members.entries.get(id).is_some_and(|entry| {
             matches!(&entry.runtime, AgentRuntime::Acp(current) if Arc::ptr_eq(current, acp))
         }) {
             // Keep by_agent so a materialized descendant can still find its parent.
             state.members.entries.remove(id);
-        }
-        if state.activation.failed_preparations.get(id).is_some_and(|failed| {
-            matches!(&failed.resources, PreparedResources::Acp(current) if Arc::ptr_eq(current, acp))
-        }) {
+            state.child_wake_leases.take_all(id)
+        } else if !state.members.entries.contains_key(id)
+            && !state.activation.creating.contains_key(id)
+            && state.activation.failed_preparations.get(id).is_some_and(|failed| {
+                matches!(&failed.resources, PreparedResources::Acp(current) if Arc::ptr_eq(current, acp))
+            })
+        {
             state.activation.failed_preparations.remove(id);
-        }
+            state.child_wake_leases.take_all(id)
+        } else {
+            Vec::new()
+        };
+        drop(state);
+        drop(retired);
         Ok(())
     }
     pub(crate) fn prepare_acp(
@@ -220,6 +252,7 @@ impl SessionRuntime {
                 identity.thread_id.to_string(),
             ));
         }
+        let _ = resources.thread_id.set(identity.thread_id.to_string());
         let parent = if let Some(parent_agent) = &identity.parent_agent_id {
             let parent = {
                 let state = self.0.state();
@@ -328,32 +361,70 @@ impl SessionRuntime {
             Box::pin(async move {
                 let owner = SessionRuntime(registry.upgrade().ok_or(ThreadAssemblyError::Closed)?);
                 let services = owner.0.state().agent_services.clone().ok_or(ThreadAssemblyError::Closed)?;
+                let status_text = match &completed.result {
+                    Ok(response) => serde_json::to_value(response.stop_reason)
+                        .ok()
+                        .and_then(|value| value.as_str().map(str::to_owned))
+                        .unwrap_or_else(|| format!("{:?}", response.stop_reason)),
+                    Err(_) => "error".to_owned(),
+                };
                 let result = match &completed.result {
                     Ok(response) => serde_json::to_value(response)?,
                     Err(error) => serde_json::json!({"error": error}),
                 };
-                let text = serde_json::to_string(&serde_json::json!({
+                let payload_text = serde_json::to_string(&serde_json::json!({
                     "agentId": child.agent_id, "backend": "acp", "generation": generation,
                     "run": {"instance": completed.run.instance, "sequence": completed.run.sequence},
                     "completionSequence": completed.completion_sequence,
                     "result": result, "summary": completed.summary, "truncated": completed.truncated,
                 }))?;
+                let truncated_suffix = if completed.truncated {
+                    " truncated=true"
+                } else {
+                    ""
+                };
+                let body = match &completed.result {
+                    Ok(_) => completed.summary.clone(),
+                    Err(error) if completed.summary.trim().is_empty() => error.to_string(),
+                    Err(error) => format!("error: {error}\n\n{}", completed.summary),
+                };
+                let context_text = format!(
+                    "[child_report] childId={} backend=acp status={}{}\n\n{}",
+                    child.agent_id, status_text, truncated_suffix, body
+                );
                 let message = any_agent::thread::inbox::ThreadMessage {
                     kind: any_agent::context::AgentMessageKind::Report,
                     id: format!("studio.acp.{}:{}:{generation}:{}", child.agent_id.as_str().len(),
                         child.agent_id, completed.completion_sequence),
                     source_id: format!("agent:{}", child.thread_id),
-                    payload: any_agent::context::OpaquePayload::text(text.clone()),
-                    context: vec![any_agent::context::ContextContent::Text { text: text.into() }],
+                    payload: any_agent::context::OpaquePayload::text(payload_text),
+                    context: vec![any_agent::context::ContextContent::Text { text: context_text.into() }],
                 };
+                let run = crate::studio::session_runtime::wake_leases::AcpRunKey::from(
+                    completed.run,
+                );
                 if native {
-                    services.redeliver_parent_report(&owner, parent.thread_id.as_str(), message).await
+                    let wake = owner.should_wake_parent_for_child(
+                        parent.thread_id.as_str(),
+                        child.thread_id.as_str(),
+                        completed.result.is_err(),
+                    );
+                    services
+                        .deliver_parent_report(&owner, parent.thread_id.as_str(), message, wake)
+                        .await?;
+                    // Only this run's acquisition is settled, after the report and its wake landed.
+                    owner.settle_acp_child_wake_lease(child.thread_id.as_str(), run);
+                    Ok(())
                 } else if let Some(resources) = owner.resident_acp(parent.thread_id.as_str())?
                     && let Some(core) = resources.program_owner.get()
                 {
                     core.send_message(message).await?;
+                    owner.settle_acp_child_wake_lease(child.thread_id.as_str(), run);
                     Ok(())
                 } else {
+                    // An unavailable parent can never be woken again, so nothing of this child is
+                    // owed a wake any more.
+                    owner.release_all_child_wake_leases(child.thread_id.as_str());
                     // Parent lookup from the child history remains available after retirement.
                     Ok(())
                 }

@@ -520,11 +520,15 @@ impl SessionRuntime {
         }) {
             return unknown(ReviewForwardReason::RecoveryRequiresScheduling);
         }
+        let lease = self.acquire_child_wake_lease(&parent, target_id);
         match target
             .send_message_and_continue_with_receipt(delivery, options, receipt_extension_id.clone())
             .await
         {
             Ok(sequence) => {
+                // The delivery is committed, so its own Turn owns the lease from here on: a later
+                // flush failure is reported without releasing it.
+                lease.bind_native_message(sequence);
                 let flushed = async {
                     services
                         .store
@@ -550,10 +554,13 @@ impl SessionRuntime {
                     sequence,
                 }
             }
-            Err(error) => ReviewForward::Unconfirmed {
-                message_id: id,
-                reason: ReviewForwardReason::SendUnconfirmed(Arc::new(error)),
-            },
+            Err(error) => {
+                // Dropping the guard releases only this rejected delivery, never another Turn.
+                ReviewForward::Unconfirmed {
+                    message_id: id,
+                    reason: ReviewForwardReason::SendUnconfirmed(Arc::new(error)),
+                }
+            }
         }
     }
     /// Caller holds root then target operation gates through publication of the review child.

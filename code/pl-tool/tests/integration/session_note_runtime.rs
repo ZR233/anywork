@@ -104,7 +104,7 @@ async fn note_survives_compaction_after_same_route_model_update() {
                 .map(|tool| tool["name"].as_str().unwrap())
                 .collect::<Vec<_>>();
             tool_names.sort_unstable();
-            assert_eq!(tool_names, ["discover_tools", "run_code", "task"]);
+            assert_eq!(tool_names, ["discover_tools", "end_turn", "run_code", "task", "wait"]);
         }
     })
     .await

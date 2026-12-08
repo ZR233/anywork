@@ -3,7 +3,7 @@ use super::*;
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 use crate::protocol::*;
 use crate::{StudioHostKind, StudioRuntime, StudioRuntimeOptions};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use futures::FutureExt;
 use std::time::Duration;
 
@@ -318,6 +318,7 @@ fn pending_account(
         retirement_wake: runtime.acp_accounts.inner.retirement_wake.clone(),
         issue: Mutex::new(None),
         retry: tokio::sync::Notify::new(),
+        member_close_changed: tokio::sync::Notify::new(),
         installed_version: Mutex::new(None),
         pending_upgrade_version: Mutex::new(None),
     });
@@ -1426,4 +1427,267 @@ async fn business_open_wakes_retrying_backoff_immediately() -> Result<()> {
         Ok(())
     })
     .await
+}
+
+/// Hold a real Program's owned-resource join, not the caller's observation.
+struct PausedProgramResource {
+    pause: crate::studio::io_pause::IoPause,
+    joining: AtomicBool,
+    releases: std::sync::atomic::AtomicUsize,
+}
+
+impl any_agent::thread::ThreadResource for PausedProgramResource {
+    fn begin_shutdown(&self) {}
+
+    fn stop_and_join(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async {
+            assert!(
+                !self.joining.swap(true, Ordering::AcqRel),
+                "concurrent Program join"
+            );
+            self.pause.reach("program").await;
+            self.joining.store(false, Ordering::Release);
+        })
+    }
+
+    fn release(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async {
+            assert!(
+                !self.joining.load(Ordering::Acquire),
+                "release raced its Program join"
+            );
+            self.releases.fetch_add(1, Ordering::AcqRel);
+        })
+    }
+}
+
+struct ProgramClosePause {
+    resource: Arc<PausedProgramResource>,
+    entered: tokio::sync::oneshot::Receiver<()>,
+    release: tokio::sync::oneshot::Sender<()>,
+}
+
+fn pause_program_close(member: &AcpResources) -> Result<ProgramClosePause> {
+    let resource = Arc::new(PausedProgramResource {
+        pause: Default::default(),
+        joining: false.into(),
+        releases: 0.into(),
+    });
+    let (entered, release) = resource.pause.arm("program");
+    member
+        .program_owner
+        .get()
+        .context("prepared Program")?
+        .register_owned_resource(resource.clone())?;
+    Ok(ProgramClosePause {
+        resource,
+        entered,
+        release,
+    })
+}
+
+#[tokio::test]
+async fn account_resumes_after_unobserved_program_close() -> Result<()> {
+    let fixture = Fixture::new("prompt-exit").await?;
+    with_cleanup(&fixture.runtime, async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let target = open.target.clone();
+        let owner = fixture
+            .runtime
+            .sessions
+            .get(&crate::SessionId::new(target.session_id.clone())?)
+            .context("Session owner")?;
+        let member = owner
+            .resident_acp(&target.thread_id)?
+            .context("resident ACP")?;
+        let ProgramClosePause {
+            resource,
+            entered,
+            release,
+        } = pause_program_close(&member)?;
+        let original_pid = fixture.pid("pid")?;
+        fixture
+            .runtime
+            .prompt_acp_session(
+                target.clone(),
+                vec![pl_acp::session::schema::ContentBlock::Text(
+                    pl_acp::session::schema::TextContent::new("a prompt with an unknown outcome"),
+                )],
+            )
+            .await?;
+        tokio::time::timeout(Duration::from_secs(10), entered)
+            .await
+            .context("the account supervisor did not start the original Program close")??;
+        // The original peer has already observed prompt-exit; only its successor sees replay.
+        tokio::fs::write(fixture.home.path().join("mode"), "replay").await?;
+
+        let request = OpenAcpSessionRequest {
+            account_id: "business-peer".into(),
+            expected_connection_revision: fixture.revision,
+            workspace_id: fixture.workspace.id.clone(),
+            thread_id: Some(target.thread_id),
+            intent: AcpOpenIntent::Recover {
+                session_id: "remote-one".into(),
+            },
+        };
+        let error = match tokio::time::timeout(
+            Duration::from_secs(10),
+            fixture.runtime.open_acp_session(request.clone()),
+        )
+        .await
+        .context("Recover did not stop observing at its close deadline")?
+        {
+            Err(error) => crate::studio_error_from_anyhow(error),
+            Ok(_) => {
+                anyhow::bail!("Recover succeeded while the previous Program still owned resources")
+            }
+        };
+        assert_eq!(error.code, crate::StudioErrorCode::Busy);
+        assert!(error.retryable && member.has_obligations());
+        wait_account_state(&fixture.runtime, "business-peer", |account| {
+            matches!(&account.connection, AcpConnectionState::Blocked { failure }
+                if failure.code == AcpAuthFailureCode::Cleanup)
+        })
+        .await;
+
+        release
+            .send(())
+            .expect("background Program join survives observation expiry");
+        // Do not call close or Recover again until the original supervisor has left
+        // Blocked and reconnected on its own.
+        wait_account_state(&fixture.runtime, "business-peer", |account| {
+            matches!(account.connection, AcpConnectionState::Ready)
+        })
+        .await;
+        assert_ne!(fixture.pid("pid")?, original_pid);
+        assert!(!member.has_obligations());
+        assert_eq!(resource.releases.load(Ordering::Acquire), 1);
+
+        let mut reopened = fixture.runtime.open_acp_session(request).await?;
+        Fixture::ready(&mut reopened).await?;
+        assert_ne!(target.instance, reopened.target.instance);
+        assert_eq!(
+            tokio::fs::read_to_string(fixture.home.path().join("business-calls")).await?,
+            "session/new\nsession/prompt\nsession/load\n"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn preserve_close_upgrades_to_deletion_in_the_same_program_join() -> Result<()> {
+    use crate::thread_assembler::ClosePurpose;
+
+    let fixture = Fixture::new("replay").await?;
+    with_cleanup(&fixture.runtime, async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let owner = fixture.runtime.sessions.get(&crate::SessionId::new(open.target.session_id.clone())?)
+            .context("Session owner")?;
+        let member = owner.resident_acp(&open.target.thread_id)?.context("resident ACP")?;
+        let history = member.program_history_for_test().context("real History writer")?;
+        let ProgramClosePause { resource, entered, release } = pause_program_close(&member)?;
+        let preserve = member.close();
+        tokio::pin!(preserve);
+        tokio::select! {
+            result = &mut preserve => anyhow::bail!("preserving close bypassed its Program join: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(2), entered) => result??,
+        }
+        let delete = member.close_with_purpose(ClosePurpose::Delete);
+        tokio::pin!(delete);
+        tokio::select! {
+            biased;
+            result = &mut delete => anyhow::bail!("deleting close bypassed the in-flight join: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        release.send(()).expect("original join still waiting");
+        let (preserve, delete) = tokio::join!(preserve, delete);
+        preserve.require_complete()?;
+        delete.require_complete()?;
+        assert!(history.deletion_joined(), "the not-yet-started History stage must use Delete");
+        assert!(member.close().await.local_complete());
+        assert_eq!(resource.releases.load(Ordering::Acquire), 1);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn recover_during_session_close_never_waits_for_the_program_permit() -> Result<()> {
+    recover_interleaved_with_session_close(false).await
+}
+
+#[tokio::test]
+async fn recover_admitted_before_session_close_only_observes_retirement_within_its_budget()
+-> Result<()> {
+    recover_interleaved_with_session_close(true).await
+}
+
+async fn recover_interleaved_with_session_close(already_admitted: bool) -> Result<()> {
+    let fixture = Fixture::new("replay").await?;
+    with_cleanup(&fixture.runtime, async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let target = open.target;
+        let session = fixture.runtime.sessions.get(&crate::SessionId::new(target.session_id)?)
+            .context("Session owner")?;
+        let member = session.resident_acp(&target.thread_id)?.context("ACP member")?;
+        let ProgramClosePause { resource, entered, release } = pause_program_close(&member)?;
+        let request = OpenAcpSessionRequest {
+            account_id: "business-peer".into(),
+            expected_connection_revision: fixture.revision,
+            workspace_id: fixture.workspace.id.clone(),
+            thread_id: Some(target.thread_id.clone()),
+            intent: AcpOpenIntent::Recover { session_id: "remote-one".into() },
+        };
+        let mut recover = Box::pin(fixture.runtime.open_acp_session(request));
+        let resume = if already_admitted {
+            member.cancel();
+            let (admitted, resume) = member.recover_retire_pause.arm(&target.thread_id);
+            tokio::select! {
+                result = &mut recover => anyhow::bail!("Recover did not reach the retirement boundary: {:?}", result.err()),
+                result = tokio::time::timeout(Duration::from_secs(5), admitted) => result??,
+            }
+            Some(resume)
+        } else {
+            None
+        };
+        let mut closing = Box::pin(session.close_session());
+        tokio::select! {
+            result = &mut closing => anyhow::bail!("Session close bypassed its Program: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(5), entered) => result??,
+        }
+        assert_eq!(session.phase(), crate::session::SessionPhase::Closing);
+        if let Some(resume) = resume {
+            resume.send(()).expect("admitted Recover still owns its observation");
+        }
+        let budget = if already_admitted {
+            AcpResources::CLOSE_OBSERVATION + Duration::from_secs(2)
+        } else {
+            // This Recover can reject the closed admission without observing the Program.
+            Duration::from_secs(2)
+        };
+        let result = tokio::time::timeout(budget, recover).await
+            .context("Recover must not wait for the Session's unbounded join")?;
+        let error = result.err().context("Recover admitted new work while Session was closing")?;
+        let error = crate::studio_error_from_anyhow(error);
+        assert_eq!(error.code, crate::StudioErrorCode::Busy);
+        assert!(error.retryable && member.has_obligations());
+
+        // Even unrelated admission checks can obtain the permit while Program is held.
+        drop(tokio::time::timeout(Duration::from_secs(2), session.agent_operation(&target.thread_id)).await?);
+        release.send(()).expect("original Session still owns its Program join");
+        let failures = tokio::time::timeout(Duration::from_secs(5), closing).await?;
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(session.phase(), crate::session::SessionPhase::Closed);
+        assert_eq!(resource.releases.load(Ordering::Acquire), 1);
+        assert!(!member.has_obligations());
+        Ok(())
+    }).await
 }

@@ -20,7 +20,7 @@ marker 分别为同一运行前缀加 `A`、`B`、`C`。每阶段独立有界 **
 | 阶段 | 业务与严格完成点 |
 | --- | --- |
 | A | 文件／位置挑战、STDIN/EOF、长命令取消；要求原任务终态与独立文件／进程回读，再取得 root 新 run 的成功终态 |
-| B | 同账号 ACP child、wait_agent 原报告身份及关闭 child、独立 child 挑战回读；不重做 A，不启动关闭测试任务 |
+| B | 同账号 ACP child、通过 `anywork_wait` 观测子报告与关闭 child、独立 child 挑战回读；不重做 A，不启动关闭测试任务 |
 | C | 读取 Program 的运行时定时事件后结束外部提示，保留远端进程继续运行，再由测试关闭成员并核对回收 |
 
 每阶段先记录前一 completionSequence/run，再观察本次真实受理的 `activeRun`，
@@ -37,7 +37,7 @@ lastCompleted 不能充当新阶段完成。同一 session/target 身份与最�
 - 远程文件读取／写入与小命令的位置回读；
 - 阻塞输入的长命令、一次性 STDIN 与 EOF、精确任务 ID 的 wait／终态读取；
 - 第二个长命令取消、原始 cancelled payload 与独立所属进程退出核对；
-- 真实 ACP 协作子任务、Program 内 `tools.wait_agent` 的原始
+- 真实 ACP 协作子任务、通过 `anywork_wait` 观测到的
   `generation/run/completionSequence` 身份与子成员关闭回执；
 - 在第三个远程进程树仍运行时关闭 ACP，然后核对公开关闭回执、harness shutdown、
   本机所属进程退出与远端进程树退出。干净 shutdown 不单独代证远程退出。
@@ -126,10 +126,12 @@ GDK_BACKEND=x11 xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24"
 可执行文件，验证该实例的进程退出后再按发送可恢复。报告分别记录真实会话身份、
 发送结果、故障注入覆盖情况和待核对的退出证据。
 
-本机统计验收可启用 `ANYWORK_AGY_STATISTICS_ONLY=1` 与
-`ANYWORK_AGY_REQUIRE_MEASUREMENT=1`，只执行一轮真实请求。若已经独立核对同一配置所报告的模型标识，
-可用 `ANYWORK_AGY_EXPECT_REPORTED_MODEL` 指定预期值，额外检查实际报告字段和设置历史行。
-该变量只用于断言，不能设置模型，也不以配置选项代替实测字段。
+本机设置 `ANYWORK_AGY_STATISTICS_ONLY=1` 可只执行一轮真实请求。受管服务使用
+`ANYWORK_AGY_MANAGED=1` 和隔离目录中的已验证安装，验收要求底栏显示实测速度，且与设置中的
+AGY 日志记录一致，调用次数须大于零。CLI 模式可设置 `ANYWORK_AGY_REQUIRE_MEASUREMENT=1`
+启用同样的实测要求。若已经独立核对同一配置所报告的模型标识，可用
+`ANYWORK_AGY_EXPECT_REPORTED_MODEL` 指定预期值，额外检查实际报告字段和设置历史行。
+该变量只用于断言，模型仍由 ACP 会话配置决定。
 
 ## 独立证据与失败收束
 
@@ -170,8 +172,8 @@ Host MCP 返回、日志中生成响应、传输发送、代理消费和 ACP 显
   处理合成文件、工作目录和系统类型，通过 `proc.write` 和 `proc.close` 交付一次
   STDIN 与 EOF。第二个保留实际运行中的进程，用 `anywork_wait` 取得定时事件，
   用 `anywork_task` 请求取消并读取原终态。独立 SSH 校验文件、输入、EOF 和进程退出。
-- 阶段 B 的 Program 用 `tools.spawn_agent`、`tools.wait_agent` 和
-  `tools.close_agent` 取得同一子成员的受理、报告和关闭回执，并等待子成员写入
+- 阶段 B 先用 `tools.spawn_agent` 创建并派发子成员，通过 `anywork_wait`
+  统一事件流观测子成员完成报告，再调用 `tools.close_agent` 取得关闭回执，并等待子成员写入
   独立合成证据。阶段 C 留下运行中的 Program，由验收框架关闭成员并检查进程回收。
 - 首个 prompt 前捕获本机 GUI 所属 agy／MCP／传输后代的 PID/starttime/exe，
   随阶段及正式工具状态事件增量记录，包含非主线程所生后代；已记录原进程即使

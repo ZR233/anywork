@@ -1,4 +1,4 @@
-use std::{fmt, io};
+use std::{fmt, io, sync::Arc};
 
 use bytes::Bytes;
 use futures::future::poll_fn;
@@ -15,7 +15,27 @@ pub struct IpcServer {
     capability: String,
     cancellation: CancellationToken,
     driver: Option<JoinHandle<io::Result<()>>>,
+    driver_error: Option<Arc<io::Error>>,
     lease: Option<platform::Lease>,
+}
+
+/// The driver has a retained terminal result; an endpoint error still owns a lease
+/// and can be retried by closing the same server again.
+#[derive(Debug, thiserror::Error)]
+#[error("host IPC shutdown failed")]
+pub struct IpcCloseError {
+    driver: Option<Arc<io::Error>>,
+    endpoint: Option<io::Error>,
+}
+
+impl IpcCloseError {
+    pub fn driver(&self) -> Option<&io::Error> {
+        self.driver.as_deref()
+    }
+
+    pub fn endpoint(&self) -> Option<&io::Error> {
+        self.endpoint.as_ref()
+    }
 }
 
 impl fmt::Debug for IpcServer {
@@ -80,6 +100,7 @@ impl IpcServer {
             capability,
             cancellation,
             driver: Some(driver),
+            driver_error: None,
             lease: Some(lease),
         })
     }
@@ -92,18 +113,28 @@ impl IpcServer {
         &self.capability
     }
 
-    pub async fn close(&mut self) -> io::Result<()> {
+    pub async fn close(&mut self) -> Result<(), IpcCloseError> {
         self.cancellation.cancel();
         if let Some(driver) = &mut self.driver {
             // Await by reference: cancelling close retains the ORIGINAL join in self.
             let result = driver.await;
             self.driver = None;
-            result.map_err(|_| io::Error::other("host IPC server task failed"))??;
+            self.driver_error = result
+                .map_err(io::Error::other)
+                .and_then(|result| result)
+                .err()
+                .map(Arc::new);
         }
-        if let Some(lease) = &mut self.lease {
-            lease.close()?;
+        let endpoint = self.lease.as_mut().and_then(|lease| lease.close().err());
+        if endpoint.is_none() {
+            self.lease = None;
         }
-        self.lease = None;
+        if self.driver_error.is_some() || endpoint.is_some() {
+            return Err(IpcCloseError {
+                driver: self.driver_error.clone(),
+                endpoint,
+            });
+        }
         Ok(())
     }
 }
@@ -236,6 +267,41 @@ async fn serve_stream<B: HostTools>(
             if result.is_err() {
                 stream.send_reset(h2::Reason::CANCEL);
             }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ipc_close_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_driver_join_still_removes_endpoints_and_keeps_the_diagnostic() {
+        let (listener, lease, endpoint) = platform::bind().await.unwrap();
+        drop(listener);
+        let mut server = IpcServer {
+            endpoint: endpoint.clone(),
+            capability: String::new(),
+            cancellation: CancellationToken::new(),
+            driver: Some(tokio::spawn(async { panic!("test IPC driver panic") })),
+            driver_error: None,
+            lease: Some(lease),
+        };
+        let path = std::path::Path::new(&endpoint);
+        for _ in 0..2 {
+            let error = server.close().await.unwrap_err();
+            assert!(error.endpoint().is_none());
+            assert!(
+                error
+                    .driver()
+                    .unwrap()
+                    .get_ref()
+                    .unwrap()
+                    .downcast_ref::<tokio::task::JoinError>()
+                    .unwrap()
+                    .is_panic()
+            );
+            assert!(!path.exists() && !path.parent().unwrap().exists());
         }
     }
 }

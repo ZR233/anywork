@@ -157,6 +157,11 @@ impl SessionRuntime {
     ) -> Result<(), ThreadAssemblyError> {
         let root_operation = self.agent_operation(root).await;
         let mut targets = self.0.state().members.close_targets(root, members)?;
+        if purpose == ClosePurpose::Delete {
+            for (_, id) in &targets {
+                self.begin_operation_close(id, purpose);
+            }
+        }
         let ids = targets
             .iter()
             .filter(|(_, id)| id != root)
@@ -195,7 +200,12 @@ impl SessionRuntime {
             .members
             .close_dependencies(root, &targets, members, purpose)?;
         let mut failures = self
-            .close_entry_tree_in_scope(root.to_owned(), purpose, Some(&dependencies))
+            .close_entry_tree_in_scope(
+                root.to_owned(),
+                purpose,
+                Some(&dependencies),
+                AcpCloseWait::Bounded,
+            )
             .await
             .into_iter();
         match failures.next() {
@@ -265,13 +275,15 @@ impl SessionRuntime {
     /// # Errors
     /// Returns in-progress assembly or the actual Thread shutdown failure.
     pub async fn close(&self, id: &str) -> Result<(), ThreadAssemblyError> {
-        self.close_for_purpose(id, ClosePurpose::Preserve).await
+        self.close_for_purpose(id, ClosePurpose::Preserve, AcpCloseWait::Bounded)
+            .await
     }
 
     pub(crate) async fn close_for_purpose(
         &self,
         id: &str,
         purpose: ClosePurpose,
+        wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
         let purpose = self.operation_close_purpose(id, purpose);
         let _seal = self.seal_agent_operation(id);
@@ -280,7 +292,7 @@ impl SessionRuntime {
             drop(self.prepare_close_for_purpose(id, &thread, purpose));
         }
         let operation = self.agent_operation(id).await;
-        self.close_with_permit_for_purpose(id, operation, purpose)
+        self.close_with_permit_for_purpose(id, operation, purpose, wait)
             .await
     }
 
@@ -290,8 +302,13 @@ impl SessionRuntime {
         id: &str,
         operation: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<(), ThreadAssemblyError> {
-        self.close_with_permit_for_purpose(id, operation, ClosePurpose::Preserve)
-            .await
+        self.close_with_permit_for_purpose(
+            id,
+            operation,
+            ClosePurpose::Preserve,
+            AcpCloseWait::Bounded,
+        )
+        .await
     }
 
     pub(crate) async fn close_with_permit_for_purpose(
@@ -299,6 +316,7 @@ impl SessionRuntime {
         id: &str,
         operation: tokio::sync::OwnedMutexGuard<()>,
         purpose: ClosePurpose,
+        wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
         let purpose = self.operation_close_purpose(id, purpose);
         let _seal = self.seal_agent_operation(id);
@@ -330,8 +348,9 @@ impl SessionRuntime {
                 source: source.into(),
             })?;
         let operation = self.agent_operation(id).await;
-        self.close_thread_for_purpose(id, operation, purpose)
+        self.close_thread_for_purpose(id, operation, purpose, wait)
             .await?;
+        self.release_all_child_wake_leases(id);
         self.discard_unpublished_child(id).await
     }
 
@@ -513,9 +532,24 @@ impl SessionRuntime {
         id: &str,
         operation: tokio::sync::OwnedMutexGuard<()>,
         purpose: ClosePurpose,
+        wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
         let _seal = self.seal_agent_operation(id);
-        self.cancel_and_drain_child_preparations(id).await?;
+        let acp_member = self
+            .0
+            .state()
+            .members
+            .entries
+            .get(id)
+            .is_some_and(|entry| matches!(entry.runtime, crate::session::AgentRuntime::Acp(_)));
+        let operation = if acp_member {
+            drop(operation);
+            self.cancel_and_drain_child_preparations(id).await?;
+            self.agent_operation(id).await
+        } else {
+            self.cancel_and_drain_child_preparations(id).await?;
+            operation
+        };
         let (thread, acp) = {
             let mut state = self.0.state();
             let thread = Self::close_entry(&mut state, id)?;
@@ -530,22 +564,20 @@ impl SessionRuntime {
             (thread, acp)
         };
         if let Some(acp) = acp {
-            let outcome = acp.close_with_purpose(purpose).await;
-            if outcome.local_complete {
-                let mut state = self.0.state();
-                if state
-                    .members
-                    .entries
-                    .get(id)
-                    .is_some_and(|entry| match &entry.runtime {
-                        crate::session::AgentRuntime::Acp(current) => Arc::ptr_eq(current, &acp),
-                        crate::session::AgentRuntime::Native(_) => false,
-                    })
-                {
-                    state.members.remove_entry(id);
-                }
-            } else {
-                return Err(ThreadAssemblyError::Unpublished(id.into()));
+            drop(operation);
+            Self::close_acp_resources(&acp, purpose, wait).await?;
+            let _operation = self.agent_operation(id).await;
+            let mut state = self.0.state();
+            if state
+                .members
+                .entries
+                .get(id)
+                .is_some_and(|entry| match &entry.runtime {
+                    crate::session::AgentRuntime::Acp(current) => Arc::ptr_eq(current, &acp),
+                    crate::session::AgentRuntime::Native(_) => false,
+                })
+            {
+                state.members.remove_entry(id);
             }
             return Ok(());
         }
@@ -583,7 +615,7 @@ impl SessionRuntime {
             )
             .await?;
         if replaced {
-            return Box::pin(self.close_thread_for_purpose(id, operation, purpose)).await;
+            return Box::pin(self.close_thread_for_purpose(id, operation, purpose, wait)).await;
         }
         self.close_native_core(id, &thread, purpose).await?;
         if purpose == ClosePurpose::Preserve && self.0.state().observation.is_some() {
@@ -600,7 +632,7 @@ impl SessionRuntime {
             )
             .await?;
         if replaced {
-            return Box::pin(self.close_thread_for_purpose(id, operation, purpose)).await;
+            return Box::pin(self.close_thread_for_purpose(id, operation, purpose, wait)).await;
         }
         let resources = self.native_resources(&thread)?;
         self.finish_native_retirement(id, &thread, &resources, &incarnation, purpose)
@@ -826,7 +858,7 @@ impl SessionRuntime {
             .cloned()
             .collect::<Vec<_>>();
         let outcomes = futures::future::join_all(failed.into_iter().map(|id| async move {
-            let result = self.close_failed_preparation(&id).await;
+            let result = self.close_failed_preparation(&id, AcpCloseWait::Join).await;
             (id, result)
         }))
         .await;
@@ -924,7 +956,12 @@ impl SessionRuntime {
     ) -> Vec<(String, ThreadAssemblyError)> {
         let mut root_futures = Vec::with_capacity(roots.len());
         for root in roots {
-            root_futures.push(self.close_entry_tree(root));
+            root_futures.push(self.close_entry_tree_in_scope(
+                root,
+                ClosePurpose::Preserve,
+                None,
+                AcpCloseWait::Join,
+            ));
         }
         let mut orphan_futures = Vec::with_capacity(orphan_unpublished.len());
         for child in orphan_unpublished {
@@ -979,26 +1016,12 @@ impl SessionRuntime {
     /// 自己的 creating/preparing 子过程。它们彼此独立，因此并发收束；全部就绪后才 `close(id)`。
     /// 只等待自身依赖，绝不等待其他森林/分支。失败累计并保留 owner，返回本子树全部失败（含 id
     /// 自身）。通过 boxed future 递归，避免 async fn 的无限类型。
-    pub(crate) fn close_entry_tree<'a>(
-        &'a self,
-        id: String,
-    ) -> futures::future::BoxFuture<'a, Vec<(String, ThreadAssemblyError)>> {
-        self.close_entry_tree_for_purpose(id, ClosePurpose::Preserve)
-    }
-
-    pub(crate) fn close_entry_tree_for_purpose<'a>(
-        &'a self,
-        id: String,
-        purpose: ClosePurpose,
-    ) -> futures::future::BoxFuture<'a, Vec<(String, ThreadAssemblyError)>> {
-        self.close_entry_tree_in_scope(id, purpose, None)
-    }
-
     pub(crate) fn close_entry_tree_in_scope<'a>(
         &'a self,
         id: String,
         purpose: ClosePurpose,
         dependencies: Option<&'a BTreeMap<String, Vec<String>>>,
+        wait: AcpCloseWait,
     ) -> futures::future::BoxFuture<'a, Vec<(String, ThreadAssemblyError)>> {
         Box::pin(async move {
             let mut failures = Vec::new();
@@ -1031,7 +1054,12 @@ impl SessionRuntime {
                 futures::future::BoxFuture<'a, Vec<(String, ThreadAssemblyError)>>,
             > = Vec::with_capacity(child_entries.len());
             for child in child_entries {
-                child_futures.push(self.close_entry_tree_in_scope(child, purpose, dependencies));
+                child_futures.push(self.close_entry_tree_in_scope(
+                    child,
+                    purpose,
+                    dependencies,
+                    wait,
+                ));
             }
             let mut unpublished_futures = Vec::with_capacity(child_unpublished.len());
             for child in child_unpublished {
@@ -1062,10 +1090,10 @@ impl SessionRuntime {
 
             // 依赖就绪后才关闭自身：原 `close` 的真实父子保护与 incarnation/owner 保留规则不变，
             // 子关闭未确认（失败保留）时 `close` 返回对应错误并被累计，绝不早释放。
-            if let Err(error) = self.close_for_purpose(&id, purpose).await {
+            if let Err(error) = self.close_for_purpose(&id, purpose, wait).await {
                 failures.push((id, error));
             } else if purpose == ClosePurpose::Delete
-                && let Err(error) = self.close_failed_preparation(&id).await
+                && let Err(error) = self.close_failed_preparation(&id, wait).await
             {
                 failures.push((id, error));
             }

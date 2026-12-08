@@ -54,6 +54,7 @@ pub(crate) struct AccountConnection {
     retirement_wake: Arc<tokio::sync::Notify>,
     issue: Mutex<Option<String>>,
     retry: tokio::sync::Notify,
+    member_close_changed: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -73,6 +74,14 @@ impl AccountConnection {
                 .is_some_and(pl_acp::connection::Connection::is_closed)
     }
     pub(crate) fn signal_cancel(&self) {
+        let retry = self.cancel.is_cancelled();
+        self.close_members();
+        if retry {
+            self.retry.notify_one();
+        }
+    }
+
+    fn close_members(&self) {
         self.cancel.cancel();
         if let Some(protocol) = self
             .protocol
@@ -88,9 +97,8 @@ impl AccountConnection {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         for member in members {
-            member.cancel();
+            member.begin_close(crate::thread_assembler::ClosePurpose::Preserve);
         }
-        self.retry.notify_one();
     }
 
     pub(crate) fn attach(&self, member: &Arc<AcpResources>) -> Result<()> {
@@ -131,10 +139,17 @@ impl AccountConnection {
                     .is_some()
             }
         };
+        // The retirement supervisor is the sole waiter at this phase. Keep a permit
+        // if the close finished between its last snapshot and registering the wait.
+        self.notify_member_close_changed();
         if should_cancel {
             self.signal_cancel();
             self.retirement_wake.notify_one();
         }
+    }
+
+    pub(crate) fn notify_member_close_changed(&self) {
+        self.member_close_changed.notify_one();
     }
 
     pub(crate) async fn frontend(&self) -> Result<crate::host_mcp_assets::HostMcpAsset> {
@@ -405,6 +420,7 @@ impl AcpAccountRuntime {
                 retirement_wake: inner.retirement_wake.clone(),
                 issue: Mutex::new(None),
                 retry: tokio::sync::Notify::new(),
+                member_close_changed: tokio::sync::Notify::new(),
             });
             registry
                 .slots
@@ -545,7 +561,7 @@ async fn supervise(
                 biased;
                 () = account.cancel.cancelled() => {
                     inner.connection_state(&account, AcpConnectionState::Stopping);
-                    protocol.cancel();
+                    account.close_members();
                     break sdk.await;
                 }
                 result = protocol.initialized(), if !initialized => {
@@ -568,7 +584,7 @@ async fn supervise(
                     // Root exit is observable even when descendants keep stdio open. Reclaim
                     // below remains the authority for process wait / cleanup errors.
                     inner.connection_state(&account, AcpConnectionState::Stopping);
-                    account.signal_cancel();
+                    account.close_members();
                     break sdk.await;
                 }
             }
@@ -608,22 +624,11 @@ async fn supervise(
                     Some("ACP SDK task join failed".into());
             }
         }
-        account.signal_cancel();
-        let members = account
-            .members
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let close_results =
-            futures::future::join_all(members.iter().map(|member| member.close())).await;
-        if close_results.iter().any(|result| !result.local_complete) {
-            *account.issue.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some("ACP session cleanup remains pending".into());
-        }
     } else {
         publish.send_replace(Some(Err(closed_failure())));
     }
-    account.signal_cancel();
+    // Local cleanup and account process reclaim have independent owners.
+    account.close_members();
     loop {
         match worker.reclaim().await {
             Reclaim::Stopped => break,
@@ -653,6 +658,7 @@ async fn supervise(
             }
         }
     }
+    let mut retry_failed = false;
     loop {
         let members = account
             .members
@@ -660,35 +666,40 @@ async fn supervise(
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let results = futures::future::join_all(members.iter().map(|member| async {
-            let association_error = member.settle_association(&inner.events).await.err();
-            let closed = member.close().await;
-            (association_error, closed.local_complete)
+            if retry_failed {
+                member.close().await
+            } else {
+                member.observe_started_close().await
+            }
         }))
         .await;
-        let mut pending = false;
-        for (association_error, local_complete) in results {
-            if let Some(error) = association_error {
-                *account.issue.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(error.to_string());
-                pending = true;
-            }
-            pending |= !local_complete;
-        }
-        if !pending {
+        if results.iter().all(|outcome| outcome.local_complete()) {
             break;
         }
+        let retryable = results
+            .iter()
+            .filter_map(|outcome| outcome.require_complete().err())
+            .any(|failure| {
+                failure
+                    .acp_close_error()
+                    .is_some_and(|error| error.retryable)
+            });
         inner.connection_state(
             &account,
             AcpConnectionState::Blocked {
                 failure: AcpFailure {
                     code: AcpAuthFailureCode::Cleanup,
                     stage: AcpAuthStage::Cleanup,
-                    retryable: true,
+                    retryable,
                 }
                 .failure(),
             },
         );
-        account.retry.notified().await;
+        retry_failed = tokio::select! {
+            biased;
+            () = account.member_close_changed.notified() => false,
+            () = account.retry.notified() => true,
+        };
     }
     account
         .members

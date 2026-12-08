@@ -95,8 +95,11 @@ impl StudioThreadFactory {
         );
         // Slot first: a cancellation between here and the handshake still leaves the member's
         // close path with the owner it must shut down.
-        resources.attach_mcp_owner(self.clone(), &owner);
-        self.publish_mcp_owner(&owner, resources.mcp_slot(), settings_revision);
+        resources
+            .attach_mcp_owner(self.clone(), || {
+                self.publish_mcp_owner(&owner, resources.mcp_slot(), settings_revision);
+            })
+            .map_err(|error| resource_error("attach ACP member MCP owner", error))?;
         let changes = owner.catalog_changes();
         let lease = owner
             .prepare_required(
@@ -106,38 +109,9 @@ impl StudioThreadFactory {
                 request.cancellation,
             )
             .await;
-        let lease = match lease {
-            Ok(lease) => lease,
-            Err(setup) => {
-                // A `required` server that could not be prepared blocks the open. The slot is
-                // released only when the owner really closed: a failed close keeps the owner in
-                // `resources.mcp_slot()`, so this member's close/retry path still owns the last
-                // cleanup responsibility for its worker and stdio children.
-                let cleanup = self.close_mcp_owner(&owner).await;
-                return match cleanup {
-                    Ok(()) => {
-                        resources.mcp_slot().remove(&owner);
-                        Err(setup)
-                    }
-                    Err(cleanup) => {
-                        tracing::error!(
-                            thread_id = request.thread_id,
-                            %cleanup,
-                            "ACP member MCP close failed after a required handshake failure; the \
-                             slot keeps the cleanup responsibility"
-                        );
-                        Err(ThreadAssemblyError::Cleanup {
-                            id: request.thread_id.into(),
-                            setup: Box::new(setup),
-                            cleanup: Box::new(resource_error(
-                                "close failed ACP member MCP",
-                                cleanup,
-                            )),
-                        })
-                    }
-                };
-            }
-        };
+        // Once attached, the member coordinator owns cleanup even on a required
+        // handshake failure. Preparation must not start a competing MCP close.
+        let lease = lease?;
         self.ensure_mcp_authorization(&owner, &resolved.authorization)
             .map_err(|error| resource_error("check ACP member MCP authorization", error))?;
         tools.attach_mcp(self.clone(), owner, lease, changes);

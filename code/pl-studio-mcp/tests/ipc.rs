@@ -286,3 +286,34 @@ async fn token_cancel_future_drop_and_owner_close_end_pending_observation() {
     assert_eq!(backend.0.calls.load(Ordering::SeqCst), 3);
     assert_eq!(backend.0.active.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn endpoint_close_retries_the_original_unix_lease_after_filesystem_failure() {
+    let mut server = IpcServer::bind(Backend::default(), CancellationToken::new())
+        .await
+        .unwrap();
+    let socket = std::path::PathBuf::from(server.endpoint());
+    let parent = socket.parent().unwrap();
+    let parked = parent.with_extension("held");
+    // Fail remove_dir_all even as root, without waiting on Unix permission enforcement.
+    // The real socket stays in its original directory inode until the path is restored.
+    std::fs::rename(parent, &parked).unwrap();
+    std::fs::write(parent, b"temporarily not a directory").unwrap();
+    let first = server.close().await;
+    let preserved = parked.join(socket.file_name().unwrap()).exists();
+    std::fs::remove_file(parent).unwrap();
+    std::fs::rename(parked, parent).unwrap();
+    let retained = socket.exists();
+    server.close().await.unwrap();
+    let first = first.unwrap_err();
+    assert!(first.driver().is_none());
+    assert_eq!(
+        first.endpoint().unwrap().kind(),
+        std::io::ErrorKind::NotADirectory
+    );
+    assert!(preserved && retained);
+    assert!(
+        !parent.exists(),
+        "the original endpoint lease was not cleaned"
+    );
+}

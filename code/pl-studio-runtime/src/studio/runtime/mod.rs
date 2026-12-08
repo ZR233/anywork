@@ -344,9 +344,21 @@ struct ProjectActivation {
 }
 
 impl StudioRuntime {
-    /// Opens a native latest-value statistics feed from this runtime's existing statistics owner.
-    pub fn open_statistics_feed(&self) -> pl_studio_statistics::StatisticsFeed {
-        self.statistics.subscribe_global()
+    /// Refreshes committed performance materials and opens the native statistics feed.
+    pub async fn open_statistics_feed(&self) -> pl_studio_statistics::StatisticsFeed {
+        self.statistics.subscribe_global().await
+    }
+
+    /// Upgrades a connector-owned Current through the shared explicit maintenance boundary.
+    pub(crate) async fn prepare_connector_current(
+        &self,
+        thread_id: &str,
+        directory: std::path::PathBuf,
+    ) -> Result<()> {
+        self.store
+            .thread_persistence()
+            .upgrade_current_for_recovery(thread_id, directory)
+            .await
     }
 
     /// 打开 `statistics.token_speed.v1` 的 owner-backed latest 观察（key = `AgentKey`）。

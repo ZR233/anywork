@@ -21,13 +21,19 @@ pub(super) struct Identity {
 }
 
 impl Identity {
-    pub fn new(report: &Report) -> Self {
+    pub fn from_fact(fact: &TurnReportFact) -> Self {
         Self {
-            child_id: report.child_id.clone(),
-            turn_id: report.turn_id.clone(),
-            input_id: report.input_id.clone(),
-            commit_sequence: report.commit_sequence,
+            child_id: fact.child_id.clone(),
+            turn_id: fact.turn_id.clone(),
+            input_id: fact.input_id.clone(),
+            commit_sequence: fact.commit_sequence,
         }
+    }
+
+    pub fn matches_report(&self, report: &Report) -> bool {
+        self.child_id == report.child_id
+            && self.turn_id == report.turn_id
+            && self.input_id == report.input_id
     }
 }
 
@@ -182,7 +188,11 @@ pub(super) fn review_report(
             .review
             .as_ref()
             .context("review terminal lacks structured projection")?;
-        review.require_binding(&report, target)?;
+        review.require_valid(&report)?;
+        require(
+            review.target_agent_id.as_deref() == Some(target.agent_id.as_str()),
+            "review targeted another executor",
+        )?;
         require(
             report.last_tool.is_none(),
             "review last_tool leaked into compact projection",
@@ -295,19 +305,29 @@ fn normal(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
         "normal",
         true,
     )?;
+    let initial_fact =
+        flow.parent_report_fact("rf-initial-fact", &executor.agent_id, &initial.turn_id)?;
     let report = review_report(flow, "rf-review", &reviewer, &executor)?;
+    let report_fact =
+        flow.parent_report_fact("rf-review-fact", &reviewer.agent_id, &report.turn_id)?;
     let review = report.review.as_ref().context("missing normal review")?;
-    let baseline = review.require_binding(&report, &executor)?;
+    let review_fact = report_fact
+        .review
+        .as_ref()
+        .context("missing normal review fact")?;
+    let baseline = review_fact.require_binding(&report_fact, &executor)?;
     require(
         baseline.turn_id == initial.turn_id
             && baseline.input_id == initial.input_id
-            && baseline.terminal_sequence == initial.commit_sequence
+            && baseline.terminal_sequence == initial_fact.commit_sequence
             && review.disposition == Disposition::NeedsChanges
             && review.reason.is_none()
             && review.summary == review_child::summary("normal"),
         "normal review lost its original target delivery or typed conclusion",
     )?;
     let repaired = processed(flow, &executor, &initial)?;
+    let repaired_fact =
+        flow.parent_report_fact("rf-repaired-fact", &executor.agent_id, &repaired.turn_id)?;
     let arrival: review_child::Arrival = decode(&repaired.message)?;
     let version = review
         .reviewed_version
@@ -363,7 +383,12 @@ fn normal(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
         "approval reused reviewer context",
     )?;
     let approval = review_report(flow, "rf-approved", &approval_child, &executor)?;
-    let approved = approval.review.as_ref().context("approval missing")?;
+    let approval_fact = flow.parent_report_fact(
+        "rf-approval-fact",
+        &approval_child.agent_id,
+        &approval.turn_id,
+    )?;
+    let approved = approval_fact.review.as_ref().context("approval missing")?;
     require(
         approved.disposition == Disposition::Approved
             && approved.reason.is_none()
@@ -374,7 +399,7 @@ fn normal(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
                 .is_some_and(|baseline| {
                     baseline.turn_id == repaired.turn_id
                         && baseline.input_id == repaired.input_id
-                        && baseline.terminal_sequence == repaired.commit_sequence
+                        && baseline.terminal_sequence == repaired_fact.commit_sequence
                 })
             && approved
                 .target
@@ -389,10 +414,10 @@ fn normal(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
     flow.close("rf-close-approved-reviewer", &approval_child)?;
     let first = FirstEvidence {
         root,
-        executor: Identity::new(&repaired),
-        reviewer: Identity::new(&report),
-        approval: Identity::new(&approval),
-        compact: serde_json::to_string(review).context("encode original compact review")?,
+        executor: Identity::from_fact(&repaired_fact),
+        reviewer: Identity::from_fact(&report_fact),
+        approval: Identity::from_fact(&approval_fact),
+        compact: serde_json::to_string(review_fact).context("encode original compact review")?,
         submission: report.raw.clone(),
         approval_report: approval.raw.clone(),
         executor_report: repaired.raw.clone(),
@@ -413,15 +438,18 @@ fn normal(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
         "review feedback normal compact complete; explicitly request [[delegation:review-feedback:normal-full]] next",
     );
     decision.receipt = Some(
-        json!({"first":first,"deliveryProof":"actual exact target wrapper/hash and new committed executor Turn","executorMessagesExposed":repaired.messages.len(),"executorInputId":repaired.input_id,"compactLeakCount":0,"targetInputHistory":"not a public inbox ledger"}),
+        json!({"first":first,"deliveryProof":"actual exact target wrapper/hash and new committed executor Turn","executorMessagesExposed":repaired_fact.messages.len(),"executorInputId":repaired.input_id,"compactLeakCount":0,"targetInputHistory":"not a public inbox ledger"}),
     );
     Ok(decision)
 }
 
 fn processed(flow: &Flow<'_>, child: &Spawn, initial: &Report) -> Progress<Report> {
-    if let Some(report) = flow.request.reports()?.into_iter().find(|report| {
-        report.child_id == child.agent_id && report.commit_sequence > initial.commit_sequence
-    }) {
+    if let Some(report) = flow
+        .request
+        .reports()?
+        .into_iter()
+        .find(|report| report.child_id == child.agent_id && report.ordinal > initial.ordinal)
+    {
         report.completed()?;
         require(
             report.turn_id != initial.turn_id && report.review.is_none(),
@@ -446,13 +474,26 @@ fn no_wake(flow: &Flow<'_>, environment: &Environment, case: &str) -> Progress<D
         case,
         case != "omitted",
     )?;
+    let initial_fact = flow.parent_report_fact(
+        "rf-no-wake-initial-fact",
+        &executor.agent_id,
+        &initial.turn_id,
+    )?;
     let report = review_report(flow, "rf-review", &reviewer, &executor)?;
-    let review = report.review.as_ref().context("no-wake review missing")?;
-    let baseline = review.require_binding(&report, &executor)?;
+    let review_fact = flow.parent_report_fact(
+        "rf-no-wake-review-fact",
+        &reviewer.agent_id,
+        &report.turn_id,
+    )?;
+    let review = review_fact
+        .review
+        .as_ref()
+        .context("no-wake review missing")?;
+    let baseline = review.require_binding(&review_fact, &executor)?;
     require(
         baseline.turn_id == initial.turn_id
             && baseline.input_id == initial.input_id
-            && baseline.terminal_sequence == initial.commit_sequence,
+            && baseline.terminal_sequence == initial_fact.commit_sequence,
         "no-wake reviewer lost its original target delivery",
     )?;
     require(
@@ -519,7 +560,7 @@ fn no_wake(flow: &Flow<'_>, environment: &Environment, case: &str) -> Progress<D
         &format!("review feedback {case} complete"),
     );
     decision.receipt = Some(
-        json!({"executor":Identity::new(&initial),"reviewer":Identity::new(&report),"review":review,"targetProviderRequestsBeforeAndAfter":target_requests,"childRequests":child_counts(environment)?}),
+        json!({"executor":Identity::from_fact(&initial_fact),"reviewer":Identity::from_fact(&review_fact),"review":review,"targetProviderRequestsBeforeAndAfter":target_requests,"childRequests":child_counts(environment)?}),
     );
     Ok(decision)
 }
@@ -617,14 +658,14 @@ fn full(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
         .request
         .reports()?
         .into_iter()
-        .find(|report| Identity::new(report) == first.reviewer)
+        .find(|report| first.reviewer.matches_report(report))
         .context("original reviewer report missing")?;
     let expected = review_child::body("normal");
     // Before the explicit public read is issued, the parent must be leak-free.
     // A committed tool ACK proves issuance, not a complete page: Flow::read
     // below still requires the exact successful terminal result and arguments.
     let first_id = format!("{}-rf-full-0", flow.prefix);
-    let first_arguments = json!({"target":reviewer.agent_id,"order":"descending","detail":"full","limit":50,"cursor":null});
+    let first_arguments = json!({"target":reviewer.agent_id,"order":"descending","includeWork":true,"turnId":report.turn_id,"limit":50,"cursor":null});
     if flow
         .request
         .tool_call_output(&first_id, "read_agent_session", &first_arguments)?
@@ -634,37 +675,51 @@ fn full(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
     }
     let mut cursor = None;
     let mut through = None;
-    let mut ordinal = None;
+    let mut previous_seq = None;
     let mut found_body = false;
     let mut found_commentary = false;
     for index in 0..4 {
-        let page: SavedPage = flow.read(&format!("rf-full-{index}"), "read_agent_session", json!({"target":reviewer.agent_id,"order":"descending","detail":"full","limit":50,"cursor":cursor}))?;
+        let page: SavedPage = flow.read(
+            &format!("rf-full-{index}"),
+            "read_agent_session",
+            json!({"target":reviewer.agent_id,"order":"descending","includeWork":true,"turnId":report.turn_id,"limit":50,"cursor":cursor}),
+        )?;
         require(
             page.agent_id == reviewer.agent_id
                 && page.path == [first.root.clone(), reviewer.agent_id.clone()]
-                && page.through_sequence > 0
-                && through.is_none_or(|value| value == page.through_sequence)
+                && page.history_through_seq > 0
+                && through.is_none_or(|value| value == page.history_through_seq)
                 && matches!(page.order, SavedOrder::Descending)
-                && matches!(page.detail, SavedDetail::Full)
+                && page.include_work
+                && !page.include_hidden
                 && page.items.len() <= 50
                 && page.has_more == page.next_cursor.is_some(),
             "public full history lost target/path/watermark/pagination",
         )?;
-        through = Some(page.through_sequence);
+        through = Some(page.history_through_seq);
         for item in page.items {
             require(
-                item.thread_id == reviewer.agent_id
-                    && ordinal.is_none_or(|value| item.ordinal < value),
-                "full history page is unordered or foreign",
+                previous_seq.is_none_or(|value| item.seq < value),
+                "full history page is unordered",
             )?;
-            ordinal = Some(item.ordinal);
-            if item.turn_id == report.turn_id
-                && let SavedItemState::Text { data } = item.state
+            previous_seq = Some(item.seq);
+            if item.turn_id.as_deref() == Some(report.turn_id.as_str())
+                && item.kind == "text_completed"
             {
-                match data.channel {
-                    SavedTextChannel::Final if data.text == expected => found_body = true,
-                    SavedTextChannel::Commentary
-                        if data.text == review_child::commentary("normal") =>
+                let text = if item.truncated == Some(true) {
+                    flow.read_body_full(
+                        &format!("rf-full-body-{}", item.seq),
+                        &reviewer.agent_id,
+                        &item.event_id,
+                        item.body_key.as_deref().unwrap_or("text"),
+                    )?
+                } else {
+                    item.text.unwrap_or_default()
+                };
+                match item.channel {
+                    Some(SavedTextChannel::Final) if text == expected => found_body = true,
+                    Some(SavedTextChannel::Commentary)
+                        if text == review_child::commentary("normal") =>
                     {
                         found_commentary = true
                     }
@@ -698,21 +753,28 @@ fn reopen(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
     let reports = flow.request.reports()?;
     let review = reports
         .iter()
-        .find(|report| Identity::new(report) == first.reviewer)
+        .find(|report| first.reviewer.matches_report(report))
         .context("reopened root lost original parent review report identity")?;
     let executor = reports
         .iter()
-        .find(|report| Identity::new(report) == first.executor)
+        .find(|report| first.executor.matches_report(report))
         .context("reopened root lost processed executor Turn")?;
+    let review_fact =
+        flow.parent_report_fact("rf-reopen-review-fact", &review.child_id, &review.turn_id)?;
     require(
-        serde_json::to_string(review.review.as_ref().context("reopened review missing")?)
-            .context("encode reopened review")?
+        serde_json::to_string(
+            review_fact
+                .review
+                .as_ref()
+                .context("reopened review missing")?,
+        )
+        .context("encode reopened review")?
             == first.compact,
         "reopened compact submitted conclusion changed",
     )?;
     let approval = reports
         .iter()
-        .find(|report| Identity::new(report) == first.approval)
+        .find(|report| first.approval.matches_report(report))
         .context("reopened root lost fresh approval report")?;
     for report in [review, executor, approval] {
         report.completed()?;
@@ -759,10 +821,7 @@ fn reopen(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
     require(
         reports
             .iter()
-            .filter(|report| {
-                report.child_id == child.agent_id
-                    && report.commit_sequence > executor.commit_sequence
-            })
+            .filter(|report| report.child_id == child.agent_id && report.ordinal > executor.ordinal)
             .count()
             == 0,
         "normal reopen added another target Turn",

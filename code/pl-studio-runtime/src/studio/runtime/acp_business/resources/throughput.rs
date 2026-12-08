@@ -40,11 +40,11 @@ impl AcpResources {
             return;
         };
         let (requests, pending) = mpsc::channel::<MeasurementRequest>(MEASUREMENT_QUEUE);
+        let mut owned = self.owned.lock().await;
         if !statistics.retain_measurement_queue(requests) {
             return;
         }
         let cancellation = self.cancellation.clone();
-        let mut owned = self.owned.lock().await;
         debug_assert!(
             owned.measurement_join.is_none(),
             "the measurement worker belongs to one preparation"
@@ -203,6 +203,11 @@ mod tests {
             window.text.space_joined_text = Some(fixture::fingerprint(&joined));
         }
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
+        // Establish the empty baseline without starting the periodic observer.
+        let feed = harness.service.subscribe_global().await;
+        let baseline = feed.next().await?.expect("initial statistics baseline");
+        assert_eq!(baseline.history_count, 0);
+        feed.close().await?;
         harness.observe(completed(
             1,
             PromptOutcome::Succeeded,
@@ -294,10 +299,17 @@ mod tests {
         assert_eq!(row.timing.ttft_millis, None);
         assert_eq!(row.call_count, Some(3));
 
-        let global = harness.service.global();
-        global.initialize_projection().await;
-        let snapshot = global.snapshot().await;
-        let [sample] = snapshot.history.as_slice() else {
+        // Settings opens a new feed and only reads the baseline. The measurement
+        // is committed, but the periodic observer has not refreshed the projection.
+        let feed = harness.service.subscribe_global().await;
+        let baseline = feed.next().await?.expect("updated statistics baseline");
+        let scope = feed.open_scope(
+            &baseline.owner_epoch,
+            &baseline.feed_id,
+            baseline.delivery_sequence,
+        )?;
+        let page = scope.read_history(0, 10)?;
+        let [sample] = page.items.as_slice() else {
             panic!("expected the upgraded prompt exactly once in global history");
         };
         let wire = serde_json::to_value(sample)?;
@@ -308,6 +320,9 @@ mod tests {
         assert_eq!(wire["callCount"], 3);
         assert_eq!(wire["usage"], serde_json::to_value(row.usage)?);
         assert!(sample.model_id.is_none() && sample.reported_model.is_none());
+        feed.acknowledge(baseline.delivery_sequence)?;
+        scope.close().await?;
+        feed.close().await?;
 
         // 下一轮没有可验证的档案窗口，只标测量缺口、保留估算。
         harness.observe(completed(

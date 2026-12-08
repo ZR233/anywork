@@ -130,27 +130,21 @@ final class AgyRemoteWorkspace {
         '$marker-child plus a newline. Wait and read the original success. '
         'Reply with $marker-child. Do not delegate.';
     return '$_boundaries'
-        'Discover list_agent_profiles, spawn_agent, wait_agent and close_agent. '
+        'Discover list_agent_profiles, spawn_agent, and close_agent. '
         'Use the ACP profile $childProfile, with no Native modelSelection. '
-        'Submit one Program with key $marker-child and this Lua.\n'
+        'Submit one Program with key $marker-child to list profiles and spawn the child:\n'
         '```lua\n'
         '--! timeout_ms=180000\n'
         'tools.list_agent_profiles({})\n'
         'local child = tools.spawn_agent({profileId=[=[$childProfile]=], '
         'taskSummary="Verify remote child Program", message=[=[$child]=]})\n'
         'assert(child.messageAccepted)\n'
-        'local report = tools.wait_agent({target=child.agentId, timeoutMs=120000})\n'
-        'assert(report.target == child.agentId and report.cursor and not report.gap)\n'
-        'assert(#report.reports == 1)\n'
-        'local completed = report.reports[1]\n'
-        'assert(completed.generation and completed.run and completed.completionSequence)\n'
-        'local close = tools.close_agent({target=child.agentId})\n'
-        'assert(close.target == child.agentId and #close.agents == 1)\n'
-        'assert(close.agents[1].agentId == child.agentId and '
-        'close.agents[1].executionClosed)\n'
-        'return "$marker-child-closed"\n'
+        'return {agentId=child.agentId}\n'
         '```\n'
-        'Read the successful Program result, then reply with $marker.';
+        'Then use anywork_wait (passing the returned cursor) until both the spawn Program and the '
+        'direct child agent terminal report arrive. Next submit one Program to call '
+        'tools.close_agent({target=child.agentId}) and assert close.agents[1].executionClosed. '
+        'Read the close Program result, then reply with $marker.';
   }
 
   String promptC(String marker) =>

@@ -138,6 +138,8 @@ impl StudioThreadTools {
         registrations.push(resources.program);
         registrations.push(crate::agent_host::tools::discovery()?);
         registrations.push(pl_tool::task_control::register()?);
+        registrations.push(pl_tool::end_turn::register()?);
+        registrations.push(pl_tool::wait::register()?);
         crate::agent_host::tools::session_notes(&mut registrations)?;
         Ok(Self {
             execution_facts,
@@ -463,7 +465,7 @@ mod tests {
                 .iter()
                 .map(|tool| tool.tool_id.as_str())
                 .collect::<Vec<_>>(),
-            ["discover_tools", "run_code", "task"]
+            ["discover_tools", "end_turn", "run_code", "task", "wait"]
         );
         let call = ModelToolCall {
             call_id: id.into(),
@@ -847,6 +849,8 @@ mod tests {
                 pl_tool::lua::LuaTool::new().registration()?,
                 crate::agent_host::tools::discovery()?,
                 pl_tool::task_control::register()?,
+                pl_tool::end_turn::register()?,
+                pl_tool::wait::register()?,
             ])
             .await?;
         let exercise = async {

@@ -271,6 +271,8 @@ mod tests {
                                     pl_tool::lua::LuaTool::new().registration()?,
                                     crate::agent_host::tools::discovery()?,
                                     pl_tool::task_control::register()?,
+                                    pl_tool::end_turn::register()?,
+                                    pl_tool::wait::register()?,
                                 ],
                             ),
                             facts: vec![],
@@ -299,7 +301,10 @@ mod tests {
                 .map(|tool| tool["name"].as_str().expect("control name"))
                 .collect();
             tools.sort_unstable();
-            assert_eq!(tools, ["discover_tools", "run_code", "task"]);
+            assert_eq!(
+                tools,
+                ["discover_tools", "end_turn", "run_code", "task", "wait"]
+            );
         }
         assert!(session_dir.join("current.json").is_file());
         assert!(session_dir.join("history.sqlite").is_file());

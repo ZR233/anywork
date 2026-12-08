@@ -628,9 +628,48 @@ impl HistoryChannel {
         }
     }
 
-    /// An isolated owner's preserving close may retry the original writer's latched fault.
-    /// Wait for that attempt's real result, even if its old error is still published.
+    pub(crate) fn can_retry_close(&self) -> bool {
+        let progress = self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !progress.isolated_projection_failed && !progress.stopped
+    }
+
     pub(crate) async fn drain_isolated_for_close(&self, id: &str) -> Result<()> {
+        tokio::time::timeout(NO_PROGRESS_WINDOW, self.drain_isolated(id))
+            .await
+            .with_context(|| {
+                format!("Thread {id} history close did not settle its pending facts")
+            })?
+    }
+
+    /// Close the original ACP History owner. Delete may supersede an in-flight
+    /// durability wait, but never cancels the actual writer join.
+    pub(crate) async fn close_isolated(
+        &self,
+        id: &str,
+        delete: &tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        tokio::select! {
+            biased;
+            () = delete.cancelled() => {}
+            drained = self.drain_isolated(id) => {
+                if !delete.is_cancelled() {
+                    drained?;
+                }
+            }
+        }
+        self.stop_and_join_with_purpose(
+            crate::thread_assembler::ClosePurpose::Preserve,
+            Some(delete),
+        )
+        .await
+    }
+
+    /// A persistent closer waits for a durable fence or a confirmed writer fault;
+    /// observing the close with a deadline must not interrupt this drain.
+    async fn drain_isolated(&self, id: &str) -> Result<()> {
         let mut updates = self.subscribe();
         let initial = updates.borrow_and_update().clone();
         self.request_flush(initial.admitted_sequence);
@@ -640,34 +679,27 @@ impl HistoryChannel {
         } else {
             None
         };
-        let drained = async {
-            loop {
-                {
-                    let status = updates.borrow_and_update();
-                    if let Some(error) = &status.error {
-                        ensure!(
-                            !status.isolated_projection_failed
-                                && retry_generation == Some(status.fault_generation),
-                            "Thread {id} history close failed: {error}"
-                        );
-                    } else if status.committed_sequence >= initial.admitted_sequence {
-                        return Ok(());
-                    }
-                }
-                tokio::select! {
-                    biased;
-                    changed = updates.changed() => changed.context("Thread history progress channel closed")?,
-                    () = self.stopping.cancelled() => anyhow::bail!(
-                        "Thread {id} history stopped before the preserving close drained its facts"
-                    ),
+        loop {
+            {
+                let status = updates.borrow_and_update();
+                if let Some(error) = &status.error {
+                    ensure!(
+                        !status.isolated_projection_failed
+                            && retry_generation == Some(status.fault_generation),
+                        "Thread {id} history close failed: {error}"
+                    );
+                } else if status.committed_sequence >= initial.admitted_sequence {
+                    return Ok(());
                 }
             }
-        };
-        tokio::time::timeout(NO_PROGRESS_WINDOW, drained)
-            .await
-            .with_context(|| {
-                format!("Thread {id} history close did not settle its pending facts")
-            })?
+            tokio::select! {
+                biased;
+                changed = updates.changed() => changed.context("Thread history progress channel closed")?,
+                () = self.stopping.cancelled() => anyhow::bail!(
+                    "Thread {id} history stopped before the preserving close drained its facts"
+                ),
+            }
+        }
     }
 
     pub(super) fn request_flush(&self, sequence: u64) {
@@ -1155,12 +1187,12 @@ impl HistoryChannel {
     /// Called only after the producer stopped and the observation's handoff became durable.
     /// Cancelling the waiter leaves the workers in this owner for a subsequent join.
     pub(crate) async fn stop_and_join(&self) -> Result<()> {
-        self.stop_and_join_with_purpose(crate::thread_assembler::ClosePurpose::Preserve)
+        self.stop_and_join_with_purpose(crate::thread_assembler::ClosePurpose::Preserve, None)
             .await
     }
 
     pub(crate) async fn stop_and_join_for_deletion(&self) -> Result<()> {
-        self.stop_and_join_with_purpose(crate::thread_assembler::ClosePurpose::Delete)
+        self.stop_and_join_with_purpose(crate::thread_assembler::ClosePurpose::Delete, None)
             .await
     }
 
@@ -1171,21 +1203,28 @@ impl HistoryChannel {
     async fn stop_and_join_with_purpose(
         &self,
         purpose: crate::thread_assembler::ClosePurpose,
+        upgrade: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<()> {
+        use crate::thread_assembler::ClosePurpose;
+        let delete_requested = || {
+            purpose == ClosePurpose::Delete
+                || upgrade.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+        };
         let mut workers = self.workers.lock().await;
-        {
+        let deleting = {
             let mut progress = self
                 .progress
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let deleting = progress.deleting || delete_requested();
             ensure!(
-                purpose == crate::thread_assembler::ClosePurpose::Delete
-                    || (progress.effects.is_empty() && progress.error.is_none()),
+                deleting || (progress.effects.is_empty() && progress.error.is_none()),
                 "cannot stop a history writer with undurable facts"
             );
             progress.stopped = true;
-            progress.deleting = purpose == crate::thread_assembler::ClosePurpose::Delete;
-        }
+            progress.deleting = deleting;
+            deleting
+        };
         self.stopping.cancel();
         self.changed.notify_waiters();
         while let Some(worker) = workers.last_mut() {
@@ -1206,12 +1245,14 @@ impl HistoryChannel {
         if let Some(error) = failure {
             return Err(error).context("history worker failed while stopping");
         }
-        if purpose == crate::thread_assembler::ClosePurpose::Delete {
+        let deleting = deleting || delete_requested();
+        if deleting {
             let (released, discarded) = {
                 let mut progress = self
                     .progress
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                progress.deleting = true;
                 let released = progress
                     .effect_bytes
                     .saturating_add(progress.queue_metadata_bytes)
@@ -1243,7 +1284,7 @@ impl HistoryChannel {
             self.deletion_joined.store(true, Ordering::Release);
         }
         ensure!(
-            purpose == crate::thread_assembler::ClosePurpose::Delete || self.is_clean(),
+            deleting || self.is_clean(),
             "history writer stopped with undurable facts"
         );
         Ok(())

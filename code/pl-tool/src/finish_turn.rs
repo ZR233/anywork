@@ -191,6 +191,7 @@ impl pl_agent_tool::Tool for FinishTurnTool {
             review: report.review,
         };
         let details = serde_json::to_value(&saved).map_err(ToolError::new)?;
-        Ok(report_output(saved.message)?.with_details(serde_json::json!({"finishTurn": details})))
+        Ok(report_output("Turn report submitted.".into())?
+            .with_details(serde_json::json!({"finishTurn": details})))
     }
 }

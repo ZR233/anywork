@@ -1,430 +1,827 @@
-//! Join the original ACP member's resources under its shared cleanup budget.
+//! A member owns its cleanup; callers own only their observation windows.
 
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering;
 
-use super::{AcpCloseOutcome, AcpResources, HostMcp, Owned};
-use crate::thread_assembler::ClosePurpose;
+use futures::FutureExt;
+use tokio::sync::watch;
+use tokio::task::{JoinError, JoinHandle};
+use tokio::time::{Duration, Instant};
+
+use super::{AcpCloseOutcome, AcpResources, HostMcp};
+use crate::studio::runtime::acp_host_mcp::{HostProgram, HostTransport};
+use crate::thread_assembler::{ClosePurpose, ThreadAssemblyError};
+use crate::{StudioError, StudioErrorCode as Kind};
+
+#[derive(Debug, Clone)]
+pub(super) enum CloseStatus {
+    Complete,
+    InProgress,
+    Failed(Failure),
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Failure {
+    stage: &'static str,
+    kind: Kind,
+    recoverable: bool,
+    detail: &'static str,
+}
+
+impl Failure {
+    fn new(stage: &'static str, kind: Kind, recoverable: bool, detail: &'static str) -> Self {
+        Self {
+            stage,
+            kind,
+            recoverable,
+            detail,
+        }
+    }
+
+    fn operation(
+        stage: &'static str,
+        kind: Kind,
+        recoverable: bool,
+        detail: &'static str,
+        error: &anyhow::Error,
+    ) -> Self {
+        // Join failures cannot be fixed by calling an operation on an empty/terminal owner.
+        for cause in error.chain() {
+            if let Some(join) = cause.downcast_ref::<JoinError>() {
+                return Self::join(stage, join);
+            }
+            if let Some(join) = cause.downcast_ref::<std::sync::Arc<JoinError>>() {
+                return Self::join(stage, join);
+            }
+        }
+        use any_agent::thread::ThreadError;
+        let kind = match error.downcast_ref::<ThreadError>() {
+            Some(ThreadError::Storage(_) | ThreadError::StoragePressure) => Kind::Storage,
+            _ => kind,
+        };
+        let recoverable = recoverable
+            && !matches!(
+                error.downcast_ref::<ThreadError>(),
+                Some(ThreadError::Closed | ThreadError::InvalidDriver)
+            );
+        Self::new(stage, kind, recoverable, detail)
+    }
+
+    fn join(stage: &'static str, error: &JoinError) -> Self {
+        if error.is_panic() {
+            Self::new(stage, Kind::Internal, false, "cleanup worker panicked")
+        } else {
+            Self::new(
+                stage,
+                Kind::Unavailable,
+                false,
+                "cleanup worker was cancelled before joining",
+            )
+        }
+    }
+
+    fn studio_error(&self) -> StudioError {
+        StudioError::new(
+            self.kind,
+            format!("ACP member close failed at {}: {}", self.stage, self.detail),
+            self.recoverable,
+        )
+        .with_details(serde_json::json!({ "stage": self.stage }))
+    }
+}
+
+impl AcpCloseOutcome {
+    pub(crate) fn local_complete(&self) -> bool {
+        matches!(self.status, CloseStatus::Complete)
+    }
+
+    pub(crate) fn require_complete(&self) -> Result<(), ThreadAssemblyError> {
+        match &self.status {
+            CloseStatus::Complete => Ok(()),
+            CloseStatus::InProgress => Err(ThreadAssemblyError::AcpClose(StudioError::new(
+                Kind::Busy,
+                "ACP member is still closing",
+                true,
+            ))),
+            CloseStatus::Failed(failure) => {
+                Err(ThreadAssemblyError::AcpClose(failure.studio_error()))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Stage {
+    Pending,
+    NotApplicable,
+    Running,
+    Complete,
+    Failed(Failure),
+}
+
+enum Run {
+    Idle,
+    Running(watch::Receiver<Option<AcpCloseOutcome>>),
+    PausedFailed(AcpCloseOutcome),
+    Failed(AcpCloseOutcome),
+    Complete(AcpCloseOutcome),
+}
+
+pub(super) struct CloseMachine {
+    run: Run,
+    stages: BTreeMap<&'static str, Stage>,
+    started: Option<Instant>,
+}
+
+impl Default for CloseMachine {
+    fn default() -> Self {
+        Self {
+            run: Run::Idle,
+            stages: [
+                "association",
+                "driver",
+                "measurement",
+                "activity",
+                "title",
+                "resultDelivery",
+                "finalResultDelivery",
+                "statistics",
+                "hostTransport",
+                "interactionWakeup",
+                "workflow",
+                "installer",
+                "program",
+                "history",
+                "programResources",
+                "workspace",
+                "hostTools",
+                "upstreamMcp",
+            ]
+            .into_iter()
+            .map(|name| (name, Stage::Pending))
+            .collect(),
+            started: None,
+        }
+    }
+}
 
 impl AcpResources {
-    /// The join is borrowed in place throughout every await. Cancelling a waiter
-    /// cannot take it from this owner; Pending keeps worker and usage for retry.
-    pub(crate) async fn close(&self) -> AcpCloseOutcome {
+    pub(crate) const CLOSE_OBSERVATION: Duration = Duration::from_secs(5);
+
+    pub(super) fn lock_close(&self) -> std::sync::MutexGuard<'_, CloseMachine> {
+        self.close_machine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) async fn close(self: &std::sync::Arc<Self>) -> AcpCloseOutcome {
         self.close_with_purpose(ClosePurpose::Preserve).await
     }
 
-    pub(crate) async fn close_with_purpose(&self, purpose: ClosePurpose) -> AcpCloseOutcome {
-        self.cancel();
-        // A replacement releases the member operation gate while waiting for the
-        // SDK. Do not retire storage before its attachment publication settles.
-        let Ok(_publication) =
-            tokio::time::timeout_at(self.cleanup.deadline(), self.composer_publication.lock())
-                .await
-        else {
-            tracing::warn!("ACP Composer publication remains pending during member close");
-            let mut outcome = self.outcome().await;
-            outcome.local_complete = false;
-            outcome
-                .driver_error
-                .get_or_insert_with(|| "ACP Composer publication remains pending".into());
-            return outcome;
+    pub(crate) fn begin_close(self: &std::sync::Arc<Self>, purpose: ClosePurpose) {
+        let _ = self.admit_close(purpose, false);
+    }
+
+    pub(crate) fn request_delete(&self) {
+        let _machine = self.lock_close();
+        self.upgrade_delete();
+        self.cancel_admission();
+    }
+
+    // Called under the close admission lock: fence the Program first, then publish
+    // the monotonic disposition to stages waiting on local persistence.
+    fn upgrade_delete(&self) {
+        if !self.close_delete.is_cancelled() {
+            if let Some(owner) = self.program_owner.get() {
+                owner.prepare_close_for_deletion();
+            }
+            self.close_delete.cancel();
+        }
+    }
+
+    fn close_purpose(&self) -> ClosePurpose {
+        if self.close_delete.is_cancelled() {
+            ClosePurpose::Delete
+        } else {
+            ClosePurpose::Preserve
+        }
+    }
+
+    pub(crate) async fn close_with_purpose(
+        self: &std::sync::Arc<Self>,
+        purpose: ClosePurpose,
+    ) -> AcpCloseOutcome {
+        self.observe_close(purpose, Self::CLOSE_OBSERVATION).await
+    }
+
+    /// A containing Session close or application shutdown owns the observation
+    /// budget. Its member join must never manufacture a second, shorter deadline.
+    pub(crate) async fn join_close(
+        self: &std::sync::Arc<Self>,
+        purpose: ClosePurpose,
+    ) -> AcpCloseOutcome {
+        let mut change = match self.admit_close(purpose, true) {
+            Ok(change) => change,
+            Err(settled) => return settled,
         };
-        let _gate = self.association_gate.lock().await;
-        let mut owned = self.owned.lock().await;
-        self.close_unpublished_and_projections(&mut owned).await;
-        let mut host_mcp = self.host_mcp.lock().await;
-        self.close_host_transport(&mut owned, &mut host_mcp).await;
-        self.join_driver_and_reports(&mut owned).await;
-        // Closes admission only after every producer settled; a pending producer keeps
-        // the execution lease and its facts for the next close.
-        let statistics_complete = self.end_statistics(&mut owned).await;
-        self.join_interaction_wakeup(&mut owned).await;
-        let host_calls_complete = host_mcp.as_ref().is_none_or(HostMcp::protocol_closed);
-        let persistence_complete =
-            host_calls_complete && self.close_workflow_persistence(&mut owned).await;
-        // The catalog installer must be gone before its Program closes: it builds and registers
-        // the whole catalog and holds this member's workspace tools. A pending join keeps the
-        // handle (and with it the close responsibility) for the next attempt and stops the close
-        // here, so nothing below can be reported complete or released early.
-        let installer_complete = match host_mcp.as_mut() {
-            None => true,
-            Some(service) => {
-                match service
-                    .join_catalog_installer(self.cleanup.deadline())
-                    .await
-                {
-                    Ok(()) => true,
-                    Err(error) => {
-                        owned.driver_error.get_or_insert_with(|| error.to_string());
-                        false
-                    }
+        change
+            .wait_for(Option::is_some)
+            .await
+            .expect("the close task publishes before dropping its sender")
+            .as_ref()
+            .expect("settled close outcome")
+            .clone()
+    }
+
+    async fn observe_close(
+        self: &std::sync::Arc<Self>,
+        purpose: ClosePurpose,
+        budget: Duration,
+    ) -> AcpCloseOutcome {
+        let change = match self.admit_close(purpose, true) {
+            Ok(change) => change,
+            Err(settled) => return settled,
+        };
+        self.observe_attempt(change, budget).await
+    }
+
+    pub(crate) async fn observe_started_close(&self) -> AcpCloseOutcome {
+        let change = {
+            let machine = self.lock_close();
+            match &machine.run {
+                Run::Running(change) => change.clone(),
+                Run::Idle => unreachable!("observe only an admitted member close"),
+                Run::Complete(outcome) | Run::PausedFailed(outcome) | Run::Failed(outcome) => {
+                    return outcome.clone();
                 }
             }
         };
-        let program_complete = installer_complete
-            && match host_mcp.as_ref() {
-                None => true,
-                Some(service) => {
-                    match tokio::time::timeout_at(
-                        self.cleanup.deadline(),
-                        service.close_program(purpose),
-                    )
-                    .await
-                    {
-                        Ok(Ok(())) => true,
-                        Ok(Err(error)) => {
-                            owned.driver_error.get_or_insert_with(|| error.to_string());
-                            false
-                        }
-                        Err(_) => {
-                            owned.driver_error.get_or_insert_with(|| {
-                                "ACP Program owner shutdown remains pending".into()
-                            });
-                            false
-                        }
-                    }
+        self.observe_attempt(change, Self::CLOSE_OBSERVATION).await
+    }
+
+    async fn observe_attempt(
+        &self,
+        mut change: watch::Receiver<Option<AcpCloseOutcome>>,
+        budget: Duration,
+    ) -> AcpCloseOutcome {
+        if let Ok(Ok(outcome)) =
+            tokio::time::timeout(budget, change.wait_for(Option::is_some)).await
+        {
+            return outcome.as_ref().expect("settled close outcome").clone();
+        }
+        // Recheck the specific attempt after a deadline race; never attach this waiter
+        // to a later attempt that may already have resumed a known failure.
+        if let Some(outcome) = change.borrow().as_ref() {
+            return outcome.clone();
+        }
+        self.log_unsettled("ACP member close observation expired", false);
+        AcpCloseOutcome {
+            status: CloseStatus::InProgress,
+            exit: None,
+            driver_error: None,
+        }
+    }
+
+    fn admit_close(
+        self: &std::sync::Arc<Self>,
+        purpose: ClosePurpose,
+        retry_failed: bool,
+    ) -> Result<watch::Receiver<Option<AcpCloseOutcome>>, AcpCloseOutcome> {
+        let mut machine = self.lock_close();
+        if purpose == ClosePurpose::Delete {
+            self.upgrade_delete();
+        }
+        match &machine.run {
+            Run::Running(change) => return Ok(change.clone()),
+            Run::Complete(outcome) | Run::Failed(outcome) => return Err(outcome.clone()),
+            Run::PausedFailed(outcome) if !retry_failed => return Err(outcome.clone()),
+            Run::Idle | Run::PausedFailed(_) => {}
+        }
+        self.cancel_admission();
+        machine.started.get_or_insert_with(Instant::now);
+        let (publish, change) = watch::channel(None);
+        machine.run = Run::Running(change.clone());
+        let resources = self.clone();
+        tokio::spawn(async move {
+            let result = AssertUnwindSafe(resources.run_close()).catch_unwind().await;
+            if result.is_err() {
+                resources.lock_close().stages.insert(
+                    "coordinator",
+                    Stage::Failed(Failure::new(
+                        "coordinator",
+                        Kind::Internal,
+                        false,
+                        "member cleanup task panicked",
+                    )),
+                );
+            }
+            resources.finish_close(publish).await;
+        });
+        Ok(change)
+    }
+
+    pub(crate) async fn outcome(&self) -> AcpCloseOutcome {
+        let owned = self.owned.lock().await;
+        match &self.lock_close().run {
+            Run::Complete(outcome) | Run::PausedFailed(outcome) | Run::Failed(outcome) => {
+                outcome.clone()
+            }
+            Run::Idle | Run::Running(_) => AcpCloseOutcome {
+                status: CloseStatus::InProgress,
+                exit: owned.exit.clone(),
+                driver_error: owned.driver_error.clone(),
+            },
+        }
+    }
+
+    async fn finish_close(&self, publish: watch::Sender<Option<AcpCloseOutcome>>) {
+        let (outcome, account) = {
+            let mut owned = self.owned.lock().await;
+            let mut machine = self.lock_close();
+            let failure = machine
+                .stages
+                .values()
+                .filter_map(|stage| match stage {
+                    Stage::Failed(failure) => Some(failure),
+                    _ => None,
+                })
+                // Report a recoverable obligation first so an unrelated terminal
+                // failure cannot strand a still-owned endpoint lease.
+                .max_by_key(|failure| failure.recoverable)
+                .cloned();
+            let status = failure.map_or(CloseStatus::Complete, CloseStatus::Failed);
+            let account = if matches!(status, CloseStatus::Complete) {
+                self.mcp_frontend
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                owned.usage = None;
+                self.obligations.store(false, Ordering::Release);
+                owned.account.take()
+            } else {
+                owned.account.clone()
+            };
+            let outcome = AcpCloseOutcome {
+                status,
+                exit: owned.exit.clone(),
+                driver_error: owned.driver_error.clone(),
+            };
+            machine.run = match &outcome.status {
+                CloseStatus::Complete => Run::Complete(outcome.clone()),
+                CloseStatus::Failed(failure) if failure.recoverable => {
+                    Run::PausedFailed(outcome.clone())
+                }
+                CloseStatus::Failed(_) => Run::Failed(outcome.clone()),
+                CloseStatus::InProgress => {
+                    unreachable!("a worker publishes only a settled attempt")
                 }
             };
-        if program_complete {
-            self.start_workspace_close(&owned).await;
+            publish.send_replace(Some(outcome.clone()));
+            (outcome, account)
+        };
+        if !outcome.local_complete() {
+            self.log_unsettled("ACP member close stage failed", true);
         }
-        let workspace_complete = program_complete && self.join_workspace_close(&mut owned).await;
-        // The member's own MCP owner joins on the same budget. A pending join keeps the owner,
-        // its usage lease and its SSH/account references for the next attempt.
-        let mcp_complete = self.join_mcp_close(&mut owned).await;
-        if workspace_complete && host_calls_complete {
-            self.close_host_tools(&mut owned, &mut host_mcp).await;
+        if let Some(account) = account {
+            if outcome.local_complete() {
+                account.notify_member_closed();
+            } else {
+                account.notify_member_close_changed();
+            }
         }
-        let local_complete = owned.join.is_none()
-            && owned.association.is_none()
-            && owned.activity_join.is_none()
-            && owned.title_join.is_none()
-            && owned.report_join.is_none()
-            && owned.measurement_join.is_none()
-            && statistics_complete
-            && persistence_complete
-            && host_mcp.is_none()
-            && workspace_complete
-            && mcp_complete;
-        if !local_complete {
-            tracing::warn!(
-                driver_pending = owned.join.is_some(),
-                association_pending = owned.association.is_some(),
-                projection_pending = owned.activity_join.is_some()
-                    || owned.title_join.is_some()
-                    || owned.report_join.is_some()
-                    || owned.measurement_join.is_some(),
-                statistics_complete,
-                persistence_complete,
-                host_transport_complete = host_calls_complete,
-                host_tools_retained = host_mcp.is_some(),
-                installer_complete,
-                program_complete,
-                workspace_complete,
-                mcp_complete,
-                "ACP member retained resources after its close attempt"
-            );
+    }
+
+    fn log_unsettled(&self, message: &'static str, failed: bool) {
+        let machine = self.lock_close();
+        let elapsed = machine
+            .started
+            .map_or(0, |started| started.elapsed().as_millis() as u64);
+        // Stage diagnostics contain no error source, path, protocol data or credentials.
+        if failed {
+            tracing::error!(instance = self.instance, thread = self.thread_id.get().map(String::as_str),
+                purpose = ?self.close_purpose(), stages = ?machine.stages, elapsed_ms = elapsed, "{message}");
+        } else {
+            tracing::warn!(instance = self.instance, thread = self.thread_id.get().map(String::as_str),
+                purpose = ?self.close_purpose(), stages = ?machine.stages, elapsed_ms = elapsed, "{message}");
         }
-        let closed_account = if local_complete {
-            self.mcp_frontend
+    }
+
+    /// Stages are retained independently of their resource slots. Of the stages visited
+    /// again, only an explicitly recoverable failure can run a second time.
+    async fn stage(
+        &self,
+        name: &'static str,
+        applicable: bool,
+        run: impl Future<Output = Result<(), Failure>>,
+    ) -> bool {
+        {
+            let mut machine = self.lock_close();
+            match machine.stages.get(name) {
+                Some(Stage::Complete | Stage::NotApplicable) => return true,
+                Some(Stage::Failed(failure)) if !failure.recoverable => return false,
+                Some(Stage::Running) => unreachable!("a member has one running close attempt"),
+                Some(Stage::Failed(_)) => {}
+                Some(Stage::Pending) | None if !applicable => {
+                    machine.stages.insert(name, Stage::NotApplicable);
+                    return true;
+                }
+                Some(Stage::Pending) | None => {}
+            }
+            machine.stages.insert(name, Stage::Running);
+        }
+        let result = AssertUnwindSafe(run)
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                Err(Failure::new(
+                    name,
+                    Kind::Internal,
+                    false,
+                    "cleanup stage panicked",
+                ))
+            });
+        let complete = result.is_ok();
+        self.lock_close().stages.insert(
+            name,
+            result.map_or_else(Stage::Failed, |()| Stage::Complete),
+        );
+        complete
+    }
+
+    async fn join_worker(&self, stage: &'static str, join: Option<JoinHandle<()>>) -> bool {
+        self.stage(stage, join.is_some(), async move {
+            if let Some(join) = join {
+                join.await.map_err(|error| Failure::join(stage, &error))?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn run_close(&self) {
+        tokio::join!(
+            self.close_driver_and_projections(),
+            self.close_host_and_workspace(),
+            self.close_upstream_mcp(),
+        );
+    }
+
+    async fn close_host_and_workspace(&self) {
+        let mut host = {
+            let _preparation = self.host_preparation.lock().await;
+            self.host_mcp
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            let account = owned.account.take();
-            owned.usage = None;
-            self.obligations.store(false, Ordering::Release);
-            account
-        } else {
-            None
+                .take()
         };
-        let outcome = AcpCloseOutcome {
-            exit: owned.exit.clone(),
-            local_complete,
-            driver_error: owned.driver_error.clone(),
+        let tools_complete = {
+            let (transport, program, tools) = match host.as_mut() {
+                Some(host) => (
+                    Some(&mut host.transport),
+                    Some(&mut host.program),
+                    Some(host.tools.as_ref()),
+                ),
+                None => (None, None, None),
+            };
+            // These dependents share the original join, but workflow persistence
+            // and tool closure must not wait for one another.
+            let transport = self.close_host_transport(transport).shared();
+            let ((), tools_complete) = tokio::join!(
+                async {
+                    self.close_interaction_workflow(transport.clone().await)
+                        .await
+                },
+                async {
+                    let (transport_complete, workspace_complete) =
+                        tokio::join!(transport.clone(), self.close_program_and_workspace(program),);
+                    transport_complete
+                        && workspace_complete
+                        && self
+                            .stage("hostTools", tools.is_some(), async {
+                                if let Some(tools) = tools {
+                                    HostMcp::close_attached_tools(tools).await.map_err(
+                                        |error| {
+                                            Failure::operation(
+                                                "hostTools",
+                                                Kind::Unavailable,
+                                                true,
+                                                "a Host tool could not close",
+                                                &error,
+                                            )
+                                        },
+                                    )?;
+                                }
+                                Ok(())
+                            })
+                            .await
+                },
+            );
+            tools_complete
         };
-        drop(owned);
-        if let Some(account) = closed_account {
-            account.notify_member_closed();
+        if tools_complete {
+            host = None;
         }
-        outcome
+        *self
+            .host_mcp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = host;
     }
 
-    /// Ends this execution's statistics admission only once every producer
-    /// settled: the driver and the measurement worker joined, and the SDK handed
-    /// over the observations it had already claimed outside its lock. Until then
-    /// the lease and the facts stay open for the next close instead of rejecting
-    /// a late terminal; the wait only depends on SDK tasks, never on this closer.
-    async fn end_statistics(&self, owned: &mut Owned) -> bool {
-        if owned.statistics_ended || self.statistics().is_none() {
-            return true;
-        }
-        if owned.join.is_some() || owned.measurement_join.is_some() {
-            return false;
-        }
-        if let Some(session) = self.session.get()
-            && tokio::time::timeout_at(self.cleanup.deadline(), session.statistics_settled())
+    async fn close_driver_and_projections(&self) {
+        let (inactive, driver, measurement, activity, title, report) = {
+            // The successful-open tail can still publish its remote identity and the
+            // measurement worker can still settle its pre-cancellation queue.
+            let _opening = self.open_publication.lock().await;
+            let _composer = self.composer_publication.lock().await;
+            let _association = self.association_gate.lock().await;
+            let mut owned = self.owned.lock().await;
+            (
+                owned.driver.take(),
+                owned.join.take(),
+                owned.measurement_join.take(),
+                owned.activity_join.take(),
+                owned.title_join.take(),
+                owned.report_join.take(),
+            )
+        };
+        // An unlaunched driver must settle opened() without ever sending protocol traffic.
+        drop(inactive);
+        let association_pending = self.owned.lock().await.association.is_some();
+        let driver = self.close_driver(driver).shared();
+        tokio::join!(
+            self.join_worker("activity", activity),
+            self.join_worker("title", title),
+            self.stage("association", association_pending, async {
+                self.settle_association().await.map_err(|error| {
+                    Failure::operation(
+                        "association",
+                        Kind::Storage,
+                        true,
+                        "the peer session association was not persisted",
+                        &error,
+                    )
+                })
+            }),
+            async {
+                let driver_complete = driver.clone().await;
+                self.close_result_delivery(driver_complete, report).await;
+            },
+            async {
+                let (driver_complete, measurement_complete) =
+                    tokio::join!(driver.clone(), self.join_worker("measurement", measurement));
+                if driver_complete && measurement_complete {
+                    self.end_statistics().await;
+                }
+            },
+        );
+    }
+
+    async fn close_result_delivery(&self, driver_complete: bool, report: Option<JoinHandle<()>>) {
+        let report_complete = self.join_worker("resultDelivery", report).await;
+        if driver_complete && report_complete {
+            let completed = self
+                .owned
+                .lock()
                 .await
-                .is_err()
-        {
-            owned
-                .driver_error
-                .get_or_insert_with(|| "ACP statistics delivery is pending".into());
-            return false;
-        }
-        owned.statistics_ended = true;
-        if let Some(statistics) = self.statistics() {
-            statistics.end_execution();
-        }
-        true
-    }
-
-    async fn close_workflow_persistence(&self, owned: &mut Owned) -> bool {
-        // A running wakeup may still need to settle a known unsent attempt.
-        // Keep the old owner until both that settlement and any earlier writes drain.
-        if owned.interaction_wakeup_join.is_some() {
-            return false;
-        }
-        if owned.workflow_persistence_closed {
-            return true;
-        }
-        let Some(owner) = self.workflow_plan.get() else {
-            return true;
-        };
-        let closing = owned.workflow_persistence_close.get_or_insert_with(|| {
-            let owner = owner.clone();
-            tokio::spawn(async move { owner.close_persistence().await })
-        });
-        let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), closing).await else {
-            owned
-                .driver_error
-                .get_or_insert_with(|| "ACP workflow persistence shutdown is pending".into());
-            return false;
-        };
-        owned.workflow_persistence_close = None;
-        match result
-            .map_err(anyhow::Error::from)
-            .and_then(|result| result)
-        {
-            Ok(()) => {
-                owned.workflow_persistence_closed = true;
-                true
-            }
-            Err(error) => {
-                owned.driver_error.get_or_insert_with(|| {
-                    format!("ACP workflow persistence shutdown failed: {error:#}")
-                });
-                false
-            }
+                .exit
+                .as_ref()
+                .and_then(|exit| exit.last_completed.clone());
+            self.stage(
+                "finalResultDelivery",
+                completed.is_some() && self.report_delivery.get().is_some(),
+                async {
+                    if let Some(completed) = completed {
+                        self.deliver(completed).await;
+                    }
+                    Ok(())
+                },
+            )
+            .await;
         }
     }
 
-    async fn join_interaction_wakeup(&self, owned: &mut Owned) {
-        let Some(join) = owned.interaction_wakeup_join.as_mut() else {
-            return;
-        };
-        let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await else {
-            owned.driver_error.get_or_insert_with(|| {
-                self.interaction_wakeup_error
-                    .borrow()
-                    .clone()
-                    .unwrap_or_else(|| "ACP interaction wakeup shutdown is pending".into())
-            });
-            return;
-        };
-        owned.interaction_wakeup_join = None;
-        if let Err(error) = result
-            .map_err(anyhow::Error::from)
-            .and_then(|result| result)
-        {
-            owned
-                .driver_error
-                .get_or_insert_with(|| format!("ACP interaction wakeup failed: {error}"));
-        }
+    async fn end_statistics(&self) {
+        self.stage("statistics", self.statistics().is_some(), async {
+            if let Some(session) = self.session.get() {
+                session.statistics_settled().await;
+            }
+            if let Some(statistics) = self.statistics() {
+                statistics.end_execution();
+            }
+            Ok(())
+        })
+        .await;
     }
 
-    async fn close_unpublished_and_projections(&self, owned: &mut Owned) {
-        // Measurement admission already stopped with the cancellation above; the in-flight
-        // read settles within the shared budget, otherwise the estimate simply remains.
-        if let Some(join) = owned.measurement_join.as_mut()
-            && let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await
-        {
-            owned.measurement_join = None;
-            if let Err(error) = result {
-                owned.driver_error = Some(format!("ACP measurement worker failed: {error}"));
+    async fn close_driver(&self, join: Option<JoinHandle<pl_acp::session::Exit>>) -> bool {
+        self.stage("driver", join.is_some(), async {
+            if let Some(join) = join {
+                // cancel_admission wakes the driver wrapper, which sends the SDK close
+                // while continuing to poll the driver on the independent SDK budget.
+                match join.await {
+                    Ok(exit) => self.owned.lock().await.exit = Some(std::sync::Arc::new(exit)),
+                    Err(error) => {
+                        self.owned.lock().await.driver_error = Some(
+                            if error.is_panic() {
+                                "ACP driver panicked"
+                            } else {
+                                "ACP driver was cancelled"
+                            }
+                            .into(),
+                        );
+                    }
+                }
             }
-        }
-        if let Some(join) = owned.activity_join.as_mut()
-            && let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await
-        {
-            owned.activity_join = None;
-            if let Err(error) = result {
-                owned.driver_error = Some(format!("ACP activity projection failed: {error}"));
-            }
-        }
-        if let Some(join) = owned.title_join.as_mut()
-            && let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await
-        {
-            owned.title_join = None;
-            if let Err(error) = result {
-                owned.driver_error = Some(format!("ACP title projection failed: {error}"));
-            }
-        }
-        // No driver was launched: dropping it settles SDK opened() waiters.
-        drop(owned.driver.take());
+            // A peer/driver failure is diagnostic, not a local lease reclamation failure.
+            Ok(())
+        })
+        .await
     }
 
-    async fn start_workspace_close(&self, owned: &Owned) {
-        // Begin independent local cleanup before observing the peer's close. A stalled prompt
-        // must not consume the shared budget while commands/LSP and the MCP transport sit idle.
-        if !owned.workspace_closed
-            && let Some(tools) = self.workspace_tools.get()
-        {
-            let mut closing = self.workspace_close.lock().await;
-            if closing.is_none() {
-                let tools = tools.clone();
-                *closing = Some(tokio::spawn(async move { tools.close().await }));
-            }
-        }
-    }
-
-    async fn close_host_transport(&self, owned: &mut Owned, host_mcp: &mut Option<HostMcp>) {
-        if let Some(service) = host_mcp.as_mut() {
-            match tokio::time::timeout_at(self.cleanup.deadline(), service.close()).await {
-                Ok(Ok(())) => {
+    async fn close_host_transport(&self, transport: Option<&mut HostTransport>) -> bool {
+        self.stage(
+            "hostTransport",
+            transport
+                .as_ref()
+                .is_some_and(|transport| transport.exists()),
+            async {
+                if let Some(transport) = transport {
+                    let result = transport.close().await;
                     if let Some(mcp) = self.mounted_mcp.get() {
                         mcp.injected.store(false, Ordering::Release);
                     }
+                    result.map_err(|error| {
+                        Failure::new(
+                            "hostTransport",
+                            error.kind,
+                            error.endpoint_pending,
+                            if error.endpoint_pending {
+                                "Host IPC endpoint could not be removed"
+                            } else {
+                                "Host MCP transport did not close cleanly"
+                            },
+                        )
+                    })?;
                 }
-                Ok(Err(error)) => {
-                    owned.driver_error = Some(error.to_string());
+                Ok(())
+            },
+        )
+        .await
+    }
+
+    async fn close_interaction_workflow(&self, transport_complete: bool) {
+        // The wakeup is already cancelled. Join it even when the transport join
+        // failed, but don't fence persistence while a transport failure is unresolved.
+        let wakeup = self.owned.lock().await.interaction_wakeup_join.take();
+        let wakeup_complete = self
+            .stage("interactionWakeup", wakeup.is_some(), async {
+                if let Some(join) = wakeup {
+                    join.await
+                        .map_err(|error| Failure::join("interactionWakeup", &error))?
+                        .map_err(|error| {
+                            Failure::operation(
+                                "interactionWakeup",
+                                Kind::Storage,
+                                false,
+                                "interaction wakeup did not settle",
+                                &error,
+                            )
+                        })?;
                 }
-                Err(_) => {
-                    owned.driver_error = Some("ACP Host MCP shutdown is pending".into());
+                Ok(())
+            })
+            .await;
+        if transport_complete && wakeup_complete {
+            self.stage("workflow", self.workflow_plan.get().is_some(), async {
+                if let Some(owner) = self.workflow_plan.get() {
+                    owner.close_persistence().await.map_err(|error| {
+                        Failure::operation(
+                            "workflow",
+                            Kind::Storage,
+                            true,
+                            "workflow persistence did not settle",
+                            &error,
+                        )
+                    })?;
                 }
-            }
+                Ok(())
+            })
+            .await;
         }
     }
 
-    async fn join_driver_and_reports(&self, owned: &mut Owned) {
-        if owned.join.is_some() {
-            // A failed protocol close must not short-circuit physical reclamation.
-            if let Some(session) = self.session.get()
-                && let Err(error) = session.close().await
-                && !matches!(error, pl_acp::session::Error::Closed)
-            {
-                owned.driver_error.get_or_insert_with(|| error.to_string());
+    async fn close_program_and_workspace(&self, program: Option<&mut HostProgram>) -> bool {
+        if let Some(program) = program {
+            let installer_complete = self
+                .stage("installer", program.has_installer(), async {
+                    program
+                        .join_installer()
+                        .await
+                        .map_err(|error| Failure::join("installer", &error))
+                })
+                .await;
+            if !installer_complete {
+                return false;
             }
-            let deadline = self.cleanup.deadline();
-            if let Some(join) = owned.join.as_mut()
-                && let Ok(result) = tokio::time::timeout_at(deadline, join).await
-            {
-                match result {
-                    Ok(exit) => owned.exit = Some(exit),
-                    Err(error) => owned.driver_error = Some(error.to_string()),
-                }
-                owned.join = None;
-            }
-        }
-        if owned.join.is_none() {
-            self.join_report(&mut owned.report_join).await;
-            // The driver's retained Exit is the same source, including its final legal tail.
-            if owned.report_join.is_none()
-                && let Some(completed) = owned
-                    .exit
-                    .as_ref()
-                    .and_then(|exit| exit.last_completed.clone())
-                && completed.completion_sequence > self.delivered_sequence.load(Ordering::Acquire)
-                && let Some(delivery) = self.report_delivery.get()
-            {
-                owned.report_join = Some(tokio::spawn(Self::deliver_report(
-                    delivery.clone(),
-                    self.delivered_sequence.clone(),
-                    self.delivery_error.clone(),
-                    completed,
-                )));
-                self.join_report(&mut owned.report_join).await;
-            }
-        }
-    }
-
-    async fn join_workspace_close(&self, owned: &mut Owned) -> bool {
-        if owned.workspace_closed || self.workspace_tools.get().is_none() {
-            return true;
-        }
-        let mut closing = self.workspace_close.lock().await;
-        let join = closing.as_mut().expect("workspace cleanup join");
-        let result = if join.is_finished() {
-            Some(join.await)
-        } else {
-            tokio::time::timeout_at(self.cleanup.deadline(), join)
+            if !self
+                .stage("program", program.exists(), async {
+                    let purpose = self.close_purpose();
+                    program.close(purpose).await.map_err(|error| {
+                        Failure::operation(
+                            "program",
+                            Kind::Unavailable,
+                            true,
+                            "Program resources did not close",
+                            &error,
+                        )
+                    })
+                })
                 .await
-                .ok()
-        };
-        let Some(result) = result else {
-            owned.driver_error = Some("ACP workspace task cleanup is pending".into());
-            return false;
-        };
-        *closing = None;
-        match result
-            .map_err(anyhow::Error::from)
-            .and_then(|result| result)
-        {
-            Ok(()) => {
-                owned.workspace_closed = true;
-                true
+            {
+                return false;
             }
-            Err(error) => {
-                owned.driver_error = Some(error.to_string());
-                false
+            if !self
+                .stage("history", program.history.is_some(), async {
+                    let Some(history) = &program.history else {
+                        return Ok(());
+                    };
+                    let result = history
+                        .close_isolated(
+                            self.thread_id.get().map_or("ACP", String::as_str),
+                            &self.close_delete,
+                        )
+                        .await;
+                    result.map_err(|error| {
+                        Failure::operation(
+                            "history",
+                            Kind::Storage,
+                            history.can_retry_close(),
+                            "History writer did not close",
+                            &error,
+                        )
+                    })
+                })
+                .await
+            {
+                return false;
+            }
+            self.stage("programResources", program.exists(), async {
+                program.release().await;
+                Ok(())
+            })
+            .await;
+        } else {
+            let mut machine = self.lock_close();
+            for name in ["installer", "program", "history", "programResources"] {
+                if let Some(stage @ Stage::Pending) = machine.stages.get_mut(name) {
+                    *stage = Stage::NotApplicable;
+                }
             }
         }
-    }
-
-    async fn close_host_tools(&self, owned: &mut Owned, host_mcp: &mut Option<HostMcp>) {
-        if let Some(service) = host_mcp.as_ref()
-            && service.protocol_closed()
-        {
-            match tokio::time::timeout_at(self.cleanup.deadline(), service.close_tools()).await {
-                Ok(Ok(())) => *host_mcp = None,
-                Ok(Err(error)) => owned.driver_error = Some(error.to_string()),
-                Err(_) => owned.driver_error = Some("ACP Host tool close remains pending".into()),
+        self.stage("workspace", self.workspace_tools.get().is_some(), async {
+            if let Some(tools) = self.workspace_tools.get() {
+                tools.close().await.map_err(|error| {
+                    Failure::operation(
+                        "workspace",
+                        Kind::Unavailable,
+                        true,
+                        "Workspace/LSP resources did not close",
+                        &error,
+                    )
+                })?;
             }
-        }
+            Ok(())
+        })
+        .await
     }
 
-    /// Joins this member's MCP owner after the shared cancellation already closed admission.
-    ///
-    /// The owner's own close sequences `runtime.shutdown` before `finish_preparation`, so a
-    /// producer waiter can never wait for the worker it is itself awaiting. Nothing here holds
-    /// `owned` or `host_mcp` across the wait, so a waiting watcher cannot re-enter those locks.
-    async fn join_mcp_close(&self, owned: &mut Owned) -> bool {
-        let Some(owner) = self.mcp.current() else {
-            return true;
-        };
-        let Some(factory) = self.mcp_factory.get() else {
-            owned
-                .driver_error
-                .get_or_insert_with(|| "ACP member MCP owner has no closing authority".into());
-            return false;
-        };
-        let result =
-            tokio::time::timeout_at(self.cleanup.deadline(), factory.close_mcp_owner(&owner)).await;
-        match result {
-            Ok(Ok(())) => {
+    async fn close_upstream_mcp(&self) {
+        let owner = self.mcp.current();
+        self.stage("upstreamMcp", owner.is_some(), async {
+            if let Some(owner) = owner {
+                let factory = self.mcp_factory.get().ok_or_else(|| {
+                    Failure::new(
+                        "upstreamMcp",
+                        Kind::Internal,
+                        false,
+                        "MCP owner has no closing authority",
+                    )
+                })?;
+                factory.close_mcp_owner(&owner).await.map_err(|error| {
+                    Failure::operation(
+                        "upstreamMcp",
+                        Kind::Unavailable,
+                        true,
+                        "upstream MCP resources did not close",
+                        &error,
+                    )
+                })?;
                 self.mcp.remove(&owner);
-                true
             }
-            Ok(Err(error)) => {
-                owned
-                    .driver_error
-                    .get_or_insert_with(|| format!("ACP member MCP shutdown failed: {error:#}"));
-                false
-            }
-            Err(_) => {
-                owned
-                    .driver_error
-                    .get_or_insert_with(|| "ACP member MCP shutdown remains pending".into());
-                false
-            }
-        }
+            Ok(())
+        })
+        .await;
     }
 }

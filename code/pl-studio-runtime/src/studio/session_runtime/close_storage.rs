@@ -117,6 +117,7 @@ impl SessionRuntime {
         self.close_prepared_resources(
             id,
             &crate::session::PreparedResources::Native(workspace.native_resources()),
+            crate::thread_assembler::AcpCloseWait::Bounded,
         )
         .await?;
         let services = { self.0.state().agent_services.clone() };
