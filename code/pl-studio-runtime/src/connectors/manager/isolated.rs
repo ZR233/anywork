@@ -399,19 +399,18 @@ impl ConnectorManager {
         );
         // 独立宿主经唯一统计服务绑定身份；不再把裸 CallsStore 当统计入口。
         let statistics = host.statistics().clone();
-        drop(host);
-        if lane.resident.is_none() {
-            let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
-            let agent = ComposedAgentSession::open(
-                id,
-                directory,
-                self.inner.lanes.history_budget.clone(),
-                &statistics,
+        let (agent, files) = self
+            .open_connector_session(
+                host.as_ref(),
+                id.clone(),
+                directory.clone(),
+                statistics,
                 resources.clone(),
-                file_tx,
-                commands,
+                commands.clone(),
             )
             .await?;
+        drop(host);
+        if lane.resident.is_none() {
             lane.resident = Some(ResidentSession { agent, files });
         }
         let resident = lane
@@ -439,6 +438,36 @@ impl ConnectorManager {
         }
         Ok(())
     }
+
+    async fn open_connector_session(
+        &self,
+        host: &crate::studio::StudioRuntime,
+        id: String,
+        directory: std::path::PathBuf,
+        statistics: crate::studio::runtime::StatisticsService,
+        resources: crate::resource_store::FileResourceStore,
+        commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
+    ) -> Result<(
+        ComposedAgentSession,
+        tokio::sync::mpsc::UnboundedReceiver<
+            crate::studio::storage::thread_writer::FileDisplayFact,
+        >,
+    )> {
+        host.prepare_connector_current(&id, directory.clone())
+            .await?;
+        let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
+        let agent = ComposedAgentSession::open(
+            id,
+            directory,
+            self.inner.lanes.history_budget.clone(),
+            &statistics,
+            resources,
+            file_tx,
+            commands,
+        )
+        .await?;
+        Ok((agent, files))
+    }
 }
 
 fn operation(bot: &str, message: &str, phase: &str) -> String {
@@ -449,4 +478,92 @@ fn operation(bot: &str, message: &str, phase: &str) -> String {
 
 fn isolated_error(error: impl std::fmt::Display) -> FeishuError {
     FeishuError::new(FeishuErrorKind::Unavailable, error.to_string(), true, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::Fixture;
+    use crate::{
+        agent_host::current_file::{CURRENT_FILE_NAME, CurrentFile},
+        history::{
+            HistoryDemand, HistoryEvent, HistoryEventKind, HistoryStore, HistoryTimelineRole,
+        },
+        resource_store::FileResourceStore,
+    };
+    use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
+    use anyhow::Result;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn connector_admission_upgrades_legacy_current_before_strict_open() -> Result<()> {
+        let fixture = Fixture::new().await?;
+        let id = "connector-session-migration";
+        let temp = tempfile::tempdir()?;
+        let directory = temp.path().to_path_buf();
+
+        let history_path = directory.join("history.sqlite");
+        let history = HistoryStore::open(&history_path, id, Default::default()).await?;
+        history
+            .accept_batch(&[HistoryEvent::new(
+                "saved-run",
+                HistoryEventKind::RunStarted,
+                HistoryTimelineRole::Hidden,
+                1,
+            )])
+            .await?;
+        history.close().await?;
+
+        let file = CurrentFile::new(directory.clone(), id.into());
+        let mut current = ThreadCurrent::new(id.into(), RuntimeEpoch::new());
+        current.snapshot_revision = 7;
+        file.save(current).await?;
+        let original = tokio::fs::read(directory.join(CURRENT_FILE_NAME)).await?;
+        let mut legacy: serde_json::Value = serde_json::from_slice(&original)?;
+        legacy["schemaVersion"] = 3.into();
+        let legacy = serde_json::to_vec(&legacy)?;
+        tokio::fs::write(directory.join(CURRENT_FILE_NAME), &legacy).await?;
+
+        let (session, files) = fixture
+            .bots
+            .open_connector_session(
+                fixture.host.runtime.as_ref(),
+                id.into(),
+                directory.clone(),
+                fixture.host.runtime.statistics().clone(),
+                FileResourceStore::new(directory.join("resources")),
+                Arc::new(pl_tool::command::CommandProcessManager::unbound()),
+            )
+            .await?;
+        drop(files);
+
+        let upgraded: ThreadCurrent =
+            serde_json::from_slice(&tokio::fs::read(directory.join(CURRENT_FILE_NAME)).await?)?;
+        assert_eq!(upgraded.schema_version, 4);
+        assert_eq!(upgraded.thread_id, id);
+        assert_eq!(upgraded.snapshot_revision, 7);
+        assert_eq!(
+            tokio::fs::read(
+                directory
+                    .join("migration-backups")
+                    .join("current-resource-uuid-v3")
+                    .join("current.original.json"),
+            )
+            .await?,
+            legacy
+        );
+        drop(session);
+
+        let reader = HistoryStore::open_reader(&history_path, id, Default::default()).await?;
+        assert_eq!(
+            reader
+                .read_event("saved-run".into(), HistoryDemand::default())
+                .await?
+                .kind,
+            HistoryEventKind::RunStarted
+        );
+        reader.close().await;
+
+        fixture.shutdown().await?;
+        Ok(())
+    }
 }

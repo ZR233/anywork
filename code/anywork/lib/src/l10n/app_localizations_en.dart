@@ -3422,6 +3422,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerClipboardReadFailed => 'Unable to read the clipboard.';
 
   @override
+  String get composerClipboardImageProcessingFailed =>
+      'Unable to process the clipboard image. Check that it is valid and within the safety limits.';
+
+  @override
   String settingsModelOutputCapabilities(String capabilities) {
     return 'Outputs: $capabilities';
   }

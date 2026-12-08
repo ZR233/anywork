@@ -1261,6 +1261,7 @@
   "composerAttachmentRemoveTooltip": "移除",
   "composerClipboardImageUnsupported": "当前模型不支持粘贴图片。",
   "composerClipboardReadFailed": "无法读取剪贴板。",
+  "composerClipboardImageProcessingFailed": "无法处理剪贴板中的图片。请确认图片有效且未超过安全限制。",
   "settingsModelOutputCapabilities": "输出：{capabilities}",
   "@settingsModelOutputCapabilities": {
     "placeholders": {

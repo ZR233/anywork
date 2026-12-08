@@ -4124,6 +4124,7 @@ mod cold_repair;
 mod discovery;
 mod process_admission;
 mod process_observation;
+mod wake_ordering;
 
 mod run_boundaries;
 

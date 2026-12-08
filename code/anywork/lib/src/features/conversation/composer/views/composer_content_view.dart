@@ -2,6 +2,7 @@ import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../platform/clipboard_image_preprocessor.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/composer_configuration_bar.dart';
 import '../../../status/session_selectors.dart';
@@ -70,6 +71,8 @@ class _ComposerContentViewState extends State<ComposerContentView> {
     final error = switch (state.actionFailure) {
       ComposerClipboardFailure.readFailed =>
         context.l10n.composerClipboardReadFailed,
+      ClipboardImageProcessingException() =>
+        context.l10n.composerClipboardImageProcessingFailed,
       final failure? => '$failure',
       null => null,
     };

@@ -292,7 +292,7 @@ pub(crate) struct State {
     pub(crate) agent_services: Option<Arc<agent_services::StudioSessionOwner>>,
     pub(crate) observation: Option<observation::AssemblyObservation>,
     pub(crate) child_factory: Option<children::ChildFactory>,
-    pub(crate) child_wake_leases: BTreeMap<String, any_agent::thread::WakeLease>,
+    pub(crate) child_wake_leases: crate::studio::session_runtime::wake_leases::ChildWakeLeases,
     pub(crate) parent_wake_gates:
         BTreeMap<String, crate::studio::session_runtime::wake_gate::ParentWakeGate>,
 }
@@ -523,44 +523,7 @@ impl SessionRuntime {
         Ok(())
     }
 
-    pub(crate) fn acquire_child_wake_lease(&self, parent_thread_id: &str, child_thread_id: &str) {
-        let parent_thread = {
-            let state = self.0.state();
-            if state.close.closing {
-                return;
-            }
-            state
-                .members
-                .entries
-                .get(parent_thread_id)
-                .and_then(|entry| match &entry.runtime {
-                    crate::session::AgentRuntime::Native(native)
-                        if native.thread.snapshot().lifecycle == ThreadLifecycle::Open =>
-                    {
-                        Some(native.thread.clone())
-                    }
-                    _ => None,
-                })
-        };
-        let Some(parent_thread) = parent_thread else {
-            return;
-        };
-        if let Ok(lease) = parent_thread.acquire_wake_lease(format!("child:{child_thread_id}")) {
-            let mut state = self.0.state();
-            if !state.close.closing {
-                state
-                    .child_wake_leases
-                    .insert(child_thread_id.to_owned(), lease);
-            }
-        }
-    }
-
-    pub(crate) fn release_child_wake_lease(&self, child_thread_id: &str) {
-        let lease = self.0.state().child_wake_leases.remove(child_thread_id);
-        drop(lease);
-    }
-
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn arm_parent_wake_gate_all(
         &self,
         parent_thread_id: &str,
@@ -904,6 +867,10 @@ impl SessionRuntime {
 #[cfg(test)]
 #[path = "thread_assembler/close_tests.rs"]
 pub(crate) mod close_regression_tests;
+
+#[cfg(test)]
+#[path = "thread_assembler/wake_lease_tests.rs"]
+pub(crate) mod wake_lease_tests;
 
 #[cfg(test)]
 pub(crate) mod test_support;

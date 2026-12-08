@@ -577,7 +577,7 @@ async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled
                 .0
                 .state()
                 .child_wake_leases
-                .contains_key(identity.thread_id.as_str())
+                .tracks(identity.thread_id.as_str())
             {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -1168,8 +1168,9 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
             .observed_thread(caller.thread_id.as_str())
             .context("Native root thread")?;
 
-        // Acquire WakeLease on Native parent for a pending child before the Turn starts.
-        owner.acquire_child_wake_lease(caller.thread_id.as_str(), "acp-held-child");
+        // Acquire a wake lease on the Native parent for a pending child before the Turn starts.
+        let lease = owner.acquire_child_wake_lease(caller.thread_id.as_str(), "acp-held-child");
+        lease.bind_native_message(1);
         let running = {
             let thread = thread.clone();
             tokio::spawn(async move {
@@ -1221,7 +1222,11 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
         services
             .deliver_parent_report(&owner, caller.thread_id.as_str(), message, true)
             .await?;
-        owner.release_child_wake_lease("acp-held-child");
+        // Settle only after the report and its wake were handed over.
+        owner.settle_native_child_wake_leases(
+            "acp-held-child",
+            crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::new(1),
+        );
 
         let completion = tokio::time::timeout(Duration::from_secs(5), running)
             .await??

@@ -15,7 +15,7 @@ const DEFAULT_BASE_INSTRUCTIONS: &str = include_str!("../prompts/system.md");
 const NATIVE_INSTRUCTIONS: &str = include_str!("../prompts/native.md");
 const DELEGATION_INSTRUCTIONS: &str = include_str!("../prompts/delegation.md");
 const OUTPUT_CHANNEL_PLACEHOLDER: &str = "{{OUTPUT_CHANNEL_RULE}}";
-const NATIVE_PHASES_CHANNEL_RULE: &str = "输出通道：在发起 `run_code`、`task` 等工具调用的同一轮回复中，直接以正常可见文本输出过程说明（支持原生 `phase` 的模型分别使用 `commentary` 与 `final_answer` 通道），不要输出字面 `<commentary>` 或 `<final>` 标签，也不要把过程说明作为无工具调用的独立结束回复发出；隐藏推理留在内部。";
+const NATIVE_PHASES_CHANNEL_RULE: &str = "输出通道：直接以正常可见文本输出过程说明和最终答复（支持原生 `phase` 的模型分别使用 `commentary` 与 `final_answer` 通道），不要输出字面 `<commentary>` 或 `<final>` 标签；隐藏推理留在内部。没有活跃唤醒源时，不要只输出过程说明而不调用工具；有活跃唤醒源并准备等待时，用 `commentary` 简短同步进度后即可停止调用工具。";
 const TAGGED_TEXT_CHANNEL_RULE: &str = "输出通道：在发起工具调用的同轮或过程阶段使用 `<commentary>...</commentary>` 包裹过程说明，仅在全部完成准备收尾时使用 `<final>...</final>` 包裹最终答复；隐藏推理留在内部。";
 // Recognizes already frozen built-in bases when rebinding the model, not a trim boundary.
 pub(super) const DELEGATION_HEADING: &str = "子代理协作（跨角色合同）：";

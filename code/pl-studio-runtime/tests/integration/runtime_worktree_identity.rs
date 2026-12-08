@@ -1505,9 +1505,10 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
         );
 
         env.root_provider.extend_script(vec![
-            Step::agent_report(
+            Step::agent_report_identity(
                 Protocol::ResponsesHttp,
                 child_id.as_str(),
+                turn2.id.as_str(),
                 step + 2,
                 support::program_reply(
                     "evaluate_agent",
@@ -1676,12 +1677,6 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
         let receipt = support::receipt(&env.root_provider, "dirty-spawn")?;
         let child_id = support::child_id(&receipt)?.to_owned();
         let child_path = support::child_path(&receipt)?.to_owned();
-        env.root_provider.extend_script(vec![Step::agent_report(
-            Protocol::ResponsesHttp,
-            child_id.clone(),
-            4,
-            support::text_reply("dirty-report-consumed", "dirty-report-consumed"),
-        )]);
         ensure!(!child_done.is_released(), "child report SSE tail must remain gated");
         spawned.release();
         support::completed(&env, &root.thread.id, "dirty-close-root-1").await?;
@@ -1705,6 +1700,13 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
         child_done.release();
         let turns = completed_turns(&env.runtime, &child_id, 1).await?;
         ensure!(turns.len() == 1, "child terminal Turn was not completed: {turns:?}");
+        env.root_provider.extend_script(vec![Step::agent_report_identity(
+            Protocol::ResponsesHttp,
+            child_id.clone(),
+            turns[0].id.clone(),
+            4,
+            support::text_reply("dirty-report-consumed", "dirty-report-consumed"),
+        )]);
         report_followup.release();
         support::completed(&env, &root.thread.id, "dirty-child-report-followup").await?;
         let parent_turns = completed_turns(&env.runtime, &root.thread.id, 2).await?;
@@ -1939,12 +1941,6 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
         let receipt = support::receipt(&env.root_provider, "cold-close-spawn")?;
         let child_id = support::child_id(&receipt)?.to_owned();
         let child_path = support::child_path(&receipt)?.to_owned();
-        env.root_provider.extend_script(vec![Step::agent_report(
-            Protocol::ResponsesHttp,
-            child_id.clone(),
-            4,
-            support::text_reply("cold-report-consumed", "cold-report-consumed"),
-        )]);
         ensure!(
             !child_done.is_released(),
             "child report SSE tail must remain gated"
@@ -1964,6 +1960,13 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
         child_done.release();
         let child_turns = completed_turns(&env.runtime, &child_id, 1).await?;
         ensure!(child_turns.len() == 1);
+        env.root_provider.extend_script(vec![Step::agent_report_identity(
+            Protocol::ResponsesHttp,
+            child_id.clone(),
+            child_turns[0].id.clone(),
+            4,
+            support::text_reply("cold-report-consumed", "cold-report-consumed"),
+        )]);
         report_followup.release();
         support::completed(&env, &root.thread.id, "cold-close-child-report-followup").await?;
         let parent_turns = completed_turns(&env.runtime, &root.thread.id, 2).await?;
@@ -2101,12 +2104,6 @@ async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close(
         let receipt = support::receipt(&env.root_provider, "idle-spawn")?;
         let child_id = support::child_id(&receipt)?.to_owned();
         let child_path = support::child_path(&receipt)?.to_owned();
-        env.root_provider.extend_script(vec![Step::agent_report(
-            Protocol::ResponsesHttp,
-            child_id.clone(),
-            4,
-            support::text_reply("idle-report-consumed", "idle-report-consumed"),
-        )]);
         ensure!(
             !child_done.is_released(),
             "child report SSE tail must remain gated"
@@ -2122,6 +2119,14 @@ async fn idle_child_and_host_shutdown_preserve_worktree_and_never_publish_close(
         child_done.release();
         let child_turns = completed_turns(&env.runtime, &child_id, 1).await?;
         ensure!(child_turns.len() == 1);
+        env.root_provider
+            .extend_script(vec![Step::agent_report_identity(
+                Protocol::ResponsesHttp,
+                child_id.clone(),
+                child_turns[0].id.clone(),
+                4,
+                support::text_reply("idle-report-consumed", "idle-report-consumed"),
+            )]);
         report_followup.release();
         support::completed(&env, &root.thread.id, "idle-child-report-followup").await?;
         let parent_turns = completed_turns(&env.runtime, &root.thread.id, 2).await?;

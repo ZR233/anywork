@@ -11,6 +11,7 @@ import '../../../../platform/file_picking.dart';
 import '../../../../presentation/providers/client_provider.dart';
 import '../../../../presentation/providers/mode_catalog_store.dart';
 import '../../../../presentation/providers/observe_client.dart';
+import '../../../../platform/clipboard_image_preprocessor.dart';
 import '../../../../presentation/providers/project_store.dart';
 import '../../../../presentation/providers/settings_store.dart';
 import '../../timeline/view_models/timeline_view_model.dart';
@@ -201,16 +202,31 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
         !current.input.action.enterSubmits) {
       return;
     }
-    switch (target) {
-      case ThreadComposerTarget(:final threadId):
-        final owner = _client.drafts.existingComposer(threadId);
-        if (owner == null) return;
-        _run(owner.submit);
-      case StartComposerTarget(:final workspaceId):
-        _run(() async {
-          await _client.threadCommands.submitSessionDraft(workspaceId);
-        });
-    }
+    unawaited(_submitAfterClipboardWork(current));
+  }
+
+  Future<void> _submitAfterClipboardWork(ComposerViewState current) async {
+    final key = switch (target) {
+      ThreadComposerTarget(:final threadId) => 'thread:$threadId',
+      StartComposerTarget(:final workspaceId) => 'start:$workspaceId',
+    };
+    await ClipboardImageWork.submitAfterPending(key, () async {
+      if (!ref.mounted ||
+          _current?.input.enabled != true ||
+          _current?.input.action.enterSubmits != true) {
+        return;
+      }
+      switch (target) {
+        case ThreadComposerTarget(:final threadId):
+          final owner = _client.drafts.existingComposer(threadId);
+          if (owner == null) return;
+          await _run(owner.submit);
+        case StartComposerTarget(:final workspaceId):
+          await _run(() async {
+            await _client.threadCommands.submitSessionDraft(workspaceId);
+          });
+      }
+    });
   }
 
   void reopenFirstInput() =>

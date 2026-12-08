@@ -13,9 +13,10 @@ final class ClipboardAttachmentFiles extends ClipboardAttachment {
 }
 
 final class ClipboardAttachmentImage extends ClipboardAttachment {
-  const ClipboardAttachmentImage(this.pngBytes);
+  const ClipboardAttachmentImage(this.encodedBytes);
 
-  final Uint8List pngBytes;
+  /// Bytes returned by the platform; the format is determined from signature.
+  final Uint8List encodedBytes;
 }
 
 abstract interface class ClipboardAttachmentReader {

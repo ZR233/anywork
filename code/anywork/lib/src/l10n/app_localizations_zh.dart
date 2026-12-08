@@ -3261,6 +3261,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerClipboardReadFailed => '无法读取剪贴板。';
 
   @override
+  String get composerClipboardImageProcessingFailed =>
+      '无法处理剪贴板中的图片。请确认图片有效且未超过安全限制。';
+
+  @override
   String settingsModelOutputCapabilities(String capabilities) {
     return '输出：$capabilities';
   }

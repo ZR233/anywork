@@ -1,18 +1,18 @@
 //! Ephemeral ParentWakeGate controlling whether a child settlement wakes its Native parent.
 //!
 //! Facts are always persisted to the parent inbox; only wake advancement is gated.
-//! Production defaults to `Any` (every terminal report wakes the parent). `All` is currently
-//! covered only by tests as an extension point for future coordinated multi-child launches
-//! (`runRef`); its test behavior breaks on failure, user interaction, or direct user input.
-#[cfg(test)]
+//! Defaults to `Any` (every terminal report wakes the parent). `All` is an extension point
+//! for future coordinated multi-child launches (`runRef`) and automatically breaks on failure,
+//! user interaction, or direct user input.
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum ParentWakeMode {
     #[default]
     Any,
-    #[cfg(test)]
-    All { pending_children: BTreeSet<String> },
+    All {
+        pending_children: BTreeSet<String>,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -21,7 +21,6 @@ pub(crate) struct ParentWakeGate {
 }
 
 impl ParentWakeGate {
-    #[cfg(test)]
     pub(crate) fn arm_all(pending_children: BTreeSet<String>) -> Self {
         if pending_children.is_empty() {
             return Self::default();
@@ -37,22 +36,34 @@ impl ParentWakeGate {
 
     /// Record that `child_id` reached a terminal settlement.
     /// Returns `true` when the parent Turn should wake now (and resets the gate back to `Any`).
-    pub(crate) fn record_child_settled(&mut self, _child_id: &str, _is_failure: bool) -> bool {
+    pub(crate) fn record_child_settled(&mut self, child_id: &str, is_failure: bool) -> bool {
         match &mut self.mode {
             ParentWakeMode::Any => true,
-            #[cfg(test)]
             ParentWakeMode::All { pending_children } => {
-                if _is_failure {
+                if is_failure {
                     self.mode = ParentWakeMode::Any;
                     return true;
                 }
-                pending_children.remove(_child_id);
+                pending_children.remove(child_id);
                 if pending_children.is_empty() {
                     self.mode = ParentWakeMode::Any;
                     true
                 } else {
                     false
                 }
+            }
+        }
+    }
+
+    /// Drop a child that left the session from an `All` barrier.
+    ///
+    /// A closed member can never report again, so keeping it listed would hold every later
+    /// sibling report without waking the parent; the barrier closes as soon as it is satisfied.
+    pub(crate) fn forget_child(&mut self, child_id: &str) {
+        if let ParentWakeMode::All { pending_children } = &mut self.mode {
+            pending_children.remove(child_id);
+            if pending_children.is_empty() {
+                self.mode = ParentWakeMode::Any;
             }
         }
     }

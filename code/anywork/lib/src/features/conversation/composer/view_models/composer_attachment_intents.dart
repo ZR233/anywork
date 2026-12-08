@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:anywork_client/studio_client.dart';
 
 import '../../../../platform/clipboard_attachments.dart';
+import '../../../../platform/clipboard_image_preprocessor.dart';
 import '../../../../platform/dropped_attachments.dart';
 import '../../../../platform/dropped_file.dart';
 import '../../../../platform/file_picking.dart';
@@ -29,6 +30,11 @@ final class ComposerAttachmentIntents {
   final ThreadModeId? mode;
 
   bool get _enabled => input()?.enabled ?? false;
+
+  String get _clipboardWorkKey => switch (target) {
+    ThreadComposerTarget(:final threadId) => 'thread:$threadId',
+    StartComposerTarget(:final workspaceId) => 'start:$workspaceId',
+  };
 
   Future<void> _local(List<String> paths) {
     if (!_enabled) return Future.value();
@@ -81,6 +87,13 @@ final class ComposerAttachmentIntents {
 
   Future<void> paste(ComposerTextPaste textPaste) async {
     if (!_enabled || !textPaste.isCurrent()) return;
+    await ClipboardImageWork.run(_clipboardWorkKey, () async {
+      await _paste(textPaste);
+    });
+  }
+
+  Future<void> _paste(ComposerTextPaste textPaste) async {
+    if (!_enabled || !textPaste.isCurrent()) return;
     ClipboardAttachment? attachment;
     try {
       attachment = await clipboard.read();
@@ -92,8 +105,12 @@ final class ComposerAttachmentIntents {
     switch (attachment) {
       case ClipboardAttachmentFiles(:final paths):
         await _local(paths);
-      case ClipboardAttachmentImage(:final pngBytes):
-        await _image(pngBytes);
+      case ClipboardAttachmentImage(:final encodedBytes):
+        final processed = await ClipboardImageWork.processImage(
+          () => preprocessClipboardImage(encodedBytes),
+        );
+        if (!_enabled || !textPaste.isCurrent()) return;
+        await _image(processed);
       case null:
         await textPaste.invoke();
     }

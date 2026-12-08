@@ -431,7 +431,12 @@ impl StudioSessionOwner {
                             {
                                 Recipient::Borrowed {
                                     thread: entry.native()?.thread.clone(),
-                                    wake: entry.native()?.ready && !closing_inbox,
+                                    // Readiness gates publication and model admission, not this
+                                    // wake: the wake only advances the accepted-message watermark,
+                                    // and `any-agent` refuses to start a model step across that
+                                    // boundary. Skipping it here would leave the report accepted
+                                    // but silent while its child lease is settled.
+                                    wake: !closing_inbox,
                                 }
                             }
                             EntryPurpose::Execution
