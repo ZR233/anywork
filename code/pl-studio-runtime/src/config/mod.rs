@@ -90,7 +90,9 @@ pub use runtime::{
 };
 pub use store::{ConfigPaths, ConfigStore};
 
-pub const STUDIO_CONFIG_SCHEMA_VERSION: u32 = 36;
+pub use pl_studio_migration::config::{
+    DEFAULT_PROJECT_DOC_MAX_BYTES, STUDIO_CONFIG_SCHEMA_VERSION,
+};
 pub const STUDIO_CONFIG_DIR_NAME: &str = ".anywork";
 pub const STUDIO_CONFIG_FILE_NAME: &str = "config.toml";
 
@@ -304,8 +306,6 @@ impl RuntimeConfig {
         self.permission_mode = PermissionMode::FullAccess;
     }
 }
-
-pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 65_536;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstructionsConfig {

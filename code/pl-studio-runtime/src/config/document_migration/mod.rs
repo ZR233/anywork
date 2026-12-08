@@ -1,57 +1,10 @@
 //! Startup/import-only frozen formats and forward conversions. Current codecs live in `current_document`.
-mod billing;
-mod main;
-mod profile;
-pub(super) mod wire;
+#[cfg(test)]
+pub(super) use pl_studio_migration::config::document_migration::wire;
+pub(super) use pl_studio_migration::config::document_migration::{
+    load_main, load_profile, migrate_cached_model,
+};
 
-pub(in crate::config) use main::{AdmittedMain, admit_main};
-pub(super) use main::{extract_historical_acp_accounts, load_main};
-pub(super) use profile::load_profile;
-
-use anyhow::{Result, ensure};
-
-/// An alias pair is resolved during DTO decoding, before an infallible migration runs.
-fn identity<T: PartialEq>(old: Option<T>, new: Option<T>, field: &str) -> Result<T> {
-    match (old, new) {
-        (Some(old), Some(new)) => {
-            ensure!(old == new, "conflicting historical {field} identities");
-            Ok(new)
-        }
-        (Some(value), None) | (None, Some(value)) => Ok(value),
-        (None, None) => anyhow::bail!("missing {field} identity"),
-    }
-}
-
-fn optional_identity<T: PartialEq>(
-    old: Option<T>,
-    new: Option<T>,
-    field: &str,
-) -> Result<Option<T>> {
-    if old.is_none() && new.is_none() {
-        return Ok(None);
-    }
-    identity(old, new, field).map(Some)
-}
-
-pub(super) fn migrate_cached_model(value: serde_json::Value) -> anyhow::Result<serde_json::Value> {
-    let legacy: wire::ModelInfo = serde_json::from_value(value)?;
-    let observation = legacy.observation.clone();
-    let binding = serde_json::to_value(&legacy.binding)?;
-    let mut next = serde_json::to_value(crate::config::document_wire::ModelDeclaration34::from(
-        legacy,
-    ))?;
-    next["extra"]["binding"] = binding;
-    billing::migrate_model_price(
-        next["extra"].as_object_mut().expect("model extra map"),
-        pl_model::model::TariffSourceKind::ProviderDiscovery,
-    )?;
-    if let Some(observation) = observation {
-        next["observation"] = serde_json::to_value(observation)?;
-    }
-    Ok(next)
-}
-
-/// Encode test inputs with the historical schema itself before exercising its forward migration.
 #[cfg(test)]
 pub(super) fn historical_model(model: &pl_model::model::ModelDefinition) -> wire::ModelInfo {
     let mut capabilities = serde_json::json!(model.extra.capabilities);
@@ -69,4 +22,56 @@ pub(super) fn historical_model(model: &pl_model::model::ModelDefinition) -> wire
         "pricing":model.extra.pricing,"parameters":model.parameters().collect::<Vec<_>>(),"binding":model.extra.binding,
         "capabilities":capabilities,"observation":model.observation,
     })).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::config::current_document::{
+        MainDocumentExt as _, VERSION_KEY, decode_main, main_from_config,
+    };
+
+    #[test]
+    fn schema_34_migrates_simple_and_task_routes_to_auto_preserving_custom_modes() {
+        let config = crate::config::StudioConfig::default_config().unwrap();
+        let default_route = config.mode_model_routes[&crate::mode::ThreadModeId::auto()].clone();
+        let mut raw_v34: toml::Value =
+            toml::from_str(&main_from_config(&config).unwrap().encode().unwrap()).unwrap();
+        raw_v34[VERSION_KEY] = 34.into();
+        let routes_table = raw_v34["mode_model_routes"].as_table_mut().unwrap();
+        routes_table.remove("mode.auto");
+        let mut task_route = toml::Value::try_from(&default_route).unwrap();
+        task_route["model_id"] = "preferred-task-model".into();
+        routes_table.insert(
+            "mode.simple".into(),
+            toml::Value::try_from(&default_route).unwrap(),
+        );
+        routes_table.insert("mode.task".into(), task_route);
+        routes_table.insert(
+            "mode.custom_review".into(),
+            toml::Value::try_from(&default_route).unwrap(),
+        );
+        let encoded_v34 = toml::to_string(&raw_v34).unwrap();
+        let loaded = load_main(Path::new("v34.toml"), &encoded_v34).unwrap();
+        assert_eq!(loaded.source_version, 34);
+        assert!(loaded.migrated);
+        let migrated = loaded.document.into_config().unwrap();
+        assert_eq!(migrated.schema_version, 36);
+        assert_eq!(
+            migrated.mode_model_routes[&crate::mode::ThreadModeId::auto()].model_id,
+            "preferred-task-model"
+        );
+        assert!(
+            migrated
+                .mode_model_routes
+                .contains_key(&crate::mode::ThreadModeId::new("mode.custom_review").unwrap())
+        );
+        assert_eq!(migrated.mode_model_routes.len(), 2);
+        assert!(
+            decode_main(Path::new("v34.toml"), &encoded_v34).is_err(),
+            "current admission must not upgrade schema 34"
+        );
+    }
 }

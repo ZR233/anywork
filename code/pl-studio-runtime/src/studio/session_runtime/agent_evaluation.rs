@@ -4,7 +4,7 @@ use crate::{AgentEvaluation, EvaluateAgentReceipt, EvaluateAgentRequest};
 use any_agent::{
     context::AgentMessageKind,
     thread::{
-        ThreadLifecycle, ThreadSnapshot, ToolDelivery, ToolDeliveryTarget, TurnState,
+        ThreadSnapshot, ToolDelivery, ToolDeliveryTarget, TurnState,
         inbox::InboxRecord,
         input::{InputExecution, InputState},
         interactions::InteractionState,
@@ -31,25 +31,20 @@ impl StudioSessionOwner {
     ) -> Result<EvaluateAgentReceipt> {
         let _operation = owner.agent_operation(&request.target).await;
         let record = self.record(&request.target).await?;
+        let caller_archived = self
+            .store
+            .directory_member(caller)?
+            .context("evaluation caller has no directory row")?
+            .session
+            .archived;
+        ensure!(!caller_archived, "evaluation caller is archived");
+        owner.ensure_agent_admission_open(caller)?;
         ensure!(
             self.direct_child(caller, &request.target)?,
             "evaluate_agent target must be the caller's direct child"
         );
         let thread = {
             let state = owner.0.state();
-            ensure!(!state.close.closing, "agent coordinator is closing");
-            let parent = state
-                .members
-                .entries
-                .get(caller)
-                .context("evaluation caller is not active")?;
-            ensure!(
-                parent.native()?.ready
-                    && !state.close.sealed_agents.contains_key(caller)
-                    && parent.identity.parent_agent_id.is_none()
-                    && parent.native()?.thread.snapshot().lifecycle == ThreadLifecycle::Open,
-                "only an active parent root may evaluate its direct child"
-            );
             ensure!(
                 state.close.sealed_agents.contains_key(&request.target)
                     == (admission == EvaluationAdmission::Closing)
@@ -61,7 +56,8 @@ impl StudioSessionOwner {
                 .entries
                 .get(&request.target)
                 .context("evaluation target has no current owner")?
-                .native()?;
+                .native()
+                .context("evaluation target is not a Native child")?;
             ensure!(target.ready, "evaluation target is not ready");
             target.thread.clone()
         };
@@ -210,16 +206,6 @@ impl SessionRuntime {
                 ),
                 move || {
                     owner.ensure_agent_admission_open(&root)?;
-                    ensure!(
-                        owner
-                            .0
-                            .state()
-                            .members
-                            .entries
-                            .get(&root)
-                            .is_some_and(|entry| entry.identity.parent_agent_id.is_none()),
-                        "evaluation caller is not an active root"
-                    );
                     Ok(())
                 },
                 async move {

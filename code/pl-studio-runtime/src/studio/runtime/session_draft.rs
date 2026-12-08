@@ -1,6 +1,6 @@
 use std::{future::Future, path::Path};
 
-use any_agent::context::{ResourceReader, ResourceReference};
+use any_agent::context::ResourceReader;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -10,9 +10,11 @@ use crate::resource_store::FileResourceStore;
 use crate::studio::ids::new_root_identity;
 use crate::studio::paths::StudioPaths;
 use crate::{
-    AgentThreadIdentity, ComposerAttachmentSource, DelegationMode, DelegationPreference,
-    NewThreadModelRoute, SessionConfigId, SessionConfigOptionValue, SessionModeId, StudioError,
-    StudioErrorCode, ThreadId, ThreadWorkspaceMode,
+    AgentThreadIdentity, ComposerAttachmentSource, StudioError, StudioErrorCode, ThreadId,
+    ThreadWorkspaceMode,
+};
+pub use pl_studio_protocol::{
+    DraftAcpSelection, DraftAttachment, DraftBackend, SessionDraft, SessionDraftContent,
 };
 
 mod migration;
@@ -21,87 +23,6 @@ pub(super) use start::{DraftStart, RunningStarts};
 pub use start::{DraftStartRequest, DraftStartState};
 
 const DRAFT_SCHEMA_VERSION: u32 = 1;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionDraft {
-    #[schema(value_type = Object)]
-    pub identity: AgentThreadIdentity,
-    pub revision: u64,
-    pub content: SessionDraftContent,
-    pub attachments: Vec<DraftAttachment>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_start: Option<DraftStartRequest>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DraftAttachment {
-    pub id: String,
-    pub filename: String,
-    #[schema(value_type = Object)]
-    pub resource: ResourceReference,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionDraftContent {
-    pub workspace_id: Option<String>,
-    pub workspace_mode: ThreadWorkspaceMode,
-    #[schema(value_type = String)]
-    pub mode: crate::mode::ThreadModeId,
-    pub delegation_mode: Option<DelegationMode>,
-    pub delegation_preference: Option<DelegationPreference>,
-    pub backend: DraftBackend,
-    pub text: String,
-}
-
-impl Default for SessionDraftContent {
-    fn default() -> Self {
-        Self {
-            workspace_id: None,
-            workspace_mode: ThreadWorkspaceMode::Local,
-            mode: crate::mode::ThreadModeId::auto(),
-            delegation_mode: None,
-            delegation_preference: None,
-            backend: DraftBackend::Native {
-                route: None,
-                service_tier: None,
-            },
-            text: String::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum DraftBackend {
-    Native {
-        route: Option<NewThreadModelRoute>,
-        service_tier: Option<String>,
-    },
-    Acp {
-        account_id: String,
-        expected_connection_revision: u64,
-        selections: Vec<DraftAcpSelection>,
-        #[schema(value_type = Option<String>)]
-        legacy_mode: Option<SessionModeId>,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DraftAcpSelection {
-    #[schema(value_type = String)]
-    pub id: SessionConfigId,
-    #[schema(value_type = Object)]
-    pub value: SessionConfigOptionValue,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -13,6 +13,7 @@ pub(crate) const PERFORMANCE_SAMPLE_LIMIT: usize = 3_000;
 pub(super) const SOURCE_NATIVE_API: &str = "nativeApi";
 pub(super) const SOURCE_ACP_TEXT_ESTIMATE: &str = "acpTextEstimate";
 pub(super) const SOURCE_AGY_LOG: &str = "agyLog";
+#[cfg(test)]
 pub(super) const SOURCE_LEGACY_UNKNOWN: &str = "legacyUnknown";
 pub(super) const EVIDENCE_MEASURED: &str = "measured";
 pub(super) const EVIDENCE_ESTIMATED: &str = "estimated";
@@ -558,175 +559,31 @@ mod tests {
         Ok(())
     }
 
-    const LEGACY_V6_SAMPLES: &str = "
-CREATE TABLE performance_samples (
-    thread_id TEXT NOT NULL,
-    call_id TEXT NOT NULL,
-    completed_at INTEGER NOT NULL,
-    provider_instance_id TEXT,
-    provider_display_name TEXT,
-    configured_model TEXT,
-    sent_model TEXT,
-    reported_model TEXT,
-    reasoning_effort TEXT,
-    output_tokens INTEGER,
-    ttft_millis INTEGER,
-    decode_millis INTEGER,
-    response_millis INTEGER,
-    PRIMARY KEY(thread_id,call_id)
-);
-INSERT INTO performance_samples VALUES
- ('thread','a','10','deepseek','DeepSeek','deepseek-flash','deepseek-flash',NULL,'high',10,20,100,120),
- ('thread','b','11','deepseek','DeepSeek','deepseek-flash','deepseek-flash',NULL,'low',20,30,200,230),
- ('thread','c','12','deepseek','DeepSeek',NULL,'deepseek-flash',NULL,'high',30,40,300,340),
- ('thread','d','13','second','Second','deepseek-reasoner','alias-sent',NULL,'high',40,50,400,450);
-";
-
     /// 当前口径样本：`b` 没有首字，`e` 输出为零，`f` 的首字边界与总响应矛盾。
     const CURRENT_EPOCH_SAMPLES: &str = "
-UPDATE calls_meta SET throughput_epoch=1;
-CREATE TABLE performance_samples (
-    thread_id TEXT NOT NULL,
-    call_id TEXT NOT NULL,
-    completed_at INTEGER NOT NULL,
-    account_id TEXT,
-    account_display_name TEXT,
-    model_id TEXT,
-    sent_model TEXT,
-    reported_model TEXT,
-    effort TEXT,
-    output_tokens INTEGER,
-    ttft_millis INTEGER,
-    decode_millis INTEGER,
-    response_millis INTEGER,
-    PRIMARY KEY(thread_id,call_id)
-        );
-INSERT INTO performance_samples VALUES
- ('thread','a','10','deepseek','DeepSeek','deepseek-flash','deepseek-flash',NULL,'high',100,200,800,1000),
- ('thread','b','11','deepseek','DeepSeek','deepseek-flash','deepseek-flash',NULL,'low',1,NULL,NULL,100),
- ('thread','c','12','deepseek','DeepSeek',NULL,'deepseek-flash',NULL,'high',30,40,300,340),
- ('thread','d','13','second','Second','deepseek-reasoner','alias-sent',NULL,'high',40,50,400,450),
- ('thread','e','14','deepseek','DeepSeek','deepseek-flash','deepseek-flash',NULL,'high',0,10,90,100),
- ('thread','f','15','deepseek','DeepSeek','deepseek-flash','deepseek-flash',NULL,'high',5,90,5,100);
+INSERT INTO performance_samples(
+    thread_id,call_id,completed_at,account_id,account_display_name,model_id,sent_model,
+    reported_model,effort,output_tokens,ttft_millis,decode_millis,response_millis,
+    usage_status,first_output_source,throughput_valid,source,evidence,unit
+) VALUES
+ ('thread','a',10,'deepseek','DeepSeek','deepseek-flash','deepseek-flash',NULL,'high',100,200,800,1000,'partial','incremental',1,'nativeApi','measured','apiAttempt'),
+ ('thread','b',11,'deepseek','DeepSeek','deepseek-flash','deepseek-flash',NULL,'low',1,NULL,NULL,100,'partial','unobserved',1,'nativeApi','measured','apiAttempt'),
+ ('thread','c',12,'deepseek','DeepSeek',NULL,'deepseek-flash',NULL,'high',30,40,300,340,'partial','incremental',1,'nativeApi','measured','apiAttempt'),
+ ('thread','d',13,'second','Second','deepseek-reasoner','alias-sent',NULL,'high',40,50,400,450,'partial','incremental',1,'nativeApi','measured','apiAttempt'),
+ ('thread','e',14,'deepseek','DeepSeek','deepseek-flash','deepseek-flash',NULL,'high',0,10,90,100,'partial','incremental',0,'nativeApi','measured','apiAttempt'),
+ ('thread','f',15,'deepseek','DeepSeek','deepseek-flash','deepseek-flash',NULL,'high',5,90,5,100,'partial','incremental',0,'nativeApi','measured','apiAttempt');
 ";
-
-    #[tokio::test]
-    async fn schema_seven_preserves_current_rows_without_inventing_raw_validity() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let path = temp.path().join("calls.sqlite");
-        schema::seed_version_for_test(&path, 7, CURRENT_EPOCH_SAMPLES).await?;
-        let db = Database::connect(
-            crate::studio::paths::sqlite_file_options(
-                &path,
-                crate::studio::paths::SqliteFileMode::Create,
-                |options| options,
-            )
-            .await?,
-        )
-        .await?;
-        db.execute_unprepared(
-            "UPDATE performance_samples SET output_tokens=NULL WHERE call_id='b'",
-        )
-        .await?;
-        db.close().await?;
-        let store = CallsStore::open(&path).await?;
-        let history = store.recent_performance_samples(100).await?;
-        assert_eq!(history.len(), 6);
-        let unknown = history.iter().find(|row| row.call_id == "b").unwrap();
-        assert_eq!(unknown.completion_tokens, None);
-        assert_eq!(unknown.response_millis, Some(100));
-        assert_eq!(
-            unknown.usage_status,
-            any_agent::usage::UsageStatus::LegacyUnknown
-        );
-        assert_eq!(
-            unknown.first_output_source,
-            crate::FirstOutputSource::LegacyUnknown
-        );
-        assert_eq!(unknown.purpose, None);
-        assert!(!unknown.has_throughput_sample);
-        let known = history.iter().find(|row| row.call_id == "a").unwrap();
-        assert_eq!(known.account_id, "deepseek");
-        assert_eq!(known.model_id.as_deref(), Some("deepseek-flash"));
-        assert_eq!(known.completion_tokens, Some(100));
-        assert!(
-            store
-                .read_performance_statistics()
-                .await?
-                .summary
-                .is_empty()
-        );
-        store.close().await?;
-        let reopened = CallsStore::open(&path).await?;
-        assert_eq!(reopened.recent_performance_samples(100).await?.len(), 6);
-        assert!(
-            reopened
-                .read_performance_statistics()
-                .await?
-                .summary
-                .is_empty()
-        );
-        reopened.close().await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn previous_epoch_samples_are_discarded_instead_of_migrated() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let path = temp.path().join("calls.sqlite");
-        schema::seed_version_for_test(&path, 6, LEGACY_V6_SAMPLES).await?;
-        let store = CallsStore::open(&path).await?;
-        assert!(
-            store
-                .read_performance_statistics()
-                .await?
-                .summary
-                .is_empty(),
-            "the previous statistics epoch is dropped, never converted"
-        );
-        let kept = store
-            .writer
-            .db
-            .query_one_raw(statement(
-                "SELECT COUNT(*) AS count FROM performance_samples",
-                vec![],
-            ))
-            .await?
-            .unwrap();
-        assert_eq!(kept.try_get::<i64>("", "count")?, 0);
-        let epoch = store
-            .writer
-            .db
-            .query_one_raw(statement(
-                "SELECT throughput_epoch FROM calls_meta WHERE id=1",
-                vec![],
-            ))
-            .await?
-            .unwrap();
-        assert_eq!(
-            epoch.try_get::<i64>("", "throughput_epoch")?,
-            i64::from(event::THROUGHPUT_EPOCH)
-        );
-        store.stop_best_effort();
-        Ok(())
-    }
 
     #[tokio::test]
     async fn summary_weights_output_by_total_response_time_and_counts_known_first_tokens()
     -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("calls.sqlite");
-        schema::seed_version_for_test(&path, 7, CURRENT_EPOCH_SAMPLES).await?;
         let store = CallsStore::open(&path).await?;
-        // This fixture tests SQL grouping, not migration provenance. Mark only the
-        // deliberately paired artificial rows usable after the migration boundary.
         store
             .writer
             .db
-            .execute_unprepared(
-                "UPDATE performance_samples SET usage_status='partial',throughput_valid=1
-             WHERE call_id IN ('a','b','c','d');",
-            )
+            .execute_unprepared(CURRENT_EPOCH_SAMPLES)
             .await?;
         let summary = store.read_performance_statistics().await?.summary;
         let flashes: Vec<_> = summary
@@ -898,137 +755,5 @@ INSERT INTO performance_samples VALUES
         assert!(!sample_from_record(&record).unwrap().throughput_valid);
         record.version = event::CALL_LOG_RECORD_VERSION - 1;
         assert!(!sample_from_record(&record).unwrap().throughput_valid);
-    }
-
-    #[tokio::test]
-    async fn legacy_call_logs_keep_billing_and_never_backfill_previous_epoch_samples() -> Result<()>
-    {
-        let temp = tempfile::tempdir()?;
-        let path = temp.path().join("calls.sqlite");
-        let now = crate::studio::unix_seconds();
-        schema::seed_legacy_for_test(
-            &path,
-            &format!(
-                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3005)
-             INSERT INTO model_calls(thread_id,call_id,turn_id,attempt_id,revision,admitted_at,
-               started_at,finished_at,status,terminal,root_thread_id,provider_instance_id,
-               provider_display_name,sent_model,output_tokens,ttft_millis,decode_millis,
-               response_millis,cost_currency,cost_amount)
-             SELECT 'thread',printf('call-%04d',i),'turn',printf('call-%04d',i),i,{now},{now},{now},
-               'committed',1,'root','legacy-account','Legacy DeepSeek','model',10,20,100,120,
-               'USD',1.0 FROM n;
-             UPDATE model_calls SET output_tokens=0 WHERE call_id='call-3005';
-             UPDATE model_calls SET response_millis=1 WHERE call_id='call-3004';
-             UPDATE model_calls SET output_tokens=NULL WHERE call_id='call-3003';
-             UPDATE model_calls SET reasoning_tokens=20 WHERE call_id='call-3002';
-             UPDATE calls_meta SET schema_version=3;"
-            ),
-        )
-        .await?;
-        let upgraded = CallsStore::open(&path).await?;
-        let samples = upgraded.recent_performance_samples(5000).await?;
-        assert!(
-            samples.is_empty(),
-            "previous-epoch log records never return as performance history"
-        );
-        assert!(
-            upgraded
-                .read_performance_statistics()
-                .await?
-                .summary
-                .is_empty(),
-            "previous-epoch log records never refill the bounded performance projection"
-        );
-        let kept = upgraded
-            .writer
-            .db
-            .query_one_raw(statement(
-                "SELECT COUNT(*) AS count FROM performance_samples",
-                vec![],
-            ))
-            .await?
-            .unwrap();
-        assert_eq!(
-            kept.try_get::<i64>("", "count")?,
-            0,
-            "the previous statistics epoch is discarded, not migrated"
-        );
-        // 原始调用日志与冻结费用必须保留：口径切换只作废派生的速度统计。
-        let logs = upgraded
-            .writer
-            .db
-            .query_one_raw(statement(
-                "SELECT COUNT(*) AS count FROM call_log_index
-                 WHERE kind='migrated' AND thread_id='thread'",
-                vec![],
-            ))
-            .await?
-            .unwrap();
-        assert_eq!(
-            logs.try_get::<i64>("", "count")?,
-            3005,
-            "the raw call log is preserved across the statistics epoch change"
-        );
-        let costs = upgraded.session_cost_rollups().await?;
-        assert!(
-            costs
-                .iter()
-                .all(|rollup| rollup.costs.standard.amounts.is_empty()
-                    && rollup.costs.actual.amounts.is_empty())
-        );
-        let row = upgraded.writer.db.query_one_raw(statement(
-            "SELECT amount FROM legacy_call_usage_summary WHERE thread_id='thread' AND cost_currency='USD'", vec![],
-        )).await?.context("retained historical spend")?;
-        assert_eq!(row.try_get::<f64>("", "amount")?, 3005.0);
-
-        // 新口径样本从空集合开始建立，且只由新写入的计费事件产生。
-        let tx = upgraded.writer.db.begin().await?;
-        record(
-            &tx,
-            &PerformanceSample {
-                thread_id: "thread".to_owned(),
-                call_id: "call-new".to_owned(),
-                purpose: None,
-                usage_status: any_agent::usage::UsageStatus::Partial,
-                first_output_source: crate::FirstOutputSource::Unobserved,
-                throughput_valid: true,
-                completed_at: now,
-                account_id: Some("account".to_owned()),
-                account_display_name: Some("Account".to_owned()),
-                model_id: Some("model".to_owned()),
-                sent_model: Some("model".to_owned()),
-                reported_model: None,
-                effort: None,
-                requested_service_tier: None,
-                output_tokens: Some(200),
-                ttft_millis: None,
-                decode_millis: None,
-                response_millis: Some(1_000),
-                session_id: None,
-                agent_id: None,
-                source: SOURCE_NATIVE_API,
-                evidence: EVIDENCE_MEASURED,
-                unit: UNIT_API_ATTEMPT,
-                call_count: None,
-            },
-        )
-        .await?;
-        trim(&tx).await?;
-        tx.commit().await?;
-        let summary = upgraded.read_performance_statistics().await?.summary;
-        assert_eq!(summary.len(), 1, "new epoch samples are usable");
-        assert_eq!(summary[0].completion_tokens, 200);
-        assert_eq!(summary[0].total_response_millis, 1_000);
-        assert_eq!(
-            summary[0].ttft_sample_count, 0,
-            "an unknown first token stays outside the first-token average"
-        );
-        assert_eq!(
-            upgraded.recent_performance_samples(5000).await?.len(),
-            1,
-            "history consumes the same SQL material as summary"
-        );
-        upgraded.stop_best_effort();
-        Ok(())
     }
 }

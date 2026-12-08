@@ -2,7 +2,7 @@
 mod context;
 mod dynamic;
 pub mod state;
-mod types;
+pub use pl_studio_protocol::plan_types as types;
 
 pub use types::*;
 

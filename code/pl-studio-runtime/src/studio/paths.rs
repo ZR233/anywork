@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
 #[cfg(test)]
@@ -68,60 +68,6 @@ impl StudioPaths {
 
     pub fn model_catalogs_dir(&self) -> PathBuf {
         self.data_dir.join("model-catalogs")
-    }
-
-    /// Recognize only the current canonical session shape when a history migration needs its
-    /// layout journal. Arbitrary test/import files have no implicit Studio home.
-    pub(crate) fn from_session_database(database: &Path, thread_id: &str) -> Result<Option<Self>> {
-        if database
-            .file_name()
-            .is_none_or(|name| name != HISTORY_FILE_NAME)
-        {
-            return Ok(None);
-        }
-        let Some(session) = database.parent() else {
-            return Ok(None);
-        };
-        let thread_key = storage_key(thread_id, "Thread")?;
-        if session
-            .file_name()
-            .is_none_or(|key| key != thread_key.as_str())
-        {
-            return Ok(None);
-        }
-        let Some(sessions) = session.parent().filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name == SESSIONS_DIR_NAME)
-        }) else {
-            return Ok(None);
-        };
-        let Some(workspace) = sessions.parent() else {
-            return Ok(None);
-        };
-        let Some(key) = workspace.file_name().and_then(|key| key.to_str()) else {
-            return Ok(None);
-        };
-        if key.len() != 64
-            || !key
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Ok(None);
-        }
-        let Some(workspaces) = workspace.parent().filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name == WORKSPACES_DIR_NAME)
-        }) else {
-            return Ok(None);
-        };
-        let Some(data) = workspaces
-            .parent()
-            .filter(|path| path.file_name().is_some_and(|name| name == "data"))
-        else {
-            return Ok(None);
-        };
-        let home = data.parent().context("session data root has no home")?;
-        Ok(Some(Self::from_home(home.to_owned())))
     }
 
     pub fn database(&self) -> PathBuf {
@@ -368,14 +314,6 @@ pub(crate) fn user_home_dir() -> Result<PathBuf> {
         .context("could not resolve user home directory")
 }
 
-/// Validates the lowercase SHA-256 representation used for canonical storage names.
-pub(crate) fn is_sha256_hex(name: &str) -> bool {
-    name.len() == 64
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 /// SQLite uses the full database name as the prefix for its WAL and SHM sidecars.
 pub(crate) fn sqlite_family_paths(database: &Path) -> [PathBuf; 3] {
     let [wal, shm] = ["-wal", "-shm"].map(|suffix| {
@@ -440,23 +378,4 @@ pub fn project_name(path: &Path) -> String {
         .filter(|name| !name.trim().is_empty())
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| path.display().to_string())
-}
-
-pub(crate) fn posix_relative(path: &Path) -> Result<String> {
-    let mut parts = Vec::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::Normal(part) => {
-                let part = part.to_str().context("path component is not UTF-8")?;
-                ensure!(
-                    part != "." && part != ".." && !part.contains('/'),
-                    "unsafe relative path component"
-                );
-                parts.push(part);
-            }
-            _ => bail!("attachment path must be a safe session-relative reference"),
-        }
-    }
-    ensure!(!parts.is_empty(), "attachment path must not be empty");
-    Ok(parts.join("/"))
 }

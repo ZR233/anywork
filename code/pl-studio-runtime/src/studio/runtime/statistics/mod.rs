@@ -253,23 +253,6 @@ impl From<StatisticsQueryError> for StudioError {
     }
 }
 
-/// 统计读端的类型化失败 → 共享的 Studio 错误分类；不解析提示文本。
-impl From<StatisticsError> for StudioError {
-    fn from(error: StatisticsError) -> Self {
-        let code = match error {
-            StatisticsError::Closed => StudioErrorCode::RuntimeStopped,
-            StatisticsError::InvalidPageLimit | StatisticsError::InvalidReference => {
-                StudioErrorCode::InvalidArgument
-            }
-            StatisticsError::NextInFlight
-            | StatisticsError::PageInFlight
-            | StatisticsError::ScopeCapacity
-            | StatisticsError::PageCapacity => StudioErrorCode::Internal,
-        };
-        StudioError::new(code, error.to_string(), false)
-    }
-}
-
 /// 一个 Agent 的 latest-value 订阅：首帧是注册时同 revision 的完整基线，之后只推送
 /// 更新的快照；中间 Live 可合并，最后状态不丢，关闭后返回 `None`。
 pub(crate) struct AgentStatisticsSubscription {

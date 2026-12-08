@@ -217,9 +217,6 @@ impl ResolvedAgentDefinition {
 /// [`ResolvedAgentDefinition`]。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VerifiedAgentIdentity {
-    /// 用于旧版飞书存档的身份解码。
-    #[allow(dead_code)]
-    BotRoot,
     /// 保存事实可证明根角色，但没有可验证渠道的旧通用根会话。
     GenericRoot,
     /// child 已冻结的 Profile 身份。
@@ -244,17 +241,13 @@ impl VerifiedAgentIdentity {
     pub(crate) fn scope(&self) -> AgentDefinitionScope {
         match self {
             Self::Child { .. } => AgentDefinitionScope::Child,
-            Self::BotRoot | Self::GenericRoot => AgentDefinitionScope::Root,
+            Self::GenericRoot => AgentDefinitionScope::Root,
         }
     }
 
     /// 旧版快照迁移后要冻结的身份：保留原正文，来源与修订明确标为迁移。
     pub(crate) fn migrated_identity(&self) -> AgentDefinitionIdentity {
         match self {
-            Self::BotRoot => migrated_root_identity(
-                FEISHU_ROOT_ID,
-                AgentUsageBinding::RootEntry(AgentRootEntry::Bot),
-            ),
             Self::GenericRoot => migrated_root_identity(
                 LEGACY_ROOT_ID,
                 AgentUsageBinding::LegacyUnspecifiedRoot { source_version: 1 },
@@ -327,7 +320,7 @@ impl VerifiedAgentIdentity {
                     )),
                 }
             }
-            Self::BotRoot | Self::GenericRoot => validate_current_root(self, saved),
+            Self::GenericRoot => validate_current_root(self, saved),
         }
     }
 
@@ -363,18 +356,16 @@ impl VerifiedAgentIdentity {
                     )),
                 }
             }
-            Self::BotRoot | Self::GenericRoot => {
-                let accepted = match (self, saved.origin) {
-                    (Self::BotRoot, AgentDefinitionOrigin::Builtin) => saved.id == FEISHU_ROOT_ID,
-                    (Self::GenericRoot, AgentDefinitionOrigin::Builtin) => {
+            Self::GenericRoot => {
+                let accepted = match saved.origin {
+                    AgentDefinitionOrigin::Builtin => {
                         matches!(saved.id.as_str(), STUDIO_ROOT_ID | FEISHU_ROOT_ID)
                     }
-                    (Self::BotRoot | Self::GenericRoot, AgentDefinitionOrigin::Migrated) => {
+                    AgentDefinitionOrigin::Migrated => {
                         saved.revision == MIGRATED_REVISION
                             && matches!(saved.id.as_str(), FEISHU_ROOT_ID | LEGACY_ROOT_ID)
                     }
-                    (Self::BotRoot | Self::GenericRoot, AgentDefinitionOrigin::Profile) => false,
-                    (Self::Child { .. }, _) => false,
+                    AgentDefinitionOrigin::Profile => false,
                 };
                 if !accepted {
                     return Err(identity_conflict(
@@ -402,9 +393,6 @@ fn validate_current_root(
         AgentDefinitionOrigin::Profile => false,
     };
     let valid_binding = match verified {
-        VerifiedAgentIdentity::BotRoot => {
-            saved.usage_binding == AgentUsageBinding::RootEntry(AgentRootEntry::Bot)
-        }
         VerifiedAgentIdentity::GenericRoot => matches!(
             &saved.usage_binding,
             AgentUsageBinding::RootEntry(AgentRootEntry::Studio)

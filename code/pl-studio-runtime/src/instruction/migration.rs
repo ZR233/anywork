@@ -13,8 +13,8 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::agent::definition::{
-    AgentDefinitionIdentity, AgentDefinitionOrigin, AgentDefinitionScope, AgentRootEntry,
-    AgentUsageBinding, VerifiedAgentIdentity,
+    AgentDefinitionIdentity, AgentDefinitionOrigin, AgentDefinitionScope, AgentUsageBinding,
+    VerifiedAgentIdentity,
 };
 
 use super::{
@@ -260,7 +260,6 @@ fn upgrade_previous_snapshot(
     identity.validate_v2(&snapshot.agent)?;
 
     snapshot.agent.usage_binding = match identity {
-        VerifiedAgentIdentity::BotRoot => AgentUsageBinding::RootEntry(AgentRootEntry::Bot),
         VerifiedAgentIdentity::GenericRoot => {
             AgentUsageBinding::LegacyUnspecifiedRoot { source_version: 2 }
         }

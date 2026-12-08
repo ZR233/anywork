@@ -10,11 +10,7 @@ use std::sync::Arc;
 use crate::ObservedResource;
 use crate::studio::ids::unix_seconds;
 use anyhow::{Context, Result};
-use pl_tool::skill::{
-    FileSystemSkillProvider, FrozenSkillCatalog, SkillProviderRegistration, SkillRegistry,
-    SkillSummary,
-};
-use serde::{Deserialize, Serialize};
+use pl_tool::skill::{FileSystemSkillProvider, SkillProviderRegistration, SkillRegistry};
 use tokio::sync::{Mutex, RwLock, watch};
 
 use super::system;
@@ -42,29 +38,7 @@ pub(super) struct WorkspaceSkills {
     pub(super) tool_updates: Option<watch::Sender<u64>>,
 }
 
-/// 某 Project 已发布且可被未来 Turn 冻结的 catalog。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkillsStateSnapshot {
-    pub workspace_id: String,
-    pub state: ObservedResource<SkillsStateData>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkillsStateData {
-    pub config_fingerprint: String,
-    pub catalog_revision: u64,
-    pub catalog: Arc<FrozenSkillCatalog>,
-}
-
-/// Cached Studio Skill search result over one published catalog revision.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillSearchResult {
-    pub workspace_id: String,
-    pub catalog_revision: u64,
-    pub matches: Vec<SkillSummary>,
-    pub truncated: bool,
-}
+pub use pl_studio_protocol::{SkillSearchResult, SkillsStateData, SkillsStateSnapshot};
 
 impl SkillCatalogRuntime {
     /// Unknown workspaces deliver Uninitialized without inserting a catalog entry.
@@ -102,12 +76,6 @@ impl SkillCatalogRuntime {
         self.updates
             .subscribe(SKILLS.at(workspace_id))
             .expect("the Skills owner does not explicitly close its bus")
-    }
-}
-
-impl SkillsStateSnapshot {
-    pub(in crate::studio) fn catalog_for_turn(&self) -> Option<Arc<FrozenSkillCatalog>> {
-        self.state.value().map(|data| data.catalog.clone())
     }
 }
 

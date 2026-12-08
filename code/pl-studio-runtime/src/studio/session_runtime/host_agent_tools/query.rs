@@ -58,10 +58,6 @@ impl QueryTool {
         };
         self.host.caller(&call)?;
         let owner = self.host.owner()?;
-        anyhow::ensure!(
-            self.host.identity.parent_agent_id.is_none(),
-            "delegation tools are root-only"
-        );
         output(
             &owner
                 .evaluate_agent(
@@ -74,6 +70,40 @@ impl QueryTool {
 }
 
 impl SessionRuntime {
+    pub(crate) fn evaluate_agent_tool(
+        &self,
+        host: Arc<crate::studio::session_runtime::agents::StudioAgentHost>,
+    ) -> Result<Registration, ThreadAssemblyError> {
+        if self.0.state().agent_services.is_none() {
+            return Err(ThreadAssemblyError::Resource {
+                operation: "prepare Agent query catalog",
+                source: Box::new(std::io::Error::other(
+                    "Agent Profile service is not configured",
+                )),
+            });
+        }
+        let description = const {
+            pl_agent_tool::checked_tool_description(
+                "Record a final evaluation for a direct child after accepting its completed work.\nUse close_agent to record the final evaluation and close in one call. Use this tool if you need to record an evaluation while retaining the child. Pass target with the evaluation object from the latest committed report after all follow-up work has finished.",
+            )
+        };
+        let mut definition = ToolDefinition::json(
+            "evaluate_agent",
+            description,
+            pl_agent_tool::typed::input_schema_for::<crate::EvaluateAgentRequest>(),
+        )?;
+        definition = definition.with_output_schema(pl_agent_tool::typed::output_schema_for::<
+            crate::EvaluateAgentReceipt,
+        >())?;
+        let prepared =
+            prepare_registration("evaluate_agent", &definition, ToolCallPolicy::DirectOnly)?;
+        Ok(prepared
+            .attach(ToolHandle::new(QueryTool { definition, host }))
+            .with_presentation_contract(any_agent::model::ToolPresentationContract::new(
+                "builtin.evaluate_agent@1",
+            )))
+    }
+
     pub(crate) fn agent_query_tools(
         &self,
         host: Arc<crate::studio::session_runtime::agents::StudioAgentHost>,
@@ -87,31 +117,11 @@ impl SessionRuntime {
                 )),
             });
         }
-        if !(has_native_child && host.identity.parent_agent_id.is_none()) {
-            return Ok(Vec::new());
+        if has_native_child {
+            Ok(vec![self.evaluate_agent_tool(host)?])
+        } else {
+            Ok(Vec::new())
         }
-        let name = "evaluate_agent";
-        let description = const {
-            pl_agent_tool::checked_tool_description(
-                "Record a final evaluation for a direct child after accepting its completed work.\nUse close_agent to record the final evaluation and close in one call. Use this tool if you need to record an evaluation while retaining the child. Pass target with the evaluation object from the latest committed report after all follow-up work has finished.",
-            )
-        };
-        let definition = ToolDefinition::json(
-            name,
-            description,
-            pl_agent_tool::typed::input_schema_for::<crate::EvaluateAgentRequest>(),
-        )?
-        .with_output_schema(pl_agent_tool::typed::output_schema_for::<
-            crate::EvaluateAgentReceipt,
-        >())?;
-        let prepared = prepare_registration(name, &definition, ToolCallPolicy::DirectOnly)?;
-        Ok(vec![
-            prepared
-                .attach(ToolHandle::new(QueryTool { definition, host }))
-                .with_presentation_contract(any_agent::model::ToolPresentationContract::new(
-                    "builtin.evaluate_agent@1",
-                )),
-        ])
     }
 }
 

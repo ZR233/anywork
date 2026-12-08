@@ -7,9 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::{PureError, Result};
 
 use super::credential::{CredentialStore, MemoryCredentialStore, SystemCredentialStore};
-use super::{STUDIO_CONFIG_DIR_NAME, STUDIO_CONFIG_FILE_NAME, StudioConfig};
+use super::current_document::MainDocumentExt as _;
 #[cfg(test)]
-use crate::mode::ThreadModeId;
+use super::current_document::ProfileDocumentExt as _;
+use super::{STUDIO_CONFIG_DIR_NAME, STUDIO_CONFIG_FILE_NAME, StudioConfig};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigPaths {
@@ -296,32 +297,6 @@ impl ConfigStore {
         }
     }
 
-    #[cfg(test)]
-    fn migrate_legacy_config_for_startup_with(
-        &self,
-        original: &[u8],
-        source_version: u32,
-        replace: impl Fn(&Path, &[u8]) -> Result<()>,
-    ) -> Result<StudioConfig> {
-        let text = std::str::from_utf8(original)
-            .map_err(|error| PureError::ConfigError(error.to_string()))?;
-        let loaded = super::document_migration::load_main(self.paths.config_file(), text)
-            .map_err(|error| PureError::ConfigError(error.to_string()))?;
-        assert_eq!(loaded.source_version, source_version);
-        let mut config = super::schema_migration::prepare_for_startup(
-            &self.paths,
-            self.credentials.as_ref(),
-            Some(original),
-            &replace,
-        )
-        .map_err(|error| match error.downcast::<PureError>() {
-            Ok(error) => error,
-            Err(error) => PureError::ConfigError(error.to_string()),
-        })?;
-        self.hydrate_credentials(&mut config)?;
-        Ok(config)
-    }
-
     pub fn load(&self) -> Result<StudioConfig> {
         self.load_current(false)
     }
@@ -453,13 +428,6 @@ pub(super) fn parse_current_config(content: &str) -> Result<StudioConfig> {
         .map_err(|error| PureError::ConfigError(error.to_string()))
 }
 
-#[cfg(test)]
-pub(super) fn parse_migrated_config(content: &[u8]) -> Result<StudioConfig> {
-    let text =
-        std::str::from_utf8(content).map_err(|error| PureError::ConfigError(error.to_string()))?;
-    parse_current_config(text)
-}
-
 pub(super) fn write_config_backup(
     config_path: &Path,
     content: &[u8],
@@ -518,7 +486,7 @@ fn config_backup_path(config_path: &Path, kind: &str, stamp: u128, collision: u3
 pub(super) fn serialize_persisted_config(config: &StudioConfig) -> Result<String> {
     let mut persisted = config.clone();
     clear_inline_credentials(&mut persisted);
-    super::current_document::MainDocument::from_config(&persisted)
+    super::current_document::main_from_config(&persisted)
         .and_then(|document| document.encode())
         .map_err(|error| {
             PureError::ConfigError(format!("failed to serialize Studio config: {error}"))
@@ -534,8 +502,7 @@ fn clear_inline_credentials(config: &mut StudioConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::WebSearchMode;
-    use pl_model::config::{AccountCapabilitySelection, AccountId};
+    use pl_model::config::AccountId;
 
     #[test]
     fn strict_user_loader_requires_existing_main() {
@@ -611,85 +578,6 @@ mod tests {
             "invalid current input"
         );
         Ok(())
-    }
-
-    #[test]
-    fn chatgpt_schema_27_startup_preserves_api_credentials_routes_headers_and_overrides() {
-        let (_directory, store) = isolated_store();
-        let mut expected = StudioConfig::default_config().unwrap();
-        let (id, account) = expected.models.accounts.iter_mut().next().unwrap();
-        let id = id.to_string();
-        let model_id = account.effective_catalog(None).unwrap()[0]
-            .model
-            .base
-            .slug
-            .clone();
-        account.set_model_enabled(&model_id, false).unwrap();
-        account
-            .set_model_auto_compact_override(&model_id, Some(32_000))
-            .unwrap();
-        match &mut account.catalog {
-            pl_model::config::AccountModelCatalogConfig::Bundled {
-                connection_overrides,
-                ..
-            }
-            | pl_model::config::AccountModelCatalogConfig::Explicit {
-                connection_overrides,
-                ..
-            } => {
-                connection_overrides.insert(model_id, pl_model::protocol::ConnectionMode::Http);
-            }
-        }
-        account.bearer_token = Some("migration-api-secret".into());
-        account.http_headers = Some(
-            [("x-fixture".into(), "preserved".into())]
-                .into_iter()
-                .collect(),
-        );
-        account.billing_policy = Some(crate::BillingPolicy::NoCharge);
-        store.save(&expected).unwrap();
-        let mut historical: toml::Value =
-            toml::from_str(&std::fs::read_to_string(store.paths.config_file()).unwrap()).unwrap();
-        historical["schema_version"] = 27.into();
-        for (_, account) in historical["models"]["accounts"]
-            .as_table_mut()
-            .unwrap()
-            .iter_mut()
-        {
-            account.as_table_mut().unwrap().remove("authentication");
-        }
-        let legacy_account = historical["models"]["accounts"][&id]
-            .as_table_mut()
-            .unwrap();
-        assert!(legacy_account.remove("billing_policy").is_some());
-        legacy_account.insert("billing_kind".into(), "noCharge".into());
-        let original = toml::to_string(&historical).unwrap();
-        std::fs::write(store.paths.config_file(), &original).unwrap();
-        let migrated = store.load_for_startup().unwrap();
-        assert_eq!(migrated, expected);
-        assert_eq!(
-            migrated.models.accounts[&pl_model::config::AccountId::new(&id).unwrap()]
-                .authentication,
-            crate::AccountAuthenticationMethod::ApiKey
-        );
-        assert_eq!(
-            store.credentials.load_strict(&id).unwrap().as_deref(),
-            Some("migration-api-secret")
-        );
-        let saved = std::fs::read_to_string(store.paths.config_file()).unwrap();
-        assert!(saved.contains(&format!(
-            "schema_version = {}",
-            crate::config::STUDIO_CONFIG_SCHEMA_VERSION
-        )));
-        assert!(!saved.contains("migration-api-secret"));
-        assert_eq!(store.load_for_startup().unwrap(), expected);
-        assert!(
-            std::fs::read_dir(store.paths.config_dir())
-                .unwrap()
-                .filter_map(|entry| entry.ok())
-                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".bak"))
-                .any(|entry| std::fs::read_to_string(entry.path()).unwrap() == original)
-        );
     }
 
     #[test]
@@ -818,407 +706,9 @@ mod tests {
         (directory, store)
     }
 
-    /// 把当前 canonical 文档改写成 HEAD 的 22/21 真实结构（providers/preset/adapter/路由 provider,model）。
-    fn downgrade_to_legacy_document(table: &mut toml::Table, schema_version: i64, slug: bool) {
-        table.insert(
-            "schema_version".into(),
-            toml::Value::Integer(schema_version),
-        );
-        let route_legacy = |route: &mut toml::Value| {
-            if let Some(route) = route.as_table_mut() {
-                if let Some(account) = route.remove("account_id") {
-                    route.insert("provider".into(), account);
-                }
-                if let Some(model) = route.remove("model_id") {
-                    route.insert("model".into(), model);
-                }
-            }
-        };
-        if let Some(modes) = table
-            .get_mut("mode_model_routes")
-            .and_then(toml::Value::as_table_mut)
-        {
-            for (_, route) in modes.iter_mut() {
-                route_legacy(route);
-            }
-        }
-        let models = table
-            .get_mut("models")
-            .and_then(toml::Value::as_table_mut)
-            .expect("models table");
-        if let Some(accounts) = models.remove("accounts") {
-            models.insert("providers".into(), accounts);
-        }
-        if let Some(routes) = models.get_mut("routes").and_then(toml::Value::as_table_mut) {
-            for (_, route) in routes.iter_mut() {
-                route_legacy(route);
-            }
-        }
-        let providers = models
-            .get_mut("providers")
-            .and_then(toml::Value::as_table_mut)
-            .expect("providers table");
-        for (_, account) in providers.iter_mut() {
-            let Some(account) = account.as_table_mut() else {
-                continue;
-            };
-            account.remove("authentication");
-            if let Some(template) = account.remove("template") {
-                account.insert("preset".into(), template);
-            }
-            if let Some(protocol) = account.remove("protocol") {
-                let adapter = match protocol.as_str().unwrap_or_default() {
-                    "open_ai" => "openAi",
-                    "deep_seek" => "deepSeek",
-                    "zhipu" => "zhipu",
-                    "mi_mo" => "miMo",
-                    "xai" => "xai",
-                    "gemini" => "gemini",
-                    _ => "openAiCompatible",
-                };
-                account.insert("adapter".into(), toml::Value::String(adapter.into()));
-            }
-            if let Some(capabilities) = account
-                .get_mut("capabilities")
-                .and_then(toml::Value::as_table_mut)
-                && capabilities.get("source").and_then(toml::Value::as_str)
-                    == Some("template_defaults")
-            {
-                capabilities.insert("source".into(), "preset_defaults".into());
-            }
-            if slug
-                && let Some(catalog) = account
-                    .get_mut("catalog")
-                    .and_then(toml::Value::as_table_mut)
-            {
-                for key in ["models", "additional_models"] {
-                    if let Some(models) = catalog.get_mut(key).and_then(toml::Value::as_array_mut) {
-                        for model in models {
-                            let current: pl_model::model::ModelDefinition =
-                                model.clone().try_into().unwrap();
-                            *model = toml::Value::try_from(
-                                crate::config::document_migration::historical_model(&current),
-                            )
-                            .unwrap();
-                            if let Some(model) = model.as_table_mut()
-                                && let Some(identifier) = model.remove("model_id")
-                            {
-                                model.insert("slug".into(), identifier);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     fn write_table(path: &Path, table: &toml::Table) {
         fs::write(path, toml::to_string(table).expect("serialize test config"))
             .expect("write test config");
-    }
-
-    #[test]
-    fn schema_21_model_ids_migrate_without_losing_routes_overrides_or_credentials() {
-        use pl_model::{
-            config::AccountModelCatalogConfig, model::ModelDefinition, protocol::ConnectionMode,
-        };
-        let (_directory, store) = isolated_store();
-        let mut config = StudioConfig::default_config().unwrap();
-        let id = AccountId::new("deepseek").unwrap();
-        let account = config.models.accounts.get_mut(&id).unwrap();
-        account.bearer_token = Some("synthetic-migration-secret".into());
-        if let AccountModelCatalogConfig::Bundled {
-            additional_models,
-            connection_overrides,
-            auto_compact_overrides,
-            ..
-        } = &mut account.catalog
-        {
-            additional_models.push(ModelDefinition::compatible("exact-Unchanged-ID").into());
-            connection_overrides.insert("exact-Unchanged-ID".into(), ConnectionMode::Http);
-            auto_compact_overrides.insert("exact-Unchanged-ID".into(), 1234);
-        }
-        store.save(&config).unwrap();
-        let path = store.paths.config_file();
-        let mut table = read_table(path);
-        table["schema_version"] = 21.into();
-        for (_, account) in table["models"]["accounts"]
-            .as_table_mut()
-            .unwrap()
-            .iter_mut()
-        {
-            account.as_table_mut().unwrap().remove("authentication");
-        }
-        let model = table
-            .get_mut("models")
-            .unwrap()
-            .get_mut("accounts")
-            .unwrap()
-            .get_mut("deepseek")
-            .unwrap()
-            .get_mut("catalog")
-            .unwrap()
-            .get_mut("additional_models")
-            .unwrap()
-            .as_array_mut()
-            .unwrap()[0]
-            .as_table_mut()
-            .unwrap();
-        let current: ModelDefinition = toml::Value::Table(model.clone()).try_into().unwrap();
-        *model = toml::Table::try_from(crate::config::document_migration::historical_model(
-            &current,
-        ))
-        .unwrap();
-        let identifier = model.remove("model_id").unwrap();
-        model.insert("slug".into(), identifier);
-        write_table(path, &table);
-        let original = fs::read(path).unwrap();
-        let loaded = store.load_for_startup().unwrap();
-        if let AccountModelCatalogConfig::Bundled {
-            additional_models, ..
-        } = &mut config.models.accounts.get_mut(&id).unwrap().catalog
-        {
-            additional_models[0].extra.insert(
-                "binding".into(),
-                serde_json::json!({"transport":{"protocol":"chat_completions"}}),
-            );
-        }
-        assert_eq!(loaded, config);
-        assert_eq!(
-            fs::read(migrated_backups(path).pop().unwrap()).unwrap(),
-            original
-        );
-        let persisted = fs::read(path).unwrap();
-        assert_eq!(store.load_for_startup().unwrap(), config);
-        assert_eq!(fs::read(path).unwrap(), persisted);
-        assert_eq!(migrated_backups(path).len(), 1);
-    }
-
-    #[test]
-    fn schema_23_upgrade_preserves_choices_and_credentials_after_commit_failure() {
-        let (_directory, store) = isolated_store();
-        let mut config = StudioConfig::default_config().unwrap();
-        config.instructions.user = "保留用户约定".into();
-        config
-            .models
-            .accounts
-            .get_mut(&AccountId::new("deepseek").unwrap())
-            .unwrap()
-            .bearer_token = Some("schema-23-account-secret".into());
-        store.save(&config).unwrap();
-        // HEAD 767771084f6c's persisted schema 23 differs here only by the absent
-        // delegation/enablement/billing fields; account IDs/routes already use current casing.
-        let path = store.paths.config_file();
-        let mut table = read_table(path);
-        table["schema_version"] = 23.into();
-        table.remove("delegation");
-        let accounts = table["models"]["accounts"].as_table_mut().unwrap();
-        for (_, account) in accounts.iter_mut() {
-            let account = account.as_table_mut().unwrap();
-            account.remove("disabled_models");
-            account.remove("billing_kind");
-            account.remove("authentication");
-        }
-        write_table(path, &table);
-        let original = fs::read(path).unwrap();
-        let failure = store
-            .migrate_legacy_config_for_startup_with(&original, 23, |_, _| {
-                Err(PureError::Io(std::io::Error::other(
-                    "injected config replacement failure",
-                )))
-            })
-            .unwrap_err();
-        assert!(
-            failure
-                .to_string()
-                .contains("injected config replacement failure")
-        );
-        assert_eq!(fs::read(path).unwrap(), original);
-        let loaded = store.load_for_startup().unwrap();
-        assert_eq!(loaded, config);
-        assert_eq!(loaded.delegation, crate::DelegationSettings::default());
-        assert!(
-            loaded
-                .models
-                .accounts
-                .values()
-                .all(|account| account.model_enabled_overrides().is_empty()
-                    && account.billing_policy.is_none())
-        );
-        assert_eq!(
-            store.credentials.load("deepseek").unwrap().as_deref(),
-            Some("schema-23-account-secret")
-        );
-        assert_eq!(
-            fs::read(migrated_backups(path).pop().unwrap()).unwrap(),
-            original
-        );
-        assert_eq!(
-            store.load_for_startup().unwrap(),
-            config,
-            "reopen is current and idempotent"
-        );
-    }
-
-    /// 使用真实凭据存储边界（私有构造）验证 22→当前 schema 的启动路径。
-    fn store_with_credentials(
-        directory: &tempfile::TempDir,
-        credentials: super::super::credential::MemoryCredentialStore,
-    ) -> ConfigStore {
-        ConfigStore::with_credential_store(
-            ConfigPaths::from_config_dir(directory.path()),
-            std::sync::Arc::new(credentials),
-        )
-    }
-
-    #[test]
-    fn schema_22_startup_migrates_accounts_capabilities_and_credentials() {
-        let directory = tempfile::tempdir().expect("isolated config directory");
-        let credentials = crate::config::credential::MemoryCredentialStore::default();
-        credentials.seed_legacy_provider("deepseek", "legacy-secret");
-        let mut config = StudioConfig::default_config().unwrap();
-        let reviewer = crate::config::AgentRoleId::new("reviewer").unwrap();
-        config.models.routes.insert(
-            reviewer.clone(),
-            config.mode_model_routes[&ThreadModeId::auto()].clone(),
-        );
-        let second_id = AccountId::new("second").unwrap();
-        let mut second = config.models.accounts[&AccountId::new("deepseek").unwrap()].clone();
-        second.name = "Second".into();
-        second.bearer_token_env = Some("SECOND_API_KEY".into());
-        config.models.accounts.insert(second_id.clone(), second);
-        let mut route = config.models.routes[&reviewer].clone();
-        route.account_id = second_id.clone();
-        config.models.routes.insert(reviewer.clone(), route);
-        let store = store_with_credentials(&directory, credentials);
-        store.save(&config).unwrap();
-        // 原始配置文档：真实 22 结构（providers/preset/adapter/路由 provider,model）。
-        let path = store.paths.config_file();
-        let original = fs::read_to_string(path).unwrap();
-        let mut table: toml::Table = toml::from_str(&original).unwrap();
-        downgrade_to_legacy_document(&mut table, 22, false);
-        // 历史内联凭据：只在迁移边界转录到凭据库。
-        table["models"]["providers"]["second"]
-            .as_table_mut()
-            .unwrap()
-            .insert(
-                "bearer_token".into(),
-                toml::Value::String("inline-secret".into()),
-            );
-        write_table(path, &table);
-        let original_bytes = fs::read(path).unwrap();
-
-        let loaded = store
-            .load_for_startup()
-            .expect("schema 22 migrates at startup");
-        assert_eq!(loaded.schema_version, crate::STUDIO_CONFIG_SCHEMA_VERSION);
-        let deepseek = &loaded.models.accounts[&AccountId::new("deepseek").unwrap()];
-        assert_eq!(
-            deepseek.protocol,
-            pl_model::protocol::providers::deepseek::ID
-        );
-        assert_eq!(
-            deepseek.template.as_ref().map(|value| value.as_str()),
-            Some("deepseek")
-        );
-        assert_eq!(
-            deepseek.capabilities,
-            pl_model::config::AccountCapabilitySelection::TemplateDefaults
-        );
-        assert_eq!(loaded.models.routes[&reviewer].account_id, second_id);
-        // 旧凭据项保留；内联值与旧项均已转写到 `account:` 命名空间。
-        assert_eq!(
-            store.credentials.load("deepseek").unwrap().as_deref(),
-            Some("legacy-secret")
-        );
-        assert_eq!(
-            store.credentials.load("second").unwrap().as_deref(),
-            Some("inline-secret")
-        );
-        assert_eq!(
-            store.credentials.load("second").ok().flatten(),
-            Some("inline-secret".to_string())
-        );
-        // 持久化文档是当前结构：无 providers/preset/adapter/preset_defaults。
-        let persisted = fs::read_to_string(path).unwrap();
-        assert!(persisted.contains(&format!(
-            "schema_version = {}",
-            crate::STUDIO_CONFIG_SCHEMA_VERSION
-        )));
-        assert!(persisted.contains("template_defaults"));
-        assert!(!persisted.contains("models.providers"));
-        assert!(!persisted.contains("preset_defaults"));
-        assert!(!persisted.contains("inline-secret"));
-        let backups = migrated_backups(path);
-        assert_eq!(backups.len(), 1);
-        assert_eq!(fs::read(&backups[0]).unwrap(), original_bytes);
-        // 二次启动幂等。
-        assert_eq!(store.load_for_startup().unwrap(), loaded);
-    }
-
-    #[test]
-    fn schema_21_startup_migrates_legacy_identifiers_and_continues_to_current_schema() {
-        let directory = tempfile::tempdir().expect("isolated config directory");
-        let credentials = crate::config::credential::MemoryCredentialStore::default();
-        credentials.seed_legacy_provider("deepseek", "legacy-secret");
-        let mut config = StudioConfig::default_config().unwrap();
-        if let pl_model::config::AccountModelCatalogConfig::Bundled {
-            additional_models, ..
-        } = &mut config
-            .models
-            .accounts
-            .get_mut(&AccountId::new("deepseek").unwrap())
-            .unwrap()
-            .catalog
-        {
-            additional_models
-                .push(pl_model::model::ModelDefinition::compatible("legacy-slug").into());
-        }
-        let store = store_with_credentials(&directory, credentials);
-        store.save(&config).unwrap();
-        let path = store.paths.config_file();
-        let mut table = read_table(path);
-        downgrade_to_legacy_document(&mut table, 21, true);
-        write_table(path, &table);
-
-        let loaded = store
-            .load_for_startup()
-            .expect("schema 21 continues through the account migration to the current schema");
-        // 迁移后 canonical 配置由凭据存储注入 token，期望值同样注入。
-        let mut expected = config.clone();
-        expected
-            .models
-            .accounts
-            .get_mut(&AccountId::new("deepseek").unwrap())
-            .unwrap()
-            .bearer_token = Some("legacy-secret".into());
-        if let pl_model::config::AccountModelCatalogConfig::Bundled {
-            additional_models, ..
-        } = &mut expected
-            .models
-            .accounts
-            .get_mut(&AccountId::new("deepseek").unwrap())
-            .unwrap()
-            .catalog
-        {
-            additional_models[0].extra.insert(
-                "binding".into(),
-                serde_json::json!({"transport":{"protocol":"chat_completions"}}),
-            );
-        }
-        assert_eq!(loaded, expected);
-        assert_eq!(
-            store.credentials.load("deepseek").unwrap().as_deref(),
-            Some("legacy-secret")
-        );
-        let persisted = fs::read_to_string(path).unwrap();
-        assert!(persisted.contains(&format!(
-            "schema_version = {}",
-            crate::STUDIO_CONFIG_SCHEMA_VERSION
-        )));
-        assert!(!persisted.contains("models.providers"));
-        assert_eq!(store.load_for_startup().unwrap(), expected);
-        assert_eq!(migrated_backups(path).len(), 1);
     }
 
     #[test]
@@ -1238,49 +728,6 @@ mod tests {
                     toml::Value::String("preset_defaults".into()),
                 )])),
             );
-        write_table(path, &table);
-        let original = fs::read(path).unwrap();
-        assert!(store.load_for_startup().is_err());
-        assert_eq!(fs::read(path).unwrap(), original);
-        assert!(migrated_backups(path).is_empty());
-    }
-
-    #[test]
-    fn conflicting_legacy_model_identifiers_leave_original_file_untouched() {
-        let (_directory, store) = isolated_store();
-        let mut config = StudioConfig::default_config().unwrap();
-        if let pl_model::config::AccountModelCatalogConfig::Bundled {
-            additional_models, ..
-        } = &mut config
-            .models
-            .accounts
-            .get_mut(&AccountId::new("deepseek").unwrap())
-            .unwrap()
-            .catalog
-        {
-            additional_models
-                .push(pl_model::model::ModelDefinition::compatible("current-id").into());
-        }
-        store.save(&config).unwrap();
-        let path = store.paths.config_file();
-        let mut table = read_table(path);
-        table["schema_version"] = 21.into();
-        let model = table
-            .get_mut("models")
-            .unwrap()
-            .get_mut("accounts")
-            .unwrap()
-            .get_mut("deepseek")
-            .unwrap()
-            .get_mut("catalog")
-            .unwrap()
-            .get_mut("additional_models")
-            .unwrap()
-            .as_array_mut()
-            .unwrap()[0]
-            .as_table_mut()
-            .unwrap();
-        model.insert("slug".into(), "different-id".into());
         write_table(path, &table);
         let original = fs::read(path).unwrap();
         assert!(store.load_for_startup().is_err());
@@ -1316,223 +763,18 @@ mod tests {
             .collect()
     }
 
-    fn legacy_web_search_table() -> toml::Table {
-        let mut web_search = toml::Table::new();
-        web_search.insert("hosted_responses".into(), toml::Value::Boolean(false));
-        web_search.insert(
-            "hosted_dialect".into(),
-            toml::Value::String("open_ai_responses".into()),
-        );
-        web_search.insert(
-            "standalone".into(),
-            toml::Value::String("deep_seek_anthropic_messages".into()),
-        );
-        web_search
-    }
-
-    fn explicit_legacy_deepseek_capabilities() -> toml::Table {
-        let mut prompt_cache = toml::Table::new();
-        prompt_cache.insert(
-            "dialect".into(),
-            toml::Value::String("implicit_prefix".into()),
-        );
-        let mut responses_tools = toml::Table::new();
-        responses_tools.insert(
-            "programmatic_tool_calling".into(),
-            toml::Value::Boolean(false),
-        );
-        let mut capabilities = toml::Table::new();
-        capabilities.insert("source".into(), toml::Value::String("explicit".into()));
-        capabilities.insert("files".into(), toml::Value::String("deepSeek".into()));
-        capabilities.insert("remote_compaction".into(), toml::Value::Boolean(false));
-        capabilities.insert(
-            "web_search".into(),
-            toml::Value::Table(legacy_web_search_table()),
-        );
-        capabilities.insert("prompt_cache".into(), toml::Value::Table(prompt_cache));
-        capabilities.insert(
-            "responses_tools".into(),
-            toml::Value::Table(responses_tools),
-        );
-        capabilities.insert(
-            "historyInstructionRole".into(),
-            toml::Value::String("developer".into()),
-        );
-        capabilities
-    }
-
-    fn declared_service_capabilities() -> toml::Table {
-        let mut capabilities = toml::Table::new();
-        capabilities.insert("files".into(), toml::Value::String("deepSeek".into()));
-        capabilities.insert("remote_compaction".into(), toml::Value::Boolean(false));
-        capabilities.insert(
-            "web_search".into(),
-            toml::Value::Table(legacy_web_search_table()),
-        );
-        capabilities
-    }
-
+    /// 34→当前 schema：前进版本并迁移 schema 1 Profile，Native 账号、路由、搜索设置与用户 Profile 原样保留。
     #[test]
-    fn schema_20_rewrites_legacy_deepseek_standalone_token_and_preserves_fields() {
-        let (_directory, store) = isolated_store();
-        let mut config = StudioConfig::default_config().expect("bundled defaults");
-        config.deepseek_web_search.enabled = false;
-        config.web_search.mode = WebSearchMode::Live;
-        config.instructions.user = "keep deep_seek_anthropic_messages in user text".into();
-        store.save(&config).expect("save current schema");
-
-        let path = store.paths.config_file();
-        let mut table = read_table(path);
-        downgrade_to_legacy_document(&mut table, 20, true);
-        let accounts = table
-            .get_mut("models")
-            .and_then(toml::Value::as_table_mut)
-            .and_then(|models| models.get_mut("providers"))
-            .and_then(toml::Value::as_table_mut)
-            .expect("accounts table");
-        let deepseek = accounts
-            .get_mut("deepseek")
-            .and_then(toml::Value::as_table_mut)
-            .expect("deepseek account");
-        deepseek.insert(
-            "capabilities".into(),
-            toml::Value::Table(explicit_legacy_deepseek_capabilities()),
-        );
-        deepseek.insert(
-            "service_capabilities".into(),
-            toml::Value::Table(declared_service_capabilities()),
-        );
-        table
-            .get_mut("deepseek_web_search")
-            .and_then(toml::Value::as_table_mut)
-            .expect("deepseek_web_search")
-            .remove("fetch_enabled");
-        write_table(path, &table);
-        let original = fs::read(path).expect("original schema 20 bytes");
-
-        let loaded = store.load_for_startup().expect("schema 20 migrates");
-        let account_id = AccountId::new("deepseek").expect("account id");
-        let account = loaded
-            .models
-            .accounts
-            .get(&account_id)
-            .expect("deepseek account");
-        let AccountCapabilitySelection::Explicit(capabilities) = &account.capabilities else {
-            panic!("migrated account must keep explicit capabilities");
-        };
-
-        assert_eq!(
-            loaded.schema_version,
-            super::super::STUDIO_CONFIG_SCHEMA_VERSION
-        );
-        assert_eq!(
-            capabilities.web_search.standalone,
-            Some(pl_model::protocol::providers::deepseek::SEARCH_DIALECT)
-        );
-        assert!(!capabilities.web_search.hosted_responses);
-        assert_eq!(loaded.mode_model_routes, config.mode_model_routes);
-        assert_eq!(loaded.models.routes, config.models.routes);
-        assert_eq!(loaded.web_search, config.web_search);
-        assert!(!loaded.deepseek_web_search.enabled);
-        assert!(loaded.deepseek_web_search.fetch_enabled);
-        assert_eq!(loaded.instructions.user, config.instructions.user);
-        assert_eq!(account.name, config.models.accounts[&account_id].name);
-        assert_eq!(
-            account.base_url,
-            config.models.accounts[&account_id].base_url
-        );
-        assert_eq!(
-            account.template,
-            config.models.accounts[&account_id].template
-        );
-
-        let persisted = fs::read_to_string(path).expect("read migrated config");
-        let persisted_table: toml::Table =
-            toml::from_str(&persisted).expect("parse migrated config");
-        assert_eq!(
-            persisted_table["schema_version"].as_integer(),
-            Some(i64::from(super::super::STUDIO_CONFIG_SCHEMA_VERSION))
-        );
-        assert_eq!(
-            persisted_table["models"]["accounts"]["deepseek"]["capabilities"]["web_search"]
-                ["standalone"]
-                .as_str(),
-            Some("deep_seek_tools_api")
-        );
-        assert_eq!(
-            loaded.instructions.user,
-            "keep deep_seek_anthropic_messages in user text"
-        );
-        assert!(
-            persisted_table
-                .get("models")
-                .and_then(|models| models.get("accounts"))
-                .and_then(|accounts| accounts.get("deepseek"))
-                .and_then(|account| account.get("service_capabilities"))
-                .is_none(),
-            "canonical persist drops the untyped service_capabilities table"
-        );
-
-        let backups = migrated_backups(path);
-        assert_eq!(backups.len(), 1, "one migration backup");
-        assert_eq!(fs::read(&backups[0]).expect("read backup"), original);
-    }
-
-    #[test]
-    fn schema_20_without_legacy_token_preserves_routes() {
-        let (_directory, store) = isolated_store();
-        let mut config = StudioConfig::default_config().expect("bundled defaults");
-        let explorer = crate::config::AgentRoleId::new("explorer").unwrap();
-        config.models.routes.insert(
-            explorer,
-            config.mode_model_routes[&ThreadModeId::auto()].clone(),
-        );
-        store.save(&config).expect("save current schema");
-        let path = store.paths.config_file();
-        let mut table = read_table(path);
-        downgrade_to_legacy_document(&mut table, 20, true);
-        write_table(path, &table);
-
-        let loaded = store
-            .load_for_startup()
-            .expect("schema 20 without dialect token migrates");
-        assert_eq!(
-            loaded.schema_version,
-            super::super::STUDIO_CONFIG_SCHEMA_VERSION
-        );
-        assert_eq!(loaded.mode_model_routes, config.mode_model_routes);
-        assert_eq!(loaded.models.routes, config.models.routes);
-        assert!(
-            loaded
-                .models
-                .routes
-                .contains_key(&crate::config::AgentRoleId::new("explorer").unwrap())
-        );
-        assert_eq!(loaded.models.accounts, config.models.accounts);
-        assert_eq!(loaded.web_search, config.web_search);
-        assert_eq!(loaded.deepseek_web_search, config.deepseek_web_search);
-        assert!(loaded.deepseek_web_search.fetch_enabled);
-    }
-
-    /// 23→当前 schema：前进版本并补出空 ACP 集合，Native 账号、路由、搜索设置与用户 Profile 原样保留。
-    #[test]
-    fn schema_23_gains_empty_acp_and_preserves_native_config_and_profiles() {
+    fn schema_34_upgrades_with_native_profiles_and_preserves_config() {
         let (_directory, store) = isolated_store();
         let config = StudioConfig::default_config().expect("bundled defaults");
         store.save(&config).expect("save current schema");
         let path = store.paths.config_file();
         let mut table = read_table(path);
-        table.insert("schema_version".into(), toml::Value::Integer(23));
-        for (_, account) in table["models"]["accounts"]
-            .as_table_mut()
-            .unwrap()
-            .iter_mut()
-        {
-            account.as_table_mut().unwrap().remove("authentication");
-        }
+        table.insert("schema_version".into(), toml::Value::Integer(34));
         let _ = table.remove("acp");
         write_table(path, &table);
-        let original = fs::read(path).expect("original schema 23 bytes");
+        let original = fs::read(path).expect("original schema 34 bytes");
         let agents = store.paths.agents_dir();
         fs::create_dir_all(&agents).expect("agents directory");
         let profile = concat!(
@@ -1547,7 +789,7 @@ mod tests {
         );
         fs::write(agents.join("verify.toml"), profile).expect("write user profile");
 
-        let loaded = store.load_for_startup().expect("schema 23 migrates");
+        let loaded = store.load_for_startup().expect("schema 34 migrates");
         assert_eq!(
             loaded.schema_version,
             super::super::STUDIO_CONFIG_SCHEMA_VERSION
@@ -1664,46 +906,27 @@ mod tests {
     }
 
     #[test]
-    fn schema_20_migration_failure_does_not_persist() {
+    fn pre_cutoff_schema_fails_closed_without_rewrite() {
         let (_directory, store) = isolated_store();
-        let mut config = StudioConfig::default_config().expect("bundled defaults");
-        let explorer = crate::config::AgentRoleId::new("explorer").unwrap();
-        config.models.routes.insert(
-            explorer,
-            config.mode_model_routes[&ThreadModeId::auto()].clone(),
-        );
+        let config = StudioConfig::default_config().expect("bundled defaults");
         store.save(&config).expect("save current schema");
         let path = store.paths.config_file();
         let mut table = read_table(path);
-        downgrade_to_legacy_document(&mut table, 20, true);
-        let routes = table
-            .get_mut("models")
-            .and_then(toml::Value::as_table_mut)
-            .and_then(|models| models.get_mut("routes"))
-            .and_then(toml::Value::as_table_mut)
-            .expect("role routes");
-        let explorer = routes
-            .get_mut("explorer")
-            .and_then(toml::Value::as_table_mut)
-            .expect("explorer route");
-        explorer.insert(
-            "provider".into(),
-            toml::Value::String("missing-account".into()),
-        );
+        table.insert("schema_version".into(), toml::Value::Integer(33));
         write_table(path, &table);
-        let original = fs::read(path).expect("original invalid schema 20 bytes");
+        let original = fs::read(path).expect("original schema 33 bytes");
 
         let error = store
             .load_for_startup()
-            .expect_err("invalid schema 20 must not migrate");
+            .expect_err("pre-cutoff schema 33 must fail closed");
         assert!(
             matches!(error, super::super::ConfigRuntimeError::Migration(_)),
-            "migration failure is a config error: {error}"
+            "pre-cutoff rejection is a migration error: {error}"
         );
         assert_eq!(fs::read(path).expect("reread config"), original);
         assert!(
             migrated_backups(path).is_empty(),
-            "backup is written only after validation succeeds"
+            "no backup for fail-closed load"
         );
     }
 

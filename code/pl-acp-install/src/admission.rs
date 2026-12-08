@@ -1,0 +1,741 @@
+//! 安装命令入口：受理、取消与关闭回收。
+//!
+//! 受理与取消都是同步命令：只在 owner 锁内更新命令台账/准入事实并 spawn supervisor，绝不等待
+//! 网络、文件或发布。任务登记、关闭准入、取消裁决、发布准入、终态与占用释放共用同一把锁。
+//! 监督任务被单独观测：JoinError 与业务失败、资源清理分别确认
+//! （见 design/28 §28.6）。
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use pl_lifecycle::TaskCompletion;
+use pl_studio_protocol::{
+    AcpInstallFailure, AcpInstallFailureCode, AcpInstallSnapshot, AcpInstallStage, AcpInstallState,
+    AcpInstallUpdateState, AcpProvider, CancelAcpInstallRequest, CheckAcpInstallUpdateRequest,
+    StartAcpInstallRequest, StudioErrorCode,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::mapping::{command_error, ensure_operation_id, failure, failure_command_error};
+use super::operation::{self, JOIN_BUDGET};
+use super::prepare;
+use super::registry::{
+    AcpInstallInner, BusinessOutcome, CheckTask, CommandIntent, Operation, Registry, ResidueHold,
+    Slot,
+};
+use super::source::{self, OfficialTransport, ReleaseTransport};
+use crate::acp_ops::{AcpTaskSlot, LedgerCheck, LedgerError};
+
+/// 安装 owner 本体；`Clone` 只克隆共享句柄，不复制事实。
+#[derive(Clone)]
+pub struct AcpInstallRuntime {
+    pub inner: Arc<AcpInstallInner>,
+}
+
+/// 安装命令的受理结果：canonical 快照与是否改变了领域事实。
+pub type AcpInstallAcceptance = crate::acp_ops::TopicAcceptance<AcpInstallSnapshot>;
+
+impl AcpInstallRuntime {
+    pub fn new(host: Arc<dyn crate::AcpInstallHost>) -> Self {
+        Self {
+            inner: Arc::new(AcpInstallInner::new(host)),
+        }
+    }
+
+    /// 订阅 canonical 安装状态的变化信号。
+    pub fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+        self.inner.updates.subscribe()
+    }
+
+    /// 当前 canonical 安装快照；纯读取，不联网、不扫描、不启动。
+    pub fn read_state(&self) -> AcpInstallSnapshot {
+        self.inner.lock().snapshot()
+    }
+
+    /// 受理一次准备操作；命令立即返回受理身份，不等待下载或发布。
+    pub fn start(&self, request: StartAcpInstallRequest) -> Result<AcpInstallAcceptance> {
+        self.start_with_transport(request, OfficialTransport)
+    }
+
+    pub fn start_with_transport(
+        &self,
+        request: StartAcpInstallRequest,
+        transport: impl ReleaseTransport,
+    ) -> Result<AcpInstallAcceptance> {
+        ensure_operation_id(&request.operation_id)?;
+        let target = source::current_target().ok_or_else(|| {
+            failure_command_error(&failure(
+                AcpInstallFailureCode::UnsupportedPlatform,
+                AcpInstallStage::Resolve,
+                false,
+            ))
+        })?;
+        let intent = CommandIntent::Start {
+            provider: request.provider,
+            target: target.to_string(),
+        };
+        let mut registry = self.inner.lock();
+        if registry.closed {
+            return Err(command_error(
+                StudioErrorCode::RuntimeStopped,
+                "运行时正在关闭，不能开始新的 ACP server 准备",
+                false,
+            ));
+        }
+        if command_is_replay(&registry.commands, &request.operation_id, &intent)? {
+            // 同一意图重试：返回当前 canonical 快照，不再产生任何副作用。
+            let snapshot = registry.snapshot();
+            drop(registry);
+            return Ok(AcpInstallAcceptance {
+                snapshot,
+                changed: false,
+            });
+        }
+        // 上一次操作的资源保管尚未收束时不受理新操作：owner 仍持有真实 Operation，准入占用保持，
+        // 关闭阶段会用同一份责任再试。这条检查先于普通 Busy，给出与实际原因一致的提示。
+        if let Some(residue) = registry.residue.get(&request.provider) {
+            return Err(command_error(
+                StudioErrorCode::Conflict,
+                &format!(
+                    "该平台上一次准备的本地资源未确认收束（{}），请重启运行时后重试",
+                    residue.cleanup_failure.message
+                ),
+                false,
+            ));
+        }
+        if registry
+            .slots
+            .get(&request.provider)
+            .is_some_and(|slot| slot.busy)
+        {
+            return Err(command_error(
+                StudioErrorCode::Busy,
+                "该平台已有进行中的 ACP server 准备操作",
+                true,
+            ));
+        }
+
+        let generation = registry.mint_generation();
+        let operation = Arc::new(Operation {
+            operation_id: request.operation_id.clone(),
+            provider: request.provider,
+            target: target.to_string(),
+            generation,
+            cancel: CancellationToken::new(),
+            join: AcpTaskSlot::default(),
+            resources: std::sync::Mutex::new(super::registry::OperationResources::default()),
+        });
+        let slot = registry
+            .slots
+            .entry(request.provider)
+            .or_insert_with(Slot::idle);
+        slot.state = AcpInstallState::Resolving {
+            operation_id: request.operation_id.clone(),
+        };
+        slot.operation = Some(Arc::clone(&operation));
+        slot.busy = true;
+        record_command(&mut registry.commands, request.operation_id.clone(), intent);
+        registry.bump();
+        let snapshot = registry.snapshot();
+        let inner = Arc::clone(&self.inner);
+        let task = tokio::spawn(supervise(
+            Arc::clone(&inner),
+            Arc::clone(&operation),
+            transport,
+        ));
+        // 在持有 registry 锁时记录 join 出口：并发关闭不会看到"有操作但没有句柄"的中间态。
+        operation.join.install(task);
+        drop(registry);
+        inner.notify();
+        Ok(AcpInstallAcceptance {
+            snapshot,
+            changed: true,
+        })
+    }
+
+    /// 取消当前操作；只命中该 provider 的当前 operation，重复取消与命令重放都幂等。
+    ///
+    /// `Publishing` 是已进入提交阶段的不可回滚点，`Closing` 时资源结果也已确定，两者都拒绝取消。
+    pub fn cancel(&self, request: CancelAcpInstallRequest) -> Result<AcpInstallAcceptance> {
+        ensure_operation_id(&request.operation_id)?;
+        ensure_operation_id(&request.target_operation_id)?;
+        let intent = CommandIntent::Cancel {
+            provider: request.provider,
+            target_operation_id: request.target_operation_id.clone(),
+        };
+        let mut registry = self.inner.lock();
+        if command_is_replay(&registry.commands, &request.operation_id, &intent)? {
+            // 同一取消命令重放（含操作已完成）：返回当前 canonical 快照，不产生副作用。
+            let snapshot = registry.snapshot();
+            drop(registry);
+            return Ok(AcpInstallAcceptance {
+                snapshot,
+                changed: false,
+            });
+        }
+        let Some(slot) = registry.slots.get(&request.provider) else {
+            return Err(no_active_operation());
+        };
+        // 已发布终态的操作只是"句柄归属还在"，不是可取消的活动操作。
+        if !slot.busy {
+            return Err(no_active_operation());
+        }
+        let Some(operation) = slot.operation.as_ref() else {
+            return Err(no_active_operation());
+        };
+        if operation.operation_id != request.target_operation_id {
+            return Err(command_error(
+                StudioErrorCode::Conflict,
+                "目标准备操作已不是当前操作",
+                false,
+            ));
+        }
+        let already = matches!(
+            &slot.state,
+            AcpInstallState::Cancelling { operation_id }
+                if operation_id == &request.target_operation_id
+        );
+        let published = matches!(
+            &slot.state,
+            AcpInstallState::Publishing { operation_id, .. }
+                if operation_id == &request.target_operation_id
+        );
+        let closing = matches!(
+            &slot.state,
+            AcpInstallState::Closing { operation_id, .. }
+                if operation_id == &request.target_operation_id
+        );
+        if already {
+            let snapshot = registry.snapshot();
+            drop(registry);
+            return Ok(AcpInstallAcceptance {
+                snapshot,
+                changed: false,
+            });
+        }
+        if published {
+            return Err(command_error(
+                StudioErrorCode::Conflict,
+                "准备已进入发布阶段，不能再取消",
+                false,
+            ));
+        }
+        if closing {
+            return Err(command_error(
+                StudioErrorCode::Conflict,
+                "准备已进入收束阶段，不能再取消",
+                false,
+            ));
+        }
+        let cancel = operation.cancel.clone();
+        if let Some(slot) = registry.slots.get_mut(&request.provider) {
+            slot.state = AcpInstallState::Cancelling {
+                operation_id: request.target_operation_id.clone(),
+            };
+        }
+        record_command(&mut registry.commands, request.operation_id.clone(), intent);
+        registry.bump();
+        let snapshot = registry.snapshot();
+        drop(registry);
+        // 先发布取消中，再发信号：收尾与终态仍由 supervisor 在资源收束后发布。
+        cancel.cancel();
+        self.inner.notify();
+        Ok(AcpInstallAcceptance {
+            snapshot,
+            changed: true,
+        })
+    }
+
+    /// 并行启动后台版本发现（本地最高 `1.x` 扫描 + 可选远端官方注册表检查）；非阻塞且幂等去重。
+    pub fn start_background_check(&self, allow_remote: bool) {
+        self.start_background_check_with_transport(allow_remote, OfficialTransport);
+    }
+
+    pub fn start_background_check_with_transport(
+        &self,
+        allow_remote: bool,
+        transport: impl ReleaseTransport,
+    ) {
+        let provider = AcpProvider::Antigravity;
+        let snapshot = {
+            let mut registry = self.inner.lock();
+            if registry.closed {
+                return;
+            }
+            if let Some(existing) = registry.check_tasks.get(&provider)
+                && !existing.cancel.is_cancelled()
+                && !existing.join.is_finished()
+                && (existing.allow_remote || !allow_remote)
+            {
+                return;
+            }
+            spawn_check_task(
+                &mut registry,
+                &self.inner,
+                provider,
+                allow_remote,
+                transport,
+            )
+        };
+        if snapshot.is_some() {
+            self.inner.notify();
+        }
+    }
+
+    /// 显式手动触发一次版本更新检查；正在远端检查时幂等复用当前在途任务。
+    pub fn check_update(
+        &self,
+        request: CheckAcpInstallUpdateRequest,
+    ) -> Result<AcpInstallAcceptance> {
+        self.check_update_with_transport(request, OfficialTransport)
+    }
+
+    pub fn check_update_with_transport(
+        &self,
+        request: CheckAcpInstallUpdateRequest,
+        transport: impl ReleaseTransport,
+    ) -> Result<AcpInstallAcceptance> {
+        ensure_operation_id(&request.operation_id)?;
+        let intent = CommandIntent::CheckUpdate {
+            provider: request.provider,
+        };
+        let mut registry = self.inner.lock();
+        if registry.closed {
+            return Err(command_error(
+                StudioErrorCode::RuntimeStopped,
+                "运行时正在关闭，不能检查 ACP server 更新",
+                false,
+            ));
+        }
+        if command_is_replay(&registry.commands, &request.operation_id, &intent)? {
+            let snapshot = registry.snapshot();
+            drop(registry);
+            return Ok(AcpInstallAcceptance {
+                snapshot,
+                changed: false,
+            });
+        }
+        record_command(&mut registry.commands, request.operation_id.clone(), intent);
+
+        let already_checking_remote =
+            registry
+                .check_tasks
+                .get(&request.provider)
+                .is_some_and(|existing| {
+                    existing.allow_remote
+                        && !existing.cancel.is_cancelled()
+                        && !existing.join.is_finished()
+                });
+        if already_checking_remote {
+            let snapshot = registry.snapshot();
+            drop(registry);
+            return Ok(AcpInstallAcceptance {
+                snapshot,
+                changed: false,
+            });
+        }
+
+        let emitted = spawn_check_task(
+            &mut registry,
+            &self.inner,
+            request.provider,
+            true,
+            transport,
+        );
+        let changed = emitted.is_some();
+        let snapshot = emitted.unwrap_or_else(|| registry.snapshot());
+        drop(registry);
+        if changed {
+            self.inner.notify();
+        }
+        Ok(AcpInstallAcceptance { snapshot, changed })
+    }
+
+    /// 原子封闭准入并只发取消信号（early-exit 广播与关闭编排的取消阶段）。
+    pub fn signal_cancel(&self) {
+        let (operations, check_cancels): (Vec<Arc<Operation>>, Vec<CancellationToken>) = {
+            let mut registry = self.inner.lock();
+            registry.closed = true;
+            let operations = registry
+                .slots
+                .values()
+                .filter_map(|slot| slot.operation.clone())
+                .collect();
+            let check_cancels = registry
+                .check_tasks
+                .values()
+                .map(|task| task.cancel.clone())
+                .collect();
+            (operations, check_cancels)
+        };
+        for cancel in check_cancels {
+            cancel.cancel();
+        }
+        for operation in operations {
+            operation.cancel.cancel();
+        }
+    }
+
+    /// 取消并等待所有在途操作与版本检查收束；超时保留 join 句柄，绝不伪报已回收。
+    pub async fn cancel_and_join(&self) -> Result<()> {
+        self.signal_cancel();
+        let deadline = tokio::time::Instant::now() + JOIN_BUDGET;
+        let mut issues: Vec<String> = Vec::new();
+        let check_tasks: Vec<(AcpProvider, u64, Arc<TaskCompletion<()>>)> = {
+            let registry = self.inner.lock();
+            registry
+                .check_tasks
+                .iter()
+                .map(|(provider, task)| (*provider, task.generation, Arc::clone(&task.join)))
+                .collect()
+        };
+        for (provider, generation, join) in check_tasks {
+            // 超时只丢掉这个 waiter。句柄留在原 CheckTask 里，已观察的 JoinError 不会变成没有句柄。
+            match join.join_until(deadline).await {
+                Some(joined) => {
+                    let mut registry = self.inner.lock();
+                    if registry
+                        .check_tasks
+                        .get(&provider)
+                        .is_some_and(|task| task.generation == generation)
+                    {
+                        registry.check_tasks.remove(&provider);
+                    }
+                    if joined.is_err() {
+                        issues.push(format!(
+                            "ACP update check task for {} terminated without a clean join",
+                            provider.as_str()
+                        ));
+                    }
+                }
+                None => {
+                    issues.push(format!(
+                        "ACP update check task for {} did not finish within the shutdown budget",
+                        provider.as_str()
+                    ));
+                }
+            }
+        }
+        let operations: Vec<Arc<Operation>> = {
+            let registry = self.inner.lock();
+            registry
+                .slots
+                .values()
+                .filter_map(|slot| slot.operation.clone())
+                .collect()
+        };
+        // 本轮不允许做残留收束的 provider：supervisor 终止事实未被确认（join 超时或句柄缺失）。
+        let mut skip_residue: std::collections::BTreeSet<AcpProvider> =
+            std::collections::BTreeSet::new();
+        for operation in operations {
+            let provider = operation.provider;
+            let Some(task) = operation.join.completion() else {
+                // A missing handle cannot authorize cleanup.
+                skip_residue.insert(provider);
+                issues.push(format!(
+                    "ACP install supervisor {} is neither joined nor confirmed finished",
+                    operation.operation_id
+                ));
+                continue;
+            };
+            let Some(joined) = task.join_until(deadline).await else {
+                skip_residue.insert(provider);
+                issues.push(format!(
+                    "ACP install operation {} did not finish within the shutdown budget",
+                    operation.operation_id
+                ));
+                continue;
+            };
+
+            if !operation.join.claim_observation() {
+                // A previous closer owns the first report. A retained residue
+                // still needs real cleanup; join alone is not that proof.
+                if self.inner.has_residue(provider) {
+                    continue;
+                }
+                skip_residue.insert(provider);
+                issues.push(format!(
+                    "ACP install supervisor {} is joined but its closure is not confirmed",
+                    operation.operation_id
+                ));
+                continue;
+            }
+            match joined {
+                Ok(_) => self.inner.remove_retired(&operation.operation_id),
+                Err(error) => {
+                    // Preserve cleanup ownership and the typed business failure
+                    // before any further await. The residue stage handles cleanup.
+                    if self.inner.has_residue(provider) {
+                        continue;
+                    }
+                    let business = if error.is_panic() {
+                        failure(AcpInstallFailureCode::Io, AcpInstallStage::Close, true)
+                    } else {
+                        failure(
+                            AcpInstallFailureCode::ResourceClose,
+                            AcpInstallStage::Close,
+                            true,
+                        )
+                    };
+                    self.inner.hold_residue(
+                        provider,
+                        ResidueHold {
+                            operation: Arc::clone(&operation),
+                            operation_id: operation.operation_id.clone(),
+                            business: BusinessOutcome::Failed(business.clone()),
+                            cleanup_failure: business,
+                        },
+                    );
+                }
+            }
+        }
+        // The business terminal state was already published. Only confirm task
+        // termination here; never publish the operation outcome again.
+        for operation in self.inner.retired_operations() {
+            let operation_id = &operation.operation_id;
+            let Some(task) = operation.join.completion() else {
+                issues.push(format!(
+                    "ACP install retired supervisor {operation_id} is neither joined nor confirmed finished"
+                ));
+                continue;
+            };
+            let Some(joined) = task.join_until(deadline).await else {
+                issues.push(format!(
+                    "ACP install retired supervisor {operation_id} did not finish within the shutdown budget"
+                ));
+                continue;
+            };
+            if operation.join.claim_observation() && joined.is_err() {
+                issues.push(format!(
+                    "ACP install retired supervisor {operation_id} terminated without a clean join"
+                ));
+            }
+            self.inner.remove_retired(operation_id);
+        }
+
+        // 清理未收束的残留：owner 仍持有真实 Operation（含未删除的暂存与资产锁）。这里在本 stage 的
+        // 预算内用同一份责任做**一次**有界收束尝试：成功才补发终态并释放准入；失败则原样放回，
+        // 让关闭保持非 Clean 并保留下一轮重试责任（不做无界后台清理、不静默删除未知目录）。
+        for provider in self.inner.residue_providers() {
+            if skip_residue.contains(&provider) {
+                continue;
+            }
+            let Some(operation) = self.inner.residue_operation(provider) else {
+                continue;
+            };
+            // 只有已确认 supervisor 终止、且子阶段已 join 的记录才允许进入收束。
+            if !operation.join.was_observed() {
+                skip_residue.insert(provider);
+                issues.push(format!(
+                    "ACP install residue for {} is retained: supervisor termination is not confirmed",
+                    provider.as_str()
+                ));
+                continue;
+            }
+            match operation::release_staging(&self.inner, &operation).await {
+                Ok(()) => self.inner.finish_residue(provider),
+                Err(residue_failure) => {
+                    issues.push(format!(
+                        "ACP install residue for {} from operation {} is not confirmed reclaimed ({} / {})",
+                        provider.as_str(),
+                        operation.operation_id,
+                        residue_failure.code.label(),
+                        residue_failure.stage.label()
+                    ));
+                    // 保管留在 owner 手里；只刷新最新的 typed 摘要与 Closing 事实。
+                    self.inner.note_residue_failure(provider, residue_failure);
+                }
+            }
+        }
+        // 关闭判据：活动 slot 必须真的不再 busy（终态发布或残留收束成功），否则不能报 Clean。
+        for (provider, slot) in self.inner.lock().slots.iter() {
+            if slot.busy {
+                issues.push(format!(
+                    "ACP install operation on {} is still in flight after shutdown",
+                    provider.as_str()
+                ));
+            }
+        }
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::Error::msg(issues.join("; ")))
+        }
+    }
+}
+
+fn no_active_operation() -> anyhow::Error {
+    command_error(
+        StudioErrorCode::Conflict,
+        "该平台没有进行中的 ACP server 准备操作",
+        false,
+    )
+}
+
+/// 在持有 registry 锁内登记一次后台/显式版本检查，并串行化接续任何旧检查句柄（绝不丢弃句柄）。
+fn spawn_check_task(
+    registry: &mut Registry,
+    inner: &Arc<AcpInstallInner>,
+    provider: AcpProvider,
+    allow_remote: bool,
+    transport: impl ReleaseTransport,
+) -> Option<AcpInstallSnapshot> {
+    let previous = registry.check_tasks.remove(&provider).map(|old| {
+        old.cancel.cancel();
+        old.join
+    });
+    let generation = registry.mint_generation();
+    let cancel = CancellationToken::new();
+    let mut changed = false;
+    if allow_remote {
+        let slot = registry.slots.entry(provider).or_insert_with(Slot::idle);
+        if slot.update != AcpInstallUpdateState::Checking {
+            slot.update = AcpInstallUpdateState::Checking;
+            changed = true;
+        }
+    }
+    let snapshot = if changed {
+        registry.bump();
+        Some(registry.snapshot())
+    } else {
+        None
+    };
+
+    let task_inner = Arc::clone(inner);
+    let task_cancel = cancel.clone();
+    let handle = tokio::spawn(async move {
+        if let Some(prev) = previous {
+            let _ = prev.join().await;
+        }
+        if task_cancel.is_cancelled() {
+            return;
+        }
+        let scanned = prepare::scan_installed(
+            task_inner.host.home(),
+            task_inner.host.acp_servers_root(),
+            provider,
+            &task_cancel,
+        )
+        .await;
+        if task_cancel.is_cancelled() {
+            return;
+        }
+        task_inner.publish_local_scan(provider, generation, scanned);
+        if allow_remote && !task_cancel.is_cancelled() {
+            let remote =
+                source::fetch_latest_from_registry(&transport, provider, &task_cancel).await;
+            if !task_cancel.is_cancelled() {
+                task_inner.finish_remote_check(provider, generation, remote);
+            }
+        }
+    });
+    registry.check_tasks.insert(
+        provider,
+        CheckTask {
+            generation,
+            allow_remote,
+            cancel,
+            join: Arc::new(TaskCompletion::from_join_handle(handle)),
+        },
+    );
+    snapshot
+}
+
+/// 收束安装 worker：异常退出时，先确认清理或登记残留，再发布相应状态。
+async fn supervise(
+    inner: Arc<AcpInstallInner>,
+    operation: Arc<Operation>,
+    transport: impl ReleaseTransport,
+) {
+    let provider = operation.provider;
+    let generation = operation.generation;
+    let worker = tokio::spawn(operation::run(
+        Arc::clone(&inner),
+        Arc::clone(&operation),
+        transport,
+    ));
+    // 注意：这里**不**记录“已终止”事实。supervisor 自己不能声明自己结束了；只有关闭 owner
+    // 真的 await 到这个 JoinHandle 返回，才由它发布 joined 事实。
+    let joined = worker.await;
+    match joined {
+        Ok(()) => {}
+        Err(error) => {
+            // 句柄终态：先取消并发信号、join 已登记的子任务、清理本操作暂存，最后才释放 busy。
+            operation.cancel.cancel();
+            let business = if error.is_panic() {
+                failure(AcpInstallFailureCode::Io, AcpInstallStage::Close, true)
+            } else {
+                failure(
+                    AcpInstallFailureCode::ResourceClose,
+                    AcpInstallStage::Close,
+                    true,
+                )
+            };
+            match cleanup_resources(&inner, &operation).await {
+                Ok(()) => inner.fail_operation(provider, generation, business),
+                Err(cleanup_failure) => {
+                    // 清理未收束：把真实资源 owner（含未删除的暂存路径）交给 owner 保管，
+                    // 槽位保持 Closing 非终态，关闭时用同一份责任再试。
+                    inner.hold_residue(
+                        provider,
+                        ResidueHold {
+                            operation: Arc::clone(&operation),
+                            operation_id: operation.operation_id.clone(),
+                            business: BusinessOutcome::Failed(business),
+                            cleanup_failure,
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// join 已登记的阻塞阶段任务，并清理本操作拥有的暂存（绝不清理已发布目录）。
+async fn cleanup_resources(
+    inner: &Arc<AcpInstallInner>,
+    operation: &Arc<Operation>,
+) -> Result<(), AcpInstallFailure> {
+    // 阶段任务（网络下载或阻塞校验/解压/发布）必须真正 join 完才允许释放 busy：这里等它自然
+    // 结束，不设"到点就走"的假收束。句柄经租约持有，本函数被丢弃时租约会把句柄放回 owner，
+    // 不会变成局部可 detach 的句柄；槽正被借用时 fail-closed。
+    operation::join_stage(operation, AcpInstallStage::Close).await?;
+    // 暂存释放与正常路径共用同一实现，避免第二套清理事实源。
+    operation::release_staging(inner, operation).await
+}
+
+/// 先核对身份，再核对容量。领域错误仍留在调用方的原位置，重放不占用新容量。
+fn command_is_replay(
+    commands: &crate::acp_ops::CommandLedger<CommandIntent>,
+    operation_id: &str,
+    intent: &CommandIntent,
+) -> Result<bool> {
+    match commands
+        .check_or_replay(operation_id, intent)
+        .map_err(command_ledger_error)?
+    {
+        LedgerCheck::Replay(_) => Ok(true),
+        LedgerCheck::Fresh => {
+            commands.ensure_capacity().map_err(command_ledger_error)?;
+            Ok(false)
+        }
+    }
+}
+
+fn record_command(
+    commands: &mut crate::acp_ops::CommandLedger<CommandIntent>,
+    operation_id: String,
+    intent: CommandIntent,
+) {
+    commands
+        .record(operation_id, intent)
+        .expect("ACP install identity capacity was checked under this lock");
+}
+
+fn command_ledger_error(error: LedgerError) -> anyhow::Error {
+    crate::acp_ops::ledger_error(
+        error,
+        "该 operationId 已绑定另一条 ACP 准备命令",
+        "已受理的 ACP 准备命令身份过多，请重启运行时后重试",
+    )
+}

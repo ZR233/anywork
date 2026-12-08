@@ -1330,6 +1330,7 @@ impl ThreadPersistenceCoordinator {
     }
 
     /// Records one explicit checkpoint fallback for this coordinator's Threads.
+    #[cfg(test)]
     pub(crate) fn record_checkpoint_recovery(&self, thread_id: &str, diagnostic: String) {
         {
             let mut registry = self

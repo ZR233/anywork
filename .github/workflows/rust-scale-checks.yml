@@ -61,3 +61,20 @@ jobs:
         run: |
           bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked -p pl-model --test protocol_wire \
             full_gui_stress_stream_reaches_model_public_api_without_loss -- --exact --ignored --nocapture
+      - name: Verify thread observation and directory scale invariants
+        run: |
+          bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked -p pl-studio-runtime --lib \
+            studio::runtime::thread_observation::registry::tests::agent_ledger_commit_only_runs_the_target_thread_projection_at_scale \
+            -- --exact --ignored --nocapture
+          bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked -p pl-studio-runtime --lib \
+            studio::runtime::tool_refresh::tests::catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale \
+            -- --exact --ignored --nocapture
+          bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked -p pl-studio-runtime --lib \
+            studio::directory_state::thread_directory::tests::agent_publication::owner_signal_publishes_without_materializing_the_directory_at_scale \
+            -- --exact --ignored --nocapture
+          bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked -p pl-studio-runtime --lib \
+            studio::directory_state::thread_directory::tests::index::fixed_pin_queries_and_seek_materialize_only_the_requested_window_at_scale \
+            -- --exact --ignored --nocapture
+          bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked -p pl-studio-runtime --lib \
+            studio::directory_state::thread_directory::tests::index::hot_runtime_patch_compares_one_member_at_scale_and_deduplicates_publication \
+            -- --exact --ignored --nocapture

@@ -93,6 +93,7 @@ async fn session_agent_changes_only_wake_the_affected_session() -> Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "scale test; run via rust-scale-checks"]
 async fn owner_signal_publishes_without_materializing_the_directory_at_scale() -> Result<()> {
     let (_temp, events) = fixture(vec![], vec![]).await?;
     let rows = (0..10_000)

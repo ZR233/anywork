@@ -1,60 +1,17 @@
 //! Frozen body types and SQL used exclusively by pre-28 migration stages.
 
-use std::sync::Arc;
-
 use sea_orm::{ConnectionTrait, QueryResult};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::ThreadTextChannel;
 use crate::history::{
-    EventDisplayHead, HistoryDelivery, HistoryEntityKind, HistoryEntityState, HistoryError,
-    HistorySingleVisibility, HistoryToolIdentity, HistoryWaitIntentHead, Result,
+    HistoryError, Result,
     db::{number, statement},
 };
 
 pub(in crate::history) const BODY_CHUNK_BYTES: usize = 64 * 1024;
-pub(in crate::history) const HEAD_MAX_BYTES: usize = 16 * 1024;
 pub(in crate::history) const INLINE_BODY_MAX_BYTES: usize = 16 * 1024;
 pub(in crate::history) const INLINE_EVENT_MAX_BYTES: usize = 16 * 1024;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum HistoryWaitHead {
-    Inline {
-        presentation: crate::ThreadWaitPresentation,
-    },
-    Deferred {
-        intent: HistoryWaitIntentHead,
-        state: crate::ThreadWaitState,
-        messages_ready: Option<bool>,
-        presentation: HistoryEventBodyRef,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HistoryEventMeta {
-    pub entity_id: String,
-    pub entity_kind: HistoryEntityKind,
-    pub delivery: HistoryDelivery,
-    pub state: HistoryEntityState,
-    pub started_at: Option<i64>,
-    pub finished_at: Option<i64>,
-    pub text_channel: Option<ThreadTextChannel>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_recovery: Option<crate::ModelRecoveryNotice>,
-    pub single_visibility: Option<HistorySingleVisibility>,
-    pub presentation_contract: Option<String>,
-    pub source_order: Option<u64>,
-    pub content_present: Option<bool>,
-    pub wait: Option<HistoryWaitHead>,
-    pub tool: Option<HistoryToolIdentity>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,63 +81,11 @@ impl HistoryBodyRole {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryBody {
-    pub body_id: String,
-    pub body_key: String,
-    pub role: HistoryBodyRole,
-    pub media_type: Option<String>,
-    pub bytes: Arc<[u8]>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EventPayloadEnvelope {
-    pub contract: String,
-    #[serde(rename = "type")]
-    pub item_type: String,
-    pub meta: HistoryEventMeta,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub head: Option<EventDisplayHead>,
-    pub data: serde_json::Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data_ref: Option<HistoryEventBodyRef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_catalog: Option<ContentCatalog>,
-    #[serde(default)]
-    pub bodies: Vec<HistoryBodyManifestEntry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_order: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub captured_at: Option<i64>,
-}
-
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ContentCatalog {
     Bodies,
     Links,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct BusinessEnvelope<T> {
-    pub head: T,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bodies: Vec<HistoryBodyManifestEntry>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct BusinessFactEnvelope {
-    #[serde(rename = "type")]
-    pub fact_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bodies: Vec<HistoryBodyManifestEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,19 +98,6 @@ pub(in crate::history) struct Body {
     pub length: u64,
     pub media_type: Option<String>,
     pub digest: Vec<u8>,
-}
-
-impl Body {
-    pub(in crate::history) fn reference(&self, database_id: &str) -> HistoryEventBodyRef {
-        HistoryEventBodyRef {
-            database_id: database_id.into(),
-            owner_event_id: self.owner.clone(),
-            body_key: self.key.clone(),
-            body_id: self.id.clone(),
-            byte_start: 0,
-            byte_length: self.length,
-        }
-    }
 }
 
 fn decode_body(row: QueryResult) -> Result<Body> {
@@ -428,28 +320,4 @@ pub(in crate::history) async fn read_verified_body(
         ));
     }
     Ok(bytes)
-}
-
-pub(in crate::history) async fn insert_body_header(
-    db: &impl ConnectionTrait,
-    body: &Body,
-) -> Result<()> {
-    db.execute_raw(statement(
-        "INSERT INTO history_bodies(body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest) \
-         VALUES(?,?,?,?,?,?,?,?)",
-        vec![
-            body.id.clone().into(),
-            body.owner.clone().into(),
-            number(body.ordinal)?.into(),
-            body.key.clone().into(),
-            body.role.as_str().to_owned().into(),
-            number(body.length)?.into(),
-            body.media_type.clone().into(),
-            body.digest.clone().into(),
-        ],
-    ))
-    .await
-    ?;
-    tracing::debug!(target: "conversation_work", history_sql_write = 1u64, "history SQL body header write completed");
-    Ok(())
 }

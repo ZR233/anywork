@@ -130,6 +130,10 @@ _DESKTOP_RUST_PREFIXES = (
     "code/pl-model/",
     "code/pl-model-auth/",
     "code/model-protocols/",
+    "code/pl-acp-install/",
+    "code/pl-studio-connectors/",
+    "code/pl-studio-migration/",
+    "code/pl-studio-protocol/",
     "code/pl-studio-runtime/",
 )
 

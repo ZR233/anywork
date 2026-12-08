@@ -223,7 +223,7 @@ Rust 质量技能以 TGOSKits `4713bfc98f` 为迁移基线，经泛化后在本�
 
 ### 核心 crate
 
-crate 职责、依赖方向与禁止依赖的唯一权威源是 [Crate 边界](design/02-crates.md)。修改前按该边界确认契约所有者；需要调整边界时遵循前文架构演进规则。
+crate 职责、依赖方向与禁止依赖的唯一权威源是 [Crate 边界](design/02-crates.md)。Studio 原运行时中独立子域已按单向 DAG 拆分为独立 crate：`pl-studio-protocol`（传输无关协议、DTO 与纯状态值对象）、`pl-acp-install`（受管 ACP 安装与准备）、`pl-studio-connectors`（渠道输出、平台端口与飞书协议/长连接）与 `pl-studio-migration`（现役 TOML 编解码与版本化格式迁移）。修改前按该边界确认契约所有者；需要调整边界时遵循前文架构演进规则。
 
 ### 前端工程边界
 

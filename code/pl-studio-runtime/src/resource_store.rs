@@ -104,6 +104,14 @@ impl FileResourceStore {
         &self.root
     }
 
+    pub(crate) fn root_arc(&self) -> &Arc<PathBuf> {
+        &self.root
+    }
+
+    pub(crate) fn from_root(root: Arc<PathBuf>) -> Self {
+        Self { root }
+    }
+
     /// Selects the persistent directory without creating files or reading configuration.
     pub fn new(root: PathBuf) -> Self {
         Self {

@@ -498,6 +498,7 @@ async fn assert_bot_tools(
 }
 
 #[tokio::test]
+#[ignore = "scale test; run via rust-scale-checks"]
 async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale()
 -> anyhow::Result<()> {
     use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};

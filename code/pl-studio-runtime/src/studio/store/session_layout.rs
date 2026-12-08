@@ -1,69 +1,29 @@
 //! Current Workspace/Thread identity manifests. Legacy formats are decoded only by layout migration.
 use std::path::Path;
 
-use crate::{ThreadWorkspaceMode, WorkspaceKind};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
 
 use super::StudioStore;
 use crate::studio::paths::{SessionPaths, StudioPaths};
 use crate::studio::records::WorkspaceRecord;
+pub(crate) use pl_studio_migration::session_layout::{
+    SESSION_MANIFEST_SCHEMA_VERSION, SessionManifest, WORKSPACE_MANIFEST_SCHEMA_VERSION,
+    WorkspaceManifest, schema,
+};
 
-pub(crate) mod schema;
-pub(crate) const WORKSPACE_MANIFEST_SCHEMA_VERSION: u32 = 2;
-pub(crate) const SESSION_MANIFEST_SCHEMA_VERSION: u32 = 2;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct WorkspaceManifest {
-    pub(crate) schema_version: u32,
-    pub(crate) workspace_id: String,
-    pub(crate) kind: WorkspaceKind,
-    pub(crate) path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ssh_alias: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SessionManifest {
-    pub(crate) schema_version: u32,
-    pub(crate) thread_id: String,
-    pub(crate) workspace_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) parent_thread_id: Option<String>,
-    pub(crate) root_thread_id: String,
-    pub(crate) workspace_mode: ThreadWorkspaceMode,
-    pub(crate) workspace_path: String,
-    pub(crate) created_at: i64,
-}
-
-impl SessionManifest {
-    /// 从会话与成员目录事实构造物理会话清单。
-    ///
-    /// 物理目录身份仍是 Thread 语义：`thread_id` 取成员默认 Thread，`root_thread_id`
-    /// 解析主成员的真实默认 Thread；不假定 Session/Agent/Thread 的 ID 字节相同。
-    pub(crate) fn from_directory_facts(
-        session: &crate::studio::records::SessionDirectoryRecord,
-        agent: &crate::studio::records::AgentDirectoryRecord,
-        resolve: impl Fn(&str) -> Option<crate::studio::records::AgentDirectoryRecord>,
-    ) -> Result<Self> {
-        let member = crate::studio::records::DirectoryMember::resolve(
-            session.clone(),
-            agent.clone(),
-            resolve,
-        )?;
-        Ok(Self {
-            schema_version: SESSION_MANIFEST_SCHEMA_VERSION,
-            thread_id: agent.thread_id.clone(),
-            workspace_id: session.workspace_id.clone(),
-            parent_thread_id: member.parent_thread_id,
-            root_thread_id: member.root_thread_id,
-            workspace_mode: session.workspace_mode,
-            workspace_path: session.workspace_path.clone(),
-            created_at: agent.created_at,
-        })
-    }
+fn build_session_manifest(
+    session: &crate::studio::records::SessionDirectoryRecord,
+    agent: &crate::studio::records::AgentDirectoryRecord,
+    resolve: impl Fn(&str) -> Option<crate::studio::records::AgentDirectoryRecord>,
+) -> Result<SessionManifest> {
+    let member =
+        crate::studio::records::DirectoryMember::resolve(session.clone(), agent.clone(), resolve)?;
+    pl_studio_migration::session_layout::build_session_manifest(
+        session,
+        agent,
+        member.parent_thread_id,
+        member.root_thread_id,
+    )
 }
 
 impl StudioStore {
@@ -113,7 +73,7 @@ impl StudioStore {
     ) -> Result<SessionPaths> {
         let manifest = persist_session_manifest(
             &self.paths,
-            &SessionManifest::from_directory_facts(session, agent, resolve)?,
+            &build_session_manifest(session, agent, resolve)?,
         )
         .await?;
         safe_path(&self.paths, &manifest.temp_dir()).await?;

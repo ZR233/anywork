@@ -61,9 +61,5 @@ fn bot_ownership_is_verified_by_decoding_not_by_extension_presence() -> Result<(
         VerifiedAgentIdentity::GenericRoot.migrated_identity().id,
         "root:legacy"
     );
-    assert_eq!(
-        VerifiedAgentIdentity::BotRoot.migrated_identity().id,
-        "root:feishu"
-    );
     Ok(())
 }

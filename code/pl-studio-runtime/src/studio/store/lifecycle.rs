@@ -81,17 +81,9 @@ impl StudioStore {
         Self::prepare_database_inner(path, None).await
     }
 
-    /// Only an unpublished layout operation can supply original-source classification instead of
-    /// rediscovering its own half-created target as a pre-existing installation.
-    pub(in crate::studio) async fn prepare_layout_database(
-        database: crate::studio::startup::storage_layout::PreparedLayoutDatabase,
-    ) -> Result<Self> {
-        let installation = if database.has_v2_authority() {
-            InstallationState::Existing
-        } else {
-            InstallationState::Fresh
-        };
-        Self::prepare_database_inner(database.path(), Some(installation)).await
+    /// Initializes canonical storage documents and databases for an unpublished fresh `data/` root.
+    pub(in crate::studio) async fn prepare_fresh_layout(path: &Path) -> Result<Self> {
+        Self::prepare_database_inner(path, Some(InstallationState::Fresh)).await
     }
 
     async fn prepare_database_inner(

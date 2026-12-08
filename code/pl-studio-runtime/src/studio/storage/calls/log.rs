@@ -85,23 +85,9 @@ impl SegmentSync for FileSync {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OpenPolicy {
-    Degraded,
-    Strict,
-}
-
 impl CallLog {
     /// 打开（必要时创建）日志目录，统计现有段并修复最新段的半条尾记录。
     pub(super) async fn open(dir: PathBuf) -> Result<Self> {
-        Self::open_with_policy(dir, OpenPolicy::Degraded).await
-    }
-
-    pub(super) async fn prepare(dir: PathBuf) -> Result<Self> {
-        Self::open_with_policy(dir, OpenPolicy::Strict).await
-    }
-
-    async fn open_with_policy(dir: PathBuf, policy: OpenPolicy) -> Result<Self> {
         let setup = async {
             tokio::fs::create_dir_all(&dir).await?;
             list_segments(&dir).await
@@ -110,9 +96,6 @@ impl CallLog {
         let mut segments = match setup {
             Ok(segments) => segments,
             Err(error) => {
-                if policy == OpenPolicy::Strict {
-                    return Err(error);
-                }
                 tracing::warn!(%error, "调用日志不可用，会话仍可运行");
                 return Ok(Self {
                     #[cfg(feature = "benchmarks")]
@@ -148,9 +131,6 @@ impl CallLog {
             let repaired = match repair_tail(&path).await {
                 Ok(length) => length,
                 Err(error) => {
-                    if policy == OpenPolicy::Strict {
-                        return Err(error);
-                    }
                     log.degraded = Some(error.to_string());
                     newest.len
                 }

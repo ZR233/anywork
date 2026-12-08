@@ -7,7 +7,6 @@ use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 use crate::studio::store::object::PersistedStudioObject;
 mod identity;
 mod usage;
-pub(in crate::studio) use identity::migrate_bot_identities;
 pub(in crate::studio) use identity::resolve_physical_workspace;
 pub(crate) use identity::{WorkspaceEndpoint, WorkspaceIdentity};
 pub(crate) use usage::WeakWorkspaceUsageLease;

@@ -692,7 +692,7 @@ impl StudioRuntime {
                 (filename, resource)
             };
             attachments.push(crate::ComposerAttachmentSource::Retained {
-                store: connector.resources.clone(),
+                store_root: connector.resources.root_arc().clone(),
                 reference,
                 filename,
             });

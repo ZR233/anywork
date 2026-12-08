@@ -1,0 +1,24 @@
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::module_name_repetitions
+)]
+
+pub mod channel_output;
+pub mod platforms;
+pub mod port;
+pub mod rate;
+pub mod types;
+
+pub use rate::{SendPermit, SendRate};
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(crate) fn unix_seconds() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs()),
+    )
+    .unwrap_or(i64::MAX)
+}

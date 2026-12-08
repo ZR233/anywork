@@ -3982,6 +3982,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-acp-install"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "anyhow",
+ "downlowd",
+ "flate2",
+ "fs4",
+ "futures",
+ "hex",
+ "pl-acp",
+ "pl-lifecycle",
+ "pl-studio-protocol",
+ "pl-studio-update",
+ "pl-tool",
+ "rawzip",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "pl-agent-tool"
 version = "0.1.0"
 dependencies = [
@@ -4485,6 +4513,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-studio-connectors"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "anyhow",
+ "base64 0.23.1",
+ "flate2",
+ "futures",
+ "hex",
+ "pl-model",
+ "pl-studio-protocol",
+ "prost",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "pl-studio-mcp"
 version = "0.1.0"
 dependencies = [
@@ -4506,6 +4561,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-studio-migration"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pl-model",
+ "pl-studio-connectors",
+ "pl-studio-protocol",
+ "pl-tool",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.1+spec-1.1.0",
+ "version-migrate",
+]
+
+[[package]]
+name = "pl-studio-protocol"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "anyhow",
+ "pl-acp",
+ "pl-agent-tool",
+ "pl-model",
+ "pl-model-auth",
+ "pl-protocol",
+ "pl-studio-statistics",
+ "pl-studio-update",
+ "pl-tool",
+ "pl-tool-plan",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "utoipa",
+]
+
+[[package]]
 name = "pl-studio-runtime"
 version = "0.1.0"
 dependencies = [
@@ -4515,9 +4611,7 @@ dependencies = [
  "base64 0.23.1",
  "criterion",
  "dirs 7.0.0",
- "downlowd",
  "dunce",
- "flate2",
  "fs4",
  "futures",
  "hex",
@@ -4528,6 +4622,7 @@ dependencies = [
  "libc",
  "libsqlite3-sys",
  "pl-acp",
+ "pl-acp-install",
  "pl-agent-tool",
  "pl-bus",
  "pl-lifecycle",
@@ -4539,14 +4634,16 @@ dependencies = [
  "pl-protocol",
  "pl-provider-fixture",
  "pl-remote-helper",
+ "pl-studio-connectors",
  "pl-studio-mcp",
+ "pl-studio-migration",
+ "pl-studio-protocol",
  "pl-studio-statistics",
  "pl-studio-update",
  "pl-tool",
  "pl-tool-plan",
  "pl-tool-transfer",
  "prost",
- "rawzip",
  "reqwest",
  "ring",
  "rmcp",
@@ -4561,15 +4658,12 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-tungstenite 0.30.0",
  "tokio-util",
  "toml 1.2.1+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "url",
- "utoipa",
  "uuid",
- "version-migrate",
  "which",
  "windows-sys 0.61.2",
  "zeroize",

@@ -2001,7 +2001,7 @@ fn legacy_hidden_preemption_remains_readable_without_changing_live_phase() {
     assert_eq!(kind, HistoryEventKind::Other("step_preempted".into()));
     assert_eq!(serde_json::to_string(&kind).unwrap(), r#""step_preempted""#);
     let payload = r#"{ "phase":"tools", "attemptId":"att-1", "source":"legacy" }"#;
-    let record = crate::protocol::history::HistoryEventRecord {
+    let record = crate::history::HistoryEventRecord {
         seq: 1,
         event_id: "step-preempted:1".into(),
         kind,
@@ -2023,8 +2023,7 @@ fn legacy_hidden_preemption_remains_readable_without_changing_live_phase() {
         payload_json: payload.into(),
     };
     let encoded = serde_json::to_string(&record).unwrap();
-    let decoded: crate::protocol::history::HistoryEventRecord =
-        serde_json::from_str(&encoded).unwrap();
+    let decoded: crate::history::HistoryEventRecord = serde_json::from_str(&encoded).unwrap();
     assert_eq!(
         decoded.kind,
         HistoryEventKind::Other("step_preempted".into())
@@ -2381,7 +2380,7 @@ fn live_status_preserves_structured_agent_file_change_and_skill_members() -> Res
                             item_type: &str,
                             state: HistoryEntityState,
                             data: serde_json::Value|
-     -> Result<crate::protocol::history::HistoryEventRecord> {
+     -> Result<crate::history::HistoryEventRecord> {
         let mut ev = HistoryEvent::new(event_id, kind, HistoryTimelineRole::Work, 2_000);
         ev.seq = seq;
         ev.occurred_at = Some(2_000);

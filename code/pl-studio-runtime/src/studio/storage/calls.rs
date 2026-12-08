@@ -31,9 +31,8 @@ use std::time::Duration;
 use crate::{InferenceBillingRecord, LegacyCostAmount};
 #[cfg(test)]
 use any_agent::model::ModelUsage;
-use any_agent::thread::journal::AttemptUpdate;
 #[cfg(test)]
-use any_agent::thread::{AttemptOutcome, ThreadEffectBatch};
+use any_agent::thread::{AttemptOutcome, ThreadEffectBatch, journal::AttemptUpdate};
 use anyhow::{Context, Result, bail, ensure};
 use pl_bus::{Signal, Subscription};
 use pl_studio_statistics::{Evidence, ObservationUnit, Source};
@@ -66,14 +65,10 @@ pub(crate) use acp::{
     AcpTerminalFact,
 };
 pub(crate) use agent_read::{AgentHistoryRow, AgentMaterial};
-#[cfg(test)]
-pub(super) async fn seed_version_for_test(path: &Path, version: i64, sql: &str) -> Result<()> {
-    schema::seed_version_for_test(path, version, sql).await
-}
-
 use identity::ensure_thread_owner;
 pub(crate) use identity::{CallAgentKey, CallIdentity, ThreadAgentMapping};
 pub(crate) use performance::PERFORMANCE_SAMPLE_LIMIT;
+#[cfg(test)]
 pub(crate) use summary::{PurposeUsageProjection, SessionUsageProjection};
 
 use event::CallLogRecord;
@@ -1485,69 +1480,6 @@ impl CallsStore {
         }
         self.writer.work_notify.notify_one();
         self.writer.retry_notify.notify_one();
-    }
-
-    /// 按 root 会话聚合费用；摘要由可靠 writer 供给，不依赖已被清理的日志正文。
-    pub(crate) async fn legacy_auxiliary_usage(
-        &self,
-        thread_id: &str,
-    ) -> Result<any_agent::thread::UsageSummary> {
-        match self
-            .reads
-            .query_one_raw(statement(
-                "SELECT payload FROM legacy_auxiliary_usage WHERE thread_id=?",
-                vec![thread_id.into()],
-            ))
-            .await?
-        {
-            Some(row) => Ok(serde_json::from_str(
-                &row.try_get::<String>("", "payload")?,
-            )?),
-            None => Ok(Default::default()),
-        }
-    }
-
-    /// Migration-only baseline, retained independently of disposable diagnostic logs.
-    pub(crate) async fn legacy_session_costs(
-        &self,
-        thread_id: &str,
-        fence: u64,
-    ) -> Result<Vec<PurposeUsageProjection>> {
-        if let Some(row) = self
-            .writer
-            .db
-            .query_one_raw(statement(
-                "SELECT durable_write_seq FROM legacy_call_fences WHERE thread_id=?",
-                vec![thread_id.into()],
-            ))
-            .await?
-        {
-            let durable = u64::try_from(row.try_get::<i64>("", "durable_write_seq")?)?;
-            ensure!(
-                durable <= fence,
-                "legacy call watermark is ahead of checkpoint"
-            );
-        }
-        let rows = self.writer.db.query_all_raw(statement("SELECT purpose,cost_currency,amount FROM legacy_call_usage_summary WHERE thread_id=? AND legacy_import_eligible=1 AND cost_currency<>''", vec![thread_id.into()])).await?;
-        let mut purposes =
-            std::collections::BTreeMap::<Option<String>, Vec<LegacyCostAmount>>::new();
-        for row in rows {
-            let purpose: String = row.try_get("", "purpose")?;
-            purposes
-                .entry((!purpose.is_empty()).then_some(purpose))
-                .or_default()
-                .push(LegacyCostAmount {
-                    currency: row.try_get("", "cost_currency")?,
-                    amount: row.try_get("", "amount")?,
-                });
-        }
-        Ok(purposes
-            .into_iter()
-            .map(|(purpose, estimated_costs)| PurposeUsageProjection {
-                purpose,
-                estimated_costs,
-            })
-            .collect())
     }
 
     #[cfg(any(test, feature = "benchmarks"))]

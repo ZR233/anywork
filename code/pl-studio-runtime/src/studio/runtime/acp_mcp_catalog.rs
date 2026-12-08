@@ -62,7 +62,6 @@ fn adopt_wake(wake: &Wake, observed: u64, last_observed: u64, failures: usize) -
 pub(super) struct AcpCatalogInstaller {
     workspace: Arc<WorkspaceTools>,
     host: Arc<StudioAgentHost>,
-    has_children: bool,
     program_owner: AgentHost,
     owner: Arc<ThreadMcpOwner>,
     cancellation: CancellationToken,
@@ -73,14 +72,12 @@ impl AcpCatalogInstaller {
         workspace: Arc<WorkspaceTools>,
         catalog: AcpMcpCatalogSnapshot,
         host: Arc<StudioAgentHost>,
-        has_children: bool,
         program_owner: AgentHost,
         cancellation: CancellationToken,
     ) -> Self {
         Self {
             workspace,
             host,
-            has_children,
             program_owner,
             owner: catalog.owner,
             cancellation,
@@ -177,7 +174,6 @@ impl AcpCatalogInstaller {
             // Building the catalog awaits without holding any resource or publication lock.
             let catalog = crate::studio::runtime::acp_host_mcp::program_catalog(
                 self.host.clone(),
-                self.has_children,
                 Some(&self.workspace),
             )
             .await;

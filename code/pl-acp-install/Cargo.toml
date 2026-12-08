@@ -1,0 +1,33 @@
+[package]
+name = "pl-acp-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+any-agent = { workspace = true }
+anyhow = { workspace = true }
+downlowd = { workspace = true }
+flate2 = { workspace = true }
+fs4 = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+pl-acp = { workspace = true }
+pl-lifecycle = { workspace = true }
+pl-studio-protocol = { workspace = true }
+pl-studio-update = { workspace = true }
+pl-tool = { workspace = true }
+rawzip = { workspace = true }
+reqwest = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
