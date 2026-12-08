@@ -38,6 +38,9 @@ pub(in crate::studio) struct PreparedEffect {
     pub(in crate::studio) terminal_turn_id: Option<String>,
     /// Exact terminal handoff, committed in the same history transaction as its terminal effect.
     pub(in crate::studio) parent_report: Option<Arc<any_agent::thread::inbox::ThreadMessage>>,
+    /// Child wake leases the same terminal Turn settles, frozen with its report.
+    pub(in crate::studio) parent_settlement:
+        crate::studio::session_runtime::wake_leases::NativeTerminalSettlement,
     pub(in crate::studio) parent_finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
     pub(in crate::studio) terminal_retention:
         Option<std::sync::Arc<crate::thread_assembler::review_dispatch::TerminalMaterialRetention>>,

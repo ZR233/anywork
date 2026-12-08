@@ -156,12 +156,9 @@ impl StudioRuntime {
                 crate::studio::session_runtime::observation_delivery::ParentNotificationWake::ActiveTurnOnly,
             )
             .await?;
-        if session
-            .observed_thread(child_thread_id)
-            .is_none_or(|thread| thread.snapshot().execution.is_none())
-        {
-            session.release_child_wake_lease(child_thread_id);
-        }
+        // Answering an interaction is not a child settlement: its own Turn stays alive and its
+        // wake lease is settled by the terminal delivery of that very Turn. Releasing it here
+        // would end the child's parked Turn (and any newer one) without the report it is waiting for.
         Ok(())
     }
 }

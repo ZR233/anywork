@@ -494,18 +494,23 @@ pub(crate) async fn complete_pending_native_delivery(
         marker_revision == initial_revision,
         "pending Native delivery marker changed before admission"
     );
+    let mut committed = None;
     if !marker.accepted() {
         let accepted = marker.with_accepted(true);
-        thread
-            .send_message_with_extensions(
-                pending.message().clone(),
-                vec![ExtensionMutation::Put {
-                    id: extension_id.clone(),
-                    expected_revision: Some(marker_revision),
-                    payload: accepted.encode()?,
-                }],
-            )
-            .await?;
+        // The atomic command answers the accepted inbox sequence, which is the same identity the
+        // wake below needs; deriving it from a later snapshot can miss it and silently skip a wake.
+        committed = Some(
+            thread
+                .send_message_with_extensions(
+                    pending.message().clone(),
+                    vec![ExtensionMutation::Put {
+                        id: extension_id.clone(),
+                        expected_revision: Some(marker_revision),
+                        payload: accepted.encode()?,
+                    }],
+                )
+                .await?,
+        );
     }
 
     // The atomic Core command stages both the message and accepted marker. Once this marker says
@@ -517,19 +522,29 @@ pub(crate) async fn complete_pending_native_delivery(
         .flush_current(thread.runtime_epoch())
         .await?;
     if pending.wake && allow_wake {
-        let inbox = thread
-            .snapshot()
-            .inbox
-            .iter()
-            .find(|record| record.message.id == pending.message.id)
-            .cloned();
-        if let Some(record) = inbox {
-            ensure!(
-                record.message.digest() == pending.message_digest.as_str(),
-                "accepted pending Native delivery conflicts with its resident inbox identity"
-            );
+        // A freshly committed message already answered its sequence. Only a replayed marker has to
+        // resolve the resident identity, and only a resident record can prove the original body.
+        let sequence = match committed {
+            Some(sequence) => Some(sequence),
+            None => {
+                let inbox = thread
+                    .snapshot()
+                    .inbox
+                    .iter()
+                    .find(|record| record.message.id == pending.message.id)
+                    .cloned();
+                if let Some(record) = &inbox {
+                    ensure!(
+                        record.message.digest() == pending.message_digest.as_str(),
+                        "accepted pending Native delivery conflicts with its resident inbox identity"
+                    );
+                }
+                inbox.map(|record| record.sequence)
+            }
+        };
+        if let Some(sequence) = sequence {
             thread
-                .wake_accepted_message_if_active(&pending.message.id, record.sequence)
+                .wake_accepted_message_if_active(&pending.message.id, sequence)
                 .await?;
         }
     }

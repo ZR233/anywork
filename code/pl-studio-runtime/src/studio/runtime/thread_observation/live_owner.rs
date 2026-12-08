@@ -427,6 +427,7 @@ impl LiveOwner {
                 revocation: self.terminal_revocation.clone(),
                 channel: Some(self.channel.clone()),
                 wake: sequence > self.terminal_floor,
+                settlement: pending.prepared.parent_settlement,
                 _material: Some(retention),
             },
         ));
@@ -560,10 +561,12 @@ impl LiveOwner {
                     "the pending handoff slot cannot vanish while its owner prepares its report"
                 );
             };
+            let settlement = reports::native_terminal_settlement(&write.state, &turn);
             match Arc::get_mut(&mut pending.prepared) {
                 Some(batch) => {
                     batch.parent_report = Some(Arc::new(report));
                     batch.parent_finish = result.finish.map(Arc::new);
+                    batch.parent_settlement = settlement;
                     None
                 }
                 // Before the handoff only this owner holds the batch; a second strong reference

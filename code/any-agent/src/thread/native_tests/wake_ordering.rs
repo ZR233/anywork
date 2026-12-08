@@ -1,0 +1,260 @@
+//! Turn closure ordering against wake sources registered by already-dispatched work.
+//!
+//! A dispatched execution is pushed into the Owner's background set before its body runs, and only
+//! that body can register the wake lease which keeps the Turn parked afterwards. These cases pin
+//! both sides of that boundary: non-Process Turn work must hold the Turn open, while a detached
+//! background Process must not.
+use super::*;
+
+struct DeferredLease {
+    host: AgentHost,
+    started: mpsc::UnboundedSender<()>,
+    leases: mpsc::UnboundedSender<crate::thread::WakeLease>,
+}
+
+impl DeferredLease {
+    fn registration(self) -> Registration {
+        Registration::prepare("deferred_tool".into(), self.definition().clone(), false)
+            .unwrap()
+            .attach(ToolHandle::new(self))
+    }
+}
+
+impl Tool for DeferredLease {
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &ToolDefinition {
+        static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
+            ToolDefinition::text(
+                "deferred_tool",
+                "Registers its wake lease after its own dispatch boundary",
+            )
+            .unwrap()
+        });
+        &DEFINITION
+    }
+
+    async fn execute(&self, _: OpaquePayload, _: CallContext) -> Result<ToolOutput, ToolError> {
+        self.started.send(()).unwrap();
+        // The first poll of this dispatched execution ends here, so the lease below exists only
+        // after the Turn boundary has already been evaluated at least once.
+        tokio::task::yield_now().await;
+        let lease = self
+            .host
+            .acquire_wake_lease("tool:deferred")
+            .expect("the tool registers its lease while the Turn is open");
+        self.leases.send(lease).unwrap();
+        Ok(ToolOutput::json(json!({"output": "tool", "error": null})))
+    }
+}
+
+struct HeldProcess {
+    started: CancellationToken,
+    finish: CancellationToken,
+}
+
+impl HeldProcess {
+    fn registration(self) -> Registration {
+        Registration::prepare("held_process".into(), self.definition().clone(), false)
+            .unwrap()
+            .attach(ToolHandle::new(self))
+            .with_process_spawn(ProcessAdmission::new(
+                |_| Ok("workspace".into()),
+                |context, domain| {
+                    Ok(ProcessBootstrap::new(
+                        domain.to_owned(),
+                        context.task_id.to_owned(),
+                    ))
+                },
+            ))
+    }
+}
+
+impl Tool for HeldProcess {
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &ToolDefinition {
+        static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
+            ToolDefinition::text("held_process", "Detached background Process").unwrap()
+        });
+        &DEFINITION
+    }
+
+    async fn execute(
+        &self,
+        _: OpaquePayload,
+        context: CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let access = context.tasks.as_ref().expect("detached execution access");
+        let reservation: String = access
+            .take_process_bootstrap()
+            .expect("reserved Process admission")
+            .into_reservation()
+            .unwrap();
+        assert_eq!(reservation, access.current_task_id());
+        self.started.cancel();
+        // A detached Process outlives the Turn that started it.
+        self.finish.cancelled().await;
+        Ok(ToolOutput::json(json!({"exitCode": 0})))
+    }
+}
+
+async fn step_request(steps: &mut mpsc::UnboundedReceiver<ModelStep>) -> ModelStep {
+    tokio::time::timeout(Duration::from_secs(1), steps.recv())
+        .await
+        .expect("model request")
+        .unwrap()
+}
+
+/// Answers every model request until the Turn reports passive suspension.
+async fn answer_until_parked(
+    thread: &AgentHost,
+    steps: &mut mpsc::UnboundedReceiver<ModelStep>,
+) -> ThreadSnapshot {
+    let mut updates = thread.subscribe();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            tokio::select! {
+                snapshot = updates.next() => {
+                    let snapshot = snapshot.expect("live Thread");
+                    if snapshot
+                        .execution
+                        .as_ref()
+                        .is_some_and(|execution| execution.phase == ExecutionPhase::Waiting)
+                    {
+                        break snapshot;
+                    }
+                }
+                step = steps.recv() => {
+                    let step = step.expect("model session");
+                    let _ = step.respond.send(vec![]);
+                }
+            }
+        }
+    })
+    .await
+    .expect("the Turn parked on the wake lease registered by its dispatched execution")
+}
+
+#[tokio::test(start_paused = true)]
+async fn tool_execution_registers_its_wake_lease_before_the_turn_can_finish() {
+    let (thread, mut steps) = model_thread();
+    let (started, mut started_rx) = mpsc::unbounded_channel();
+    let (leases, mut lease_rx) = mpsc::unbounded_channel();
+    let probe = DeferredLease {
+        host: thread.clone(),
+        started,
+        leases,
+    };
+    install(
+        &thread,
+        |_, context| async move {
+            // A `TaskKind::Tool` execution, dispatched from inside the Program and awaited by it.
+            let completion = context
+                .tasks
+                .expect("Program task access")
+                .call_nested(
+                    "deferred_tool".into(),
+                    OpaquePayload::text("probe"),
+                    CancellationToken::new(),
+                )
+                .await
+                .map_err(ToolError::new)?;
+            Ok(ToolOutput::json(
+                json!({"output": format!("{:?}", completion.outcome()), "error": null}),
+            ))
+        },
+        vec![probe.registration()],
+    )
+    .await;
+
+    let running = run(&thread);
+    step_request(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "program",
+            "run_code",
+            json!({"code": "call the deferred tool"}),
+        )])
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), started_rx.recv())
+        .await
+        .expect("tool body started in time")
+        .expect("tool body started");
+    assert!(
+        !running.is_finished(),
+        "the Turn closed while its dispatched execution had not registered a wake lease yet"
+    );
+    let lease = tokio::time::timeout(Duration::from_secs(1), lease_rx.recv())
+        .await
+        .expect("the tool registered its wake lease in time")
+        .expect("tool lease");
+
+    // The Program and its Tool already settled, so the only remaining wake source is the lease the
+    // dispatched execution registered for itself.
+    let parked = answer_until_parked(&thread, &mut steps).await;
+    assert_eq!(
+        parked.execution.map(|execution| execution.phase),
+        Some(ExecutionPhase::Waiting)
+    );
+
+    drop(lease);
+    assert_eq!(complete(running).await.model_steps, 2);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn detached_process_does_not_hold_the_turn_open() {
+    let (thread, mut steps) = model_thread();
+    let started = CancellationToken::new();
+    let finish = CancellationToken::new();
+    let process = HeldProcess {
+        started: started.clone(),
+        finish: finish.clone(),
+    };
+    install(
+        &thread,
+        |_, context| async move {
+            // The Program dispatches a detached background Process and returns without waiting.
+            context
+                .tasks
+                .expect("Program task access")
+                .spawn_nested("held_process".into(), OpaquePayload::text("hold"))
+                .await
+                .map_err(ToolError::new)?;
+            Ok(ToolOutput::json(
+                json!({"output": "spawned", "error": null}),
+            ))
+        },
+        vec![process.registration()],
+    )
+    .await;
+
+    let running = run(&thread);
+    step_request(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "program",
+            "run_code",
+            json!({"code": "start a detached process"}),
+        )])
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), started.cancelled())
+        .await
+        .expect("the detached Process started");
+
+    // The Process keeps running, but it is not Turn work: the Turn must still close.
+    step_request(&mut steps).await.respond.send(vec![]).unwrap();
+    complete(running).await;
+    assert_no_step(&mut steps);
+    finish.cancel();
+    thread.close().await.unwrap();
+}

@@ -402,15 +402,42 @@ impl Owner {
             && (self.ready_for_step() || self.has_pending_immediate_inputs(true))
     }
 
-    pub(super) fn has_live_program(&self) -> bool {
-        self.state
+    /// Turn work this Owner has accepted but not yet settled.
+    ///
+    /// A running `Program` or `Tool` execution, and a live Turn call without a settled boundary,
+    /// can still acquire a wake lease, deliver a message or start a model step, so the Turn has to
+    /// wait for them. A `TaskKind::Process` is deliberately excluded: a detached background Process
+    /// outlives the Turn that started it by design (`LifetimeOwner::Thread`), and its own
+    /// completion wakes a later Turn, so it must never hold this one open.
+    pub(super) fn has_in_flight_turn_work(&self) -> bool {
+        if self
+            .state
             .tasks
             .values()
-            .any(|task| task.kind == task::TaskKind::Program && !task.status.is_terminal())
+            .any(|task| !task.status.is_terminal() && task.kind != task::TaskKind::Process)
+        {
+            return true;
+        }
+        let Some(active) = self.active.as_ref() else {
+            return false;
+        };
+        let turn_id = &active.input.turn_id;
+        self.state.live_calls.iter().any(|(call_id, origin)| {
+            origin == turn_id
+                && self
+                    .executions
+                    .token(&super::tool_execution::tool_output_operation(call_id))
+                    .is_some()
+                && !self
+                    .state
+                    .tasks
+                    .values()
+                    .any(|task| &task.call_id == call_id && task.kind == task::TaskKind::Process)
+        })
     }
 
     pub(super) fn has_active_wake_sources(&self) -> bool {
-        self.has_live_program()
+        self.has_in_flight_turn_work()
             || self.ephemeral_wake_timer.is_some()
             || self.wake_registry.has_active()
     }

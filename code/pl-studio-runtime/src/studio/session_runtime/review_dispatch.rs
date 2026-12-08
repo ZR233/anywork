@@ -56,6 +56,8 @@ pub(crate) struct TerminalDelivery {
     pub revocation: Arc<AtomicU64>,
     pub channel: Option<Arc<HistoryChannel>>,
     pub wake: bool,
+    /// Child wake leases this exact terminal Turn settles.
+    pub settlement: crate::studio::session_runtime::wake_leases::NativeTerminalSettlement,
     pub _material: Option<Arc<TerminalMaterialRetention>>,
 }
 pub(crate) fn finish_material_bytes(finish: &SavedFinishTurn) -> u64 {
@@ -421,7 +423,9 @@ impl SessionRuntime {
             && self.should_wake_parent_for_child(parent, &terminal.thread.id, is_failure);
         self.acknowledge_review_exception(parent, original.clone(), wake)
             .await?;
-        self.release_child_wake_lease(&terminal.thread.id);
+        // The report and its wake are handed over; only now does the ending Turn stop owing the
+        // deliveries it covered. A later Turn's lease stays untouched.
+        self.settle_native_child_wake_leases(&terminal.thread.id, terminal.settlement);
         let Some(report) = report.filter(|report| report.review.is_some()) else {
             return Ok(());
         };
@@ -563,6 +567,10 @@ impl SessionRuntime {
                 revocation: Arc::new(AtomicU64::new(u64::MAX)),
                 channel: None,
                 wake: false,
+                // A replayed decision has no live Turn cut: it drains the leases still registered
+                // for this child without claiming any sequence.
+                settlement:
+                    crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::DrainExisting,
                 _material: Some(material.clone()),
             }))
             .await?;

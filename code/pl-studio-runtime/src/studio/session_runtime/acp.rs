@@ -207,7 +207,9 @@ impl SessionRuntime {
         }) {
             state.activation.failed_preparations.remove(id);
         }
-        state.child_wake_leases.remove(id);
+        let retired = state.child_wake_leases.take_all(id);
+        drop(state);
+        drop(retired);
         Ok(())
     }
     pub(crate) fn prepare_acp(
@@ -347,6 +349,9 @@ impl SessionRuntime {
                     payload: any_agent::context::OpaquePayload::text(text.clone()),
                     context: vec![any_agent::context::ContextContent::Text { text: text.into() }],
                 };
+                let run = crate::studio::session_runtime::wake_leases::AcpRunKey::from(
+                    completed.run,
+                );
                 if native {
                     let wake = owner.should_wake_parent_for_child(
                         parent.thread_id.as_str(),
@@ -356,16 +361,19 @@ impl SessionRuntime {
                     services
                         .deliver_parent_report(&owner, parent.thread_id.as_str(), message, wake)
                         .await?;
-                    owner.release_child_wake_lease(child.thread_id.as_str());
+                    // Only this run's acquisition is settled, after the report and its wake landed.
+                    owner.settle_acp_child_wake_lease(child.thread_id.as_str(), run);
                     Ok(())
                 } else if let Some(resources) = owner.resident_acp(parent.thread_id.as_str())?
                     && let Some(core) = resources.program_owner.get()
                 {
                     core.send_message(message).await?;
-                    owner.release_child_wake_lease(child.thread_id.as_str());
+                    owner.settle_acp_child_wake_lease(child.thread_id.as_str(), run);
                     Ok(())
                 } else {
-                    owner.release_child_wake_lease(child.thread_id.as_str());
+                    // An unavailable parent can never be woken again, so nothing of this child is
+                    // owed a wake any more.
+                    owner.release_all_child_wake_leases(child.thread_id.as_str());
                     // Parent lookup from the child history remains available after retirement.
                     Ok(())
                 }

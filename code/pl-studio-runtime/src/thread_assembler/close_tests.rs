@@ -321,7 +321,12 @@ impl ModelSession for WaitingModel {
     }
 }
 
-fn register_member(owner: &SessionRuntime, id: &str, parent: Option<&str>, thread: AgentHost) {
+pub(crate) fn register_member(
+    owner: &SessionRuntime,
+    id: &str,
+    parent: Option<&str>,
+    thread: AgentHost,
+) {
     owner.0.state().members.insert_entry(
         id.into(),
         AgentInstance {
