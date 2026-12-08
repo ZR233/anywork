@@ -239,6 +239,10 @@ void main() {
         ),
         'change canonical config while confirmation is open',
       );
+      // The command reply and Latest observation can carry distinct objects
+      // for the same revision. Capture the snapshot the store actually kept.
+      final published = graph.client.bots.state.value;
+      expect(published, changed);
       transport.releaseDelete = Completer<void>();
       transport.deleteError = const StudioFailure(
         code: StudioFailureCode.staleRevision,
@@ -273,7 +277,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Confirmed configuration changed'), findsOneWidget);
       expect(router.routerDelegate.state.name, BotDetailsRoute.name);
-      expect(graph.client.bots.state.value, same(changed));
+      expect(graph.client.bots.state.value, same(published));
       expect(transport.deleteRequests, hasLength(1));
     },
   );

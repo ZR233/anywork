@@ -1057,7 +1057,7 @@ async fn acp_cli_opens_when_native_discovery_cache_requires_removed_authenticati
                 .next()
                 .await?
                 .context("model catalog observation ended")?;
-            let Some(snapshot) = frame.state.value() else {
+            let Some(snapshot) = frame.value.state.value() else {
                 continue;
             };
             let account = snapshot
