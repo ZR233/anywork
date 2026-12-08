@@ -151,6 +151,55 @@ pub(super) fn terminal_message(
     encode_message(thread, sequence, &report)
 }
 
+/// Child facts of one terminal Native Turn that decide which wake leases it settles.
+///
+/// Two canonical facts name the messages this Turn owned, and neither is a guess:
+///
+/// * the Turn's own context records carry `inbox:{sequence}` for every message it delivered, so
+///   that watermark is exactly what the model saw;
+/// * a Turn started for woken messages composes its identity as `message:{wake_messages_through}`,
+///   the highest inbox sequence it was started for. A Turn that failed or was cancelled before
+///   delivering anything therefore still names the delivery it owes, with no ordering assumption.
+pub(super) fn native_terminal_settlement(
+    snapshot: &ThreadSnapshot,
+    turn: &TurnRecord,
+) -> crate::studio::session_runtime::wake_leases::NativeTerminalSettlement {
+    let delivered = snapshot
+        .context
+        .records
+        .iter()
+        .filter(|record| record.turn_id.as_deref() == Some(turn.turn_id.as_str()))
+        .filter(|record| {
+            matches!(
+                record.source,
+                any_agent::context::ContextSource::AgentMessage { .. }
+            )
+        })
+        .filter_map(|record| record.id.strip_prefix("inbox:"))
+        .filter_map(|sequence| sequence.parse::<u64>().ok())
+        .max();
+    crate::studio::session_runtime::wake_leases::NativeTerminalSettlement::new(
+        delivered
+            .max(trigger_message_sequence(turn))
+            .unwrap_or(0)
+            .max(snapshot.consumed_messages),
+    )
+}
+
+/// Highest child inbox sequence the Turn was started for, read from its own stable identity.
+///
+/// `any-agent` names a Turn `<source>:<uuid>`, where a message-woken Turn uses
+/// `message:{wake_messages_through}` and an admitted-input Turn uses `input:{input_id}`. Only the
+/// former identifies an inbox delivery, so an input Turn settles no delivery it never owned.
+fn trigger_message_sequence(turn: &TurnRecord) -> Option<u64> {
+    turn.turn_id
+        .rsplit_once(':')?
+        .0
+        .strip_prefix("message:")?
+        .parse()
+        .ok()
+}
+
 fn encode_message(
     thread: &Thread,
     sequence: u64,
@@ -275,6 +324,47 @@ fn summarize_turn(turn: &TurnRecord) -> Cow<'_, TurnRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn turn(turn_id: &str, input_id: Option<&str>) -> TurnRecord {
+        TurnRecord {
+            elapsed_ms: Some(1),
+            input_id: input_id.map(str::to_owned),
+            turn_id: turn_id.into(),
+            state: TurnState::Failed {
+                description: "controlled failure".into(),
+                model_failure: None,
+            },
+            model_steps: 0,
+        }
+    }
+
+    #[test]
+    fn only_a_message_woken_turn_owns_an_inbox_trigger_watermark() {
+        assert_eq!(
+            trigger_message_sequence(&turn(
+                "message:12:6d1c6a3e-1d3f-4c31-9f0e-2d0f0f0f0f0f",
+                None
+            )),
+            Some(12)
+        );
+        assert_eq!(
+            trigger_message_sequence(&turn(
+                "input:input-7:9a35a4c8-6dd0-4a44-8a1b-6f2a0a0a0a0a",
+                Some("input-7")
+            )),
+            None,
+            "an admitted-input Turn owns no inbox delivery"
+        );
+        assert_eq!(
+            trigger_message_sequence(&turn("turn", None)),
+            None,
+            "a host-named Turn makes no delivery claim"
+        );
+        assert_eq!(
+            trigger_message_sequence(&turn("message:not-a-sequence:6d1c6a3e", None)),
+            None
+        );
+    }
     use any_agent::model::{ModelFailureFacts, ModelFailureKind};
 
     #[test]

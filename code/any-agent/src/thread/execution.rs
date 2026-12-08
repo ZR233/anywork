@@ -1040,8 +1040,14 @@ impl Owner {
         }
     }
 
-    fn has_running_turn_calls(&self) -> bool {
-        let turn_id = &self.active.as_ref().unwrap().input.turn_id;
+    pub(super) fn has_running_turn_calls(&self) -> bool {
+        // Passive suspension is judged from outside an owned run (close, recovery and settlement
+        // paths all ask the same question), so an absent run means no Turn call can still be
+        // running rather than an invariant violation.
+        let Some(active) = self.active.as_ref() else {
+            return false;
+        };
+        let turn_id = &active.input.turn_id;
         self.state.tasks.values().any(|task| {
             !task.status.is_terminal()
                 && &task.turn_id == turn_id
@@ -1191,13 +1197,15 @@ impl Owner {
                     owner.ephemeral_wake_timer = None;
                     return Some(Ok(JoinResult::Continue));
                 }
+                // Dispatched Turn work must reach its own boundary before the Turn can be closed:
+                // a call that has not acquired its wake lease yet, or an execution that has not
+                // registered one, would otherwise be stranded by a Turn that finished first.
                 let can_finish = !dispatch.immediate_wake
                     && !owner.has_pending_interaction()
-                    && if limit {
-                        !owner.has_live_program()
-                    } else {
-                        !owner.has_active_wake_sources() && !owner.has_pending_deliverable_work()
-                    };
+                    && !owner.has_in_flight_turn_work()
+                    && (limit
+                        || (!owner.has_active_wake_sources()
+                            && !owner.has_pending_deliverable_work()));
                 if can_finish {
                     match owner.try_finish_turn(limit) {
                         Ok(true) => return Some(Ok(JoinResult::Finished)),

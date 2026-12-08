@@ -396,7 +396,7 @@ async fn cleanup_spawn_failure(
     operation: ThreadAssemblyError,
 ) -> ControlError {
     let abort_reason = format!("child_spawn_aborted: {operation}");
-    owner.release_child_wake_lease(id);
+    owner.release_all_child_wake_leases(id);
     if let Some(services) = { owner.0.state().agent_services.clone() } {
         services
             .factory
@@ -641,19 +641,17 @@ impl StudioAgentHost {
             if context.cancellation.is_cancelled() || resources.cancellation.is_cancelled() {
                 return Err(ControlError::Closed);
             }
-            owner.acquire_child_wake_lease(caller.as_str(), &reservation.id);
-            session
+            let lease = owner.acquire_child_wake_lease(caller.as_str(), &reservation.id);
+            let run = session
                 .submit(vec![crate::acp_schema::ContentBlock::Text(
                     pl_acp::session::schema::TextContent::new(request.message),
                 )])
                 .await
                 .map_err(ControlError::service)?;
+            lease.bind_acp_run(run.into());
             Ok::<_, ControlError>(())
         }
         .await;
-        if delivery.is_err() {
-            owner.release_child_wake_lease(&reservation.id);
-        }
         receipt.message_accepted = delivery.is_ok();
         Ok(AgentSpawnResult {
             receipt,
@@ -956,7 +954,7 @@ impl StudioAgentHost {
             }],
         };
         // The existing owner resolves only its bounded current identities.
-        owner.acquire_child_wake_lease(&caller, &id);
+        let lease = owner.acquire_child_wake_lease(&caller, &id);
         let delivery = match owner.adjudicate_message(&id, &message) {
             DeliveryDisposition::Receipt(sequence) => Ok(sequence),
             DeliveryDisposition::New => match owner.prepare_input_admission(&id, &child).await {
@@ -970,11 +968,13 @@ impl StudioAgentHost {
                 Err(ThreadAssemblyError::MessageConflict(message.id.clone()))
             }
         };
-        if delivery.is_err() {
-            owner.release_child_wake_lease(&id);
-        }
         let (sequence, message_error) = match delivery {
-            Ok(sequence) => (Some(sequence), None),
+            Ok(sequence) => {
+                // A replay answers with the original receipt, whose sequence is already covered by
+                // a settled Turn: binding releases this acquisition instead of leaking it.
+                lease.bind_native_message(sequence);
+                (Some(sequence), None)
+            }
             Err(source) => (None, Some(ControlError::service(source))),
         };
         receipt.message_accepted = sequence.is_some();
@@ -1096,15 +1096,15 @@ impl AgentControlHost for StudioAgentHost {
             let content = vec![crate::acp_schema::ContentBlock::Text(
                 pl_acp::session::schema::TextContent::new(message.message),
             )];
-            owner.acquire_child_wake_lease(caller, &message.target);
+            let lease = owner.acquire_child_wake_lease(caller, &message.target);
             let send_result = match current.active_run {
                 Some(run) => session.replace(run, content).await,
                 None => session.submit(content).await,
             };
-            if let Err(error) = send_result {
-                owner.release_child_wake_lease(&message.target);
-                return Err(ControlError::service(error));
-            }
+            let run = send_result.map_err(ControlError::service)?;
+            // The replaced run is already settled by its own terminal callback; only this run owns
+            // the acquisition.
+            lease.bind_acp_run(run.into());
             return Ok(AgentSendResult {
                 target: target_agent,
                 message_id: message.id,
@@ -1164,32 +1164,27 @@ impl AgentControlHost for StudioAgentHost {
             }],
         };
         // Admission uses the current owner, never a saved identity index.
-        owner.acquire_child_wake_lease(caller, &message.target);
+        let lease = owner.acquire_child_wake_lease(caller, &message.target);
         let sequence = match owner.adjudicate_message(&message.target, &delivery) {
             DeliveryDisposition::Receipt(sequence) => sequence,
             DeliveryDisposition::New => {
-                if let Err(error) = owner
+                owner
                     .prepare_input_admission(&message.target, &target)
                     .await
-                {
-                    owner.release_child_wake_lease(&message.target);
-                    return Err(ControlError::service(error));
-                }
-                match target.send_message_and_continue(delivery, options).await {
-                    Ok(sequence) => sequence,
-                    Err(error) => {
-                        owner.release_child_wake_lease(&message.target);
-                        return Err(ControlError::service(error));
-                    }
-                }
+                    .map_err(ControlError::service)?;
+                target
+                    .send_message_and_continue(delivery, options)
+                    .await
+                    .map_err(ThreadAssemblyError::from)
+                    .map_err(ControlError::service)?
             }
             DeliveryDisposition::Conflict => {
-                owner.release_child_wake_lease(&message.target);
                 return Err(ControlError::service(ThreadAssemblyError::MessageConflict(
                     message.id.clone(),
                 )));
             }
         };
+        lease.bind_native_message(sequence);
         Ok(AgentSendResult {
             target: target_agent,
             message_id: message.id,

@@ -332,7 +332,7 @@ impl SessionRuntime {
         let operation = self.agent_operation(id).await;
         self.close_thread_for_purpose(id, operation, purpose)
             .await?;
-        self.release_child_wake_lease(id);
+        self.release_all_child_wake_leases(id);
         self.discard_unpublished_child(id).await
     }
 

@@ -55,6 +55,19 @@ impl ParentWakeGate {
         }
     }
 
+    /// Drop a child that left the session from an `All` barrier.
+    ///
+    /// A closed member can never report again, so keeping it listed would hold every later
+    /// sibling report without waking the parent; the barrier closes as soon as it is satisfied.
+    pub(crate) fn forget_child(&mut self, child_id: &str) {
+        if let ParentWakeMode::All { pending_children } = &mut self.mode {
+            pending_children.remove(child_id);
+            if pending_children.is_empty() {
+                self.mode = ParentWakeMode::Any;
+            }
+        }
+    }
+
     /// Break any `All` barrier (on child interaction/decision or user interruption).
     #[cfg(test)]
     pub(crate) fn break_gate(&mut self) {
