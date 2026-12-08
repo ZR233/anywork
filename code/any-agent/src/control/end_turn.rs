@@ -29,7 +29,7 @@ impl pl_agent_tool::typed::TypedTool for EndTurnControl {
     const NAME: &'static str = TOOL_END_TURN;
     const DESCRIPTION: &'static str = r#"End the current Turn immediately and return control to the user.
 
-Call this tool directly only when background Programs, child agents, or timers are still active and you deliberately want to hand control back to the user now. When no background wake sources remain active, a normal text response ends the Turn automatically without calling end_turn."#;
+Only call this when background Programs, child agents, or timers are still active and you deliberately want to stop waiting and hand control back to the user right now. To wait for a child agent or background Program, stop calling tools and the runtime will suspend and wake you automatically when it finishes. When no active wake sources remain, a normal text response ends the Turn automatically."#;
     type Args = EndTurnInput;
     type Context = CallContext;
     type Output = ToolOutput;

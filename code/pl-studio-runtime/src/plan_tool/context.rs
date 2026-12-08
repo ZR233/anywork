@@ -52,7 +52,7 @@ pub fn plan_model_context_section(
         last_revision_feedback: snapshot.last_revision_feedback.as_deref(),
         allowed_transitions: &snapshot.allowed_transitions,
         all_states: &snapshot.all_states,
-        constraint: "This agent owns its Plan. Work following an established design does not require a Plan unless requested. When design changes or user instructions require approval, a draft or awaitingConfirmation state is not approval; wait for the actual user decision before dependent implementation. Approval applies only to the user-approved document, task and scope; it survives compaction and restart but is not authorization for a new task or a new design change. Never repeat approval already granted for the same scope.",
+        constraint: "This agent owns its Plan. Work following an established design needs no Plan unless requested. Internal drafts do not block authorized work; when approval is required, submit the Plan for confirmation and wait for the user's decision before dependent implementation (neither drafting nor awaitingConfirmation is approved). Approval applies to the approved document and scope, survives compaction and restart, and does not carry over to a new task or new design change.",
     })?;
     Ok(ModelContextSectionSnapshot {
         id: ContextSectionId::new(PLAN_CONTEXT_SECTION_ID)
