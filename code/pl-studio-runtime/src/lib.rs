@@ -33,6 +33,7 @@ mod error_mapping;
 pub mod history;
 mod instruction;
 pub(crate) use pl_studio_protocol::prelude as protocol;
+mod repo_source_evidence;
 mod resource_migration;
 pub mod resource_store;
 mod studio;

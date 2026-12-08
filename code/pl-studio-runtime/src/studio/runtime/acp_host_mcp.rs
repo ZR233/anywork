@@ -206,6 +206,10 @@ async fn workspace_instructions(
         binding.workspace.root().display(), files.scratch().display(), files.artifacts().display(),
         files.commands().display(), files.uploads().display(), files.python_environment().display(),
     ));
+    text.push_str(&crate::repo_source_evidence::instruction(
+        binding.workspace.workspace().root(),
+        binding.workspace.workspace().project_root(),
+    ));
     let documents = pl_tool::workspace_file::load_workspace_instructions(
         &binding.execution.files(),
         config.project_doc_max_bytes,
@@ -2756,6 +2760,15 @@ LSP_FIXTURE_HOVER = '{label}'
                     assert!(!instructions.contains("view_image"));
                     assert!(instructions.contains("tools.show_files"));
                     assert!(instructions.contains("If transfer_file is enabled and authorized"));
+                    assert!(instructions.contains(&format!(
+                        "Search source in the current bound workspace root: {}.",
+                        workspace.root.display()
+                    )));
+                    assert!(instructions.contains(&format!(
+                        "Project ownership root: {}; it does not replace the current workspace root.",
+                        workspace.root.display()
+                    )));
+                    assert!(instructions.contains("exclude only other checkouts"));
 
                     let discovered = peer
                         .tool(
