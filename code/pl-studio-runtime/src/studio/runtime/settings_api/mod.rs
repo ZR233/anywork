@@ -50,7 +50,7 @@ fn project_settings_config(
     settings_config_snapshot(state, acp_accounts)
 }
 
-pub(super) fn read_settings_config_state(
+pub(crate) fn read_settings_config_state(
     acp: &super::acp_accounts::AcpAccountRuntime,
     state: &crate::ConfigRuntimeSnapshot,
 ) -> Result<crate::StudioSettingsConfigStateSnapshot> {
@@ -114,7 +114,7 @@ impl StudioRuntime {
     ) -> Result<SettingsCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         if let SettingsFieldUpdate::ProjectPinned { id, value: true } = &request.update {
-            let projects = self.agent_facility.product_events.project_snapshot().await;
+            let projects = self.agent_facility.directory_state.project_snapshot().await;
             anyhow::ensure!(
                 !projects.iter().any(|project| {
                     project.kind == crate::WorkspaceKind::Standalone && id.trim() == project.id

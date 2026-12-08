@@ -1,7 +1,5 @@
-use super::{
-    rust::{Edge, EdgeKind, Note, Scan},
-    snapshot::{join, parent},
-};
+use super::rust::{Note, Scan};
+use crate::module_tree::{EdgeKind, Gate, parent, resolve};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -15,7 +13,7 @@ pub(super) enum Role {
 }
 
 impl Role {
-    fn allows(self, edge: super::rust::Gate) -> bool {
+    fn allows(self, edge: Gate) -> bool {
         match self {
             Self::Production => edge.allows(false),
             Self::UnitTest => edge.allows(true),
@@ -93,14 +91,19 @@ pub(super) fn walk(
             continue;
         }
         for edge in scan.edges.iter().filter(|edge| role.allows(edge.gate)) {
-            let resolved =
-                resolve(files, &path, &module_dir, edge).and_then(|(target, next_dir)| {
-                    if matches!(edge.kind, EdgeKind::IncludeRust(_)) && !scans.contains_key(&target)
-                    {
-                        return Err(format!("Rust include target has no AST scan: {target:?}"));
-                    }
-                    Ok((target, next_dir))
-                });
+            let resolved = resolve(
+                &|target: &str| files.contains_key(target),
+                &path,
+                &module_dir,
+                edge,
+            )
+            .map_err(|error| error.to_string())
+            .and_then(|(target, next_dir)| {
+                if matches!(edge.kind, EdgeKind::IncludeRust(_)) && !scans.contains_key(&target) {
+                    return Err(format!("Rust include target has no AST scan: {target:?}"));
+                }
+                Ok((target, next_dir))
+            });
             match resolved {
                 Ok((target, next_dir)) if matches!(edge.kind, EdgeKind::Resource(_)) => {
                     let resource = graph.resources.entry(target).or_default();
@@ -123,66 +126,4 @@ pub(super) fn walk(
         }
     }
     graph
-}
-
-fn resolve(
-    files: &BTreeMap<String, Vec<u8>>,
-    path: &str,
-    module_dir: &str,
-    edge: &Edge,
-) -> Result<(String, String), String> {
-    let file_dir = parent(path);
-    let invalid = |path: &str| format!("unsupported path: {path:?}");
-    let required = |path: &str| {
-        files
-            .contains_key(path)
-            .then_some(())
-            .ok_or_else(|| format!("snapshot path not found: {path:?}"))
-    };
-    match &edge.kind {
-        EdgeKind::Resource(path) | EdgeKind::IncludeRust(path) => {
-            let target = join(file_dir, path).ok_or_else(|| invalid(path))?;
-            required(&target)?;
-            let dir = if matches!(edge.kind, EdgeKind::Resource(_)) {
-                ""
-            } else {
-                // rustc resets module lookup to the included file's parent (not its stem
-                // or the caller's module directory), even inside an inline caller.
-                parent(&target)
-            };
-            let next_dir = dir.to_owned();
-            Ok((target, next_dir))
-        }
-        EdgeKind::Module { name, path } => {
-            let mut dir = module_dir.to_owned();
-            for inline in &edge.inline {
-                let path = inline.path.as_ref().unwrap_or(&inline.name);
-                dir = join(&dir, path).ok_or_else(|| invalid(path))?;
-            }
-            if let Some(path) = path {
-                let base = if edge.inline.is_empty() {
-                    file_dir
-                } else {
-                    &dir
-                };
-                let target = join(base, path).ok_or_else(|| invalid(path))?;
-                required(&target)?;
-                let next_dir = parent(&target).to_owned();
-                return Ok((target, next_dir));
-            }
-            let child = join(&dir, name).ok_or_else(|| invalid(name))?;
-            let flat = format!("{child}.rs");
-            let nested = format!("{child}/mod.rs");
-            match (files.contains_key(&flat), files.contains_key(&nested)) {
-                (true, false) => Ok((flat, child)),
-                (false, true) => Ok((nested, child)),
-                (true, true) => Err(format!(
-                    "ambiguous conventional module: {flat:?} or {nested:?}"
-                )),
-                (false, false) => Err(format!(
-                    "missing conventional module: {flat:?} or {nested:?}"
-                )),
-            }
-        }
-    }
 }

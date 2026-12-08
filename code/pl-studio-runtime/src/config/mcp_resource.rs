@@ -233,8 +233,8 @@ impl McpCatalogResource {
         scan_with_host(paths, models, scope, host)
     }
 
-    /// Rescans one scope. The Host scan invalidates affected inherited leases
-    /// even when their owners will publish updated scans separately.
+    /// Rescans one scope. Adopting Host also refreshes registered inherited catalogs,
+    /// without renewing their execution authority or commanding their Thread owners.
     pub fn adopt_scan(
         &self,
         paths: &ConfigPaths,
@@ -295,13 +295,13 @@ impl McpCatalogResource {
         paths: &ConfigPaths,
         models: &pl_model::config::AgentModelConfig,
         primary: &McpScope,
-        mut publish: BTreeSet<McpScope>,
+        mut coordinate: BTreeSet<McpScope>,
         required: Option<&McpScope>,
     ) -> Result<ScopeAdoption> {
         let mut host = None;
         let primary_scan = self.scan_scope(paths, models, primary, &mut host)?;
-        publish.remove(primary);
-        let mut inspect = publish.clone();
+        coordinate.remove(primary);
+        let mut inspect = coordinate.clone();
         let host_changed = if matches!(primary, McpScope::Host) {
             let scopes = self
                 .scopes
@@ -310,7 +310,11 @@ impl McpCatalogResource {
             let changed = scopes.get(primary).is_some_and(|state| {
                 state.scan.effective_servers != primary_scan.effective_servers
             });
-            if changed {
+            let catalog_changed = scopes.get(primary).is_none_or(|state| {
+                state.scan.entries != primary_scan.entries
+                    || state.scan.diagnostics != primary_scan.diagnostics
+            });
+            if changed || catalog_changed {
                 inspect.extend(scopes.keys().filter(|scope| *scope != primary).cloned());
             }
             changed
@@ -334,6 +338,7 @@ impl McpCatalogResource {
         let mut adopt = |scopes: &mut BTreeMap<McpScope, ScopeResourceState>,
                          scope: &McpScope,
                          scan: ScopedMcpScan,
+                         renew_authority: bool,
                          affected_scopes: &mut Vec<McpScope>| {
             use std::collections::btree_map::Entry;
             match scopes.entry(scope.clone()) {
@@ -344,18 +349,32 @@ impl McpCatalogResource {
                 }
                 Entry::Occupied(entry) => {
                     let state = entry.into_mut();
-                    let authority_changed = state.scan.effective_servers != scan.effective_servers
-                        || !state.authorization.is_active();
+                    let effective_changed = state.scan.effective_servers != scan.effective_servers;
+                    let authority_changed = if renew_authority {
+                        effective_changed || !state.authorization.is_active()
+                    } else {
+                        effective_changed && state.authorization.is_active()
+                    };
                     if authority_changed {
-                        affected_scopes.push(scope.clone());
                         state.authorization.revoke();
-                        state.authorization = any_agent::tool::opaque::ToolAuthorization::unique();
+                        if renew_authority {
+                            affected_scopes.push(scope.clone());
+                            state.authorization =
+                                any_agent::tool::opaque::ToolAuthorization::unique();
+                        }
                     }
                     if state.scan != scan {
-                        catalog_changed.push(scope.clone());
-                        state.revision = state.revision.saturating_add(1);
+                        // Uncommanded registered scopes get directory projection updates,
+                        // not execution grants or Thread coordination. Private scan changes
+                        // alone do not manufacture a public directory revision for them.
+                        let public_changed = state.scan.entries != scan.entries
+                            || state.scan.diagnostics != scan.diagnostics;
+                        if renew_authority || public_changed {
+                            catalog_changed.push(scope.clone());
+                            state.revision = state.revision.saturating_add(1);
+                            notifications.push((state.updates.clone(), state.revision));
+                        }
                         state.scan = scan;
-                        notifications.push((state.updates.clone(), state.revision));
                     }
                     if authority_changed {
                         state
@@ -365,21 +384,30 @@ impl McpCatalogResource {
                 }
             }
         };
-        adopt(&mut scopes, primary, primary_scan, &mut affected_scopes);
+        adopt(
+            &mut scopes,
+            primary,
+            primary_scan,
+            true,
+            &mut affected_scopes,
+        );
         let snapshot = scopes[primary].snapshot(primary);
         let mut scope_error = None;
         for (scope, result) in scans {
             match result {
-                Ok(scan) if publish.contains(&scope) => {
-                    adopt(&mut scopes, &scope, scan, &mut affected_scopes);
+                Ok(scan) => {
+                    adopt(
+                        &mut scopes,
+                        &scope,
+                        scan,
+                        coordinate.contains(&scope),
+                        &mut affected_scopes,
+                    );
                 }
-                result => {
+                Err(error) => {
                     if host_changed
                         && let Some(state) = scopes.get(&scope)
                         && state.authorization.is_active()
-                        && !result.as_ref().is_ok_and(|scan| {
-                            scan.effective_servers == state.scan.effective_servers
-                        })
                     {
                         state.authorization.revoke();
                         state
@@ -388,7 +416,7 @@ impl McpCatalogResource {
                         affected_scopes.push(scope.clone());
                     }
                     if required == Some(&scope) {
-                        scope_error = result.err();
+                        scope_error = Some(error);
                     }
                 }
             }
@@ -1853,6 +1881,142 @@ mod tests {
                 .contains_key("shared")
         );
         assert!(!ssh_updates.has_changed().unwrap());
+        Ok(())
+    }
+
+    #[test]
+    fn thread_host_reload_publishes_other_registered_catalogs_without_granting_authority()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let paths = ConfigPaths::from_config_dir(temp.path());
+        let models = StudioConfig::default_config()?.models;
+        fs::create_dir_all(paths.mcp_host_dir())?;
+        let resource = McpCatalogResource::new(&paths, &models);
+        let a = McpScope::Ssh {
+            ssh_alias: "a".into(),
+        };
+        let b = McpScope::Ssh {
+            ssh_alias: "b".into(),
+        };
+        // Only a directory subscription exists for b, with no Thread or reconnect owner.
+        let (mut before, mut updates) = resource.subscribe(&paths, &models, &b)?;
+        let authority = resource.configuration_authorization(&b).unwrap().0;
+        let path = paths.mcp_host_dir().join("shared.toml");
+        let document = |url: &str| {
+            format!(
+                "schema_version = 1\nid = \"shared\"\nkind = \"server\"\ntransport = \"streamableHttp\"\nurl = \"{url}\"\n"
+            )
+        };
+        for url in [
+            Some("https://original.example/mcp"),
+            Some("https://replacement.example/mcp"),
+            None,
+        ] {
+            match url {
+                Some(url) => fs::write(&path, document(url))?,
+                None => fs::remove_file(&path)?,
+            }
+            resource.reload_thread_scope(&paths, &models, &a)?;
+            let after = resource.read_catalog(&paths, &models, &b)?;
+            assert_eq!(after.scope, b);
+            assert_eq!(after.revision, before.revision + 1);
+            assert!(after.diagnostics.is_empty());
+            if let Some(url) = url {
+                assert_eq!(after.entries.len(), 1);
+                assert_eq!(after.entries[0].id, "shared");
+                assert!(after.entries[0].inherited_from_host);
+                assert_eq!(after.entries[0].endpoint_summary.as_deref(), Some(url));
+            } else {
+                assert!(after.entries.is_empty());
+            }
+            assert!(updates.has_changed().unwrap());
+            assert_eq!(*updates.borrow_and_update(), after.revision);
+            // A later directory reader must see the same already-updated cache.
+            let (later, later_updates) = resource.subscribe(&paths, &models, &b)?;
+            assert_eq!(later, after);
+            assert_eq!(*later_updates.borrow(), after.revision);
+            // Directory publication never renews b's execution authority.
+            assert_eq!(
+                resource.configuration_authorization(&b).unwrap().0,
+                authority
+            );
+            assert!(!authority.is_active());
+
+            if let Some(url) = url {
+                fs::write(&path, format!("{}# comment only\n", document(url)))?;
+            }
+            resource.reload_thread_scope(&paths, &models, &a)?;
+            assert_eq!(resource.read_catalog(&paths, &models, &b)?, after);
+            assert!(!updates.has_changed().unwrap());
+            before = after;
+        }
+        assert_eq!(
+            resource.tracked_scopes(),
+            BTreeSet::from([McpScope::Host, a, b])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn thread_host_reload_publishes_inherited_read_diagnostics_without_effective_servers()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let paths = ConfigPaths::from_config_dir(temp.path());
+        let models = StudioConfig::default_config()?.models;
+        let host_dir = paths.mcp_host_dir();
+        fs::create_dir_all(&host_dir)?;
+        let resource = McpCatalogResource::new(&paths, &models);
+        let a = McpScope::Ssh {
+            ssh_alias: "a".into(),
+        };
+        let b = McpScope::Ssh {
+            ssh_alias: "b".into(),
+        };
+        let (baseline, mut updates) = resource.subscribe(&paths, &models, &b)?;
+        let authority = resource.configuration_authorization(&b).unwrap().0;
+        let authority_updates = resource.subscribe_authority(&b).unwrap();
+        assert!(baseline.entries.is_empty() && baseline.diagnostics.is_empty());
+
+        // A deterministic directory read failure, without permissions or network.
+        fs::remove_dir(&host_dir)?;
+        fs::write(&host_dir, "not a directory")?;
+        resource.reload_thread_scope(&paths, &models, &a)?;
+        let failed = resource.read_catalog(&paths, &models, &b)?;
+        assert!(failed.entries.is_empty());
+        assert_eq!(failed.revision, baseline.revision + 1);
+        assert_eq!(failed.diagnostics.len(), 1);
+        assert_eq!(failed.diagnostics[0].document.scope, McpScope::Host);
+        assert_eq!(failed.diagnostics[0].code, "scope_read_error");
+        assert!(failed.diagnostics[0].message.contains("not a directory"));
+        assert!(updates.has_changed().unwrap());
+        assert_eq!(*updates.borrow_and_update(), failed.revision);
+        assert_eq!(
+            resource
+                .read_catalog(&paths, &models, &McpScope::Host)?
+                .entries,
+            baseline.entries
+        );
+        assert_eq!(
+            resource.configuration_authorization(&b).unwrap().0,
+            authority
+        );
+        assert!(authority.is_active());
+        assert!(!authority_updates.has_changed().unwrap());
+
+        resource.reload_thread_scope(&paths, &models, &a)?;
+        assert_eq!(resource.read_catalog(&paths, &models, &b)?, failed);
+        assert!(!updates.has_changed().unwrap());
+
+        fs::remove_file(&host_dir)?;
+        fs::create_dir(&host_dir)?;
+        resource.reload_thread_scope(&paths, &models, &a)?;
+        let recovered = resource.read_catalog(&paths, &models, &b)?;
+        assert!(recovered.entries.is_empty() && recovered.diagnostics.is_empty());
+        assert_eq!(recovered.revision, failed.revision + 1);
+        assert!(updates.has_changed().unwrap());
+        assert_eq!(*updates.borrow_and_update(), recovered.revision);
+        assert!(authority.is_active());
+        assert!(!authority_updates.has_changed().unwrap());
         Ok(())
     }
 

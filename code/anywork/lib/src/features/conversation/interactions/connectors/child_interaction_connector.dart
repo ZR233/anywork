@@ -87,9 +87,7 @@ class ChildInteractionConnector extends ConsumerWidget {
                   key: const ValueKey('child-interaction-retry'),
                   onPressed: () => ref
                       .read(anyworkClientProvider)
-                      .retryResource(
-                        ChildInteractionsTopic(hostThreadId: hostThreadId),
-                      ),
+                      .retryResource<ChildInteractionsStateView>(hostThreadId),
                   child: Text(context.l10n.childInteractionRetry),
                 ),
               ],

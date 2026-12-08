@@ -69,7 +69,7 @@ pub(super) struct WorkerState {
     #[cfg(test)]
     pub(super) terminal_display_failures: std::sync::atomic::AtomicUsize,
     /// Frozen at observer installation, before any asynchronous history preparation can finish late.
-    pub(super) native_directory: Option<crate::studio::product_event_bus::NativeAgentObservation>,
+    pub(super) native_directory: Option<crate::studio::directory_state::NativeAgentObservation>,
     pub(super) deletion: tokio_util::sync::CancellationToken,
     pub(super) join_failure: std::sync::Mutex<Option<Arc<anyhow::Error>>>,
     pub(super) terminal_transfer: Arc<

@@ -25,11 +25,12 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
     'thread-alt': 86.4,
   };
 
+  // Demo roots are their own session and agent.
+  static double? fixtureOutputSpeed(AgentKey agent) =>
+      agent.sessionId == agent.agentId ? _tokensPerSecond[agent.agentId] : null;
+
   AgentStatisticsSnapshot? _snapshotOf(AgentKey agent) {
-    // Demo roots are their own session and agent.
-    final tokensPerSecond = agent.sessionId == agent.agentId
-        ? _tokensPerSecond[agent.agentId]
-        : null;
+    final tokensPerSecond = fixtureOutputSpeed(agent);
     if (tokensPerSecond == null) return null;
     final runtime = readRuntime(agent.agentId);
     if (runtime == null) return null;

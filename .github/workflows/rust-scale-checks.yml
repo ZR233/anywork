@@ -70,11 +70,11 @@ jobs:
             studio::runtime::tool_refresh::tests::catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale \
             -- --exact --ignored --nocapture
           bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked -p pl-studio-runtime --lib \
-            studio::product_event_bus::thread_directory::tests::agent_publication::signal_and_deferred_delivery_publish_no_full_collection_at_scale \
+            studio::directory_state::thread_directory::tests::agent_publication::owner_signal_publishes_without_materializing_the_directory_at_scale \
             -- --exact --ignored --nocapture
           bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked -p pl-studio-runtime --lib \
-            studio::product_event_bus::thread_directory::tests::index::fixed_pin_queries_and_seek_materialize_only_the_requested_window_at_scale \
+            studio::directory_state::thread_directory::tests::index::fixed_pin_queries_and_seek_materialize_only_the_requested_window_at_scale \
             -- --exact --ignored --nocapture
           bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo test --locked -p pl-studio-runtime --lib \
-            studio::product_event_bus::thread_directory::tests::index::hot_runtime_patch_compares_one_member_at_scale_and_deduplicates_publication \
+            studio::directory_state::thread_directory::tests::index::hot_runtime_patch_compares_one_member_at_scale_and_deduplicates_publication \
             -- --exact --ignored --nocapture

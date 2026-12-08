@@ -1,13 +1,78 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
 import 'dart:async';
 
 import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart';
 import 'package:anywork_client/accounts_ports.dart';
-import 'package:anywork_client/lifecycle.dart';
+import 'package:anywork_client/lifecycle.dart'
+    show ClientAcquisition, ClientOwnership;
 import 'package:anywork_client/models.dart';
 import 'package:anywork_client/studio_ports.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'Demo session costs keep the ledger cut across archive and end on deletion',
+    (tester) async {
+      final scope = ClientScope(owner: 'demo-session-costs');
+      final transport = DemoStudioTransport(
+        contentScope: scope.child('transport'),
+      );
+      try {
+        final bootstrap = await transport.readBootstrap();
+        final row = bootstrap.threadDirectory.rows.firstWhere(
+          (row) => row.isRootRow && !row.archived,
+        );
+        final request = StudioObservation.sessionCosts.requestFor(
+          row.sessionId,
+        );
+        final acquisition = scope.open<ObservationSource>(
+          'session-costs',
+          (op) => transport.open(request, resourceId: op.resourceId),
+        );
+        final source = await acquisition.ready;
+        final initial = await source.next() as ObservationRawSnapshot;
+        final costs = initial.payload as SessionCostsStateView;
+        expect(
+          (costs.sessionId, costs.rootThreadId, costs.rootAgentId),
+          (row.sessionId, row.threadId, row.agentId),
+        );
+
+        await transport.archiveThread(
+          row.threadId,
+          operationId: const OperationId('archive-demo-costs'),
+        );
+        final archived = await source.next() as ObservationRawSnapshot;
+        final archivedCosts = archived.payload as SessionCostsStateView;
+        expect(archived.stamp.revision, greaterThan(initial.stamp.revision));
+        expect(
+          (archivedCosts.archived, archivedCosts.ledgerRevision),
+          (true, costs.ledgerRevision),
+        );
+
+        final pending = source.next();
+        await transport.deleteThread(
+          row.threadId,
+          operationId: const OperationId('delete-demo-costs'),
+        );
+        expect((await pending as ObservationRawDeleted).stamp, (
+          resourceKey: request.resourceKey,
+          ownerEpoch: initial.stamp.ownerEpoch,
+          revision: null,
+        ));
+        expect(await source.next(), isA<ObservationRawClosed>());
+      } finally {
+        expect(
+          (await scope.close(
+            budget: ClientCloseBudget(const Duration(seconds: 3)),
+          )).complete,
+          isTrue,
+        );
+      }
+    },
+  );
+
   testWidgets('Demo routes metadata by ID and publishes only changed structure', (
     tester,
   ) async {
@@ -192,216 +257,66 @@ void main() {
     }
   });
 
-  testWidgets('Demo scope closes account, directory and topic consumers', (
-    tester,
-  ) async {
-    final root = ClientScope(owner: 'demo-owned-resources');
-    final sdk = root.child('sdk');
-    final content = root.child('transport');
-    final transport = DemoStudioTransport(contentScope: content);
-    try {
-      final bootstrap = await transport.readBootstrap();
-      final threadId = bootstrap.threadDirectory.rows.first.threadId;
-      final account = sdk.open<AccountDomainObservation>(
-        'account',
-        (op) => transport.openAccountObservation(
-          const AccountSummariesTarget(),
-          resourceId: op.resourceId,
-        ),
-        ownership: ClientOwnership.proxy,
-      );
-      final metadata = sdk.open<ThreadObservationHandle>(
-        'metadata',
-        (op) => transport.openThreadObservation(
-          threadId,
-          resourceId: op.resourceId,
-        ),
-        ownership: ClientOwnership.proxy,
-      );
-      final topic = sdk.open<ProductTopicObservation>(
-        'topic',
-        (op) => transport.openProductTopic(
-          const LspTopic(),
-          resourceId: op.resourceId,
-        ),
-        ownership: ClientOwnership.proxy,
-      );
-      final accountPort = await account.ready;
-      final metadataPort = await metadata.ready;
-      final topicPort = await topic.ready;
-      expect(accountPort.resourceId, account.resourceId);
-      expect(metadataPort.resourceId, metadata.resourceId);
-      expect(topicPort.resourceId, topic.resourceId);
-      expect(await accountPort.next(), isNotNull);
-      expect(await metadataPort.next(), isNotNull);
-      final frames = StreamIterator(topicPort.frames);
-      expect(await frames.moveNext(), isTrue);
-      expect(frames.current, isA<ProductTopicBaselineFrame>());
-      final pendingAccount = accountPort.next();
-      final pendingMetadata = metadataPort.next();
-      final pendingTopic = frames.moveNext();
-
-      // Reject a second actual owner before its factory can create anything.
-      await expectLater(
-        transport.openProductTopic(
-          const LspTopic(),
-          resourceId: topic.resourceId,
-        ),
-        throwsStateError,
-      );
-      content.requestClose();
-      expect(await pendingAccount, isNull);
-      expect(await pendingMetadata, isNull);
-      expect(await pendingTopic, isFalse);
-      final close = topicPort.close();
-      expect(identical(close, topicPort.close()), isTrue);
-      await close;
-      await topicPort.retryClose();
-      expect(await accountPort.next(), isNull);
-      expect(await metadataPort.next(), isNull);
-      expect(
-        (await root.close(
-          budget: ClientCloseBudget(const Duration(seconds: 5)),
-        )).complete,
-        isTrue,
-      );
-    } finally {
-      _expectCompleteDartClose(
-        await transport.cancelDartSubscriptions(
-          budget: ClientCloseBudget(const Duration(seconds: 5)),
-        ),
-      );
-      expect(
-        (await root.close(
-          budget: ClientCloseBudget(const Duration(seconds: 5)),
-        )).complete,
-        isTrue,
-      );
-      await tester.pump(const Duration(seconds: 1));
-    }
-  });
-
-  testWidgets('Demo directory retains its late internal topic until ACK', (
-    tester,
-  ) async {
-    final root = ClientScope(owner: 'demo-late-topic');
-    final sdk = root.child('sdk');
-    final content = root.child('transport');
-    final transport = _DelayedTopicTransport(contentScope: content);
-    try {
-      final bootstrap = await transport.readBootstrap();
-      final entry = sdk.open<ThreadObservationHandle>(
-        'metadata',
-        (op) => transport.openThreadObservation(
-          bootstrap.threadDirectory.rows.first.threadId,
-          resourceId: op.resourceId,
-        ),
-        ownership: ClientOwnership.proxy,
-      );
-      final port = await entry.ready;
-      final pending = port.next();
-      final actualTopic = await transport.created.future;
-      port.requestClose();
-      expect(await pending, isNull);
-      final unresolved = await root.close(
-        budget: ClientCloseBudget(Duration.zero),
-      );
-      expect(unresolved.complete, isFalse);
-      expect(
-        unresolved.unresolved.map((resource) => resource.resourceId),
-        contains(actualTopic.resourceId),
-      );
-      transport.deliver.complete();
-      await entry.close();
-      // The late port is closed through its original entry, with no listener
-      // and no baseline producer ever started. A fake must not bypass owner.
-      await actualTopic.close();
-      expect(
-        (await root.close(
-          budget: ClientCloseBudget(const Duration(seconds: 5)),
-        )).complete,
-        isTrue,
-      );
-    } finally {
-      if (!transport.deliver.isCompleted) transport.deliver.complete();
-      _expectCompleteDartClose(
-        await transport.cancelDartSubscriptions(
-          budget: ClientCloseBudget(const Duration(seconds: 5)),
-        ),
-      );
-      expect(
-        (await root.close(
-          budget: ClientCloseBudget(const Duration(seconds: 5)),
-        )).complete,
-        isTrue,
-      );
-      await tester.pump(const Duration(seconds: 1));
-    }
-  });
-
   testWidgets(
-    'Demo directory caches failed ACK and retries the original topic',
+    'Demo scope closes account, directory and typed observation consumers',
     (tester) async {
-      final root = ClientScope(owner: 'demo-topic-failed-ack');
+      final root = ClientScope(owner: 'demo-owned-resources');
       final sdk = root.child('sdk');
-      final transport = _ControlledTopicTransport(
-        contentScope: root.child('transport'),
-      );
+      final content = root.child('transport');
+      final transport = DemoStudioTransport(contentScope: content);
       try {
         final bootstrap = await transport.readBootstrap();
-        transport.baseline = ProductTopicBaselineFrame(
-          topic: const ThreadDirectoryTopic(),
-          revision: bootstrap.threadDirectory.revision,
-          state: ThreadDirectoryBaseline(bootstrap.threadDirectory),
-        );
-        final entry = sdk.open<ThreadObservationHandle>(
-          'metadata',
-          (op) => transport.openThreadObservation(
-            bootstrap.threadDirectory.rows.first.threadId,
+        final threadId = bootstrap.threadDirectory.rows.first.threadId;
+        final account = sdk.open<AccountDomainObservation>(
+          'account',
+          (op) => transport.openAccountObservation(
+            const AccountSummariesTarget(),
             resourceId: op.resourceId,
           ),
           ownership: ClientOwnership.proxy,
         );
-        final port = await entry.ready;
-        expect(await port.next(), isNotNull);
-        final raw = await transport.created.future;
-        final pending = port.next();
-        port.requestClose();
-        expect(await pending, isNull);
-        final close = entry.close();
-        final failure = StateError('controlled topic close ACK failure');
-        final failed = expectLater(close, throwsA(same(failure)));
-        await raw.closeStarted.future;
-        raw.closeAck.completeError(failure);
-        await failed;
-        expect(identical(entry.close(), close), isTrue);
-        await expectLater(port.close(), throwsA(same(failure)));
-        expect(raw.closeCalls, 1);
-        expect(raw.retryCalls, 0);
-
-        final retry = root.retryCleanup(
-          budget: ClientCloseBudget(const Duration(seconds: 5)),
+        final metadata = sdk.open<ThreadObservationHandle>(
+          'metadata',
+          (op) => transport.openThreadObservation(
+            threadId,
+            resourceId: op.resourceId,
+          ),
+          ownership: ClientOwnership.proxy,
         );
-        await raw.retryStarted.future;
-        expect(raw.retryCalls, 1);
-        raw.retryAck.complete();
-        expect((await retry).complete, isTrue);
-        expect(raw.closeCalls, 1);
-        expect(raw.retryCalls, 1);
-        expect(await port.next(), isNull);
-      } finally {
-        if (transport.created.isCompleted) {
-          final raw = await transport.created.future;
-          if (!raw.closeAck.isCompleted) raw.closeAck.complete();
-          if (!raw.retryAck.isCompleted) raw.retryAck.complete();
-        }
-        transport.sealForShutdown();
+        final topic = sdk.open<ObservationSource>(
+          'topic',
+          (op) => transport.open(
+            StudioObservation.lsp.requestFor(),
+            resourceId: op.resourceId,
+          ),
+        );
+        final accountPort = await account.ready;
+        final metadataPort = await metadata.ready;
+        final topicPort = await topic.ready;
+        expect(accountPort.resourceId, account.resourceId);
+        expect(metadataPort.resourceId, metadata.resourceId);
+        expect(topicPort.resourceId, topic.resourceId);
+        expect(await accountPort.next(), isNotNull);
+        expect(await metadataPort.next(), isNotNull);
+        expect(await topicPort.next(), isA<ObservationRawSnapshot>());
+        final pendingAccount = accountPort.next();
+        final pendingMetadata = metadataPort.next();
+        final pendingObservation = topicPort.next();
+
+        content.requestClose();
+        await topic.close();
+        expect(await pendingAccount, isNull);
+        expect(await pendingMetadata, isNull);
+        expect(await pendingObservation, isA<ObservationRawClosed>());
+        expect(await accountPort.next(), isNull);
+        expect(await metadataPort.next(), isNull);
         expect(
-          (await root.retryCleanup(
+          (await root.close(
             budget: ClientCloseBudget(const Duration(seconds: 5)),
           )).complete,
           isTrue,
         );
+      } finally {
         _expectCompleteDartClose(
           await transport.cancelDartSubscriptions(
             budget: ClientCloseBudget(const Duration(seconds: 5)),
@@ -417,6 +332,7 @@ void main() {
       }
     },
   );
+
   testWidgets('Demo coordinated shutdown reuses expired budget and issues', (
     tester,
   ) async {
@@ -598,118 +514,83 @@ void _expectCompleteDartClose(DartResourceCloseResult result) {
   expect(result.issues, isEmpty);
 }
 
-Future<(ClientAcquisition<ProductTopicObservation>, _ControlledTopicResource)>
+Future<(ClientAcquisition<ObservationSource>, _ControlledTopicResource)>
 _openControlledTopic(
   _ControlledTopicTransport transport,
   ClientScope sdk,
 ) async {
-  final bootstrap = await transport.readBootstrap();
-  transport.baseline = ProductTopicBaselineFrame(
-    topic: const ThreadDirectoryTopic(),
-    revision: bootstrap.threadDirectory.revision,
-    state: ThreadDirectoryBaseline(bootstrap.threadDirectory),
-  );
-  final baselineReady = Completer<ProductTopicFrame>();
-  final entry = sdk.open<ProductTopicObservation>(
-    'topic',
-    (op) => transport.openProductTopic(
-      const ThreadDirectoryTopic(),
+  final entry = sdk.open<ObservationSource>(
+    'controlled-observation-proxy',
+    (op) => transport.open(
+      StudioObservation.lsp.requestFor(),
       resourceId: op.resourceId,
     ),
     ownership: ClientOwnership.proxy,
-    consume: (port, op) async {
-      await for (final frame in port.frames) {
-        if (op.closeRequested) break;
-        if (!baselineReady.isCompleted) baselineReady.complete(frame);
-      }
-    },
   );
-  await entry.ready;
-  final first = await baselineReady.future;
-  expect(first, isA<ProductTopicBaselineFrame>());
-  return (entry, await transport.created.future);
+  final port = await entry.ready;
+  return (entry, (port as _ControlledObservationProxy).raw);
 }
 
-final class _DelayedTopicTransport extends DemoStudioTransport {
-  _DelayedTopicTransport({required super.contentScope});
-
-  final created = Completer<ProductTopicObservation>();
-  final deliver = Completer<void>();
-
-  @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
-    required ClientResourceId resourceId,
-  }) async {
-    final port = await super.openProductTopic(topic, resourceId: resourceId);
-    created.complete(port);
-    await deliver.future;
-    return port;
-  }
-}
-
-// The controlled port follows the same boundary as Demo: the real resource is
-// registered as owned, and the directory receives only its scope-backed proxy.
 final class _ControlledTopicTransport extends DemoStudioTransport {
   _ControlledTopicTransport({
     required super.contentScope,
-    this.shutdownDelay = const Duration(milliseconds: 80),
+    this.shutdownDelay = const Duration(milliseconds: 120),
   });
-
   final Duration shutdownDelay;
   @override
   Duration get shutdownPhaseDelay => shutdownDelay;
-
-  late final ProductTopicBaselineFrame baseline;
-  final created = Completer<_ControlledTopicResource>();
-
   @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
+  Future<ObservationSource> open(
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
     final entry = contentScope.open<_ControlledTopicResource>(
-      'controlled-topic-owner',
-      (op) async {
-        final raw = _ControlledTopicResource(op.resourceId, baseline);
-        created.complete(raw);
-        return raw;
-      },
+      'controlled-observation-owner',
+      (operation) async => _ControlledTopicResource(operation.resourceId),
       identity: resourceId,
     );
-    await entry.ready;
-    return _ControlledTopicPort(entry);
+    return _ControlledObservationProxy(entry, await entry.ready);
   }
 }
 
-final class _ControlledTopicResource implements ClientResource {
-  _ControlledTopicResource(
-    this.resourceId,
-    ProductTopicBaselineFrame baseline,
-  ) {
-    frames.add(baseline);
-  }
+final class _ControlledObservationProxy implements ObservationSource {
+  _ControlledObservationProxy(this.entry, this.raw);
+  final ClientAcquisition<_ControlledTopicResource> entry;
+  final _ControlledTopicResource raw;
+  @override
+  ClientResourceId get resourceId => entry.resourceId;
+  @override
+  Future<ObservationRawFrame> next() => raw.next();
+  @override
+  void requestClose() => entry.requestClose();
+  @override
+  Future<void> close() => entry.close();
+  @override
+  Future<void> retryClose() => entry.retryClose();
+}
 
+final class _ControlledTopicResource implements ObservationSource {
+  _ControlledTopicResource(this.resourceId);
+  @override
+  Future<ObservationRawFrame> next() async =>
+      const ObservationRawFrame.closed();
   @override
   final ClientResourceId resourceId;
-  final frames = StreamController<ProductTopicFrame>();
   final closeStarted = Completer<void>();
   final closeAck = Completer<void>();
   final retryStarted = Completer<void>();
   final retryAck = Completer<void>();
-  Future<void>? _framesClosed;
   int closeCalls = 0;
   int retryCalls = 0;
 
   @override
-  void requestClose() => _framesClosed ??= frames.close();
+  void requestClose() {}
 
   @override
   Future<void> close() async {
     closeCalls++;
     if (!closeStarted.isCompleted) closeStarted.complete();
     requestClose();
-    await _framesClosed;
     await closeAck.future;
   }
 
@@ -717,28 +598,6 @@ final class _ControlledTopicResource implements ClientResource {
   Future<void> retryClose() async {
     retryCalls++;
     if (!retryStarted.isCompleted) retryStarted.complete();
-    await _framesClosed;
     await retryAck.future;
   }
-}
-
-final class _ControlledTopicPort implements ProductTopicObservation {
-  _ControlledTopicPort(this.entry);
-
-  final ClientAcquisition<_ControlledTopicResource> entry;
-
-  @override
-  ClientResourceId get resourceId => entry.resourceId;
-  @override
-  late final Stream<ProductTopicFrame> frames = _frames();
-  Stream<ProductTopicFrame> _frames() async* {
-    yield* (await entry.ready).frames.stream;
-  }
-
-  @override
-  void requestClose() => entry.requestClose();
-  @override
-  Future<void> close() => entry.close();
-  @override
-  Future<void> retryClose() => entry.retryClose();
 }

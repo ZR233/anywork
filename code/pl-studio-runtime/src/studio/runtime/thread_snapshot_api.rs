@@ -34,7 +34,7 @@ impl StudioRuntime {
     ) -> Result<Option<crate::workflow_tool::WorkflowRuntimeGraphSnapshot>> {
         if let Some((session, agent)) = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(thread_id)
             && matches!(agent.backend, crate::AgentBackend::Acp { .. })
         {

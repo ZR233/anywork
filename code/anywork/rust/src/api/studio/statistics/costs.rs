@@ -4,7 +4,7 @@ use pl_studio_runtime::{
     CostGroupBy, CostGroupKey, CostQuery, CostScope, CostTimeRange, SessionId, StudioRuntime,
 };
 
-use super::convert::{agent_key, bridge_agent_key, health};
+use super::convert::{bridge_agent_key, health};
 use super::types::agent::BridgeAgentKey;
 use crate::api::studio::bridge_runtime::active_bridge;
 use crate::api::studio::types::BridgeError;
@@ -60,7 +60,7 @@ pub(super) async fn query_usage_costs_on(
             CostScope::Session(&session)
         }
         BridgeCostScope::Agent { agent: key } => {
-            agent = agent_key(key.clone())?;
+            agent = key.clone().try_into()?;
             CostScope::Agent(&agent)
         }
         BridgeCostScope::Account { account_id } if !account_id.trim().is_empty() => {

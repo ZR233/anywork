@@ -1,5 +1,6 @@
 //! Typed bridge conversions for the per-agent statistics read model.
 
+use pl_studio_runtime::{TokenSpeed, TokenSpeedSource};
 use pl_studio_statistics::{
     ActiveStatistics, AgentId, AgentKey, AgentStatisticsPage, AgentStatisticsRecord,
     AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics, Completeness, Evidence,
@@ -16,26 +17,26 @@ use super::super::types::agent::{
     BridgeStatisticsCompleteness, BridgeStatisticsEvidence, BridgeStatisticsHealth,
     BridgeStatisticsOutcome, BridgeStatisticsPhase, BridgeStatisticsRecordKind,
     BridgeStatisticsSource, BridgeStatisticsUnit, BridgeTerminalObservation,
-    BridgeTimingObservation, BridgeTokenCounters, BridgeUsageCounters,
+    BridgeTimingObservation, BridgeTokenCounters, BridgeTokenSpeedSnapshot, BridgeTokenSpeedSource,
+    BridgeUsageCounters,
 };
 use crate::api::studio::types::BridgeError;
 
 /// 桥接身份 → 合同身份；空身份在进入运行时前就以 `InvalidArgument` 拒绝。
-pub(in crate::api::studio::statistics) fn agent_key(
-    agent: BridgeAgentKey,
-) -> Result<AgentKey, BridgeError> {
-    let invalid = |_| {
-        BridgeError::from(pl_studio_runtime::StudioError::invalid_argument(
-            "agent statistics identity must not be empty",
-        ))
-    };
-    Ok(AgentKey {
-        session_id: SessionId::new(agent.session_id).map_err(invalid)?,
-        agent_id: AgentId::new(agent.agent_id).map_err(invalid)?,
-    })
+impl TryFrom<BridgeAgentKey> for AgentKey {
+    type Error = BridgeError;
+
+    fn try_from(agent: BridgeAgentKey) -> Result<Self, Self::Error> {
+        let invalid =
+            |_| BridgeError::invalid_argument("agent statistics identity must not be empty");
+        Ok(Self {
+            session_id: SessionId::new(agent.session_id).map_err(invalid)?,
+            agent_id: AgentId::new(agent.agent_id).map_err(invalid)?,
+        })
+    }
 }
 
-pub(in crate::api::studio::statistics) fn bridge_agent_key(agent: &AgentKey) -> BridgeAgentKey {
+pub(in crate::api::studio) fn bridge_agent_key(agent: &AgentKey) -> BridgeAgentKey {
     BridgeAgentKey {
         session_id: agent.session_id.to_string(),
         agent_id: agent.agent_id.to_string(),
@@ -47,6 +48,20 @@ pub(super) fn evidence(value: Evidence) -> BridgeStatisticsEvidence {
         Evidence::Measured => BridgeStatisticsEvidence::Measured,
         Evidence::Estimated => BridgeStatisticsEvidence::Estimated,
         Evidence::Unknown => BridgeStatisticsEvidence::Unknown,
+    }
+}
+
+impl From<TokenSpeed> for BridgeTokenSpeedSnapshot {
+    fn from(value: TokenSpeed) -> Self {
+        Self {
+            tokens_per_second: value.tokens_per_second,
+            source: match value.source {
+                TokenSpeedSource::Live => BridgeTokenSpeedSource::Live,
+                TokenSpeedSource::LastCompleted => BridgeTokenSpeedSource::LastCompleted,
+                TokenSpeedSource::Unavailable => BridgeTokenSpeedSource::Unavailable,
+            },
+            evidence: value.evidence.map(evidence),
+        }
     }
 }
 

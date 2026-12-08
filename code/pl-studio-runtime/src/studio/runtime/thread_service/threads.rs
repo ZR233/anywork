@@ -81,7 +81,7 @@ impl StudioRuntime {
         self.ensure_project_thread_admission_open(workspace_id)?;
         let project = self
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .into_iter()
@@ -113,7 +113,7 @@ impl StudioRuntime {
         }
         if let Err(error) = self
             .agent_facility
-            .product_events
+            .directory_state
             .commit_directory(delta)
             .await
         {
@@ -202,7 +202,7 @@ impl StudioRuntime {
             })?;
 
         // 校验走内存目录 owner：open_project 的落库是异步跟随的。
-        let projects = self.agent_facility.product_events.project_snapshot().await;
+        let projects = self.agent_facility.directory_state.project_snapshot().await;
         let project = projects
             .iter()
             .find(|project| project.id == request.workspace_id)
@@ -288,7 +288,7 @@ impl StudioRuntime {
         // Directory commit persists the session summary before publishing it in memory.
         if let Err(error) = self
             .agent_facility
-            .product_events
+            .directory_state
             .commit_directory(delta)
             .await
         {
@@ -485,7 +485,7 @@ impl StudioRuntime {
         self.ensure_prompt_runtime_ready()?;
         let (mut session, agent) = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(&thread_id)
             .context("session is not registered in the directory")?;
         anyhow::ensure!(
@@ -495,7 +495,7 @@ impl StudioRuntime {
         if session.archived {
             bail!("archived Threads cannot be renamed");
         }
-        let events = &self.agent_facility.product_events;
+        let events = &self.agent_facility.directory_state;
         let (committed, changed) = if matches!(agent.backend, crate::AgentBackend::Acp { .. }) {
             events.rename_acp_root_title(&thread_id, title).await?
         } else {
@@ -513,10 +513,7 @@ impl StudioRuntime {
                 changed,
             )
         };
-        let crate::StudioProductEventKind::ThreadDirectoryChanged(delta) = &committed.kind else {
-            bail!("thread rename did not publish its directory result");
-        };
-        let row = delta
+        let row = committed
             .upserted
             .iter()
             .find(|row| row.thread_id == thread_id)
@@ -526,7 +523,7 @@ impl StudioRuntime {
             receipt: self.command_receipt(
                 operation_id,
                 changed,
-                vec![self.thread_directory_stamp(&committed)?],
+                vec![self.thread_directory_stamp(committed.revision)],
                 crate::CommandEffectPoint::Immediate,
                 false,
             ),
@@ -549,7 +546,7 @@ impl StudioRuntime {
         }
         let Some((mut session, agent)) = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(thread_id)
         else {
             return Ok(());
@@ -565,7 +562,7 @@ impl StudioRuntime {
         session.title = title.to_string();
         session.updated_at = crate::studio::unix_seconds();
         self.agent_facility
-            .product_events
+            .directory_state
             .commit_session_update(baseline, session)
             .await?;
         Ok(())
@@ -653,11 +650,14 @@ impl StudioRuntime {
             .await?;
         let committed = self
             .agent_facility
-            .product_events
+            .directory_state
             .commit_directory(DirectoryDelta::archive_sessions(vec![
                 thread.session.session_id.clone(),
             ]))
-            .await?;
+            .await?
+            .ok_or_else(|| {
+                anyhow::anyhow!("archive did not publish its thread directory result")
+            })?;
         self.archive_published(&mut archive).await?;
         Ok(Some(ArchiveThreadCommandReply {
             result: StudioArchiveThreadResult {
@@ -668,7 +668,7 @@ impl StudioRuntime {
             receipt: self.command_receipt(
                 operation_id,
                 true,
-                vec![self.thread_directory_stamp(&committed)?],
+                vec![self.thread_directory_stamp(committed.revision)],
                 crate::CommandEffectPoint::Immediate,
                 false,
             ),
@@ -680,7 +680,7 @@ impl StudioRuntime {
         let _guard = self.lifecycle_lock.lock().await;
         let root = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_member(&thread_id)?
             .or(self.store.directory_member(&thread_id)?)
             .context("restore root is missing")?;
@@ -688,7 +688,7 @@ impl StudioRuntime {
             root.parent_thread_id.is_none(),
             "only root Threads can be restored"
         );
-        let projects = self.agent_facility.product_events.project_snapshot().await;
+        let projects = self.agent_facility.directory_state.project_snapshot().await;
         anyhow::ensure!(
             projects
                 .iter()
@@ -705,12 +705,12 @@ impl StudioRuntime {
         restored_session.archived = false;
         restored_session.updated_at = crate::studio::unix_seconds();
         self.agent_facility
-            .product_events
+            .directory_state
             .commit_session_update(baseline, restored_session)
             .await?;
         let restored = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_member(&thread_id)?
             .context("committed restored root is missing")?;
         Ok(restored.row())
@@ -820,7 +820,7 @@ impl StudioRuntime {
         let mut tree = self.store.read_directory_tree(root_thread_id).await?;
         for hot in self
             .agent_facility
-            .product_events
+            .directory_state
             .members_for_root(root_thread_id)?
         {
             tree.retain(|candidate| candidate.agent.thread_id != hot.agent.thread_id);
@@ -855,7 +855,7 @@ impl StudioRuntime {
         // use the same canonical hot facts as the tree itself.
         let hot = self
             .agent_facility
-            .product_events
+            .directory_state
             .read_thread_directory()
             .await?;
         if let Some(directory) = hot.state.value() {
@@ -877,7 +877,7 @@ impl StudioRuntime {
         if let Some(owner) = self.session_of(thread_id)
             && self
                 .agent_facility
-                .product_events
+                .directory_state
                 .directory_member(thread_id)?
                 .is_some_and(|member| !member.is_native())
             && let Some(acp) = owner.resident_acp(thread_id)?

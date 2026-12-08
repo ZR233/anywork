@@ -7,7 +7,7 @@
 //! 绑定与目录状态唯一归属成员记录。当前上下文、Turn、历史正文、指令正文、
 //! 请求/工具结果与执行资源一律不在其中，当前展示由运行期目录 owner 交付。
 //!
-//! 文件使用版本化 schema、CAS revision 与原子写入；运行期目录（`ProductEventBus`）
+//! 文件使用版本化 schema、CAS revision 与原子写入；运行期目录（`StudioDirectoryState`）
 //! 与冻结保存批次分别负责当前查询和持久化，不在查询时合并两份当前态。
 
 use std::path::PathBuf;

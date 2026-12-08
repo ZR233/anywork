@@ -1,3 +1,5 @@
+import '../../presentation/providers/mcp_store.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -58,6 +60,7 @@ class _McpTabState extends ConsumerState<McpTab> {
   @override
   Widget build(BuildContext context) {
     final visible = ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
+    if (visible) ref.watch(settingsMcpDemand(_selectedScope));
     final mcp = ref.watch(settingsScopedMcpViewProvider(_selectedScope));
     final entries = mcp.entries;
     final diagnostics = mcp.diagnostics;
@@ -115,7 +118,13 @@ class _McpTabState extends ConsumerState<McpTab> {
             ),
           ),
           if (visible)
-            SettingsTopicStatus(topic: McpCatalogTopic(scope: _selectedScope)),
+            SettingsObservationStatus<McpCatalogSnapshot>(
+              sync: ref.watch(
+                mcpCatalogByScopeProvider(_selectedScope)
+                    .select((state) => state.sync),
+              ),
+              resourceKey: _selectedScope,
+            ),
         ],
       ),
       children: [

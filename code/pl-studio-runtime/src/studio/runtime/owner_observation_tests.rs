@@ -1,0 +1,816 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::{MessagePresentation, UserInputAnswer, UserInputResolution, UserQuestion};
+use any_agent::context::OpaquePayload;
+use any_agent::thread::interactions::{
+    InteractionRecord, InteractionRequest, InteractionResponse, InteractionState,
+};
+use any_agent::thread::permissions::{PermissionRecord, PermissionState};
+use any_agent::thread::{ThreadLifecycle, ThreadSnapshot};
+use anyhow::{Context, Result};
+use tokio::sync::Barrier;
+
+use super::StudioRuntime;
+use crate::studio::store::directory::DirectoryDelta;
+use crate::{StudioHostKind, StudioRuntimeOptions};
+use tokio_util::sync::CancellationToken;
+
+#[tokio::test]
+async fn persistence_pulls_owner_fault_and_queue_without_starting_a_relay() -> Result<()> {
+    use super::bot_archive_test_host::BotArchiveTestHost;
+    use crate::studio::PersistenceState;
+    use crate::studio::storage::coordinator::{
+        PendingSequenceRange, ThreadPersistenceMetrics, ThreadPersistenceReport,
+    };
+
+    let temp = tempfile::tempdir()?;
+    let host = BotArchiveTestHost::new(temp.path()).await?;
+    let runtime = &host.runtime;
+    let events = &runtime.agent_facility.directory_state;
+    let coordinator = runtime.store.thread_persistence();
+    let writer = events.persistence_writer();
+    let counts = || {
+        (
+            writer.state_subscriber_count_for_test(),
+            coordinator.state_subscriber_count_for_test(),
+        )
+    };
+    assert_eq!(counts(), (0, 0));
+    assert_eq!(coordinator.queue_queries_for_test(), 0);
+    runtime.read_bootstrap_state().await?;
+    assert_eq!(coordinator.queue_queries_for_test(), 0);
+
+    let owner = coordinator.claim("diagnostic-thread", 1)?;
+    let report = || ThreadPersistenceReport {
+        pending: Some(PendingSequenceRange { first: 7, last: 7 }),
+        error: Some("History failed".into()),
+        metrics: ThreadPersistenceMetrics {
+            history_admitted_sequence: 7,
+            history_durable_sequence: 6,
+            pending_bytes: 48,
+            in_flight_bytes: 16,
+            pressure_paused: true,
+            fault: Some(crate::HistoryFault::WriteFailed),
+            ..Default::default()
+        },
+    };
+    coordinator.report("diagnostic-thread", 1, report());
+    let health = runtime.read_persistence_state();
+    assert!(health.pressure_paused);
+    assert!(health.history_fault);
+    let PersistenceState::Blocked(blocked) = &health.state else {
+        anyhow::bail!("expected real History failure");
+    };
+    assert_eq!(blocked.pending_commits, 1);
+    assert_eq!(blocked.oldest_pending_revision, Some(7));
+    assert_eq!(blocked.error.message, "History failed");
+    assert_eq!(counts(), (0, 0));
+    assert_eq!(coordinator.queue_queries_for_test(), 0);
+
+    let cancellation = CancellationToken::new();
+    let queue = runtime.open_persistence_queue_observation(cancellation.clone());
+    assert_eq!(counts(), (0, 1));
+    let baseline = queue.next().await?.context("queue baseline")?.value;
+    assert_eq!(baseline.queue.pending_operations, 1);
+    assert_eq!(baseline.queue.pending_bytes, 48);
+    assert_eq!(baseline.queue.in_flight_bytes, 16);
+    assert!(baseline.queue.pressure_paused);
+    assert_eq!(coordinator.queue_queries_for_test(), 1);
+
+    coordinator.report("diagnostic-thread", 1, report());
+    assert_eq!(runtime.read_persistence_state(), health);
+    assert!(futures::poll!(Box::pin(queue.next())).is_pending());
+    assert_eq!(coordinator.queue_queries_for_test(), 1);
+
+    coordinator.report(
+        "diagnostic-thread",
+        1,
+        ThreadPersistenceReport {
+            pending: None,
+            error: None,
+            metrics: ThreadPersistenceMetrics {
+                history_admitted_sequence: 7,
+                history_durable_sequence: 7,
+                ..Default::default()
+            },
+        },
+    );
+    let saved = queue.next().await?.context("durable queue update")?.value;
+    assert!(saved.revision > baseline.revision);
+    assert_eq!(saved.queue.pending_operations, 0);
+    assert_eq!(saved.queue.threads[0].history_durable_sequence, Some(7));
+    assert!(saved.queue.last_error.is_none());
+    assert_eq!(coordinator.queue_queries_for_test(), 2);
+
+    cancellation.cancel();
+    assert!(queue.next().await?.is_none());
+    drop(queue);
+    assert_eq!(counts(), (0, 0));
+    drop(owner);
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_queries_use_the_committed_history_and_current_cuts_before_notification() -> Result<()>
+{
+    use super::bot_archive_test_host::BotArchiveTestHost;
+    use crate::agent_host::current_writer::CurrentSource;
+    use crate::studio::storage::coordinator::{
+        PendingSequenceRange, ThreadPersistenceMetrics, ThreadPersistenceReport,
+    };
+    use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
+
+    let temp = tempfile::tempdir()?;
+    let host = BotArchiveTestHost::new(temp.path()).await?;
+    let runtime = &host.runtime;
+    let coordinator = runtime.store.thread_persistence();
+    let history = coordinator.claim("history", 1)?;
+    let writer = coordinator
+        .current_writer("current", temp.path().join("current"))
+        .await?;
+    let queue = runtime.open_persistence_queue_observation(Default::default());
+    assert!(queue.next().await?.is_some());
+    let health = runtime.open_persistence_observation(Default::default());
+    assert!(health.next().await?.is_some());
+    let ready = runtime.read_persistence_state();
+    let before = runtime.read_persistence_queue_state();
+    let (entered, release) = coordinator.pause_next_refresh();
+    let report = tokio::task::spawn_blocking({
+        let coordinator = coordinator.clone();
+        move || {
+            coordinator.report(
+                "history",
+                1,
+                ThreadPersistenceReport {
+                    pending: Some(PendingSequenceRange { first: 1, last: 1 }),
+                    error: Some("fixture History write failed".into()),
+                    metrics: ThreadPersistenceMetrics {
+                        pending_bytes: 23,
+                        fault: Some(crate::HistoryFault::WriteFailed),
+                        pressure_paused: true,
+                        ..Default::default()
+                    },
+                },
+            )
+        }
+    });
+    entered.await?;
+    let written = runtime.read_persistence_queue_state();
+    assert!(written.revision > before.revision);
+    assert_eq!(written.queue.pending_operations, 1);
+    assert_eq!(written.queue.pending_bytes, 23);
+    assert_eq!(runtime.read_persistence_queue_state(), written);
+    let queue_queries = coordinator.queue_queries_for_test();
+    let blocked = runtime.read_persistence_state();
+    assert_eq!(coordinator.queue_queries_for_test(), queue_queries);
+    assert!(blocked.revision > ready.revision);
+    assert!(blocked.pressure_paused);
+    assert!(blocked.history_fault);
+    assert_eq!(blocked.state.pending_commits(), 1);
+    assert_error_matches_queue(&blocked, &written);
+    let full = runtime.read_state().await?;
+    assert_eq!(full.persistence, blocked);
+    assert_eq!(full.persistence_queue.as_ref(), Some(&written));
+    assert!(futures::poll!(Box::pin(health.next())).is_pending());
+    assert!(futures::poll!(Box::pin(queue.next())).is_pending());
+    release.send(())?;
+    report.await?;
+    assert_eq!(
+        queue.next().await?.context("History update missing")?.value,
+        written.clone()
+    );
+
+    assert_eq!(
+        health
+            .next()
+            .await?
+            .context("History health update missing")?
+            .value,
+        blocked
+    );
+
+    let capture_entered = Arc::new(tokio::sync::Notify::new());
+    let release_capture = Arc::new(tokio::sync::Notify::new());
+    let (entered, release) = coordinator.pause_next_refresh();
+    let epoch = RuntimeEpoch::new();
+    let activation = tokio::spawn({
+        let writer = writer.clone();
+        let capture_entered = capture_entered.clone();
+        let release_capture = release_capture.clone();
+        async move {
+            writer
+                .activate(
+                    None,
+                    epoch,
+                    CurrentSource::new(
+                        move |_, _| {
+                            let capture_entered = capture_entered.clone();
+                            let release_capture = release_capture.clone();
+                            Box::pin(async move {
+                                capture_entered.notify_one();
+                                release_capture.notified().await;
+                                Err(anyhow::anyhow!("fixture Current save failed"))
+                            })
+                        },
+                        |epoch| {
+                            Box::pin(async move { Ok(ThreadCurrent::new("current".into(), epoch)) })
+                        },
+                    ),
+                )
+                .await
+        }
+    });
+    entered.await?;
+    let activated = runtime.read_persistence_queue_state();
+    assert!(activated.revision > written.revision);
+    let current = activated
+        .queue
+        .threads
+        .iter()
+        .find(|thread| thread.thread_id == "current")
+        .and_then(|thread| thread.current.as_ref())
+        .context("Current writer row")?;
+    assert_eq!(
+        current.runtime_epoch.as_deref(),
+        Some(epoch.to_string().as_str())
+    );
+    assert!(current.dirty);
+    assert_eq!(runtime.read_persistence_queue_state(), activated);
+    assert!(futures::poll!(Box::pin(queue.next())).is_pending());
+    release.send(())?;
+    activation.await??;
+    assert_eq!(
+        queue.next().await?.context("Current update missing")?.value,
+        activated.clone()
+    );
+
+    coordinator.report(
+        "history",
+        1,
+        ThreadPersistenceReport {
+            pending: None,
+            error: None,
+            metrics: ThreadPersistenceMetrics::default(),
+        },
+    );
+    let settled = runtime.read_persistence_state();
+    assert_eq!(
+        health
+            .next()
+            .await?
+            .context("History recovery update missing")?
+            .value,
+        settled.clone()
+    );
+    let save = tokio::spawn({
+        let writer = writer.clone();
+        async move { writer.flush(epoch).await }
+    });
+    capture_entered.notified().await;
+    // Consume the already published in-flight signal before delaying the failure signal.
+    assert!(futures::poll!(Box::pin(health.next())).is_pending());
+    let in_flight = runtime.read_persistence_queue_state();
+    assert_eq!(
+        queue
+            .next()
+            .await?
+            .context("Current in-flight update missing")?
+            .value,
+        in_flight
+    );
+    let (entered, release) = coordinator.pause_next_refresh();
+    release_capture.notify_one();
+    entered.await?;
+    let failed = runtime.read_persistence_state();
+    let failed_queue = runtime.read_persistence_queue_state();
+    assert!(failed.revision > settled.revision);
+    assert!(!failed.history_fault);
+    assert!(!failed.pressure_paused);
+    assert_eq!(failed.state.pending_commits(), 0);
+    assert_eq!(
+        failed_queue.queue.last_error.as_deref(),
+        Some("fixture Current save failed")
+    );
+    assert_error_matches_queue(&failed, &failed_queue);
+    let full = runtime.read_state().await?;
+    assert_eq!(full.persistence, failed);
+    assert_eq!(full.persistence_queue.as_ref(), Some(&failed_queue));
+    assert!(coordinator.wait_for_drain().await.is_err());
+    assert!(futures::poll!(Box::pin(health.next())).is_pending());
+    release.send(())?;
+    assert!(save.await?.is_err());
+    assert_eq!(
+        health
+            .next()
+            .await?
+            .context("Current health update missing")?
+            .value,
+        failed
+    );
+    assert_eq!(
+        queue
+            .next()
+            .await?
+            .context("Current queue update missing")?
+            .value,
+        failed_queue
+    );
+    drop(health);
+    drop(queue);
+    writer
+        .close(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+        .await?;
+    coordinator.release_current_writer("current", &writer);
+    let removed = runtime.read_persistence_queue_state();
+    assert!(removed.revision > activated.revision);
+    assert!(
+        !removed
+            .queue
+            .threads
+            .iter()
+            .any(|thread| thread.thread_id == "current")
+    );
+    drop(history);
+    coordinator.wait_for_drain().await?;
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+fn assert_error_matches_queue(
+    health: &crate::PersistenceStateSnapshot,
+    queue: &crate::StudioPersistenceQueueStateSnapshot,
+) {
+    let crate::studio::PersistenceState::Blocked(blocked) = &health.state else {
+        panic!("expected blocked persistence health");
+    };
+    assert_eq!(
+        Some(&blocked.error.message),
+        queue.queue.last_error.as_ref()
+    );
+    assert_eq!(health.pressure_paused, queue.queue.pressure_paused);
+}
+
+#[tokio::test]
+async fn configuration_observations_pull_the_latest_committed_cut_and_close_with_the_runtime()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = crate::ConfigStore::new(crate::ConfigPaths::from_config_dir(temp.path()));
+    store.save(&crate::StudioConfig::default_config()?)?;
+    let runtime = StudioRuntime::initialize_acp_cli(StudioRuntimeOptions {
+        studio_home: Some(temp.path().to_owned()),
+        host: StudioHostKind::Cli,
+        ..StudioRuntimeOptions::desktop()
+    })
+    .await?;
+    let owner = &runtime.config_runtime;
+    let before = owner.read()?;
+    owner.update(before.revision, |desired| {
+        let mut config = desired.clone();
+        config.instructions.user = "first".into();
+        Ok(config)
+    })?;
+
+    let settings = runtime.open_settings_config_observation(Default::default());
+    let catalogs = runtime.open_model_catalog_observation(Default::default());
+    let settings_baseline = settings.next().await?.context("settings baseline")?;
+    assert_eq!(settings_baseline.stamp.revision, before.revision + 1);
+    assert!(catalogs.next().await?.is_some());
+
+    // A -> B -> A while the receiver is idle covers both commits with one complete frame.
+    for value in ["second", "first"] {
+        owner.update(owner.read()?.revision, |desired| {
+            let mut config = desired.clone();
+            config.instructions.user = value.into();
+            Ok(config)
+        })?;
+    }
+    let update = settings.next().await?.context("settings update")?;
+    assert_eq!(update.stamp.revision, before.revision + 3);
+    assert_eq!(
+        update.value.state,
+        super::settings_api::read_settings_config_state(&runtime.acp_accounts, &owner.read()?)?
+            .state
+    );
+    assert!(futures::poll!(Box::pin(settings.next())).is_pending());
+    assert!(futures::poll!(Box::pin(catalogs.next())).is_pending());
+
+    let reloaded = runtime.reload_settings(before.revision + 3).await?;
+    let catalog = catalogs.next().await?.context("catalog reload")?;
+    assert_eq!(catalog.value.state.value(), Some(&reloaded.catalog));
+    assert!(futures::poll!(Box::pin(catalogs.next())).is_pending());
+    let cancel = CancellationToken::new();
+    let reopened = runtime.open_model_catalog_observation(cancel.clone());
+    let baseline = reopened.next().await?.context("fresh catalog baseline")?;
+    assert_eq!(baseline.stamp.revision, owner.read_catalog()?.revision);
+    cancel.cancel();
+    assert!(reopened.next().await?.is_none());
+    let mut waiting = Box::pin(catalogs.next());
+    assert!(futures::poll!(&mut waiting).is_pending());
+    runtime.shutdown_runtime().await?;
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+            .await??
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn child_interactions_observation_tracks_projection_without_activating_child() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    tokio::fs::create_dir_all(&workspace).await?;
+    let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
+        studio_home: Some(home),
+        host: StudioHostKind::Test,
+        ..StudioRuntimeOptions::desktop()
+    })
+    .await?;
+    let project = runtime.open_project(&workspace).await?;
+    let (root_delta, root_session, _) =
+        DirectoryDelta::register_session(crate::studio::store::directory::SessionDirectoryUpsert {
+            session_id: "interaction-root".into(),
+            workspace_id: &project.id,
+            title: "root",
+            mode: crate::mode::ThreadModeId::auto(),
+            workspace_mode: crate::ThreadWorkspaceMode::Local,
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            role: crate::config::ROOT_AGENT_ROUTE_KEY,
+        });
+    runtime
+        .agent_facility
+        .directory_state
+        .commit_directory(root_delta)
+        .await?;
+    let root_id = root_session.session_id.clone();
+    let subscription = runtime
+        .open_child_interactions_observation(root_id.clone(), Default::default())
+        .await?;
+    let empty = subscription.next().await?.context("empty baseline")?.value;
+    assert_eq!(empty.host_thread_id, root_id);
+    assert_eq!(empty.state.revision(), 0);
+    assert!(matches!(
+        &empty.state,
+        crate::ObservedResource::Uninitialized(_)
+    ));
+    assert!(
+        empty.state.value().is_none(),
+        "directory registration alone cannot publish a committed empty collection"
+    );
+
+    let child_id: String = "interaction-child".into();
+    runtime
+        .agent_facility
+        .directory_state
+        .commit_directory(DirectoryDelta::register_child_agent(
+            crate::studio::store::directory::RegisteredChildAgent {
+                agent_id: child_id.clone(),
+                parent_agent_id: root_id.clone(),
+                session_id: root_id.clone(),
+                role: "executor".into(),
+                title: "child".into(),
+                frozen_model: None,
+            },
+        ))
+        .await?;
+    assert!(
+        runtime
+            .session_of(&child_id)
+            .and_then(|session| session.thread(&child_id))
+            .is_none()
+    );
+    assert!(
+        runtime
+            .open_child_interactions_observation(child_id.clone(), Default::default())
+            .await
+            .is_err(),
+        "a child cannot masquerade as an interaction host"
+    );
+
+    let mut pending = ThreadSnapshot {
+        commit_sequence: 1,
+        lifecycle: ThreadLifecycle::Open,
+        ..Default::default()
+    };
+    pending.interactions.insert(
+        "question".into(),
+        question_record(InteractionState::Pending, 1)?,
+    );
+    pending.interactions.insert("plan".into(), plan_record()?);
+    pending
+        .permissions
+        .insert("approval".into(), permission_record()?);
+    assert!(
+        runtime
+            .agent_facility
+            .directory_state
+            .update_child_interactions(&child_id, &pending)?
+    );
+    let published = subscription
+        .next()
+        .await?
+        .context("child interactions update")?
+        .value;
+    let pending_interactions = published.state.value().context("pending event")?;
+    assert_eq!(pending_interactions.len(), 2);
+    assert!(
+        pending_interactions
+            .iter()
+            .all(|interaction| interaction.child_thread_id == child_id)
+    );
+    assert!(
+        pending_interactions
+            .iter()
+            .any(|interaction| interaction.kind == crate::InteractionKind::UserInput)
+    );
+    assert!(
+        pending_interactions
+            .iter()
+            .any(|interaction| { interaction.kind == crate::InteractionKind::ToolApproval })
+    );
+    assert!(
+        runtime
+            .session_of(&child_id)
+            .and_then(|session| session.thread(&child_id))
+            .is_none()
+    );
+
+    let reopened = runtime
+        .open_child_interactions_observation(root_id.clone(), Default::default())
+        .await?;
+    let nonempty = reopened.next().await?.context("reopened baseline")?.value;
+    assert_eq!(nonempty.state.value().context("ready baseline")?.len(), 2);
+    assert_eq!(nonempty.state.revision(), published.state.revision());
+
+    let mut resolved = pending.clone();
+    resolved.commit_sequence = 2;
+    resolved
+        .interactions
+        .insert("question".into(), question_record(resolved_state()?, 2)?);
+    resolved.permissions.clear();
+    assert!(
+        runtime
+            .agent_facility
+            .directory_state
+            .update_child_interactions(&child_id, &resolved)?
+    );
+    let decided = subscription
+        .next()
+        .await?
+        .context("child interactions update")?
+        .value;
+    assert!(decided.state.value().context("decision event")?.is_empty());
+
+    let mut pending_again = pending.clone();
+    pending_again.commit_sequence = 3;
+    assert!(
+        runtime
+            .agent_facility
+            .directory_state
+            .update_child_interactions(&child_id, &pending_again)?
+    );
+    let republished = subscription
+        .next()
+        .await?
+        .context("child interactions update")?
+        .value;
+    assert_eq!(republished.state.value().context("pending again")?.len(), 2);
+
+    let barrier = Arc::new(Barrier::new(3));
+    let bus = runtime.agent_facility.directory_state.clone();
+    let newer_child = child_id.clone();
+    let mut newer = resolved.clone();
+    newer.commit_sequence = 4;
+    let newer_barrier = barrier.clone();
+    let newer_task = tokio::spawn(async move {
+        newer_barrier.wait().await;
+        bus.update_child_interactions(&newer_child, &newer)
+    });
+    let bus = runtime.agent_facility.directory_state.clone();
+    let stale_child = child_id.clone();
+    let stale = resolved.clone();
+    let stale_barrier = barrier.clone();
+    let stale_task = tokio::spawn(async move {
+        stale_barrier.wait().await;
+        bus.update_child_interactions(&stale_child, &stale)
+    });
+    barrier.wait().await;
+    assert!(newer_task.await??);
+    assert!(!stale_task.await??);
+    let current = runtime
+        .agent_facility
+        .directory_state
+        .read_child_interactions_state(&root_id);
+    assert!(
+        current
+            .state
+            .value()
+            .context("current projection")?
+            .is_empty()
+    );
+    let raced = subscription
+        .next()
+        .await?
+        .context("child interactions update")?
+        .value;
+    assert!(raced.state.value().context("raced event")?.is_empty());
+
+    let mut removable = pending.clone();
+    removable.commit_sequence = 5;
+    assert!(
+        runtime
+            .agent_facility
+            .directory_state
+            .update_child_interactions(&child_id, &removable)?
+    );
+    let _ = subscription
+        .next()
+        .await?
+        .context("child interactions update")?
+        .value;
+    // 成员级移除与重新注册经观察侧目录 delta 表达（归档在目录中是会话级终态）。
+    runtime
+        .agent_facility
+        .directory_state
+        .apply_thread_delta(Vec::new(), vec![child_id.clone()])
+        .await?;
+    let removed = subscription
+        .next()
+        .await?
+        .context("child interactions update")?
+        .value;
+    assert!(
+        removed
+            .state
+            .value()
+            .context("member removal event")?
+            .is_empty()
+    );
+    assert!(removed.state.revision() > republished.state.revision());
+    assert!(
+        runtime
+            .session_of(&child_id)
+            .and_then(|session| session.thread(&child_id))
+            .is_none()
+    );
+
+    let child_row = {
+        let catalog = runtime.store.catalog();
+        let agent = catalog.get_agent(&child_id).context("seeded child row")?;
+        let session = catalog
+            .get_session(&agent.session_id)
+            .context("seeded child session")?;
+        crate::studio::records::row_projection(&session, &agent)
+    };
+    runtime
+        .agent_facility
+        .directory_state
+        .apply_thread_delta(vec![child_row], Vec::new())
+        .await?;
+    let mut before_root_archive = pending;
+    before_root_archive.commit_sequence = 6;
+    assert!(
+        runtime
+            .agent_facility
+            .directory_state
+            .update_child_interactions(&child_id, &before_root_archive)?
+    );
+    let restored = subscription
+        .next()
+        .await?
+        .context("child interactions update")?
+        .value;
+    runtime
+        .agent_facility
+        .directory_state
+        .commit_directory(DirectoryDelta::archive_sessions(vec![root_id.clone()]))
+        .await?;
+    let root_archived = subscription
+        .next()
+        .await?
+        .context("child interactions update")?
+        .value;
+    assert!(
+        root_archived
+            .state
+            .value()
+            .context("root archive event")?
+            .is_empty()
+    );
+    assert!(root_archived.state.revision() > restored.state.revision());
+    let retained = runtime
+        .agent_facility
+        .directory_state
+        .read_child_interactions_state(&root_id);
+    assert_eq!(retained.state.revision(), root_archived.state.revision());
+
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+fn question_record(state: InteractionState, revision: u64) -> Result<InteractionRecord> {
+    let questions = vec![UserQuestion {
+        id: "provider".into(),
+        header: "Provider".into(),
+        question: "Which provider should be used?".into(),
+        options: None,
+    }];
+    Ok(InteractionRecord {
+        created_at: 10,
+        updated_at: 10 + i64::try_from(revision)?,
+        continuation_id: None,
+        request: InteractionRequest {
+            id: "question".into(),
+            turn_id: "turn-question".into(),
+            payload: OpaquePayload::new(
+                "pl.tool.user-input",
+                1,
+                serde_json::to_string(&questions)?,
+            )?,
+        },
+        revision,
+        state,
+        extension_mutations: Vec::new(),
+    })
+}
+
+fn resolved_state() -> Result<InteractionState> {
+    let resolution = UserInputResolution {
+        answers: HashMap::from([(
+            "provider".into(),
+            UserInputAnswer {
+                answers: vec!["DeepSeek".into()],
+            },
+        )]),
+    };
+    Ok(InteractionState::Resolved(InteractionResponse {
+        payload: OpaquePayload::new(
+            "pl.studio.user-answer",
+            1,
+            serde_json::to_string(&resolution)?,
+        )?,
+        context: Vec::new(),
+    }))
+}
+
+fn plan_record() -> Result<InteractionRecord> {
+    let plan = "Verify the root-scoped projection.";
+    let prompt = crate::plan_tool::PlanConfirmationPrompt {
+        question: UserQuestion {
+            id: crate::AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID.into(),
+            header: "Plan".into(),
+            question: plan.into(),
+            options: None,
+        },
+        expected_plan_revision: 1,
+        plan_hash: any_agent::context::content_hash(plan.as_bytes()),
+        document_version: None,
+        created_at: 10,
+        presentation: MessagePresentation::Hidden,
+    };
+    Ok(InteractionRecord {
+        created_at: 10,
+        updated_at: 10,
+        continuation_id: None,
+        request: InteractionRequest {
+            id: "plan".into(),
+            turn_id: "turn-plan".into(),
+            payload: OpaquePayload::new(
+                crate::plan_tool::PLAN_CONFIRMATION_FORMAT,
+                1,
+                serde_json::to_string(&prompt)?,
+            )?,
+        },
+        revision: 1,
+        state: InteractionState::Pending,
+        extension_mutations: Vec::new(),
+    })
+}
+
+fn permission_record() -> Result<PermissionRecord> {
+    let arguments = OpaquePayload::new("pl.tool.input", 1, r#"{"path":"/outside"}"#)?;
+    Ok(PermissionRecord {
+        created_at: 10,
+        updated_at: 10,
+        response: None,
+        id: "approval".into(),
+        task_id: "task-approval".into(),
+        call_id: "call-approval".into(),
+        turn_id: "turn-approval".into(),
+        tool_id: "exec".into(),
+        revision: 1,
+        payload: OpaquePayload::new(
+            "pl.studio.tool-approval",
+            1,
+            serde_json::to_string(&serde_json::json!({
+                "name": "exec",
+                "arguments": arguments,
+                "workingDirectory": "/workspace",
+            }))?,
+        )?,
+        state: PermissionState::Pending,
+    })
+}

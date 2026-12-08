@@ -40,8 +40,10 @@ pl-model = { workspace = true }
 any-agent = { workspace = true }
 pl-tool = { workspace = true }
 pl-protocol = { workspace = true }
+pl-bus = { workspace = true }
 pl-lsp = { workspace = true }
 pl-lifecycle = { workspace = true }
+pl-observation = { path = "../pl-observation" }
 anyhow = { workspace = true }
 sea-orm = { workspace = true }
 sea-orm-migration = { workspace = true }

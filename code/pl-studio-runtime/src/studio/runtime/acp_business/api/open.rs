@@ -230,7 +230,7 @@ impl AcpBusinessOwner {
         factory: crate::studio::StudioThreadFactory,
         config: crate::config::ConfigRuntime,
         store: crate::studio::StudioStore,
-        events: crate::studio::ProductEventBus,
+        events: crate::studio::StudioDirectoryState,
         connections: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
         thread_modes: crate::mode::ThreadModeManager,
     ) -> Self {

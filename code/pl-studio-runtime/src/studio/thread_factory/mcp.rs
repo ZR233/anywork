@@ -1,5 +1,7 @@
 //! Per-Thread `McpRuntime` ownership, `ThreadMcpStateSnapshot` projection, and lifecycle management.
 
+use crate::studio::runtime::latest_observation::LatestObservation;
+use crate::studio::runtime::latest_observation::validate_scope;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -25,7 +27,7 @@ use super::thread_tools::CatalogPreparation;
 use super::tool_bindings::ThreadToolLifetime;
 use crate::config::ResolvedThreadMcpServer;
 use crate::config::mcp_resource::ResolvedThreadMcpSnapshot;
-use crate::studio::{ProductEventBus, WorkspaceRecord};
+use crate::studio::WorkspaceRecord;
 use crate::thread_assembler::ThreadAssemblyError;
 
 pub(super) struct ThreadMcpPreparation<'a> {
@@ -332,7 +334,7 @@ impl ThreadMcpOwner {
                     },
                     update = updates.recv() => match update {
                         Ok(()) | Err(RecvError::Lagged(_)) => {
-                            owner.update_snapshot(&factory.services.product_events, true).await;
+                            owner.update_snapshot(true).await;
                         },
                         Err(RecvError::Closed) => break,
                     },
@@ -345,7 +347,7 @@ impl ThreadMcpOwner {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
     }
 
-    fn start_close(self: &Arc<Self>, events: &ProductEventBus) -> McpCloseCompletion {
+    fn start_close(self: &Arc<Self>) -> McpCloseCompletion {
         use futures::FutureExt;
         self.producers.cancel();
         {
@@ -359,7 +361,6 @@ impl ThreadMcpOwner {
                 current.clone()
             } else {
                 let owner = self.clone();
-                let events = events.clone();
                 let task = tokio::spawn(async move {
                     let _command = owner.command_lock.lock().await;
                     let watcher = owner
@@ -378,7 +379,7 @@ impl ThreadMcpOwner {
                             }));
                         }
                     }
-                    owner.publish_shutting_down(&events);
+                    owner.publish_shutting_down();
                     // Shutdown is the worker's cancellation-and-join boundary. A reconcile
                     // waiter must not be joined first: it can still be awaiting that worker.
                     let stopped =
@@ -388,7 +389,7 @@ impl ThreadMcpOwner {
                     let prepared = owner.finish_preparation().await;
                     stopped?;
                     prepared?;
-                    owner.publish_closed(&events);
+                    owner.publish_closed();
                     Ok(())
                 });
                 let completion = async move {
@@ -407,8 +408,8 @@ impl ThreadMcpOwner {
         }
     }
 
-    async fn close(self: &Arc<Self>, events: &ProductEventBus) -> McpCloseResult {
-        self.start_close(events).await
+    async fn close(self: &Arc<Self>) -> McpCloseResult {
+        self.start_close().await
     }
 
     fn remote_binding(&self) -> Option<WorkspaceExecutionBinding> {
@@ -498,7 +499,7 @@ impl ThreadMcpOwner {
     }
 
     /// Publishes the Thread's first observation after the index bound this incarnation.
-    fn emit_initial(&self, product_events: &ProductEventBus) {
+    fn publish_initial(&self) {
         let _publication = self.projection_publication.lock();
         let mut guard = self
             .state
@@ -514,19 +515,9 @@ impl ThreadMcpOwner {
             .values()
             .map(|entry| server_state_from_availability(entry, None, None))
             .collect();
-        let snapshot = guard.clone();
         drop(guard);
-        self.publish_changed(product_events, &snapshot);
+        self.observation.notify(&self.thread_id);
         self.announce_catalog();
-    }
-
-    fn publish_changed(&self, events: &ProductEventBus, snapshot: &ThreadMcpStateSnapshot) {
-        events.emit_observed(
-            &crate::StudioProductTopic::ThreadMcp {
-                thread_id: self.thread_id.clone(),
-            },
-            || crate::StudioProductEventKind::ThreadMcpStateChanged(snapshot.clone()),
-        );
     }
 
     async fn finish_preparation(&self) -> McpCloseResult {
@@ -566,7 +557,6 @@ impl ThreadMcpOwner {
         self: &Arc<Self>,
         servers: BTreeMap<String, pl_tool::mcp::config::EffectiveMcpServerConfig>,
         authorization: Option<any_agent::tool::opaque::ToolAuthorization>,
-        events: ProductEventBus,
     ) {
         use futures::FutureExt;
         let owner = self.clone();
@@ -588,7 +578,7 @@ impl ThreadMcpOwner {
             }
             match result {
                 Ok(()) => {
-                    owner.refresh_snapshot(&events).await;
+                    owner.refresh_snapshot().await;
                     Ok(())
                 }
                 Err(error) => {
@@ -630,7 +620,6 @@ impl ThreadMcpOwner {
         resolved: BTreeMap<String, ResolvedThreadMcpServer>,
         authorization: Option<any_agent::tool::opaque::ToolAuthorization>,
         remote: Option<WorkspaceExecutionBinding>,
-        events: &ProductEventBus,
         cancellation: &CancellationToken,
     ) -> Result<McpTurnLease, ThreadAssemblyError> {
         let _command = tokio::select! {
@@ -659,7 +648,7 @@ impl ThreadMcpOwner {
             result = self.finish_preparation() => result.map_err(|error| resource_error("finish previous Thread MCP preparation", error))?,
         }
         self.update_resolved(resolved.clone(), remote);
-        self.publish_connecting(None, events);
+        self.publish_connecting(None);
         let required: BTreeMap<_, _> = resolved
             .iter()
             .filter(|(_, entry)| entry.server.config.enabled && entry.server.config.required)
@@ -680,7 +669,7 @@ impl ThreadMcpOwner {
         prepared.map_err(|error| resource_error("prepare required Thread MCP servers", error))?;
         let availability = self.runtime.snapshots().await;
         self.resume_projection();
-        self.refresh_snapshot(events).await;
+        self.refresh_snapshot().await;
         for id in required.keys() {
             if !availability
                 .get(id)
@@ -703,7 +692,7 @@ impl ThreadMcpOwner {
             .map(|(id, entry)| (id, entry.server))
             .collect();
         if effective != required {
-            self.start_preparation(effective, authorization, events.clone());
+            self.start_preparation(effective, authorization);
         }
         Ok(lease)
     }
@@ -733,12 +722,34 @@ impl ThreadMcpOwner {
             .clone()
     }
 
-    fn commit_snapshot_update(
-        &self,
-        product_events: &ProductEventBus,
-        update: impl FnOnce(&mut ThreadMcpStateSnapshot),
-    ) {
+    fn publish_connecting(&self, server_id: Option<&str>) {
         let _publication = self.projection_publication.lock();
+        let servers = self
+            .servers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let previous = self.read_snapshot();
+        let next_servers: Vec<ThreadMcpServerState> = servers
+            .values()
+            .map(|entry| {
+                if server_id.is_some_and(|id| entry.id != id)
+                    && let Some(previous) =
+                        previous.servers.iter().find(|server| server.id == entry.id)
+                {
+                    return previous.clone();
+                }
+                let override_connecting = match server_id {
+                    Some(id) => entry.id == id,
+                    None => entry.server.config.enabled,
+                };
+                server_state_from_availability(
+                    entry,
+                    None,
+                    override_connecting.then_some(ThreadMcpLifecycleKind::Connecting),
+                )
+            })
+            .collect();
         let mut guard = self
             .state
             .lock()
@@ -746,91 +757,87 @@ impl ThreadMcpOwner {
         if !self.next_generation(&mut guard) {
             return;
         }
-        update(&mut guard);
-        let snapshot = guard.clone();
+        guard.servers = next_servers;
         drop(guard);
-        self.publish_changed(product_events, &snapshot);
+        self.observation.notify(&self.thread_id);
         self.announce_catalog();
     }
 
-    fn publish_connecting(&self, server_id: Option<&str>, product_events: &ProductEventBus) {
+    fn publish_shutting_down(&self) {
+        let _publication = self.projection_publication.lock();
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for server in &mut guard.servers {
+            server.lifecycle = ThreadMcpLifecycleKind::ShuttingDown;
+        }
+        if !self.next_generation(&mut guard) {
+            return;
+        }
+        drop(guard);
+        self.observation.notify(&self.thread_id);
+        self.announce_catalog();
+    }
+
+    fn publish_closed(&self) {
+        let _publication = self.projection_publication.lock();
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.servers.clear();
+        // This incarnation is on its way out; the frame states that no owner is active rather
+        // than describing a live member with zero servers.
+        guard.active = false;
+        if !self.next_generation(&mut guard) {
+            return;
+        }
+        drop(guard);
+        self.observation.notify(&self.thread_id);
+        self.announce_catalog();
+    }
+
+    fn publish_reconnect_failure(&self, server_id: Option<&str>) {
+        let _publication = self.projection_publication.lock();
         let servers = self
             .servers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        self.commit_snapshot_update(product_events, |guard| {
-            guard.servers = servers
-                .values()
-                .map(|entry| {
-                    if server_id.is_some_and(|id| entry.id != id)
-                        && let Some(previous) =
-                            guard.servers.iter().find(|server| server.id == entry.id)
-                    {
-                        return previous.clone();
-                    }
-                    let override_connecting = match server_id {
-                        Some(id) => entry.id == id,
-                        None => entry.server.config.enabled,
-                    };
-                    server_state_from_availability(
-                        entry,
-                        None,
-                        override_connecting.then_some(ThreadMcpLifecycleKind::Connecting),
-                    )
-                })
-                .collect();
-        });
-    }
-
-    fn publish_shutting_down(&self, product_events: &ProductEventBus) {
-        self.commit_snapshot_update(product_events, |guard| {
-            for server in &mut guard.servers {
-                server.lifecycle = ThreadMcpLifecycleKind::ShuttingDown;
-            }
-        });
-    }
-
-    fn publish_closed(&self, product_events: &ProductEventBus) {
-        self.commit_snapshot_update(product_events, |guard| {
-            guard.servers.clear();
-            // This incarnation is on its way out; the frame states that no owner is active rather
-            // than describing a live member with zero servers.
-            guard.active = false;
-        });
-    }
-
-    fn publish_reconnect_failure(&self, server_id: Option<&str>, product_events: &ProductEventBus) {
-        let servers = self
-            .servers
+        let mut guard = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        self.commit_snapshot_update(product_events, |guard| {
-            guard.servers = servers
-                .values()
-                .map(|entry| {
-                    if server_id.is_some_and(|id| entry.id != id)
-                        && let Some(previous) =
-                            guard.servers.iter().find(|server| server.id == entry.id)
-                    {
-                        return previous.clone();
-                    }
-                    server_state_from_availability(
-                        entry,
-                        None,
-                        Some(ThreadMcpLifecycleKind::Unavailable),
-                    )
-                })
-                .collect();
-        });
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.next_generation(&mut guard) {
+            return;
+        }
+        guard.servers = servers
+            .values()
+            .map(|entry| {
+                if server_id.is_some_and(|id| entry.id != id)
+                    && let Some(previous) =
+                        guard.servers.iter().find(|server| server.id == entry.id)
+                {
+                    return previous.clone();
+                }
+                server_state_from_availability(
+                    entry,
+                    None,
+                    Some(ThreadMcpLifecycleKind::Unavailable),
+                )
+            })
+            .collect();
+        drop(guard);
+        self.observation.notify(&self.thread_id);
+        self.announce_catalog();
     }
 
-    async fn refresh_snapshot(&self, product_events: &ProductEventBus) {
-        self.update_snapshot(product_events, false).await;
+    async fn refresh_snapshot(&self) {
+        self.update_snapshot(false).await;
     }
 
-    async fn update_snapshot(&self, product_events: &ProductEventBus, runtime_changed: bool) {
+    async fn update_snapshot(&self, runtime_changed: bool) {
         let revision = self.projection_revision.load(Ordering::Acquire);
         if !self.projection_ready.load(Ordering::Acquire) || self.cancellation().is_cancelled() {
             return;
@@ -868,9 +875,8 @@ impl ThreadMcpOwner {
                 return;
             }
             guard.servers = next_servers;
-            let snapshot = guard.clone();
             drop(guard);
-            self.publish_changed(product_events, &snapshot);
+            self.observation.notify(&self.thread_id);
             self.announce_catalog();
         }
     }
@@ -888,7 +894,7 @@ pub(super) fn standalone_mcp_owner(
 ) -> Arc<ThreadMcpOwner> {
     // Narrow fixtures exercise the owner in isolation; production owners are always bound by
     // StudioThreadFactory::publish_mcp_owner before their first frame.
-    let observation = ThreadMcpObservation::new();
+    let observation = ThreadMcpObservation::new(pl_bus::Bus::new());
     let owner = ThreadMcpOwner::new(
         OwnerMembership {
             thread_id,
@@ -941,6 +947,35 @@ fn server_state_from_availability(
 }
 
 impl StudioThreadFactory {
+    pub(crate) fn observe_thread_mcp(
+        &self,
+        thread_id: String,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> crate::StudioResult<LatestObservation<crate::ThreadMcpStateSnapshot>> {
+        validate_scope(&thread_id, "thread_id")?;
+        let signal = self.subscribe_thread_mcp(thread_id.clone());
+        let owner = self.clone();
+        Ok(LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                let (owner, thread_id) = (owner.clone(), thread_id.clone());
+                async move {
+                    owner
+                        .read_thread_mcp(&thread_id)
+                        .await
+                        .map(Some)
+                        .map_err(crate::studio_error_from_anyhow)
+                }
+            },
+            |value| value.generation,
+        ))
+    }
+
     pub(in crate::studio) fn subscribe_thread_mcp_catalog(
         &self,
         thread_id: &str,
@@ -1011,7 +1046,6 @@ impl StudioThreadFactory {
                         resolved.servers,
                         Some(resolved.authorization.clone()),
                         remote_binding,
-                        &self.services.product_events,
                         cancellation,
                     )
                     .await
@@ -1090,7 +1124,6 @@ impl StudioThreadFactory {
                         resolved.servers,
                         Some(resolved.authorization.clone()),
                         remote_binding,
-                        &self.services.product_events,
                         cancellation,
                     )
                     .await
@@ -1106,6 +1139,13 @@ impl StudioThreadFactory {
                 }
             }
         }
+    }
+
+    pub(crate) fn subscribe_thread_mcp(
+        &self,
+        thread_id: String,
+    ) -> pl_bus::Subscription<(), pl_bus::Signal> {
+        self.mcp_index.subscribe(thread_id)
     }
 
     pub(crate) async fn read_thread_mcp(&self, thread_id: &str) -> Result<ThreadMcpStateSnapshot> {
@@ -1305,20 +1345,19 @@ impl StudioThreadFactory {
             .map(|(id, entry)| (id.clone(), entry.server.clone()))
             .collect();
         let authorization = resolved.authorization.clone();
-        let events = &self.services.product_events;
         if let Some(reset) = reset {
             let target = match &reset {
                 McpResetScope::Server { server_id } => Some(server_id.clone()),
                 McpResetScope::All => None,
             };
-            owner.publish_connecting(target.as_deref(), events);
+            owner.publish_connecting(target.as_deref());
             let result = owner
                 .runtime
                 .reset_authorized(reset, effective, authorization)
                 .await;
             self.ensure_mcp_authorization(owner, &resolved.authorization)?;
             if let Err(source) = result {
-                owner.publish_reconnect_failure(target.as_deref(), events);
+                owner.publish_reconnect_failure(target.as_deref());
                 if !configuration_changed {
                     // Unchanged peer definitions still describe the retained generation.
                     owner.resume_projection();
@@ -1327,7 +1366,7 @@ impl StudioThreadFactory {
                     .context("MCP reconnect failed; the target remains unavailable"));
             }
             owner.resume_projection();
-            owner.update_snapshot(events, true).await;
+            owner.update_snapshot(true).await;
         } else {
             let result = owner
                 .runtime
@@ -1337,7 +1376,7 @@ impl StudioThreadFactory {
             self.ensure_mcp_authorization(owner, &resolved.authorization)?;
             result?;
             owner.resume_projection();
-            owner.refresh_snapshot(events).await;
+            owner.refresh_snapshot().await;
         }
         self.ensure_mcp_authorization(owner, &resolved.authorization)
     }
@@ -1380,7 +1419,7 @@ impl StudioThreadFactory {
                 let discovery = discovery?;
                 // Explicit discovery also refreshes the panel after an unchanged result.
                 // Live tool registration observes the MCP worker's committed catalog.
-                owner.update_snapshot(&self.services.product_events, true).await;
+                owner.update_snapshot(true).await;
                 self.ensure_mcp_authorization(owner, &resolved.authorization)?;
                 // A changed catalog is eligible for installation at the next bundle boundary.
                 Ok(ThreadMcpRefreshReceipt {
@@ -1404,7 +1443,7 @@ impl StudioThreadFactory {
         for owner in self.mcp_index.owners() {
             // The original owner retains the shared completion. Starting its owned task
             // early ensures synchronous caller progress while multiple members close.
-            drop(owner.start_close(&self.services.product_events));
+            drop(owner.start_close());
         }
     }
 
@@ -1423,7 +1462,7 @@ impl StudioThreadFactory {
     /// Closes one physical owner and retires exactly that incarnation from the index.
     pub(crate) async fn close_mcp_owner(&self, owner: &Arc<ThreadMcpOwner>) -> Result<()> {
         owner
-            .close(&self.services.product_events)
+            .close()
             .await
             .map_err(|source| ThreadAssemblyError::Resource {
                 operation: "close member MCP",
@@ -1447,7 +1486,7 @@ impl StudioThreadFactory {
         self.mcp_index.register(owner);
         slot.attach(owner);
         owner.start_watcher(self.clone());
-        owner.emit_initial(&self.services.product_events);
+        owner.publish_initial();
     }
 
     pub(crate) async fn shutdown_thread_mcp(&self, id: &str) -> Result<()> {

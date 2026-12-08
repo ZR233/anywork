@@ -173,12 +173,12 @@ impl StudioRuntime {
         // The projection owner records this committed Mode before awaiting persistence.
         let directory_commit = self
             .agent_facility
-            .product_events
+            .directory_state
             .commit_observed_thread_mode(&thread_id, mode_id, changed_at)
             .await;
         let result = directory_commit
             .context("directory Mode fact is retained by write-behind for persistence retry")
-            .and_then(|directory_commit| self.thread_directory_stamp(&directory_commit))
+            .map(|directory_commit| self.thread_directory_stamp(directory_commit.revision))
             .map(|directory_stamp| crate::ThreadModeCommandReply {
                 receipt: self.command_receipt(
                     operation_id,

@@ -346,7 +346,7 @@ impl StudioRuntime {
             self.finish_session_retry_input(thread_id).await;
         }
         self.agent_facility
-            .product_events
+            .directory_state
             .record_user_message(thread_id, crate::studio::unix_seconds());
         self.residency.touch(thread_id);
         Ok(StudioSubmitPromptResponse {

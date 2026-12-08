@@ -12,9 +12,9 @@ class SessionCostsStore
 
   bool get isRetired => _retired;
 
-  void apply(SessionCostsStateView next) {
+  void apply(SessionCostsStateView next, {required int revision}) {
     if (_retired || next.sessionId != sessionId) return;
-    state = state.applyRevision(next, next.revision);
+    state = state.applyRevision(next, revision);
   }
 
   void retire() {

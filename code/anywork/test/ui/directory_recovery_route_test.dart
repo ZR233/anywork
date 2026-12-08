@@ -1,3 +1,6 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
 import '../support/test_app_lifecycle.dart';
 import '../support/chat_fixtures.dart';
 import '../support/test_statistics_feed.dart';
@@ -209,7 +212,7 @@ void main() {
           row.workspaceId == healthy.workspaceId &&
           row.threadId != healthy.threadId,
     );
-    var revision = client.recovery.state.revision;
+    var revision = (client.recoverySnapshot?.revision ?? 0);
     final projectExecution = StudioRecoveryIssue(
       id: 'stored-project-unavailable',
       scope: RecoveryIssueScope.project,
@@ -229,13 +232,16 @@ void main() {
       threadId: affected.threadId,
       detail: 'The existing Thread still depends on the unavailable resource',
     );
-    client.recovery.apply(
+    transport.emitRecovery(
       RecoveryStateSnapshot(
         revision: ++revision,
         values: [projectExecution, threadExecution],
       ),
     );
 
+    await client.subscribe<RecoveryStateSnapshot>().firstWhere(
+      (snapshot) => snapshot.revision == revision,
+    );
     await client.directoryCommands.selectThread(healthy.threadId);
     await client.directoryCommands.openSelectedThread();
     expect(client.selection.state.selectedThreadId, healthy.threadId);
@@ -290,11 +296,14 @@ void main() {
       threadId: affected.threadId,
       detail: 'The affected Thread history is unreadable',
     );
-    client.recovery.apply(
+    transport.emitRecovery(
       RecoveryStateSnapshot(
         revision: ++revision,
         values: [projectAccess, threadAccess],
       ),
+    );
+    await client.subscribe<RecoveryStateSnapshot>().firstWhere(
+      (snapshot) => snapshot.revision == revision,
     );
     await client.directoryCommands.selectThread(healthy.threadId);
     await client.threadCommands.readChildInteractions(healthy.threadId);
@@ -419,8 +428,8 @@ void main() {
         (row) => row.isRootRow,
       );
       transport.seedThread(root);
-      final recoveryRevision = graph.client.recovery.state.revision;
-      graph.client.recovery.apply(
+      final recoveryRevision = (graph.client.recoverySnapshot?.revision ?? 0);
+      transport.emitRecovery(
         RecoveryStateSnapshot(
           revision: recoveryRevision + 1,
           values: [
@@ -634,9 +643,9 @@ void main() {
       expect(projectBuilds.keys, everyElement(root.workspaceId));
       debugOnRebuildDirtyWidget = previousRebuild;
 
-      graph.client.recovery.apply(
+      transport.emitRecovery(
         RecoveryStateSnapshot(
-          revision: graph.client.recovery.state.revision + 1,
+          revision: (graph.client.recoverySnapshot?.revision ?? 0) + 1,
           values: [
             StudioRecoveryIssue(
               id: 'sidebar-project-advisory',
@@ -730,28 +739,14 @@ void main() {
       await tester.enterText(input, 'draft survives directory outage');
       final project = graph.client.selection.state.selectedProjectId;
       transport.fail();
-      // Each retry must join its prior observation and listen to the next
-      // source before advancing that source's retry timer. A fixed pump count
-      // can otherwise spend its clock advances on an unfinished retirement.
-      for (var attempt = 1; attempt <= 5; attempt++) {
-        await pumpClientUntil(
-          tester,
-          () =>
-              transport.directoryAttempts == attempt &&
-              graph.client.project.state.projectSync.phase ==
-                  DomainSyncPhase.reconnecting,
-          'directory attempt $attempt failed before its retry timer',
-        );
-        await tester.pump(const Duration(seconds: 5));
-      }
       await pumpClientUntil(
         tester,
         () =>
             graph.client.project.state.projectSync.phase ==
             DomainSyncPhase.failed,
-        'directory topic exhausted its five automatic retries',
+        'directory reports the terminal transport failure',
       );
-      expect(transport.directoryAttempts, 6);
+      expect(transport.directoryAttempts, 1);
       expect(
         graph.client.project.state.projectSync.phase,
         DomainSyncPhase.failed,
@@ -774,7 +769,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(retry, findsNothing);
-      expect(transport.directoryAttempts, 7);
+      expect(transport.directoryAttempts, 2);
       expect(
         tester.widget<TextField>(input).controller!.text,
         'draft survives directory outage',
@@ -820,42 +815,56 @@ final class _ScopedRecoveryTransport extends RecordingDemoTransport {
   }
 }
 
+const _directoryOffline = StudioFailure(
+  code: StudioFailureCode.unavailable,
+  message: 'directory offline',
+  retryable: false,
+  correlationId: 'directory-test',
+);
+
 final class _DirectoryFailureTransport extends RecordingDemoTransport {
   bool unavailable = false;
   int directoryAttempts = 0;
-  MultiStreamController<ProductTopicFrame>? _directory;
+  _FailingDirectorySource? _directory;
 
   void fail() {
     unavailable = true;
-    _directory!.addErrorSync(StateError('directory offline'));
+    _directory!.fail();
   }
 
   @override
-  TestTopicFrames testProductTopicFrames(
-    ProductTopic topic,
-    TestTopicFrames upstream,
-  ) {
-    if (topic is! ProjectDirectoryTopic) {
-      return upstream;
+  Future<ObservationSource> open(
+    ObservationRequest<Object?> request, {
+    required ClientResourceId resourceId,
+  }) async {
+    if (StudioObservation.of(request) != StudioObservation.projectDirectory) {
+      return super.open(request, resourceId: resourceId);
     }
     directoryAttempts++;
-    if (unavailable) {
-      return TestTopicFrames.stream(
-        Stream.error(StateError('directory offline')),
-      );
-    }
-    return TestTopicFrames.stream(
-      Stream<ProductTopicFrame>.multi((controller) {
-        _directory = controller;
-        final source = upstream.frames.listen(
-          controller.addSync,
-          onError: controller.addErrorSync,
-          onDone: controller.closeSync,
-        );
-        controller.onCancel = source.cancel;
-      }),
+    if (unavailable) throw _directoryOffline;
+    return _directory = _FailingDirectorySource(
+      await super.open(request, resourceId: resourceId),
     );
   }
+}
+
+final class _FailingDirectorySource implements ObservationSource {
+  _FailingDirectorySource(this.source);
+  final ObservationSource source;
+  final _offline = Completer<ObservationRawFrame>();
+  void fail() => _offline.completeError(_directoryOffline);
+
+  @override
+  ClientResourceId get resourceId => source.resourceId;
+  @override
+  Future<ObservationRawFrame> next() =>
+      Future.any([source.next(), _offline.future]);
+  @override
+  void requestClose() => source.requestClose();
+  @override
+  Future<void> close() => source.close();
+  @override
+  Future<void> retryClose() => source.retryClose();
 }
 
 final class _SidebarStatusTransport extends RecordingDemoTransport

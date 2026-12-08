@@ -20,7 +20,6 @@ use pl_studio_statistics::{
 
 use super::*;
 use crate::studio::storage::calls::CallAgentKey;
-use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 use crate::{InferenceAccounting, InferenceBillingRecord, InferenceTiming, UsageReport};
 
 /// 目录 owner 的确定性替身：按 thread 解析成员身份，不激活任何资源。
@@ -128,7 +127,6 @@ async fn fixture(members: &[Member]) -> Result<Fixture> {
     }
     let service = StatisticsService::with_directory(
         store.clone(),
-        ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone())),
         "statistics-test".into(),
         directory.clone(),
     );

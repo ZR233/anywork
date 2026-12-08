@@ -1,8 +1,45 @@
 use super::*;
 use crate::config::model_catalog::{CatalogProbe, SuccessCache};
+use crate::studio::runtime::latest_observation::LatestObservation;
+use crate::studio::runtime::settings_api::{model_catalog_snapshot, model_catalog_state};
 use crate::{StudioModelCatalogError, StudioModelCatalogSource};
+use pl_lifecycle::CancellationToken;
 
 impl ConfigRuntime {
+    /// The directory and effective accounts must come from the same command cut.
+    pub(crate) fn observe_model_catalog(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::StudioModelCatalogStateSnapshot> {
+        let signal = self.subscribe_model_catalogs();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |last| {
+                std::future::ready(
+                    owner
+                        .with_consistent_snapshot(|settings, catalog| {
+                            if last == Some(catalog.revision) {
+                                return Ok(None);
+                            }
+                            Ok(Some(model_catalog_state(model_catalog_snapshot(
+                                settings, catalog,
+                            )?)))
+                        })
+                        .map_err(anyhow::Error::from)
+                        .and_then(|value| value)
+                        .map_err(crate::studio_error_from_anyhow),
+                )
+            },
+            |value| value.state.revision(),
+        )
+    }
+
     /// A supervisor failure is distinct from a provider/cache failure and never discards last-good.
     pub(crate) fn fail_model_catalog_task(
         &self,

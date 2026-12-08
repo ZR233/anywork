@@ -28,13 +28,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::studio::product_event_bus::{TopicLease, TopicMap};
 use crate::{InferenceBillingRecord, LegacyCostAmount};
 #[cfg(test)]
 use any_agent::model::ModelUsage;
 #[cfg(test)]
 use any_agent::thread::{AttemptOutcome, ThreadEffectBatch, journal::AttemptUpdate};
 use anyhow::{Context, Result, bail, ensure};
+use pl_bus::{Signal, Subscription};
 use pl_studio_statistics::{Evidence, ObservationUnit, Source};
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 use sea_orm::{
@@ -237,6 +237,117 @@ pub(crate) struct CallAgentProgress {
     pub(crate) gap: bool,
 }
 
+#[derive(Default)]
+struct CallsWriterProgress {
+    agents: BTreeMap<CallAgentKey, CallAgentProgress>,
+    admitted: u64,
+    processed: u64,
+    gap: bool,
+    last_error: Option<String>,
+    status: u64,
+    observation_sequence: u64,
+    observation_exhausted: bool,
+    health_generation: u64,
+    active_costs: BTreeMap<String, ActiveCostProgress>,
+}
+
+struct ActiveCostProgress {
+    users: usize,
+    generation: u64,
+}
+
+impl CallsWriterProgress {
+    fn allocate_observation_generation(&mut self) -> Option<u64> {
+        if self.observation_exhausted {
+            return None;
+        }
+        match self.observation_sequence.checked_add(1) {
+            Some(next) => {
+                self.observation_sequence = next;
+                Some(next)
+            }
+            None => {
+                self.observation_exhausted = true;
+                None
+            }
+        }
+    }
+
+    /// Called with the same lock as the mutation that invalidates these cuts.
+    /// Returns true only on transition into owner-wide exhaustion.
+    fn invalidate_costs<'a>(&mut self, sessions: impl IntoIterator<Item = &'a str>) -> bool {
+        for session in sessions {
+            if !self.active_costs.contains_key(session) {
+                continue;
+            }
+            let was_exhausted = self.observation_exhausted;
+            let Some(generation) = self.allocate_observation_generation() else {
+                return !was_exhausted;
+            };
+            self.active_costs
+                .get_mut(session)
+                .expect("active cost registration")
+                .generation = generation;
+        }
+        false
+    }
+
+    fn pending(&self, session: &str, processed: u64) -> bool {
+        self.agents
+            .range(CallAgentKey::unbound(session)..)
+            .take_while(|(key, _)| key.session_id == session)
+            .any(|(_, progress)| progress.admitted > processed)
+    }
+
+    /// A worker panic can discard a reservation before a later batch advances
+    /// beyond it. Only that exceptional path inspects other active sessions.
+    fn active_pending_crossings(&self, processed: u64) -> Vec<String> {
+        self.active_costs
+            .keys()
+            .filter(|session| {
+                self.pending(session, self.processed) != self.pending(session, processed)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn update_agent_commits<'a>(
+        &mut self,
+        agents: impl IntoIterator<Item = &'a CallAgentKey>,
+        revision: u64,
+    ) {
+        for agent in agents {
+            let entry = self.agents.entry(agent.clone()).or_default();
+            entry.committed_revision = entry.committed_revision.max(revision);
+        }
+    }
+
+    fn update_health(&mut self, gap: bool, error: Option<String>) -> bool {
+        let gap = self.gap || gap;
+        if self.gap == gap && self.last_error == error {
+            return false;
+        }
+        self.gap = gap;
+        self.last_error = error;
+        // Compatibility status is separate from the checked observation allocator.
+        self.status = self.status.saturating_add(1);
+        let was_exhausted = self.observation_exhausted;
+        if let Some(generation) = self.allocate_observation_generation() {
+            self.health_generation = generation;
+        }
+        !was_exhausted && self.observation_exhausted
+    }
+}
+
+/// The CallsStore part of a cut, not a directory or ledger revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SessionCostProgressCut {
+    pub(crate) generation: u64,
+    pub(crate) health_generation: u64,
+    pub(crate) pending: bool,
+    pub(crate) gap: bool,
+}
+
 /// Performance materials captured in one short SQLite read transaction.
 pub(crate) struct PerformanceStatisticsRead {
     pub(crate) history: Vec<PerformanceSampleRow>,
@@ -265,24 +376,21 @@ struct CallsWriter {
     observation: Arc<observation::Observation>,
     log: tokio::sync::Mutex<CallLog>,
     queue: Mutex<MutationQueue>,
-    agent_progress: Mutex<BTreeMap<CallAgentKey, CallAgentProgress>>,
+    progress: Mutex<CallsWriterProgress>,
     in_flight_mutations: AtomicU64,
     work_notify: Notify,
     retry_notify: Notify,
-    admitted_ticket: AtomicU64,
     processed_ticket: watch::Sender<u64>,
     materials: watch::Sender<CallsMaterialProgress>,
     writer_health: watch::Sender<()>,
     queue_revision: watch::Sender<(u64, i64)>,
-    session_cost_signals: Mutex<TopicMap<watch::Sender<()>, String>>,
+    session_cost_signals: pl_bus::Bus,
     /// Encoded bytes of the batch currently being written; a read-only pressure observation.
     in_flight_bytes: AtomicU64,
     stopping: AtomicBool,
     deleted_threads: Mutex<BTreeSet<String>>,
     /// 已永久删除的 `(session_id, agent_id)`；迟到的 ACP 统计不得复活它。
     deleted_agents: Mutex<BTreeSet<(String, String)>>,
-    last_error: Mutex<Option<String>>,
-    statistics_gap: AtomicBool,
 }
 
 /// 全局调用库句柄；clone 共享同一条队列、日志与后台 writer。
@@ -311,25 +419,90 @@ enum ReadControlScope {
     History(CallAgentKey),
 }
 
+pl_bus::channel_family!(SESSION_COSTS: String => (), Signal);
+
 pub(crate) struct SessionCostSignal {
-    receiver: Option<watch::Receiver<()>>,
-    writer: std::sync::Weak<CallsWriter>,
-    registration: TopicLease<String>,
+    receiver: Subscription<(), Signal>,
+    progress: SessionCostProgressView,
 }
 
-impl SessionCostSignal {
-    pub(crate) fn receiver(&mut self) -> &mut watch::Receiver<()> {
-        self.receiver
-            .as_mut()
-            .expect("live session costs registration")
+/// A read-only reference to one counted registration, with no receiver or
+/// strong reference to the writer. Cloning it does not register another user.
+#[derive(Clone)]
+pub(crate) struct SessionCostProgressView(Arc<SessionCostProgressRegistration>);
+
+struct SessionCostProgressRegistration {
+    writer: std::sync::Weak<CallsWriter>,
+    session: pl_protocol::SessionId,
+    active: bool,
+}
+
+impl SessionCostProgressView {
+    /// Borrow this registration for the whole read, including its SQL await.
+    /// Exhaustion affects validation only; legacy notification delivery remains open.
+    pub(crate) fn progress_cut(&self) -> Result<SessionCostProgressCut> {
+        let registration = &self.0;
+        let writer = registration
+            .writer
+            .upgrade()
+            .context("calls writer is gone")?;
+        let progress = writer.progress();
+        ensure!(
+            !progress.observation_exhausted,
+            "session costs progress generation exhausted"
+        );
+        ensure!(
+            registration.active,
+            "session costs progress registration limit reached"
+        );
+        let entry = progress
+            .active_costs
+            .get(registration.session.as_str())
+            .context("session costs registration is gone")?;
+        Ok(SessionCostProgressCut {
+            generation: entry.generation,
+            health_generation: progress.health_generation,
+            pending: progress.pending(registration.session.as_str(), progress.processed),
+            gap: progress.gap,
+        })
     }
 }
 
-impl Drop for SessionCostSignal {
+impl SessionCostSignal {
+    pub(crate) fn progress_view(&self) -> SessionCostProgressView {
+        self.progress.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn progress_cut(&self) -> Result<SessionCostProgressCut> {
+        self.progress.progress_cut()
+    }
+
+    // The receiver cannot outlive its wake registration; an admitted read
+    // can independently retain the progress lease through its SQL await.
+    pub(crate) async fn changed(&mut self) -> Result<(), pl_bus::RecvError> {
+        self.receiver.changed().await
+    }
+
+    pub(crate) fn mark_current(&mut self) {
+        self.receiver.mark_current();
+    }
+}
+
+impl Drop for SessionCostProgressRegistration {
     fn drop(&mut self) {
-        self.receiver.take();
-        if let Some(writer) = self.writer.upgrade() {
-            writer.session_cost_signals().reclaim(&self.registration);
+        if self.active
+            && let Some(writer) = self.writer.upgrade()
+        {
+            let mut progress = writer.progress();
+            if let Some(entry) = progress.active_costs.get_mut(self.session.as_str())
+                && let Some(users) = entry.users.checked_sub(1)
+            {
+                entry.users = users;
+                if users == 0 {
+                    progress.active_costs.remove(self.session.as_str());
+                }
+            }
         }
     }
 }
@@ -354,38 +527,23 @@ impl CallsWriter {
         });
     }
 
-    fn session_cost_signals(
-        &self,
-    ) -> std::sync::MutexGuard<'_, TopicMap<watch::Sender<()>, String>> {
-        self.session_cost_signals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     fn wake_cost_sessions<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
-        let mut signals = self.session_cost_signals();
         for id in ids {
-            signals.wake(id);
+            let _ = self
+                .session_cost_signals
+                .notify(SESSION_COSTS.at(id.to_owned()));
         }
     }
 
-    fn agent_progress(
-        &self,
-    ) -> std::sync::MutexGuard<'_, BTreeMap<CallAgentKey, CallAgentProgress>> {
-        self.agent_progress
+    fn progress(&self) -> std::sync::MutexGuard<'_, CallsWriterProgress> {
+        self.progress
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn update_agent_commits<'a>(
-        &self,
-        agents: impl IntoIterator<Item = &'a CallAgentKey>,
-        revision: u64,
-    ) {
-        let mut progress = self.agent_progress();
-        for agent in agents {
-            let entry = progress.entry(agent.clone()).or_default();
-            entry.committed_revision = entry.committed_revision.max(revision);
+    fn wake_observation_exhaustion(&self, exhausted: bool) {
+        if exhausted {
+            self.writer_health.send_replace(());
         }
     }
 
@@ -409,12 +567,17 @@ impl CallsWriter {
                 + self.in_flight_bytes.load(Ordering::Acquire)
                 > MAX_QUEUE_BYTES as u64
         {
-            if let Some(agent) = mutation.agent() {
-                self.agent_progress().entry(agent.clone()).or_default().gap = true;
-            }
+            let exhausted = {
+                let mut progress = self.progress();
+                if let Some(agent) = mutation.agent() {
+                    progress.agents.entry(agent.clone()).or_default().gap = true;
+                }
+                let error = progress.last_error.clone();
+                progress.update_health(true, error)
+            };
             drop(queue);
-            self.statistics_gap.store(true, Ordering::Release);
             publish_status(self);
+            self.wake_observation_exhaustion(exhausted);
             self.materials.send_modify(|_| {});
             bail!(if stopping {
                 "call writer is stopping"
@@ -422,35 +585,37 @@ impl CallsWriter {
                 "call writer queue is full"
             });
         }
-        let ticket = self.admitted_ticket.fetch_add(1, Ordering::AcqRel) + 1;
-        let cost_session = mutation.cost_session();
-        let attributed = if let Some(agent) = mutation.agent() {
-            self.agent_progress()
-                .entry(agent.clone())
-                .or_default()
-                .admitted = ticket;
-            true
-        } else {
-            if let Some(session) = cost_session {
-                self.agent_progress()
-                    .entry(CallAgentKey::unbound(session))
-                    .or_default()
-                    .admitted = ticket;
+        let wake_session = mutation.cost_session().map(str::to_owned);
+        let attributed = mutation.agent().is_some();
+        let key = mutation
+            .agent()
+            .cloned()
+            .or_else(|| wake_session.as_deref().map(CallAgentKey::unbound));
+        let (ticket, exhausted) = {
+            let mut progress = self.progress();
+            let ticket = progress
+                .admitted
+                .checked_add(1)
+                .context("calls admission ticket exhausted")?;
+            queue.push_back(QueuedCallMutation {
+                ticket,
+                accepted_at: tokio::time::Instant::now(),
+                accepted_at_millis: crate::studio::unix_seconds().saturating_mul(1000),
+                bytes,
+                mutation,
+            });
+            progress.admitted = ticket;
+            if let Some(key) = key {
+                progress.agents.entry(key).or_default().admitted = ticket;
             }
-            false
+            (ticket, progress.invalidate_costs(wake_session.as_deref()))
         };
-        self.wake_cost_sessions(cost_session);
-        queue.push_back(QueuedCallMutation {
-            ticket,
-            accepted_at: tokio::time::Instant::now(),
-            accepted_at_millis: crate::studio::unix_seconds().saturating_mul(1000),
-            bytes,
-            mutation,
-        });
         #[cfg(feature = "benchmarks")]
         self.observation.queue(queue.len(), queue.bytes);
         self.queue_changed();
         drop(queue);
+        self.wake_cost_sessions(wake_session.as_deref());
+        self.wake_observation_exhaustion(exhausted);
         if attributed || ticket.saturating_sub(1) <= *self.processed_ticket.borrow() {
             self.materials.send_modify(|_| {});
         }
@@ -486,12 +651,17 @@ impl CallsStore {
     }
 
     pub(crate) fn statistics_gap(&self) -> bool {
-        self.writer.statistics_gap.load(Ordering::Acquire)
+        self.writer.progress().gap
     }
 
     pub(crate) fn mark_statistics_gap(&self) {
-        self.writer.statistics_gap.store(true, Ordering::Release);
+        let exhausted = {
+            let mut progress = self.writer.progress();
+            let error = progress.last_error.clone();
+            progress.update_health(true, error)
+        };
         publish_status(&self.writer);
+        self.writer.wake_observation_exhaustion(exhausted);
     }
 
     pub(crate) async fn open(path: &Path) -> Result<Self> {
@@ -562,22 +732,19 @@ impl CallsStore {
             observation: log.observation.clone(),
             log: tokio::sync::Mutex::new(log),
             queue: Mutex::new(MutationQueue::default()),
-            agent_progress: Mutex::default(),
+            progress: Mutex::default(),
             in_flight_mutations: AtomicU64::new(0),
             work_notify: Notify::new(),
             retry_notify: Notify::new(),
-            admitted_ticket: AtomicU64::new(0),
             processed_ticket,
             materials: watch::channel(CallsMaterialProgress::default()).0,
             writer_health: watch::channel(()).0,
             queue_revision: watch::channel((0, 0)).0,
-            session_cost_signals: Mutex::default(),
+            session_cost_signals: pl_bus::Bus::new(),
             in_flight_bytes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             deleted_threads: Mutex::new(BTreeSet::new()),
             deleted_agents: Mutex::new(BTreeSet::new()),
-            statistics_gap: AtomicBool::new(false),
-            last_error: Mutex::new(None),
         });
         Ok(Self {
             writer,
@@ -778,21 +945,30 @@ impl CallsStore {
                 let affected_usage = cost_batch.agents.agents().cloned().collect::<Vec<_>>();
                 cost_batch.write(&tx, revision).await?;
                 tx.commit().await?;
-                writer.update_agent_commits(
-                    affected_usage
-                        .iter()
-                        .filter(|agent| !agent.agent_id.is_empty() && !agents.contains(agent)),
-                    u64::try_from(revision)?,
-                );
+                let touched_sessions: BTreeSet<_> = changed_sessions
+                    .iter()
+                    .map(String::as_str)
+                    .chain(agents.iter().map(|agent| agent.session_id.as_str()))
+                    .collect();
+                let exhausted = {
+                    let mut progress = writer.progress();
+                    progress.update_agent_commits(
+                        affected_usage
+                            .iter()
+                            .filter(|agent| !agent.agent_id.is_empty() && !agents.contains(agent)),
+                        u64::try_from(revision)?,
+                    );
+                    for agent in &agents {
+                        progress.agents.remove(agent);
+                    }
+                    progress.invalidate_costs(touched_sessions.iter().copied())
+                };
+                writer.wake_observation_exhaustion(exhausted);
+                writer.wake_cost_sessions(touched_sessions);
                 if !changed_sessions.is_empty() {
-                    writer.wake_cost_sessions(changed_sessions.iter().map(String::as_str));
                     writer
                         .materials
                         .send_modify(|progress| progress.versions.costs += 1);
-                }
-                let mut progress = writer.agent_progress();
-                for agent in &agents {
-                    progress.remove(agent);
                 }
                 Ok::<_, anyhow::Error>(())
             }
@@ -928,16 +1104,12 @@ impl CallsStore {
 
     /// 当前已受理的最高统计 ticket，供持久化进度观测。
     pub(crate) fn admitted_ticket(&self) -> u64 {
-        self.writer.admitted_ticket.load(Ordering::Acquire)
+        self.writer.progress().admitted
     }
 
     /// 最近一次调用写入错误（瞬时重试与显式拒绝都会记录，直到一次成功写入清除）。
     pub(crate) fn last_error(&self) -> Option<String> {
-        self.writer
-            .last_error
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
+        self.writer.progress().last_error.clone()
     }
 
     /// 当前已处理的最高 ticket；提交或显式拒绝均会推进，不证明成功物化。
@@ -962,20 +1134,55 @@ impl CallsStore {
         &self,
         session_id: &pl_protocol::SessionId,
     ) -> SessionCostSignal {
-        let (receiver, registration) = self
+        // Register the wake before reading progress. Commit and read validation
+        // still use the original progress lock and its generations.
+        let receiver = self
             .writer
-            .session_cost_signals()
-            .subscribe(session_id.to_string());
+            .session_cost_signals
+            .subscribe(SESSION_COSTS.at(session_id.to_string()))
+            .expect("calls writer owns the signal bus");
+        let (active, exhausted) = {
+            let mut progress = self.writer.progress();
+            let was_exhausted = progress.observation_exhausted;
+            let active = if was_exhausted {
+                false
+            } else if let Some(entry) = progress.active_costs.get_mut(session_id.as_str()) {
+                if let Some(users) = entry.users.checked_add(1) {
+                    entry.users = users;
+                    true
+                } else {
+                    false
+                }
+            } else if let Some(generation) = progress.allocate_observation_generation() {
+                progress.active_costs.insert(
+                    session_id.to_string(),
+                    ActiveCostProgress {
+                        users: 1,
+                        generation,
+                    },
+                );
+                true
+            } else {
+                false
+            };
+            (active, !was_exhausted && progress.observation_exhausted)
+        };
+        self.writer.wake_observation_exhaustion(exhausted);
         SessionCostSignal {
-            receiver: Some(receiver),
-            writer: Arc::downgrade(&self.writer),
-            registration,
+            receiver,
+            progress: SessionCostProgressView(Arc::new(SessionCostProgressRegistration {
+                writer: Arc::downgrade(&self.writer),
+                session: session_id.clone(),
+                active,
+            })),
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn session_cost_registration_count(&self) -> usize {
-        self.writer.session_cost_signals().len()
+    pub(crate) fn has_session_cost_subscribers(&self, session_id: &pl_protocol::SessionId) -> bool {
+        self.writer
+            .session_cost_signals
+            .has_subscribers(&SESSION_COSTS.at(session_id.to_string()))
     }
 
     pub(crate) fn session_costs_pending(
@@ -984,10 +1191,8 @@ impl CallsStore {
         processed: u64,
     ) -> bool {
         self.writer
-            .agent_progress()
-            .range(CallAgentKey::unbound(session_id.as_str())..)
-            .take_while(|(key, _)| key.session_id == session_id.as_str())
-            .any(|(_, progress)| progress.admitted > processed)
+            .progress()
+            .pending(session_id.as_str(), processed)
     }
 
     /// Best-effort call statistics. Full task identities and deliveries belong to history.sqlite.
@@ -1074,7 +1279,8 @@ impl CallsStore {
 
     pub(crate) fn agent_progress(&self, agent: &CallAgentKey) -> CallAgentProgress {
         self.writer
-            .agent_progress()
+            .progress()
+            .agents
             .get(agent)
             .copied()
             .unwrap_or_default()
@@ -1089,8 +1295,12 @@ impl CallsStore {
         mappings: &[ThreadAgentMapping],
     ) -> Result<usize> {
         let backfill = identity::backfill(&self.writer.db, mappings).await?;
-        self.writer
-            .update_agent_commits(&backfill.agents, backfill.revision);
+        let exhausted = {
+            let mut progress = self.writer.progress();
+            progress.update_agent_commits(&backfill.agents, backfill.revision);
+            progress.invalidate_costs(backfill.sessions.iter().map(String::as_str))
+        };
+        self.writer.wake_observation_exhaustion(exhausted);
         self.writer
             .wake_cost_sessions(backfill.sessions.iter().map(String::as_str));
         if !backfill.sessions.is_empty() {

@@ -4,6 +4,8 @@
 //! 进程、登录或 IO。受理复用 [`crate::config::ConfigRuntime`] 的 Settings command 序列化边界，
 //! 因此"canonical 提交 → 身份撤代 → 本次准入"是同一个不可分割的序列，不会有提交插在中间。
 
+use crate::studio::runtime::latest_observation::LatestObservation;
+use pl_lifecycle::CancellationToken;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,7 +22,7 @@ use super::registry::{
     AcceptedAction, AcceptedIntent, AcpAccountInner, ConnectionIdentity, Operation,
 };
 use crate::config::{AcpDefinitionsSnapshot, ConfigRuntime, SettingsCommitObserver};
-use crate::studio::{ProductEventBus, StudioStore};
+use crate::studio::StudioStore;
 use pl_remote_helper::Executor;
 
 /// 认证 owner 本体；`Clone` 只克隆共享句柄，不复制事实。
@@ -36,17 +38,32 @@ pub(crate) struct AcpAccountRuntime {
 pub(crate) type AcpAccountAcceptance = super::super::acp_ops::TopicAcceptance<AcpAuthSnapshot>;
 
 impl AcpAccountRuntime {
+    pub(crate) fn observe_acp_auth(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::AcpAuthSnapshot> {
+        let signal = self.subscribe_state();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| std::future::ready(Ok(Some(owner.read_state()))),
+            |value| value.revision,
+        )
+    }
+
     pub(crate) fn new(
         store: StudioStore,
         config: ConfigRuntime,
-        events: ProductEventBus,
         source: Executor,
         mcp_source: crate::host_mcp_assets::HostMcpSource,
     ) -> Self {
         Self {
-            inner: Arc::new(AcpAccountInner::new(
-                store, config, events, source, mcp_source,
-            )),
+            inner: Arc::new(AcpAccountInner::new(store, config, source, mcp_source)),
         }
     }
 
@@ -62,6 +79,10 @@ impl AcpAccountRuntime {
     }
 
     /// 当前 canonical 认证快照；纯读取，不启动程序、不检查凭据。
+    pub(crate) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+        self.inner.updates.subscribe()
+    }
+
     pub(crate) fn read_state(&self) -> AcpAuthSnapshot {
         self.inner.lock().snapshot()
     }
@@ -173,7 +194,7 @@ impl AcpAccountRuntime {
         revision: u64,
         observation_id: uuid::Uuid,
     ) {
-        let result = {
+        {
             let mut registry = self.inner.lock();
             let Some(slot) = registry
                 .slots
@@ -192,9 +213,8 @@ impl AcpAccountRuntime {
             }
             slot.configuration_stale = true;
             registry.bump();
-            registry.snapshot()
-        };
-        self.inner.emit(result);
+        }
+        self.inner.notify();
         let Ok(definition) = self
             .inner
             .config
@@ -215,7 +235,10 @@ impl AcpAccountRuntime {
     }
 
     /// 受理一次认证操作；命令立即返回受理身份，不等待人工登录或进程退出。
-    pub(crate) fn start(&self, request: StartAcpAuthRequest) -> Result<AcpAccountAcceptance> {
+    pub(in crate::studio::runtime) fn start(
+        &self,
+        request: StartAcpAuthRequest,
+    ) -> Result<AcpAccountAcceptance> {
         ensure_operation_id(&request.operation_id)?;
         let inner = Arc::clone(&self.inner);
         let requested = request.clone();
@@ -231,7 +254,10 @@ impl AcpAccountRuntime {
     ///
     /// 已进入收束阶段（`Closing`）的操作不再接受取消：此时协议结果已确定，只等资源停止，UI 也
     /// 不再提供取消入口。
-    pub(crate) fn cancel(&self, request: CancelAcpAuthRequest) -> Result<AcpAccountAcceptance> {
+    pub(in crate::studio::runtime) fn cancel(
+        &self,
+        request: CancelAcpAuthRequest,
+    ) -> Result<AcpAccountAcceptance> {
         ensure_operation_id(&request.operation_id)?;
         ensure_operation_id(&request.target_operation_id)?;
         let mut registry = self.inner.lock();
@@ -318,7 +344,7 @@ impl AcpAccountRuntime {
         drop(registry);
         // 先发布取消中，再发信号：收尾与终态仍由 operation supervisor 在资源停止后发布。
         cancel.cancel();
-        self.inner.emit(snapshot.clone());
+        self.inner.notify();
         Ok(AcpAccountAcceptance {
             snapshot,
             changed: true,
@@ -329,7 +355,7 @@ impl AcpAccountRuntime {
     ///
     /// 封闭发生在同一 owner 锁内、先于任何取消与 join 快照，因此不会有新 worker 在此期间登记。
     pub(crate) fn signal_cancel(&self) {
-        let (operations, snapshot) = {
+        let (operations, changed) = {
             let mut registry = self.inner.lock();
             let changed = !registry.closed;
             registry.closed = true;
@@ -351,14 +377,13 @@ impl AcpAccountRuntime {
                 .values()
                 .filter_map(|slot| slot.operation.clone())
                 .collect::<Vec<_>>();
-            let snapshot = changed.then(|| {
+            if changed {
                 registry.bump();
-                registry.snapshot()
-            });
-            (operations, snapshot)
+            }
+            (operations, changed)
         };
-        if let Some(snapshot) = snapshot {
-            self.inner.emit(snapshot);
+        if changed {
+            self.inner.notify();
         }
         for connection in self.connections() {
             connection.signal_cancel();
@@ -751,7 +776,7 @@ impl AcpAccountInner {
         // 在持有 registry 锁时记录 join 出口：并发关闭不会看到“有操作但没有句柄”的中间态。
         operation.join.install(task);
         drop(registry);
-        inner.emit(snapshot.clone());
+        inner.notify();
         Ok(AcpAccountAcceptance {
             snapshot,
             changed: true,

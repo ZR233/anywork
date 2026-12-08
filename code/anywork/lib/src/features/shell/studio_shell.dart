@@ -9,7 +9,7 @@ import '../../presentation/providers/session_costs_store.dart';
 import 'dart:async';
 
 import 'package:anywork_client/studio_client.dart'
-    show AnyworkClient, DomainSyncPhase, PlanRuntimeView, SessionCostsTopic;
+    show AnyworkClient, DomainSyncPhase, DomainSyncStatus, PlanRuntimeView;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/services.dart';
@@ -324,9 +324,7 @@ class _StudioShellState extends ConsumerState<StudioShell> {
                                     ),
                                     onPressed: () => ref
                                         .read(anyworkClientProvider)
-                                        .retryResource(
-                                          const ProjectDirectoryTopic(),
-                                        ),
+                                        .retryResource<ProjectDirectoryState>(),
                                     child: Text(context.l10n.runtimeFatalRetry),
                                   ),
                                 ],

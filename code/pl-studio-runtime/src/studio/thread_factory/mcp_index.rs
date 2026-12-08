@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::mcp::ThreadMcpOwner;
 
+pl_bus::channel_family!(THREAD_MCP: String => (), Signal);
+
 /// Observation watermark of one logical Thread across physical owner replacement.
 ///
 /// The MCP runtime generation describes one connection table's lifetime and never changes here.
@@ -20,6 +22,7 @@ use super::mcp::ThreadMcpOwner;
 /// baseline a cold read reports and the value every published snapshot carries.
 pub(crate) struct ThreadMcpObservation {
     issued: AtomicU64,
+    updates: pl_bus::Bus,
     /// Exactly one physical incarnation may publish the next revision.
     current: Mutex<Option<Incarnation>>,
 }
@@ -30,11 +33,16 @@ struct Incarnation {
 }
 
 impl ThreadMcpObservation {
-    pub(super) fn new() -> Arc<Self> {
+    pub(super) fn new(updates: pl_bus::Bus) -> Arc<Self> {
         Arc::new(Self {
             issued: AtomicU64::new(0),
+            updates,
             current: Mutex::new(None),
         })
+    }
+
+    pub(super) fn notify(&self, thread_id: &str) {
+        let _ = self.updates.notify(THREAD_MCP.at(thread_id.to_owned()));
     }
 
     /// Installs the physical owner that may publish from now on.
@@ -148,6 +156,7 @@ impl ThreadMcpSlot {
 #[derive(Default)]
 pub(crate) struct ThreadMcpIndex {
     state: Mutex<IndexState>,
+    updates: pl_bus::Bus,
 }
 
 #[derive(Default)]
@@ -157,10 +166,10 @@ struct IndexState {
 }
 
 impl IndexState {
-    fn observation(&mut self, thread_id: &str) -> Arc<ThreadMcpObservation> {
+    fn observation(&mut self, thread_id: &str, updates: &pl_bus::Bus) -> Arc<ThreadMcpObservation> {
         self.observations
             .entry(thread_id.to_owned())
-            .or_insert_with(ThreadMcpObservation::new)
+            .or_insert_with(|| ThreadMcpObservation::new(updates.clone()))
             .clone()
     }
 }
@@ -172,7 +181,13 @@ impl ThreadMcpIndex {
 
     /// Revision lineage of one logical Thread, created on first use.
     pub(crate) fn observation(&self, thread_id: &str) -> Arc<ThreadMcpObservation> {
-        self.lock().observation(thread_id)
+        self.lock().observation(thread_id, &self.updates)
+    }
+
+    pub(super) fn subscribe(&self, thread_id: String) -> pl_bus::Subscription<(), pl_bus::Signal> {
+        self.updates
+            .subscribe(THREAD_MCP.at(thread_id))
+            .expect("MCP index does not explicitly close its bus")
     }
 
     /// Atomically resolves the Thread's current owner and its observation watermark.
@@ -200,7 +215,7 @@ impl ThreadMcpIndex {
         state
             .owners
             .insert(owner.thread_id.clone(), Arc::downgrade(owner));
-        let observation = state.observation(&owner.thread_id);
+        let observation = state.observation(&owner.thread_id, &self.updates);
         // Lock order is index -> observation; `ThreadMcpObservation` never reaches back here.
         observation.bind(owner);
     }
@@ -228,7 +243,7 @@ impl ThreadMcpIndex {
             if published {
                 state.owners.remove(&owner.thread_id);
             }
-            state.observation(&owner.thread_id)
+            state.observation(&owner.thread_id, &self.updates)
         };
         // Released outside the index lock: detaching never contends with a baseline read.
         observation.release(owner.incarnation());

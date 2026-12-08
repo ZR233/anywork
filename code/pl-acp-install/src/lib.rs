@@ -31,10 +31,6 @@ pub use source::{
 pub trait AcpInstallHost: Send + Sync {
     fn home(&self) -> PathBuf;
     fn acp_servers_root(&self) -> PathBuf;
-    fn publish_install_state(
-        &self,
-        snapshot: &mut dyn FnMut() -> pl_studio_protocol::AcpInstallSnapshot,
-    );
     fn installation_ready(&self, provider: pl_studio_protocol::AcpProvider, version: &str);
 }
 

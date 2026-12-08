@@ -739,7 +739,7 @@ impl StudioRuntime {
     fn published_draft_start(&self, thread_id: &ThreadId) -> Result<Option<DraftStart>> {
         let Some((session, _)) = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(thread_id.as_str())
         else {
             return Ok(None);
@@ -880,7 +880,7 @@ impl StudioRuntime {
             }
             let (session, agent) = self
                 .agent_facility
-                .product_events
+                .directory_state
                 .directory_facts(journal.root.identity.thread_id.as_str())?;
             if session.session_id != journal.root.identity.session_id.as_str()
                 || agent.agent_id != journal.root.identity.agent_id.as_str()
@@ -901,7 +901,7 @@ impl StudioRuntime {
         {
             let thread_id = journal.root.identity.thread_id.to_string();
             let _admission = self.thread_lifecycle_admission().await?;
-            let events = &self.agent_facility.product_events;
+            let events = &self.agent_facility.directory_state;
             if let Some((current, agent)) = events.directory_facts(&thread_id) {
                 ensure!(
                     current.session_id == session.session_id
@@ -966,7 +966,7 @@ impl StudioRuntime {
         let thread_id = journal.root.identity.thread_id.as_str();
         let Some((session, agent)) = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(thread_id)
         else {
             return Ok(journal.state);
@@ -1082,7 +1082,7 @@ impl StudioRuntime {
     ) -> Result<Option<DraftStartState>> {
         let Some((session, agent)) = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(identity.thread_id.as_str())
         else {
             return Ok(None);

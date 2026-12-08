@@ -9,10 +9,12 @@ import 'delegation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 
+import 'response.dart';
+import 'runtime.dart';
 import 'thread_stream.dart';
 part 'session_directory.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
 enum BridgeAcpDirectoryActivity { running, waitingInteraction, cancelling }
 
@@ -66,6 +68,79 @@ sealed class BridgeAgentBinding with _$BridgeAgentBinding {
       BridgeAgentBinding_Acp;
 }
 
+class BridgeChildInteractionsData {
+  final List<BridgeChildInteractionSummary> items;
+
+  const BridgeChildInteractionsData({required this.items});
+
+  @override
+  int get hashCode => items.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeChildInteractionsData &&
+          runtimeType == other.runtimeType &&
+          items == other.items;
+}
+
+@freezed
+sealed class BridgeChildInteractionsResource
+    with _$BridgeChildInteractionsResource {
+  const BridgeChildInteractionsResource._();
+
+  const factory BridgeChildInteractionsResource.uninitialized(
+    BridgeUninitializedResource field0,
+  ) = BridgeChildInteractionsResource_Uninitialized;
+  const factory BridgeChildInteractionsResource.loading(
+    BridgeLoadingResource field0,
+  ) = BridgeChildInteractionsResource_Loading;
+  const factory BridgeChildInteractionsResource.ready({
+    required BridgeReadyResource resource,
+    required BridgeChildInteractionsData value,
+  }) = BridgeChildInteractionsResource_Ready;
+  const factory BridgeChildInteractionsResource.refreshing({
+    required BridgeRefreshingResource resource,
+    required BridgeChildInteractionsData value,
+  }) = BridgeChildInteractionsResource_Refreshing;
+  const factory BridgeChildInteractionsResource.stale({
+    required BridgeStaleResource resource,
+    required BridgeChildInteractionsData value,
+  }) = BridgeChildInteractionsResource_Stale;
+  const factory BridgeChildInteractionsResource.degraded({
+    required BridgeDegradedResource resource,
+    required BridgeChildInteractionsData value,
+  }) = BridgeChildInteractionsResource_Degraded;
+  const factory BridgeChildInteractionsResource.failed(
+    BridgeFailedResource field0,
+  ) = BridgeChildInteractionsResource_Failed;
+  const factory BridgeChildInteractionsResource.stopped(
+    BridgeStoppedResource field0,
+  ) = BridgeChildInteractionsResource_Stopped;
+}
+
+/// One host's pending-child resource; absent values are not committed empty collections.
+class BridgeChildInteractionsState {
+  final String hostThreadId;
+  final BridgeChildInteractionsResource state;
+
+  const BridgeChildInteractionsState({
+    required this.hostThreadId,
+    required this.state,
+  });
+
+  @override
+  int get hashCode => hostThreadId.hashCode ^ state.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeChildInteractionsState &&
+          runtimeType == other.runtimeType &&
+          hostThreadId == other.hostThreadId &&
+          state == other.state;
+}
+
 /// Native 后端的配置镜像；目录 owner 决定其投影内容，桥只保留字段。
 class BridgeNativeAgentConfig {
   final BridgeNewThreadModelRoute? route;
@@ -83,6 +158,27 @@ class BridgeNativeAgentConfig {
           runtimeType == other.runtimeType &&
           route == other.route &&
           systemInstructions == other.systemInstructions;
+}
+
+class BridgeSessionAgentsState {
+  final String sessionId;
+  final BridgeAgentDirectoryState directory;
+
+  const BridgeSessionAgentsState({
+    required this.sessionId,
+    required this.directory,
+  });
+
+  @override
+  int get hashCode => sessionId.hashCode ^ directory.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeSessionAgentsState &&
+          runtimeType == other.runtimeType &&
+          sessionId == other.sessionId &&
+          directory == other.directory;
 }
 
 /// 会话目录行的 FRB 镜像（目录 owner 提交切面的轻量行投影）。

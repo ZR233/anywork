@@ -23,7 +23,7 @@ pub mod prelude {
     pub use super::{
         activity::*, agent::*, agent_info::*, agent_profile::*, budget::*, context_section::*,
         conversation::*, current::*, delegation::*, event::*, interaction::*, lsp_server_state::*,
-        mcp::*, observed_state::*, product_topic::*, runtime::*, session::*, shutdown_progress::*,
+        mcp::*, observed_state::*, runtime::*, session::*, shutdown_progress::*,
         shutdown_report::*, studio::*, thread::*, thread_item::*, turn::*, turn_failure::*,
         usage_diagnostics::*,
     };
@@ -48,7 +48,6 @@ mod interaction;
 mod lsp_server_state;
 mod mcp;
 mod observed_state;
-mod product_topic;
 mod runtime;
 mod session;
 mod shutdown_progress;

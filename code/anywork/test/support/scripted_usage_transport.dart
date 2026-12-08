@@ -1,3 +1,5 @@
+import 'package:anywork_client/observation_composition.dart';
+
 import 'dart:async';
 
 import 'package:anywork_client/accounts.dart';
@@ -6,7 +8,6 @@ import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/studio_client.dart';
 
 import 'unused_account_ports.dart';
-import 'test_app_lifecycle.dart';
 import 'test_resource_owners.dart';
 
 AccountSummary usageAccount(String id, {String? name, int? query = 1}) =>
@@ -38,7 +39,7 @@ final class ScriptedUsageCall {
 /// Scripted backend facts only: it publishes Querying before the provider wait.
 /// The real SDK owns observation, deduplication, stale rejection and diagnostics.
 final class ScriptedUsageTransport extends UnusedAccountPorts
-    implements StudioTransport {
+    implements StudioTransport, ObservationTransport {
   final List<ScriptedUsageCall> calls = [];
   final Map<(String, int), Completer<ScriptedUsageCall>> _entered = {};
   final Map<AccountObservationTarget, Set<_UsageFeed>> _feeds = {};
@@ -235,10 +236,10 @@ final class ScriptedUsageTransport extends UnusedAccountPorts
   });
 
   @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
+  Future<ObservationSource> open(
+    ObservationRequest<Object?> topic, {
     required ClientResourceId resourceId,
-  }) => ownTestProductTopic(contentScope, resourceId, const Stream.empty());
+  }) => ownTestObservation(contentScope, resourceId, const Stream.empty());
 }
 
 final class _UsageFeed implements AccountDomainObservation {

@@ -618,16 +618,34 @@ async fn updater_imports_installation_failure_before_bootstrap_and_keeps_it_thro
     )
     .await
     .unwrap();
+    let observation = owner.observe_updater(
+        "runtime-epoch",
+        pl_lifecycle::CancellationToken::new(),
+        pl_lifecycle::CancellationToken::new(),
+    );
+    let initial = observation.next().await.unwrap().unwrap();
+    assert_eq!(initial.stamp.revision, 0);
+    assert_eq!(initial.stamp.revision, initial.value.revision());
+    assert!(initial.value.installation_error.is_none());
+    let mut updates = owner.subscribe();
     owner
         .record_installation_failure("PackageKit installation failed".into())
         .await
         .unwrap();
     let baseline = owner.read().await;
-    assert_eq!(baseline.revision(), 0);
+    assert_eq!(baseline.revision(), 1);
+    assert!(updates.has_changed().unwrap());
+    assert_eq!(*updates.borrow_and_update(), baseline.revision());
     assert_eq!(
         baseline.installation_error.as_ref().unwrap().message,
         "PackageKit installation failed"
     );
+    let imported = observation.next().await.unwrap().unwrap();
+    assert_eq!(imported.stamp.owner_epoch, "runtime-epoch");
+    assert_eq!(imported.stamp.revision, baseline.revision());
+    assert_eq!(imported.value, baseline);
+    observation.close().await.unwrap();
+    // Closing this reader must not stop the business Owner's next round.
     owner
         .check_cancellable(&StudioUpdateCancellation::new())
         .await
@@ -645,4 +663,42 @@ async fn updater_imports_installation_failure_before_bootstrap_and_keeps_it_thro
             .await
             .is_err()
     );
+    assert_eq!(owner.read().await, checked);
+}
+
+#[tokio::test]
+async fn repeated_startup_receipts_only_publish_when_the_public_error_changes() {
+    let (_temp, owner, _io) = fixture(vec![], vec![]).await.unwrap();
+    let mut updates = owner.subscribe();
+    owner
+        .record_installation_failure("first receipt".into())
+        .await
+        .unwrap();
+    let first = owner.read().await;
+    assert_eq!(first.revision(), 1);
+    assert_eq!(*updates.borrow_and_update(), 1);
+
+    owner
+        .record_installation_failure("first receipt".into())
+        .await
+        .unwrap();
+    assert_eq!(owner.read().await, first);
+    assert!(!updates.has_changed().unwrap());
+
+    owner
+        .record_installation_failure("replacement receipt".into())
+        .await
+        .unwrap();
+    let replacement = owner.read().await;
+    assert!(matches!(
+        replacement.activity,
+        StudioUpdateActivity::Idle(_)
+    ));
+    assert_eq!(replacement.revision(), 2);
+    assert_eq!(
+        replacement.installation_error.as_ref().unwrap().message,
+        "replacement receipt"
+    );
+    assert!(updates.has_changed().unwrap());
+    assert_eq!(*updates.borrow_and_update(), replacement.revision());
 }

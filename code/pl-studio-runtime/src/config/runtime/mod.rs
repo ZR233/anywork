@@ -9,6 +9,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+use crate::studio::runtime::AcpAccountRuntime;
+use crate::studio::runtime::latest_observation::{EitherSignal, LatestObservation};
+use crate::studio::runtime::settings_api::read_settings_config_state;
 use crate::studio::unix_seconds;
 use crate::{PureError, Result};
 
@@ -45,6 +48,7 @@ pub struct ConfigRuntime {
     mcp_catalog: McpCatalogResource,
     /// 配置 owner 独占的 Mode 注册表；StudioRuntime 只持有同一 manager 的克隆。
     modes: ThreadModeManager,
+    mode_updates: Arc<watch::Sender<()>>,
     /// 文件定义的完整编辑文档；查询只读该缓存，不扫描目录。
     mode_documents: Arc<RwLock<BTreeMap<ThreadModeId, ThreadModeDocument>>>,
 }
@@ -431,6 +435,7 @@ impl ConfigRuntime {
             acp,
             mcp_catalog,
             modes,
+            mode_updates: Arc::new(watch::Sender::new(())),
             mode_documents: Arc::new(RwLock::new(mode_documents)),
         })
     }
@@ -594,6 +599,39 @@ impl ConfigRuntime {
             .map_err(|_| config_runtime_poisoned())?;
         let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
         Ok(read(&state))
+    }
+
+    /// Settings and ACP are read within the command cut, using the existing redacted projection.
+    pub(crate) fn observe_settings_config(
+        &self,
+        acp: AcpAccountRuntime,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::StudioSettingsConfigStateSnapshot> {
+        let signal = EitherSignal(self.subscribe_settings(), acp.subscribe_state());
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |last| {
+                std::future::ready(
+                    owner
+                        .with_consistent_snapshot(|settings, _| {
+                            if last == Some(settings.revision) {
+                                return Ok(None);
+                            }
+                            read_settings_config_state(&acp, settings).map(Some)
+                        })
+                        .map_err(anyhow::Error::from)
+                        .and_then(|value| value)
+                        .map_err(crate::studio_error_from_anyhow),
+                )
+            },
+            |value| value.state.revision(),
+        )
     }
 
     pub(crate) fn subscribe_settings(&self) -> watch::Receiver<u64> {

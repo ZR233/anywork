@@ -20,7 +20,7 @@ async fn standalone_prepare_is_concurrent_idempotent_and_rejects_project_operati
     assert_eq!(
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await,
         vec![project.clone()]
@@ -60,7 +60,7 @@ async fn standalone_prepare_is_concurrent_idempotent_and_rejects_project_operati
     assert_eq!(
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await,
         vec![project]
@@ -85,7 +85,7 @@ async fn standalone_prepare_failure_does_not_publish_or_convert_user_project() -
     assert!(
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .is_empty()
@@ -102,7 +102,7 @@ async fn standalone_prepare_failure_does_not_publish_or_convert_user_project() -
     assert_eq!(
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await,
         vec![project]
@@ -139,11 +139,11 @@ async fn canonical_standalone_without_snapshot_is_republished_before_thread_crea
     assert!(
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .is_empty(),
-        "fixture must model cancellation before ProductEventBus publication"
+        "fixture must model cancellation before StudioDirectoryState publication"
     );
     let before_entry = runtime
         .store
@@ -160,7 +160,7 @@ async fn canonical_standalone_without_snapshot_is_republished_before_thread_crea
     assert_eq!(
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await,
         vec![project.clone()]
@@ -354,7 +354,7 @@ async fn standalone_start_directory_creation_failure_is_not_published() -> Resul
     );
     let directory = runtime
         .agent_facility
-        .product_events
+        .directory_state
         .read_thread_directory()
         .await?;
     assert!(

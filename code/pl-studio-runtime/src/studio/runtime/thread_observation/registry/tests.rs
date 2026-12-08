@@ -333,7 +333,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
         let session = runtime.require_session(&root.id)?;
         let (caller, _, _) = runtime
             .agent_facility
-            .product_events
+            .directory_state
             .agent_execution_identity(&root.id)
             .context("parent execution identity")?;
         let profiles = runtime.config_runtime.agent_profiles_snapshot()?;
@@ -368,7 +368,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
         );
         let child = runtime
             .agent_facility
-            .product_events
+            .directory_state
             .member_identity(
                 &caller.session_id,
                 &crate::AgentId::new(spawned.receipt.agent_id)?,
@@ -425,6 +425,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
 #[tokio::test]
 #[ignore = "scale test; run via rust-scale-checks"]
 async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -> Result<()> {
+    use crate::studio::records::row_projection;
     use crate::studio::storage::calls::{CallAgentKey, CallIdentity, native_call_fixture};
     use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
     use any_agent::thread::ApiCallEventSink;
@@ -443,8 +444,9 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
             let project = runtime.open_project(&workspace).await?;
             let other_project = runtime.open_project(&unrelated).await?;
             let mut seed = DirectoryDelta::default();
+            let mut cold_rows = Vec::with_capacity(history - 1);
             for index in 0..history {
-                let (mut entry, _, _) = DirectoryDelta::register_session(SessionDirectoryUpsert {
+                let (mut entry, session, agent) = DirectoryDelta::register_session(SessionDirectoryUpsert {
                     session_id: format!("cold-{index}"),
                     workspace_id: &other_project.id,
                     title: "Cold observation fixture",
@@ -453,8 +455,14 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                     workspace_path: unrelated.to_string_lossy().into_owned(),
                     role: crate::config::ROOT_AGENT_ROUTE_KEY,
                 });
-                seed.session_upserts.append(&mut entry.session_upserts);
-                seed.agent_upserts.append(&mut entry.agent_upserts);
+                if index == 0 {
+                    // The cold feed below opens this session's real history and manifest.
+                    runtime.agent_facility.directory_state.commit_directory(entry).await?;
+                } else {
+                    cold_rows.push(row_projection(&session, &agent));
+                    seed.session_upserts.append(&mut entry.session_upserts);
+                    seed.agent_upserts.append(&mut entry.agent_upserts);
+                }
             }
             let identity = crate::AgentThreadIdentity {
                 session_id: pl_protocol::SessionId::new("ledger-session")?,
@@ -475,7 +483,7 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                 identity.clone(),
                 crate::studio::unix_seconds(),
             )?;
-            runtime.agent_facility.product_events.commit_directory(entry).await?;
+            runtime.agent_facility.directory_state.commit_directory(entry).await?;
 
             let target = identity.thread_id.as_str();
             let mut pins = vec![runtime.residency.pin_many([target.to_owned()])];
@@ -499,9 +507,11 @@ async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -
                 .await??;
                 host.flush().await?;
             }
-            // Seed cold rows after the fixture's owners have bound their workspace. The measured
-            // commit still sees the full directory; fixture creation need not repeat that work.
-            runtime.agent_facility.product_events.commit_directory(seed).await?;
+            // Unopened cold sessions need their catalog records and indexed rows, not
+            // thousands of physical manifests. Keep them Native so the measured owner
+            // update still sees the full historical directory at each scale.
+            runtime.store.catalog().apply_delta(seed).await?;
+            runtime.agent_facility.directory_state.apply_thread_delta(cold_rows, vec![]).await?;
             runtime.thread_observations.synchronize(None).await?;
             let feed = runtime.open_conversation_feed(target, 8).await?;
             let expected_owner_revision = owner.snapshot_shared().observation_revision;
@@ -842,18 +852,24 @@ async fn closing_delivery_ends_an_initialization_wait() -> Result<()> {
 #[tokio::test]
 async fn closing_thread_with_synchronized_live_observation_closes_bus_and_finishes_cleanly()
 -> Result<()> {
+    let stage = std::cell::Cell::new("configure fixture");
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         let temporary = tempfile::tempdir()?;
         let home = temporary.path().join("home");
         let _endpoint = configure(&home).await?;
         let workspace = temporary.path().join("workspace");
         tokio::fs::create_dir_all(&workspace).await?;
+        stage.set("initialize runtime");
         let runtime = StudioRuntime::initialize(options(&home)).await?;
+        stage.set("open project");
         let project = runtime.open_project(&workspace).await?;
+        stage.set("create thread");
         let thread = runtime
             .create_thread(&project.id, "close synchronized observer")
             .await?;
+        stage.set("ensure thread owner");
         let _owner = runtime.ensure_thread_owner(&thread.id).await?;
+        stage.set("synchronize observation");
         runtime.synchronize_thread_observation(&thread.id).await?;
         let observation = runtime
             .thread_observations
@@ -869,6 +885,7 @@ async fn closing_thread_with_synchronized_live_observation_closes_bus_and_finish
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_some()
         );
+        stage.set("close session");
         runtime
             .require_session(&thread.id)?
             .close(&thread.id)
@@ -882,8 +899,10 @@ async fn closing_thread_with_synchronized_live_observation_closes_bus_and_finish
                 .is_none(),
             "draining observation during close must clear and close WorkerState.bus"
         );
+        stage.set("shutdown runtime");
         runtime.shutdown_runtime().await?;
         Ok::<_, anyhow::Error>(())
     })
-    .await?
+    .await
+    .map_err(|elapsed| anyhow::Error::new(elapsed).context(stage.get()))?
 }

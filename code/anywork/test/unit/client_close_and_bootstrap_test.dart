@@ -67,7 +67,7 @@ void main() {
       reason: report.unresolved.map((resource) => resource.owner).join(', '),
     );
     expect(uncaught, isEmpty);
-    expect(client.applicationTopics, isEmpty);
+    expect(client.observations.demandCount<ProjectDirectoryState>(), 0);
     expect(client.settings.state.configLoaded, isFalse);
     expect(transport.bootstrapCalls, 0);
     expect(
@@ -133,7 +133,7 @@ void main() {
       expect(graph.accounts.state.value.templates.revision, isNotEmpty);
       expect(transport.bootstrapCalls, 1);
       expect(transport.catalogCalls, 2);
-      expect(client.applicationTopics, isNotEmpty);
+      expect(client.observations.demandCount<ProjectDirectoryState>(), 1);
       expect((await client.close(budget: testCloseBudget())).complete, isTrue);
     },
   );
@@ -165,7 +165,7 @@ void main() {
       expect(() => client.drafts.composer('late'), throwsStateError);
       transport.release.complete();
       await boot;
-      expect(client.applicationTopics, isEmpty);
+      expect(client.observations.demandCount<ProjectDirectoryState>(), 0);
       expect(client.settings.state.configLoaded, isFalse);
       expect(
         (await client.retryCleanup(budget: testCloseBudget())).complete,

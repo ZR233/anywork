@@ -42,6 +42,11 @@ impl AcpInstallRuntime {
         }
     }
 
+    /// 订阅 canonical 安装状态的变化信号。
+    pub fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+        self.inner.updates.subscribe()
+    }
+
     /// 当前 canonical 安装快照；纯读取，不联网、不扫描、不启动。
     pub fn read_state(&self) -> AcpInstallSnapshot {
         self.inner.lock().snapshot()
@@ -141,7 +146,7 @@ impl AcpInstallRuntime {
         // 在持有 registry 锁时记录 join 出口：并发关闭不会看到"有操作但没有句柄"的中间态。
         operation.join.install(task);
         drop(registry);
-        inner.emit(snapshot.clone());
+        inner.notify();
         Ok(AcpInstallAcceptance {
             snapshot,
             changed: true,
@@ -234,7 +239,7 @@ impl AcpInstallRuntime {
         drop(registry);
         // 先发布取消中，再发信号：收尾与终态仍由 supervisor 在资源收束后发布。
         cancel.cancel();
-        self.inner.emit(snapshot.clone());
+        self.inner.notify();
         Ok(AcpInstallAcceptance {
             snapshot,
             changed: true,
@@ -272,8 +277,8 @@ impl AcpInstallRuntime {
                 transport,
             )
         };
-        if let Some(snapshot) = snapshot {
-            self.inner.emit(snapshot);
+        if snapshot.is_some() {
+            self.inner.notify();
         }
     }
 
@@ -341,7 +346,7 @@ impl AcpInstallRuntime {
         let snapshot = emitted.unwrap_or_else(|| registry.snapshot());
         drop(registry);
         if changed {
-            self.inner.emit(snapshot.clone());
+            self.inner.notify();
         }
         Ok(AcpInstallAcceptance { snapshot, changed })
     }

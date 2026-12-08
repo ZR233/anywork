@@ -73,7 +73,7 @@ struct Owned {
 
 #[derive(Clone)]
 struct Association {
-    events: crate::studio::ProductEventBus,
+    events: crate::studio::StudioDirectoryState,
     session: crate::studio::records::SessionDirectoryRecord,
     agent: crate::studio::records::AgentDirectoryRecord,
     baseline: Option<(
@@ -406,7 +406,7 @@ impl AcpResources {
     /// protocol driver and content observer never await directory publication.
     pub(super) async fn start_title_projection(
         self: &Arc<Self>,
-        events: crate::studio::ProductEventBus,
+        events: crate::studio::StudioDirectoryState,
         thread_id: String,
         reference: AcpSessionReference,
         mut changes: watch::Receiver<Option<SessionTitleUpdate>>,
@@ -991,7 +991,7 @@ impl AcpResources {
 
     pub(super) async fn retain_association(
         &self,
-        events: crate::studio::ProductEventBus,
+        events: crate::studio::StudioDirectoryState,
         session: crate::studio::records::SessionDirectoryRecord,
         agent: crate::studio::records::AgentDirectoryRecord,
         baseline: Option<(

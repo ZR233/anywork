@@ -1,3 +1,4 @@
+use super::latest_observation::LatestObservation;
 use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,7 +15,6 @@ pub(crate) use pl_acp_install::{archive, paths, prepare};
 
 struct StudioAcpInstallHost {
     store: crate::studio::StudioStore,
-    events: crate::studio::ProductEventBus,
     accounts: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
 }
 
@@ -27,13 +27,6 @@ impl pl_acp_install::AcpInstallHost for StudioAcpInstallHost {
         self.store.acp_servers_root()
     }
 
-    fn publish_install_state(&self, snapshot: &mut dyn FnMut() -> crate::AcpInstallSnapshot) {
-        self.events
-            .emit_observed(&crate::StudioProductTopic::AcpInstall, || {
-                crate::StudioProductEventKind::AcpInstallStateChanged(Box::new(snapshot()))
-            });
-    }
-
     fn installation_ready(&self, provider: crate::AcpProvider, version: &str) {
         self.accounts.installation_ready(provider, version);
     }
@@ -43,17 +36,30 @@ impl pl_acp_install::AcpInstallHost for StudioAcpInstallHost {
 pub(crate) struct AcpInstallRuntime(pl_acp_install::AcpInstallRuntime);
 
 impl AcpInstallRuntime {
+    pub(crate) fn observe_acp_install(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::AcpInstallSnapshot> {
+        let signal = self.subscribe_state();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| std::future::ready(Ok(Some(owner.read_state()))),
+            |value| value.revision,
+        )
+    }
+
     pub(crate) fn new(
         store: crate::studio::StudioStore,
-        events: crate::studio::ProductEventBus,
         accounts: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
     ) -> Self {
         Self(pl_acp_install::AcpInstallRuntime::new(Arc::new(
-            StudioAcpInstallHost {
-                store,
-                events,
-                accounts,
-            },
+            StudioAcpInstallHost { store, accounts },
         )))
     }
 }

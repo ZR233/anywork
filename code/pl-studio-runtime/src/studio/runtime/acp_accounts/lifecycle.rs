@@ -65,7 +65,7 @@ impl AcpAccountInner {
         account: &Arc<AccountConnection>,
         state: AcpConnectionState,
     ) {
-        let snapshot = {
+        {
             let mut registry = self.lock();
             if registry.closed {
                 return;
@@ -113,13 +113,12 @@ impl AcpAccountInner {
             }
             slot.lifecycle.state = state;
             registry.bump();
-            registry.snapshot()
-        };
-        self.emit(snapshot);
+        }
+        self.notify();
     }
 
     fn instance_finished(&self, account: &Arc<AccountConnection>, joined: Result<()>) {
-        let snapshot = {
+        {
             let mut registry = self.lock();
             let closed = registry.closed;
             let Some(slot) = registry.slots.get_mut(&account.account_id) else {
@@ -205,15 +204,14 @@ impl AcpAccountInner {
                 });
             }
             registry.bump();
-            registry.snapshot()
-        };
-        self.emit(snapshot);
+        }
+        self.notify();
     }
 }
 
 impl AcpAccountRuntime {
     pub(crate) fn installation_ready(&self, provider: crate::AcpProvider, installed_version: &str) {
-        let mut emitted = None;
+        let mut emitted = false;
         let _ = self.inner.config.with_acp_snapshot(|revision, snapshot| {
             let mut operations_to_cancel = Vec::new();
             let mut connections_to_cancel = Vec::new();
@@ -302,10 +300,12 @@ impl AcpAccountRuntime {
                     }
                 }
                 registry.retiring.extend(retiring);
-                changed.then(|| {
-                    registry.bump();
-                    registry.snapshot()
-                })
+                {
+                    if changed {
+                        registry.bump();
+                    }
+                    changed
+                }
             };
             for operation in operations_to_cancel {
                 operation.cancel.cancel();
@@ -316,8 +316,8 @@ impl AcpAccountRuntime {
             emitted = changed_snapshot;
             self.background_prepare(revision, snapshot);
         });
-        if let Some(snapshot) = emitted {
-            self.inner.emit(snapshot);
+        if emitted {
+            self.inner.notify();
         }
         self.inner.retirement_wake.notify_one();
     }
@@ -393,13 +393,15 @@ impl AcpAccountRuntime {
                             changed = true;
                         }
                     }
-                    changed.then(|| {
-                        registry.bump();
-                        registry.snapshot()
-                    })
+                    {
+                        if changed {
+                            registry.bump();
+                        }
+                        changed
+                    }
                 };
-                if let Some(snapshot) = stopped {
-                    inner.emit(snapshot);
+                if stopped {
+                    inner.notify();
                 }
                 let runtime = Self {
                     inner: inner.clone(),
@@ -513,14 +515,16 @@ impl AcpAccountRuntime {
                     })
                 })
                 .collect::<Vec<_>>();
-            let changed = changed.then(|| {
-                registry.bump();
-                registry.snapshot()
-            });
+            let changed = {
+                if changed {
+                    registry.bump();
+                }
+                changed
+            };
             (requests, changed)
         };
-        if let Some(snapshot) = changed {
-            self.inner.emit(snapshot);
+        if changed {
+            self.inner.notify();
         }
         for request in requests {
             let _ =

@@ -3,12 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/theme/studio_tokens.dart';
 import '../../presentation/providers/client_provider.dart';
-import '../../presentation/providers/recovery_store.dart';
+import '../../presentation/providers/typed_observation.dart';
 import '../../shared/recovery_check_status.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
 import 'settings_common.dart';
-import 'settings_scope.dart';
 
 class WorktreeRecoveryPanel extends ConsumerWidget {
   const WorktreeRecoveryPanel({super.key});
@@ -17,7 +16,7 @@ class WorktreeRecoveryPanel extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final issues =
         ref
-            .watch(recoveryStoreProvider)
+            .watch(observe<RecoveryStateSnapshot>())
             .value
             ?.values
             .where(
@@ -28,8 +27,7 @@ class WorktreeRecoveryPanel extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SettingsTopicStatus(topic: RecoveryTopic()),
-        const RecoveryCheckStatus(showChecking: false),
+        const RecoveryCheckStatus(),
         if (issues.isNotEmpty)
           ExpansionTile(
             key: const ValueKey('settings-worktree-recovery'),

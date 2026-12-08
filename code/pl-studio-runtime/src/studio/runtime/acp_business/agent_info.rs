@@ -21,7 +21,7 @@ impl StudioRuntime {
     ) -> Result<AcpAgentInfoSnapshot> {
         let stale = || projection::failure(sdk::Error::Stale);
         let session_id = SessionId::new(target.session_id.clone()).map_err(|_| stale())?;
-        let events = &self.agent_facility.product_events;
+        let events = &self.agent_facility.directory_state;
         let member = match events.directory_member(&target.thread_id)? {
             Some(member) => Some(member),
             None => self.store.directory_member(&target.thread_id)?,

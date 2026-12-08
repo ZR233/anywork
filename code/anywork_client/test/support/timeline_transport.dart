@@ -1,10 +1,11 @@
+import 'package:anywork_client/observation_composition.dart';
+
 import 'dart:async';
 
-import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/studio_client.dart';
 
 import 'directory_feed.dart';
-import 'product_topic_owner.dart';
+import 'studio_observation_fixture.dart';
 
 ThreadWorkspace emptyConversationWorkspace(String threadId) => ThreadWorkspace(
   thread: StudioThread(
@@ -213,7 +214,8 @@ class TestConversationFeed implements ConversationFeedHandle {
 }
 
 class TestConversationTransport extends StudioTransport
-    with DirectoryFeedFixture {
+    with DirectoryFeedFixture
+    implements ObservationTransport {
   TestConversationFeed Function(String threadId, int index)? feedFactory;
   final List<
     ({
@@ -224,11 +226,8 @@ class TestConversationTransport extends StudioTransport
   >
   feedOpens = [];
   final Map<int, Completer<void>> _feedOpening = {};
-  final List<ProductTopic> productTopics = [];
-  final List<TestProductTopicOwner> productTopicOwners = [];
-  final Map<ProductTopic, Completer<void>> _topicOpening = {};
-  final Map<ProductTopic, StreamController<ProductTopicFrame>> _topicStreams =
-      {};
+  final _observationOpening = <String, Completer<void>>{};
+  final _observationStreams = <String, StreamController<ObservationRawFrame>>{};
   @override
   Future<NativeAgentInfoSnapshot> readThreadAgentInfo(String threadId) async =>
       throw UnsupportedError('No Native agent info response for $threadId');
@@ -260,51 +259,34 @@ class TestConversationTransport extends StudioTransport
   Future<void> feedOpened(int index) => feedOpens.length > index
       ? Future.value()
       : (_feedOpening[index] ??= Completer<void>()).future;
-  Future<void> productTopicOpened(ProductTopic topic) =>
-      _topicStreams.containsKey(topic)
-      ? Future.value()
-      : (_topicOpening[topic] ??= Completer<void>()).future;
+  Future<void> observationOpened(ObservationRequest<Object?> request) {
+    final key = observationKey(request);
+    return _observationStreams.containsKey(key)
+        ? Future.value()
+        : (_observationOpening[key] ??= Completer<void>()).future;
+  }
 
   @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
+  Future<ObservationSource> open(
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
-    productTopics.add(topic);
-    final stream = StreamController<ProductTopicFrame>();
-    stream.onCancel = () {
-      unawaited(stream.close());
-    };
-    _topicStreams[topic] = stream;
-    final observation = await openTestProductTopic(
-      lifecycleScope.child('topic-owner'),
-      resourceId,
-      stream,
-    );
-    productTopicOwners.add(observation.source);
-    _topicOpening.remove(topic)?.complete();
-    return observation;
+    final key = observationKey(request);
+    // The observation source closes this controller.
+    // ignore: close_sinks
+    final stream = StreamController<ObservationRawFrame>();
+    _observationStreams[key] = stream;
+    _observationOpening.remove(key)?.complete();
+    return TestObservationSource(resourceId, stream);
   }
 
-  void emitProductTopicFrame(ProductTopicFrame frame) {
-    final topic = switch (frame) {
-      ProductTopicBaselineFrame(:final topic) => topic,
-      ProductTopicDataFrame(:final topic) => topic,
-      ProductTopicLaggedFrame(:final topic) => topic,
-      ProductTopicFailureFrame(:final topic) => topic,
-    };
-    _topicStreams[topic]?.add(frame);
-  }
+  void emitObservation(
+    ObservationRequest<Object?> request,
+    ObservationRawFrame frame,
+  ) => _observationStreams[observationKey(request)]?.add(frame);
 
-  Future<CloseReport> closeProductTopicStreams({
-    required ClientCloseBudget budget,
-  }) async {
-    // The scope owns each actual topic source and its cleanup ACK. Awaiting a
-    // second close() on a never-listened controller would never complete.
-    final report = await lifecycleScope.close(budget: budget);
-    if (report.complete) _topicStreams.clear();
-    return report;
-  }
+  Future<CloseReport> closeObservations({required ClientCloseBudget budget}) =>
+      lifecycleScope.close(budget: budget);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError(

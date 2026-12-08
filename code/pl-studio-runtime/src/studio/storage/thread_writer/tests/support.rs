@@ -62,7 +62,7 @@ pub(crate) struct CloseFactoryFixture {
     pub(crate) factory: crate::studio::StudioThreadFactory,
     pub(in crate::studio) writer: crate::studio::storage::write_behind::ThreadWriteBehindWriter,
     pub(crate) config: crate::config::ConfigRuntime,
-    pub(crate) events: crate::studio::ProductEventBus,
+    pub(crate) events: crate::studio::StudioDirectoryState,
     store: StudioStore,
     worktrees: crate::studio::worktree::worktree_lease::WorktreeLeaseOwner,
 }
@@ -130,31 +130,27 @@ impl CloseFactoryFixture {
 pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> {
     use crate::studio::thread_factory::{StudioThreadFactory, StudioThreadServices};
     let writer = crate::studio::storage::write_behind::ThreadWriteBehindWriter::new(store.clone());
-    let events = crate::studio::ProductEventBus::new(store.clone(), writer.clone());
+    let events = crate::studio::StudioDirectoryState::new(store.clone(), writer.clone());
     let config = crate::config::ConfigRuntime::initialize(crate::config::ConfigStore::new(
         crate::config::ConfigPaths::from_config_dir(
             store.paths().home().join("isolated-test-config"),
         ),
     ))?;
     let source = crate::worker_assets::RemoteHelperSource::External;
-    let bots = crate::connectors::manager::ConnectorManager::new(
-        store.paths().clone(),
-        config.clone(),
-        events.clone(),
-    )?;
+    let bots =
+        crate::connectors::manager::ConnectorManager::new(store.paths().clone(), config.clone())?;
     let worktrees =
         crate::studio::worktree::worktree_lease::WorktreeLeaseOwner::new(writer.clone());
     let factory = StudioThreadFactory::new(StudioThreadServices {
         store: store.clone(),
         worktrees: worktrees.clone(),
         recovery: crate::studio::StudioRecoveryRegistry::new(),
-        product_events: events.clone(),
+        directory_state: events.clone(),
         config_runtime: config.clone(),
         mcp_connector: pl_tool::mcp::McpConnector::default(),
         lsp_runtime: pl_lsp::runtime::LspRuntimeRegistry::new(),
         local_executor: pl_remote_helper::Executor::local()?,
         skills: crate::studio::runtime::SkillCatalogRuntime::new(
-            events.clone(),
             store.paths().home().join("isolated-test-skills"),
             pl_remote_helper::Executor::local()?,
             Default::default(),

@@ -188,7 +188,7 @@ impl SessionTool {
                 );
                 let page = runtime
                     .agent_facility
-                    .product_events
+                    .directory_state
                     .query_threads(&args.query(), args.cursor.as_deref(), args.limit as usize)
                     .await?;
                 output(&DirectoryToolPage {

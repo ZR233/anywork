@@ -71,13 +71,7 @@ impl StudioRuntime {
         })
     }
 
-    pub(super) fn thread_directory_stamp(
-        &self,
-        envelope: &crate::StudioProductEventEnvelope,
-    ) -> Result<ResourceStamp> {
-        let crate::StudioProductEventKind::ThreadDirectoryChanged(delta) = &envelope.kind else {
-            anyhow::bail!("Thread directory commit returned another resource");
-        };
-        Ok(self.resource_stamp("thread-directory", delta.revision))
+    pub(super) fn thread_directory_stamp(&self, revision: u64) -> ResourceStamp {
+        self.resource_stamp("thread-directory", revision)
     }
 }

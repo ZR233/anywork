@@ -1,3 +1,10 @@
+import 'package:anywork_client/observation_composition.dart';
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/statistics.dart'
+    show TokenSpeedSnapshot, TokenSpeedSource, StatisticsEvidence;
+
+import 'statistics/demo_agent_statistics_port.dart';
+
 import 'package:anywork_client/statistics.dart'
     show
         AgentKey,
@@ -36,6 +43,7 @@ part 'studio_demo_conversation.dart';
 part 'studio_demo_settings.dart';
 part 'studio_demo_timeline.dart';
 part 'studio_demo_resources.dart';
+part 'studio_demo_observation.dart';
 part 'studio_demo_session_draft.dart';
 
 const _conversationClosedFailure = StudioFailure(
@@ -196,84 +204,6 @@ const WorkflowDefinition _demoAutoWorkflow = WorkflowDefinition(
   ],
 );
 
-final class _DemoDirectoryChangeSignal {
-  _DemoDirectoryChangeSignal(
-    DemoStudioTransport transport, {
-    bool Function(ProductTopicFrame frame)? isRelevant,
-  }) : _isRelevant = isRelevant ?? _allDirectoryChanges {
-    _acquisition = transport.contentScope.open<ProductTopicObservation>(
-      'demo-directory-changes',
-      (op) => transport.openProductTopic(
-        const ThreadDirectoryTopic(),
-        resourceId: op.resourceId,
-      ),
-      ownership: ClientOwnership.proxy,
-      consume: (port, op) async {
-        await for (final frame in port.frames) {
-          if (op.closeRequested) break;
-          if (_baselinePending) {
-            _baselinePending = false;
-            if (!_ready.isCompleted) _ready.complete();
-            continue;
-          }
-          if (!_isRelevant(frame)) continue;
-          _dirty = true;
-          if (_wake case final wake? when !wake.isCompleted) wake.complete();
-        }
-      },
-      onFailure: (Object error, StackTrace stackTrace) {
-        _failure ??= error;
-        _failureStack ??= stackTrace;
-        if (!_ready.isCompleted) _ready.complete();
-        if (_wake case final wake? when !wake.isCompleted) wake.complete();
-      },
-    );
-  }
-
-  static bool _allDirectoryChanges(ProductTopicFrame _) => true;
-
-  late final ClientAcquisition<ProductTopicObservation> _acquisition;
-  final bool Function(ProductTopicFrame frame) _isRelevant;
-  final Completer<void> _ready = Completer<void>();
-  Completer<void>? _wake;
-  bool _baselinePending = true;
-  bool _initial = true;
-  bool _dirty = false;
-  bool _closed = false;
-  Object? _failure;
-  StackTrace? _failureStack;
-
-  Future<bool> next() async {
-    await _ready.future;
-    while (!_initial && !_dirty && !_closed && _failure == null) {
-      final wake = _wake ??= Completer<void>();
-      await wake.future;
-    }
-    if (_closed) return false;
-    if (_failure case final failure?) {
-      Error.throwWithStackTrace(failure, _failureStack!);
-    }
-    _initial = false;
-    _dirty = false;
-    _wake = null;
-    return true;
-  }
-
-  void requestClose() {
-    _closed = true;
-    _acquisition.requestClose();
-    if (!_ready.isCompleted) _ready.complete();
-    if (_wake case final wake? when !wake.isCompleted) wake.complete();
-  }
-
-  Future<void> close() {
-    requestClose();
-    return _acquisition.close();
-  }
-
-  Future<void> retryClose() => _acquisition.retryClose();
-}
-
 final class _DemoThreadsObservation implements ThreadsObservationHandle {
   _DemoThreadsObservation(
     this.transport,
@@ -360,18 +290,7 @@ bool _sameThreadIds(List<String> left, List<String> right) {
 
 final class _DemoThreadObservation implements ThreadObservationHandle {
   _DemoThreadObservation(this.transport, this.threadId, this.resourceId)
-    : _changes = _DemoDirectoryChangeSignal(
-        transport,
-        isRelevant: (frame) => switch (frame) {
-          ProductTopicDataFrame(:final event) => switch (event.payload) {
-            ThreadDirectoryChangedPayload(:final upserted, :final removed) =>
-              upserted.any((row) => row.threadId == threadId) ||
-                  removed.contains(threadId),
-            _ => false,
-          },
-          _ => true,
-        },
-      );
+    : _changes = _DemoDirectoryChangeSignal(transport, threadId: threadId);
 
   final DemoStudioTransport transport;
   @override
@@ -437,9 +356,26 @@ class DemoStudioTransport extends StudioTransport
         AccountModelsPort,
         AccountUsagePort,
         AcpPort,
-        CostLedgerPort {
+        CostLedgerPort,
+        ObservationTransport {
+  var _recovery = RecoveryStateSnapshot(revision: 0);
+
+  @protected
+  void publishRecovery(RecoveryStateSnapshot snapshot) {
+    _recovery = snapshot;
+    _publishObservation(StudioObservation.recoveryState);
+  }
+
   @override
-  Future<RecoveryStateSnapshot> retryRecovery() async => _demoRecoveryState();
+  Future<void> retryRecovery() async {
+    publishRecovery(RecoveryStateSnapshot(revision: _recovery.revision + 1));
+  }
+
+  @override
+  Future<ObservationSource> open(
+    ObservationRequest<Object?> request, {
+    required ClientResourceId resourceId,
+  }) async => _openStudioObservation(request, resourceId);
 
   DemoStudioTransport({
     required this.contentScope,
@@ -453,14 +389,14 @@ class DemoStudioTransport extends StudioTransport
 
   @override
   Future<CostLedgerProjection> readCostLedger(CostLedgerQuery query) async {
-    final current = _demoSessionCosts(query.sessionId ?? 'thread-main');
+    final sessionId = query.sessionId ?? 'thread-main';
     final recordedAt = _fixtureTime.millisecondsSinceEpoch ~/ 1000;
     final inRange =
         query.startUtc == null ||
         recordedAt >= query.startUtc! && recordedAt < query.endUtc!;
-    final cost = inRange ? current.cost?.costs : null;
+    final cost = inRange ? _demoCostSummary(sessionId) : null;
     return (
-      revision: BigInt.from(current.revision),
+      revision: BigInt.from(_demoCostLedgerRevision(sessionId)),
       costs: cost ?? CostSummary.empty,
       health: const StatisticsHealth(),
       groups: [
@@ -471,7 +407,7 @@ class DemoStudioTransport extends StudioTransport
               UsageCostGroupBy.model => 'gpt-5.5',
               UsageCostGroupBy.account =>
                 (_accounts ?? [_demoDefaultAccount()]).first.id,
-              UsageCostGroupBy.agent => current.sessionId,
+              UsageCostGroupBy.agent => sessionId,
               UsageCostGroupBy.purpose => 'main',
               UsageCostGroupBy.utcDay => null,
             },
@@ -479,10 +415,7 @@ class DemoStudioTransport extends StudioTransport
                 ? recordedAt ~/ 86400
                 : null,
             agent: query.groupBy == UsageCostGroupBy.agent
-                ? AgentKey(
-                    sessionId: current.sessionId,
-                    agentId: current.sessionId,
-                  )
+                ? AgentKey(sessionId: sessionId, agentId: sessionId)
                 : null,
           ),
       ],
@@ -1155,9 +1088,7 @@ class DemoStudioTransport extends StudioTransport
               : item,
       ];
       _modelCatalogRevision++;
-      _publishProductPayload(
-        ModelCatalogStateChangedPayload(_demoSettingsState()),
-      );
+      _publishObservation(StudioObservation.modelCatalog);
     }
 
     publish(true);
@@ -1181,10 +1112,9 @@ class DemoStudioTransport extends StudioTransport
 
   /// 每 topic 的 typed fanout 接收者：receiver 先登记其 sink，再取得该 topic 基线；
   /// 无关领域不进入该 receiver 的缓冲。发布只走已登记 sink，不做全局 mixed bus。
-  final Map<ProductTopic, Set<void Function(ProductTopicEventPayload)>>
-  _topicSinks = {};
   final String _ownerEpoch = 'demo:${newStudioCorrelationId()}';
-  int _productEventSequence = 0;
+  final _directoryListeners = <void Function(List<String>)>{};
+  final _observationListeners = <String, Set<void Function()>>{};
   int _threadDirectoryRevision = 0;
   int _agentProfilesRevision = 0;
 
@@ -1224,6 +1154,7 @@ class DemoStudioTransport extends StudioTransport
   final Set<String> _archivedProjectIds = {};
   final Map<String, String> _projectNames = {};
   final Set<String> _archivedThreadIds = {};
+  final Set<String> _deletedCostSessions = {};
   final Map<
     String,
     ({
@@ -1566,7 +1497,6 @@ class DemoStudioTransport extends StudioTransport
       projectDirectory: projects,
       threadDirectory: threads,
       settingsState: _demoSettingsState(),
-      recoveryState: _demoRecoveryState(),
       persistenceState: _demoPersistenceState(),
       selectedProjectId: selectedProjectId,
       selectedThreadId: selectedThreadId,
@@ -1666,23 +1596,9 @@ class DemoStudioTransport extends StudioTransport
       );
 
   void _notifyAgentDirectory(String sessionId) {
-    if (_topicSinks.containsKey(SessionAgentsTopic(sessionId: sessionId))) {
-      _publishProductPayload(
-        SessionAgentsChangedPayload(
-          sessionId,
-          _demoAgentDirectory(sessionId: sessionId),
-        ),
-      );
-    }
-    if (_topicSinks.containsKey(const AgentDirectoryTopic())) {
-      _publishProductPayload(
-        AgentDirectoryChangedPayload(_demoAgentDirectory()),
-      );
-    }
+    _publishObservation(StudioObservation.sessionAgents, sessionId);
+    _publishObservation(StudioObservation.agentDirectory);
   }
-
-  RecoveryStateSnapshot _demoRecoveryState() =>
-      RecoveryStateSnapshot.fromState(state: _demoInitialResource());
 
   AccountSettingsView _demoDefaultAccount() {
     final template = _accountCatalog.templates.first;
@@ -1743,25 +1659,35 @@ class DemoStudioTransport extends StudioTransport
     );
   }
 
-  SessionCostsStateView _demoSessionCosts(String sessionId) =>
-      SessionCostsStateView(
-        sessionId: sessionId,
-        revision: sessionId == 'thread-main' || sessionId == 'thread-alt'
-            ? 1
-            : 0,
-        updatedAt: _fixtureTime,
-        cost: switch (sessionId) {
-          'thread-main' => const SessionCostView(
-            sessionId: 'thread-main',
-            costs: _demoMainCosts,
-          ),
-          'thread-alt' => const SessionCostView(
-            sessionId: 'thread-alt',
-            costs: _demoAltCosts,
-          ),
-          _ => null,
-        },
-      );
+  SessionCostsStateView? _demoSessionCosts(String sessionId) {
+    _ensureWorkspaceFixture();
+    final root = _demoAllRows()
+        .where((row) => row.isRootRow && row.sessionId == sessionId)
+        .firstOrNull;
+    if (root == null) return null;
+    return SessionCostsStateView(
+      sessionId: sessionId,
+      rootThreadId: root.threadId,
+      rootAgentId: root.agentId,
+      archived: root.archived,
+      ledgerRevision: _demoCostLedgerRevision(sessionId),
+      statisticsPending: false,
+      statisticsGap: false,
+      cost: switch (_demoCostSummary(sessionId)) {
+        final costs? => SessionCostView(sessionId: sessionId, costs: costs),
+        null => null,
+      },
+    );
+  }
+
+  CostSummary? _demoCostSummary(String sessionId) => switch (sessionId) {
+    'thread-main' => _demoMainCosts,
+    'thread-alt' => _demoAltCosts,
+    _ => null,
+  };
+
+  int _demoCostLedgerRevision(String sessionId) =>
+      _demoCostSummary(sessionId) == null ? 0 : 1;
 
   UpdaterStateSnapshot _demoUpdaterState() => UpdaterStateSnapshot.idle(
     revision: 0,
@@ -3133,9 +3059,7 @@ class DemoStudioTransport extends StudioTransport
     );
     _projectNames[workspaceId] = name;
     _projectDirectoryRevision++;
-    _publishProductPayload(
-      ProjectDirectoryChangedPayload(_demoProjectDirectory()),
-    );
+    _publishObservation(StudioObservation.projectDirectory);
     return StudioProject(
       id: project.id,
       name: name,
@@ -3149,9 +3073,7 @@ class DemoStudioTransport extends StudioTransport
   Future<StudioProject> openProject(String path) async {
     if (_archivedProjectIds.remove('project-local')) {
       _projectDirectoryRevision += 1;
-      _publishProductPayload(
-        ProjectDirectoryChangedPayload(_demoProjectDirectory()),
-      );
+      _publishObservation(StudioObservation.projectDirectory);
     }
     return _demoProjectDirectory().values.first;
   }
@@ -3169,9 +3091,7 @@ class DemoStudioTransport extends StudioTransport
     );
     _standaloneProject = project;
     _projectDirectoryRevision++;
-    _publishProductPayload(
-      ProjectDirectoryChangedPayload(_demoProjectDirectory()),
-    );
+    _publishObservation(StudioObservation.projectDirectory);
     return _demoProjectDirectory();
   }
 
@@ -3284,9 +3204,7 @@ class DemoStudioTransport extends StudioTransport
         _projectDirectoryRevision += 1;
       }
     }
-    _publishProductPayload(
-      ProjectDirectoryChangedPayload(_demoProjectDirectory()),
-    );
+    _publishObservation(StudioObservation.projectDirectory);
     return project;
   }
 
@@ -3537,10 +3455,10 @@ class DemoStudioTransport extends StudioTransport
     if (catalogChanged) _modelCatalogRevision++;
     final snapshot = _demoSettingsState();
     if (settingsChanged) {
-      _publishProductPayload(SettingsConfigStateChangedPayload(snapshot));
+      _publishObservation(StudioObservation.settingsConfig);
     }
     if (catalogChanged) {
-      _publishProductPayload(ModelCatalogStateChangedPayload(snapshot));
+      _publishObservation(StudioObservation.modelCatalog);
     }
     return (snapshot: snapshot, changed: settingsChanged || catalogChanged);
   }
@@ -3797,18 +3715,7 @@ class DemoStudioTransport extends StudioTransport
 
   void _emitThreadDirectoryUpdate(StudioThread thread) {
     _threadDirectoryRevision += 1;
-    _publishProductPayload(
-      ThreadDirectoryChangedPayload(
-        revision: _threadDirectoryRevision,
-        upserted: [
-          _directoryRowOf(
-            thread,
-            archived: _archivedThreadIds.contains(_demoSessionIdOf(thread)),
-          ),
-        ],
-        removed: const [],
-      ),
-    );
+    _notifyDirectoryListeners([thread.id]);
     _notifyAgentDirectory(_demoSessionIdOf(thread));
   }
 
@@ -3816,9 +3723,7 @@ class DemoStudioTransport extends StudioTransport
   /// 但 Profiles 目录自身是独立资源；订阅者按 revision 前进）。
   void _emitAgentProfilesUpdate() {
     _agentProfilesRevision += 1;
-    _publishProductPayload(
-      AgentProfilesStateChangedPayload(readAgentProfilesStateSync()),
-    );
+    _publishObservation(StudioObservation.agentProfiles);
   }
 
   AgentProfilesStateView readAgentProfilesStateSync() {
@@ -3961,16 +3866,11 @@ class DemoStudioTransport extends StudioTransport
       for (final candidate in _ensureWorkspaceFixture().threads)
         if (_demoSessionIdOf(candidate) == threadId) candidate.id,
     }.toList();
-    _archivedThreadIds.add(threadId);
+    _archivedThreadIds.add(row.sessionId);
     if (_selectedThreadId == threadId) _selectedThreadId = nextRoot?.threadId;
     _threadDirectoryRevision += 1;
-    _publishProductPayload(
-      ThreadDirectoryChangedPayload(
-        revision: _threadDirectoryRevision,
-        upserted: const [],
-        removed: removedThreadIds,
-      ),
-    );
+    _notifyDirectoryListeners(removedThreadIds);
+    _publishObservation(StudioObservation.sessionCosts, row.sessionId);
     // 归档真实提交后撤下该宿主的待决集合投影（成员同被移除）。
     _publishChildInteractionsIfChanged(threadId);
     return ArchiveThreadCommandReply(
@@ -4063,14 +3963,11 @@ class DemoStudioTransport extends StudioTransport
       _selectedThreadId = nextRoot?.threadId;
     }
     _threadDirectoryRevision += 1;
-    _publishProductPayload(
-      ThreadDirectoryChangedPayload(
-        revision: _threadDirectoryRevision,
-        upserted: const [],
-        removed: deletedThreadIds,
-      ),
-    );
-    _notifyAgentDirectory(threadId);
+    _notifyDirectoryListeners(deletedThreadIds);
+    final sessionId = _demoSessionIdOf(root);
+    _deletedCostSessions.add(sessionId);
+    _publishObservation(StudioObservation.sessionCosts, sessionId);
+    _notifyAgentDirectory(sessionId);
     return DeleteThreadCommandReply(
       result: DeleteThreadResult(
         deletedRootId: threadId,
@@ -4096,16 +3993,8 @@ class DemoStudioTransport extends StudioTransport
           .map((workspace) => workspace.thread.id)
           .toList();
       _threadDirectoryRevision += 1;
-      _publishProductPayload(
-        ProjectDirectoryChangedPayload(_demoProjectDirectory()),
-      );
-      _publishProductPayload(
-        ThreadDirectoryChangedPayload(
-          revision: _threadDirectoryRevision,
-          upserted: const [],
-          removed: removed,
-        ),
-      );
+      _publishObservation(StudioObservation.projectDirectory);
+      _notifyDirectoryListeners(removed);
     }
   }
 
@@ -4787,9 +4676,7 @@ class DemoStudioTransport extends StudioTransport
 
   void _emitModeCatalogUpdate() {
     _threadModeCatalogRevision += 1;
-    _publishProductPayload(
-      ThreadModeCatalogChangedPayload(_demoThreadModeCatalog()),
-    );
+    _publishObservation(StudioObservation.threadModeCatalog);
   }
 
   ModeDefinitionCommandReply _demoModeCommandReply(
@@ -4905,21 +4792,6 @@ class DemoStudioTransport extends StudioTransport
     return null;
   }
 
-  @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
-    required ClientResourceId resourceId,
-  }) async {
-    _ensureDemoRunning();
-    final entry = contentScope.open<_DemoProductTopicResource>(
-      'demo-product-topic',
-      (op) async => _DemoProductTopicResource(this, topic, op.resourceId),
-      identity: resourceId,
-    );
-    await entry.ready;
-    return _DemoProductTopicPort(entry);
-  }
-
   void _notifyAccountObservations(
     bool Function(AccountObservationTarget target) matches,
   ) {
@@ -4927,127 +4799,6 @@ class DemoStudioTransport extends StudioTransport
     for (final entry in _accountObservations.entries.toList()) {
       if (matches(entry.value)) entry.key.notify();
     }
-  }
-
-  /// 把一个 owner 事实发布给该 topic 的已登记 receiver；无接收者时不缓冲。
-  void _publishProductPayload(ProductTopicEventPayload payload) {
-    if (_runtimeExiting) return;
-    _notifyAccountObservations((target) {
-      final source = switch (target) {
-        AccountSummariesTarget() ||
-        AccountDetailTarget() => const SettingsConfigTopic(),
-        AccountModelsTarget() => const ModelCatalogTopic(),
-        ChatGptLoginTarget() => const SettingsConfigTopic(),
-        AccountUsageTarget() ||
-        AcpAuthTarget() ||
-        AcpInstallTarget() ||
-        AcpLocalDetectionTarget() => null,
-      };
-      return source == payload.topic;
-    });
-    final sinks = _topicSinks[payload.topic];
-    if (sinks == null || sinks.isEmpty) return;
-    for (final sink in List.of(sinks)) {
-      sink(payload);
-    }
-  }
-
-  /// 把 payload 包装成 typed Data 帧交付给 receiver。
-  void _emitProductFrame(
-    StreamController<ProductTopicFrame> controller,
-    ProductTopic topic,
-    ProductTopicEventPayload payload,
-  ) {
-    _productEventSequence += 1;
-    controller.add(
-      ProductTopicDataFrame(
-        topic: topic,
-        event: ProductTopicEventEnvelope(
-          eventId: 'demo-${_productEventSequence.toString().padLeft(6, '0')}',
-          sequence: BigInt.from(_productEventSequence),
-          createdAt: DateTime.now(),
-          payload: payload,
-        ),
-      ),
-    );
-  }
-
-  /// Demo 基线从当前内存事实派生；与生产路径一致按领域 revision 表达。
-  Future<ProductTopicBaselineFrame> _demoTopicBaseline(
-    ProductTopic topic,
-  ) async {
-    final ProductTopicBaselineState baseline = switch (topic) {
-      ProjectDirectoryTopic() => ProjectDirectoryBaseline(
-        _demoProjectDirectory(),
-      ),
-      ThreadDirectoryTopic() => ThreadDirectoryBaseline(_demoThreadDirectory()),
-      AgentDirectoryTopic() => AgentDirectoryBaseline(_demoAgentDirectory()),
-      SessionAgentsTopic(:final sessionId) => SessionAgentsBaseline(
-        sessionId,
-        _demoAgentDirectory(sessionId: sessionId),
-      ),
-      SettingsConfigTopic() => SettingsConfigBaseline(_demoSettingsState()),
-      ModelCatalogTopic() => ModelCatalogBaseline(_demoSettingsState()),
-      RecoveryTopic() => RecoveryBaseline(_demoRecoveryState()),
-      McpCatalogTopic(:final scope) => McpCatalogBaseline(
-        _demoMcpCatalog(scope),
-      ),
-      ThreadMcpTopic(:final threadId) => ThreadMcpBaseline(
-        _demoThreadMcp(threadId),
-      ),
-      ThreadLspTopic(:final threadId) => ThreadLspBaseline(
-        _demoThreadLsp(threadId),
-      ),
-      LspTopic() => LspBaseline(_demoLspState()),
-      SkillsTopic(:final workspaceId) => SkillsBaseline(
-        _demoSkillsState(workspaceId, _skillsRevision),
-      ),
-      ThreadModeCatalogTopic() => ThreadModeCatalogBaseline(
-        _demoThreadModeCatalog(),
-      ),
-      SessionCostsTopic(:final sessionId) => SessionCostsBaseline(
-        _demoSessionCosts(sessionId),
-      ),
-      UpdaterTopic() => UpdaterBaseline(_demoUpdaterState()),
-      PersistenceTopic() => PersistenceBaseline(_demoPersistenceState()),
-      PersistenceQueueTopic() => PersistenceQueueBaseline(
-        _demoPersistenceQueueState(),
-      ),
-      AgentProfilesTopic() => AgentProfilesBaseline(
-        readAgentProfilesStateSync(),
-      ),
-      BotsTopic() => BotsBaseline(_demoBotsState()),
-      ChildInteractionsTopic(:final hostThreadId) => ChildInteractionsBaseline(
-        _demoChildInteractionsState(hostThreadId),
-      ),
-    };
-    final revision = switch (baseline) {
-      ProjectDirectoryBaseline(:final state) => state.revision,
-      ThreadDirectoryBaseline(:final page) => page.revision,
-      AgentDirectoryBaseline(:final state) => state.revision,
-      SessionAgentsBaseline(:final state) => state.revision,
-      SettingsConfigBaseline(:final state) => state.revision,
-      ModelCatalogBaseline(:final state) => state.modelCatalogRevision,
-      RecoveryBaseline(:final state) => state.revision,
-      McpCatalogBaseline(:final state) => state.revision,
-      ThreadMcpBaseline(:final state) => state.generation,
-      ThreadLspBaseline(:final state) => state.revision,
-      LspBaseline(:final state) => state.revision,
-      SkillsBaseline(:final state) => state.revision,
-      ThreadModeCatalogBaseline(:final state) => state.revision,
-      SessionCostsBaseline(:final state) => state.revision,
-      UpdaterBaseline(:final state) => state.revision,
-      PersistenceBaseline(:final state) => state.revision,
-      PersistenceQueueBaseline(:final state) => state.revision,
-      AgentProfilesBaseline(:final state) => state.revision,
-      BotsBaseline(:final state) => state.revision,
-      ChildInteractionsBaseline(:final state) => state.state.revision,
-    };
-    return ProductTopicBaselineFrame(
-      topic: topic,
-      revision: revision,
-      state: baseline,
-    );
   }
 
   /// 周期发布 LSP 索引活动状态：40→55→70→85→100 后回到 idle，再循环。
@@ -5060,7 +4811,7 @@ class DemoStudioTransport extends StudioTransport
       _lspRevision += 1;
       final percentage = cycle[index];
       _lspActivityPercentage = percentage;
-      _publishProductPayload(LspStateChangedPayload(_demoLspState()));
+      _publishObservation(StudioObservation.lsp);
       index = (index + 1) % cycle.length;
     });
   }
@@ -5912,19 +5663,7 @@ class DemoStudioTransport extends StudioTransport
     _childInteractionPublished[hostThreadId] = List.unmodifiable(current);
     final revision = (_childInteractionRevisions[hostThreadId] ?? 0) + 1;
     _childInteractionRevisions[hostThreadId] = revision;
-    _publishProductPayload(
-      ChildInteractionsChangedPayload(
-        ChildInteractionsStateView(
-          hostThreadId: hostThreadId,
-          state: ReadyObservedResource(
-            revision: revision,
-            updatedAt: DateTime.now().millisecondsSinceEpoch,
-            lastCheckedAt: null,
-            value: ChildInteractionsData(items: current),
-          ),
-        ),
-      ),
-    );
+    _publishObservation(StudioObservation.childInteractions, hostThreadId);
   }
 
   bool _sameChildInteractionSummaries(
@@ -6469,7 +6208,7 @@ class DemoStudioTransport extends StudioTransport
   Future<SkillsStateSnapshot> discoverSkills(String workspaceId) async {
     _skillsRevision += 1;
     final state = await readSkillsState(workspaceId);
-    _publishProductPayload(SkillsStateChangedPayload(state));
+    _publishObservation(StudioObservation.skills, workspaceId);
     return state;
   }
 
@@ -6504,7 +6243,7 @@ class DemoStudioTransport extends StudioTransport
   Future<McpCatalogSnapshot> reloadMcpCatalog(McpScope scope) async {
     _bumpDemoMcpCatalogRevision(scope);
     final snapshot = _demoMcpCatalog(scope);
-    _publishProductPayload(McpCatalogChangedPayload(snapshot));
+    _publishObservation(StudioObservation.mcpCatalog, snapshot.scope);
     return snapshot;
   }
 
@@ -6544,7 +6283,7 @@ class DemoStudioTransport extends StudioTransport
     _mcpDocuments[document] = (id: trimmed, revision: 1, rawToml: rawToml);
     _bumpDemoMcpCatalogRevision(scope);
     final snapshot = _demoMcpCatalog(scope);
-    _publishProductPayload(McpCatalogChangedPayload(snapshot));
+    _publishObservation(StudioObservation.mcpCatalog, snapshot.scope);
     return McpDocumentCommitReceipt(
       document: document,
       revision: 1,
@@ -6583,7 +6322,7 @@ class DemoStudioTransport extends StudioTransport
     );
     _bumpDemoMcpCatalogRevision(document.scope);
     final snapshot = _demoMcpCatalog(document.scope);
-    _publishProductPayload(McpCatalogChangedPayload(snapshot));
+    _publishObservation(StudioObservation.mcpCatalog, snapshot.scope);
     return McpDocumentCommitReceipt(
       document: document,
       revision: nextRevision,
@@ -6616,7 +6355,7 @@ class DemoStudioTransport extends StudioTransport
     _mcpDocuments.remove(document);
     _bumpDemoMcpCatalogRevision(document.scope);
     final snapshot = _demoMcpCatalog(document.scope);
-    _publishProductPayload(McpCatalogChangedPayload(snapshot));
+    _publishObservation(StudioObservation.mcpCatalog, snapshot.scope);
     return McpDocumentCommitReceipt(
       document: null,
       revision: snapshot.revision,
@@ -6633,7 +6372,7 @@ class DemoStudioTransport extends StudioTransport
         (_threadMcpGenerations[threadId] ?? 1) + 1;
     final snapshot = _demoThreadMcp(threadId);
     _updateWorkspace(threadId, (workspace) => workspace);
-    _publishProductPayload(ThreadMcpStateChangedPayload(snapshot));
+    _publishObservation(StudioObservation.threadMcp, threadId);
     return snapshot;
   }
 
@@ -6666,7 +6405,7 @@ class DemoStudioTransport extends StudioTransport
     }
     _threadLspRevisions[threadId] = current.revision + 1;
     final snapshot = _demoThreadLsp(threadId);
-    _publishProductPayload(ThreadLspStateChangedPayload(snapshot));
+    _publishObservation(StudioObservation.threadLsp, threadId);
     return snapshot;
   }
 
@@ -6710,7 +6449,7 @@ class DemoStudioTransport extends StudioTransport
   BotsStateSnapshot _botsWriteResult() {
     _botsRevision += 1;
     final state = _demoBotsState();
-    _publishProductPayload(BotsStateChangedPayload(state));
+    _publishObservation(StudioObservation.bots);
     return state;
   }
 
@@ -7183,7 +6922,7 @@ class DemoStudioTransport extends StudioTransport
   LspStateSnapshot _lspWriteResult() {
     _lspActivityPercentage = 40;
     final state = _demoLspState();
-    _publishProductPayload(LspStateChangedPayload(state));
+    _publishObservation(StudioObservation.lsp);
     return state;
   }
 
@@ -7981,9 +7720,6 @@ ObservedResource<T> _demoReadyResource<T>(int revision, T value) {
     value: value,
   );
 }
-
-ObservedResource<T> _demoInitialResource<T>() =>
-    UninitializedObservedResource(updatedAt: 0);
 
 SkillsStateSnapshot _demoSkillsState(
   String workspaceId,

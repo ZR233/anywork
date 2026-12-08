@@ -112,7 +112,7 @@ impl ChildCloseCoordinator<'_> {
                 .await?;
             self.factory
                 .services
-                .product_events
+                .directory_state
                 .commit_explicit_close(&record.agent_id)
                 .await?;
             self.factory.sync_agent_close_recovery(&record);
@@ -224,7 +224,7 @@ impl ChildCloseCoordinator<'_> {
         saved?;
         self.factory
             .services
-            .product_events
+            .directory_state
             .commit_explicit_close(&record.agent_id)
             .await?;
         Ok(record)
@@ -258,7 +258,7 @@ impl ChildCloseCoordinator<'_> {
         }
         self.factory
             .services
-            .product_events
+            .directory_state
             .commit_explicit_close(id)
             .await?;
         self.factory.sync_agent_close_recovery(&record);
@@ -378,7 +378,7 @@ impl StudioThreadFactory {
         match self.cleanup_one_owned_worktree(&mut record).await {
             Ok(()) => {
                 self.services
-                    .product_events
+                    .directory_state
                     .commit_explicit_close(id)
                     .await?;
                 self.sync_agent_close_recovery(&record);
@@ -398,7 +398,7 @@ impl StudioThreadFactory {
                 record.changed()?;
                 self.services.store.save_agent_close(&record).await?;
                 self.services
-                    .product_events
+                    .directory_state
                     .commit_explicit_close(id)
                     .await?;
                 self.sync_agent_close_recovery(&record);
@@ -437,7 +437,7 @@ impl StudioThreadFactory {
             record.changed()?;
             self.services.store.save_agent_close(&record).await?;
             self.services
-                .product_events
+                .directory_state
                 .commit_explicit_close(id)
                 .await?;
             self.sync_agent_close_recovery(&record);
@@ -465,7 +465,7 @@ impl StudioThreadFactory {
                 .context("close intent is missing")?;
             self.validate_close_identity(thread, &record)?;
             self.services
-                .product_events
+                .directory_state
                 .commit_explicit_close(&thread.id)
                 .await?;
             Ok::<_, anyhow::Error>(())

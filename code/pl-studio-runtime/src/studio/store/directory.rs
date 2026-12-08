@@ -15,7 +15,7 @@ use crate::studio::records::{AgentDirectoryRecord, SessionDirectoryRecord};
 use crate::studio::store::StudioStore;
 /// 一次目录事实提交。
 ///
-/// 由内存目录 owner（ProductEventBus 侧命令）在更新热集合同一临界区构建；
+/// 由内存目录 owner（StudioDirectoryState 侧命令）在更新热集合同一临界区构建；
 /// FIFO 队列保证注册先于该成员的首个 state commit 落库。
 #[derive(Debug, Clone, Default)]
 pub(in crate::studio) struct DirectoryDelta {

@@ -1280,24 +1280,29 @@ void main() {
     final workspaceId = container
         .read(selectionStoreProvider)
         .selectedProjectId!;
-    final current = graph.client.recovery.state.value;
+    final current = graph.client.recoverySnapshot;
     final detail = List.filled(12, '项目工作区需要检查').join('，');
-    graph.client.recovery.apply(
-      RecoveryStateSnapshot(
-        revision: (current?.revision ?? 0) + 1,
-        values: [
-          StudioRecoveryIssue(
-            id: 'start-project-recovery',
-            scope: RecoveryIssueScope.project,
-            category: RecoveryIssueCategory.repository,
-            impact: RecoveryIssueImpact.executionBlocked,
-            availableActions: const [],
-            workspaceId: workspaceId,
-            detail: detail,
-          ),
-        ],
-      ),
-    );
+    await tester.runAsync(() async {
+      transport.emitRecovery(
+        RecoveryStateSnapshot(
+          revision: (current?.revision ?? 0) + 1,
+          values: [
+            StudioRecoveryIssue(
+              id: 'start-project-recovery',
+              scope: RecoveryIssueScope.project,
+              category: RecoveryIssueCategory.repository,
+              impact: RecoveryIssueImpact.executionBlocked,
+              availableActions: const [],
+              workspaceId: workspaceId,
+              detail: detail,
+            ),
+          ],
+        ),
+      );
+      await graph.client.subscribe<RecoveryStateSnapshot>().firstWhere(
+        (snapshot) => snapshot.revision == (current?.revision ?? 0) + 1,
+      );
+    });
 
     await tester.pumpWidget(harness(const _SelectedComposerHost()));
     await tester.pumpAndSettle();
@@ -2218,7 +2223,6 @@ class _WorkflowScenarioTransport extends RecordingDemoTransport {
       threadDirectory: _page(snapshot.threadDirectory),
       agentDirectory: snapshot.agentDirectory,
       settingsState: snapshot.settingsState,
-      recoveryState: snapshot.recoveryState,
       mcpCatalog: snapshot.mcpCatalog,
       lspState: snapshot.lspState,
       skillsByProject: snapshot.skillsByProject,

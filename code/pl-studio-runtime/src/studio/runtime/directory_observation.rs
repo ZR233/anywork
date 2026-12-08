@@ -7,13 +7,14 @@ use crate::{
     ThreadDirectoryWindow, ThreadMetadataFrame,
 };
 use anyhow::Result;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::StudioRuntime;
-use super::pull_observation::{PullObservation, PullStep};
-use crate::StudioProductTopic;
-use crate::studio::product_event_bus::{ProductEventBus, ProductTopicSignal, ThreadMetadataSignal};
+use crate::studio::directory_state::StudioDirectoryState;
 use crate::studio::store::directory::{ThreadDirectoryCursor, WorkspaceDirectoryCursor};
+use pl_bus::{Signal, Subscription};
+use pl_observation::{ObservationGate, PullStep};
 
 #[derive(Clone)]
 pub struct ThreadsObservation {
@@ -21,11 +22,11 @@ pub struct ThreadsObservation {
 }
 
 struct ThreadsInner {
-    events: ProductEventBus,
+    events: StudioDirectoryState,
     epoch: String,
     query: ThreadDirectoryQuery,
     window: ThreadDirectoryWindow,
-    next: PullObservation<ProductTopicSignal, Option<DirectorySelection>>,
+    next: ObservationGate<watch::Receiver<()>, Option<DirectorySelection>>,
 }
 
 type DirectorySelection = (Vec<String>, Vec<String>, Option<String>);
@@ -36,11 +37,11 @@ pub struct ThreadMetadataObservation {
 }
 
 struct MetadataInner {
-    events: ProductEventBus,
+    events: StudioDirectoryState,
     epoch: String,
     thread_id: String,
     // Outer Option is delivery memory: None means unseen, Some(None) is a delivered absence.
-    next: PullObservation<ThreadMetadataSignal, Option<Option<crate::SessionDirectoryRow>>>,
+    next: ObservationGate<Subscription<(), Signal>, Option<Option<crate::SessionDirectoryRow>>>,
 }
 
 impl StudioRuntime {
@@ -50,7 +51,7 @@ impl StudioRuntime {
         window: ThreadDirectoryWindow,
     ) -> Result<ThreadsObservation> {
         ThreadsObservation::open(
-            self.agent_facility.product_events.clone(),
+            self.agent_facility.directory_state.clone(),
             self.owner_epoch.clone(),
             query,
             window,
@@ -59,7 +60,7 @@ impl StudioRuntime {
 
     pub fn observe_thread(&self, thread_id: String) -> Result<ThreadMetadataObservation> {
         ThreadMetadataObservation::open(
-            self.agent_facility.product_events.clone(),
+            self.agent_facility.directory_state.clone(),
             self.owner_epoch.clone(),
             thread_id,
         )
@@ -68,7 +69,7 @@ impl StudioRuntime {
 
 impl ThreadsObservation {
     fn open(
-        events: ProductEventBus,
+        events: StudioDirectoryState,
         epoch: String,
         query: ThreadDirectoryQuery,
         window: ThreadDirectoryWindow,
@@ -85,8 +86,8 @@ impl ThreadsObservation {
             return Err(StudioError::invalid_argument("Invalid directory boundary").into());
         }
         // Registration precedes every initial read, including an empty result.
-        let next = PullObservation::open(
-            events.subscribe_topic_signal(&StudioProductTopic::ThreadDirectory),
+        let next = ObservationGate::open(
+            events.subscribe_thread_window(),
             None,
             CancellationToken::new(),
         );
@@ -103,11 +104,11 @@ impl ThreadsObservation {
 }
 
 impl ThreadMetadataObservation {
-    fn open(events: ProductEventBus, epoch: String, thread_id: String) -> Result<Self> {
+    fn open(events: StudioDirectoryState, epoch: String, thread_id: String) -> Result<Self> {
         if thread_id.trim().is_empty() {
             return Err(StudioError::invalid_argument("Thread identity is required").into());
         }
-        let next = PullObservation::open(
+        let next = ObservationGate::open(
             events.subscribe_thread_metadata(&thread_id),
             None,
             CancellationToken::new(),
@@ -135,7 +136,7 @@ impl ThreadsObservation {
     pub async fn next(&self) -> Result<Option<ThreadDirectoryFrame>> {
         self.inner
             .next
-            .next(busy(), |last| {
+            .next(busy().into(), |last| {
                 let frame = self.inner.events.read_threads_window(
                     &self.inner.query,
                     &self.inner.window,
@@ -176,7 +177,8 @@ impl ThreadsObservation {
             .release(|last| {
                 last.take();
             })
-            .await
+            .await;
+        Ok(())
     }
 }
 
@@ -184,7 +186,7 @@ impl ThreadMetadataObservation {
     pub async fn next(&self) -> Result<Option<ThreadMetadataFrame>> {
         self.inner
             .next
-            .next(busy(), |last| {
+            .next(busy().into(), |last| {
                 let frame = self
                     .inner
                     .events
@@ -214,7 +216,8 @@ impl ThreadMetadataObservation {
             .release(|last| {
                 last.take();
             })
-            .await
+            .await;
+        Ok(())
     }
 }
 
@@ -224,11 +227,11 @@ mod tests {
     use crate::studio::{StudioStore, storage::write_behind::ThreadWriteBehindWriter};
     use anyhow::Context;
 
-    async fn fixture() -> Result<(tempfile::TempDir, ProductEventBus)> {
+    async fn fixture() -> Result<(tempfile::TempDir, StudioDirectoryState)> {
         let temp = tempfile::tempdir()?;
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
         let writer = ThreadWriteBehindWriter::new(store.clone());
-        let events = ProductEventBus::new(store, writer);
+        let events = StudioDirectoryState::new(store, writer);
         events.initialize_directories().await?;
         Ok((temp, events))
     }
@@ -262,7 +265,7 @@ mod tests {
         }
     }
 
-    fn observe(events: &ProductEventBus, limit: u32) -> Result<ThreadsObservation> {
+    fn observe(events: &StudioDirectoryState, limit: u32) -> Result<ThreadsObservation> {
         ThreadsObservation::open(
             events.clone(),
             "pull-fixture".into(),
@@ -316,18 +319,15 @@ mod tests {
             .context("new instance")?;
         assert_eq!(a.next().await?.unwrap().row, Some(cold.clone()));
         old.update(Some(Cancelling));
-        assert!(!metadata_has_pending(&a).await);
         current.update(Some(WaitingInteraction));
         let new_frame = a.next().await?.unwrap();
         assert!(new_frame.stamp.revision > frame.stamp.revision);
         expected.acp_activity = Some(WaitingInteraction);
         assert_eq!(new_frame.row, Some(expected));
         drop(old);
-        assert!(!metadata_has_pending(&a).await);
         drop(current);
         assert_eq!(a.next().await?.unwrap().row, Some(cold));
         assert!(futures::poll!(next_structure.as_mut()).is_pending());
-        assert!(!metadata_has_pending(&b).await);
         let fresh = observe(&events, 1)?;
         let fresh = fresh.next().await?.unwrap();
         assert_eq!(fresh.thread_ids, selected.thread_ids);
@@ -338,35 +338,24 @@ mod tests {
     #[tokio::test]
     async fn mark_before_read_keeps_changes_pending_and_next_cancellation_keeps_demand()
     -> Result<()> {
-        use futures::FutureExt;
-
         let (_temp, events) = fixture().await?;
         let observation = observe(&events, 2)?;
-        let baseline_counts = events.topic_registration_counts();
-        {
-            let pull = &observation.inner.next;
-            let mut state = pull.lock().await;
-            assert!(state.ready(pull.cancellation()).await);
-            // Explicitly interleave a completed owner read, a publication, and its delivery.
-            // Consuming the signal after this read would erase the next notification.
-            let sampled = events.read_threads_window(
-                &observation.inner.query,
-                &observation.inner.window,
-                &observation.inner.epoch,
-            )?;
-            assert!(sampled.thread_ids.is_empty());
-            events
-                .apply_thread_delta(vec![row("during-read", 1)], vec![])
-                .await?;
-            assert!(matches!(
-                state.ready(pull.cancellation()).now_or_never(),
-                Some(true)
-            ));
-        }
+        assert_eq!(events.thread_window_observer_count(), 1);
+        // 首个 next 消费初始基线读取；此后的 next 必须等待新唤醒。
+        let baseline = observation.next().await?.expect("initial baseline");
+        assert!(baseline.thread_ids.is_empty());
+        events
+            .apply_thread_delta(vec![row("during-read", 1)], vec![])
+            .await?;
+        let delivered = observation
+            .next()
+            .await?
+            .expect("change committed before the cancelled wait");
+        assert_eq!(delivered.thread_ids, ["during-read"]);
         let mut waiting = Box::pin(observation.next());
         assert!(futures::poll!(waiting.as_mut()).is_pending());
         drop(waiting);
-        assert_eq!(events.topic_registration_counts(), baseline_counts);
+        assert_eq!(events.thread_window_observer_count(), 1);
         events
             .apply_thread_delta(vec![row("after-cancel", 2)], vec![])
             .await?;
@@ -376,8 +365,16 @@ mod tests {
             .expect("retained demand after cancelled next");
         assert_eq!(frame.thread_ids, ["after-cancel", "during-read"]);
         observation.close().await?;
-        let after_close = events.topic_registration_counts();
-        assert_eq!(after_close, (baseline_counts.0, baseline_counts.1 - 1));
+        assert_eq!(events.thread_window_observer_count(), 0);
+        // 关闭释放登记：关闭期间提交的唤醒不会被后来的登记重放，观察方必须重新读基线。
+        events
+            .apply_thread_delta(vec![row("after-close", 3)], vec![])
+            .await?;
+        let mut fresh = events.subscribe_thread_window();
+        assert!(
+            futures::poll!(Box::pin(fresh.changed())).is_pending(),
+            "关闭期间提交的唤醒不得被后来的登记重放（有界窗口观察）"
+        );
         Ok(())
     }
 
@@ -470,7 +467,7 @@ mod tests {
         observation.request_close();
         assert!(waiting.await?.is_none());
         observation.close().await?;
-        assert!(observation.inner.next.lock().await.signal.is_none());
+        assert_eq!(events.thread_window_observer_count(), 0);
         assert!(observation.next().await?.is_none());
 
         let missing = ThreadMetadataObservation::open(
@@ -487,16 +484,8 @@ mod tests {
             "missing"
         );
         missing.close().await?;
-        assert!(missing.inner.next.lock().await.signal.is_none());
+        assert!(missing.next().await?.is_none());
         Ok(())
-    }
-
-    async fn metadata_has_pending(observation: &ThreadMetadataObservation) -> bool {
-        let mut state = observation.inner.next.lock().await;
-        let Some(signal) = state.signal.as_mut() else {
-            panic!("expected an open metadata observation");
-        };
-        signal.receiver().has_changed().unwrap()
     }
 
     #[tokio::test]
@@ -517,11 +506,6 @@ mod tests {
         let mut changed = row("a", 2);
         changed.title = "new title".into();
         events.apply_thread_delta(vec![changed], vec![]).await?;
-        assert!(metadata_has_pending(&a).await);
-        assert!(
-            !metadata_has_pending(&b).await,
-            "B must not even be signalled by A"
-        );
         assert_eq!(a.next().await?.unwrap().row.unwrap().title, "new title");
         assert_eq!(
             events.read_thread_metadata("b", "epoch")?.row,
@@ -540,7 +524,6 @@ mod tests {
             a.next().await?.unwrap().row.unwrap().native_status(),
             Some(crate::ThreadStatus::Running)
         );
-        assert!(!metadata_has_pending(&b).await);
         assert!(futures::poll!(next_structure.as_mut()).is_pending());
 
         // The existing next must still notice a member moving in from outside its fixed window.
@@ -553,7 +536,8 @@ mod tests {
         list.close().await?;
         a.close().await?;
         b.close().await?;
-        assert_eq!(events.metadata_signal_count(), 0);
+        assert!(!events.has_metadata_subscribers("a"));
+        assert!(!events.has_metadata_subscribers("b"));
         Ok(())
     }
 
@@ -562,7 +546,7 @@ mod tests {
         let (_temp, events) = fixture().await?;
         let a = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "a".into())?;
         let other = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "a".into())?;
-        assert_eq!(events.metadata_signal_count(), 1);
+        assert!(events.has_metadata_subscribers("a"));
         assert!(a.next().await?.unwrap().row.is_none());
         let mut waiting = Box::pin(a.next());
         assert!(futures::poll!(waiting.as_mut()).is_pending());
@@ -575,44 +559,22 @@ mod tests {
         events.apply_thread_delta(vec![row("a", 1)], vec![]).await?;
         assert_eq!(a.next().await?.unwrap().row.unwrap().thread_id, "a");
         a.close().await?;
-        assert_eq!(events.metadata_signal_count(), 1);
+        assert!(events.has_metadata_subscribers("a"));
         assert!(other.next().await?.unwrap().row.is_some());
         let mut waiting = std::pin::pin!(other.next());
         assert!(futures::poll!(waiting.as_mut()).is_pending());
         other.request_close();
         assert!(waiting.await?.is_none());
         other.close().await?;
-        assert_eq!(events.metadata_signal_count(), 0);
+        assert!(!events.has_metadata_subscribers("a"));
         let dropped =
             ThreadMetadataObservation::open(events.clone(), "epoch".into(), "missing".into())?;
-        assert_eq!(events.metadata_signal_count(), 1);
+        assert!(events.has_metadata_subscribers("missing"));
         drop(dropped);
-        assert_eq!(
-            events.metadata_signal_count(),
-            0,
+        assert!(
+            !events.has_metadata_subscribers("missing"),
             "abandoned handles release registration"
         );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn metadata_read_retains_a_notification_after_its_source_cut() -> Result<()> {
-        let (_temp, events) = fixture().await?;
-        let observation =
-            ThreadMetadataObservation::open(events.clone(), "epoch".into(), "a".into())?;
-        // Split the synchronous read/delivery boundary to place an update at the exact interleaving:
-        // ready consumes the signal, the owner captures a slice, then a writer commits before delivery.
-        {
-            let pull = &observation.inner.next;
-            let mut state = pull.lock().await;
-            assert!(state.ready(pull.cancellation()).await);
-            let frame = events.read_thread_metadata("a", "epoch")?;
-            events.apply_thread_delta(vec![row("a", 1)], vec![]).await?;
-            state.last = Some(frame.row);
-        }
-        assert!(metadata_has_pending(&observation).await);
-        assert!(observation.next().await?.unwrap().row.is_some());
-        observation.close().await?;
         Ok(())
     }
 
@@ -658,7 +620,6 @@ mod tests {
             root_observation.next().await?.unwrap().row.unwrap().mode,
             Some(crate::mode::ThreadModeId::new("mode.custom").unwrap())
         );
-        assert!(!metadata_has_pending(&child_observation).await);
         assert_eq!(
             events
                 .read_thread_metadata("child-thread", "epoch")?
@@ -667,11 +628,8 @@ mod tests {
                 .mode,
             None
         );
-        assert!(!metadata_has_pending(&unrelated).await);
         // A recent-user-message watermark is projected on the root only.
         events.record_user_message("child-thread", 3);
-        assert!(metadata_has_pending(&root_observation).await);
-        assert!(!metadata_has_pending(&child_observation).await);
         assert_eq!(
             root_observation
                 .next()
@@ -706,9 +664,10 @@ mod tests {
             assert!(observation.next().await?.unwrap().row.is_none());
             observation.close().await?;
         }
-        assert!(!metadata_has_pending(&unrelated).await);
         unrelated.close().await?;
-        assert_eq!(events.metadata_signal_count(), 0);
+        for id in ["root-thread", "child-thread", "unrelated"] {
+            assert!(!events.has_metadata_subscribers(id));
+        }
         Ok(())
     }
 
@@ -754,11 +713,7 @@ mod tests {
                 ssh_alias: None,
                 updated_at: 3,
             })
-            .await?;
-        assert!(
-            !metadata_has_pending(&metadata).await,
-            "project search text is not row metadata"
-        );
+            .await;
         assert_eq!(search.next().await?.unwrap().thread_ids, ["a", "b"]);
         let mut unchanged = Box::pin(list.next());
         assert!(
@@ -804,7 +759,6 @@ mod tests {
         observed.next().await?;
         root.archived = true;
         events.apply_thread_delta(vec![root], vec![]).await?;
-        assert!(metadata_has_pending(&observed).await);
         assert!(observed.next().await?.unwrap().row.unwrap().archived);
         // Removal references Thread IDs, not Agent IDs.
         events

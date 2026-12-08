@@ -1160,11 +1160,11 @@ async fn account_material_change_advances_scope_with_identical_session_rollup() 
     for measurement in &measurements {
         store.admit_acp_measurement(measurement.clone())?;
     }
-    signal.receiver().borrow_and_update();
+    signal.mark_current();
     let ticket = store.admitted_ticket();
     let mut processed = store.subscribe_processed_ticket();
     store.start().await;
-    tokio::time::timeout(Duration::from_secs(5), signal.receiver().changed()).await??;
+    tokio::time::timeout(Duration::from_secs(5), signal.changed()).await??;
     tokio::time::timeout(
         Duration::from_secs(5),
         processed.wait_for(|done| *done >= ticket),
@@ -1208,6 +1208,141 @@ async fn account_material_change_advances_scope_with_identical_session_rollup() 
 }
 
 #[tokio::test]
+async fn session_cost_waits_borrow_registration_and_last_drop_reclaims() -> Result<()> {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let session = pl_protocol::SessionId::new("shared")?;
+    let mut first = store.subscribe_session_costs(&session);
+    let mut second = store.subscribe_session_costs(&session);
+    let generation = first.progress_cut()?.generation;
+    assert_eq!(second.progress_cut()?.generation, generation);
+    assert!(store.has_session_cost_subscribers(&session));
+    {
+        // The pending future borrows `first`; dropping it releases the borrow,
+        // not the registration. It cannot yield a receiver to keep alive.
+        let mut cancelled = std::pin::pin!(first.changed());
+        assert!(
+            cancelled
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    }
+
+    store.writer.wake_cost_sessions([session.as_str()]);
+    assert!(matches!(
+        futures::poll!(Box::pin(first.changed())),
+        std::task::Poll::Ready(Ok(()))
+    ));
+    second.mark_current();
+    assert!(futures::poll!(Box::pin(second.changed())).is_pending());
+    drop(first);
+    assert_eq!(second.progress_cut()?.generation, generation);
+    assert!(store.has_session_cost_subscribers(&session));
+    drop(second);
+    assert!(!store.has_session_cost_subscribers(&session));
+    assert!(store.writer.progress().active_costs.is_empty());
+
+    let reopened = store.subscribe_session_costs(&session);
+    assert!(reopened.progress_cut()?.generation > generation);
+    drop(store);
+    let replacement = CallsStore::prepare(&temp.path().join("replacement.sqlite")).await?;
+    let replacement_signal = replacement.subscribe_session_costs(&session);
+    let replacement_cut = replacement_signal.progress_cut()?;
+    assert!(reopened.progress_cut().is_err());
+    drop(reopened);
+    assert_eq!(replacement_signal.progress_cut()?, replacement_cut);
+    drop(replacement_signal);
+    assert!(!replacement.has_session_cost_subscribers(&session));
+    Ok(())
+}
+
+#[tokio::test]
+async fn overflowing_session_cost_registration_cannot_release_another_lease() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let session = pl_protocol::SessionId::new("overflow")?;
+    let counted = store.subscribe_session_costs(&session);
+    let generation = counted.progress_cut()?.generation;
+
+    // Inject only the count boundary; subscribe/drop still run the real paths.
+    store
+        .writer
+        .progress()
+        .active_costs
+        .get_mut(session.as_str())
+        .unwrap()
+        .users = usize::MAX;
+    let mut overflow = store.subscribe_session_costs(&session);
+    assert_eq!(
+        overflow.progress_cut().unwrap_err().to_string(),
+        "session costs progress registration limit reached"
+    );
+    assert_eq!(counted.progress_cut()?.generation, generation);
+    {
+        let mut progress = store.writer.progress();
+        let entry = progress.active_costs.get_mut(session.as_str()).unwrap();
+        assert_eq!(entry.users, usize::MAX);
+        entry.users = 1;
+    }
+
+    store.writer.wake_cost_sessions([session.as_str()]);
+    assert!(matches!(
+        futures::poll!(Box::pin(overflow.changed())),
+        std::task::Poll::Ready(Ok(()))
+    ));
+    drop(counted);
+    assert!(store.writer.progress().active_costs.is_empty());
+    assert!(store.has_session_cost_subscribers(&session));
+    let reopened = store.subscribe_session_costs(&session);
+    let reopened_cut = reopened.progress_cut()?;
+    assert!(reopened_cut.generation > generation);
+    assert!(overflow.progress_view().progress_cut().is_err());
+    drop(overflow);
+    assert_eq!(reopened.progress_cut()?, reopened_cut);
+    drop(reopened);
+    assert!(store.writer.progress().active_costs.is_empty());
+    assert!(!store.has_session_cost_subscribers(&session));
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_cost_cut_retains_registration_without_retaining_wake_channel() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let session = pl_protocol::SessionId::new("with-view")?;
+    let signal = store.subscribe_session_costs(&session);
+    let view = signal.progress_view();
+    let initial = view.progress_cut()?;
+    let id = CallIdentity::new(agent(session.as_str(), "root")?, "session-cost-view")?;
+    store
+        .native_call_sink_for_agent("root", "root", None, Some(id))
+        .publish(native_event("view-call", 10, 0.25)?);
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let committed = store.read_session_cost_rollup(Some(&session)).await?;
+    let pending = view.progress_cut()?;
+    assert!(committed.rollup.is_some() && committed.scope_revision > 0);
+    assert!(pending.pending && pending.generation > initial.generation);
+
+    drop(signal);
+    assert!(!store.has_session_cost_subscribers(&session));
+    assert_eq!(view.progress_cut()?, pending);
+    advance_processed(&store.writer, store.admitted_ticket());
+    let settled = view.progress_cut()?;
+    assert!(!settled.pending && settled.generation > pending.generation);
+    drop(view);
+    let reopened = store.subscribe_session_costs(&session);
+    assert!(reopened.progress_cut()?.generation > settled.generation);
+    drop(reopened);
+    assert!(store.writer.progress().active_costs.is_empty());
+    assert!(!store.has_session_cost_subscribers(&session));
+    Ok(())
+}
+
+#[tokio::test]
 async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
@@ -1228,8 +1363,8 @@ async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Re
             .native_call_sink_for_agent(session, id, None, Some(identity))
             .publish(native_event(id, 10, 0.25)?);
     }
-    first.receiver().borrow_and_update();
-    second.receiver().borrow_and_update();
+    first.mark_current();
+    second.mark_current();
     assert!(store.session_costs_pending(
         &pl_protocol::SessionId::new("first")?,
         store.processed_ticket()
@@ -1240,11 +1375,11 @@ async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Re
     ));
     store.start().await;
     tokio::time::timeout(Duration::from_secs(5), async {
-        first.receiver().changed().await?;
-        second.receiver().changed().await
+        first.changed().await?;
+        second.changed().await
     })
     .await??;
-    assert!(!idle.receiver().has_changed()?);
+    assert!(futures::poll!(Box::pin(idle.changed())).is_pending());
     assert!(!store.session_costs_pending(
         &pl_protocol::SessionId::new("first")?,
         store.processed_ticket()

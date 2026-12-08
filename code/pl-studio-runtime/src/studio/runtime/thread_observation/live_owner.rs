@@ -52,7 +52,7 @@ impl Drop for ProjectionLease {
 
 pub(super) struct LiveOwner {
     pub(super) history_reader: crate::history::HistoryReader,
-    pub(super) native_directory: Option<crate::studio::product_event_bus::NativeAgentObservation>,
+    pub(super) native_directory: Option<crate::studio::directory_state::NativeAgentObservation>,
     terminal_transfer: Arc<
         std::sync::Mutex<Option<Arc<crate::thread_assembler::review_dispatch::TerminalDelivery>>>,
     >,

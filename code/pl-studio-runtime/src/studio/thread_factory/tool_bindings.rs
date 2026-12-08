@@ -364,14 +364,14 @@ impl StudioThreadFactory {
         })?;
         let thread = self
             .services
-            .product_events
+            .directory_state
             .thread_snapshot(id)
             .map_err(|error| super::errors::resource_error("read Native directory", error))?
             .map(crate::studio::ThreadRecord::from_directory_thread)
             .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
         let project = self
             .services
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .into_iter()

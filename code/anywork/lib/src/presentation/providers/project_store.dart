@@ -1,10 +1,6 @@
+import 'package:anywork_client/observations.dart' show ObservationLease;
 import 'package:anywork_client/studio_client.dart'
-    show
-        AgentDirectoryState,
-        AgentDirectoryTopic,
-        BridgeTopicLease,
-        CanonicalClockState,
-        ProjectStoreState;
+    show AgentDirectoryState, CanonicalClockState, ProjectStoreState;
 import 'package:flutter_riverpod/flutter_riverpod.dart' show Provider;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -24,16 +20,15 @@ ProjectStoreState projectStore(Ref ref) {
 }
 
 /// Directory demand for displays outside the conversation workspace.
-final agentDirectoryDemandProvider = Provider.autoDispose<BridgeTopicLease>((
-  ref,
-) {
-  final client = ref.watch(anyworkClientProvider);
-  return useClientResource(
-    ref,
-    () => client.channels.acquireTopic(const AgentDirectoryTopic()),
-    owner: 'display-agent-directory',
-  );
-});
+final agentDirectoryDemandProvider =
+    Provider.autoDispose<ObservationLease<AgentDirectoryState>>((ref) {
+      final client = ref.watch(anyworkClientProvider);
+      return useClientResource(
+        ref,
+        client.channels.observeAgentDirectory,
+        owner: 'display-agent-directory',
+      );
+    });
 
 final sessionAgentsProvider = Provider.autoDispose
     .family<CanonicalClockState<AgentDirectoryState>?, String>((

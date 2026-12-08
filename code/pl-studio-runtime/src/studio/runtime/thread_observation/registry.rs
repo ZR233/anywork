@@ -3,7 +3,7 @@
 use super::directory;
 use super::slot::ObservationSlot;
 use super::worker::{Progress, WorkerState, await_history_durable, run};
-use crate::studio::{ProductEventBus, StudioStore};
+use crate::studio::{StudioDirectoryState, StudioStore};
 use any_agent::thread::{AgentHost, ThreadLifecycle, ThreadSnapshot};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
@@ -89,7 +89,7 @@ pub(in crate::studio::runtime) struct ObservationServices {
     /// 唯一统计服务：线程实时用量只从它的 Agent 快照映射，GUI 侧不再有第二个 reducer。
     pub(in crate::studio::runtime) statistics: crate::studio::runtime::StatisticsService,
     pub(in crate::studio::runtime) store: StudioStore,
-    pub(in crate::studio::runtime) events: ProductEventBus,
+    pub(in crate::studio::runtime) events: StudioDirectoryState,
     pub(in crate::studio::runtime) sessions: crate::session::WeakSessionTable,
     pub(in crate::studio::runtime) writer:
         crate::studio::storage::write_behind::ThreadWriteBehindWriter,

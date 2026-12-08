@@ -15,7 +15,6 @@ import '../conversation/data/conversation_repository_impl.dart';
 import '../drafts/data/drafts_repository_impl.dart';
 import '../drafts/data/drafts_dependencies.dart';
 import 'bridge/studio_channels.dart';
-import 'bridge/product_topic_registry.dart';
 import 'commands/directory_commands.dart';
 import 'commands/bots_commands.dart';
 import 'commands/bots_queries.dart';
@@ -30,7 +29,8 @@ import 'stores/thread_directory_store.dart';
 import 'stores/mcp_store.dart';
 import 'stores/lsp_store.dart';
 import '../modes/domain/mode_catalog_store.dart';
-import 'stores/recovery_store.dart';
+import '../../observations.dart'
+    show ObservationClient, ObservationLease, ObservationPhase, ResourceStamp;
 import 'stores/session_costs_store.dart';
 import 'stores/skills_store.dart';
 import 'stores/updater_store.dart';
@@ -49,6 +49,7 @@ class AnyworkClient {
     required this.transport,
     required this.clientId,
     required ClientScope scope,
+    ObservationClient? observations,
     SettingsWriteCoordinator? settingsWrites,
     MutationBoard? mutationBoard,
     AccountDomainResources? accountDomains,
@@ -57,6 +58,7 @@ class AnyworkClient {
     bool updatesEnabled = false,
     int Function()? threadCommandsClock,
   }) : _scope = scope,
+       _observations = observations,
        settingsWrites = settingsWrites ?? SettingsWriteCoordinator(),
        _acpSessions = acpBusinessPort == null
            ? null
@@ -70,11 +72,7 @@ class AnyworkClient {
       onCleanupFailure: resourceFailure.publish,
     );
     modeEditor = ModeEditorOwner(this);
-    channels = StudioChannels(
-      this,
-      transport,
-      scope: scope.child('product-topics'),
-    );
+    channels = StudioChannels(this);
     directoryCommands = DirectoryCommands(this);
     settingsCommands = SettingsCommands(this);
     botsCommands = BotsCommands(this);
@@ -101,7 +99,7 @@ class AnyworkClient {
         settings: settings.source,
         project: project.source,
         selection: selection.source,
-        recovery: recovery.source,
+        recovery: () => recoverySnapshot,
         modelAccounts: () => modelAccounts,
         threadCommands: threadCommands,
         transport: transport,
@@ -468,7 +466,33 @@ class AnyworkClient {
   final mcp = McpStore();
   final lsp = LspStore();
   final modeCatalog = ModeCatalogStore();
-  final recovery = RecoveryStore();
+  final ObservationClient? _observations;
+  ObservationLease<RecoveryStateSnapshot>? _recoveryDemand;
+
+  ObservationClient get observations =>
+      _observations ?? (throw StateError('Observations are not configured'));
+
+  ObservationLease<T> observe<T extends Object>([Object? key]) =>
+      observations.observe<T>(key);
+
+  Stream<T> subscribe<T extends Object>([Object? key]) =>
+      observations.subscribe<T>(key);
+
+  /// Command guards borrow the same authoritative observation as the UI.
+  RecoveryStateSnapshot? get recoverySnapshot {
+    if (!_closed) _retainRecovery();
+    return _recoveryDemand?.current.value;
+  }
+
+  void _retainRecovery() {
+    if (_observations != null && _recoveryDemand == null) {
+      _recoveryDemand = _scope.acquireLease(
+        'resident-recovery',
+        observe<RecoveryStateSnapshot>,
+      );
+    }
+  }
+
   final updater = UpdaterStore();
   final persistence = PersistenceStore();
   final bots = BotsStore();
@@ -492,7 +516,7 @@ class AnyworkClient {
   final CommandLane _queries = CommandLane();
   final Completer<void> _acpReadClosed = Completer<void>();
   String? _runtimeOwnerEpoch;
-  BridgeTopicLeaseBundle? _applicationTopics;
+  bool _applicationObservationsStarted = false;
   Future<void>? _bootstrapping;
   Future<void>? _bootstrapJoin;
   Future<CloseReport>? _closing;
@@ -588,8 +612,6 @@ class AnyworkClient {
   Iterable<SkillsStore> get ownedSkills => List.unmodifiable(_skills.values);
   Iterable<ChildInteractionStore> get ownedChildInteractions =>
       List.unmodifiable(_childInteractions.values);
-  List<ProductTopic> get applicationTopics =>
-      _applicationTopics?.topics ?? const [];
 
   McpStore mcpCatalog(McpScope scope) => scope is HostMcpScope
       ? mcp
@@ -612,14 +634,14 @@ class AnyworkClient {
     () => _mirror(() => SessionCostsStore(sessionId)),
   );
 
-  void applySessionCosts(SessionCostsStateView state) {
-    final epoch = state.source?.ownerEpoch;
-    if (epoch != null &&
-        _runtimeOwnerEpoch != null &&
-        epoch != _runtimeOwnerEpoch) {
+  void applySessionCosts(
+    SessionCostsStateView state, {
+    required ResourceStamp stamp,
+  }) {
+    if (_runtimeOwnerEpoch != null && stamp.ownerEpoch != _runtimeOwnerEpoch) {
       return;
     }
-    _sessionCosts[state.sessionId]?.apply(state);
+    _sessionCosts[state.sessionId]?.apply(state, revision: stamp.revision);
   }
 
   void retireSessionCosts(String sessionId) {
@@ -650,11 +672,11 @@ class AnyworkClient {
   // 首帧已准备且宿主是主会话后获取，避免先于根准备把未初始化误当空已决议。
   // 导航离开只释放页面份额，不撤销在途决议的事实观察。
   String? _childInteractionPageHost;
-  BridgeTopicLease? _childInteractionPageLease;
+  ClientLease? _childInteractionPageLease;
   ClientScope? _childInteractionPageResources;
   Observation? _childInteractionPageWatch;
   String? _threadMcpPageThread;
-  BridgeTopicLease? _threadMcpPageLease;
+  ClientLease? _threadMcpPageLease;
   ClientScope? _threadMcpPageResources;
 
   void _onVisibleThreadMirror(String? threadId) {
@@ -708,7 +730,7 @@ class AnyworkClient {
       _threadMcpPageResources = resources;
       final lease = resources.acquireLease(
         'thread-mcp-page',
-        () => channels.acquireThreadMcp(threadId),
+        () => channels.observeThreadMcp(threadId),
       );
       if (!identical(_threadMcpPageResources, resources)) return;
       _threadMcpPageLease = lease;
@@ -807,7 +829,7 @@ class AnyworkClient {
       _childInteractionPageResources = resources;
       final lease = resources.acquireLease(
         'child-interactions-page',
-        () => channels.acquireChildInteractions(hostThreadId),
+        () => channels.observeChildInteractions(hostThreadId),
       );
       if (identical(_childInteractionPageResources, resources)) {
         _childInteractionPageLease = lease;
@@ -861,27 +883,21 @@ class AnyworkClient {
     return create();
   }
 
-  void retryResource(ProductTopic topic) {
+  void retryResource<T extends Object>([Object? key]) {
     _ensureOpen();
-    final selected = selection.state;
-    if (topic is SkillsTopic &&
-        topic.workspaceId == selected.selectedProjectId) {
-      // Admission may have failed before a topic owner existed. Retry logical
-      // demand here rather than asking an observer to create that owner.
-      _selectionChanged(selected);
+    if (T == SkillsStateSnapshot && key == selection.state.selectedProjectId) {
+      _selectionChanged(selection.state);
     }
-    if (topic is ChildInteractionsTopic) {
-      // Same admission-failure case: the page share re-arms its own owner.
-      _retryChildInteractionPageDemand(topic.hostThreadId);
+    if (T == ChildInteractionsStateView) {
+      _retryChildInteractionPageDemand(key as String);
     }
-    if (topic is ThreadMcpTopic &&
-        _threadMcpPageThread == topic.threadId &&
+    if (T == ThreadMcpStateSnapshot &&
+        _threadMcpPageThread == key &&
         _threadMcpPageLease == null) {
-      _retryThreadMcpPageDemand(topic.threadId);
-      // A newly admitted page starts its connection once; only an existing lease reconnects.
+      _retryThreadMcpPageDemand(key as String);
       return;
     }
-    channels.retryTopic(topic);
+    observations.retry<T>(key);
   }
 
   Future<Uint8List> readAttachmentBytes(String threadId, String attachmentId) =>
@@ -957,9 +973,39 @@ class AnyworkClient {
     final snapshot = await transport.readBootstrap();
     if (_closed) return;
     applyBootstrap(snapshot);
-    _applicationTopics = _scope.acquireLease(
-      'application-topics',
-      () => channels.acquireTopics(bridgeShellTopics),
+    if (_recoveryDemand case final recovery? when !recovery.current.hasValue) {
+      try {
+        final baseline = await recovery.state.waitFor(
+          (state) =>
+              state.hasValue ||
+              state.phase == ObservationPhase.failed ||
+              state.phase == ObservationPhase.deleted ||
+              state.phase == ObservationPhase.closed,
+        );
+        if (!baseline.hasValue) {
+          throw baseline.error ??
+              StateError(
+                'Recovery observation ended before its first snapshot',
+              );
+        }
+      } catch (_) {
+        if (_closed) return;
+        // A startup retry needs a fresh demand, not the failed terminal lease.
+        _recoveryDemand = null;
+        await recovery.release();
+        rethrow;
+      }
+    }
+    if (_closed) return;
+    if (_observations == null || _applicationObservationsStarted) return;
+    _applicationObservationsStarted = true;
+    _scope.acquireLease('project-directory', channels.observeProjectDirectory);
+    _scope.acquireLease('settings-config', channels.observeSettingsConfig);
+    _scope.acquireLease('persistence', channels.observePersistence);
+    _scope.acquireLease('updater', channels.observeUpdater);
+    _scope.acquireLease(
+      'thread-mode-catalog',
+      channels.observeThreadModeCatalog,
     );
   }
 
@@ -978,7 +1024,7 @@ class AnyworkClient {
         settings.resetForOwner();
         for (final entry in List.of(_sessionCosts.entries)) {
           entry.value.resetForOwner();
-          channels.retryTopic(SessionCostsTopic(sessionId: entry.key));
+          _observations?.retry<SessionCostsStateView>(entry.key);
         }
         settingsWrites.requireOwner(owner);
       }
@@ -996,7 +1042,7 @@ class AnyworkClient {
     );
     final profiles = snapshot.agentProfilesState;
     if (profiles != null) settings.applyAgentProfiles(profiles);
-    recovery.apply(snapshot.recoveryState);
+    _retainRecovery();
     if (snapshot.mcpCatalog case final state?) mcp.apply(state);
     if (snapshot.lspState case final state?) lsp.apply(state);
     if (snapshot.threadModeCatalog case final state?) modeCatalog.apply(state);
@@ -1094,11 +1140,8 @@ class AnyworkClient {
       _joinOwner('remote-commands', Future<void>.sync(remote.close), budget),
       _joinOwner('queries', Future<void>.sync(_queries.join), budget),
       _joinReport('conversations', conversationWork, budget),
-      _joinReport(
-        'topics',
-        Future<CloseReport>.sync(() => channels.dispose(budget: budget)),
-        budget,
-      ),
+      if (_observations case final observations?)
+        _joinReport('observations', observations.close(budget: budget), budget),
       _joinReport(
         'client-scope',
         Future<CloseReport>.sync(() => _scope.close(budget: budget)),
@@ -1123,10 +1166,10 @@ class AnyworkClient {
         _joinOwner('bootstrap', boot, budget),
     ];
     await Future.wait(work);
-    for (final root in List.of(_sessionCosts.keys)) {
-      retireSessionCosts(root);
+    for (final sessionId in List.of(_sessionCosts.keys)) {
+      retireSessionCosts(sessionId);
     }
-    _applicationTopics = null;
+    _applicationObservationsStarted = false;
     _releaseMirrorsIfResolved();
     return CloseReport(unresolved: unresolvedResources);
   }
@@ -1211,11 +1254,12 @@ class AnyworkClient {
         ),
         budget,
       ),
-      _joinReport(
-        'topics',
-        Future<CloseReport>.sync(() => channels.retryCleanup(budget: budget)),
-        budget,
-      ),
+      if (_observations case final observations?)
+        _joinReport(
+          'observations',
+          observations.retryCleanup(budget: budget),
+          budget,
+        ),
       _joinReport(
         'thread-directory',
         Future<CloseReport>.sync(

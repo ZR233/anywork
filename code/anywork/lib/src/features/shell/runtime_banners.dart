@@ -190,7 +190,7 @@ final _persistenceQueueDemand = Provider.autoDispose((ref) {
   final client = ref.watch(anyworkClientProvider);
   return useClientResource(
     ref,
-    client.channels.acquirePersistenceQueue,
+    client.channels.observePersistenceQueue,
     owner: 'persistence-queue-diagnostics',
   );
 });
@@ -316,7 +316,7 @@ class _PersistenceStatusPanelState
                     primaryThreadId: block?.threadId,
                     queue: queue?.queue,
                     updatedAt: queue?.updatedAt,
-                    connection: connectionFromSync(persistence.queueSync),
+                    connection: persistence.queueSync,
                   );
                 },
               ),
@@ -337,12 +337,10 @@ class _PersistenceStatusPanelState
     required String? primaryThreadId,
     required PersistenceQueueSnapshot? queue,
     required DateTime? updatedAt,
-    required ProductTopicConnectionStateView? connection,
+    required DomainSyncStatus connection,
   }) {
     final colors = Theme.of(context).colorScheme;
-    final transportError = connection != null && !connection.isConnected
-        ? connection.errorMessage
-        : null;
+    final transportError = !connection.isReady ? connection.errorMessage : null;
     final children = <Widget>[];
     if (queue != null) {
       final lines = <String>[

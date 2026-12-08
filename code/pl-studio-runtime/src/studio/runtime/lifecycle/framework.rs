@@ -36,7 +36,7 @@ impl StudioRuntime {
     ) -> Result<crate::Thread> {
         if let Some(thread) = self
             .agent_facility
-            .product_events
+            .directory_state
             .thread_snapshot(thread_id)?
         {
             return Ok(thread);

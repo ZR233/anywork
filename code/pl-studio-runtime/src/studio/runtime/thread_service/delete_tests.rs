@@ -1059,7 +1059,7 @@ async fn cold_child(
     let (_, agent) = crate::studio::records::directory_facts_from_thread(&child);
     runtime
         .agent_facility
-        .product_events
+        .directory_state
         .commit_directory(DirectoryDelta {
             agent_upserts: vec![agent],
             ..Default::default()
@@ -1122,7 +1122,7 @@ async fn permanent_delete_cold_missing_or_unreadable_history_skips_storage_and_t
         );
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .commit_directory(delta)
             .await?;
         let root = crate::studio::ThreadRecord::from_directory_thread(
@@ -1422,13 +1422,13 @@ async fn permanent_delete_removes_active_or_archived_tree_private_files_and_revo
         delayed.title = "late metadata must not restore deletion".into();
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .apply_thread_delta(vec![delayed], vec![])
             .await?;
         assert!(
             runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .thread_snapshot(&root.id)?
                 .is_none()
         );
@@ -1807,7 +1807,7 @@ async fn permanent_delete_releases_unregistered_worktree_without_touching_leftov
             );
             runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .commit_directory(delta)
                 .await?;
             let root = crate::studio::ThreadRecord::from_directory_thread(
@@ -2017,7 +2017,7 @@ mod required {
             }
             runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .drain_directory_writes()
                 .await?;
             let missing = if missing_root { &root.id } else { &leaf.id };
@@ -2529,7 +2529,7 @@ mod required {
         let (_, agent) = crate::studio::records::directory_facts_from_thread(&private);
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .commit_directory(DirectoryDelta {
                 agent_upserts: vec![agent],
                 ..Default::default()
@@ -2703,7 +2703,7 @@ mod required {
             );
             runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .commit_directory(delta)
                 .await?;
             let root = ThreadRecord::from_directory_thread(
@@ -2759,7 +2759,7 @@ mod required {
             tokio::fs::write(host.root().join("marker"), b"host").await?;
             runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .drain_directory_writes()
                 .await?;
             // Retirement must release resources without writing a child-failure projection.
@@ -3520,7 +3520,7 @@ mod recovery {
             let scope = ArchiveScope::Thread(root.id.clone());
             runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .drain_directory_writes()
                 .await?;
             let catalog = runtime.store.catalog();
@@ -3652,9 +3652,10 @@ mod recovery {
 
 #[tokio::test]
 async fn session_cost_observation_reads_only_its_root_and_survives_failed_read() -> Result<()> {
+    use crate::observation::SessionCostsFrame;
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
     use crate::studio::storage::calls::{CallAgentKey, CallIdentity};
-    use crate::{InferenceAccounting, InferenceBillingRecord, StudioProductTopic};
+    use crate::{InferenceAccounting, InferenceBillingRecord};
     use any_agent::thread::ApiCallEventSink;
     use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
     use pl_model::model::{
@@ -3776,7 +3777,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     )?;
     runtime
         .agent_facility
-        .product_events
+        .directory_state
         .commit_directory(delta)
         .await?;
     runtime
@@ -3800,27 +3801,28 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         )
         .await??;
     }
-    assert!(
-        runtime
-            .read_session_costs(&pl_protocol::SessionId::new(other.thread_id.as_str())?)
-            .await
-            .unwrap_err()
-            .downcast_ref::<crate::StudioError>()
-            .is_some_and(|error| error.code == crate::StudioErrorCode::NotFound)
+    let unknown = runtime.open_session_costs_observation(
+        pl_protocol::SessionId::new(other.thread_id.as_str())?,
+        Default::default(),
     );
+    assert_eq!(
+        unknown.next().await.unwrap_err().code,
+        crate::StudioErrorCode::NotFound
+    );
+    unknown.close().await?;
     runtime.statistics().global().initialize_projection().await;
-    let first_topic = StudioProductTopic::SessionCosts {
-        root_thread_id: root.id.clone(),
-    };
-    let mut first = runtime.subscribe_product_topic(first_topic).await?;
-    let Some(crate::StudioProductFrame::Baseline(frame)) = first.recv().await? else {
+    let first_id = pl_protocol::SessionId::new(root.id.as_str())?;
+    let first = runtime.open_session_costs_observation(first_id.clone(), Default::default());
+    let Some(SessionCostsFrame::Snapshot {
+        owner_epoch,
+        revision: prior_revision,
+        value,
+    }) = first.next().await?
+    else {
         anyhow::bail!("first costs observation must start with a baseline");
     };
-    let crate::StudioProductBaselineState::SessionCosts(prior) = frame.state else {
-        anyhow::bail!("expected the first root costs baseline");
-    };
-    let prior_source = prior.source.context("first cut must identify its owners")?;
-    let prior = prior.cost.context("first root must have committed costs")?;
+    let prior_ledger = value.ledger_revision;
+    let prior = value.cost.context("first root must have committed costs")?;
     assert_eq!(
         prior.costs.standard.amounts[0].known_amount,
         parse_decimal("0.25")?
@@ -3835,7 +3837,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     #[cfg(feature = "benchmarks")]
     let before_unrelated = calls.observation().snapshot();
     {
-        let mut next = Box::pin(first.recv());
+        let mut next = Box::pin(first.next());
         assert!(futures::poll!(next.as_mut()).is_pending());
         for attempt in ["cost-root-b-later", "cost-root-b-latest"] {
             let ticket = submit(
@@ -3866,7 +3868,6 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     // Advance the real writer while SQL has returned and before the read samples
     // writer status again. The snapshot must retain its earlier processed ticket.
     let pause = runtime.statistics().pause_after_session_cost_sql();
-    let first_id = pl_protocol::SessionId::new(root.id.as_str())?;
     let ticket_before_sql = calls.processed_ticket();
     let read_and_commit = async {
         pause.wait().await;
@@ -3883,18 +3884,26 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         pause.wait().await;
         Ok::<_, anyhow::Error>(ticket)
     };
-    let (read, committed_ticket) =
+    let ((mut costs, failures), committed_ticket) =
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::try_join!(runtime.read_session_costs(&first_id), read_and_commit)
+            tokio::join!(
+                runtime.read_full_state_costs(vec![first_id.clone()]),
+                read_and_commit
+            )
         })
-        .await??;
+        .await?;
+    assert!(failures.is_empty());
+    let read = costs.pop().context("full-state costs missing")?;
     let source = read
         .source
         .context("the cut reports its writer watermark")?;
-    assert!(committed_ticket > ticket_before_sql);
+    assert!(committed_ticket? > ticket_before_sql);
     assert_eq!(source.processed_ticket, ticket_before_sql);
-    assert_eq!(source.ledger_revision, prior_source.ledger_revision);
-    assert_eq!(read.cost.as_ref(), Some(&prior));
+    assert_eq!(source.ledger_revision, prior_ledger);
+    assert_eq!(
+        read.cost.as_ref().map(|cost| &cost.costs),
+        Some(&prior.costs)
+    );
 
     // Archive wakes the established observer. Delete while that same observation
     // is paused after its SQL read and require a clear frame on its original lease.
@@ -3902,18 +3911,16 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         .create_thread(&project.id, "Delete during cost read")
         .await?;
     let removed_session = pl_protocol::SessionId::new(removed.id.as_str())?;
-    let mut removal = runtime
-        .subscribe_product_topic(StudioProductTopic::SessionCosts {
-            root_thread_id: removed_session.to_string(),
-        })
-        .await?;
+    let removal =
+        runtime.open_session_costs_observation(removed_session.clone(), Default::default());
     assert!(matches!(
-        removal.recv().await?,
-        Some(crate::StudioProductFrame::Baseline(_))
+        removal.next().await?,
+        Some(SessionCostsFrame::Snapshot { .. })
     ));
-    let cost_leases = calls.session_cost_registration_count();
-    let directory = &runtime.agent_facility.product_events;
-    let directory_leases = directory.session_cost_directory_registration_count();
+    let cost_lease_present = calls.has_session_cost_subscribers(&removed_session);
+    let directory = &runtime.agent_facility.directory_state;
+    let directory_lease_present =
+        directory.has_session_cost_directory_subscribers(&removed_session);
     runtime
         .archive_thread("wake-cost-read".into(), removed.id.clone())
         .await?
@@ -3928,24 +3935,22 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         result
     };
     let (event, removed) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        tokio::join!(removal.recv(), remove_during_read)
+        tokio::join!(removal.next(), remove_during_read)
     })
     .await?;
     removed?.context("permanent deletion should commit")?;
-    assert_eq!(calls.session_cost_registration_count(), cost_leases);
     assert_eq!(
-        directory.session_cost_directory_registration_count(),
-        directory_leases
+        calls.has_session_cost_subscribers(&removed_session),
+        cost_lease_present
     );
-    let event = event?;
-    let Some(crate::StudioProductFrame::Event(event)) = event else {
-        anyhow::bail!("the registered observation must receive the removal");
-    };
-    let crate::StudioProductEventKind::SessionCostsChanged(state) = event.kind else {
-        anyhow::bail!("expected the removed session costs state");
-    };
-    assert!(state.cost.is_none());
-    assert!(state.source.context("removal cut")?.session_id.is_none());
+    assert_eq!(
+        directory.has_session_cost_directory_subscribers(&removed_session),
+        directory_lease_present
+    );
+    assert!(
+        matches!(event?, Some(SessionCostsFrame::Deleted { session_id, .. }) if session_id == removed_session)
+    );
+    assert!(removal.next().await?.is_none());
     drop(removal);
 
     let calls_db = sea_orm::Database::connect(
@@ -3957,14 +3962,11 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         .await?,
     )
     .await?;
-    let mut pending = runtime
-        .subscribe_product_topic(StudioProductTopic::SessionCosts {
-            root_thread_id: other.session_id.to_string(),
-        })
-        .await?;
+    let pending =
+        runtime.open_session_costs_observation(other.session_id.clone(), Default::default());
     assert!(matches!(
-        pending.recv().await?,
-        Some(crate::StudioProductFrame::Baseline(_))
+        pending.next().await?,
+        Some(SessionCostsFrame::Snapshot { .. })
     ));
     runtime
         .archive_thread(
@@ -3993,17 +3995,21 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         ticket
     };
     let (next, ticket) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        tokio::join!(pending.recv(), admit_during_read)
+        tokio::join!(pending.next(), admit_during_read)
     })
     .await?;
-    let Some(crate::StudioProductFrame::Event(event)) = next? else {
+    assert_eq!(
+        next.expect_err("a competing write must invalidate the in-flight cut")
+            .code,
+        crate::StudioErrorCode::StaleRevision
+    );
+    let Some(SessionCostsFrame::Snapshot { value: state, .. }) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), pending.next()).await??
+    else {
         anyhow::bail!("the competing write admission must stay on the same observation");
     };
-    let crate::StudioProductEventKind::SessionCostsChanged(state) = event.kind else {
-        anyhow::bail!("expected pending costs after the competing admission");
-    };
     assert!(state.statistics_pending);
-    assert!(state.source.context("pending source cut")?.archived);
+    assert!(state.archived);
     let ticket = ticket?;
     reservation.rollback().await?;
     tokio::time::timeout(
@@ -4013,13 +4019,10 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
             .wait_for(|done| *done >= ticket),
     )
     .await??;
-    let Some(crate::StudioProductFrame::Event(event)) =
-        tokio::time::timeout(std::time::Duration::from_secs(5), pending.recv()).await??
+    let Some(SessionCostsFrame::Snapshot { value: state, .. }) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), pending.next()).await??
     else {
         anyhow::bail!("expected committed costs on the original lease");
-    };
-    let crate::StudioProductEventKind::SessionCostsChanged(state) = event.kind else {
-        anyhow::bail!("expected the settled scope state");
     };
     assert!(!state.statistics_pending);
     assert_eq!(
@@ -4094,11 +4097,13 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
 
     #[cfg(feature = "benchmarks")]
     let before_other = calls.observation().snapshot();
-    let other_costs = runtime
-        .read_session_costs(&other.session_id)
-        .await?
-        .cost
-        .context("second root is readable")?;
+    let other_observation =
+        runtime.open_session_costs_observation(other.session_id.clone(), Default::default());
+    let Some(SessionCostsFrame::Snapshot { value, .. }) = other_observation.next().await? else {
+        anyhow::bail!("second root baseline missing");
+    };
+    let other_costs = value.cost.context("second root is readable")?;
+    other_observation.close().await?;
     assert_eq!(
         other_costs.costs.standard.amounts[0].known_amount,
         parse_decimal("1.25")?
@@ -4150,30 +4155,26 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
             .is_none()
     );
 
-    let failure = tokio::time::timeout(std::time::Duration::from_secs(5), first.recv())
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(5), first.next())
         .await?
         .expect_err("the target costs read must report temporary SQLite failure");
-    assert_eq!(
-        failure.downcast_ref::<crate::StudioError>().unwrap().code,
-        crate::StudioErrorCode::Storage
-    );
+    assert_eq!(failure.code, crate::StudioErrorCode::Storage);
     calls_db.execute_raw(replace_rollup(original)).await?;
     calls_db.close().await?;
-    let recovered = tokio::time::timeout(std::time::Duration::from_secs(5), first.recv()).await??;
-    let Some(crate::StudioProductFrame::Event(event)) = recovered else {
+    let recovered = tokio::time::timeout(std::time::Duration::from_secs(5), first.next()).await??;
+    let Some(SessionCostsFrame::Snapshot {
+        owner_epoch: recovered_epoch,
+        revision,
+        value: archived,
+    }) = recovered
+    else {
         anyhow::bail!("expected recovered costs frame");
     };
-    let crate::StudioProductEventKind::SessionCostsChanged(state) = event.kind else {
-        anyhow::bail!("expected recovered costs state");
-    };
-    assert_eq!(state.cost.as_ref(), Some(&prior));
-    let archived = state
-        .source
-        .context("archived costs retain source identity")?;
+    assert_eq!(archived.cost.as_ref(), Some(&prior));
     assert!(archived.archived);
-    assert_eq!(archived.owner_epoch, prior_source.owner_epoch);
-    assert_eq!(archived.ledger_revision, prior_source.ledger_revision);
-    assert!(archived.directory_revision > prior_source.directory_revision);
+    assert_eq!(recovered_epoch, owner_epoch);
+    assert_eq!(archived.ledger_revision, prior_ledger);
+    assert!(revision > prior_revision);
     // A captured active list can outlive a directory change. Full-state must
     // omit the archived and removed sessions, even with their exact old IDs.
     let (costs, errors) = runtime
@@ -4186,37 +4187,43 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert!(errors.is_empty());
     assert_eq!(costs.len(), 1);
     assert_eq!(costs[0].root_thread_id, other.session_id.as_str());
-    assert_eq!(costs[0].cost.as_ref(), Some(&other_costs));
-    let archived_detail = runtime.read_session_costs(&first_id).await?;
-    assert!(
-        archived_detail
-            .source
-            .context("archived detail source")?
-            .archived
+    assert_eq!(
+        costs[0].cost.as_ref().map(|cost| &cost.costs),
+        Some(&other_costs.costs)
     );
-    assert_eq!(archived_detail.cost.as_ref(), Some(&prior));
+    let archived_detail =
+        runtime.open_session_costs_observation(first_id.clone(), Default::default());
+    let Some(SessionCostsFrame::Snapshot { value, .. }) = archived_detail.next().await? else {
+        anyhow::bail!("archived root baseline missing");
+    };
+    assert!(value.archived);
+    assert_eq!(value.cost.as_ref(), Some(&prior));
+    archived_detail.close().await?;
     assert_eq!(calls.subscribe_materials().borrow().versions, versions);
-    let directory = &runtime.agent_facility.product_events;
+    let directory = &runtime.agent_facility.directory_state;
     drop(first);
-    assert_eq!(calls.session_cost_registration_count(), 0);
-    assert_eq!(directory.session_cost_directory_registration_count(), 0);
+    assert!(!calls.has_session_cost_subscribers(&first_id));
+    assert!(!directory.has_session_cost_directory_subscribers(&first_id));
     for _ in 0..100 {
-        let lease = runtime
-            .subscribe_product_topic(StudioProductTopic::SessionCosts {
-                root_thread_id: other.session_id.to_string(),
-            })
-            .await?;
-        assert_eq!(calls.session_cost_registration_count(), 1);
-        assert_eq!(directory.session_cost_directory_registration_count(), 1);
+        let lease =
+            runtime.open_session_costs_observation(other.session_id.clone(), Default::default());
+        assert!(calls.has_session_cost_subscribers(&other.session_id));
+        assert!(directory.has_session_cost_directory_subscribers(&other.session_id));
         drop(lease);
-        assert_eq!(calls.session_cost_registration_count(), 0);
-        assert_eq!(directory.session_cost_directory_registration_count(), 0);
+        assert!(!calls.has_session_cost_subscribers(&other.session_id));
+        assert!(!directory.has_session_cost_directory_subscribers(&other.session_id));
     }
     runtime.shutdown_runtime().await?;
     let reopened = StudioRuntime::initialize(options(&home)).await?;
-    let state = reopened.read_session_costs(&other.session_id).await?;
-    assert_eq!(state.root_thread_id, other.session_id.as_str());
-    assert_eq!(state.cost, Some(other_costs));
+    let observation =
+        reopened.open_session_costs_observation(other.session_id.clone(), Default::default());
+    let Some(SessionCostsFrame::Snapshot { value, .. }) = observation.next().await? else {
+        anyhow::bail!("reopened root baseline missing");
+    };
+    assert_eq!(value.session_id, other.session_id);
+    assert_eq!(value.root_thread_id, other.thread_id.as_str());
+    assert_eq!(value.cost, Some(other_costs));
+    observation.close().await?;
     assert!(reopened.session_of(other.thread_id.as_str()).is_none());
     reopened.shutdown_runtime().await?;
     Ok(())

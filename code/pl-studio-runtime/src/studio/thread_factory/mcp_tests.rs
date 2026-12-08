@@ -1,5 +1,4 @@
 use super::*;
-use crate::studio::{StudioStore, storage::write_behind::ThreadWriteBehindWriter};
 use crate::{McpEffectiveSource, McpExecutionLocation};
 use pl_tool::mcp::McpConnector;
 use pl_tool::mcp::config::{
@@ -81,7 +80,6 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
     fail_watcher: bool,
 ) -> Result<()> {
     use super::super::tool_bindings::ToolBinding;
-    use crate::StudioProductEventKind;
     use crate::session::session_close_tests::member;
     use crate::studio::worktree::worktree_lease::WorkspaceEndpoint;
     use pl_provider_fixture::{FixtureServer, MCP_KEY, MCP_PATH};
@@ -118,9 +116,7 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
                 .collect(),
         )
         .await?;
-    owner
-        .refresh_snapshot(&factory.services.product_events)
-        .await;
+    owner.refresh_snapshot().await;
     assert_eq!(
         owner.read_snapshot().servers[0].lifecycle,
         ThreadMcpLifecycleKind::Available
@@ -183,13 +179,7 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
     // Hold the real MCP command boundary, not a parallel close model. Releasing it lets
     // the early MCP task advance only after session close has entered its shared run.
     let command_gate = owner.command_lock.lock().await;
-    let mut events =
-        factory
-            .services
-            .product_events
-            .subscribe_topic(&crate::StudioProductTopic::ThreadMcp {
-                thread_id: owner.thread_id.clone(),
-            });
+    let mut updates = factory.subscribe_thread_mcp(owner.thread_id.clone());
     assert!(runtime.fence_exit_admission().await.is_empty());
     assert!(lifetime.cancellation.is_cancelled());
     let first = owner
@@ -236,13 +226,10 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
         // No completion future is polled here. Only the dropped early request can
         // advance the actual connector/service shutdown and publish its successful ACK.
         loop {
-            if let StudioProductEventKind::ThreadMcpStateChanged(snapshot) =
-                events.recv().await?.kind
-                && snapshot.thread_id == owner.thread_id
-                && snapshot.servers.is_empty()
-            {
+            if !owner.read_snapshot().active {
                 break;
             }
+            updates.changed().await?;
         }
         assert!(owner.runtime.health_snapshot().await.is_err());
         assert!(
@@ -272,11 +259,6 @@ pub(crate) async fn exercise_member_mcp_exit_fence(
 async fn thread_mcp_owners_are_isolated_per_thread_and_emit_connecting_and_shutdown_states()
 -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let writer = ThreadWriteBehindWriter::new(store.clone());
-    let events = ProductEventBus::new(store, writer);
-    events.initialize_directories().await?;
-
     let connector = McpConnector::default();
     let runtime_a = McpRuntime::new(connector.clone());
     let runtime_b = McpRuntime::new(connector);
@@ -331,7 +313,7 @@ async fn thread_mcp_owners_are_isolated_per_thread_and_emit_connecting_and_shutd
                 .collect(),
         )
         .await?;
-    owner_a.refresh_snapshot(&events).await;
+    owner_a.refresh_snapshot().await;
 
     owner_b
         .runtime
@@ -342,7 +324,7 @@ async fn thread_mcp_owners_are_isolated_per_thread_and_emit_connecting_and_shutd
                 .collect(),
         )
         .await?;
-    owner_b.refresh_snapshot(&events).await;
+    owner_b.refresh_snapshot().await;
 
     let snap_a1 = owner_a.read_snapshot();
     assert_eq!(
@@ -356,7 +338,7 @@ async fn thread_mcp_owners_are_isolated_per_thread_and_emit_connecting_and_shutd
     );
 
     // Reconnecting `srv_a` on `thread-a` transitions `srv_a` to `Connecting` without touching `thread-b`.
-    owner_a.publish_connecting(Some("srv_a"), &events);
+    owner_a.publish_connecting(Some("srv_a"));
     assert_eq!(
         owner_a.read_snapshot().servers[0].lifecycle,
         ThreadMcpLifecycleKind::Connecting
@@ -364,29 +346,19 @@ async fn thread_mcp_owners_are_isolated_per_thread_and_emit_connecting_and_shutd
     assert_eq!(owner_b.read_snapshot().generation, snap_b1.generation);
 
     // Closing `thread-a` transitions `thread-a` through `ShuttingDown` -> `servers: []` while `thread-b` stays intact.
-    owner_a.publish_shutting_down(&events);
+    owner_a.publish_shutting_down();
     assert_eq!(
         owner_a.read_snapshot().servers[0].lifecycle,
         ThreadMcpLifecycleKind::ShuttingDown
     );
     owner_a.runtime.shutdown().await?;
-    owner_a.publish_closed(&events);
+    owner_a.publish_closed();
     assert!(owner_a.read_snapshot().servers.is_empty());
 
     // `thread-b` is still alive and independent.
     assert_eq!(owner_b.read_snapshot().servers.len(), 1);
     owner_b.runtime.shutdown().await?;
     Ok(())
-}
-
-/// A product event bus over an isolated Studio store, as the projection consumers expect.
-async fn product_events_fixture() -> Result<(tempfile::TempDir, ProductEventBus)> {
-    let temp = tempfile::tempdir()?;
-    let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let writer = ThreadWriteBehindWriter::new(store.clone());
-    let events = ProductEventBus::new(store, writer);
-    events.initialize_directories().await?;
-    Ok((temp, events))
 }
 
 /// One incarnation of `thread_id` sharing `index`'s observation lineage, with no configured
@@ -409,12 +381,11 @@ fn index_owner(
 /// owner with zero servers is reported as active rather than as a missing owner.
 #[tokio::test]
 async fn published_frames_are_monotonic_across_close_and_reopen() -> Result<()> {
-    let (_temp, events) = product_events_fixture().await?;
     let index = crate::studio::thread_factory::mcp_index::ThreadMcpIndex::default();
 
     let first = index_owner(&index, "reopen-frames");
     index.register(&first);
-    first.emit_initial(&events);
+    first.publish_initial();
     let opened = first.read_snapshot();
     assert!(
         opened.active,
@@ -426,12 +397,12 @@ async fn published_frames_are_monotonic_across_close_and_reopen() -> Result<()> 
         "the first frame is newer than the baseline read before registration"
     );
 
-    first.publish_shutting_down(&events);
+    first.publish_shutting_down();
     assert!(
         first.read_snapshot().generation > opened.generation,
         "the shutdown frame is newer than the open frame"
     );
-    first.publish_closed(&events);
+    first.publish_closed();
     let closed = first.read_snapshot();
     assert!(!closed.active, "the close frame states no owner is active");
     assert!(closed.servers.is_empty());
@@ -448,7 +419,7 @@ async fn published_frames_are_monotonic_across_close_and_reopen() -> Result<()> 
 
     let reopened = index_owner(&index, "reopen-frames");
     index.register(&reopened);
-    reopened.emit_initial(&events);
+    reopened.publish_initial();
     let reopened_snapshot = reopened.read_snapshot();
     assert!(reopened_snapshot.active);
     assert!(
@@ -463,7 +434,6 @@ async fn published_frames_are_monotonic_across_close_and_reopen() -> Result<()> 
 /// catalog announced during that build must still wake its first wait.
 #[tokio::test]
 async fn a_catalog_announced_after_subscribing_wakes_the_first_wait() -> Result<()> {
-    let (_temp, events) = product_events_fixture().await?;
     let index = crate::studio::thread_factory::mcp_index::ThreadMcpIndex::default();
     let owner = index_owner(&index, "catalog-window");
     index.register(&owner);
@@ -475,7 +445,7 @@ async fn a_catalog_announced_after_subscribing_wakes_the_first_wait() -> Result<
         "a fresh subscription has seen the current value"
     );
 
-    owner.emit_initial(&events);
+    owner.publish_initial();
     let observed = *changes.borrow();
     assert!(
         changes.has_changed()?,
@@ -489,10 +459,10 @@ async fn a_catalog_announced_after_subscribing_wakes_the_first_wait() -> Result<
     assert!(!changes.has_changed()?);
     Ok(())
 }
-
+#[cfg(test)]
 mod refresh_tests {
     //! Narrow owner/lifecycle proofs complement the real model/Thread integration test.
-    use super::super::*;
+    use super::*;
     use crate::session::NativeResources;
     use crate::studio::StudioStore;
     use crate::test_support::storage::close_factory;
@@ -538,12 +508,11 @@ mod refresh_tests {
             McpScope::Host,
             temp.path(),
         )?;
-        let product_events = &fixture.factory.services.product_events;
-        let mut events = product_events.subscribe_topic(&crate::StudioProductTopic::ThreadMcp {
-            thread_id: owner.thread_id.clone(),
-        });
+        let mut updates = fixture
+            .factory
+            .subscribe_thread_mcp(owner.thread_id.clone());
         let generation = owner.read_snapshot().generation;
-        let refresh = owner.update_snapshot(product_events, true);
+        let refresh = owner.update_snapshot(true);
         tokio::pin!(refresh);
         // The current-thread runtime cannot poll the MCP worker while this poll captures the
         // revision and sends its snapshot request. The reply is the real async boundary.
@@ -555,21 +524,11 @@ mod refresh_tests {
         owner.resume_projection();
         tokio::time::timeout(Duration::from_secs(2), refresh).await?;
         assert_eq!(owner.read_snapshot().generation, generation);
-        assert!(matches!(
-            events.try_recv(),
-            Err(crate::ProductTopicTryRecvError::Empty)
-        ));
+        assert!(futures::FutureExt::now_or_never(updates.changed()).is_none());
 
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            owner.update_snapshot(product_events, true),
-        )
-        .await?;
-        let crate::StudioProductEventKind::ThreadMcpStateChanged(snapshot) =
-            events.try_recv()?.kind
-        else {
-            anyhow::bail!("expected a fresh Thread MCP state event");
-        };
+        tokio::time::timeout(Duration::from_secs(2), owner.update_snapshot(true)).await?;
+        tokio::time::timeout(Duration::from_secs(2), updates.changed()).await??;
+        let snapshot = owner.read_snapshot();
         assert_eq!(snapshot.thread_id, owner.thread_id);
         assert_eq!(snapshot.generation, generation + 1);
         assert_eq!(owner.read_snapshot().generation, snapshot.generation);
@@ -623,7 +582,7 @@ mod refresh_tests {
         tokio::pin!(refresh);
         assert!(futures::poll!(&mut refresh).is_pending());
         assert!(current.command_lock.try_lock().is_err());
-        let closing = current.close(&fixture.events);
+        let closing = current.close();
         tokio::pin!(closing);
         assert!(futures::poll!(&mut closing).is_pending());
         assert!(
@@ -638,7 +597,7 @@ mod refresh_tests {
                 .await
                 .is_err()
         );
-        old.close(&fixture.events).await?;
+        old.close().await?;
         Ok(())
     }
 
@@ -735,10 +694,15 @@ mod refresh_tests {
                 .iter()
                 .any(|entry| entry.id == "shared")
         );
-        // No all-scope reload, no Host runtime notification, no activation of another owner.
-        assert_eq!(
-            fixture.config.mcp_catalog_snapshot(&other_scope)?,
-            other_before
+        // Inherited catalogs reflect committed Host changes without commanding
+        // the Host or any other Thread runtime to reconcile.
+        let other_catalog = fixture.config.mcp_catalog_snapshot(&other_scope)?;
+        assert_eq!(other_catalog.revision, other_before.revision + 1);
+        assert!(
+            other_catalog
+                .entries
+                .iter()
+                .any(|entry| { entry.id == "shared" && entry.inherited_from_host })
         );
         assert_eq!(host.read_snapshot(), host_state);
         assert_eq!(other.read_snapshot(), other_state);
@@ -778,9 +742,9 @@ mod refresh_tests {
             Ok::<_, anyhow::Error>(())
         })
         .await??;
-        ssh.close(&fixture.events).await?;
-        host.close(&fixture.events).await?;
-        other.close(&fixture.events).await?;
+        ssh.close().await?;
+        host.close().await?;
+        other.close().await?;
         Ok(())
     }
 
@@ -819,10 +783,10 @@ mod refresh_tests {
         factory.reconcile_mcp_owner(&owner_a).await?;
         factory.reconcile_mcp_owner(&owner_b).await?;
         owner_b.start_watcher(factory.clone());
-        let baseline = config.mcp_catalog_snapshot(&b)?;
         let mut catalog_updates = config.watch_mcp_catalog(&b)?;
 
         for host_unreadable in [false, true] {
+            let baseline = config.mcp_catalog_snapshot(&b)?;
             let previous = owner_b.runtime.acquire_turn_lease().await?.authorization();
             assert!(previous.is_active());
             if host_unreadable {
@@ -835,22 +799,32 @@ mod refresh_tests {
             config.reload_thread_mcp_catalog(&a)?;
             factory.reconcile_mcp_owner(&owner_a).await?;
             assert!(!previous.is_active());
-            assert_eq!(config.mcp_catalog_snapshot(&b)?, baseline);
+            let inherited = config.mcp_catalog_snapshot(&b)?;
             if host_unreadable {
-                assert!(
-                    !config
-                        .mcp_catalog_snapshot(&McpScope::Host)?
-                        .diagnostics
-                        .is_empty()
-                );
+                assert_eq!(inherited.revision, baseline.revision + 1);
+                assert!(!inherited.entries.iter().any(|entry| entry.id == "shared"));
+                assert!(inherited.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.document.scope == McpScope::Host
+                        && diagnostic.code == "scope_read_error"
+                }));
+                assert!(catalog_updates.has_changed()?);
                 std::fs::remove_file(&directory)?;
                 std::fs::rename(&saved_directory, &directory)?;
             } else {
+                // A private environment change revokes authority but does not
+                // publish a new directory revision for an uncommanded scope.
+                assert_eq!(inherited, baseline);
+                assert!(!catalog_updates.has_changed()?);
                 std::fs::write(&document, &original)?;
             }
             catalog_updates.borrow_and_update();
             let (catalog, affected) = config.reload_mcp_catalog(&b)?;
-            assert_eq!(catalog, baseline);
+            assert_eq!(catalog.scope, baseline.scope);
+            assert_eq!(catalog.entries, baseline.entries);
+            assert_eq!(catalog.diagnostics, baseline.diagnostics);
+            assert_eq!(catalog.revision, inherited.revision + 1);
+            assert!(catalog_updates.has_changed()?);
+            assert_eq!(*catalog_updates.borrow_and_update(), catalog.revision);
             assert_eq!(affected.as_slice(), std::slice::from_ref(&b));
             factory.reconcile_open_threads_for_scopes(&affected).await;
             // Inspect the real actor directly. This lease request cannot schedule reconciliation.
@@ -873,8 +847,8 @@ mod refresh_tests {
             // Restore the Host scan before the next scenario so H0→failure revokes again.
             config.reload_thread_mcp_catalog(&a)?;
         }
-        owner_a.close(&fixture.events).await?;
-        owner_b.close(&fixture.events).await?;
+        owner_a.close().await?;
+        owner_b.close().await?;
         Ok(())
     }
 
@@ -1207,10 +1181,7 @@ mod refresh_tests {
             } else {
                 Ok(())
             };
-            let owner_cleanup = owner
-                .close(&fixture.events)
-                .await
-                .map_err(anyhow::Error::from);
+            let owner_cleanup = owner.close().await.map_err(anyhow::Error::from);
             let calls = match std::fs::read_to_string(log) {
                 Ok(log) => log
                     .lines()
@@ -1245,6 +1216,7 @@ mod refresh_tests {
         use super::{binding_host, mcp_stdio, owner};
         use crate::session::NativeResources;
         use crate::studio::StudioStore;
+        use crate::studio::thread_factory::mcp_reconnect_tool;
         use crate::test_support::storage::close_factory;
         use crate::{CreateMcpDocumentRequest, McpScope};
         use any_agent::{
@@ -1333,10 +1305,7 @@ mod refresh_tests {
             let factory = &fixture.factory;
             let resources = Arc::new(NativeResources::default());
             let old = owner(factory, &resources, "same-id", McpScope::Host, temp.path())?;
-            let registration = crate::studio::thread_factory::mcp_reconnect_tool::registration(
-                factory.clone(),
-                &old,
-            )?;
+            let registration = mcp_reconnect_tool::registration(factory.clone(), &old)?;
             let output = call_registration(
                 "wrong-id",
                 "reconnect_mcp",
@@ -1345,10 +1314,7 @@ mod refresh_tests {
             )
             .await?;
             anyhow::ensure!(output.contains("different Thread"), "{output}");
-            let frozen = crate::studio::thread_factory::mcp_reconnect_tool::registration(
-                factory.clone(),
-                &old,
-            )?;
+            let frozen = mcp_reconnect_tool::registration(factory.clone(), &old)?;
             let current = owner(factory, &resources, "same-id", McpScope::Host, temp.path())?;
             let output = call_registration(
                 "same-id",
@@ -1359,11 +1325,8 @@ mod refresh_tests {
             .await?;
             anyhow::ensure!(output.contains("no longer active"), "{output}");
             anyhow::ensure!(current.runtime.snapshots().await.is_empty());
-            let expired = crate::studio::thread_factory::mcp_reconnect_tool::registration(
-                factory.clone(),
-                &old,
-            )?;
-            old.close(&fixture.events).await?;
+            let expired = mcp_reconnect_tool::registration(factory.clone(), &old)?;
+            old.close().await?;
             drop(old);
             let output = call_registration(
                 "same-id",
@@ -1373,7 +1336,7 @@ mod refresh_tests {
             )
             .await?;
             anyhow::ensure!(output.contains("no longer active"), "{output}");
-            current.close(&fixture.events).await?;
+            current.close().await?;
             Ok(())
         }
 
@@ -1419,7 +1382,7 @@ mod refresh_tests {
         accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()) =>
             accepted.context("close proof: initialize gate never entered")??,
     };
-    let closing = current.close(&fixture.events);
+    let closing = current.close();
     tokio::pin!(closing);
     assert!(futures::poll!(&mut closing).is_pending());
     let error = tokio::time::timeout(Duration::from_secs(2), &mut reconnect)
@@ -1437,7 +1400,7 @@ mod refresh_tests {
     );
     Ok::<_, anyhow::Error>(())
     }.await;
-            let closed = current.close(&fixture.events).await;
+            let closed = current.close().await;
             result?;
             closed?;
             Ok(())
@@ -1501,7 +1464,6 @@ mod refresh_tests {
                         resolved.servers,
                         Some(resolved.authorization),
                         None,
-                        &fixture.events,
                         &CancellationToken::new(),
                     )
                     .await?;
@@ -1529,7 +1491,7 @@ mod refresh_tests {
                 Ok::<_, anyhow::Error>(())
             }
             .await;
-            let closed = current.close(&fixture.events).await;
+            let closed = current.close().await;
             result?;
             closed?;
             Ok(())
@@ -1587,8 +1549,7 @@ mod refresh_tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             std::fs::write(&peer, gated_initialize(listener.local_addr()?.port()))?;
             a.start_watcher(factory.clone());
-            let mut projection = fixture.events.subscribe_topic_signal(
-                &crate::StudioProductTopic::ThreadMcp { thread_id: "a".into() });
+            let mut projection = factory.subscribe_thread_mcp("a".into());
             let cancellation = CancellationToken::new();
             let reconnect = factory.reconnect_mcp_for_owner(&a, Some("fixture"), cancellation.clone());
             tokio::pin!(reconnect);
@@ -1652,7 +1613,7 @@ mod refresh_tests {
             .await?;
             anyhow::ensure!(output.contains("fixture"), "{output}");
             if Arc::ptr_eq(calling, &a) {
-                a.close(&fixture.events).await?;
+                a.close().await?;
             }
             }
             let requests = std::fs::read_to_string(&log)?
@@ -1682,8 +1643,8 @@ mod refresh_tests {
             Ok::<_, anyhow::Error>(())
         }
         .await;
-            let a_close = a.close(&fixture.events).await;
-            let b_close = b.close(&fixture.events).await;
+            let a_close = a.close().await;
+            let b_close = b.close().await;
             result?;
             a_close?;
             b_close?;

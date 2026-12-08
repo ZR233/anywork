@@ -64,7 +64,7 @@ impl StudioRuntime {
         }
         let root = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_member(&root_id)?
             .or(self.store.directory_member(&root_id)?);
         if let Some(root) = &root {
@@ -268,7 +268,7 @@ impl StudioRuntime {
                 self.store.thread_persistence().forget_deleted(id)?;
             }
             self.agent_facility
-                .product_events
+                .directory_state
                 .drain_directory_writes()
                 .await?;
             let mut failures = DeletionFailures::default();
@@ -398,11 +398,14 @@ impl StudioRuntime {
         let next_root = next_project_root(&roots, &root_id);
         let committed = self
             .agent_facility
-            .product_events
+            .directory_state
             .commit_directory(DirectoryDelta::delete_threads(ids.clone()))
-            .await?;
+            .await?
+            .ok_or_else(|| {
+                anyhow::anyhow!("deletion did not publish its thread directory result")
+            })?;
         self.agent_facility
-            .product_events
+            .directory_state
             .drain_directory_writes()
             .await?;
         operation.phase = DeletePhase::Published;
@@ -418,7 +421,7 @@ impl StudioRuntime {
             receipt: self.command_receipt(
                 operation_id,
                 true,
-                vec![self.thread_directory_stamp(&committed)?],
+                vec![self.thread_directory_stamp(committed.revision)],
                 crate::CommandEffectPoint::Immediate,
                 false,
             ),

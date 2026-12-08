@@ -1,468 +1,184 @@
 import '../../../models.dart';
-import '../../../lifecycle.dart';
-import '../../../studio_ports.dart';
+import '../../../observations.dart';
+import '../../observation/observation_client.dart'
+    show attachObservationProjection;
 import '../anywork_client.dart';
 import '../stores/domain_sync.dart';
-import '../stores/canonical_clock.dart';
-import 'product_topic_registry.dart';
 
-class StudioChannels {
-  StudioChannels(
-    this._client,
-    StudioTransport api, {
-    required ClientScope scope,
-  }) {
-    _topics = BridgeTopicRegistry(
-      api,
-      scope: scope,
-      onFrame: _onTopicFrame,
-      onTopicConnection: _onTopicConnection,
-    );
-  }
-
+/// Feeds existing canonical stores from typed observation leases. The
+/// observation client owns sharing, transport, reconnection and retirement.
+final class StudioChannels {
+  StudioChannels(this._client);
   final AnyworkClient _client;
-  late final BridgeTopicRegistry _topics;
-  var _disposed = false;
 
-  BridgeTopicLease acquireTopic(ProductTopic topic) {
-    _prepareReadModel(topic);
-    return _topics.acquire(topic);
-  }
-
-  BridgeTopicLeaseBundle acquireTopics(Iterable<ProductTopic> topics) {
-    final requested = List<ProductTopic>.of(topics);
-    for (final topic in requested) _prepareReadModel(topic);
-    return _topics.acquireBundle(requested);
-  }
-
-  void _prepareReadModel(ProductTopic topic) {
-    if (_disposed) throw StateError('StudioChannels is disposed');
-    // Scoped mirrors belong to explicit topic demand, before connection
-    // callbacks or frames. Observers only borrow the installed owner.
-    switch (topic) {
-      case McpCatalogTopic(:final scope):
-        _client.mcpCatalog(scope);
-      case ThreadMcpTopic(:final threadId):
-        _client.threadMcp(threadId);
-      case ThreadLspTopic(:final threadId):
-        _client.threadLsp(threadId);
-      case SkillsTopic(:final workspaceId):
-        _client.skills(workspaceId);
-      case SessionAgentsTopic(:final sessionId):
-        _client.admitSessionAgents(sessionId);
-      case SessionCostsTopic(:final sessionId):
-        _client.sessionCosts(sessionId);
-      case ChildInteractionsTopic(:final hostThreadId):
-        _client.childInteractions(hostThreadId);
-      default:
-        break;
-    }
-  }
-
-  /// Shell 常驻目录、公共配置与诊断摘要。调用方持有返回的 bundle，离开时释放。
-  BridgeTopicLeaseBundle acquireShellBundle() =>
-      acquireTopics(bridgeShellTopics);
-
-  /// 设置页作用域的统一租约入口，替代按页面复制的样板 account。
-  BridgeTopicLeaseBundle acquireSettingsScope(
-    BridgeSettingsScopeKind kind,
-    String? workspaceId,
-  ) => acquireTopics(bridgeSettingsScopeTopics(kind, workspaceId));
-
-  BridgeTopicLease acquirePersistenceQueue() =>
-      acquireTopic(const PersistenceQueueTopic());
-
-  BridgeTopicLease acquireSessionCosts(String sessionId) =>
-      acquireTopic(SessionCostsTopic(sessionId: sessionId));
-
-  BridgeTopicLease acquireMcpCatalog(McpScope scope) =>
-      acquireTopic(McpCatalogTopic(scope: scope));
-
-  BridgeTopicLease acquireThreadMcp(String threadId) =>
-      acquireTopic(ThreadMcpTopic(threadId: threadId));
-
-  BridgeTopicLease acquireThreadLsp(String threadId) =>
-      acquireTopic(ThreadLspTopic(threadId: threadId));
-
-  /// 页面或在途决议按宿主租用子任务待决交互主题。
-  BridgeTopicLease acquireChildInteractions(String hostThreadId) =>
-      acquireTopic(ChildInteractionsTopic(hostThreadId: hostThreadId));
-
-  void retryTopic(ProductTopic topic) => _topics.retry(topic);
-
-  /// 当前活动 topic 的引用计数。只读委托，不改变租约或订阅语义。
-  Map<String, int> activeTopicRefCountViews() =>
-      _topics.activeTopicRefCountViews();
-
-  /// The Client owns product subscriptions independently of page observers.
-  Future<CloseReport> dispose({required ClientCloseBudget budget}) {
-    _disposed = true;
-    return _topics.releaseAll(budget: budget);
-  }
-
-  Future<CloseReport> retryCleanup({required ClientCloseBudget budget}) =>
-      _topics.retryCleanup(budget: budget);
-
-  void _onTopicConnection(
-    ProductTopic topic,
-    ProductTopicConnectionStateView? view,
-  ) {
-    if (_disposed) return;
-    if (view == null && topic is SessionCostsTopic) {
-      _client.retireSessionCosts(topic.sessionId);
-      return;
-    }
-    if (view == null && topic is SessionAgentsTopic) {
-      _client.retireSessionAgents(topic.sessionId);
-      return;
-    }
-    _applyTransport(topic, DomainSyncStatus.fromConnection(view));
-  }
-
-  void _onTopicFrame(ProductTopicFrame frame) {
-    if (_disposed) return;
-    switch (frame) {
-      case ProductTopicLaggedFrame(:final topic):
-        _markResync(topic, error: null, failed: false);
-      case ProductTopicFailureFrame(:final topic, :final error):
-        _markResync(topic, error: error, failed: false);
-      case ProductTopicBaselineFrame() || ProductTopicDataFrame():
-        if (frame
-            case ProductTopicBaselineFrame(
-              :final topic,
-              state: SessionAgentsBaseline(:final sessionId),
-            )
-            when topic != SessionAgentsTopic(sessionId: sessionId)) {
-          return;
-        }
-        if (_isStale(frame)) return;
-        _reduce(frame);
-    }
-  }
-
-  bool _isStale(ProductTopicFrame frame) {
-    final incoming = _incomingRevision(frame);
-    final current = _loadedRevision(frame);
-    if (incoming == null || current == null) return false;
-    // Child interactions admit an equal-watermark full first frame so the
-    // store can confirm this observation generation's baseline qualification;
-    // every other domain keeps rejecting `<=` as before.
-    if (_frameTopic(frame) is ChildInteractionsTopic) {
-      return incoming < current;
-    }
-    if (_isThreadDirectoryDelta(frame)) return incoming < current;
-    return incoming <= current;
-  }
-
-  bool _isThreadDirectoryDelta(ProductTopicFrame frame) {
-    return frame is ProductTopicDataFrame &&
-        frame.event.payload is ThreadDirectoryChangedPayload;
-  }
-
-  int? _loadedRevision(ProductTopicFrame frame) {
-    return switch (_frameTopic(frame)) {
-      ProjectDirectoryTopic() => _loaded(
-        _client.project.state.projectsLoaded,
-        _client.project.state.projectRevision,
-      ),
-      SessionAgentsTopic(:final sessionId) =>
-        _client.existingSessionAgents(sessionId)?.revision,
-      AgentDirectoryTopic() => _loaded(
-        _client.project.state.agentsLoaded,
-        _client.project.state.agentRevision,
-      ),
-      ThreadDirectoryTopic() => null,
-      SettingsConfigTopic() => _loaded(
-        _client.settings.state.configLoaded,
-        _client.settings.state.settingsRevision,
-      ),
-      ModelCatalogTopic() => _loaded(
-        _client.modelCatalogLoaded,
-        _client.modelCatalogRevision,
-      ),
-      AgentProfilesTopic() => _loaded(
-        _client.settings.state.agentProfilesLoaded,
-        _client.settings.state.agentProfilesRevision,
-      ),
-      RecoveryTopic() => _clock(_client.recovery.state),
-      McpCatalogTopic(:final scope) => _clock(
-        _client.existingMcpCatalog(scope)?.state,
-      ),
-      ThreadMcpTopic(:final threadId) => _clock(
-        _client.existingThreadMcp(threadId)?.state,
-      ),
-      ThreadLspTopic(:final threadId) => _clock(
-        _client.existingThreadLsp(threadId)?.state,
-      ),
-      LspTopic() => _clock(_client.lsp.state),
-      SkillsTopic(:final workspaceId) => _clock(
-        _client.existingSkills(workspaceId)?.state,
-      ),
-      ThreadModeCatalogTopic() => _clock(_client.modeCatalog.state),
-      SessionCostsTopic(:final sessionId) => _clock(
-        _client.existingSessionCosts(sessionId)?.state,
-      ),
-      ChildInteractionsTopic(:final hostThreadId) => _clock(
-        _client.existingChildInteractions(hostThreadId)?.state.canonical,
-      ),
-      UpdaterTopic() => _clock(_client.updater.state),
-      PersistenceTopic() => _loaded(
-        _client.persistence.state.stateLoaded,
-        _client.persistence.state.stateRevision,
-      ),
-      PersistenceQueueTopic() => _loaded(
-        _client.persistence.state.queueLoaded,
-        _client.persistence.state.queueRevision,
-      ),
-      BotsTopic() => _clock(_client.bots.state),
-    };
-  }
-
-  void _reduce(ProductTopicFrame frame) {
-    switch (frame) {
-      case ProductTopicBaselineFrame(:final revision, :final state):
-        _reduceBaseline(revision, state);
-      case ProductTopicDataFrame(:final event):
-        _reducePayload(event.payload);
-      case ProductTopicLaggedFrame() || ProductTopicFailureFrame():
-        break;
-    }
-  }
-
-  void _reduceBaseline(int revision, ProductTopicBaselineState baseline) {
-    switch (baseline) {
-      case ProjectDirectoryBaseline(:final state):
-        if (_client.project.applyProjectDirectory(state)) {
-          _client.reconcileSelectedProject();
-        }
-      case ThreadDirectoryBaseline():
-        break;
-      case SessionAgentsBaseline(:final sessionId, :final state):
-        _client.applySessionAgents(sessionId, state);
-      case AgentDirectoryBaseline(:final state):
-        _client.project.applyAgentDirectory(state);
-      case SettingsConfigBaseline(:final state):
-        _client.acceptSettingsSnapshot(
-          state,
-          scope: SettingsMergeScope.configOnly,
-        );
-      case ModelCatalogBaseline(:final state):
-        _client.acceptSettingsSnapshot(
-          state,
-          scope: SettingsMergeScope.catalogOnly,
-        );
-      case RecoveryBaseline(:final state):
-        _client.recovery.apply(state);
-      case McpCatalogBaseline(:final state):
-        _client.existingMcpCatalog(state.scope)?.apply(state);
-      case ThreadMcpBaseline(:final state):
-        _client.existingThreadMcp(state.threadId)?.apply(state);
-      case ThreadLspBaseline(:final state):
-        _client.existingThreadLsp(state.threadId)?.apply(state);
-      case LspBaseline(:final state):
-        _client.lsp.apply(state);
-      case SkillsBaseline(:final state):
-        _client.existingSkills(state.workspaceId)?.apply(state);
-      case ThreadModeCatalogBaseline(:final state):
-        _client.modeCatalog.apply(state);
-      case SessionCostsBaseline(:final state):
-        _client.applySessionCosts(state);
-      case ChildInteractionsBaseline(:final state):
-        _client.existingChildInteractions(state.hostThreadId)?.accept(state);
-      case UpdaterBaseline(:final state):
-        _client.updater.apply(state);
-      case PersistenceBaseline(:final state):
-        _client.persistence.applyState(state);
-      case PersistenceQueueBaseline(:final state):
-        _client.persistence.applyQueue(state);
-      case AgentProfilesBaseline(:final state):
-        _client.settings.applyAgentProfiles(state);
-      case BotsBaseline(:final state):
-        _client.bots.apply(state);
-    }
-  }
-
-  void _reducePayload(ProductTopicEventPayload payload) {
-    switch (payload) {
-      case ProjectDirectoryChangedPayload(:final state):
-        if (_client.project.applyProjectDirectory(state)) {
-          _client.reconcileSelectedProject();
-        }
-      case ThreadDirectoryChangedPayload():
-        // Directory observations now deliver complete demand-scoped frames.
-        // Keep decoding the legacy topic for external consumers, but do not
-        // reduce it into a second SDK directory model.
-        break;
-      case SessionAgentsChangedPayload(:final sessionId, :final state):
-        _client.applySessionAgents(sessionId, state);
-      case AgentDirectoryChangedPayload(:final state):
-        _client.project.applyAgentDirectory(state);
-      case SettingsConfigStateChangedPayload(:final state):
-        _client.acceptSettingsSnapshot(
-          state,
-          scope: SettingsMergeScope.configOnly,
-        );
-      case ModelCatalogStateChangedPayload(:final state):
-        _client.acceptSettingsSnapshot(
-          state,
-          scope: SettingsMergeScope.catalogOnly,
-        );
-      case RecoveryStateChangedPayload(:final state):
-        _client.recovery.apply(state);
-      case McpCatalogChangedPayload(:final state):
-        _client.existingMcpCatalog(state.scope)?.apply(state);
-      case ThreadMcpStateChangedPayload(:final state):
-        _client.existingThreadMcp(state.threadId)?.apply(state);
-      case ThreadLspStateChangedPayload(:final state):
-        _client.existingThreadLsp(state.threadId)?.apply(state);
-      case LspStateChangedPayload(:final state):
-        _client.lsp.apply(state);
-      case SkillsStateChangedPayload(:final state):
-        _client.existingSkills(state.workspaceId)?.apply(state);
-      case ThreadModeCatalogChangedPayload(:final state):
-        _client.modeCatalog.apply(state);
-      case SessionCostsChangedPayload(:final state):
-        _client.applySessionCosts(state);
-      case ChildInteractionsChangedPayload(:final state):
-        _client.existingChildInteractions(state.hostThreadId)?.accept(state);
-      case UpdaterStateChangedPayload(:final state):
-        _client.updater.apply(state);
-      case PersistenceStateChangedPayload(:final state):
-        _client.persistence.applyState(state);
-      case PersistenceQueueStateChangedPayload(:final state):
-        _client.persistence.applyQueue(state);
-      case AgentProfilesStateChangedPayload(:final state):
-        _client.settings.applyAgentProfiles(state);
-      case BotsStateChangedPayload(:final state):
-        _client.bots.apply(state);
-    }
-  }
-
-  void _applyTransport(ProductTopic topic, DomainSyncStatus sync) {
-    switch (topic) {
-      case ProjectDirectoryTopic():
-        _client.project.applyProjectTransport(sync);
-      case AgentDirectoryTopic():
-        _client.project.applyAgentTransport(sync);
-      case SessionAgentsTopic(:final sessionId):
-        _client.applySessionAgentsTransport(sessionId, sync);
-      case ThreadDirectoryTopic():
-        break;
-      case SettingsConfigTopic():
-        _client.settings.applyConfigTransport(sync);
-      case ModelCatalogTopic():
-        break; // Models owns catalog transport demand and content.
-      case AgentProfilesTopic():
-        _client.settings.applyAgentProfilesTransport(sync);
-      case RecoveryTopic():
-        _client.recovery.applyTransport(sync);
-      case McpCatalogTopic(:final scope):
-        _client.existingMcpCatalog(scope)?.applyTransport(sync);
-      case ThreadMcpTopic(:final threadId):
-        _client.existingThreadMcp(threadId)?.applyTransport(sync);
-      case ThreadLspTopic(:final threadId):
-        _client.existingThreadLsp(threadId)?.applyTransport(sync);
-      case LspTopic():
-        _client.lsp.applyTransport(sync);
-      case SkillsTopic(:final workspaceId):
-        _client.existingSkills(workspaceId)?.applyTransport(sync);
-      case ThreadModeCatalogTopic():
-        _client.modeCatalog.applyTransport(sync);
-      case SessionCostsTopic(:final sessionId):
-        _client.existingSessionCosts(sessionId)?.applyTransport(sync);
-      case ChildInteractionsTopic(:final hostThreadId):
-        _client.existingChildInteractions(hostThreadId)?.applyTransport(sync);
-      case UpdaterTopic():
-        _client.updater.applyTransport(sync);
-      case PersistenceTopic():
-        _client.persistence.applyStateTransport(sync);
-      case PersistenceQueueTopic():
-        _client.persistence.applyQueueTransport(sync);
-      case BotsTopic():
-        _client.bots.applyTransport(sync);
-    }
-  }
-
-  void _markResync(
-    ProductTopic topic, {
-    required Object? error,
-    required bool failed,
+  ObservationLease<T> _project<T extends Object>(
+    Object? key,
+    void Function(T, ResourceStamp) accept, {
+    void Function()? prepare,
+    void Function(DomainSyncStatus)? transport,
+    void Function()? retire,
   }) {
-    _applyTransport(
-      topic,
-      DomainSyncStatus(
-        phase: failed ? DomainSyncPhase.failed : DomainSyncPhase.reconnecting,
-        errorMessage: error?.toString(),
-      ),
+    final lease = _client.observe<T>(key);
+    attachObservationProjection<T>(lease, () {
+      prepare?.call();
+      ResourceStamp? applied;
+      return (state) {
+        if ((state.value, state.stamp) case (final value?, final stamp?)
+            when stamp != applied) {
+          applied = stamp;
+          accept(value, stamp);
+        }
+        transport?.call(DomainSyncStatus.fromObservation(state));
+      };
+    }, retire ?? () => transport?.call(const DomainSyncStatus()));
+    return lease;
+  }
+
+  ObservationLease<ProjectDirectoryState> observeProjectDirectory() {
+    return _project<ProjectDirectoryState>(null, (value, _) {
+      if (_client.project.applyProjectDirectory(value))
+        _client.reconcileSelectedProject();
+    }, transport: (sync) => _client.project.applyProjectTransport(sync));
+  }
+
+  ObservationLease<AgentDirectoryState> observeAgentDirectory() {
+    return _project<AgentDirectoryState>(null, (value, _) {
+      _client.project.applyAgentDirectory(value);
+    }, transport: (sync) => _client.project.applyAgentTransport(sync));
+  }
+
+  ObservationLease<SessionAgentsState> observeSessionAgents(String sessionId) {
+    return _project<SessionAgentsState>(
+      sessionId,
+      (value, _) {
+        _client.applySessionAgents(sessionId, value.directory);
+      },
+      prepare: () => _client.admitSessionAgents(sessionId),
+      transport: (sync) => _client.applySessionAgentsTransport(sessionId, sync),
+      retire: () => _client.retireSessionAgents(sessionId),
     );
   }
-}
 
-int? _loaded(bool loaded, int revision) => loaded ? revision : null;
+  ObservationLease<SettingsConfigState> observeSettingsConfig() {
+    return _project<SettingsConfigState>(null, (value, _) {
+      _client.acceptSettingsSnapshot(
+        value.snapshot,
+        scope: SettingsMergeScope.configOnly,
+      );
+    }, transport: (sync) => _client.settings.applyConfigTransport(sync));
+  }
 
-int? _clock<T>(CanonicalClockState<T>? clock) =>
-    clock != null && clock.loaded ? clock.revision : null;
+  ObservationLease<ModelCatalogState> observeModelCatalog() {
+    return _project<ModelCatalogState>(null, (value, _) {
+      _client.acceptSettingsSnapshot(
+        value.snapshot,
+        scope: SettingsMergeScope.catalogOnly,
+      );
+    });
+  }
 
-ProductTopic _frameTopic(ProductTopicFrame frame) {
-  return switch (frame) {
-    ProductTopicBaselineFrame(:final topic) => topic,
-    ProductTopicDataFrame(:final topic) => topic,
-    ProductTopicLaggedFrame(:final topic) => topic,
-    ProductTopicFailureFrame(:final topic) => topic,
-  };
-}
+  ObservationLease<McpCatalogSnapshot> observeMcpCatalog(McpScope scope) {
+    return _project<McpCatalogSnapshot>(
+      scope,
+      (value, _) => _client.mcpCatalog(scope).apply(value),
+      prepare: () => _client.mcpCatalog(scope),
+      transport: (sync) => _client.mcpCatalog(scope).applyTransport(sync),
+    );
+  }
 
-int? _incomingRevision(ProductTopicFrame frame) {
-  return switch (frame) {
-    ProductTopicBaselineFrame(
-      revision: final frameRevision,
-      state: final baseline,
-    ) =>
-      switch (baseline) {
-        ProjectDirectoryBaseline(:final state) => state.revision,
-        ThreadDirectoryBaseline() => frameRevision,
-        AgentDirectoryBaseline(:final state) => state.revision,
-        SessionAgentsBaseline(:final state) => state.revision,
-        SettingsConfigBaseline(:final state) => state.revision,
-        ModelCatalogBaseline(:final state) => state.modelCatalogRevision,
-        RecoveryBaseline(:final state) => state.revision,
-        McpCatalogBaseline(:final state) => state.revision,
-        ThreadMcpBaseline(:final state) => state.generation,
-        ThreadLspBaseline(:final state) => state.revision,
-        LspBaseline(:final state) => state.revision,
-        SkillsBaseline(:final state) => state.revision,
-        ThreadModeCatalogBaseline(:final state) => state.revision,
-        SessionCostsBaseline(:final state) => state.revision,
-        ChildInteractionsBaseline(:final state) => state.state.revision,
-        UpdaterBaseline(:final state) => state.revision,
-        PersistenceBaseline(:final state) => state.revision,
-        PersistenceQueueBaseline(:final state) => state.revision,
-        AgentProfilesBaseline(:final state) => state.revision,
-        BotsBaseline(:final state) => state.revision,
+  ObservationLease<ThreadMcpStateSnapshot> observeThreadMcp(String threadId) {
+    return _project<ThreadMcpStateSnapshot>(
+      threadId,
+      (value, _) => _client.threadMcp(threadId).apply(value),
+      prepare: () => _client.threadMcp(threadId),
+      transport: (sync) => _client.threadMcp(threadId).applyTransport(sync),
+    );
+  }
+
+  ObservationLease<ThreadLspStateSnapshot> observeThreadLsp(String threadId) {
+    return _project<ThreadLspStateSnapshot>(
+      threadId,
+      (value, _) => _client.threadLsp(threadId).apply(value),
+      prepare: () => _client.threadLsp(threadId),
+      transport: (sync) => _client.threadLsp(threadId).applyTransport(sync),
+    );
+  }
+
+  ObservationLease<LspStateSnapshot> observeLsp() {
+    return _project<LspStateSnapshot>(null, (value, _) {
+      _client.lsp.apply(value);
+    }, transport: (sync) => _client.lsp.applyTransport(sync));
+  }
+
+  ObservationLease<SkillsStateSnapshot> observeSkills(String workspaceId) {
+    return _project<SkillsStateSnapshot>(
+      workspaceId,
+      (value, _) => _client.skills(workspaceId).apply(value),
+      prepare: () => _client.skills(workspaceId),
+      transport: (sync) => _client.skills(workspaceId).applyTransport(sync),
+    );
+  }
+
+  ObservationLease<ThreadModeCatalogView> observeThreadModeCatalog() {
+    return _project<ThreadModeCatalogView>(null, (value, _) {
+      _client.modeCatalog.apply(value);
+    }, transport: (sync) => _client.modeCatalog.applyTransport(sync));
+  }
+
+  ObservationLease<SessionCostsStateView> observeSessionCosts(
+    String sessionId,
+  ) {
+    return _project<SessionCostsStateView>(
+      sessionId,
+      (value, stamp) {
+        _client.applySessionCosts(value, stamp: stamp);
       },
-    ProductTopicDataFrame(:final event) => switch (event.payload) {
-      ProjectDirectoryChangedPayload(:final state) => state.revision,
-      ThreadDirectoryChangedPayload(:final revision) => revision,
-      AgentDirectoryChangedPayload(:final state) => state.revision,
-      SessionAgentsChangedPayload(:final state) => state.revision,
-      SettingsConfigStateChangedPayload(:final state) => state.revision,
-      ModelCatalogStateChangedPayload(:final state) =>
-        state.modelCatalogRevision,
-      RecoveryStateChangedPayload(:final state) => state.revision,
-      McpCatalogChangedPayload(:final state) => state.revision,
-      ThreadMcpStateChangedPayload(:final state) => state.generation,
-      ThreadLspStateChangedPayload(:final state) => state.revision,
-      LspStateChangedPayload(:final state) => state.revision,
-      SkillsStateChangedPayload(:final state) => state.revision,
-      ThreadModeCatalogChangedPayload(:final state) => state.revision,
-      SessionCostsChangedPayload(:final state) => state.revision,
-      ChildInteractionsChangedPayload(:final state) => state.state.revision,
-      UpdaterStateChangedPayload(:final state) => state.revision,
-      PersistenceStateChangedPayload(:final state) => state.revision,
-      PersistenceQueueStateChangedPayload(:final state) => state.revision,
-      AgentProfilesStateChangedPayload(:final state) => state.revision,
-      BotsStateChangedPayload(:final state) => state.revision,
-    },
-    ProductTopicLaggedFrame() || ProductTopicFailureFrame() => null,
-  };
+      prepare: () => _client.sessionCosts(sessionId),
+      transport: (sync) =>
+          _client.existingSessionCosts(sessionId)?.applyTransport(sync),
+      retire: () => _client.retireSessionCosts(sessionId),
+    );
+  }
+
+  ObservationLease<ChildInteractionsStateView> observeChildInteractions(
+    String hostThreadId,
+  ) {
+    return _project<ChildInteractionsStateView>(
+      hostThreadId,
+      (value, _) => _client.childInteractions(hostThreadId).accept(value),
+      prepare: () => _client.childInteractions(hostThreadId),
+      transport: (sync) =>
+          _client.childInteractions(hostThreadId).applyTransport(sync),
+    );
+  }
+
+  ObservationLease<UpdaterStateSnapshot> observeUpdater() {
+    return _project<UpdaterStateSnapshot>(null, (value, _) {
+      _client.updater.apply(value);
+    }, transport: (sync) => _client.updater.applyTransport(sync));
+  }
+
+  ObservationLease<PersistenceStateSnapshot> observePersistence() {
+    return _project<PersistenceStateSnapshot>(null, (value, _) {
+      _client.persistence.applyState(value);
+    }, transport: (sync) => _client.persistence.applyStateTransport(sync));
+  }
+
+  ObservationLease<PersistenceQueueStateView> observePersistenceQueue() {
+    return _project<PersistenceQueueStateView>(null, (value, _) {
+      _client.persistence.applyQueue(value);
+    }, transport: (sync) => _client.persistence.applyQueueTransport(sync));
+  }
+
+  ObservationLease<AgentProfilesStateView> observeAgentProfiles() {
+    return _project<AgentProfilesStateView>(null, (value, _) {
+      _client.settings.applyAgentProfiles(value);
+    }, transport: (sync) => _client.settings.applyAgentProfilesTransport(sync));
+  }
+
+  ObservationLease<BotsStateSnapshot> observeBots() {
+    return _project<BotsStateSnapshot>(null, (value, _) {
+      _client.bots.apply(value);
+    }, transport: (sync) => _client.bots.applyTransport(sync));
+  }
 }

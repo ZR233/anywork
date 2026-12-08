@@ -143,7 +143,6 @@ impl BindingFixture {
         let mut runtime = ConnectorManager::new(
             fixture.bots.inner.paths.clone(),
             fixture.bots.inner.config.clone(),
-            fixture.bots.inner.events.clone(),
         )?;
         Arc::get_mut(&mut runtime.inner)
             .expect("unpublished runtime")

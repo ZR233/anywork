@@ -1,7 +1,9 @@
 //! Recovery issues and scan lifecycle share one owner and revision.
 use crate::studio::ids::unix_seconds;
+use crate::studio::runtime::latest_observation::LatestObservation;
 use crate::studio::worktree::worktree_lease::{WorktreeLease, WorktreeLeaseOwnerKind};
 use crate::{ObservedResource, ObservedResourceCommand, StateError, StateOperation};
+use pl_lifecycle::CancellationToken;
 pub use pl_studio_protocol::recovery_types::*;
 use std::{
     collections::BTreeSet,
@@ -119,6 +121,28 @@ enum ThreadAccess {
 }
 
 impl StudioRecoveryRegistry {
+    pub(crate) fn observe_recovery_state(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::StudioRecoveryStateSnapshot> {
+        let signal = self.subscribe();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                std::future::ready(Ok(Some(crate::StudioRecoveryStateSnapshot {
+                    state: owner.state(),
+                })))
+            },
+            |value| value.state.revision(),
+        )
+    }
+
     pub(crate) fn ensure_thread_read_access(&self, thread: &crate::Thread) -> anyhow::Result<()> {
         self.ensure_member_read_access(&thread.id, &thread.workspace_id)
     }
@@ -530,5 +554,109 @@ mod binding_confirmation_tests {
         registry.begin();
         registry.replace(vec![issue(&confirmed)]);
         assert_eq!(registry.snapshot().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+    use crate::{
+        StudioRecoveryImpact, StudioRecoveryIssueAction, StudioRecoveryIssueCategory,
+        StudioRecoveryIssueScope,
+    };
+
+    fn issue(id: &str) -> StudioRecoveryIssue {
+        StudioRecoveryIssue {
+            id: id.into(),
+            scope: StudioRecoveryIssueScope::Application,
+            category: StudioRecoveryIssueCategory::Storage,
+            impact: StudioRecoveryImpact::Advisory,
+            action: StudioRecoveryIssueAction::None,
+            workspace_id: None,
+            thread_id: None,
+            message: "storage needs recovery".into(),
+            worktree: None,
+        }
+    }
+
+    fn open(
+        registry: &StudioRecoveryRegistry,
+    ) -> LatestObservation<crate::StudioRecoveryStateSnapshot> {
+        registry.observe_recovery_state(
+            "runtime-epoch",
+            CancellationToken::new(),
+            CancellationToken::new(),
+        )
+    }
+
+    #[tokio::test]
+    async fn empty_baseline_then_problem_then_clear_are_delivered_with_matching_stamps() {
+        let registry = StudioRecoveryRegistry::new();
+        let observation = open(&registry);
+
+        let baseline = observation
+            .next()
+            .await
+            .expect("owner read")
+            .expect("baseline frame");
+        assert!(
+            baseline
+                .value
+                .state
+                .value()
+                .expect("baseline value")
+                .is_empty()
+        );
+        assert_eq!(baseline.stamp.owner_epoch, "runtime-epoch");
+        assert_eq!(baseline.stamp.revision, baseline.value.state.revision());
+
+        registry.replace(vec![issue("storage")]);
+        let problem = observation
+            .next()
+            .await
+            .expect("owner read")
+            .expect("problem frame");
+        assert!(problem.stamp.revision > baseline.stamp.revision);
+        assert_eq!(problem.value.state.value().expect("value").len(), 1);
+        assert_eq!(problem.stamp.revision, problem.value.state.revision());
+
+        registry.replace(Vec::new());
+        let cleared = observation
+            .next()
+            .await
+            .expect("owner read")
+            .expect("cleared frame");
+        assert!(cleared.stamp.revision > problem.stamp.revision);
+        assert!(cleared.value.state.value().expect("value").is_empty());
+        assert_eq!(cleared.stamp.revision, cleared.value.state.revision());
+    }
+
+    #[tokio::test]
+    async fn stopped_is_a_value_and_not_a_transport_close() {
+        let registry = StudioRecoveryRegistry::new();
+        let observation = open(&registry);
+        let _ = observation
+            .next()
+            .await
+            .expect("owner read")
+            .expect("baseline frame");
+
+        registry.stop();
+        let stopped = observation
+            .next()
+            .await
+            .expect("owner read")
+            .expect("stopped frame");
+        assert!(matches!(stopped.value.state, ObservedResource::Stopped(_)));
+        assert_eq!(stopped.stamp.revision, stopped.value.state.revision());
+
+        // 领域终态之后观察仍可继续交付新状态，而不是结束。
+        registry.replace(vec![issue("storage")]);
+        let after = observation
+            .next()
+            .await
+            .expect("owner read")
+            .expect("frame after stopped");
+        assert!(after.stamp.revision > stopped.stamp.revision);
     }
 }

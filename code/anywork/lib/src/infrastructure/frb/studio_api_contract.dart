@@ -212,7 +212,14 @@ final class _FrbRawEvent<E, T> extends _FrbRawResource {
           final frame = _convert(event);
           if (frame != null && !stopping && !output.isClosed) output.add(frame);
         } catch (error, stack) {
-          if (!output.isClosed) output.addError(_studioFailure(error), stack);
+          if (!output.isClosed) {
+            output.addError(
+              error is ObservationProtocolMismatch
+                  ? error
+                  : _studioFailure(error),
+              stack,
+            );
+          }
           onFailure?.call();
         }
       },
@@ -245,20 +252,6 @@ final class _FrbRawEvent<E, T> extends _FrbRawResource {
       _subscription = null;
     }
   }
-}
-
-final class _FrbProductTopicObservation
-    extends
-        _FrbPortProxy<
-          _FrbRawEvent<
-            frb_topic_types.BridgeProductTopicStreamEnvelope,
-            ProductTopicFrame
-          >
-        >
-    implements ProductTopicObservation {
-  _FrbProductTopicObservation(super.entry, super.raw);
-  @override
-  Stream<ProductTopicFrame> get frames => _raw.frames;
 }
 
 Future<T> _publishRaw<R extends _FrbRawResource, T>(
@@ -380,7 +373,8 @@ class FrbStudioTransport
         AccountModelsPort,
         AccountUsagePort,
         AcpPort,
-        CostLedgerPort {
+        CostLedgerPort,
+        ObservationTransport {
   FrbStudioTransport({
     required this.runtime,
     required this.contentScope,
@@ -390,6 +384,15 @@ class FrbStudioTransport
   final FrbRuntimeOwner runtime;
   final ClientScope contentScope;
   final ClientScope progressScope;
+
+  @override
+  Future<ObservationSource> open(
+    ObservationRequest<Object?> request, {
+    required ClientResourceId resourceId,
+  }) async {
+    await _ensureReady();
+    return _openFrbObservation(request, resourceId);
+  }
 
   @override
   Future<CostLedgerProjection> readCostLedger(CostLedgerQuery query) async {
@@ -442,9 +445,9 @@ class FrbStudioTransport
   }
 
   @override
-  Future<RecoveryStateSnapshot> retryRecovery() async {
+  Future<void> retryRecovery() async {
     await _ensureReady();
-    return _recoveryStateFromFrb(await _bridgeCall(frb.retryRecovery));
+    await _bridgeCall(frb.retryRecovery);
   }
 
   Future<ClientAcquisition<_FrbRawPull<H, T>>> _openPullObservation<H, F, T>({
@@ -1768,40 +1771,6 @@ class FrbStudioTransport
       () => frb.readChildInteractions(threadId: threadId),
     );
     return response.map(_childInteractionFromFrb).toList();
-  }
-
-  @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
-    required ClientResourceId resourceId,
-  }) {
-    final entry = contentScope
-        .open<
-          _FrbRawEvent<
-            frb_topic_types.BridgeProductTopicStreamEnvelope,
-            ProductTopicFrame
-          >
-        >('product-topic', (operation) async {
-          await _ensureReady();
-          final handle = await _bridgeCall(
-            () => frb_topic_sub.createProductTopicSubscription(
-              topic: bridgeProductTopic(topic),
-            ),
-          );
-          return _FrbRawEvent(
-            operation.resourceId,
-            handle,
-            (handle) => handle.productTopicStream(),
-            (envelope) => productTopicFrameFromEnvelope(topic, envelope),
-            isTerminal: (envelope) =>
-                envelope
-                    is frb_topic_types.BridgeProductTopicStreamEnvelope_Closed,
-          );
-        }, identity: resourceId);
-    return _publishRaw(entry, (raw) {
-      raw.attach(onFailure: entry.requestClose);
-      return _FrbProductTopicObservation(entry, raw);
-    });
   }
 
   @override

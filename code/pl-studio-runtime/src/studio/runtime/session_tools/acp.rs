@@ -24,7 +24,7 @@ pub(super) fn directory_row(
 ) -> Result<Option<SessionDirectoryRow>> {
     Ok(runtime
         .agent_facility
-        .product_events
+        .directory_state
         .read_thread_metadata(session, "")?
         .row)
 }
@@ -450,7 +450,7 @@ pub(super) async fn send(
     ensure!(row.is_root_row(), "messages can only target a root session");
     let (identity, _, _) = runtime
         .agent_facility
-        .product_events
+        .directory_state
         .agent_execution_identity(&row.thread_id)
         .context("session is missing")?;
     let target = match resident(runtime, row)? {

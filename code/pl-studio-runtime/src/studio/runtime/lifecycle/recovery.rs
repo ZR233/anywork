@@ -49,7 +49,7 @@ impl StudioRuntime {
             }
             if let Some((identity, _, _)) = self
                 .agent_facility
-                .product_events
+                .directory_state
                 .agent_execution_identity(&record.agent_id)
             {
                 session_ids.insert(identity.session_id);
@@ -129,7 +129,7 @@ impl StudioRuntime {
             .filter(|lease| lease.state != WorktreeLeaseState::Cleaned)
             .map(|lease| normalized_local_path(Path::new(&lease.path)))
             .collect::<BTreeSet<_>>();
-        for project in self.agent_facility.product_events.project_snapshot().await {
+        for project in self.agent_facility.directory_state.project_snapshot().await {
             if project.ssh_alias.is_some() {
                 continue;
             }
@@ -452,7 +452,7 @@ impl StudioRuntime {
         }
         let project = match self
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .into_iter()
@@ -539,7 +539,7 @@ impl StudioRuntime {
         }
         if let Some(thread) = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_member(thread_id)?
         {
             return Ok(WorktreeOwnerFacts {

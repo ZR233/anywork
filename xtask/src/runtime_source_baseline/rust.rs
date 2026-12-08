@@ -1,132 +1,14 @@
+use crate::module_tree::{
+    Edge, EdgeKind, Gate, Inline, attribute_gate, contains_path_attr, test_attribute,
+};
 use proc_macro2::Span;
 use serde::Serialize;
 use std::ops::Range;
 use syn::{
-    Attribute, Meta, Token,
-    punctuated::Punctuated,
+    Attribute, Meta,
     spanned::Spanned,
     visit::{self, Visit},
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Truth {
-    No,
-    Maybe,
-    Yes,
-}
-
-impl Truth {
-    fn and(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::No, _) | (_, Self::No) => Self::No,
-            (Self::Yes, Self::Yes) => Self::Yes,
-            _ => Self::Maybe,
-        }
-    }
-
-    fn not(self) -> Self {
-        match self {
-            Self::No => Self::Yes,
-            Self::Maybe => Self::Maybe,
-            Self::Yes => Self::No,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Gate([Truth; 2]);
-
-impl Gate {
-    const ALWAYS: Self = Self([Truth::Yes; 2]);
-    const TEST: Self = Self([Truth::No, Truth::Yes]);
-
-    fn and(self, other: Self) -> Self {
-        Self([self.0[0].and(other.0[0]), self.0[1].and(other.0[1])])
-    }
-
-    fn or(self, other: Self) -> Self {
-        self.not().and(other.not()).not()
-    }
-
-    fn not(self) -> Self {
-        Self([self.0[0].not(), self.0[1].not()])
-    }
-
-    pub(super) fn allows(self, test: bool) -> bool {
-        self.0[usize::from(test)] != Truth::No
-    }
-
-    fn test_sensitive(self) -> bool {
-        self.0[0] != self.0[1]
-    }
-}
-
-fn meta_list(list: &syn::MetaList) -> syn::Result<Punctuated<Meta, Token![,]>> {
-    list.parse_args_with(Punctuated::parse_terminated)
-}
-
-// Two independent observations: a normal build and a `cfg(test)` build. Other
-// predicates are unknown, not assumed false or assumed to match the current host.
-fn predicate(meta: &Meta) -> syn::Result<Gate> {
-    match meta {
-        Meta::Path(path) if path.is_ident("test") => Ok(Gate::TEST),
-        Meta::List(list) if list.path.is_ident("all") => meta_list(list)?
-            .iter()
-            .try_fold(Gate::ALWAYS, |gate, m| Ok(gate.and(predicate(m)?))),
-        Meta::List(list) if list.path.is_ident("any") => meta_list(list)?
-            .iter()
-            .try_fold(Gate::ALWAYS.not(), |gate, m| Ok(gate.or(predicate(m)?))),
-        Meta::List(list) if list.path.is_ident("not") => {
-            let args = meta_list(list)?;
-            if args.len() != 1 {
-                return Err(syn::Error::new_spanned(
-                    list,
-                    "expected one not() predicate",
-                ));
-            }
-            Ok(predicate(&args[0])?.not())
-        }
-        Meta::Path(path) if path.is_ident("true") => Ok(Gate::ALWAYS),
-        Meta::Path(path) if path.is_ident("false") => Ok(Gate::ALWAYS.not()),
-        Meta::Path(_) | Meta::NameValue(_) => Ok(Gate([Truth::Maybe; 2])),
-        _ => Err(syn::Error::new_spanned(meta, "unsupported cfg predicate")),
-    }
-}
-
-fn test_attribute(path: &syn::Path) -> bool {
-    path.is_ident("test")
-        || path.is_ident("bench")
-        || (path.segments.len() == 2
-            && path.segments[0].ident == "tokio"
-            && path.segments[1].ident == "test")
-}
-
-fn attribute_gate(meta: &Meta) -> syn::Result<Gate> {
-    let path = meta.path();
-    if test_attribute(path) {
-        return Ok(Gate::TEST);
-    }
-    if path.is_ident("cfg")
-        && let Meta::List(list) = meta
-    {
-        return predicate(&list.parse_args()?);
-    }
-    if path.is_ident("cfg_attr")
-        && let Meta::List(list) = meta
-    {
-        let args = meta_list(list)?;
-        let mut args = args.iter();
-        let condition = args
-            .next()
-            .ok_or_else(|| syn::Error::new_spanned(list, "empty cfg_attr"))?;
-        let applied = args.try_fold(Gate::ALWAYS, |gate, m| {
-            Ok::<_, syn::Error>(gate.and(attribute_gate(m)?))
-        })?;
-        // An injected cfg matters only when the cfg_attr condition holds.
-        return Ok(predicate(condition)?.not().or(applied));
-    }
-    Ok(Gate::ALWAYS)
-}
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub(super) struct Note {
@@ -135,26 +17,6 @@ pub(super) struct Note {
     pub byte_range: Option<Range<usize>>,
     pub detail: String,
 }
-
-pub(super) struct Edge {
-    pub gate: Gate,
-    pub range: Range<usize>,
-    pub inline: Vec<Inline>,
-    pub kind: EdgeKind,
-}
-
-#[derive(Clone)]
-pub(super) struct Inline {
-    pub name: String,
-    pub path: Option<String>,
-}
-
-pub(super) enum EdgeKind {
-    Module { name: String, path: Option<String> },
-    IncludeRust(String),
-    Resource(String),
-}
-
 pub(super) struct Scan {
     pub gate: Gate,
     pub tests: Vec<Range<usize>>,
@@ -255,7 +117,7 @@ impl Visitor<'_> {
             match attribute_gate(&attr.meta) {
                 Ok(value) => {
                     gate = gate.and(value);
-                    if value.0.contains(&Truth::Maybe) {
+                    if value.any_maybe() {
                         let source =
                             String::from_utf8_lossy(&self.bytes[range.clone()]).into_owned();
                         let kind = if value.test_sensitive() {
@@ -349,13 +211,6 @@ impl Visitor<'_> {
         );
         self.scan.unknown.push(range);
     }
-}
-
-fn contains_path_attr(list: &syn::MetaList) -> bool {
-    meta_list(list).is_ok_and(|args| args.iter().skip(1).any(|arg| {
-        arg.path().is_ident("path")
-            || matches!(arg, Meta::List(nested) if nested.path.is_ident("cfg_attr") && contains_path_attr(nested))
-    }))
 }
 
 macro_rules! owner_variants {

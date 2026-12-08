@@ -2488,7 +2488,7 @@ mod tests {
             let identity = fixture
                 .runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .agent_execution_identity(&open.target.thread_id)
                 .context("member identity")?
                 .0;
@@ -3310,7 +3310,7 @@ return proc.wait(pid)"#;
         let identity = fixture
             .runtime
             .agent_facility
-            .product_events
+            .directory_state
             .agent_execution_identity(&target.thread_id)
             .context("member identity")?
             .0;

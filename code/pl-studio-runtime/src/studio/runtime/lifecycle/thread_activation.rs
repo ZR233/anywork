@@ -36,7 +36,7 @@ impl StudioRuntime {
             anyhow::ensure!(seen.insert(cursor.clone()), "cyclic Thread ancestry");
             let member = self
                 .agent_facility
-                .product_events
+                .directory_state
                 .directory_member(&cursor)?
                 .or(self.store.directory_member(&cursor)?)
                 .context("activation directory member is missing")?;

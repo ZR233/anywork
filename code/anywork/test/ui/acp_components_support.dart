@@ -1,3 +1,8 @@
+import 'package:anywork_client/observation_requests.dart';
+
+import '../../../anywork_client/test/support/studio_observation_fixture.dart';
+import '../support/token_speed_observation.dart';
+
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
@@ -89,6 +94,7 @@ final class AcpComponentHarness {
     this.source,
     this.owner,
     this.agentStatistics,
+    this.tokenSpeed,
     this._transport,
   );
   final AppGraph graph;
@@ -97,9 +103,9 @@ final class AcpComponentHarness {
   final ControlledAcpObservation source;
   final AcpConversationSession owner;
   final FakeAgentStatisticsPort agentStatistics;
+  final TokenSpeedObservationFixture tokenSpeed;
   final TestConversationTransport _transport;
   final Set<String> _mcpBaselines = {};
-  int _mcpSequence = 0;
 
   String get threadId => owner.state.target!.threadId;
 
@@ -108,29 +114,16 @@ final class AcpComponentHarness {
 
   /// 发布一帧线程 MCP 事实：首帧是基线，之后是事件。
   Future<void> emitThreadMcp(ThreadMcpStateSnapshot snapshot) async {
-    final topic = ThreadMcpTopic(threadId: snapshot.threadId);
-    await _transport.productTopicOpened(topic);
+    final topic = StudioObservation.threadMcp.requestFor(snapshot.threadId);
+    await _transport.observationOpened(topic);
     if (_mcpBaselines.add(snapshot.threadId)) {
-      _transport.emitProductTopicFrame(
-        ProductTopicBaselineFrame(
-          topic: topic,
-          revision: snapshot.generation,
-          state: ThreadMcpBaseline(snapshot),
-        ),
+      _transport.emitObservation(
+        topic,
+        observationSnapshot(topic, snapshot, snapshot.generation),
       );
       return;
     }
-    _transport.emitProductTopicFrame(
-      ProductTopicDataFrame(
-        topic: topic,
-        event: ProductTopicEventEnvelope(
-          eventId: 'thread-mcp-${++_mcpSequence}',
-          sequence: BigInt.from(_mcpSequence),
-          createdAt: DateTime.utc(2025),
-          payload: ThreadMcpStateChangedPayload(snapshot),
-        ),
-      ),
-    );
+    _transport.emitObservation(topic, observationSnapshot(topic, snapshot));
   }
 
   static Future<AcpComponentHarness> create({
@@ -174,6 +167,7 @@ final class AcpComponentHarness {
     ]);
     final port = ControlledAcpBusinessPort()..sources.add(source);
     final agentStatistics = FakeAgentStatisticsPort();
+    final tokenSpeed = TokenSpeedObservationFixture();
     transport ??= _AcpComponentTransport();
     transport.seedThread(
       SessionDirectoryRow(
@@ -210,6 +204,7 @@ final class AcpComponentHarness {
       acpPort: accounts,
       acpBusinessPort: port,
       agentStatistics: agentStatistics,
+      observationTransport: tokenSpeed,
     );
     final client = graph.client;
     client.project.applyProjectDirectory(
@@ -237,6 +232,7 @@ final class AcpComponentHarness {
       source,
       owner,
       agentStatistics,
+      tokenSpeed,
       transport,
     );
   }

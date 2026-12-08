@@ -174,9 +174,7 @@ final class _Harness {
         settings: LatestValue(const SettingsStoreState()),
         project: project.source,
         selection: selection.source,
-        recovery: LatestValue(
-          const CanonicalClockState<RecoveryStateSnapshot>(),
-        ),
+        recovery: () => null,
         modelAccounts: () => const [],
         threadCommands: native,
         transport: transport,

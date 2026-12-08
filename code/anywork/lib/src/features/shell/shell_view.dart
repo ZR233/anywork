@@ -410,7 +410,7 @@ PersistencePanelView persistencePanelView(Ref ref) {
 }
 
 void retryShellPersistenceQueue(AnyworkClient client) {
-  client.retryResource(const PersistenceQueueTopic());
+  client.retryResource<PersistenceQueueStateView>();
 }
 
 AgentWorkspaceSyncState sessionSyncState(ThreadSessionState session) {
@@ -430,21 +430,6 @@ AgentWorkspaceSyncState sessionSyncState(ThreadSessionState session) {
           ? AgentWorkspaceSyncState.stale
           : AgentWorkspaceSyncState.failed,
   };
-}
-
-ProductTopicConnectionStateView? connectionFromSync(DomainSyncStatus sync) {
-  if (sync.phase == DomainSyncPhase.idle) return null;
-  return ProductTopicConnectionStateView(
-    phase: switch (sync.phase) {
-      DomainSyncPhase.connecting => ProductTopicConnectionPhase.connecting,
-      DomainSyncPhase.ready => ProductTopicConnectionPhase.connected,
-      DomainSyncPhase.reconnecting => ProductTopicConnectionPhase.reconnecting,
-      DomainSyncPhase.failed => ProductTopicConnectionPhase.failed,
-      DomainSyncPhase.idle => ProductTopicConnectionPhase.connecting,
-    },
-    errorMessage: sync.errorMessage,
-    retryExhausted: sync.retryExhausted,
-  );
 }
 
 StudioProject? projectById(List<StudioProject> projects, String? id) {

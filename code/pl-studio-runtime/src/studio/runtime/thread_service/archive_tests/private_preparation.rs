@@ -320,7 +320,7 @@ async fn seed_private_crash_fixture(base: &Path) -> Result<()> {
     protocol.parent_thread_id = Some(root.id.clone());
     runtime
         .agent_facility
-        .product_events
+        .directory_state
         .commit_directory(crate::studio::store::directory::DirectoryDelta {
             agent_upserts: vec![crate::studio::records::AgentDirectoryRecord {
                 agent_id: protocol.id.clone(),
@@ -690,7 +690,7 @@ async fn reject_changed_saved_projection(
     // Catalog mutations below must be the only writes to the original directory rows.
     runtime
         .agent_facility
-        .product_events
+        .directory_state
         .drain_directory_writes()
         .await?;
     let tree = runtime.store.read_directory_tree("required-root").await?;

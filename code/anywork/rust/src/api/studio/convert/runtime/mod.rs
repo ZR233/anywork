@@ -16,6 +16,5 @@ pub(crate) use health::*;
 pub(crate) use observed::*;
 pub(crate) use persistence::*;
 pub(crate) use recovery::*;
-pub(crate) use session_costs::*;
 pub(crate) use snapshot::*;
 pub(crate) use updater::*;

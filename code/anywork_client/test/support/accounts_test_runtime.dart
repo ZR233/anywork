@@ -1,3 +1,9 @@
+import 'package:anywork_client/lifecycle.dart'
+    show ClientAcquisition, ClientLease;
+import 'package:anywork_client/observation_composition.dart';
+
+import 'studio_observation_fixture.dart';
+
 import 'dart:async';
 
 import 'package:anywork_client/accounts.dart';
@@ -5,13 +11,13 @@ import 'package:anywork_client/accounts_ports.dart';
 import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/acp_ports.dart';
 import 'package:anywork_client/model_directory.dart';
-import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/studio_client.dart';
 
 /// Scripted environment only. All production ordering, reduction, identity
 /// checks, mutation ownership and shutdown execute in the real SDK domains.
 abstract class AccountsTestTransport
     implements
+        ObservationTransport,
         StudioTransport,
         AccountFeedPort,
         AccountConfigurationPort,
@@ -29,6 +35,16 @@ abstract class AccountsTestTransport
   _opening = {};
   final List<AccountObservationTarget> accountReads = [];
   Future<AccountDomainFrame> Function(AccountObservationTarget)? accountRead;
+
+  @override
+  Future<ObservationSource> open(
+    ObservationRequest<Object?> request, {
+    required ClientResourceId resourceId,
+  }) async {
+    final controller = StreamController<ObservationRawFrame>();
+    unawaited(controller.close());
+    return TestObservationSource(resourceId, controller);
+  }
 
   @override
   Future<ChatGptLoginCommandReply> startChatGptLogin({
@@ -213,7 +229,11 @@ final class _AccountObservationProxy implements AccountDomainObservation {
 }
 
 final class AccountsTestRuntime {
-  AccountsTestRuntime(this.transport, {String clientId = 'test'}) {
+  AccountsTestRuntime(
+    this.transport, {
+    String clientId = 'test',
+    ObservationClient? observations,
+  }) {
     board = MutationBoard(clientId: clientId);
     domains = AccountDomainResources(
       feed: transport,
@@ -230,14 +250,19 @@ final class AccountsTestRuntime {
       transport: transport,
       scope: transport.lifecycleScope.child('client'),
       clientId: clientId,
+      observations:
+          observations ??
+          composeTestStudioObservations(
+            transport,
+            transport.lifecycleScope.child('observations'),
+          ),
       settingsWrites: coordinator,
       mutationBoard: board,
       accountDomains: domains,
     );
     domains.onSettings = client.acceptSettingsSnapshot;
     domains.attachDirectoryDemand(
-      () =>
-          _TopicDemand(client.channels.acquireTopic(const ModelCatalogTopic())),
+      () => _TopicDemand(client.channels.observeModelCatalog()),
     );
     domains.adoptOwnerEpoch(transport.epoch);
   }
@@ -272,7 +297,7 @@ final class AccountsTestRuntime {
 
 final class _TopicDemand implements AccountDemand {
   _TopicDemand(this.lease);
-  final BridgeTopicLease lease;
+  final ClientLease lease;
   @override
   List<ClientResourceId> get retirementResourceIds =>
       lease.retirementResourceIds;

@@ -324,8 +324,8 @@ final class _HistoryHarness {
   }) => ProviderScope(
     overrides: [
       anyworkClientProvider.overrideWithValue(client),
-      // This Client-only harness exercises external history without statistics.
-      agentStatisticsStateProvider('thread-source').overrideWithValue(null),
+      // This Client-only harness has no directory member to observe for throughput.
+      agentKeyForThreadProvider('thread-source').overrideWithValue(null),
       if (ownerFuture != null)
         acpConversationOwnerProvider.overrideWith(
           (ref, threadId) => ownerFuture,

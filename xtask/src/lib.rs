@@ -6,6 +6,7 @@ mod cli_bundle;
 mod client;
 mod flutter;
 mod host_mcp;
+mod module_tree;
 mod release;
 mod release_bundle;
 mod remote_helper;

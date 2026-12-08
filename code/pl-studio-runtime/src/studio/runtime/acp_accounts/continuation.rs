@@ -9,7 +9,7 @@ use super::mapping::{acp_error, ensure_operation_id, ledger_rejection};
 use super::registry::{AcceptedAction, AcceptedIntent};
 
 impl AcpAccountRuntime {
-    pub(crate) fn continue_auth(
+    pub(in crate::studio::runtime) fn continue_auth(
         &self,
         request: ContinueAcpAuthRequest,
     ) -> Result<AcpAccountAcceptance> {
@@ -139,7 +139,7 @@ impl AcpAccountRuntime {
                 registry.bump();
                 let snapshot = registry.snapshot();
                 drop(registry);
-                inner.emit(snapshot.clone());
+                inner.notify();
                 Ok(AcpAccountAcceptance {
                     snapshot,
                     changed: true,

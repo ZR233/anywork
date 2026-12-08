@@ -30,7 +30,7 @@ pub(crate) struct StudioSessionOwner {
     pub(crate) factory: crate::studio::StudioThreadFactory,
     pub(crate) config: crate::config::ConfigRuntime,
     pub(crate) store: crate::studio::StudioStore,
-    pub(crate) events: crate::studio::ProductEventBus,
+    pub(crate) events: crate::studio::StudioDirectoryState,
     /// 唯一的统计服务：Native 成员执行装配在此绑定写端与 Live 转发。
     pub(crate) statistics: crate::studio::runtime::StatisticsService,
     pub(crate) recovery: crate::studio::StudioRecoveryRegistry,
@@ -330,7 +330,7 @@ impl crate::thread_assembler::SessionAssignment {
     pub(crate) fn services(
         config: crate::config::ConfigRuntime,
         store: crate::studio::StudioStore,
-        events: crate::studio::ProductEventBus,
+        events: crate::studio::StudioDirectoryState,
         factory: crate::studio::StudioThreadFactory,
         statistics: crate::studio::runtime::StatisticsService,
         recovery: crate::studio::StudioRecoveryRegistry,
@@ -360,7 +360,7 @@ impl SessionRuntime {
         &self,
         config: crate::config::ConfigRuntime,
         store: crate::studio::StudioStore,
-        events: crate::studio::ProductEventBus,
+        events: crate::studio::StudioDirectoryState,
         factory: crate::studio::StudioThreadFactory,
         statistics: crate::studio::runtime::StatisticsService,
         recovery: crate::studio::StudioRecoveryRegistry,

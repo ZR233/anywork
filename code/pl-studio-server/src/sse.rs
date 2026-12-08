@@ -1,11 +1,11 @@
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use futures::Stream;
-use pl_studio_runtime::StudioProductFrame;
+use futures::{Stream, StreamExt};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -13,14 +13,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::AppState;
 use crate::error::ApiError;
+use crate::product_observation::{self, Frame, ServerProductTopic, unix_seconds};
 use crate::routes::{ApiQuery, ProductTopicQuery, StudioApiErrors, parse_product_topic};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct StaleEvent {
+struct StaleEvent<'a> {
     reason: &'static str,
     dropped: Option<u64>,
-    resync: String,
+    resync: &'a str,
 }
 
 /// Product 事件是可合并的目录/状态更新：缓冲满时丢弃该条并经一次 `stale` 让客户端
@@ -47,7 +48,7 @@ enum Delivery {
     params(
         ("topic" = String, Query, description = "typed 产品 topic（camelCase 标签）"),
         ("workspaceId" = Option<String>, Query, description = "Skills topic 的项目作用域"),
-        ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的会话身份（兼容字段名）"),
+        ("sessionId" = Option<String>, Query, description = "SessionAgents 与 SessionCosts topic 的会话身份"),
         ("hostThreadId" = Option<String>, Query, description = "ChildInteractions topic 的宿主会话作用域")
     ),
     responses(StudioApiErrors, (status = 200, description = "Product topic event stream; sessionCosts carries StudioSessionCostSnapshot", body = String, content_type = "text/event-stream"))
@@ -64,37 +65,37 @@ pub(crate) async fn product_events(
         .try_acquire_owned()
         .map_err(|_| ApiError::overloaded())?;
     let shutdown = state.shutdown.child_token();
-    let mut events = state
-        .runtime
-        .subscribe_product_topic_until(topic, shutdown.clone())
-        .await
-        .map_err(ApiError::from)?;
+    let mut events = product_observation::open(&state.runtime, &topic, shutdown.clone()).await?;
+    let baseline = product_observation::baseline(&topic, &mut events).await?;
     let has_cursor = headers.contains_key("last-event-id");
-    let resync = topic_resync_path(events.topic());
-    let pulls_costs = matches!(
-        events.topic(),
-        pl_studio_runtime::StudioProductTopic::SessionCosts { .. }
-    );
+    let resync = topic_resync_path(&topic);
+    let pulls_costs = matches!(topic, ServerProductTopic::SessionCosts { .. });
     let capacity = if pulls_costs { 1 } else { 64 };
     let (sender, receiver) = mpsc::channel(capacity);
     tokio::spawn(async move {
         let _permit = permit;
-        if has_cursor
-            && !flush_stale(
-                &sender,
-                &shutdown,
-                StaleEvent {
-                    reason: "replayUnsupported",
-                    dropped: None,
-                    resync: resync.clone(),
-                },
-            )
-            .await
+        let stale = |reason, dropped| StaleEvent {
+            reason,
+            dropped,
+            resync: &resync,
+        };
+        if has_cursor && !flush_stale(&sender, &shutdown, stale("replayUnsupported", None)).await {
+            return;
+        }
+        let baseline_id = format!("topic:{}", baseline.revision);
+        if !send_json(
+            &sender,
+            &shutdown,
+            "baseline",
+            Some(&baseline_id),
+            &baseline,
+        )
+        .await
         {
             return;
         }
         loop {
-            let mut next = std::pin::pin!(events.recv());
+            let mut next = std::pin::pin!(events.next());
             let frame = tokio::select! {
                 _ = sender.closed() => {
                     shutdown.cancel();
@@ -102,18 +103,12 @@ pub(crate) async fn product_events(
                     break;
                 }
                 frame = &mut next => match frame {
-                    Ok(Some(frame)) => frame,
-                    Ok(None) => break,
-                    Err(_) => {
+                    Some(Ok(frame)) => frame,
+                    None => break,
+                    Some(Err(_)) => {
                         if pulls_costs {
                             let _ = flush_stale(
-                                &sender,
-                                &shutdown,
-                                StaleEvent {
-                                    reason: "queryUnavailable",
-                                    dropped: None,
-                                    resync: resync.clone(),
-                                },
+                                &sender, &shutdown, stale("queryUnavailable", None),
                             ).await;
                         }
                         break;
@@ -121,52 +116,30 @@ pub(crate) async fn product_events(
                 },
             };
             match frame {
-                StudioProductFrame::Baseline(baseline) => {
-                    let event_id = format!("topic:{}", baseline.revision);
-                    if !send_json(&sender, &shutdown, "baseline", Some(&event_id), &*baseline).await
-                    {
-                        return;
-                    }
-                }
-                StudioProductFrame::Event(event) if pulls_costs => {
-                    if !send_json(&sender, &shutdown, "event", Some(&event.event_id), &event).await
-                    {
-                        return;
-                    }
-                }
-                StudioProductFrame::Event(event) => {
-                    match try_send_json(&sender, "event", Some(&event.event_id), &event) {
-                        Delivery::Sent => {}
-                        Delivery::Stalled => {
-                            if !flush_stale(
-                                &sender,
-                                &shutdown,
-                                StaleEvent {
-                                    reason: "slowConsumer",
-                                    dropped: None,
-                                    resync: resync.clone(),
-                                },
-                            )
+                Frame::Snapshot { value, .. } | Frame::Patch(value) => {
+                    let event = UpdateEvent::new(topic.update_token(), value);
+                    if pulls_costs {
+                        if !send_json(&sender, &shutdown, "event", Some(&event.event_id), &event)
                             .await
-                            {
-                                return;
-                            }
+                        {
+                            return;
                         }
-                        Delivery::Closed => return,
+                    } else {
+                        match try_send_json(&sender, "event", Some(&event.event_id), &event) {
+                            Delivery::Sent => {}
+                            Delivery::Stalled => {
+                                if !flush_stale(&sender, &shutdown, stale("slowConsumer", None))
+                                    .await
+                                {
+                                    return;
+                                }
+                            }
+                            Delivery::Closed => return,
+                        }
                     }
                 }
-                StudioProductFrame::Lagged { dropped, .. } => {
-                    if !flush_stale(
-                        &sender,
-                        &shutdown,
-                        StaleEvent {
-                            reason: "lagged",
-                            dropped: Some(dropped),
-                            resync: resync.clone(),
-                        },
-                    )
-                    .await
-                    {
+                Frame::Lagged(missed) => {
+                    if !flush_stale(&sender, &shutdown, stale("lagged", Some(missed))).await {
                         return;
                     }
                 }
@@ -182,81 +155,57 @@ pub(crate) async fn product_events(
 /// 该 topic 基线端点的查询串；`stale` 的 resync 指令指向它。
 ///
 /// 作用域值经 form-urlencoded 百分号编码：身份不假设为 UUID 等安全字符集。
-fn topic_resync_path(topic: &pl_studio_runtime::StudioProductTopic) -> String {
-    use pl_studio_runtime::StudioProductTopic;
+fn topic_resync_path(topic: &ServerProductTopic) -> String {
+    use ServerProductTopic::*;
     let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("topic", topic.token());
     match topic {
-        StudioProductTopic::Skills { workspace_id } => {
-            query.append_pair("topic", "skills");
+        Skills { workspace_id } => {
             query.append_pair("workspaceId", workspace_id);
         }
-        StudioProductTopic::SessionCosts { root_thread_id } => {
-            query.append_pair("topic", "sessionCosts");
-            query.append_pair("rootThreadId", root_thread_id);
-        }
-        StudioProductTopic::ChildInteractions { host_thread_id } => {
-            query.append_pair("topic", "childInteractions");
-            query.append_pair("hostThreadId", host_thread_id);
-        }
-        StudioProductTopic::McpCatalog { scope } => {
-            query.append_pair("topic", "mcpCatalog");
-            match scope {
-                pl_studio_runtime::McpScope::Host => {
-                    query.append_pair("scope", "host");
-                }
-                pl_studio_runtime::McpScope::Ssh { ssh_alias } => {
-                    query.append_pair("scope", "ssh");
-                    query.append_pair("sshAlias", ssh_alias);
-                }
-            }
-        }
-        StudioProductTopic::ThreadMcp { thread_id } => {
-            query.append_pair("topic", "threadMcp");
-            query.append_pair("threadId", thread_id);
-        }
-        StudioProductTopic::ThreadLsp { thread_id } => {
-            query.append_pair("topic", "threadLsp");
-            query.append_pair("threadId", thread_id);
-        }
-        StudioProductTopic::SessionAgents { session_id } => {
-            query.append_pair("topic", "sessionAgents");
+        SessionCosts { session_id } | SessionAgents { session_id } => {
             query.append_pair("sessionId", session_id);
         }
-        other => {
-            query.append_pair("topic", topic_token(other));
+        ChildInteractions { host_thread_id } => {
+            query.append_pair("hostThreadId", host_thread_id);
         }
+        McpCatalog { scope } => match scope {
+            pl_studio_runtime::McpScope::Host => {
+                query.append_pair("scope", "host");
+            }
+            pl_studio_runtime::McpScope::Ssh { ssh_alias } => {
+                query.append_pair("scope", "ssh");
+                query.append_pair("sshAlias", ssh_alias);
+            }
+        },
+        ThreadMcp { thread_id } | ThreadLsp { thread_id } => {
+            query.append_pair("threadId", thread_id);
+        }
+        _ => {}
     }
     format!("/api/v1/state/product?{}", query.finish())
 }
 
-/// topic 的查询标签；与 `parse_product_topic` 接受的标签一一对应。
-fn topic_token(topic: &pl_studio_runtime::StudioProductTopic) -> &'static str {
-    use pl_studio_runtime::StudioProductTopic;
-    match topic {
-        StudioProductTopic::ProjectDirectory => "projectDirectory",
-        StudioProductTopic::ThreadDirectory => "threadDirectory",
-        StudioProductTopic::AgentDirectory => "agentDirectory",
-        StudioProductTopic::SessionAgents { .. } => "sessionAgents",
-        StudioProductTopic::SettingsConfig => "settingsConfig",
-        StudioProductTopic::ModelCatalog => "modelCatalog",
-        StudioProductTopic::Recovery => "recovery",
-        StudioProductTopic::McpCatalog { .. } => "mcpCatalog",
-        StudioProductTopic::ThreadMcp { .. } => "threadMcp",
-        StudioProductTopic::ThreadLsp { .. } => "threadLsp",
-        StudioProductTopic::Lsp => "lsp",
-        StudioProductTopic::Skills { .. } => "skills",
-        StudioProductTopic::ThreadModeCatalog => "threadModeCatalog",
-        StudioProductTopic::AcpAuth => "acpAuth",
-        StudioProductTopic::AcpInstall => "acpInstall",
-        StudioProductTopic::AcpLocalDetection => "acpLocalDetection",
-        StudioProductTopic::ModelPerformance => "modelPerformance",
-        StudioProductTopic::SessionCosts { .. } => "sessionCosts",
-        StudioProductTopic::Updater => "updater",
-        StudioProductTopic::Persistence => "persistence",
-        StudioProductTopic::PersistenceQueue => "persistenceQueue",
-        StudioProductTopic::AgentProfiles => "agentProfiles",
-        StudioProductTopic::Bots => "bots",
-        StudioProductTopic::ChildInteractions { .. } => "childInteractions",
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateEvent {
+    event_id: String,
+    sequence: u64,
+    created_at: u64,
+    kind: std::collections::BTreeMap<&'static str, serde_json::Value>,
+}
+
+impl UpdateEvent {
+    fn new(kind: &'static str, value: serde_json::Value) -> Self {
+        // A transport delivery sequence, independent from owner revisions.
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
+        Self {
+            event_id: format!("studio-product-{sequence}"),
+            sequence,
+            created_at: unix_seconds(),
+            kind: [(kind, value)].into(),
+        }
     }
 }
 
@@ -300,7 +249,7 @@ fn try_send_json(
 async fn flush_stale(
     sender: &mpsc::Sender<Result<Event, Infallible>>,
     shutdown: &CancellationToken,
-    stale: StaleEvent,
+    stale: StaleEvent<'_>,
 ) -> bool {
     let permit = tokio::select! {
         biased;
@@ -337,7 +286,7 @@ mod tests {
 
     use super::*;
 
-    async fn product_topic(uri: &str) -> Result<pl_studio_runtime::StudioProductTopic, ApiError> {
+    async fn product_topic(uri: &str) -> Result<ServerProductTopic, ApiError> {
         let (mut parts, _) = Request::builder().uri(uri).body(()).unwrap().into_parts();
         let ApiQuery(query) =
             ApiQuery::<ProductTopicQuery>::from_request_parts(&mut parts, &()).await?;
@@ -369,7 +318,6 @@ mod tests {
                 session_id: None,
                 topic: "settingsConfig".into(),
                 workspace_id: None,
-                root_thread_id: None,
                 host_thread_id: None,
                 scope: None,
                 ssh_alias: None,
@@ -412,33 +360,37 @@ mod tests {
 
     #[tokio::test]
     async fn product_resync_preserves_topic_and_encoded_scope() {
-        use pl_studio_runtime::StudioProductTopic;
-
         let identity = " 宿主 /?&=+#% ";
+        assert_eq!(
+            topic_resync_path(&ServerProductTopic::SessionCosts {
+                session_id: identity.into(),
+            }),
+            "/api/v1/state/product?topic=sessionCosts&sessionId=+%E5%AE%BF%E4%B8%BB+%2F%3F%26%3D%2B%23%25+"
+        );
         for topic in [
-            StudioProductTopic::ProjectDirectory,
-            StudioProductTopic::AcpLocalDetection,
-            StudioProductTopic::Skills {
+            ServerProductTopic::ProjectDirectory,
+            ServerProductTopic::AcpLocalDetection,
+            ServerProductTopic::Skills {
                 workspace_id: identity.into(),
             },
-            StudioProductTopic::SessionCosts {
-                root_thread_id: identity.into(),
-            },
-            StudioProductTopic::SessionAgents {
+            ServerProductTopic::SessionCosts {
                 session_id: identity.into(),
             },
-            StudioProductTopic::ChildInteractions {
+            ServerProductTopic::SessionAgents {
+                session_id: identity.into(),
+            },
+            ServerProductTopic::ChildInteractions {
                 host_thread_id: identity.into(),
             },
-            StudioProductTopic::McpCatalog {
+            ServerProductTopic::McpCatalog {
                 scope: pl_studio_runtime::McpScope::Host,
             },
-            StudioProductTopic::McpCatalog {
+            ServerProductTopic::McpCatalog {
                 scope: pl_studio_runtime::McpScope::Ssh {
                     ssh_alias: identity.into(),
                 },
             },
-            StudioProductTopic::ThreadMcp {
+            ServerProductTopic::ThreadMcp {
                 thread_id: identity.into(),
             },
         ] {
@@ -454,12 +406,25 @@ mod tests {
 
     #[tokio::test]
     async fn product_query_rejects_missing_or_unrelated_scope_parameters() {
-        use pl_studio_runtime::StudioProductTopic;
-
+        assert_eq!(
+            product_topic("/?topic=mcpCatalog&mcpScope=ssh&sshAlias=remote")
+                .await
+                .unwrap_or_else(|error| panic!("invalid MCP scope: {}", error.0)),
+            ServerProductTopic::McpCatalog {
+                scope: pl_studio_runtime::McpScope::Ssh {
+                    ssh_alias: "remote".into()
+                },
+            },
+        );
         let valid = "/?topic=childInteractions&hostThreadId=host-a";
         assert!(matches!(
             product_topic(valid).await,
-            Ok(StudioProductTopic::ChildInteractions { host_thread_id }) if host_thread_id == "host-a"
+            Ok(ServerProductTopic::ChildInteractions { host_thread_id }) if host_thread_id == "host-a"
+        ));
+        // `sessionCosts` 的作用域身份由 `sessionId` 承载，与 `sessionAgents` 同一查询参数名。
+        assert!(matches!(
+            product_topic("/?topic=sessionCosts&sessionId=root-a").await,
+            Ok(ServerProductTopic::SessionCosts { session_id }) if session_id == "root-a"
         ));
         for uri in [
             "/?topic=childInteractions",
@@ -478,7 +443,12 @@ mod tests {
             "/?topic=agentDirectory&sessionId=session-a",
             "/?topic=projectDirectory&hostThreadId=host-a",
             "/?topic=skills&workspaceId=workspace-a&hostThreadId=host-a",
-            "/?topic=sessionCosts&rootThreadId=root-a&hostThreadId=host-a",
+            "/?topic=sessionCosts",
+            "/?topic=sessionCosts&sessionId=%20",
+            // 旧查询名不再作为该查询生效；与新名并存同样按未知参数拒绝。
+            "/?topic=sessionCosts&rootThreadId=root-a",
+            "/?topic=sessionCosts&sessionId=root-a&rootThreadId=root-a",
+            "/?topic=sessionCosts&sessionId=root-a&hostThreadId=host-a",
         ] {
             let Err(error) = product_topic(uri).await else {
                 panic!("invalid topic scope was admitted: {uri}");

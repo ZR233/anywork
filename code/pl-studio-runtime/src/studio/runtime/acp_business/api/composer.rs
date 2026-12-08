@@ -599,7 +599,7 @@ impl ComposerChannel for AcpChannel<'_> {
                 }
                 record_acp_prompt_title(
                     &resources,
-                    &studio.agent_facility.product_events,
+                    &studio.agent_facility.directory_state,
                     &target,
                     first,
                     &text,

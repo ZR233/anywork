@@ -52,8 +52,8 @@ fn config(home: &Path) -> Result<ConfigStore> {
 
 pub(super) fn run(output: &Path, count: usize, interrupt: &Receiver<()>) -> Result<()> {
     ensure!(
-        matches!(count, 10 | 100 | 1000 | 5000),
-        "sidebar profile supports exactly 10, 100, 1000 or 5000 sessions"
+        matches!(count, 10 | 100 | 1000 | 5000 | 10000),
+        "sidebar profile supports exactly 10, 100, 1000, 5000 or 10000 sessions"
     );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

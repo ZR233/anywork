@@ -62,7 +62,7 @@ impl StudioRuntime {
             .map_err(interaction_error)?;
         if user_answered {
             self.agent_facility
-                .product_events
+                .directory_state
                 .record_user_message(&owner.id, crate::studio::unix_seconds());
         }
         drop(lifecycle_guard);

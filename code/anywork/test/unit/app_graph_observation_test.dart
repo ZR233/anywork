@@ -1,3 +1,5 @@
+import 'package:anywork_client/models.dart' show SessionCostsStateView;
+
 import '../support/test_app_lifecycle.dart';
 import '../support/chat_fixtures.dart';
 import '../support/test_statistics_feed.dart';
@@ -99,7 +101,7 @@ void main() {
       expect(composer.read(), isA<FailedComposerThreadState>());
       expect(skills.read().loaded, isFalse);
       // 未加载会话只观察 visibleThreadId；其他三个缺失 owner 各观察 selection 与 failure。
-      expect(client.channels.activeTopicRefCountViews(), isEmpty);
+      expect(client.observations.entryCount, 0);
       expect(transport.feeds, isEmpty);
     } finally {
       session.close();
@@ -149,10 +151,8 @@ void main() {
         reason: 'selecting a session does not subscribe to its costs',
       );
       expect(
-        graph.client.channels.activeTopicRefCountViews().keys.where(
-          (key) => key.startsWith('sessionCosts:'),
-        ),
-        isEmpty,
+        graph.client.observations.demandCount<SessionCostsStateView>(sessionId),
+        0,
       );
 
       final first = _container(graph);

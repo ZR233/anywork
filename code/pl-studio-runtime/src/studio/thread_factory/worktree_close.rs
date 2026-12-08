@@ -42,7 +42,7 @@ impl StudioThreadFactory {
         match cleanup {
             Ok(()) => {
                 self.services
-                    .product_events
+                    .directory_state
                     .commit_explicit_close(&thread.id)
                     .await?;
                 self.sync_agent_close_recovery(&record);
@@ -66,7 +66,7 @@ impl StudioThreadFactory {
                         failure.context(format!("close result save remains unconfirmed: {save:#}"));
                 } else {
                     self.services
-                        .product_events
+                        .directory_state
                         .commit_explicit_close(&thread.id)
                         .await?;
                     self.sync_agent_close_recovery(&record);

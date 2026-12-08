@@ -64,7 +64,7 @@ impl StudioThreadFactory {
         let records = self.services.store.agent_closes().await?;
         for record in &records {
             self.services
-                .product_events
+                .directory_state
                 .commit_explicit_close(&record.agent_id)
                 .await?;
             if let Some(binding) = &record.worktree {

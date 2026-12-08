@@ -320,144 +320,142 @@ impl AcpAccountRuntime {
         wake_backoff: bool,
     ) -> Result<Arc<AccountConnection>> {
         let inner = self.inner.clone();
-        let (connection, emit_snapshot) =
-            self.inner.config.with_acp_snapshot(|_, snapshot| {
-                let entry = snapshot
-                    .definitions
-                    .get(&definition.id)
-                    .ok_or_else(|| anyhow::anyhow!("ACP account was removed"))?;
-                ensure!(
-                    entry.definition.enabled
-                        && entry.definition.launch == definition.launch
-                        && entry.definition.env == definition.env,
-                    "ACP account definition changed"
-                );
-                let mut registry = inner.lock();
-                ensure!(!registry.closed, "ACP runtime is closing");
-                let slot = registry
-                    .slots
-                    .get_mut(&definition.id)
-                    .ok_or_else(|| anyhow::anyhow!("ACP account is unavailable"))?;
-                ensure!(
-                    !slot.retired && slot.revision == entry.connection_revision,
-                    "ACP account is stale"
-                );
-                let mut emit_snapshot = None;
-                if wake_backoff {
-                    slot.lifecycle.retry_at = None;
-                    slot.connection_requested = true;
-                }
-                let start_at = if wake_backoff {
-                    None
-                } else {
-                    slot.lifecycle.retry_at
-                };
-                if let Some(connection) = slot.connection.as_ref().cloned() {
-                    if !connection.is_closing() && connection.revision == entry.connection_revision
-                    {
-                        if wake_backoff {
-                            connection.launch_now.notify_one();
-                            if matches!(
-                                slot.lifecycle.state,
-                                AcpConnectionState::Retrying { .. } | AcpConnectionState::Stopped
-                            ) {
-                                slot.lifecycle.state = AcpConnectionState::Starting;
-                                registry.bump();
-                                emit_snapshot = Some(registry.snapshot());
-                            }
+        let (connection, changed) = self.inner.config.with_acp_snapshot(|_, snapshot| {
+            let entry = snapshot
+                .definitions
+                .get(&definition.id)
+                .ok_or_else(|| anyhow::anyhow!("ACP account was removed"))?;
+            ensure!(
+                entry.definition.enabled
+                    && entry.definition.launch == definition.launch
+                    && entry.definition.env == definition.env,
+                "ACP account definition changed"
+            );
+            let mut registry = inner.lock();
+            ensure!(!registry.closed, "ACP runtime is closing");
+            let slot = registry
+                .slots
+                .get_mut(&definition.id)
+                .ok_or_else(|| anyhow::anyhow!("ACP account is unavailable"))?;
+            ensure!(
+                !slot.retired && slot.revision == entry.connection_revision,
+                "ACP account is stale"
+            );
+            let mut changed = false;
+            if wake_backoff {
+                slot.lifecycle.retry_at = None;
+                slot.connection_requested = true;
+            }
+            let start_at = if wake_backoff {
+                None
+            } else {
+                slot.lifecycle.retry_at
+            };
+            if let Some(connection) = slot.connection.as_ref().cloned() {
+                if !connection.is_closing() && connection.revision == entry.connection_revision {
+                    if wake_backoff {
+                        connection.launch_now.notify_one();
+                        if matches!(
+                            slot.lifecycle.state,
+                            AcpConnectionState::Retrying { .. } | AcpConnectionState::Stopped
+                        ) {
+                            slot.lifecycle.state = AcpConnectionState::Starting;
+                            registry.bump();
+                            changed = true;
                         }
-                        return Ok((connection, emit_snapshot));
                     }
-                    connection.retry.notify_one();
-                    if !connection.settled.load(Ordering::Acquire) {
-                        // Keep the explicit retry on the original closing owner, rather than
-                        // releasing its auth slot or overlapping a second process.
-                        return Ok((connection, None));
-                    }
+                    return Ok((connection, changed));
                 }
-                let mut previous: Vec<_> = registry
-                    .retiring
-                    .iter()
-                    .filter(|connection| connection.account_id == definition.id)
-                    .cloned()
-                    .collect();
-                if let Some(connection) = registry
-                    .slots
-                    .get_mut(&definition.id)
-                    .and_then(|slot| slot.connection.take())
-                {
-                    previous.push(connection.clone());
-                    registry.retiring.push(connection);
+                connection.retry.notify_one();
+                if !connection.settled.load(Ordering::Acquire) {
+                    // Keep the explicit retry on the original closing owner, rather than
+                    // releasing its auth slot or overlapping a second process.
+                    return Ok((connection, false));
                 }
-                if wake_backoff
-                    && let Some(slot) = registry.slots.get_mut(&definition.id)
-                    && matches!(
-                        slot.lifecycle.state,
-                        AcpConnectionState::Retrying { .. } | AcpConnectionState::Stopped
-                    )
-                {
-                    slot.lifecycle.state = AcpConnectionState::Starting;
-                    registry.bump();
-                    emit_snapshot = Some(registry.snapshot());
+            }
+            let mut previous: Vec<_> = registry
+                .retiring
+                .iter()
+                .filter(|connection| connection.account_id == definition.id)
+                .cloned()
+                .collect();
+            if let Some(connection) = registry
+                .slots
+                .get_mut(&definition.id)
+                .and_then(|slot| slot.connection.take())
+            {
+                previous.push(connection.clone());
+                registry.retiring.push(connection);
+            }
+            if wake_backoff
+                && let Some(slot) = registry.slots.get_mut(&definition.id)
+                && matches!(
+                    slot.lifecycle.state,
+                    AcpConnectionState::Retrying { .. } | AcpConnectionState::Stopped
+                )
+            {
+                slot.lifecycle.state = AcpConnectionState::Starting;
+                registry.bump();
+                changed = true;
+            }
+            let (publish, ready) = watch::channel(None);
+            let connection = Arc::new(AccountConnection {
+                account_id: definition.id.clone(),
+                revision: entry.connection_revision,
+                cancel: CancellationToken::new(),
+                cleanup: pl_acp::auth::CleanupBudget::new(PROCESS_CLEANUP_LIMIT),
+                ready,
+                protocol: Mutex::new(None),
+                members: Mutex::new(Vec::new()),
+                mcp_source: inner.mcp_source.clone(),
+                frontend: tokio::sync::Mutex::new(Frontend::default()),
+                join: AcpTaskSlot::default(),
+                settled: AtomicBool::new(false),
+                supervisor_finished: AtomicBool::new(false),
+                failure: Mutex::new(None),
+                initialized_at: Mutex::new(None),
+                installed_version: Mutex::new(None),
+                pending_upgrade_version: Mutex::new(None),
+                launch_now: tokio::sync::Notify::new(),
+                retirement_wake: inner.retirement_wake.clone(),
+                issue: Mutex::new(None),
+                retry: tokio::sync::Notify::new(),
+                member_close_changed: tokio::sync::Notify::new(),
+            });
+            registry
+                .slots
+                .get_mut(&definition.id)
+                .expect("validated slot")
+                .connection = Some(connection.clone());
+            // Registry and join owner are installed before the supervisor can acquire launch resources.
+            let run_inner = inner.clone();
+            let run_account = connection.clone();
+            let run_definition = definition.clone();
+            let task = tokio::spawn(async move {
+                let result = std::panic::AssertUnwindSafe(supervise(
+                    run_inner,
+                    run_account.clone(),
+                    run_definition,
+                    previous,
+                    start_at,
+                    publish,
+                ))
+                .catch_unwind()
+                .await;
+                run_account
+                    .supervisor_finished
+                    .store(true, Ordering::Release);
+                run_account.retirement_wake.notify_one();
+                if let Err(panic) = result {
+                    std::panic::resume_unwind(panic);
                 }
-                let (publish, ready) = watch::channel(None);
-                let connection = Arc::new(AccountConnection {
-                    account_id: definition.id.clone(),
-                    revision: entry.connection_revision,
-                    cancel: CancellationToken::new(),
-                    cleanup: pl_acp::auth::CleanupBudget::new(PROCESS_CLEANUP_LIMIT),
-                    ready,
-                    protocol: Mutex::new(None),
-                    members: Mutex::new(Vec::new()),
-                    mcp_source: inner.mcp_source.clone(),
-                    frontend: tokio::sync::Mutex::new(Frontend::default()),
-                    join: AcpTaskSlot::default(),
-                    settled: AtomicBool::new(false),
-                    supervisor_finished: AtomicBool::new(false),
-                    failure: Mutex::new(None),
-                    initialized_at: Mutex::new(None),
-                    installed_version: Mutex::new(None),
-                    pending_upgrade_version: Mutex::new(None),
-                    launch_now: tokio::sync::Notify::new(),
-                    retirement_wake: inner.retirement_wake.clone(),
-                    issue: Mutex::new(None),
-                    retry: tokio::sync::Notify::new(),
-                    member_close_changed: tokio::sync::Notify::new(),
-                });
-                registry
-                    .slots
-                    .get_mut(&definition.id)
-                    .expect("validated slot")
-                    .connection = Some(connection.clone());
-                // Registry and join owner are installed before the supervisor can acquire launch resources.
-                let run_inner = inner.clone();
-                let run_account = connection.clone();
-                let run_definition = definition.clone();
-                let task = tokio::spawn(async move {
-                    let result = std::panic::AssertUnwindSafe(supervise(
-                        run_inner,
-                        run_account.clone(),
-                        run_definition,
-                        previous,
-                        start_at,
-                        publish,
-                    ))
-                    .catch_unwind()
-                    .await;
-                    run_account
-                        .supervisor_finished
-                        .store(true, Ordering::Release);
-                    run_account.retirement_wake.notify_one();
-                    if let Err(panic) = result {
-                        std::panic::resume_unwind(panic);
-                    }
-                });
-                connection.join.install(task);
-                inner.retirement_wake.notify_one();
-                Ok((connection, emit_snapshot))
-            })??;
-        if let Some(snapshot) = emit_snapshot {
-            self.inner.emit(snapshot);
+            });
+            connection.join.install(task);
+            inner.retirement_wake.notify_one();
+            Ok((connection, changed))
+        })??;
+        if changed {
+            self.inner.notify();
         }
         Ok(connection)
     }

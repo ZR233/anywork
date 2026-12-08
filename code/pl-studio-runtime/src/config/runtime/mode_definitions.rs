@@ -1,5 +1,7 @@
 //! File-backed Thread Mode definitions owned by the configuration runtime.
 
+use crate::studio::runtime::latest_observation::LatestObservation;
+use pl_lifecycle::CancellationToken;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
@@ -47,8 +49,30 @@ pub(super) fn initialize(
 }
 
 impl ConfigRuntime {
+    pub(crate) fn observe_thread_mode_catalog(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<ThreadModeCatalogSnapshot> {
+        let signal = self.subscribe_thread_modes();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| std::future::ready(Ok(Some(owner.read_thread_mode_catalog()))),
+            |value| value.revision,
+        )
+    }
+
     pub(crate) fn thread_mode_manager(&self) -> ThreadModeManager {
         self.modes.clone()
+    }
+
+    pub(crate) fn subscribe_thread_modes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.mode_updates.subscribe()
     }
 
     pub(crate) fn read_thread_mode_catalog(&self) -> ThreadModeCatalogSnapshot {
@@ -282,7 +306,9 @@ impl ConfigRuntime {
         &self,
         documents: &BTreeMap<ThreadModeId, ThreadModeDocument>,
     ) -> Result<()> {
-        publish_documents(&self.modes, documents)
+        publish_documents(&self.modes, documents)?;
+        self.mode_updates.send_replace(());
+        Ok(())
     }
 }
 

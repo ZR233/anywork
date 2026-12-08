@@ -1,3 +1,10 @@
+import 'package:anywork_client/observation_composition.dart';
+
+import '../../../../anywork_client/test/support/studio_observation_fixture.dart';
+
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork/src/rust/api/studio/observation/types.dart';
+
 import '../../support/test_app_lifecycle.dart';
 import '../../support/test_statistics_feed.dart';
 
@@ -6,9 +13,6 @@ import 'dart:convert';
 
 import 'package:anywork/src/infrastructure/frb/studio_api.dart';
 import 'package:anywork/src/rust/api/studio/types/bots.dart' as frb_bots;
-import 'package:anywork/src/rust/api/studio/types/event.dart' as frb_event;
-import 'package:anywork/src/rust/api/studio/types/product_topic.dart'
-    as frb_topic;
 import 'package:anywork/src/shared/studio_driver_projection.dart';
 import 'package:anywork/src/shared/studio_driver_state.dart';
 import 'package:anywork_client/studio_client.dart';
@@ -102,185 +106,133 @@ frb_bots.BridgeBotsStateSnapshot _frbSnapshot({
   );
 }
 
-frb_topic.BridgeProductTopicStreamEnvelope _baselineEnvelope(
-  frb_bots.BridgeBotsStateSnapshot snapshot,
-) {
-  return frb_topic.BridgeProductTopicStreamEnvelope.baseline(
-    topic: const frb_topic.BridgeProductTopic.bots(),
-    revision: snapshot.revision,
-    state: frb_topic.BridgeProductBaseline.bots(snapshot),
-  );
-}
-
-frb_topic.BridgeProductTopicStreamEnvelope _dataEnvelope(
-  String eventId,
-  BigInt sequence,
-  frb_bots.BridgeBotsStateSnapshot snapshot,
-) {
-  return frb_topic.BridgeProductTopicStreamEnvelope.data(
-    event: frb_event.BridgeProductEventEnvelope(
-      eventId: eventId,
-      sequence: sequence,
-      createdAt: 1718000100,
-      payload: frb_event.BridgeProductEventPayload.botsStateChanged(snapshot),
-    ),
-  );
-}
-
 /// Maps real FRB envelopes for the bots topic through the production public
 /// mapper. Other topics keep the demo behavior; the bots stream stays open
 /// because only the registry owns cancellation.
 final class _FrbEnvelopeBotsTransport extends RecordingDemoTransport {
   _FrbEnvelopeBotsTransport(this.baseline);
 
-  final frb_topic.BridgeProductTopicStreamEnvelope baseline;
-  StreamController<ProductTopicFrame>? _bots;
+  final frb_bots.BridgeBotsStateSnapshot baseline;
+  StreamController<ObservationRawFrame>? _bots;
 
   @override
-  TestTopicFrames testProductTopicFrames(
-    ProductTopic topic,
-    TestTopicFrames upstream,
+  TestObservationFrames testObservationFrames(
+    ObservationRequest<Object?> topic,
+    TestObservationFrames upstream,
   ) {
-    if (topic == const BotsTopic()) {
-      late final StreamController<ProductTopicFrame> controller;
-      controller = StreamController<ProductTopicFrame>(
+    if (StudioObservation.of(topic) == StudioObservation.bots) {
+      late final StreamController<ObservationRawFrame> controller;
+      controller = StreamController<ObservationRawFrame>(
         onListen: () {
-          controller.add(productTopicFrameFromEnvelope(topic, baseline)!);
+          controller.add(observationSnapshot(topic, _decodeBots(baseline)));
         },
       );
       _bots = controller;
-      return TestTopicFrames.controller(controller);
+      return TestObservationFrames.controller(controller);
     }
     return upstream;
   }
 
-  void emitBots(frb_topic.BridgeProductTopicStreamEnvelope envelope) {
-    final frame = productTopicFrameFromEnvelope(const BotsTopic(), envelope);
-    if (frame != null) {
-      _bots?.add(frame);
-    }
+  void emitBots(frb_bots.BridgeBotsStateSnapshot envelope) {
+    _bots?.add(
+      observationSnapshot(
+        StudioObservation.bots.requestFor(),
+        _decodeBots(envelope),
+      ),
+    );
   }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test(
-    'FRB baseline envelope maps bot config, connection, credential and pending',
-    () {
-      final frame = productTopicFrameFromEnvelope(
-        const BotsTopic(),
-        _baselineEnvelope(
-          _frbSnapshot(
-            revision: BigInt.from(7),
-            registrationStatus:
-                const frb_bots.BridgeBotRegistrationStatus.committing(
-                  attemptId: 'attempt-9',
-                  botId: 'bot-frb-1',
-                ),
-          ),
-        ),
-      )!;
+  test('FRB observation snapshot maps bot config, connection, credential and pending', () {
+    final state = _decodeBots(
+      _frbSnapshot(
+        revision: BigInt.from(7),
+        registrationStatus:
+            const frb_bots.BridgeBotRegistrationStatus.committing(
+              attemptId: 'attempt-9',
+              botId: 'bot-frb-1',
+            ),
+      ),
+    );
 
-      expect(frame, isA<ProductTopicBaselineFrame>());
-      final baseline = frame as ProductTopicBaselineFrame;
-      expect(baseline.topic, const BotsTopic());
-      expect(baseline.revision, 7);
-      final state = baseline.state;
-      expect(state, isA<BotsBaseline>());
-      final snapshot = (state as BotsBaseline).state;
-      expect(snapshot.revision, 7);
-      expect(snapshot.updatedAt, 1718000000);
+    final snapshot = state;
+    expect(snapshot.revision, 7);
+    expect(snapshot.updatedAt, 1718000000);
 
-      final bot = snapshot.bots.single;
-      expect(bot.id, 'bot-frb-1');
-      expect(bot.name, '中文机器人');
-      expect(bot.workspaceId, 'project-a');
-      expect(bot.appId, 'cli_frb_1');
-      expect(bot.platform, BotPlatform.feishuChina);
-      expect(bot.enabled, isTrue);
-      expect(bot.toolsEnabled, isFalse);
-      expect(bot.workspacePath, 'C:/Studio/v2/bots/bot-frb-1/workspace');
-      expect(bot.lastActivityAt, 1718000040);
-      expect(
-        bot.modelRoute,
-        const BotModelRoute(
-          accountId: 'account-a',
-          modelId: 'model-a',
-          effort: 'high',
-        ),
-      );
-      expect(bot.configRevision, 3);
-      expect(bot.trustedOpenIds, ['ou_trusted_1']);
-      expect(bot.trustedChatIds, ['oc_trusted_1', 'oc_trusted_2']);
-      expect(
-        bot.connection,
-        const BotConnectionReconnecting(nextAttemptAt: 1718000060, attempt: 2),
-      );
-      expect(bot.credential, BotCredentialAvailability.sessionOnly);
-      expect(
-        bot.credentialOperation,
-        const BotCredentialOperationCommitUncertain(operationId: 'op-cu-1'),
-      );
-      expect(bot.pairing.single.requestId, 'pair-1');
-      expect(bot.pairing.single.displayName, '配对用户');
-      expect(bot.canChangeAppId, isFalse);
-      expect(bot.createdAt, 1718000000);
-      expect(bot.updatedAt, 1718000050);
+    final bot = snapshot.bots.single;
+    expect(bot.id, 'bot-frb-1');
+    expect(bot.name, '中文机器人');
+    expect(bot.workspaceId, 'project-a');
+    expect(bot.appId, 'cli_frb_1');
+    expect(bot.platform, BotPlatform.feishuChina);
+    expect(bot.enabled, isTrue);
+    expect(bot.toolsEnabled, isFalse);
+    expect(bot.workspacePath, 'C:/Studio/v2/bots/bot-frb-1/workspace');
+    expect(bot.lastActivityAt, 1718000040);
+    expect(
+      bot.modelRoute,
+      const BotModelRoute(
+        accountId: 'account-a',
+        modelId: 'model-a',
+        effort: 'high',
+      ),
+    );
+    expect(bot.configRevision, 3);
+    expect(bot.trustedOpenIds, ['ou_trusted_1']);
+    expect(bot.trustedChatIds, ['oc_trusted_1', 'oc_trusted_2']);
+    expect(
+      bot.connection,
+      const BotConnectionReconnecting(nextAttemptAt: 1718000060, attempt: 2),
+    );
+    expect(bot.credential, BotCredentialAvailability.sessionOnly);
+    expect(
+      bot.credentialOperation,
+      const BotCredentialOperationCommitUncertain(operationId: 'op-cu-1'),
+    );
+    expect(bot.pairing.single.requestId, 'pair-1');
+    expect(bot.pairing.single.displayName, '配对用户');
+    expect(bot.canChangeAppId, isFalse);
+    expect(bot.createdAt, 1718000000);
+    expect(bot.updatedAt, 1718000050);
 
-      final pending = snapshot.pendingCredentialOperations.single;
-      expect(pending.botId, 'bot-frb-1');
-      expect(
-        pending.credentialOperation,
-        const BotCredentialOperationCommitUncertain(operationId: 'op-cu-1'),
-      );
-      expect(pending.diagnostic?.platformCode, '23200');
-      expect(pending.diagnostic?.retryable, isTrue);
+    final pending = snapshot.pendingCredentialOperations.single;
+    expect(pending.botId, 'bot-frb-1');
+    expect(
+      pending.credentialOperation,
+      const BotCredentialOperationCommitUncertain(operationId: 'op-cu-1'),
+    );
+    expect(pending.diagnostic?.platformCode, '23200');
+    expect(pending.diagnostic?.retryable, isTrue);
 
-      final registration = snapshot.registration!;
-      expect(registration.attemptId, 'attempt-9');
-      final committing = registration.status;
-      expect(committing, isA<BotRegistrationCommitting>());
-      expect((committing as BotRegistrationCommitting).botId, 'bot-frb-1');
-      // Committing carries no URL material; the safe bot id must survive.
-      expect(committing.verificationUrl, isNull);
-    },
-  );
+    final registration = snapshot.registration!;
+    expect(registration.attemptId, 'attempt-9');
+    final committing = registration.status;
+    expect(committing, isA<BotRegistrationCommitting>());
+    expect((committing as BotRegistrationCommitting).botId, 'bot-frb-1');
+    // Committing carries no URL material; the safe bot id must survive.
+    expect(committing.verificationUrl, isNull);
+  });
 
   test(
-    'FRB data envelopes keep the waiting URL typed and terminal identity',
+    'FRB observation updates keep the waiting URL typed and terminal identity',
     () {
-      final waitingFrame = productTopicFrameFromEnvelope(
-        const BotsTopic(),
-        _dataEnvelope(
-          'evt-wait',
-          BigInt.one,
-          _frbSnapshot(
-            revision: BigInt.from(8),
-            registrationStatus:
-                const frb_bots.BridgeBotRegistrationStatus.waiting(
-                  attemptId: 'attempt-9',
-                  verificationUrl: _verificationUrl,
-                  expiresAt: 1718000400,
-                  intervalSeconds: 5,
-                ),
-          ),
+      final waitingFrame = _decodeBots(
+        _frbSnapshot(
+          revision: BigInt.from(8),
+          registrationStatus:
+              const frb_bots.BridgeBotRegistrationStatus.waiting(
+                attemptId: 'attempt-9',
+                verificationUrl: _verificationUrl,
+                expiresAt: 1718000400,
+                intervalSeconds: 5,
+              ),
         ),
-      )!;
-
-      expect(waitingFrame, isA<ProductTopicDataFrame>());
-      final waitingData = waitingFrame as ProductTopicDataFrame;
-      // The topic is derived from the typed payload, not from a string label.
-      expect(waitingData.topic, const BotsTopic());
-      expect(waitingData.event.eventId, 'evt-wait');
-      expect(waitingData.event.sequence, BigInt.one);
-      expect(
-        waitingData.event.createdAt,
-        DateTime.fromMillisecondsSinceEpoch(1718000100 * 1000),
       );
-      final waitingPayload = waitingData.event.payload;
-      expect(waitingPayload, isA<BotsStateChangedPayload>());
-      final waitingState = (waitingPayload as BotsStateChangedPayload).state;
+
+      final waitingState = waitingFrame;
       final waiting = waitingState.registration!.status;
       expect(waiting, isA<BotRegistrationWaiting>());
       // The URL stays available as typed in-memory data for the QR surface.
@@ -298,25 +250,17 @@ void main() {
         isNot(contains('FRB-SECRET-9f2')),
       );
 
-      final terminalFrame = productTopicFrameFromEnvelope(
-        const BotsTopic(),
-        _dataEnvelope(
-          'evt-done',
-          BigInt.two,
-          _frbSnapshot(
-            revision: BigInt.from(9),
-            registrationStatus:
-                const frb_bots.BridgeBotRegistrationStatus.completed(
-                  attemptId: 'attempt-9',
-                ),
-            completedBotId: 'bot-frb-1',
-          ),
+      final terminalFrame = _decodeBots(
+        _frbSnapshot(
+          revision: BigInt.from(9),
+          registrationStatus:
+              const frb_bots.BridgeBotRegistrationStatus.completed(
+                attemptId: 'attempt-9',
+              ),
+          completedBotId: 'bot-frb-1',
         ),
-      )!;
-      final terminalPayload =
-          (terminalFrame as ProductTopicDataFrame).event.payload
-              as BotsStateChangedPayload;
-      final terminal = terminalPayload.state.registration!;
+      );
+      final terminal = terminalFrame.registration!;
       expect(terminal.status, isA<BotRegistrationCompleted>());
       // Terminal states clear the URL but keep the safe completed identity.
       expect(terminal.status.verificationUrl, isNull);
@@ -328,15 +272,13 @@ void main() {
     'Driver bots facts follow FRB-mapped frames without leaking URL material',
     () async {
       final transport = _FrbEnvelopeBotsTransport(
-        _baselineEnvelope(
-          _frbSnapshot(
-            revision: BigInt.from(7),
-            registrationStatus:
-                const frb_bots.BridgeBotRegistrationStatus.committing(
-                  attemptId: 'attempt-9',
-                  botId: 'bot-frb-1',
-                ),
-          ),
+        _frbSnapshot(
+          revision: BigInt.from(7),
+          registrationStatus:
+              const frb_bots.BridgeBotRegistrationStatus.committing(
+                attemptId: 'attempt-9',
+                botId: 'bot-frb-1',
+              ),
         ),
       );
       final graph = testAppGraph(
@@ -350,10 +292,7 @@ void main() {
             graph.close(budget: ClientCloseBudget(const Duration(seconds: 5))),
       );
       await client.bootstrap();
-      final scope = client.channels.acquireSettingsScope(
-        BridgeSettingsScopeKind.bots,
-        null,
-      );
+      final scope = client.channels.observeBots();
       addTearDown(scope.release);
       await client.bots.source.waitFor(
         (clock) => clock.loaded && clock.revision == 7,
@@ -398,19 +337,15 @@ void main() {
       expect(committingEncoded, isNot(contains('secret')));
 
       transport.emitBots(
-        _dataEnvelope(
-          'evt-wait',
-          BigInt.one,
-          _frbSnapshot(
-            revision: BigInt.from(8),
-            registrationStatus:
-                const frb_bots.BridgeBotRegistrationStatus.waiting(
-                  attemptId: 'attempt-9',
-                  verificationUrl: _verificationUrl,
-                  expiresAt: 1718000400,
-                  intervalSeconds: 5,
-                ),
-          ),
+        _frbSnapshot(
+          revision: BigInt.from(8),
+          registrationStatus:
+              const frb_bots.BridgeBotRegistrationStatus.waiting(
+                attemptId: 'attempt-9',
+                verificationUrl: _verificationUrl,
+                expiresAt: 1718000400,
+                intervalSeconds: 5,
+              ),
         ),
       );
       await client.bots.source.waitFor((clock) => clock.revision == 8);
@@ -429,17 +364,13 @@ void main() {
       expect(waitingStatus.verificationUrl, _verificationUrl);
 
       transport.emitBots(
-        _dataEnvelope(
-          'evt-done',
-          BigInt.two,
-          _frbSnapshot(
-            revision: BigInt.from(9),
-            registrationStatus:
-                const frb_bots.BridgeBotRegistrationStatus.completed(
-                  attemptId: 'attempt-9',
-                ),
-            completedBotId: 'bot-frb-1',
-          ),
+        _frbSnapshot(
+          revision: BigInt.from(9),
+          registrationStatus:
+              const frb_bots.BridgeBotRegistrationStatus.completed(
+                attemptId: 'attempt-9',
+              ),
+          completedBotId: 'bot-frb-1',
         ),
       );
       await client.bots.source.waitFor((clock) => clock.revision == 9);
@@ -454,3 +385,9 @@ void main() {
     },
   );
 }
+
+BotsStateSnapshot _decodeBots(frb_bots.BridgeBotsStateSnapshot snapshot) =>
+    decodeFrbObservationValue(
+      StudioObservation.bots.requestFor(),
+      BridgeObservationValue.bots(snapshot),
+    ) as BotsStateSnapshot;

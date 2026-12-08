@@ -1,3 +1,5 @@
+import '../../presentation/providers/lsp_store.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -30,11 +32,7 @@ class _LspTabState extends ConsumerState<LspTab> {
   Widget build(BuildContext context) {
     // 只在 LSP tab 可见时观察 LSP topic；隐藏页不因 keep-alive 保持显示观察。
     final visible = ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
-    watchSettingsScope(
-      ref,
-      visible: visible,
-      kind: BridgeSettingsScopeKind.lsp,
-    );
+    if (visible) ref.watch(settingsLspDemand);
     final lsp = ref.watch(settingsLspViewProvider);
     final workspaceId = lsp.workspaceId;
     final servers = lsp.servers;
@@ -74,7 +72,10 @@ class _LspTabState extends ConsumerState<LspTab> {
               ],
             ),
           ),
-          if (visible) SettingsTopicStatus(topic: const LspTopic()),
+          if (visible)
+            SettingsObservationStatus<LspStateSnapshot>(
+              sync: ref.watch(lspStoreProvider.select((state) => state.sync)),
+            ),
         ],
       ),
       children: [

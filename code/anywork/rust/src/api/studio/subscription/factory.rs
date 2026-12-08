@@ -32,9 +32,10 @@ pub(crate) mod tests {
         directory::types::{
             BridgeThreadDirectoryFilter, BridgeThreadDirectoryQuery, BridgeThreadDirectoryWindow,
         },
-        types::{
-            BridgeConversationEvent, BridgeErrorCode, BridgeProductTopic, BridgeTimelinePatch,
+        observation::types::{
+            BridgeObservationFrame, BridgeObservationRequest, BridgeObservationValue,
         },
+        types::{BridgeConversationEvent, BridgeErrorCode, BridgeTimelinePatch},
     };
 
     const MODEL: &str = "bridge-chat-fixture";
@@ -80,6 +81,20 @@ pub(crate) mod tests {
         }
 
         async fn with_followup(reply: Option<pl_provider_fixture::Reply>) -> Result<Self> {
+            Self::with_replies(None, reply).await
+        }
+
+        /// Return after admission, while the fixture controls delivery of the first reply.
+        pub(crate) async fn with_pending_initial(
+            reply: pl_provider_fixture::Reply,
+        ) -> Result<Self> {
+            Self::with_replies(Some(reply), None).await
+        }
+
+        async fn with_replies(
+            pending_initial: Option<pl_provider_fixture::Reply>,
+            followup: Option<pl_provider_fixture::Reply>,
+        ) -> Result<Self> {
             use pl_model::{
                 config::{AccountConfig, AccountId, ModelRouteConfig},
                 model::{ModelDefinition, ModelTransportProfile},
@@ -96,17 +111,20 @@ pub(crate) mod tests {
             let home = temp.path().join("home");
             let project = temp.path().join("project");
             std::fs::create_dir(&project)?;
+            let wait_for_initial = pending_initial.is_none();
             let mut script = vec![Step::prompt(
                 Protocol::ResponsesHttp,
                 INITIAL_PROMPT,
                 0,
-                Reply::Sse(pl_provider_fixture::responses_text(
-                    "A completed response for independent demand reads.",
-                    "bridge-chat-answer",
-                    MODEL,
-                )),
+                pending_initial.unwrap_or_else(|| {
+                    Reply::Sse(pl_provider_fixture::responses_text(
+                        "A completed response for independent demand reads.",
+                        "bridge-chat-answer",
+                        MODEL,
+                    ))
+                }),
             )];
-            if let Some(reply) = reply {
+            if let Some(reply) = followup {
                 script.push(Step::prompt(
                     Protocol::ResponsesHttp,
                     FOLLOWUP_PROMPT,
@@ -194,16 +212,18 @@ pub(crate) mod tests {
                 ))
                 .await?;
                 let thread_id = started.thread.id;
-                let feed = runtime.open_conversation_feed(&thread_id, 16).await?;
-                let completion = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    completed_turn(&feed, INITIAL_INPUT),
-                )
-                .await
-                .context("fixture initial turn did not settle");
-                feed.request_close();
-                feed.close().await;
-                completion??;
+                if wait_for_initial {
+                    let feed = runtime.open_conversation_feed(&thread_id, 16).await?;
+                    let completion = tokio::time::timeout(
+                        Duration::from_secs(10),
+                        completed_turn(&feed, INITIAL_INPUT),
+                    )
+                    .await
+                    .context("fixture initial turn did not settle");
+                    feed.request_close();
+                    feed.close().await;
+                    completion??;
+                }
                 runtime.synchronize_thread_observation(&thread_id).await?;
                 Ok(thread_id)
             }
@@ -346,9 +366,12 @@ pub(crate) mod tests {
                 .await?;
             let metadata = factory.open_thread(env.thread_id.clone()).await?;
             let statistics = factory.open_statistics().await?;
-            let product = factory
-                .open_product_topic(BridgeProductTopic::Updater)
+            let updater = factory
+                .open_observation(BridgeObservationRequest::Updater)
                 .await?;
+            ensure!(matches!(updater.next().await?,
+                BridgeObservationFrame::Snapshot { value, .. } if matches!(*value, BridgeObservationValue::Updater(_))
+            ));
             let conversation = factory.open_conversation(env.thread_id.clone(), 2).await?;
 
             ensure!(conversation.thread_id() == env.thread_id);
@@ -390,6 +413,7 @@ pub(crate) mod tests {
             ensure!(account_next.await?.is_none());
             ensure!(directory_next.await?.is_none());
             ensure!(conversation_next.await?.is_none());
+            ensure!(matches!(updater.next().await?, BridgeObservationFrame::Closed));
             ensure!(
                 conversation.reset_to_latest(2).await.unwrap_err().code
                     == BridgeErrorCode::StaleRevision
@@ -402,7 +426,7 @@ pub(crate) mod tests {
             directory.close().await?;
             metadata.close().await?;
             statistics.close().await?;
-            product.cancel().await?;
+            updater.close().await?;
             conversation.close().await?;
             ensure!(
                 env.runtime.runtime_snapshot().await?.state.kind()
@@ -432,8 +456,8 @@ pub(crate) mod tests {
         let result = tokio::time::timeout(Duration::from_secs(30), async {
             let scope = ScopeOwner::new("bridge", tokio::runtime::Handle::current());
             let factory = BridgeObservationFactory::new(env.runtime.clone(), scope.handle());
-            let topic = factory
-                .open_product_topic(BridgeProductTopic::Updater)
+            let updater = factory
+                .open_observation(BridgeObservationRequest::Updater)
                 .await?;
             let bridge_feed = factory
                 .open_conversation(env.thread_id.clone(), 16)
@@ -455,7 +479,7 @@ pub(crate) mod tests {
                 .close(tokio::time::Instant::now() + Duration::from_secs(10))
                 .await;
             ensure!(report.is_clean(), "bridge scope did not close: {report:?}");
-            topic.cancel().await?;
+            updater.close().await?;
             bridge_feed.close().await?;
             let after = env.runtime.thread_snapshot(&env.thread_id).await?;
             let still_running = after.active_turn.context("original turn remains active")?;

@@ -3,7 +3,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
 
 import '../../domain/models/cost_ledger.dart';
 import 'statistics/frb_agent_statistics_converters.dart'
-    show agentKeyFromFrb, healthFromFrb;
+    show agentKeyFromFrb, agentKeyToFrb, evidenceFromFrb, healthFromFrb;
 import 'statistics/frb_billing_converters.dart';
 
 import 'dart:async';
@@ -19,6 +19,17 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
 import '../../domain/models/studio_models.dart';
 
 import 'package:anywork_client/studio_ports.dart';
+import 'package:anywork_client/observation_composition.dart';
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observations.dart'
+    show ObservationProtocolMismatch;
+import 'package:anywork_client/statistics.dart'
+    show AgentKey, TokenSpeedSnapshot, TokenSpeedSource;
+
+import '../../rust/api/studio/observation.dart' as frb_observation;
+import '../../rust/api/studio/observation/types.dart';
+import '../../rust/api/studio/statistics/types/agent.dart' as frb_agent;
+
 import 'package:anywork_client/drafts_ports.dart'
     show
         SessionDraftTransport,
@@ -68,10 +79,10 @@ import 'studio_numeric_converters.dart';
 import 'studio_workflow_converters.dart';
 import '../../rust/api/studio/types/thread_lsp.dart' as frb_thread_lsp_types;
 import 'usage_diagnostics.dart';
-import '../../rust/api/studio/subscription/product_topic.dart' as frb_topic_sub;
 import '../../rust/api/studio/subscription/shutdown.dart' as frb_shutdown_sub;
 import '../../rust/api/studio/subscription/startup.dart' as frb_startup_sub;
-import '../../rust/api/studio/types/product_topic.dart' as frb_topic_types;
+import '../../rust/api/studio/types/session_directory.dart'
+    as frb_child_interactions;
 import '../../rust/api/studio/handlers/timeline.dart' as frb_timeline;
 import '../../rust/api/studio/handlers/mode_editor.dart' as frb_mode_editor;
 import '../../rust/api/studio/types/presentation.dart' as frb_presentation;
@@ -100,6 +111,7 @@ part 'studio_session_draft.dart';
 part 'studio_timeline.dart';
 part 'studio_presentation_converters.dart';
 part 'studio_api_contract.dart';
+part 'studio_frb_observation.dart';
 part 'frb_runtime_owner.dart';
 part 'studio_frb_converters.dart';
 part 'studio_state_converters.dart';

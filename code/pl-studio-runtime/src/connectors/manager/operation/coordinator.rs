@@ -1473,10 +1473,9 @@ mod tests {
     use crate::connectors::platforms::feishu::protocol::{
         download::LocalResourceFiles, endpoint::EndpointPolicy, http::FeishuHttp,
     };
-    use crate::studio::ProductTopicReceiver;
     use crate::{
         BotConnectionState, BotSecretUpdate, BotsStateSnapshot, RetryBotConnectionRequest,
-        SaveBotRequest, StudioProductEventKind, StudioProductTopic,
+        SaveBotRequest,
     };
     use pl_provider_fixture::feishu::{DEFAULT_APP_ID, DEFAULT_APP_SECRET, FeishuPeer};
 
@@ -1501,12 +1500,12 @@ mod tests {
         fixture.shutdown().await
     }
 
-    async fn next_snapshot(events: &mut ProductTopicReceiver) -> anyhow::Result<BotsStateSnapshot> {
-        let event = tokio::time::timeout(Duration::from_secs(10), events.recv()).await??;
-        match event.kind {
-            StudioProductEventKind::BotsStateChanged(snapshot) => Ok(snapshot),
-            other => anyhow::bail!("unexpected bot topic event: {other:?}"),
-        }
+    async fn next_snapshot(
+        owner: &ConnectorManager,
+        updates: &mut tokio::sync::watch::Receiver<()>,
+    ) -> anyhow::Result<BotsStateSnapshot> {
+        tokio::time::timeout(Duration::from_secs(10), updates.changed()).await??;
+        Ok(owner.snapshot().await)
     }
 
     #[tokio::test]
@@ -1526,20 +1525,13 @@ mod tests {
                 "baseUrl": peer.origin(),
             }))?,
         )?;
-        let mut runtime = ConnectorManager::new(
-            paths.clone(),
-            fixture.bots.inner.config.clone(),
-            fixture.bots.inner.events.clone(),
-        )?;
+        let mut runtime = ConnectorManager::new(paths.clone(), fixture.bots.inner.config.clone())?;
         Arc::get_mut(&mut runtime.inner).unwrap().http = FeishuHttp::with_transport(
             EndpointPolicy::from_manifest(manifest, paths.home())?,
             Duration::from_secs(10),
             Arc::new(LocalResourceFiles),
         )?;
-        let mut events = runtime
-            .inner
-            .events
-            .subscribe_topic(&StudioProductTopic::Bots);
+        let mut updates = runtime.subscribe_state();
         runtime.ensure_publisher().await?;
         let saved = runtime
             .save_bot(
@@ -1560,10 +1552,7 @@ mod tests {
                 "fixture-owner",
             )
             .await?;
-        let preparing = next_snapshot(&mut events).await?;
-        assert_eq!(preparing.pending_credential_operations.len(), 1);
-        let connecting = next_snapshot(&mut events).await?;
-        assert_eq!(connecting.revision, preparing.revision + 1);
+        let connecting = next_snapshot(&runtime, &mut updates).await?;
         assert_eq!(
             connecting.bots[0].connection,
             BotConnectionState::Connecting
@@ -1572,20 +1561,17 @@ mod tests {
         // A second publish after the command observes the same live facts.
         runtime.publish().await;
         assert_eq!(runtime.snapshot().await, connecting);
-        assert_eq!(
-            events.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        );
+        assert!(!updates.has_changed()?);
 
         control.release_token().await;
-        let connected = next_snapshot(&mut events).await?;
+        let connected = next_snapshot(&runtime, &mut updates).await?;
         assert_eq!(connected.revision, connecting.revision + 1);
         assert_eq!(connected.bots[0].connection, BotConnectionState::Connected);
         let managed = runtime.managed("enabled-fixture").await?;
 
         // The watcher publishes real platform changes without a management command.
         control.close_socket(1000, "test reconnect").await?;
-        let reconnecting = next_snapshot(&mut events).await?;
+        let reconnecting = next_snapshot(&runtime, &mut updates).await?;
         assert_eq!(reconnecting.revision, connected.revision + 1);
         assert!(matches!(
             reconnecting.bots[0].connection,
@@ -1621,27 +1607,8 @@ mod tests {
         );
         let terminal = runtime.snapshot().await;
         assert_eq!(terminal.bots[0].connection, BotConnectionState::Disabled);
-        let mut last = reconnecting;
-        while let Ok(event) = events.try_recv() {
-            let StudioProductEventKind::BotsStateChanged(snapshot) = event.kind else {
-                anyhow::bail!("unexpected bot topic event");
-            };
-            assert_eq!(snapshot.revision, last.revision + 1);
-            assert_ne!(
-                (
-                    &snapshot.bots,
-                    &snapshot.registration,
-                    &snapshot.pending_credential_operations
-                ),
-                (
-                    &last.bots,
-                    &last.registration,
-                    &last.pending_credential_operations
-                ),
-            );
-            last = snapshot;
-        }
-        assert_eq!(last, terminal);
+        assert!(terminal.revision > reconnecting.revision);
+        assert_eq!(next_snapshot(&runtime, &mut updates).await?, terminal);
         let report = peer.shutdown().await?;
         assert!(report.sockets_joined && report.ws_connections >= 2);
         report.verify()?;

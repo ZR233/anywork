@@ -11,7 +11,7 @@ use pl_studio_runtime::history::*;
 use pl_studio_runtime::timeline::{
     ConversationEvent, ConversationFeed, LiveStatusPhase, TimelineItem, TimelinePatch,
 };
-use pl_studio_runtime::{StudioProductFrame, StudioProductTopic, ThreadWorkspaceMode, TurnState};
+use pl_studio_runtime::{ThreadWorkspaceMode, TurnState};
 use std::path::Path;
 use support::{Environment, pending_interaction, prompt_step, reached};
 
@@ -59,10 +59,9 @@ async fn cold_recovery_interrupts_a_suspended_plan_without_replaying_its_program
         ));
         feed.close().await;
 
-        let mut persistence = env
+        let persistence = env
             .runtime
-            .subscribe_product_topic(StudioProductTopic::PersistenceQueue)
-            .await?;
+            .open_persistence_queue_observation(Default::default());
         let suspended = loop {
             if let Some(saved) = support::find_saved(&env.home, &id)?
                 && saved.current.state.interactions.values().any(|record| {
@@ -78,7 +77,7 @@ async fn cold_recovery_interrupts_a_suspended_plan_without_replaying_its_program
                 break saved;
             }
             ensure!(
-                persistence.recv().await?.is_some(),
+                persistence.next().await?.is_some(),
                 "persistence queue ended before saving the suspended Plan"
             );
         };
@@ -598,21 +597,17 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
 
         // Subscribe before checking disk so a save between the read and recv is visible.
         checkpoint.set("read the independently saved Current prefix");
-        let mut persistence = env
+        let persistence = env
             .runtime
-            .subscribe_product_topic(StudioProductTopic::PersistenceQueue)
-            .await?;
+            .open_persistence_queue_observation(Default::default());
         let saved_stream = loop {
             if let Some(saved) = saved_streaming_prefix(&env.home, &id, &head)? {
                 break saved;
             }
-            let frame = persistence
-                .recv()
+            persistence
+                .next()
                 .await?
                 .context("persistence queue ended before current.json saved the prefix")?;
-            if let StudioProductFrame::Lagged { dropped, .. } = frame {
-                anyhow::bail!("lost {dropped} persistence events while waiting for current.json");
-            }
         };
         drop(persistence);
         ensure!(saved_stream.current.saved_runtime_epoch.to_string() == owner_epoch);

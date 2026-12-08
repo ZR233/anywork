@@ -1,9 +1,10 @@
+import 'package:anywork_client/observations.dart' show ObservationPhase;
 import 'package:anywork/src/presentation/providers/client_provider.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app/theme/studio_tokens.dart';
-import '../presentation/providers/recovery_store.dart';
+import '../presentation/providers/typed_observation.dart';
 import '../domain/models/studio_models.dart';
 import '../l10n/studio_l10n.dart';
 
@@ -14,10 +15,14 @@ class RecoveryCheckStatus extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final resource = ref.watch(
-      recoveryStoreProvider.select((clock) => clock.value?.state),
-    );
+    final observation = ref.watch(observe<RecoveryStateSnapshot>());
+    final resource = observation.value?.state;
+    final transportError = observation.phase == ObservationPhase.failed
+        ? observation.error
+        : null;
     final checking =
+        observation.phase == ObservationPhase.connecting ||
+        observation.phase == ObservationPhase.reconnecting ||
         resource is LoadingObservedResource ||
         resource is RefreshingObservedResource;
     final error = switch (resource) {
@@ -25,7 +30,9 @@ class RecoveryCheckStatus extends ConsumerWidget {
       DegradedObservedResource(:final error) => error,
       _ => null,
     };
-    if ((!checking || !showChecking) && error == null) {
+    if ((!checking || !showChecking) &&
+        error == null &&
+        transportError == null) {
       return const SizedBox.shrink();
     }
     return Material(
@@ -52,7 +59,7 @@ class RecoveryCheckStatus extends ConsumerWidget {
                 child: Text(
                   checking
                       ? context.l10n.recoveryChecking
-                      : '${context.l10n.recoveryCheckFailed}\n${error!.message}',
+                      : '${context.l10n.recoveryCheckFailed}\n${error?.message ?? transportError}',
                 ),
               ),
             ),

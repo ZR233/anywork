@@ -1,7 +1,7 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork/src/rust/api/studio/observation/types.dart';
 import 'package:anywork/src/infrastructure/frb/studio_api.dart';
 import 'package:anywork/src/rust/api/studio/types/cost.dart';
-import 'package:anywork/src/rust/api/studio/types/product_topic.dart'
-    as topic_dto;
 import 'package:anywork/src/rust/api/studio/types/response.dart'
     as response_dto;
 import 'package:anywork_client/studio_client.dart';
@@ -12,6 +12,7 @@ import 'bridge_cost_fixtures.dart';
 void main() {
   test('session baseline preserves dual costs, purposes and ledger health', () {
     const root = 'root-thread';
+    const sessionId = 'session';
     const decimal = '1234567890123456789.001';
     final costs = BridgeCostSummary(
       standard: bridgeTotals(
@@ -31,32 +32,25 @@ void main() {
     SessionCostsStateView project(
       response_dto.BridgeSessionCostSnapshot? snapshot,
     ) {
-      final frame = productTopicFrameFromEnvelope(
-        const SessionCostsTopic(sessionId: root),
-        topic_dto.BridgeProductTopicStreamEnvelope.baseline(
-          topic: const topic_dto.BridgeProductTopic.sessionCosts(
+      return decodeFrbObservationValue(
+        StudioObservation.sessionCosts.requestFor(sessionId),
+        BridgeObservationValue.sessionCosts(
+          response_dto.BridgeSessionCostsSnapshot(
             rootThreadId: root,
-          ),
-          revision: BigInt.one,
-          state: topic_dto.BridgeProductBaseline.sessionCosts(
-            response_dto.BridgeSessionCostsState(
-              rootThreadId: root,
-              revision: BigInt.one,
-              updatedAt: 0,
-              statisticsPending: true,
-              statisticsGap: false,
-              readFailed: true,
-              cost: snapshot,
-            ),
+            sessionId: sessionId,
+            rootAgentId: "root-agent",
+            archived: true,
+            ledgerRevision: BigInt.from(73),
+            statisticsPending: true,
+            globalWriterStatisticsGap: true,
+            cost: snapshot,
           ),
         ),
-      ) as ProductTopicBaselineFrame;
-      return (frame.state as SessionCostsBaseline).state;
+      ) as SessionCostsStateView;
     }
 
     final reading = project(
       response_dto.BridgeSessionCostSnapshot(
-        rootThreadId: root,
         costs: costs,
         purposeCosts: [
           response_dto.BridgePurposeCostSnapshot(purpose: null, costs: costs),
@@ -64,9 +58,16 @@ void main() {
       ),
     );
     expect(reading.statisticsPending, isTrue);
-    expect(reading.readFailed, isTrue);
+    expect(
+      (reading.sessionId, reading.rootThreadId, reading.rootAgentId),
+      (sessionId, root, "root-agent"),
+    );
+    expect(
+      (reading.archived, reading.statisticsGap, reading.ledgerRevision),
+      (true, true, 73),
+    );
     final session = reading.cost!;
-    expect(session.sessionId, root);
+    expect(session.sessionId, sessionId);
     expect(session.costs.standard.amounts.single.knownAmount, decimal);
     expect(session.costs.standard.coverage.nativeAttempts.unknownRecords, 2);
     expect(session.costs.standard.completeness, CostCompleteness.partial);

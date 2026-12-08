@@ -8,12 +8,12 @@ part of 'recovery_store.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// Riverpod owns this display observation; the Client owns the resource.
+/// Read-only projection for shell consumers; the typed Client owns the state.
 
 @ProviderFor(recoveryStore)
 final recoveryStoreProvider = RecoveryStoreProvider._();
 
-/// Riverpod owns this display observation; the Client owns the resource.
+/// Read-only projection for shell consumers; the typed Client owns the state.
 
 final class RecoveryStoreProvider
     extends
@@ -23,7 +23,7 @@ final class RecoveryStoreProvider
           CanonicalClockState<RecoveryStateSnapshot>
         >
     with $Provider<CanonicalClockState<RecoveryStateSnapshot>> {
-  /// Riverpod owns this display observation; the Client owns the resource.
+  /// Read-only projection for shell consumers; the typed Client owns the state.
   RecoveryStoreProvider._()
     : super(
         from: null,
@@ -59,4 +59,4 @@ final class RecoveryStoreProvider
   }
 }
 
-String _$recoveryStoreHash() => r'5ceff9f8255c68c97e6d6d15b6247804edaada63';
+String _$recoveryStoreHash() => r'3bd53eb3e1108bba37b10848b2634f5218ed5833';

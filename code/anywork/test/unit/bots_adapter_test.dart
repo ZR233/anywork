@@ -183,10 +183,7 @@ void main() {
         overrides: [appGraphProvider.overrideWithValue(graph)],
       );
       addTearDown(container.dispose);
-      graph.client.channels.acquireSettingsScope(
-        BridgeSettingsScopeKind.bots,
-        null,
-      );
+      graph.client.channels.observeBots();
       expect(
         graph.client.conversations.existingSession('thread-main'),
         same(session),

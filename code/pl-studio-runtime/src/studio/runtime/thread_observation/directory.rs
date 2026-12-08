@@ -7,7 +7,7 @@ use anyhow::Result;
 pub(super) async fn publish(
     projector: &ObservationServices,
     thread: Thread,
-    observation: Option<&crate::studio::product_event_bus::NativeAgentObservation>,
+    observation: Option<&crate::studio::directory_state::NativeAgentObservation>,
     snapshot: &ThreadSnapshot,
     summary: Option<String>,
 ) -> Result<()> {

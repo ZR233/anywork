@@ -794,7 +794,7 @@ async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Resu
     assert!(
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(request.thread_id.as_str())
             .is_none()
     );
@@ -1118,7 +1118,7 @@ async fn known_open_failures_retry_the_promoted_manifest_after_restart() -> Resu
             fixture
                 .runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .directory_facts(draft.identity.thread_id.as_str())
                 .is_none()
         );
@@ -1987,7 +1987,7 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     let (_, member) = fixture
         .runtime
         .agent_facility
-        .product_events
+        .directory_state
         .directory_facts(&original.thread_id)
         .context("committed ACP member")?;
     let crate::AgentBackend::Acp { reference } = member.backend else {
@@ -2202,7 +2202,7 @@ async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects()
                         )
                         .await?;
                     let thread = draft.identity.thread_id.as_str();
-                    let events = &runtime.agent_facility.product_events;
+                    let events = &runtime.agent_facility.directory_state;
                     let worktrees = &runtime.agent_facility.worktrees;
                     assert!(events.directory_facts(thread).is_none());
                     assert!(worktrees.get(thread).is_none());
@@ -2499,7 +2499,7 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     let (session, agent) = fixture
         .runtime
         .agent_facility
-        .product_events
+        .directory_state
         .directory_facts(&target.thread_id)
         .unwrap();
     assert!(session.native_mode.is_none());
@@ -2660,7 +2660,7 @@ async fn auth_failure_preserves_real_guidance_and_no_phantom_catalog() -> Result
         fixture
             .runtime
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(&open.target.thread_id)
             .is_none()
     );
@@ -3187,7 +3187,7 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
     let (_, agent) = fixture
         .runtime
         .agent_facility
-        .product_events
+        .directory_state
         .directory_facts(&open.target.thread_id)
         .unwrap();
     let crate::AgentBackend::Acp { reference } = agent.backend else {
@@ -3606,7 +3606,7 @@ async fn catalog_write_failure_retains_original_successful_reference_for_cleanup
     let (_, agent) = fixture
         .runtime
         .agent_facility
-        .product_events
+        .directory_state
         .directory_facts(&open.target.thread_id)
         .unwrap();
     let crate::AgentBackend::Acp { reference } = agent.backend else {
@@ -3684,7 +3684,7 @@ async fn cold_callers_share_original_publication_success_and_failure() -> Result
             let (base, _) = fixture
                 .runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .directory_facts(&first.target.thread_id)
                 .unwrap();
             let mut archived = base.clone();
@@ -3692,7 +3692,7 @@ async fn cold_callers_share_original_publication_success_and_failure() -> Result
             fixture
                 .runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .commit_session_update(base, archived)
                 .await?;
         }
@@ -3715,7 +3715,7 @@ async fn cold_callers_share_original_publication_success_and_failure() -> Result
             let member = fixture
                 .runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .directory_member(&first.target.thread_id)?
                 .unwrap();
             assert_eq!(member.session.title, "renamed during load");
@@ -3780,7 +3780,7 @@ async fn public_acp_tree_archive_restore_delete_preserves_native_and_remote_data
         fixture
             .runtime
             .agent_facility
-            .product_events
+            .directory_state
             .thread_snapshot(&target.thread_id)
             .is_err()
     );
@@ -3809,7 +3809,7 @@ async fn public_acp_tree_archive_restore_delete_preserves_native_and_remote_data
     fixture
         .runtime
         .agent_facility
-        .product_events
+        .directory_state
         .commit_directory(native_delta)
         .await?;
     fixture
@@ -4057,7 +4057,7 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
     fixture
         .runtime
         .agent_facility
-        .product_events
+        .directory_state
         .commit_directory(crate::studio::store::directory::DirectoryDelta {
             agent_upserts: vec![child.clone()],
             ..Default::default()
@@ -4118,7 +4118,7 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
                 thread: fixture
                     .runtime
                     .agent_facility
-                    .product_events
+                    .directory_state
                     .thread_snapshot(&child.thread_id)?
                     .unwrap(),
                 usage: std::sync::Mutex::new(Some(usage)),

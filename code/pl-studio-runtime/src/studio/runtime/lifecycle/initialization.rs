@@ -348,7 +348,7 @@ impl StudioRuntime {
             timed_step("prepare_account_usage", self.account_usage.load_cache()),
             timed_step(
                 "prepare_directories",
-                self.agent_facility.product_events.initialize_directories()
+                self.agent_facility.directory_state.initialize_directories()
             ),
             timed_step(
                 "prepare_resource_ownership",

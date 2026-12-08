@@ -81,21 +81,19 @@ pub(crate) use studio::StudioDatabaseError;
 pub use studio::{
     AgentStatisticsEvent, AgentStatisticsFeed, AttachmentRecord, AttachmentStorage,
     DisplayDownloadOutcome, DisplayDownloadRequest, DraftAcpSelection, DraftAttachment,
-    DraftBackend, PersistenceState, PersistenceStateSnapshot, ProductEventBus,
-    ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError, SessionDraft,
-    SessionDraftContent, SkillSearchResult, SkillsStateSnapshot, SshPasswordUpdate,
-    SshServerRuntimeEntry, StudioConfigurationSource, StudioHostKind, StudioInstance,
-    StudioInstanceLease, StudioProductTopicSubscription, StudioReadyUpdate, StudioRecoveryImpact,
-    StudioRecoveryIssue, StudioRecoveryIssueAction, StudioRecoveryIssueCategory,
-    StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner, StudioRuntime,
-    StudioRuntimeLifecycleState, StudioRuntimeOptions, StudioRuntimeSnapshot,
-    StudioRuntimeStateKind, StudioStartAcpThreadRequest, StudioStartNewThreadRequest,
-    StudioStartNewThreadResponse, StudioStartupError, StudioStartupErrorKind, StudioStartupPolicy,
-    StudioStartupRecovery, StudioStore, StudioSubmitPromptOptions, StudioSubmitPromptRequest,
-    StudioSubmitPromptResponse, StudioUpdateActivity, StudioUpdatePreparationResult,
-    StudioUpdateStateSnapshot, StudioWorktreeInspection, StudioWorktreeRecoveryPreview,
-    ThreadMetadataObservation, ThreadPreparationObserver, ThreadRecord, ThreadsObservation,
-    WorkspaceRecord,
+    DraftBackend, PersistenceState, PersistenceStateSnapshot, SessionDraft, SessionDraftContent,
+    SkillSearchResult, SkillsStateSnapshot, SshPasswordUpdate, SshServerRuntimeEntry,
+    StudioConfigurationSource, StudioDirectoryState, StudioHostKind, StudioInstance,
+    StudioInstanceLease, StudioReadyUpdate, StudioRecoveryImpact, StudioRecoveryIssue,
+    StudioRecoveryIssueAction, StudioRecoveryIssueCategory, StudioRecoveryIssueScope,
+    StudioRecoveryWorktreeOwner, StudioRuntime, StudioRuntimeLifecycleState, StudioRuntimeOptions,
+    StudioRuntimeSnapshot, StudioRuntimeStateKind, StudioStartAcpThreadRequest,
+    StudioStartNewThreadRequest, StudioStartNewThreadResponse, StudioStartupError,
+    StudioStartupErrorKind, StudioStartupPolicy, StudioStartupRecovery, StudioStore,
+    StudioSubmitPromptOptions, StudioSubmitPromptRequest, StudioSubmitPromptResponse,
+    StudioUpdateActivity, StudioUpdatePreparationResult, StudioUpdateStateSnapshot,
+    StudioWorktreeInspection, StudioWorktreeRecoveryPreview, ThreadMetadataObservation,
+    ThreadPreparationObserver, ThreadRecord, ThreadsObservation, WorkspaceRecord,
 };
 pub use studio::{
     BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
@@ -107,7 +105,13 @@ pub use studio::{
     UsageCoverage, UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4,
     export_sha256_hex, format_export_utc_rfc3339, validate_export_output_dir_preflight,
 };
+pub use studio::{
+    CommittedSessionCosts, SessionCostsFrame, SessionCostsSnapshot, TypedSessionCostsObservation,
+};
 pub use studio::{DraftStartRequest, DraftStartState};
+pub use studio::{
+    TokenSpeed, TokenSpeedFrame, TokenSpeedObservation, TokenSpeedSource, TokenSpeedStamp,
+};
 pub use timeline::{
     ConversationEvent, ConversationFeed, LiveStatusPhase, LiveStatusSnapshot, MemberHeadKind,
     SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem, TimelinePatch,
@@ -206,39 +210,16 @@ mod test_fixture_program_evidence;
 #[path = "../../pl-tool/tests/support/mcp_stdio.rs"]
 mod test_fixture_mcp_stdio;
 
-#[cfg(test)]
-mod product_topic_facade {
-    use crate::{
-        ProductEventBus, ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError,
-        StudioProductEventEnvelope, StudioProductTopic,
+/// Direct, demand-scoped reads from Studio observation owners.
+pub mod observation {
+    pub use crate::studio::runtime::latest_observation::{
+        LatestObservation, LatestObservationFrame, ObservationStamp,
     };
-
-    #[test]
-    fn public_topic_receiver_and_errors_are_available_from_the_crate_facade() {
-        let _: fn(&ProductEventBus, &StudioProductTopic) -> ProductTopicReceiver =
-            ProductEventBus::subscribe_topic;
-        let _ = ProductTopicReceiver::recv;
-        let _: fn(
-            &mut ProductTopicReceiver,
-        ) -> Result<StudioProductEventEnvelope, ProductTopicTryRecvError> =
-            ProductTopicReceiver::try_recv;
-
-        let original_recv: tokio::sync::broadcast::error::RecvError =
-            ProductTopicRecvError::Lagged(7);
-        let exposed_recv: ProductTopicRecvError = tokio::sync::broadcast::error::RecvError::Closed;
-        assert_eq!(
-            original_recv,
-            tokio::sync::broadcast::error::RecvError::Lagged(7)
-        );
-        assert_eq!(exposed_recv, ProductTopicRecvError::Closed);
-        let original_try: tokio::sync::broadcast::error::TryRecvError =
-            ProductTopicTryRecvError::Empty;
-        let exposed_try: ProductTopicTryRecvError =
-            tokio::sync::broadcast::error::TryRecvError::Lagged(5);
-        assert_eq!(
-            original_try,
-            tokio::sync::broadcast::error::TryRecvError::Empty
-        );
-        assert_eq!(exposed_try, ProductTopicTryRecvError::Lagged(5));
-    }
+    pub use crate::studio::runtime::thread_directory_observation::{
+        ThreadDirectoryFrame, ThreadDirectoryObservation,
+    };
+    pub use crate::{
+        SessionCostsFrame, SessionCostsSnapshot, TokenSpeedObservation,
+        TypedSessionCostsObservation,
+    };
 }

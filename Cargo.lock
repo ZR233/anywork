@@ -4033,6 +4033,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-bus"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "tokio",
+]
+
+[[package]]
 name = "pl-dev-support"
 version = "0.1.0"
 dependencies = [
@@ -4339,6 +4347,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-observation"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "pl-bus",
+ "pl-lifecycle",
+ "tokio",
+]
+
+[[package]]
 name = "pl-output"
 version = "0.1.0"
 dependencies = [
@@ -4606,11 +4624,13 @@ dependencies = [
  "pl-acp",
  "pl-acp-install",
  "pl-agent-tool",
+ "pl-bus",
  "pl-lifecycle",
  "pl-lsp",
  "pl-model",
  "pl-model-auth",
  "pl-model-openai",
+ "pl-observation",
  "pl-protocol",
  "pl-provider-fixture",
  "pl-remote-helper",

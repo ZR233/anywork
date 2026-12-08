@@ -75,11 +75,6 @@ impl StudioRuntime {
         operation_id: &str,
         outcome: crate::config::ModeDefinitionCommandOutcome,
     ) -> Result<ThreadModeDefinitionCommandReply> {
-        if outcome.changed {
-            self.agent_facility
-                .product_events
-                .notify_topic(&crate::StudioProductTopic::ThreadModeCatalog);
-        }
         Ok(ThreadModeDefinitionCommandReply {
             receipt: self.command_receipt(
                 operation_id.to_string(),

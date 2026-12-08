@@ -11,7 +11,7 @@ impl StudioRuntime {
     pub(super) fn session_of(&self, thread_id: &str) -> Option<SessionRuntime> {
         if let Some((identity, _, _)) = self
             .agent_facility
-            .product_events
+            .directory_state
             .agent_execution_identity(thread_id)
         {
             return self.sessions.get(&identity.session_id);
@@ -37,7 +37,7 @@ impl StudioRuntime {
         for root in roots {
             let (identity, _, _) = self
                 .agent_facility
-                .product_events
+                .directory_state
                 .agent_execution_identity(root)
                 .ok_or_else(|| ThreadAssemblyError::Identity(root.clone()))?;
             match &session_id {

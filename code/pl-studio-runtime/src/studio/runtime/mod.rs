@@ -4,7 +4,7 @@ use anyhow::Result;
 use crate::StudioPromptInput;
 use crate::config::ConfigRuntime;
 use crate::studio::records::ThreadRecord;
-use crate::studio::{ProductEventBus, StudioActiveTurn, StudioRuntimeState, StudioStore};
+use crate::studio::{StudioActiveTurn, StudioDirectoryState, StudioRuntimeState, StudioStore};
 
 pub use crate::{ThreadPreparationProgress, ThreadPreparationStage};
 
@@ -16,6 +16,7 @@ pub type ThreadPreparationObserver =
 mod account_usage;
 pub mod accounts;
 mod acp_accounts;
+pub(crate) use acp_accounts::AcpAccountRuntime;
 pub(crate) mod acp_business;
 mod acp_detection;
 pub(crate) mod acp_host_mcp;
@@ -47,26 +48,29 @@ mod file_display;
 pub use file_display::{DisplayDownloadOutcome, DisplayDownloadRequest};
 mod history;
 pub(crate) use history::history_turn;
+pub(crate) mod latest_observation;
 mod lifecycle;
 pub(in crate::studio) mod lsp;
 mod mcp_api;
 mod mode_definitions;
 mod model_catalog;
 mod observation_lifecycle;
-mod product_subscription;
+#[cfg(test)]
+mod owner_observation_tests;
 mod prompt_runner;
-mod pull_observation;
 pub(crate) mod rejected_tools;
 mod residency;
 pub(in crate::studio) mod run_export;
 mod session_draft;
 mod session_entry;
+pub(crate) mod thread_directory_observation;
+use latest_observation::{LatestObservation, validate_scope};
 pub use session_draft::{
     DraftAcpSelection, DraftAttachment, DraftBackend, DraftStartRequest, DraftStartState,
     SessionDraft, SessionDraftContent,
 };
 pub(crate) mod session_tools;
-mod settings_api;
+pub(crate) mod settings_api;
 mod shutdown_progress;
 mod skill_catalog;
 mod ssh;
@@ -78,7 +82,6 @@ mod thread_snapshot_api;
 
 mod tool_refresh;
 pub use directory_observation::{ThreadMetadataObservation, ThreadsObservation};
-pub use product_subscription::StudioProductTopicSubscription;
 pub use run_export::{
     BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
     EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
@@ -103,7 +106,13 @@ pub use ssh::{SshPasswordUpdate, SshServerRuntimeEntry};
 #[cfg(feature = "benchmarks")]
 pub(crate) use statistics::GlobalStatisticsProjection;
 pub(crate) use statistics::StatisticsService;
+pub use statistics::events::{
+    TokenSpeed, TokenSpeedFrame, TokenSpeedObservation, TokenSpeedSource, TokenSpeedStamp,
+};
 pub use statistics::{AgentStatisticsEvent, AgentStatisticsFeed};
+pub use statistics::{
+    CommittedSessionCosts, SessionCostsFrame, SessionCostsSnapshot, TypedSessionCostsObservation,
+};
 use thread_title::ThreadTitleTasks;
 pub(crate) use updater::StudioUpdateRuntime;
 pub use updater::{
@@ -300,7 +309,7 @@ struct StudioExternalRuntimes {
 #[derive(Clone)]
 struct StudioAgentFacility {
     worktrees: crate::studio::worktree::worktree_lease::WorktreeLeaseOwner,
-    product_events: ProductEventBus,
+    directory_state: StudioDirectoryState,
     /// agent framework 的 write-behind writer 句柄；framework 被 take 后关机仍能排空。
     persistence: std::sync::Arc<
         tokio::sync::Mutex<Option<crate::studio::storage::write_behind::ThreadWriteBehindWriter>>,
@@ -336,6 +345,300 @@ impl StudioRuntime {
             .thread_persistence()
             .upgrade_current_for_recovery(thread_id, directory)
             .await
+    }
+
+    /// 打开 `statistics.token_speed.v1` 的 owner-backed latest 观察（key = `AgentKey`）。
+    ///
+    /// 复用本 runtime 的统计 owner（同一 AgentSlot/watch 与同一 owner epoch）；不创建
+    /// Bus family、第二 reducer 或常驻转发。`cancellation` 只作为本观察的父令牌：
+    /// 关闭只取消本观察自己的子令牌，不取消业务 Owner。
+    pub async fn open_token_speed_observation(
+        &self,
+        agent: pl_studio_statistics::AgentKey,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> crate::StudioResult<TokenSpeedObservation> {
+        statistics::events::observe_token_speed(
+            &self.statistics,
+            agent,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+        .await
+    }
+
+    pub fn open_recovery_state_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::StudioRecoveryStateSnapshot> {
+        self.recovery.observe_recovery_state(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_settings_config_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::StudioSettingsConfigStateSnapshot> {
+        self.config_runtime.observe_settings_config(
+            self.acp_accounts.clone(),
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_model_catalog_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::StudioModelCatalogStateSnapshot> {
+        self.config_runtime.observe_model_catalog(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_agent_profiles_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::StudioAgentProfilesStateSnapshot> {
+        self.config_runtime.observe_agent_profiles(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_updater_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::StudioUpdateStateSnapshot> {
+        self.updater.observe_updater(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_mcp_catalog_observation(
+        &self,
+        scope: crate::McpScope,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> crate::StudioResult<LatestObservation<crate::McpCatalogSnapshot>> {
+        self.config_runtime.observe_mcp_catalog(
+            scope,
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_skills_observation(
+        &self,
+        workspace_id: String,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> crate::StudioResult<LatestObservation<crate::StudioSkillsStateSnapshot>> {
+        self.skills.observe_skills(
+            workspace_id,
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_lsp_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::StudioLspStateSnapshot> {
+        self.external_runtimes.lsp_state.observe_lsp(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub async fn open_thread_lsp_observation(
+        &self,
+        thread_id: String,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> crate::StudioResult<LatestObservation<crate::StudioThreadLspStateSnapshot>> {
+        validate_scope(&thread_id, "thread_id")?;
+        let observation = self.external_runtimes.lsp_state.observe_thread_lsp(
+            thread_id.clone(),
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        );
+        self.read_protocol_thread(&thread_id)
+            .await
+            .map_err(crate::studio_error_from_anyhow)?;
+        Ok(observation)
+    }
+
+    pub fn open_thread_mcp_observation(
+        &self,
+        thread_id: String,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> crate::StudioResult<LatestObservation<crate::ThreadMcpStateSnapshot>> {
+        self.thread_factory.observe_thread_mcp(
+            thread_id,
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_thread_mode_catalog_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::mode::ThreadModeCatalogSnapshot> {
+        self.config_runtime.observe_thread_mode_catalog(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_agent_directory_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::StudioAgentDirectoryState> {
+        self.agent_facility.directory_state.observe_agent_directory(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_session_agents_observation(
+        &self,
+        session_id: String,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> crate::StudioResult<LatestObservation<crate::StudioSessionAgentsState>> {
+        self.agent_facility.directory_state.observe_session_agents(
+            session_id,
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub async fn open_child_interactions_observation(
+        &self,
+        host_thread_id: String,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> crate::StudioResult<LatestObservation<crate::StudioChildInteractionsState>> {
+        validate_scope(&host_thread_id, "host_thread_id")?;
+        let observation = self
+            .agent_facility
+            .directory_state
+            .observe_child_interactions(
+                host_thread_id.clone(),
+                &self.owner_epoch,
+                cancellation,
+                self.observations.readers_cancellation(),
+            );
+        self.ensure_root_host(&host_thread_id)
+            .await
+            .map_err(crate::studio_error_from_anyhow)?;
+        Ok(observation)
+    }
+
+    pub fn open_project_directory_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::StudioProjectDirectoryState> {
+        self.agent_facility
+            .directory_state
+            .observe_project_directory(
+                &self.owner_epoch,
+                cancellation,
+                self.observations.readers_cancellation(),
+            )
+    }
+
+    pub fn open_acp_auth_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::AcpAuthSnapshot> {
+        self.acp_accounts.observe_acp_auth(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_acp_install_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::AcpInstallSnapshot> {
+        self.acp_install.observe_acp_install(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_acp_local_detection_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::AcpLocalDetectionSnapshot> {
+        self.acp_detection.observe_acp_local_detection(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_model_performance_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<pl_studio_statistics::StudioModelPerformanceSnapshot> {
+        self.statistics.global().observe_model_performance(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_bots_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::BotsStateSnapshot> {
+        self.bots.observe_bots(
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_persistence_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::PersistenceStateSnapshot> {
+        self.store.thread_persistence().observe_persistence(
+            self.agent_facility
+                .directory_state
+                .persistence_writer()
+                .clone(),
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
+    }
+
+    pub fn open_persistence_queue_observation(
+        &self,
+        cancellation: pl_lifecycle::CancellationToken,
+    ) -> LatestObservation<crate::StudioPersistenceQueueStateSnapshot> {
+        self.store.thread_persistence().observe_persistence_queue(
+            self.store.calls().clone(),
+            &self.owner_epoch,
+            cancellation,
+            self.observations.readers_cancellation(),
+        )
     }
 
     pub async fn retry_persistence(&self) -> Result<crate::PersistenceStateSnapshot> {
@@ -398,8 +701,8 @@ impl StudioRuntime {
 
     /// Read directory and Thread persistence health from their owners.
     pub(super) fn read_persistence_state(&self) -> crate::PersistenceStateSnapshot {
-        product_subscription::read_persistence_state(
-            self.agent_facility.product_events.persistence_writer(),
+        super::storage::coordinator::projection::read_persistence_state(
+            self.agent_facility.directory_state.persistence_writer(),
             self.store.thread_persistence(),
         )
     }
@@ -446,7 +749,7 @@ impl StudioRuntime {
         for id in thread_ids {
             let member = self
                 .agent_facility
-                .product_events
+                .directory_state
                 .directory_member(id)?
                 .or(self.store.directory_member(id)?)
                 .ok_or_else(|| anyhow::anyhow!("close directory member is missing"))?;
@@ -454,7 +757,11 @@ impl StudioRuntime {
         }
         for root in roots {
             let mut members = self.store.read_directory_tree(&root).await?;
-            for hot in self.agent_facility.product_events.members_for_root(&root)? {
+            for hot in self
+                .agent_facility
+                .directory_state
+                .members_for_root(&root)?
+            {
                 members.retain(|member| member.agent.thread_id != hot.agent.thread_id);
                 members.push(hot);
             }

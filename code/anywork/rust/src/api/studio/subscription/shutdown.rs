@@ -2,7 +2,7 @@
 
 use super::{
     BridgeEventSubscription, BridgeSubscriptionInner, BridgeSubscriptionKind,
-    BridgeSubscriptionReceiver, error::open_error, shutdown_progress_scope, task::OwnedTaskSlot,
+    BridgeSubscriptionReceiver, error::open_error, shutdown_progress_scope,
 };
 use crate::api::studio::bridge_runtime::current_bridge;
 use crate::api::studio::types::{BridgeError, BridgeShutdownProgress};
@@ -35,8 +35,7 @@ pub async fn subscribe_shutdown_progress() -> Result<BridgeEventSubscription, Br
             Ok(BridgeSubscriptionInner {
                 kind: BridgeSubscriptionKind::Shutdown,
                 cancel,
-                producer_task: tokio::sync::Mutex::new(OwnedTaskSlot::default()),
-                sink_task: tokio::sync::Mutex::new(OwnedTaskSlot::default()),
+                sink_task: Default::default(),
                 receiver: tokio::sync::Mutex::new(Some(BridgeSubscriptionReceiver::Shutdown(
                     events,
                 ))),

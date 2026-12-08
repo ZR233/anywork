@@ -5,6 +5,8 @@ mod state;
 
 pub use state::*;
 
+use crate::studio::runtime::latest_observation::LatestObservation;
+use pl_lifecycle::CancellationToken;
 use std::{future::Future, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
 use crate::StateError;
@@ -34,7 +36,7 @@ pub enum StudioUpdatePreparationResult {
 }
 
 // A publishing callback keeps clock/error tests independent of the product bus's database.
-// Production installs exactly one callback to the existing ProductEventBus.
+// Production installs exactly one callback to the existing StudioDirectoryState.
 
 #[derive(Default)]
 struct PreparedUpdate {
@@ -82,17 +84,53 @@ pub(crate) struct StudioUpdateRuntime {
 }
 
 impl StudioUpdateRuntime {
+    pub(crate) fn observe_updater(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::StudioUpdateStateSnapshot> {
+        let signal = self.subscribe();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                let owner = owner.clone();
+                async move { Ok(Some(owner.read().await)) }
+            },
+            |value| value.revision(),
+        )
+    }
+
     pub(crate) async fn record_installation_failure(&self, message: String) -> Result<()> {
         let mut state = self.state.write().await;
         anyhow::ensure!(
-            state.revision() == 0 && matches!(state.activity, StudioUpdateActivity::Idle(_)),
-            "installation outcome must precede updater publication"
+            matches!(state.activity, StudioUpdateActivity::Idle(_)),
+            "installation outcome must precede updater activity"
         );
-        state.installation_error = Some(StateError {
+        // Idle is the existing pre-activity state; no update transition returns to it.
+        // Keep repeated startup imports valid rather than treating revision as a phase flag.
+        let error = StateError {
             code: "installerFailed".into(),
             message,
             retryable: true,
-        });
+        };
+        if state.installation_error.as_ref() == Some(&error) {
+            return Ok(());
+        }
+        let revision = state
+            .revision()
+            .checked_add(1)
+            .context("updater revision exhausted")?;
+        if let StudioUpdateActivity::Idle(idle) = &mut state.activity {
+            idle.revision = revision;
+            idle.updated_at = unix_seconds();
+        }
+        state.installation_error = Some(error);
+        self.updates.send_replace(revision);
         Ok(())
     }
 

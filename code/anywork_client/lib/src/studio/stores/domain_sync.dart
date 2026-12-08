@@ -1,8 +1,9 @@
 import '../../../models.dart';
+import '../../../observations.dart';
 
 /// 领域传输状态：只描述订阅通道，不替代 canonical 内容。
 ///
-/// Lagged / failure / closed 把 phase 标成重同步或失败，并保留最后有效内容。
+/// 断开、失败和关闭不会丢弃最后有效内容。
 enum DomainSyncPhase { idle, connecting, ready, reconnecting, failed }
 
 class DomainSyncStatus {
@@ -22,23 +23,19 @@ class DomainSyncStatus {
 
   DomainSyncStatus connected() => ready;
 
-  /// 由 topic 连接投影转换。`null` 表示租约已全部释放，通道回到 idle。
-  factory DomainSyncStatus.fromConnection(
-    ProductTopicConnectionStateView? view,
-  ) {
-    if (view == null) return const DomainSyncStatus();
-    return DomainSyncStatus(
-      phase: switch (view.phase) {
-        ProductTopicConnectionPhase.connecting => DomainSyncPhase.connecting,
-        ProductTopicConnectionPhase.connected => DomainSyncPhase.ready,
-        ProductTopicConnectionPhase.reconnecting =>
-          DomainSyncPhase.reconnecting,
-        ProductTopicConnectionPhase.failed => DomainSyncPhase.failed,
-      },
-      errorMessage: view.errorMessage,
-      retryExhausted: view.retryExhausted,
-    );
-  }
+  factory DomainSyncStatus.fromObservation(ObservationState<Object> state) =>
+      DomainSyncStatus(
+        phase: switch (state.phase) {
+          ObservationPhase.connecting => DomainSyncPhase.connecting,
+          ObservationPhase.ready => DomainSyncPhase.ready,
+          ObservationPhase.reconnecting => DomainSyncPhase.reconnecting,
+          ObservationPhase.failed ||
+          ObservationPhase.closed ||
+          ObservationPhase.deleted => DomainSyncPhase.failed,
+        },
+        errorMessage: state.error?.toString(),
+        retryExhausted: state.error is ObservationReconnectExhausted,
+      );
 
   @override
   bool operator ==(Object other) =>

@@ -1,3 +1,5 @@
+import '../../../../presentation/providers/bots_store.dart';
+
 import 'dart:async';
 
 import 'package:anywork_client/studio_client.dart';
@@ -99,18 +101,16 @@ class _BotsTabState extends ConsumerState<BotsTab> {
     final visible =
         widget.botId != null ||
         ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
-    watchSettingsScope(
-      ref,
-      visible: visible,
-      kind: BridgeSettingsScopeKind.bots,
-    );
+    if (visible) ref.watch(settingsBotsDemand);
     final view = ref.watch(settingsBotsViewProvider);
     final canOpenFeishu =
         ref.watch(feishuClientAvailableProvider).asData?.value == true;
     final snapshot = view.snapshot ?? const BotsStateSnapshot.empty();
     final selected = _selectedBot(snapshot);
     final statusBanner = visible
-        ? const SettingsTopicStatus(topic: BotsTopic())
+        ? SettingsObservationStatus<BotsStateSnapshot>(
+            sync: ref.watch(botsStoreProvider.select((state) => state.sync)),
+          )
         : null;
 
     if (widget.botId != null && view.loaded && selected == null) {

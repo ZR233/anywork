@@ -1,3 +1,5 @@
+import 'package:anywork_client/observation_composition.dart';
+
 import 'dart:async';
 
 import 'package:anywork_client/accounts_ports.dart';
@@ -91,46 +93,23 @@ final class _AccountProxy implements AccountDomainObservation {
   Future<void> retryClose() => owner.retryClose();
 }
 
-Future<ProductTopicObservation> ownTestProductTopic(
+Future<ObservationSource> ownTestObservation(
   ClientScope scope,
   ClientResourceId resourceId,
-  Stream<ProductTopicFrame> frames, {
+  Stream<ObservationRawFrame> frames, {
   void Function()? requestSource,
   Future<void> Function()? closeSource,
   Future<void> Function()? retrySource,
-}) async {
-  final owner = scope.open<_StreamTopicOwner>(
-    'scripted-topic-owner',
-    (operation) async => _StreamTopicOwner(
-      operation.resourceId,
-      frames,
-      requestSource,
-      closeSource,
-      retrySource,
-    ),
-    identity: resourceId,
-  );
-  return _TopicProxy(owner, await owner.ready);
-}
+}) async => _StreamObservationSource(
+  resourceId,
+  frames,
+  requestSource,
+  closeSource,
+  retrySource,
+);
 
-final class _TopicProxy implements ProductTopicObservation {
-  _TopicProxy(this.owner, this.source);
-  final ClientAcquisition<_StreamTopicOwner> owner;
-  final _StreamTopicOwner source;
-  @override
-  ClientResourceId get resourceId => owner.resourceId;
-  @override
-  Stream<ProductTopicFrame> get frames => source.frames;
-  @override
-  void requestClose() => owner.requestClose();
-  @override
-  Future<void> close() => owner.close();
-  @override
-  Future<void> retryClose() => owner.retryClose();
-}
-
-final class _StreamTopicOwner implements ClientResource {
-  _StreamTopicOwner(
+final class _StreamObservationSource implements ObservationSource {
+  _StreamObservationSource(
     this.resourceId,
     this.source,
     this.requestSource,
@@ -139,17 +118,17 @@ final class _StreamTopicOwner implements ClientResource {
   );
   @override
   final ClientResourceId resourceId;
-  final Stream<ProductTopicFrame> source;
+  final Stream<ObservationRawFrame> source;
   final void Function()? requestSource;
   final Future<void> Function()? closeSource;
   final Future<void> Function()? retrySource;
-  StreamSubscription<ProductTopicFrame>? _subscription;
+  StreamSubscription<ObservationRawFrame>? _subscription;
   Future<void>? _cancellation;
   Future<void>? _streamClosed;
   bool _closed = false;
   bool _listened = false;
-  late final StreamController<ProductTopicFrame> _controller =
-      StreamController<ProductTopicFrame>(
+  late final StreamController<ObservationRawFrame> _controller =
+      StreamController<ObservationRawFrame>(
         onListen: () {
           _listened = true;
           if (_closed) {
@@ -164,13 +143,18 @@ final class _StreamTopicOwner implements ClientResource {
         },
         onCancel: () => _cancellation ??= _subscription?.cancel(),
       );
-  Stream<ProductTopicFrame> get frames => _controller.stream;
+  late final _reader = StreamIterator(_controller.stream);
+  @override
+  Future<ObservationRawFrame> next() async => await _reader.moveNext()
+      ? _reader.current
+      : const ObservationRawFrame.closed();
   @override
   void requestClose() {
     if (_closed) return;
     _closed = true;
     _cancellation ??= _subscription?.cancel();
-    if (_listened) _streamClosed = _controller.close();
+    if (_listened) _streamClosed = _reader.cancel();
+    unawaited(_controller.close());
     requestSource?.call();
   }
 

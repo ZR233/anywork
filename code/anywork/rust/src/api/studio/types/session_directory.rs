@@ -7,7 +7,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BridgeDelegationMode, BridgeDelegationPreference, BridgeNewThreadModelRoute, BridgeThreadStatus,
+    BridgeAgentDirectoryState, BridgeChildInteractionSummary, BridgeDegradedResource,
+    BridgeDelegationMode, BridgeDelegationPreference, BridgeFailedResource, BridgeLoadingResource,
+    BridgeNewThreadModelRoute, BridgeReadyResource, BridgeRefreshingResource, BridgeStaleResource,
+    BridgeStoppedResource, BridgeThreadStatus, BridgeUninitializedResource,
 };
 
 /// 成员后端绑定的 FRB 镜像；与 `pl_studio_runtime::AgentBinding` 的 tagged 形状一致。
@@ -130,4 +133,50 @@ impl BridgeSessionDirectoryRow {
     pub fn is_root_row(&self) -> bool {
         self.parent_agent_id.is_none()
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeSessionAgentsState {
+    pub session_id: String,
+    pub directory: BridgeAgentDirectoryState,
+}
+
+/// One host's pending-child resource; absent values are not committed empty collections.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeChildInteractionsState {
+    pub host_thread_id: String,
+    pub state: BridgeChildInteractionsResource,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
+pub enum BridgeChildInteractionsResource {
+    Uninitialized(BridgeUninitializedResource),
+    Loading(BridgeLoadingResource),
+    Ready {
+        resource: BridgeReadyResource,
+        value: BridgeChildInteractionsData,
+    },
+    Refreshing {
+        resource: BridgeRefreshingResource,
+        value: BridgeChildInteractionsData,
+    },
+    Stale {
+        resource: BridgeStaleResource,
+        value: BridgeChildInteractionsData,
+    },
+    Degraded {
+        resource: BridgeDegradedResource,
+        value: BridgeChildInteractionsData,
+    },
+    Failed(BridgeFailedResource),
+    Stopped(BridgeStoppedResource),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeChildInteractionsData {
+    pub items: Vec<BridgeChildInteractionSummary>,
 }

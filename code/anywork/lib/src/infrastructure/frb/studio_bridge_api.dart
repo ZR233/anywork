@@ -28,7 +28,7 @@ export '../../rust/api/studio/directory/feed.dart';
 export '../../rust/api/studio/directory/types.dart';
 export '../../rust/api/studio/handlers/updater.dart';
 export '../../rust/api/studio/subscription.dart';
-export '../../rust/api/studio/types/event.dart';
+export '../../rust/api/studio/types/shutdown.dart';
 export '../../rust/api/studio/types/agent_profile.dart';
 export '../../rust/api/studio/types/acp.dart';
 export '../../rust/api/studio/types/acp_install.dart';

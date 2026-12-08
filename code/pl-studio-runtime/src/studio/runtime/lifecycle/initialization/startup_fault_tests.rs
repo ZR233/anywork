@@ -342,7 +342,7 @@ async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
     let restored = StudioRuntime::initialize(options(&home)).await?;
     let directory = restored
         .agent_facility
-        .product_events
+        .directory_state
         .read_project_directory()
         .await?;
     assert!(
