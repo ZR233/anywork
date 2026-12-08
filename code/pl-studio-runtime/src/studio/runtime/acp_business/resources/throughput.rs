@@ -40,11 +40,11 @@ impl AcpResources {
             return;
         };
         let (requests, pending) = mpsc::channel::<MeasurementRequest>(MEASUREMENT_QUEUE);
+        let mut owned = self.owned.lock().await;
         if !statistics.retain_measurement_queue(requests) {
             return;
         }
         let cancellation = self.cancellation.clone();
-        let mut owned = self.owned.lock().await;
         debug_assert!(
             owned.measurement_join.is_none(),
             "the measurement worker belongs to one preparation"

@@ -2,39 +2,31 @@
 use super::*;
 
 impl SessionRuntime {
+    pub(crate) async fn close_acp_resources(
+        acp: &Arc<crate::studio::runtime::acp_business::AcpResources>,
+        purpose: crate::thread_assembler::ClosePurpose,
+        wait: crate::thread_assembler::AcpCloseWait,
+    ) -> Result<(), ThreadAssemblyError> {
+        use crate::thread_assembler::AcpCloseWait;
+        let outcome = match wait {
+            AcpCloseWait::Bounded => acp.close_with_purpose(purpose).await,
+            AcpCloseWait::Join => acp.join_close(purpose).await,
+        };
+        outcome.require_complete()
+    }
+
     pub(crate) async fn close_prepared_resources(
         &self,
         id: &str,
         resources: &crate::session::PreparedResources,
+        wait: crate::thread_assembler::AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
         let scope = match resources {
             crate::session::PreparedResources::Native(native) => native,
             crate::session::PreparedResources::Acp(acp) => {
-                let events = self
-                    .0
-                    .state()
-                    .agent_services
-                    .as_ref()
-                    .map(|services| services.events.clone());
-                let settlement = if let Some(events) = events {
-                    acp.settle_association(&events).await.map_err(|source| {
-                        ThreadAssemblyError::Resource {
-                            operation: "settle successful ACP session association",
-                            source: source.into_boxed_dyn_error(),
-                        }
-                    })
-                } else {
-                    Ok(())
-                };
                 let purpose = self
                     .operation_close_purpose(id, crate::thread_assembler::ClosePurpose::Preserve);
-                let outcome = acp.close_with_purpose(purpose).await;
-                settlement?;
-                return if outcome.local_complete {
-                    Ok(())
-                } else {
-                    Err(ThreadAssemblyError::Unpublished(id.into()))
-                };
+                return Self::close_acp_resources(acp, purpose, wait).await;
             }
         };
         scope

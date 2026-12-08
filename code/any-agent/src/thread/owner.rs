@@ -1828,6 +1828,12 @@ mod close_tests {
         }
     }
 
+    #[derive(Debug)]
+    struct FinalExportPause {
+        entered: tokio::sync::oneshot::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+
     #[derive(Debug, Default)]
     struct SaveProbe {
         admitted: AtomicU64,
@@ -1835,6 +1841,7 @@ mod close_tests {
         admissions: AtomicUsize,
         fail_admit: AtomicBool,
         block_backpressure: AtomicBool,
+        final_export_pause: std::sync::Mutex<Option<FinalExportPause>>,
     }
 
     impl HistorySink for Arc<SaveProbe> {
@@ -1864,6 +1871,13 @@ mod close_tests {
             None
         }
         fn admit(&self, _: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
+            if export.state.lifecycle == ThreadLifecycle::Closed {
+                let pause = self.final_export_pause.lock().unwrap().take();
+                if let Some(pause) = pause {
+                    let _ = pause.entered.send(());
+                    let _ = pause.release.recv();
+                }
+            }
             self.admissions.fetch_add(1, Ordering::SeqCst);
             if self.block_backpressure.load(Ordering::SeqCst) {
                 return Err(ColdStoreError {
@@ -2214,6 +2228,43 @@ mod close_tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delete_supersedes_preserve_sample_during_program_flush() {
+        let program = AgentHost::start_external("delete-during-program-flush".into()).unwrap();
+        let sink = Arc::new(SaveProbe::default());
+        program
+            .attach_history(HistorySinkHandle::new(sink.clone()))
+            .await
+            .unwrap();
+
+        let (entered, flushing) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        *sink.final_export_pause.lock().unwrap() = Some(FinalExportPause {
+            entered,
+            release: release_rx,
+        });
+        let closer = {
+            let program = program.clone();
+            tokio::spawn(async move { program.close().await })
+        };
+        let reached = tokio::time::timeout(std::time::Duration::from_secs(5), flushing).await;
+        if !matches!(reached, Ok(Ok(()))) {
+            drop(release);
+            panic!("Program did not enter its preserving final export: {reached:?}");
+        }
+        // This is the real close's final export. The actor already sampled Preserve
+        // and is synchronously admitting that export before check_flush_health.
+        // Seal deletion from the other worker without admitting a second close waiter.
+        program.prepare_close_for_deletion();
+        release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), closer)
+            .await
+            .expect("the same Program close must settle")
+            .expect("Program close task panicked")
+            .expect("deletion is not an unexpected Closed error");
+        assert_eq!(program.snapshot().lifecycle, ThreadLifecycle::Closed);
     }
 
     #[derive(Debug)]

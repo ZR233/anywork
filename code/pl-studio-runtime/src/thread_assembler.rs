@@ -52,6 +52,14 @@ pub(crate) enum ClosePurpose {
     Preserve,
     Delete,
 }
+
+/// The caller owns this observation choice; Session phase cannot change it.
+#[derive(Clone, Copy)]
+pub(crate) enum AcpCloseWait {
+    Bounded,
+    Join,
+}
+
 pub(crate) mod published_resources;
 pub use children::{ChildThreadRequest, StudioChildFactory};
 pub(crate) use published_resources::ArchiveScopeSeal;
@@ -173,6 +181,8 @@ pub enum ThreadAssemblyError {
     ActivationPanicked,
     #[error("Thread {0} has unpublished resources requiring cleanup")]
     Unpublished(String),
+    #[error(transparent)]
+    AcpClose(crate::StudioError),
     #[error("Studio resource operation failed: {operation}")]
     Resource {
         operation: &'static str,
@@ -260,6 +270,20 @@ pub(crate) enum EntryPurpose {
 }
 
 use crate::session::AgentInstance;
+
+impl ThreadAssemblyError {
+    pub(crate) fn acp_close_error(&self) -> Option<&crate::StudioError> {
+        match self {
+            Self::AcpClose(error) => Some(error),
+            Self::ActivationFailed(error) => error.acp_close_error(),
+            Self::Cleanup { cleanup, .. } => cleanup.acp_close_error(),
+            Self::SubtreeClose { first, others, .. } => first
+                .acp_close_error()
+                .or_else(|| others.iter().find_map(|(_, error)| error.acp_close_error())),
+            _ => None,
+        }
+    }
+}
 
 type ActivationOutcome = Result<AgentHost, Arc<ThreadAssemblyError>>;
 #[derive(Debug)]
@@ -586,6 +610,7 @@ impl SessionRuntime {
     pub(crate) async fn close_failed_preparation(
         &self,
         id: &str,
+        wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
         let failed = self
             .0
@@ -597,15 +622,22 @@ impl SessionRuntime {
         let Some(failed) = failed else {
             return Ok(());
         };
-        self.settle_retained_failed_preparation(id, failed).await
+        self.settle_retained_failed_preparation(id, failed, wait)
+            .await
     }
 
     async fn settle_retained_failed_preparation(
         &self,
         id: &str,
         failed: Arc<FailedPreparation>,
+        wait: AcpCloseWait,
     ) -> Result<(), ThreadAssemblyError> {
-        let _permit = failed.gate.lock().await;
+        // ACP already serializes its own close, including retries. Do not hold the
+        // preparation gate while waiting for its persistent coordinator.
+        let _permit = match &failed.resources {
+            crate::session::PreparedResources::Acp(_) => None,
+            crate::session::PreparedResources::Native(_) => Some(failed.gate.lock().await),
+        };
         // A waiter can retain an obsolete gate after another retry retired this owner.
         // Keep the qualified owner registered until cleanup ACKs so reserve stays blocked.
         if !self
@@ -621,7 +653,8 @@ impl SessionRuntime {
         if let Some(workspace) = &failed.settlement {
             self.settle_failed_activation(id, workspace).await?;
         } else {
-            self.close_prepared_resources(id, &failed.resources).await?;
+            self.close_prepared_resources(id, &failed.resources, wait)
+                .await?;
         }
         let mut state = self.0.state();
         if state

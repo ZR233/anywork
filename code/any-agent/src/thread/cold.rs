@@ -6,6 +6,12 @@ use std::{collections::BTreeSet, fmt, sync::Arc};
 mod process_capture;
 pub use process_capture::{ProcessCaptureHandoff, ProcessCaptureRepair, ProcessCaptureStream};
 
+/// Deletion changes the owner disposition; it is not a storage or driver failure.
+pub(super) enum FlushHealth {
+    Ready,
+    DeletionSealed,
+}
+
 #[derive(Debug)]
 pub(super) enum OutputRetryReply {
     Finished(Result<(), ThreadError>),
@@ -1425,9 +1431,9 @@ impl Owner {
         self.release_retired_task_metadata();
     }
 
-    pub(super) fn check_flush_health(&mut self) -> Result<(), ThreadError> {
+    pub(super) fn check_flush_health(&mut self) -> Result<FlushHealth, ThreadError> {
         if self.interrupt.is_deleting() {
-            return Err(ThreadError::Closed);
+            return Ok(FlushHealth::DeletionSealed);
         }
         self.admit_cold();
         if let Some(error) = &self.cold_error {
@@ -1447,6 +1453,6 @@ impl Owner {
                 )),
             })));
         }
-        Ok(())
+        Ok(FlushHealth::Ready)
     }
 }

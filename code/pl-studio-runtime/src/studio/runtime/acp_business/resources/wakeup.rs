@@ -241,6 +241,88 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn close_failure_survives_its_join_slot_and_recover_resumes_workflow() -> Result<()> {
+        use super::super::super::session_tests::enter_acp_planning;
+        use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
+        use crate::{AcpOpenIntent, OpenAcpSessionRequest, SessionId, StudioErrorCode};
+        use anyhow::Context;
+
+        let fixture = Fixture::new("prompt-hold").await?;
+        let runtime = &fixture.runtime;
+        let mut blocked_plan = None;
+        let result = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut opened = fixture.open().await?;
+            Fixture::ready(&mut opened).await?;
+            opened.completion.wait().await?;
+            let target = opened.target.clone();
+            let owner = runtime
+                .sessions
+                .get(&SessionId::new(target.session_id.clone())?)
+                .context("Session owner")?;
+            let old = owner
+                .resident_acp(&target.thread_id)?
+                .context("ACP member")?;
+            // Leave the real installed replacement unconfirmed for the close,
+            // without another producer repairing it first.
+            stop_idle_wakeup(&old).await?;
+            let plan = old.workflow_plan.get().context("workflow owner")?;
+            runtime
+                .prompt_acp_session(
+                    target.clone(),
+                    vec![schema::ContentBlock::Text(schema::TextContent::new(
+                        "Begin planning",
+                    ))],
+                )
+                .await?;
+            blocked_plan = Some(plan.clone());
+            plan.set_persistence_confirmation_blocked_for_test(true);
+            plan.fail_next_install_confirmation();
+            let write_error = enter_acp_planning(plan).await.unwrap_err();
+            assert!(
+                format!("{write_error:#}").contains("persist ACP state"),
+                "{write_error:#}"
+            );
+            old.cancel();
+            tokio::fs::write(fixture.home.path().join("release"), b"release foreground").await?;
+            let request = OpenAcpSessionRequest {
+                account_id: "business-peer".into(),
+                expected_connection_revision: fixture.revision,
+                workspace_id: fixture.workspace.id.clone(),
+                thread_id: Some(target.thread_id.clone()),
+                intent: AcpOpenIntent::Recover {
+                    session_id: "remote-one".into(),
+                },
+            };
+            for _ in 0..2 {
+                let error = match runtime.open_acp_session(request.clone()).await {
+                    Err(error) => crate::studio_error_from_anyhow(error),
+                    Ok(_) => anyhow::bail!("unconfirmed workflow was treated as a completed close"),
+                };
+                assert_eq!(error.code, StudioErrorCode::Storage);
+                assert!(error.retryable);
+                assert_eq!(error.details.as_deref().unwrap()["stage"], "workflow");
+                assert!(old.has_obligations());
+            }
+
+            plan.set_persistence_confirmation_blocked_for_test(false);
+            let mut recovered = runtime.open_acp_session(request).await?;
+            Fixture::ready(&mut recovered).await?;
+            assert_ne!(target.instance, recovered.target.instance);
+            assert!(!old.has_obligations());
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        if let Some(plan) = blocked_plan {
+            plan.set_persistence_confirmation_blocked_for_test(false);
+        }
+        let cleanup = runtime.shutdown_runtime().await;
+        result??;
+        cleanup?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     async fn exercise_late_decision_recovery(close_during_repair: bool) -> Result<()> {
         use anyhow::Context;
         use pl_tool_plan::{PlanState, PlanTransitionArgs};
@@ -354,9 +436,10 @@ mod tests {
 
             if close_during_repair {
                 let pending = resources.close().await;
-                assert!(!pending.local_complete);
+                assert!(!pending.local_complete());
                 assert!(resources.has_obligations());
-                assert!(pending.driver_error.as_deref().is_some_and(|error| error.contains("confirm installed state")));
+                assert_eq!(pending.require_complete().unwrap_err().acp_close_error().unwrap().code,
+                    crate::StudioErrorCode::Busy);
             }
             plan.set_persistence_confirmation_blocked_for_test(false);
             snapshots
@@ -370,9 +453,7 @@ mod tests {
                 })
                 .await?;
             let expected_prompts = if close_during_repair {
-                while !resources.close().await.local_complete {
-                    tokio::task::yield_now().await;
-                }
+                resources.observe_started_close().await.require_complete()?;
                 assert!(!resources.has_obligations());
                 1
             } else {
@@ -562,20 +643,16 @@ mod tests {
                     tokio::fs::write(&release, b"release foreground").await
                 });
                 release?;
-                assert!(!pending.local_complete);
+                assert!(!pending.local_complete());
                 assert!(resources.has_obligations());
                 assert!(
-                    pending
-                        .driver_error
-                        .as_deref()
-                        .is_some_and(|error| error.contains("restore unsent attempt")),
-                    "the pending close must expose the storage failure: {pending:?}"
+                    pending.require_complete().unwrap_err().acp_close_error().unwrap().code
+                        == crate::StudioErrorCode::Busy,
+                    "the retained wakeup still owns the unsettled attempt: {pending:?}"
                 );
                 restore_acp_plan_file(&plan_file, &saved)?;
                 errors.wait_for(Option::is_none).await?;
-                while !resources.close().await.local_complete {
-                    tokio::task::yield_now().await;
-                }
+                resources.observe_started_close().await.require_complete()?;
                 assert!(!resources.has_obligations());
                 assert!(runtime.close_acp_session(target).await?.local_complete);
                 let calls =

@@ -323,7 +323,10 @@ impl Owner {
     }
 
     pub(super) fn start_flush(&mut self, reply: oneshot::Sender<Result<(), ThreadError>>) {
-        let result = self.check_flush_health();
+        let result = self.check_flush_health().and_then(|health| match health {
+            cold::FlushHealth::Ready => Ok(()),
+            cold::FlushHealth::DeletionSealed => Err(ThreadError::Closed),
+        });
         self.publish_snapshot();
         let _ = reply.send(result);
     }
@@ -852,7 +855,10 @@ impl Owner {
                         self.publish()?;
                     }
                     match self.check_flush_health() {
-                        Ok(()) => {
+                        // The earlier Preserve sample is obsolete. Keep the same
+                        // close waiters and enter the Delete arm of this Flush stage.
+                        Ok(cold::FlushHealth::DeletionSealed) => return Ok(true),
+                        Ok(cold::FlushHealth::Ready) => {
                             self.advance_close_stage(CloseStage::Flush, CloseStage::Finish);
                         }
                         Err(ThreadError::Storage(error))

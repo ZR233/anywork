@@ -3412,7 +3412,7 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
 
     // The old account has released the physical resources. Retirement still
     // has to wait for the member permit before it can erase the close target.
-    assert!(old_resources.outcome().await.local_complete);
+    assert!(old_resources.outcome().await.local_complete());
     let permit = owner.agent_operation(&original.target.thread_id).await;
     let mut retirement =
         Box::pin(owner.retire_acp_instance(&original.target.thread_id, &old_resources));
@@ -3437,6 +3437,16 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
             session_id: "remote-one".into(),
         },
     };
+    // Keep a real Recover after its old-instance check and before registry
+    // removal. Two other Recover callers can replace the instance meanwhile.
+    let (entered, resume) = old_resources
+        .retirement_pause
+        .arm(&original.target.thread_id);
+    let mut late = Box::pin(fixture.runtime.open_acp_session(request.clone()));
+    tokio::select! {
+        result = &mut late => anyhow::bail!("Recover skipped the retired instance: {:?}", result.err()),
+        reached = entered => reached?,
+    }
     let (first, second) = tokio::join!(
         fixture.runtime.open_acp_session(request.clone()),
         fixture.runtime.open_acp_session(request),
@@ -3455,6 +3465,30 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
         &owner.0,
         &fixture.runtime.sessions.get(&owner_id).unwrap().0
     ));
+    let new_resources = owner
+        .resident_acp(&first.target.thread_id)?
+        .context("new instance")?;
+    let wake_lease = new_resources
+        .program_owner
+        .get()
+        .context("new Program")?
+        .acquire_wake_lease("successor wake lease")?;
+    owner.0.state().child_wake_leases.acquire(
+        &first.target.thread_id,
+        &first.target.thread_id,
+        wake_lease,
+    );
+    resume.send(()).expect("late retirement still waiting");
+    let late = late.await?;
+    assert_eq!(late.target, first.target);
+    assert!(
+        owner
+            .0
+            .state()
+            .child_wake_leases
+            .tracks(&first.target.thread_id),
+        "late retirement must not erase the replacement's wake lease"
+    );
     let stale = fixture
         .runtime
         .acp_session_snapshot(original.target)

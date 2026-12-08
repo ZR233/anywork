@@ -316,9 +316,10 @@ pub(super) fn snapshot(
 }
 
 pub(super) fn close(outcome: super::AcpCloseOutcome) -> AcpBusinessClose {
+    let local_complete = outcome.local_complete();
     let exit = outcome.exit;
     AcpBusinessClose {
-        local_complete: outcome.local_complete,
+        local_complete,
         sdk_finished: exit.as_ref().is_some_and(|exit| exit.sdk_finished),
         cleanup_timed_out: exit.as_ref().is_some_and(|exit| exit.cleanup_timed_out),
         remote_close_error: exit
@@ -335,7 +336,9 @@ pub(super) fn close(outcome: super::AcpCloseOutcome) -> AcpBusinessClose {
             .and_then(|exit| exit.unfinished_prompt)
             .map(run),
         unfinished_controls: exit.as_ref().is_some_and(|exit| exit.unfinished_controls),
-        last_completed: exit.and_then(|exit| exit.last_completed).map(completed),
+        last_completed: exit
+            .and_then(|exit| exit.last_completed.clone())
+            .map(completed),
         owner_failures: Vec::new(),
     }
 }

@@ -5,4 +5,4 @@ mod server;
 mod wire;
 
 pub use client::IpcClient;
-pub use server::IpcServer;
+pub use server::{IpcCloseError, IpcServer};

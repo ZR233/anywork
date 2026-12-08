@@ -1583,3 +1583,39 @@ async fn external_inbox_original_survives_ack_and_cold_window_release() -> Resul
     history.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn acp_delete_interrupts_an_admitted_history_drain_and_joins_the_writer() -> Result<()> {
+    let id = "acp-history-upgrade";
+    let fixture = Fixture::new(id).await?;
+    let channel = fixture.sink.0.channel.clone();
+    // Admit a real original fact but do not hand it to the desktop projector.
+    // It stays queued in the writer until deletion; no timer or I/O delay supplies the gap.
+    fixture.sink.admit(id, ticket(id, 1))?;
+    let delete = tokio_util::sync::CancellationToken::new();
+    let close = channel.close_isolated(id, &delete);
+    tokio::pin!(close);
+    assert!(futures::poll!(&mut close).is_pending());
+    assert_eq!(lock_progress(&fixture.sink.0).flush_target, 1);
+    assert_eq!(channel.subscribe().borrow().committed_sequence, 0);
+
+    let (release, released) = tokio::sync::oneshot::channel();
+    channel.workers.lock().await.push(tokio::spawn(async move {
+        let _ = released.await;
+    }));
+    delete.cancel();
+    tokio::select! {
+        result = &mut close => anyhow::bail!("Delete did not join every writer task: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(3), channel.stopping.cancelled()) => result?,
+    }
+    assert!(!channel.deletion_joined());
+    release
+        .send(())
+        .expect("the original worker must still be joined");
+    tokio::time::timeout(Duration::from_secs(5), close).await??;
+    assert!(channel.deletion_joined());
+    assert_eq!(channel.subscribe().borrow().committed_sequence, 0);
+    assert!(channel.workers.lock().await.is_empty());
+    fixture.store.close().await?;
+    Ok(())
+}
