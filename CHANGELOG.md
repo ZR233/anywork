@@ -22,6 +22,26 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.83.0](https://github.com/ZR233/anywork/compare/v6.82.0...v6.83.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** 早于保留窗口的历史持久化格式（History < 27、Config < 34、Catalog < 8、Calls < 13、旧 v2/ 目录布局及旧版 LSP/MCP/Mode/BotConfig 配置）不再自动迁移，启动检测到时 fail-closed 拒绝并完整保留磁盘原件。
+
+### Bug Fixes
+
+* **agent-runtime:** 支持 ACP 根会话评价直接 Native 子智能体 ([#819](https://github.com/ZR233/anywork/issues/819)) ([f74a804](https://github.com/ZR233/anywork/commit/f74a804e2bd4b1be6d65e427fda7f80e04c44429))
+* **studio:** 冲突评价错误提示已保存修订号 ([#826](https://github.com/ZR233/anywork/issues/826)) ([fbfa61b](https://github.com/ZR233/anywork/commit/fbfa61b748a4e870981a9391aed1e094955e6b8f))
+* **studio:** 改善 SSH 工作树检出失败提示 ([#598](https://github.com/ZR233/anywork/issues/598)) ([376341f](https://github.com/ZR233/anywork/commit/376341f8d461099fa10873bc83f11d6ccdba7b51))
+
+
+### Refactoring
+
+* **studio:** 主智能体按需派发并负责工作树审查合入 ([#821](https://github.com/ZR233/anywork/issues/821)) ([f8a86ac](https://github.com/ZR233/anywork/commit/f8a86ac30f12a0c8c670be57450d8e0f6c24d66e))
+* **studio:** 清理过时迁移栈并拆分 runtime 独立子域 crate ([#818](https://github.com/ZR233/anywork/issues/818)) ([1b56586](https://github.com/ZR233/anywork/commit/1b565860a0e47ea3079891945516cdf32b77950e))
+* **studio:** 移除自定义扫描器并全量迁至类型化观察总线 ([#807](https://github.com/ZR233/anywork/issues/807)) ([7a41a0a](https://github.com/ZR233/anywork/commit/7a41a0ad030a6182b98e56d59bd8d42f66aaa3dc))
+
 ## [6.82.0](https://github.com/ZR233/anywork/compare/v6.81.0...v6.82.0) (2026-12-08)
 
 
