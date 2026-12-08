@@ -298,7 +298,7 @@ mod tests {
             assert!(!user_only.contains(&format!("`{name}`")));
             assert!(model_invocable.contains(&format!("`{name}`")));
         }
-        assert!(user_only.contains("所有具体工程调查、编码、重构"));
+        assert!(user_only.contains("能够直接执行和核验的简单任务优先亲自完成"));
         assert!(user_only.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
         assert!(user_only.contains("给子智能体目标、已定契约、范围、停止条件"));
     }
@@ -330,7 +330,7 @@ mod tests {
         let text = snapshot.trusted_text();
         assert!(!text.contains("`project-communication`"));
         assert!(!text.contains("`subagent-workflow`"));
-        assert!(text.contains("所有具体工程调查、编码、重构"));
+        assert!(text.contains("能够直接执行和核验的简单任务优先亲自完成"));
         assert!(text.contains("按实际任务难度、所需能力和当前偏好选择够用的模型"));
         assert!(text.contains("non-interactive CLI (`anywk exec`)"));
         assert!(
