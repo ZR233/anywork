@@ -399,6 +399,8 @@ impl ConnectorManager {
         );
         // 独立宿主经唯一统计服务绑定身份；不再把裸 CallsStore 当统计入口。
         let statistics = host.statistics().clone();
+        host.prepare_connector_current(&id, directory.clone())
+            .await?;
         drop(host);
         if lane.resident.is_none() {
             let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
@@ -449,4 +451,53 @@ fn operation(bot: &str, message: &str, phase: &str) -> String {
 
 fn isolated_error(error: impl std::fmt::Display) -> FeishuError {
     FeishuError::new(FeishuErrorKind::Unavailable, error.to_string(), true, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::Fixture;
+    use crate::agent_host::current_file::{CURRENT_FILE_NAME, CurrentFile};
+    use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
+    use anyhow::Result;
+
+    #[tokio::test]
+    async fn connector_admission_upgrades_legacy_current_before_strict_open() -> Result<()> {
+        let fixture = Fixture::new().await?;
+        let id = "connector-session-migration";
+        let temp = tempfile::tempdir()?;
+        let directory = temp.path().to_path_buf();
+
+        let file = CurrentFile::new(directory.clone(), id.into());
+        let current = ThreadCurrent::new(id.into(), RuntimeEpoch::new());
+        file.save(current).await?;
+        let original = tokio::fs::read(directory.join(CURRENT_FILE_NAME)).await?;
+        let mut legacy: serde_json::Value = serde_json::from_slice(&original)?;
+        legacy["schemaVersion"] = 3.into();
+        let legacy = serde_json::to_vec(&legacy)?;
+        tokio::fs::write(directory.join(CURRENT_FILE_NAME), &legacy).await?;
+
+        fixture
+            .host
+            .runtime
+            .prepare_connector_current(id, directory.clone())
+            .await?;
+
+        let upgraded: ThreadCurrent =
+            serde_json::from_slice(&tokio::fs::read(directory.join(CURRENT_FILE_NAME)).await?)?;
+        assert_eq!(upgraded.schema_version, 4);
+        assert_eq!(upgraded.thread_id, id);
+        assert_eq!(
+            tokio::fs::read(
+                directory
+                    .join("migration-backups")
+                    .join("current-resource-uuid-v3")
+                    .join("current.original.json"),
+            )
+            .await?,
+            legacy
+        );
+
+        fixture.shutdown().await?;
+        Ok(())
+    }
 }
