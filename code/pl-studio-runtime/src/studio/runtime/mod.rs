@@ -326,6 +326,18 @@ impl StudioRuntime {
         self.statistics.subscribe_global().await
     }
 
+    /// Upgrades a connector-owned Current through the shared explicit maintenance boundary.
+    pub(crate) async fn prepare_connector_current(
+        &self,
+        thread_id: &str,
+        directory: std::path::PathBuf,
+    ) -> Result<()> {
+        self.store
+            .thread_persistence()
+            .upgrade_current_for_recovery(thread_id, directory)
+            .await
+    }
+
     pub async fn retry_persistence(&self) -> Result<crate::PersistenceStateSnapshot> {
         let persistence = self.agent_facility.persistence.lock().await.clone();
         let Some(persistence) = persistence else {
