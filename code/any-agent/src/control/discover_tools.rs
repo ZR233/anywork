@@ -168,7 +168,7 @@ impl pl_agent_tool::typed::TypedTool for DiscoverTools {
     const NAME: &'static str = NAME;
     const DESCRIPTION: &'static str = r#"Find authorized tools and their Lua invocation.
 
-Call this tool directly before run_code. Browse with {"op":"list","query":"skill"}, or load exact calls and input schemas with {"op":"details","ids":["exec","apply_patch"]}. Copy the returned call into run_code. Awaited tools return their results directly."#;
+Call this tool directly before run_code. Browse with {"op":"list","query":"skill"}, or load exact calls and input schemas with {"op":"details","ids":["exec","apply_patch"]}. Copy the returned call into run_code. For tools marked awaited, the call returns the result directly; do not prefix it with await (Lua has no await keyword)."#;
     type Args = DiscoveryInput;
     type Context = CallContext;
     type Output = ToolOutput;

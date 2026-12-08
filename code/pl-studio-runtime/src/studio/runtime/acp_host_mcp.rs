@@ -634,8 +634,8 @@ impl HostMcp {
             instructions.push_str(
                 "\nFor a necessary local question, call `anywork_request_user_input`. \
                  To request overall Plan approval, call `anywork_plan_transition`: set `targetState` to \
-                 `awaitingConfirmation` and send Markdown `content` and the current \
-                 `expectedRevision`. For an internal draft use targetState=drafting without requesting approval. Submit each interaction once, on its own. A pending \
+                 `awaitingConfirmation`, keep `force` false, and send Markdown `content` and the current \
+                 `expectedRevision`. For an internal draft use targetState=drafting without requesting approval; neither a draft nor a pending receipt is approval. A local answer does not replace required overall Plan approval. Submit each interaction once, on its own. A pending \
                  receipt means Studio is showing the card. End this turn and wait for Studio \
                  to notify this session when the user responds. On notification, read \
                  `anywork_interaction_status` with the interaction ID. If submission timed out \
