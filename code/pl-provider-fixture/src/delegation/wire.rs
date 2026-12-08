@@ -565,16 +565,16 @@ fn parse_report_status(status: &str) -> Result<TurnState> {
     }
 }
 
-fn parse_alert_lines(
-    lines: &[&str],
-) -> (
+type ParsedAlertLines = (
     Option<String>,
     Vec<MessageHeaderIdentity>,
     Vec<String>,
     Vec<String>,
     bool,
     Option<String>,
-) {
+);
+
+fn parse_alert_lines(lines: &[&str]) -> ParsedAlertLines {
     let mut reviewed_version = None;
     let mut messages = Vec::new();
     let mut running_tasks = Vec::new();
