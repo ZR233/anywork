@@ -560,7 +560,7 @@ impl SessionRuntime {
         drop(lease);
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn arm_parent_wake_gate_all(
         &self,
         parent_thread_id: &str,
