@@ -122,7 +122,7 @@ marker 的 CAS 更新与删除由同一个 Core owner 的邮箱顺序归并，�
 
 Native 父下的 ACP 子结果使用同一 marker 类型，以运行实例和完成序号形成稳定消息身份。ACP 父直接读取 Native 子 History 的 ParentReport 或 ACP 子唯一 `last_completed`，不创建 Native receiver。Native 子自身的报告保存责任保留，ACP 父没有 Native 收件箱确认义务。
 
-Native 主会话在首个子智能体创建后重新发现 `send_message` 与 `close_agent`；首个直接 Native 子智能体创建后还可发现 `evaluate_agent`。现役目录不再提供 `wait_agent`（仅时间线适配器保留 `builtin.wait_agent@1` 用于历史记录只读展示）。Native 父会话向直接 Native 或 ACP 子智能体创建或续跑发送任务前，由宿主在其原 `AgentHost` 上获取按子线程标识管理的 `WakeLease`，使父轮次在等待子成员完成期间自动挂起并在终态报告提交到收件箱后精确唤醒一次（无需轮询或阻塞工具调用），并在终态投递确认写入收件箱后立即释放租约（异常关闭或闲置回落同步释放；独立后台命令进程 `Process` 不持有 `WakeLease`）。宿主同时维护按父线程作用域隔离的内存态 `ParentWakeGate` 扩展点（默认 `Any` 策略，后续协调派发可启用双水位 `All` 屏障；收件箱事实始终立即入库，仅延后 `wake_messages_through` 推进并在失败、交互需求或用户输入到达时立即破栅唤醒）。ACP 父会话不再内嵌阻塞等待子智能体：通过 `anywork_run_code` 提交 `spawn_agent` / `send_message` 并获得创建或发送回执后，直接使用统一游标流 `anywork_wait`（默认 60 秒，上限 300 秒）同步观测来自 Native 或 ACP 直接子智能体的终态／交互事件与自身 Program 事件，按需再用 `list_agents` 与 `get_agent_detail` 检查状态；若发生游标失配或断代缺口，`anywork_wait` 返回结构化引导提示调用方结合目录查询与省略游标的 `anywork_wait` 恢复前沿。原有 Inbox 可靠投递和唤醒独立结算。
+Native 主会话在首个子智能体创建后重新发现 `send_message` 与 `close_agent`；活跃父成员存在直接 Native 子智能体时可发现 `evaluate_agent`。ACP 成员具备 Native 派发资格或已有直接 Native 子智能体时，Host MCP Program 目录在初次构建及目录重建时按当时成员与派发资格暴露 `evaluate_agent`，与 `close_agent` 一同用于评价直接 Native 子成员。现役目录不再提供 `wait_agent`（仅时间线适配器保留 `builtin.wait_agent@1` 用于历史记录只读展示）。Native 父会话向直接 Native 或 ACP 子智能体创建或续跑发送任务前，由宿主在其原 `AgentHost` 上获取按子线程标识管理的 `WakeLease`，使父轮次在等待子成员完成期间自动挂起并在终态报告提交到收件箱后精确唤醒一次（无需轮询或阻塞工具调用），并在终态投递确认写入收件箱后立即释放租约（异常关闭或闲置回落同步释放；独立后台命令进程 `Process` 不持有 `WakeLease`）。宿主同时维护按父线程作用域隔离的内存态 `ParentWakeGate` 扩展点（默认 `Any` 策略，后续协调派发可启用双水位 `All` 屏障；收件箱事实始终立即入库，仅延后 `wake_messages_through` 推进并在失败、交互需求或用户输入到达时立即破栅唤醒）。ACP 父会话不再内嵌阻塞等待子智能体：通过 `anywork_run_code` 提交 `spawn_agent` / `send_message` 并获得创建或发送回执后，直接使用统一游标流 `anywork_wait`（默认 60 秒，上限 300 秒）同步观测来自 Native 或 ACP 直接子智能体的终态／交互事件与自身 Program 事件，按需再用 `list_agents` 与 `get_agent_detail` 检查状态；若发生游标失配或断代缺口，`anywork_wait` 返回结构化引导提示调用方结合目录查询与省略游标的 `anywork_wait` 恢复前沿。原有 Inbox 可靠投递和唤醒独立结算。
 
 等待先读取固定 History cut，并在该 cut 上等待 change；不轮询数据库、不持有成员操作或协议接收锁。超时只计算一次截止时间，取消只结束观察，多观察者可读相同 canonical report。真实 cancelled/failed 报告可能属于被 send 中断的旧轮，不能推断最新消息成功；idle 不生成报告。
 
@@ -298,9 +298,9 @@ enum AgentWorktreeCleanup {
 
 ### 子智能体最终任务评价
 
-Native 主智能体在直接 Native 子智能体完成全部交付、审查与返修后，通过 `close_agent` 的 `evaluation` 对象提交最终评价并关闭。需要保留已验收成员时，`evaluate_agent` 接收 `{ target, evaluation }`，复用相同的评价写入。
+活跃直接父成员（无论 Native 或 ACP，不限是否根会话）在直接 Native 子智能体完成全部交付、验收与返修后，均可通过 `evaluate_agent` 接收 `{ target, evaluation }` 提交最终评价；具备关闭权限的父会话也可在 `close_agent` 中携带 `evaluation` 复用同一评价写入并关闭。
 
-当前评价实现依赖 Native 父线程，ACP 父即使管理 Native 子成员也不提交评价，使用 `skipEvaluation=true` 关闭。ACP 父不主持 Native 结构化 review／自动返修；需要独立验收时委派另一名具备相应权限的执行者，消费普通报告、版本与测试证据，不将其表述为结构化批准。后端差异提示须明确这些限制；共用工具声明中的 Native 目标条件不能被解释为已支持 ACP 父。跨后端评价能力的扩展不属于提示词复用。
+后端评价准入统一复用活跃准入检查并校验直接父子关系，不再叠加后端类型或根会话角色限制；评价目标仍限定为直接 Native 子成员，外部 ACP 子成员没有冻结的 Native 模型路由，无论父端是 Native 还是 ACP 均须使用 `skipEvaluation=true` 关闭。ACP 根仍不主持 Native 结构化 review／自动返修；需要独立验收时委派另一名具备相应权限的执行者，消费普通报告、版本与测试证据，不将其表述为结构化批准，后端差异提示须明确保留该边界。
 
 - **模型操作顺序**：主智能体从真实终态报告取得 `turnId`，通过 `evaluation.expectedTurnId` 提交，并核对评价收据。合并关闭在写入评价前暂停新的成员操作，评价校验失败时释放临时封印；评价成功后工作树清理失败时，结果仍保留评价收据。已持久化的关闭可以原样重试评价部分，返回已有修订；更改评价须使用仍可评价的成员。ACP 成员、间接后代或明确免评的关闭使用 `skipEvaluation`。
 - **前置状态与串行裁决**：评价目标必须处于最新 canonical 轮次终态，且无运行中任务、未消费输入、待决交互或权限请求；被评模型路由与预设身份从 Current 的冻结事实读取，不接受调用方传参指定。同一子智能体的评价写入、继续准入与显式关闭串行化：已显式关闭的子智能体拒绝新评价。评价只使用当前 owner 的终态与冻结身份；未驻留目标须先明确恢复，不从 Current 文件或 History 回查证明其当前资格。

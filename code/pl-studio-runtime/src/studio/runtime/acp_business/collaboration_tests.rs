@@ -271,6 +271,206 @@ fn save_profile(fixture: &Fixture) -> Result<()> {
     Ok(())
 }
 
+fn program_catalog_contains_evaluate(
+    registrations: &[any_agent::tool::opaque::Registration],
+) -> bool {
+    registrations
+        .iter()
+        .any(|registration| registration.tool_id() == "evaluate_agent")
+}
+
+fn program_catalog_evaluate_is_serial_program(
+    registrations: &[any_agent::tool::opaque::Registration],
+) -> bool {
+    registrations.iter().any(|registration| {
+        registration.tool_id() == "evaluate_agent"
+            && matches!(
+                registration.exposure(),
+                any_agent::tool::opaque::ToolExposure::Program { parallel: false }
+            )
+    })
+}
+
+#[tokio::test]
+async fn acp_program_catalog_evaluation_visibility_tracks_root_native_capability() -> Result<()> {
+    let fixture = Fixture::new("replay").await?;
+    let result = std::panic::AssertUnwindSafe(async {
+        save_profile(&fixture)?;
+        use pl_model::config::{AccountConfig, AccountId};
+        use pl_model::model::ModelDefinition;
+        let account_id = AccountId::new("catalog-native")?;
+        let current = fixture.runtime.config_runtime.read()?;
+        fixture
+            .runtime
+            .config_runtime
+            .update(current.revision, |config| {
+                let mut config = config.clone();
+                config.models.accounts.insert(
+                    account_id.clone(),
+                    AccountConfig::from_explicit_models(
+                        pl_model::protocol::providers::openai::compatible_endpoint(
+                            "Catalog Native",
+                            "http://127.0.0.1:9",
+                        ),
+                        vec![ModelDefinition::compatible("catalog-native-model")],
+                    ),
+                );
+                Ok(config)
+            })?;
+        fixture.runtime.save_user_agent_profile(
+            "save-native-child".into(),
+            None,
+            "native-child",
+            &crate::config::UserAgentProfile {
+                enabled: true,
+                display_name: "Native child".into(),
+                description: "Ordinary native task".into(),
+                when_to_use: "Native work".into(),
+                workspace_mode: crate::AgentWorkspaceMode::Directory,
+                binding: crate::AgentBinding::Native(crate::NativeAgentConfig {
+                    route: Some(crate::NewThreadModelRoute {
+                        account_id: account_id.to_string(),
+                        model_id: "catalog-native-model".into(),
+                        effort: None,
+                    }),
+                    system_instructions: Some("Execute Native work.".into()),
+                }),
+            },
+        )?;
+        let (owner, caller, host) = host(&fixture, false).await?;
+        let registrations =
+            crate::studio::runtime::acp_host_mcp::program_catalog(Arc::new(host.clone()), None)
+                .await?;
+        anyhow::ensure!(
+            program_catalog_contains_evaluate(&registrations),
+            "ACP root with an enabled Native Profile must publish evaluate_agent"
+        );
+        anyhow::ensure!(
+            program_catalog_evaluate_is_serial_program(&registrations),
+            "present evaluate_agent must use Program exposure with parallel=false"
+        );
+
+        let root_resources = owner
+            .resident_acp(caller.thread_id.as_str())?
+            .context("ACP root resources")?;
+        let root_host = host.clone();
+
+        let (identity, resources, _) =
+            spawn_child(&fixture, &owner, &caller, &root_host, false).await?;
+        let child_profiles = fixture.runtime.config_runtime.agent_profiles_snapshot()?;
+        let child_host =
+            owner.acp_agent_host(&identity, &resources, &child_profiles, host.delegation())?;
+        let registrations =
+            crate::studio::runtime::acp_host_mcp::program_catalog(Arc::new(child_host), None)
+                .await?;
+        anyhow::ensure!(
+            !program_catalog_contains_evaluate(&registrations),
+            "non-root ACP child without Native children must not publish evaluate_agent"
+        );
+        anyhow::ensure!(
+            !program_catalog_evaluate_is_serial_program(&registrations),
+            "absent evaluate_agent must not have Program exposure"
+        );
+        let input = crate::AgentEvaluationInput {
+            expected_turn_id: "not-used-for-rejected-non-root".into(),
+            expected_revision: 0,
+            task_category: crate::AgentTaskCategory::General,
+            outcome: crate::AgentEvaluationOutcome::NotRated,
+            quality: None,
+            instruction_following: None,
+            comment: "negative authorization case".into(),
+        };
+        anyhow::ensure!(
+            owner
+                .evaluate_agent(
+                    identity.thread_id.to_string(),
+                    crate::EvaluateAgentRequest {
+                        target: identity.thread_id.to_string(),
+                        evaluation: input.clone(),
+                    },
+                )
+                .await
+                .is_err(),
+            "non-root ACP child must not evaluate"
+        );
+        anyhow::ensure!(
+            owner
+                .evaluate_agent(
+                    caller.thread_id.to_string(),
+                    crate::EvaluateAgentRequest {
+                        target: identity.thread_id.to_string(),
+                        evaluation: input.clone(),
+                    },
+                )
+                .await
+                .is_err(),
+            "ACP root must not independently evaluate an ACP child"
+        );
+        let rejected = root_host
+            .close(
+                call(&root_host, &caller, "close-acp-with-evaluation"),
+                identity.agent_id.as_str(),
+                pl_tool::collaboration::thread::AgentCloseOptions {
+                    force: false,
+                    evaluation: pl_tool::collaboration::thread::CloseEvaluation::Record(
+                        input.clone(),
+                    ),
+                },
+            )
+            .await;
+        anyhow::ensure!(rejected.is_err(), "ACP child evaluation must be rejected");
+        let closed = root_host
+            .close(
+                call(&root_host, &caller, "close-acp-without-evaluation"),
+                identity.agent_id.as_str(),
+                pl_tool::collaboration::thread::AgentCloseOptions::skip_evaluation(false),
+            )
+            .await?;
+        anyhow::ensure!(closed.error.is_none(), "{closed:?}");
+
+        root_resources.cancel();
+        anyhow::ensure!(
+            owner
+                .evaluate_agent(
+                    caller.thread_id.to_string(),
+                    crate::EvaluateAgentRequest {
+                        target: identity.thread_id.to_string(),
+                        evaluation: input,
+                    },
+                )
+                .await
+                .is_err(),
+            "cancelled ACP root must not evaluate"
+        );
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    close_fixture(&fixture, result).await
+}
+
+#[tokio::test]
+async fn acp_root_without_native_profile_does_not_publish_evaluate_agent() -> Result<()> {
+    let fixture = Fixture::new("replay").await?;
+    let result = std::panic::AssertUnwindSafe(async {
+        save_profile(&fixture)?;
+        let (_, _, host) = host(&fixture, false).await?;
+        let registrations = crate::studio::runtime::acp_host_mcp::program_catalog(
+            Arc::new(host),
+            None,
+        )
+        .await?;
+        anyhow::ensure!(
+            !program_catalog_contains_evaluate(&registrations),
+            "ACP root without Native profiles or existing Native children must not publish evaluate_agent"
+        );
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    close_fixture(&fixture, result).await
+}
+
 async fn host(
     fixture: &Fixture,
     native: bool,
@@ -965,8 +1165,7 @@ Ok(())
 }
 
 #[tokio::test]
-async fn acp_root_reads_native_failed_report_from_child_history_and_closes_without_parent_ack()
--> Result<()> {
+async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Result<()> {
     use pl_model::config::{AccountConfig, AccountId};
     use pl_model::model::ModelDefinition;
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
@@ -980,7 +1179,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
             status: 400, code: "mixed_native_fixture_failure".into(),
             message: "deliberate isolated Native failure".into(),
         },
-    )]).await?);
+        )]).await?);
     let provider = provider.as_ref().unwrap();
     let account_id = AccountId::new("mixed-native-fixture")?;
     let current = fixture.runtime.config_runtime.read()?;
@@ -1006,11 +1205,12 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
             }),
         },
     )?;
+    change_delegation_defaults(&fixture)?;
     let (owner, caller, host) = host(&fixture, false).await?;
     let parent_resources = owner.resident_acp(caller.thread_id.as_str())?.context("ACP parent resources")?;
-    let parent_instance = parent_resources.instance;
+
     let result = host.spawn(call(&host, &caller, "spawn-native"), serde_json::from_value::<AgentSpawn>(
-        serde_json::json!({"profileId":"native-child","taskSummary":"Native failure evidence","message":"native-failure-task"})
+        serde_json::json!({"profileId":"native-child","taskSummary":"Native failure evidence","message":"native-failure-task","modelSelection":{"accountId":account_id,"modelId":"mixed-native-model"}})
     )?).await.context("ACP root spawn ordinary Native child")?;
     assert!(result.receipt.message_accepted, "{:?}", result.message_error);
     assert!(result.receipt.model.is_some());
@@ -1019,7 +1219,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     let identity = fixture.runtime.agent_facility.product_events
         .member_identity(&caller.session_id, &agent).context("Native child identity")?;
     assert_eq!(identity.parent_agent_id.as_ref(), Some(&caller.agent_id));
-    let (_, event, body) = acp_parent_report(&owner, &caller, None)
+    let (_report_cursor, event, body) = acp_parent_report(&owner, &caller, None)
         .await
         .context("ACP root anywork_wait reads Native child's source report")?;
     assert_eq!(body["childId"], identity.thread_id.as_str());
@@ -1084,6 +1284,262 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
         failed_turn_durable().await?,
         "the child's original failed Turn remains durable"
     );
+
+    let evaluation_input = crate::AgentEvaluationInput {
+        expected_turn_id: turn_id.to_owned(),
+        expected_revision: 0,
+        task_category: crate::AgentTaskCategory::Coding,
+        outcome: crate::AgentEvaluationOutcome::Failed,
+        quality: Some(2),
+        instruction_following: Some(4),
+        comment: "The failed result preserved the original failure evidence.".into(),
+    };
+    let request = |evaluation: &crate::AgentEvaluationInput| crate::EvaluateAgentRequest {
+        target: identity.thread_id.to_string(),
+        evaluation: evaluation.clone(),
+    };
+    let first_evaluation = owner
+        .evaluate_agent(caller.thread_id.to_string(), request(&evaluation_input))
+        .await
+        .context("ACP root writes the first direct Native evaluation")?;
+    assert_eq!(first_evaluation.write, crate::AgentEvaluationWrite::Created);
+    assert_eq!(first_evaluation.evaluation.revision, 1);
+    let replayed = owner
+        .evaluate_agent(caller.thread_id.to_string(), request(&evaluation_input))
+        .await?;
+    assert_eq!(replayed.write, crate::AgentEvaluationWrite::Unchanged);
+    assert_eq!(replayed.evaluation.revision, 1);
+    assert_eq!(child.snapshot().lifecycle, any_agent::thread::ThreadLifecycle::Open);
+    parent_resources.cancel();
+    let error = owner
+        .evaluate_agent(caller.thread_id.to_string(), request(&evaluation_input))
+        .await
+        .expect_err("cancelled ACP parent must not evaluate an open Native child");
+    assert!(format!("{error:#}").to_lowercase().contains("closed"), "unexpected admission error: {error:#}");
+    Ok(())
+}).catch_unwind().await;
+    let provider_cleanup = match provider {
+        Some(provider) => provider.shutdown().await.and_then(|report| report.verify()),
+        None => Ok(()),
+    };
+    let result = close_fixture(&fixture, result).await;
+    provider_cleanup?;
+    result
+}
+
+#[tokio::test]
+async fn acp_root_reads_native_failed_report_from_child_history_and_closes_without_parent_ack()
+-> Result<()> {
+    use pl_model::config::{AccountConfig, AccountId};
+    use pl_model::model::ModelDefinition;
+    use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
+
+    let fixture = Fixture::new("replay").await?;
+    let mut provider = None;
+    let result = std::panic::AssertUnwindSafe(async {
+    provider = Some(FixtureServer::start(vec![Step::prompt(
+        Protocol::Chat, "native-failure-task", 0,
+        Reply::HttpError {
+            status: 400, code: "mixed_native_fixture_failure".into(),
+            message: "deliberate isolated Native failure".into(),
+        },
+    ), Step::prompt(
+        Protocol::Chat, "native-evaluation-followup", 1,
+        Reply::Sse(vec![
+            serde_json::json!({"id":"followup-response","model":"mixed-native-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Follow-up completed."},"finish_reason":null}]}),
+            serde_json::json!({"id":"followup-response","model":"mixed-native-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16}}),
+        ]),
+    )]).await?);
+    let provider = provider.as_ref().unwrap();
+    let account_id = AccountId::new("mixed-native-fixture")?;
+    let current = fixture.runtime.config_runtime.read()?;
+    fixture.runtime.config_runtime.update(current.revision, |config| {
+        let mut config = config.clone();
+        config.models.accounts.insert(account_id.clone(), AccountConfig::from_explicit_models(
+            pl_model::protocol::providers::openai::compatible_endpoint("Mixed Native fixture", provider.base_url()),
+            vec![ModelDefinition::compatible("mixed-native-model")],
+        ));
+        Ok(config)
+    })?;
+    fixture.runtime.save_user_agent_profile(
+        "save-native-child".into(), None,
+        "native-child", &crate::config::UserAgentProfile {
+            enabled: true, display_name: "Native child".into(),
+            description: "Ordinary native task".into(), when_to_use: "Native report fixture".into(),
+            workspace_mode: crate::AgentWorkspaceMode::Directory,
+            binding: crate::AgentBinding::Native(crate::NativeAgentConfig {
+                route: Some(crate::NewThreadModelRoute {
+                    account_id: account_id.to_string(), model_id: "mixed-native-model".into(), effort: None,
+                }),
+                system_instructions: Some("Execute the ordinary task.".into()),
+            }),
+        },
+    )?;
+    change_delegation_defaults(&fixture)?;
+    let (owner, caller, host) = host(&fixture, false).await?;
+    let parent_resources = owner.resident_acp(caller.thread_id.as_str())?.context("ACP parent resources")?;
+    let parent_instance = parent_resources.instance;
+    let result = host.spawn(call(&host, &caller, "spawn-native"), serde_json::from_value::<AgentSpawn>(
+        serde_json::json!({"profileId":"native-child","taskSummary":"Native failure evidence","message":"native-failure-task","modelSelection":{"accountId":account_id,"modelId":"mixed-native-model"}})
+    )?).await.context("ACP root spawn ordinary Native child")?;
+    assert!(result.receipt.message_accepted, "{:?}", result.message_error);
+    assert!(result.receipt.model.is_some());
+    assert!(result.receipt.message_sequence.is_some());
+    let agent = crate::AgentId::new(result.receipt.agent_id)?;
+    let identity = fixture.runtime.agent_facility.product_events
+        .member_identity(&caller.session_id, &agent).context("Native child identity")?;
+    assert_eq!(identity.parent_agent_id.as_ref(), Some(&caller.agent_id));
+    let (report_cursor, event, body) = acp_parent_report(&owner, &caller, None)
+        .await
+        .context("ACP root anywork_wait reads Native child's source report")?;
+    assert_eq!(body["childId"], identity.thread_id.as_str());
+    assert_eq!(body["turn"]["state"]["kind"], "failed");
+    assert!(body["review"].is_null(), "ordinary child must not create structured review");
+    let turn_id = body["turnId"].as_str().context("original terminal turn identity")?;
+    let reader = fixture
+        .runtime
+        .open_history_reader(
+            identity.thread_id.as_str(),
+            crate::history::HISTORY_PROTOCOL_VERSION,
+        )
+        .await?;
+    let terminal_sequence = body["commitSequence"]
+        .as_u64()
+        .context("durable terminal sequence")?;
+    assert_eq!(body["commitSequence"], terminal_sequence);
+    assert_eq!(event["messageId"], crate::studio::agent_close::terminal_report_id(identity.thread_id.as_str(), terminal_sequence));
+    assert_eq!(event["sourceId"], format!("studio.child:{}", identity.thread_id));
+    let child = owner.observed_thread(identity.thread_id.as_str()).context("Native child owner")?;
+    assert!(child.snapshot().execution.is_none());
+    let failed_turn_durable = || {
+        let reader = &reader;
+        async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let turn_page = reader
+                    .events_page(
+                        crate::history::HistoryEventsQuery::Turn {
+                            turn_id: turn_id.to_owned(),
+                        },
+                        None,
+                        None,
+                        crate::history::HistoryDemand {
+                            max_rows: 16,
+                            max_bytes: 1024 * 1024,
+                        },
+                    )
+                    .await?;
+                if turn_page.entries.iter().any(|entry| {
+                    entry.row_scope == Some(crate::history::HistoryBusinessRowScope::Turn)
+                        && matches!(
+                            crate::history::event::decode_business_head_from_record(entry),
+                            Ok(crate::history::HistoryBusinessRowHead::Turn(
+                                crate::history::HistoryTurnHead {
+                                    state: crate::history::HistoryTurnState::Failed,
+                                    ..
+                                }
+                            ))
+                        )
+                }) {
+                    return Ok::<bool, anyhow::Error>(true);
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Ok(false);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    assert!(
+        failed_turn_durable().await?,
+        "the child's original failed Turn remains durable"
+    );
+
+    let mut evaluation_input = crate::AgentEvaluationInput {
+        expected_turn_id: turn_id.to_owned(),
+        expected_revision: 0,
+        task_category: crate::AgentTaskCategory::Coding,
+        outcome: crate::AgentEvaluationOutcome::Failed,
+        quality: Some(2),
+        instruction_following: Some(4),
+        comment: "The failed result preserved the original failure evidence.".into(),
+    };
+    let request = |evaluation: &crate::AgentEvaluationInput| crate::EvaluateAgentRequest {
+        target: identity.thread_id.to_string(),
+        evaluation: evaluation.clone(),
+    };
+    let first_evaluation = owner
+        .evaluate_agent(caller.thread_id.to_string(), request(&evaluation_input))
+        .await
+        .context("ACP root writes the first direct Native evaluation")?;
+    assert_eq!(first_evaluation.write, crate::AgentEvaluationWrite::Created);
+    assert_eq!(first_evaluation.evaluation.revision, 1);
+    let replayed = owner
+        .evaluate_agent(caller.thread_id.to_string(), request(&evaluation_input))
+        .await?;
+    assert_eq!(replayed.write, crate::AgentEvaluationWrite::Unchanged);
+    assert_eq!(replayed.evaluation.revision, 1);
+    host.send(
+        call(&host, &caller, "native-evaluation-followup"),
+        AgentMessage {
+            id: "native-evaluation-followup".into(),
+            target: agent.to_string(),
+            message: "native-evaluation-followup".into(),
+        },
+    )
+    .await
+    .context("ACP root sends follow-up work to the Native child")?;
+    let (_, _, followup_report) = acp_parent_report(
+        &owner,
+        &caller,
+        Some(report_cursor),
+    )
+    .await
+    .context("ACP root receives the new Native terminal report")?;
+    let followup_turn = followup_report["turnId"]
+        .as_str()
+        .context("follow-up terminal turn id")?;
+    anyhow::ensure!(followup_turn != turn_id, "follow-up must produce a new final Turn");
+    evaluation_input.expected_turn_id = followup_turn.to_owned();
+    evaluation_input.expected_revision = 1;
+    evaluation_input.comment = "The terminal failure was reviewed after follow-up.".into();
+    let updated = owner
+        .evaluate_agent(caller.thread_id.to_string(), request(&evaluation_input))
+        .await?;
+    assert_eq!(updated.write, crate::AgentEvaluationWrite::Updated);
+    assert_eq!(updated.evaluation.revision, 2);
+    assert_eq!(updated.evaluation.parent_agent_id, caller.thread_id.to_string());
+    assert_eq!(updated.evaluation.profile_id, "native-child");
+    let details = host
+        .get_delegation_models(
+            call(&host, &caller, "evaluation-model-details"),
+            crate::GetDelegationModelsRequest {
+                models: vec![crate::GetDelegationModelRequest {
+                    account_id: updated.evaluation.model.account_id.to_string(),
+                    model_id: updated.evaluation.model.model_id.clone(),
+                }],
+            },
+        )
+        .await?;
+    let [crate::DelegationModelResult::Found { detail, .. }] = details.results.as_slice() else {
+        anyhow::bail!("expected frozen Native model details: {:?}", details.results);
+    };
+    let [projected] = detail.recent_evaluations.as_slice() else {
+        anyhow::bail!("expected one projected evaluation: {:?}", detail.recent_evaluations);
+    };
+    assert_eq!(projected, &updated.evaluation);
+    assert_eq!(projected.parent_agent_id, caller.thread_id.to_string());
+    assert_eq!(projected.profile_id, "native-child");
+    let child_snapshot = child.snapshot();
+    let (frozen_profile, _) = crate::studio::model_route::saved_profile(&child_snapshot)?
+        .context("frozen child Profile")?;
+    let frozen_delegation = crate::studio::delegation::saved(&child_snapshot)?
+        .context("frozen child delegation")?;
+    assert_eq!(projected.profile_id, frozen_profile.profile_id);
+    assert_eq!(projected.model, crate::studio::delegation::profile_model(&frozen_profile));
+    assert_eq!(projected.mode, frozen_delegation.mode);
+    assert_eq!(projected.preference, frozen_delegation.preference);
+
     let protocol = fixture.runtime.agent_facility.product_events
         .thread_snapshot(identity.thread_id.as_str())?.context("Native child projection")?;
     assert_eq!(
@@ -1092,10 +1548,26 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     );
     assert!(owner.observed_thread(caller.thread_id.as_str()).is_none());
     assert_eq!(owner.resident_acp(caller.thread_id.as_str())?.unwrap().instance, parent_instance);
-    assert_eq!(provider.live_status().accepted, 1);
+    assert_eq!(provider.live_status().accepted, 2);
     assert_eq!(provider.live_status().rejected, 0);
-    let closed = host.close(call(&host, &caller, "close-native"), agent.as_str(), pl_tool::collaboration::thread::AgentCloseOptions::skip_evaluation(false)).await?;
+    evaluation_input.expected_revision = 2;
+    let closed = host.close(
+        call(&host, &caller, "close-native-with-evaluation"),
+        agent.as_str(),
+        pl_tool::collaboration::thread::AgentCloseOptions {
+            force: false,
+            evaluation: pl_tool::collaboration::thread::CloseEvaluation::Record(
+                evaluation_input.clone(),
+            ),
+        },
+    ).await?;
     assert!(closed.error.is_none(), "{closed:?}");
+    let close_evaluation = closed
+        .evaluation
+        .as_ref()
+        .context("close_agent must return the committed evaluation receipt")?;
+    assert_eq!(close_evaluation.write, crate::AgentEvaluationWrite::Unchanged);
+    assert_eq!(close_evaluation.evaluation.revision, 2);
     assert!(closed.agents[0].execution_closed);
     assert!(closed.agents[0].worktree_cleanup.is_terminal());
     let record = fixture.runtime.store.read_thread(identity.thread_id.as_str()).await?.context("Native child record")?;
@@ -1105,11 +1577,50 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     assert_eq!(current.state.lifecycle, any_agent::thread::ThreadLifecycle::Closed);
     let close_record = fixture.runtime.store.agent_close(identity.thread_id.as_str()).await?.context("durable permanent close")?;
     assert!(close_record.execution_closed && close_record.worktree_cleanup.is_terminal());
+    let persisted = host
+        .get_delegation_models(
+            call(&host, &caller, "read-closed-child-evaluation"),
+            crate::GetDelegationModelsRequest {
+                models: vec![crate::GetDelegationModelRequest {
+                    account_id: updated.evaluation.model.account_id.to_string(),
+                    model_id: updated.evaluation.model.model_id.clone(),
+                }],
+            },
+        )
+        .await?;
+    let [crate::DelegationModelResult::Found { detail, .. }] = persisted.results.as_slice() else {
+        anyhow::bail!("closed evaluation remains queryable: {:?}", persisted.results);
+    };
+    assert_eq!(detail.recent_evaluations[0].revision, 2);
+    // Model the recovered directory snapshot after Native dispatch is disabled:
+    // the active root host's frozen Profile cannot be rewritten in place.
+    let mut refreshed_root = host.clone();
+    refreshed_root
+        .catalog
+        .profiles
+        .retain(|profile| profile.definition.definition_id != "native-child");
+    let registrations = crate::studio::runtime::acp_host_mcp::program_catalog(
+        Arc::new(refreshed_root),
+        None,
+    )
+    .await?;
+    anyhow::ensure!(
+        program_catalog_contains_evaluate(&registrations),
+        "restored direct Native child keeps evaluate_agent visible after dispatch is disabled"
+    );
     assert!(owner.observed_thread(caller.thread_id.as_str()).is_none());
     assert_eq!(owner.resident_acp(caller.thread_id.as_str())?.unwrap().instance, parent_instance);
     assert!(host.send(call(&host, &caller, "closed-native-send"), AgentMessage {
         id: "after-close".into(), target: agent.to_string(), message: "must not run".into(),
     }).await.is_err());
+    parent_resources.cancel();
+    anyhow::ensure!(
+        owner
+            .evaluate_agent(caller.thread_id.to_string(), request(&evaluation_input))
+            .await
+            .is_err(),
+        "cancelled ACP root must not evaluate"
+    );
     // The ACP root is not a Native session entry. Once its Native child is fully
     // closed, release the shared connection explicitly and prove the owner has no
     // descendant obligation left before fixture-wide runtime shutdown.
