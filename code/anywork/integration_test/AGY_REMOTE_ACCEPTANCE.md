@@ -126,10 +126,12 @@ GDK_BACKEND=x11 xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24"
 可执行文件，验证该实例的进程退出后再按发送可恢复。报告分别记录真实会话身份、
 发送结果、故障注入覆盖情况和待核对的退出证据。
 
-本机统计验收可启用 `ANYWORK_AGY_STATISTICS_ONLY=1` 与
-`ANYWORK_AGY_REQUIRE_MEASUREMENT=1`，只执行一轮真实请求。若已经独立核对同一配置所报告的模型标识，
-可用 `ANYWORK_AGY_EXPECT_REPORTED_MODEL` 指定预期值，额外检查实际报告字段和设置历史行。
-该变量只用于断言，不能设置模型，也不以配置选项代替实测字段。
+本机设置 `ANYWORK_AGY_STATISTICS_ONLY=1` 可只执行一轮真实请求。受管服务使用
+`ANYWORK_AGY_MANAGED=1` 和隔离目录中的已验证安装，验收要求底栏显示实测速度，且与设置中的
+AGY 日志记录一致，调用次数须大于零。CLI 模式可设置 `ANYWORK_AGY_REQUIRE_MEASUREMENT=1`
+启用同样的实测要求。若已经独立核对同一配置所报告的模型标识，可用
+`ANYWORK_AGY_EXPECT_REPORTED_MODEL` 指定预期值，额外检查实际报告字段和设置历史行。
+该变量只用于断言，模型仍由 ACP 会话配置决定。
 
 ## 独立证据与失败收束
 

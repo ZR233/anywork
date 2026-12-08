@@ -86,7 +86,10 @@ impl GlobalStatisticsProjection {
         }
     }
 
-    pub(crate) fn subscribe_statistics(&self) -> StatisticsFeed {
+    pub(crate) async fn subscribe_statistics(&self) -> StatisticsFeed {
+        // A one-shot consumer only reads the baseline. Adopt committed changes
+        // before opening the feed, even if the periodic observer has not ticked.
+        self.publish_projection().await;
         self.statistics.subscribe()
     }
 
@@ -716,7 +719,7 @@ mod tests {
         let initial = owner.commit_projection(projection(), (false, false)).await;
         let initial = initial.expect("first projection must publish");
         owner.publish_changes(Some(initial.clone()));
-        let feed = owner.subscribe_statistics();
+        let feed = owner.subscribe_statistics().await;
         let first = feed.next().await?.expect("first publication");
         let scope = feed.open_scope(&first.owner_epoch, &first.feed_id, first.delivery_sequence)?;
         feed.acknowledge(first.delivery_sequence)?;

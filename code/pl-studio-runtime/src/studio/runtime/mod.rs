@@ -321,9 +321,9 @@ struct ProjectActivation {
 }
 
 impl StudioRuntime {
-    /// Opens a native latest-value statistics feed from this runtime's existing statistics owner.
-    pub fn open_statistics_feed(&self) -> pl_studio_statistics::StatisticsFeed {
-        self.statistics.subscribe_global()
+    /// Refreshes committed performance materials and opens the native statistics feed.
+    pub async fn open_statistics_feed(&self) -> pl_studio_statistics::StatisticsFeed {
+        self.statistics.subscribe_global().await
     }
 
     pub async fn retry_persistence(&self) -> Result<crate::PersistenceStateSnapshot> {
