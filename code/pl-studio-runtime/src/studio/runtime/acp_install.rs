@@ -4,11 +4,13 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+pub(crate) use pl_acp_install::source;
 pub(crate) use pl_acp_install::{
     PrepareFailure, SUPPORTED_VERSION_RANGE, VerifiedInstall, automatic_install_availability,
 };
-#[cfg(test)]
-pub(crate) use pl_acp_install::{archive, paths, prepare, source};
+#[cfg(all(test, any(target_os = "linux", windows)))]
+pub(crate) use pl_acp_install::{archive, paths, prepare};
 
 struct StudioAcpInstallHost {
     store: crate::studio::StudioStore,

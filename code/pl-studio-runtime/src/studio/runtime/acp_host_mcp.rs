@@ -607,7 +607,7 @@ impl HostMcp {
         |_| false
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn program_owner(&self) -> Option<&any_agent::thread::AgentHost> {
         self.program.owner.as_ref()
     }
@@ -674,7 +674,7 @@ impl HostMcp {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     async fn close_program(&self, purpose: crate::thread_assembler::ClosePurpose) -> Result<()> {
         self.program.close(purpose).await?;
         if let Some(history) = &self.program.history {
@@ -693,7 +693,7 @@ impl HostMcp {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     async fn close_tools(&self) -> Result<()> {
         Self::close_attached_tools(&self.tools).await
     }
@@ -717,7 +717,7 @@ impl HostMcp {
         u32::try_from(self.tools.len()).unwrap_or(u32::MAX)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) async fn close(&mut self) -> Result<()> {
         self.request_shutdown();
         self.transport
