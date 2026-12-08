@@ -70,7 +70,6 @@ impl StudioRuntime {
         let acp_accounts = super::super::acp_accounts::AcpAccountRuntime::new(
             store.clone(),
             config_runtime.clone(),
-            directory_state.clone(),
             local_executor.clone(),
             host_mcp_source.clone(),
         );

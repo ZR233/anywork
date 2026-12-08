@@ -20,7 +20,7 @@ use super::registry::{
     AcceptedAction, AcceptedIntent, AcpAccountInner, ConnectionIdentity, Operation,
 };
 use crate::config::{AcpDefinitionsSnapshot, ConfigRuntime, SettingsCommitObserver};
-use crate::studio::{StudioDirectoryState, StudioStore};
+use crate::studio::StudioStore;
 use pl_remote_helper::Executor;
 
 /// 认证 owner 本体；`Clone` 只克隆共享句柄，不复制事实。
@@ -39,14 +39,11 @@ impl AcpAccountRuntime {
     pub(crate) fn new(
         store: StudioStore,
         config: ConfigRuntime,
-        events: StudioDirectoryState,
         source: Executor,
         mcp_source: crate::host_mcp_assets::HostMcpSource,
     ) -> Self {
         Self {
-            inner: Arc::new(AcpAccountInner::new(
-                store, config, events, source, mcp_source,
-            )),
+            inner: Arc::new(AcpAccountInner::new(store, config, source, mcp_source)),
         }
     }
 
