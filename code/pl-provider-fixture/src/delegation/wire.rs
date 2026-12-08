@@ -565,14 +565,16 @@ fn parse_report_status(status: &str) -> Result<TurnState> {
     }
 }
 
-fn parse_alert_lines(lines: &[&str]) -> (
-    Option<String>,
-    Vec<MessageHeaderIdentity>,
-    Vec<String>,
-    Vec<String>,
-    bool,
-    Option<String>,
-) {
+struct ParsedAlertLines {
+    reviewed_version: Option<String>,
+    messages: Vec<MessageHeaderIdentity>,
+    running_tasks: Vec<String>,
+    pending_interactions: Vec<String>,
+    has_pending_permissions: bool,
+    last_tool: Option<String>,
+}
+
+fn parse_alert_lines(lines: &[&str]) -> ParsedAlertLines {
     let mut reviewed_version = None;
     let mut messages = Vec::new();
     let mut running_tasks = Vec::new();
@@ -618,14 +620,14 @@ fn parse_alert_lines(lines: &[&str]) -> (
             last_tool = Some(value.to_owned());
         }
     }
-    (
+    ParsedAlertLines {
         reviewed_version,
         messages,
         running_tasks,
         pending_interactions,
         has_pending_permissions,
         last_tool,
-    )
+    }
 }
 
 fn parse_report_context(ordinal: usize, raw: String) -> Result<Report> {
@@ -636,14 +638,14 @@ fn parse_report_context(ordinal: usize, raw: String) -> Result<Report> {
     let mut header_lines = header_block.lines();
     let first = header_lines.next().context("report header missing")?;
     let rest_lines: Vec<&str> = header_lines.collect();
-    let (
+    let ParsedAlertLines {
         reviewed_version,
-        messages_header,
+        messages: messages_header,
         running_tasks,
         pending_interactions,
         has_pending_permissions,
         last_tool,
-    ) = parse_alert_lines(&rest_lines);
+    } = parse_alert_lines(&rest_lines);
 
     if let Some(rest) = first.strip_prefix("[child_report] ") {
         let (meta_part, status_raw) = rest

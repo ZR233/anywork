@@ -1570,8 +1570,13 @@ impl SessionRuntime {
         &self,
         id: &str,
         thread: &any_agent::thread::AgentHost,
-    ) -> Result<(crate::AgentThreadIdentity, Arc<crate::session::NativeResources>), ThreadAssemblyError>
-    {
+    ) -> Result<
+        (
+            crate::AgentThreadIdentity,
+            Arc<crate::session::NativeResources>,
+        ),
+        ThreadAssemblyError,
+    > {
         let state = self.0.state();
         let entry = state
             .members

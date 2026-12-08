@@ -326,11 +326,8 @@ fn normal(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
         "normal review lost its original target delivery or typed conclusion",
     )?;
     let repaired = processed(flow, &executor, &initial)?;
-    let repaired_fact = flow.parent_report_fact(
-        "rf-repaired-fact",
-        &executor.agent_id,
-        &repaired.turn_id,
-    )?;
+    let repaired_fact =
+        flow.parent_report_fact("rf-repaired-fact", &executor.agent_id, &repaired.turn_id)?;
     let arrival: review_child::Arrival = decode(&repaired.message)?;
     let version = review
         .reviewed_version
@@ -447,9 +444,12 @@ fn normal(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
 }
 
 fn processed(flow: &Flow<'_>, child: &Spawn, initial: &Report) -> Progress<Report> {
-    if let Some(report) = flow.request.reports()?.into_iter().find(|report| {
-        report.child_id == child.agent_id && report.ordinal > initial.ordinal
-    }) {
+    if let Some(report) = flow
+        .request
+        .reports()?
+        .into_iter()
+        .find(|report| report.child_id == child.agent_id && report.ordinal > initial.ordinal)
+    {
         report.completed()?;
         require(
             report.turn_id != initial.turn_id && report.review.is_none(),
@@ -480,8 +480,11 @@ fn no_wake(flow: &Flow<'_>, environment: &Environment, case: &str) -> Progress<D
         &initial.turn_id,
     )?;
     let report = review_report(flow, "rf-review", &reviewer, &executor)?;
-    let review_fact =
-        flow.parent_report_fact("rf-no-wake-review-fact", &reviewer.agent_id, &report.turn_id)?;
+    let review_fact = flow.parent_report_fact(
+        "rf-no-wake-review-fact",
+        &reviewer.agent_id,
+        &report.turn_id,
+    )?;
     let review = review_fact
         .review
         .as_ref()

@@ -289,16 +289,15 @@ impl StudioSessionOwner {
                     }
                 };
                 let max_chars = input.max_chars_per_item.unwrap_or(default_chars);
-                let work_after = item.work_after.map(|(after_seq, before_seq, count)| {
-                    AgentSessionWorkRange {
-                        after_seq,
-                        before_seq,
-                        count,
-                    }
-                });
-                projected.push(
-                    project_entry(&resources, &item.record, work_after, max_chars).await,
-                );
+                let work_after =
+                    item.work_after
+                        .map(|(after_seq, before_seq, count)| AgentSessionWorkRange {
+                            after_seq,
+                            before_seq,
+                            count,
+                        });
+                projected
+                    .push(project_entry(&resources, &item.record, work_after, max_chars).await);
             }
 
             let order = match input.order {
@@ -359,30 +358,31 @@ impl StudioSessionOwner {
             }
 
             let has_more = window.has_more || truncated_by_budget;
-            let next_cursor = if has_more {
-                let anchor = items
-                    .last()
-                    .context("session continuation has no anchor")?
-                    .seq;
-                Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
-                    serde_json::to_vec(&Cursor {
-                        version: 5,
-                        database_id,
-                        target: resolved_thread,
-                        through: window.through,
-                        order: input.order,
-                        include_work: effective_include_work,
-                        include_hidden: input.include_hidden,
-                        turn_id: input.turn_id,
-                        call_id: input.call_id,
-                        after_seq: input.after_seq,
-                        before_seq: input.before_seq,
-                        anchor,
-                    })?,
-                ))
-            } else {
-                None
-            };
+            let next_cursor =
+                if has_more {
+                    let anchor = items
+                        .last()
+                        .context("session continuation has no anchor")?
+                        .seq;
+                    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                        serde_json::to_vec(&Cursor {
+                            version: 5,
+                            database_id,
+                            target: resolved_thread,
+                            through: window.through,
+                            order: input.order,
+                            include_work: effective_include_work,
+                            include_hidden: input.include_hidden,
+                            turn_id: input.turn_id,
+                            call_id: input.call_id,
+                            after_seq: input.after_seq,
+                            before_seq: input.before_seq,
+                            anchor,
+                        })?,
+                    ))
+                } else {
+                    None
+                };
 
             Ok(SessionQueryResult::Page(AgentSessionPage {
                 agent_id,
@@ -423,10 +423,8 @@ fn parse_resource_ref(value: &Value) -> Option<ResourceReference> {
 }
 
 fn push_value_slot(slots: &mut Vec<BodySlot>, key: &str, value: &Value) {
-    if matches!(
-        key,
-        "receiptRef" | "bodies" | "contentCatalog" | "dataRef"
-    ) || slots.iter().any(|slot| slot.key == key)
+    if matches!(key, "receiptRef" | "bodies" | "contentCatalog" | "dataRef")
+        || slots.iter().any(|slot| slot.key == key)
     {
         return;
     }
@@ -715,17 +713,16 @@ async fn project_entry(
                 }
             };
 
-            let is_primary_text_event = matches!(
-                envelope.item_type.as_str(),
-                "text" | "thinking" | "plan"
-            ) || matches!(
-                record.kind,
-                HistoryEventKind::InputAccepted
-                    | HistoryEventKind::TextCompleted
-                    | HistoryEventKind::ReasoningCompleted
-                    | HistoryEventKind::PlanResolved
-                    | HistoryEventKind::InboxMessageReceived
-            );
+            let is_primary_text_event =
+                matches!(envelope.item_type.as_str(), "text" | "thinking" | "plan")
+                    || matches!(
+                        record.kind,
+                        HistoryEventKind::InputAccepted
+                            | HistoryEventKind::TextCompleted
+                            | HistoryEventKind::ReasoningCompleted
+                            | HistoryEventKind::PlanResolved
+                            | HistoryEventKind::InboxMessageReceived
+                    );
 
             if is_primary_text_event && !slots.is_empty() {
                 let primary_key = if slots.iter().any(|slot| slot.key == "text") {
@@ -840,9 +837,7 @@ async fn project_entry(
 }
 
 /// 由 catalog 目录摘要构造只读 snapshot：仅承载 durable lifecycle，不含 Turn/Task 明细。
-pub(crate) fn directory_snapshot(
-    status: crate::ThreadStatus,
-) -> any_agent::thread::ThreadSnapshot {
+pub(crate) fn directory_snapshot(status: crate::ThreadStatus) -> any_agent::thread::ThreadSnapshot {
     use crate::ThreadStatus;
     use any_agent::thread::{ThreadLifecycle, ThreadSnapshot};
     ThreadSnapshot {
