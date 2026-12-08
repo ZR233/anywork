@@ -6,7 +6,7 @@ use crate::api::studio::types::{
     BridgeChildInteractionsState, BridgeLspStateSnapshot, BridgeMcpCatalogSnapshot, BridgeMcpScope,
     BridgeModelCatalogStateSnapshot, BridgePersistenceQueueStateSnapshot,
     BridgePersistenceStateSnapshot, BridgeProjectDirectoryState, BridgeRecoveryStateSnapshot,
-    BridgeSessionAgentsState, BridgeSessionCostsState, BridgeSettingsConfigStateSnapshot,
+    BridgeSessionAgentsState, BridgeSessionCostsSnapshot, BridgeSettingsConfigStateSnapshot,
     BridgeSkillsStateSnapshot, BridgeThreadLspStateSnapshot, BridgeThreadMcpStateSnapshot,
     BridgeThreadModeCatalogSnapshot, BridgeUpdaterStateSnapshot,
 };
@@ -17,32 +17,17 @@ pub enum BridgeObservationRequest {
     RecoveryState,
     ProjectDirectory,
     AgentDirectory,
-    SessionAgents {
-        session_id: String,
-    },
+    SessionAgents { session_id: String },
     SettingsConfig,
     ModelCatalog,
-    McpCatalog {
-        scope: BridgeMcpScope,
-    },
-    ThreadMcp {
-        thread_id: String,
-    },
-    ThreadLsp {
-        thread_id: String,
-    },
+    McpCatalog { scope: BridgeMcpScope },
+    ThreadMcp { thread_id: String },
+    ThreadLsp { thread_id: String },
     Lsp,
-    Skills {
-        workspace_id: String,
-    },
+    Skills { workspace_id: String },
     ThreadModeCatalog,
-    /// The historical `root_thread_id` field carries the SessionId.
-    SessionCosts {
-        root_thread_id: String,
-    },
-    ChildInteractions {
-        host_thread_id: String,
-    },
+    SessionCosts { session_id: String },
+    ChildInteractions { host_thread_id: String },
     Updater,
     Persistence,
     PersistenceQueue,
@@ -65,7 +50,7 @@ pub enum BridgeObservationValue {
     Lsp(BridgeLspStateSnapshot),
     Skills(BridgeSkillsStateSnapshot),
     ThreadModeCatalog(BridgeThreadModeCatalogSnapshot),
-    SessionCosts(Box<BridgeSessionCostsState>),
+    SessionCosts(Box<BridgeSessionCostsSnapshot>),
     ChildInteractions(Box<BridgeChildInteractionsState>),
     Updater(BridgeUpdaterStateSnapshot),
     Persistence(BridgePersistenceStateSnapshot),
@@ -89,13 +74,11 @@ pub enum BridgeObservationFrame {
         stamp: BridgeObservationStamp,
         value: Box<BridgeObservationValue>,
     },
-    Lagged {
-        missed: u64,
-    },
-    ResyncRequired,
-    /// Permanent domain deletion. The owner may not have delivered a stamp.
+    /// Permanent domain deletion. Some owners do not publish a deletion revision.
     Deleted {
-        stamp: Option<BridgeObservationStamp>,
+        resource_key: String,
+        owner_epoch: String,
+        revision: Option<u64>,
     },
     /// Transport ended, distinct from a domain deletion or a typed error.
     Closed,

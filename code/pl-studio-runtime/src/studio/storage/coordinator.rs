@@ -1,5 +1,7 @@
 //! Process-wide observation and retry coordination for per-Thread persistence sinks.
 
+pub(in crate::studio) mod projection;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},

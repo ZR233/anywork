@@ -162,7 +162,7 @@ async fn scoped_observations_reject_blank_keys() -> Result<()> {
                 },
             },
             BridgeObservationRequest::SessionCosts {
-                root_thread_id: " \t".into(),
+                session_id: " \t".into(),
             },
         ] {
             let invalid = factory.open_observation(request).await;
@@ -229,6 +229,98 @@ async fn recovery_reads_retry_updates_and_close_joins_a_pending_next() -> Result
     })
     .await
     .context("RecoveryState scenario exceeded its test budget")
+    .and_then(|result| result);
+    env.finish(result).await
+}
+
+#[test]
+fn session_costs_observation_keeps_root_identity_and_ledger_revision_separate() -> Result<()> {
+    use pl_studio_runtime::{SessionCostsFrame, SessionCostsSnapshot, SessionId};
+
+    let frame = super::source::session_costs_frame(SessionCostsFrame::Snapshot {
+        owner_epoch: "owner".into(),
+        revision: 7,
+        value: Box::new(SessionCostsSnapshot {
+            session_id: SessionId::new("session")?,
+            root_agent_id: "agent".into(),
+            root_thread_id: "thread".into(),
+            archived: true,
+            ledger_revision: u64::MAX,
+            statistics_pending: true,
+            global_writer_statistics_gap: true,
+            cost: None,
+        }),
+    });
+    let Frame::Snapshot { stamp, value } = frame else {
+        anyhow::bail!("expected SessionCosts snapshot");
+    };
+    assert_eq!(stamp.revision, 7);
+    let Value::SessionCosts(value) = *value else {
+        anyhow::bail!("expected SessionCosts value");
+    };
+    assert_eq!(
+        *value,
+        crate::api::studio::types::BridgeSessionCostsSnapshot {
+            session_id: "session".into(),
+            root_agent_id: "agent".into(),
+            root_thread_id: "thread".into(),
+            archived: true,
+            ledger_revision: u64::MAX,
+            statistics_pending: true,
+            global_writer_statistics_gap: true,
+            cost: None,
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_costs_observation_distinguishes_unknown_from_deleted() -> Result<()> {
+    let env = Environment::new().await?;
+    let result = timeout(Duration::from_secs(10), async {
+        let scope = ScopeOwner::new("bridge", tokio::runtime::Handle::current());
+        let factory = BridgeObservationFactory::new(env.runtime.clone(), scope.handle());
+        let unknown = factory
+            .open_observation(BridgeObservationRequest::SessionCosts {
+                session_id: "unknown-session".into(),
+            })
+            .await?;
+        ensure!(unknown.next().await.unwrap_err().code == BridgeErrorCode::NotFound);
+        unknown.close().await?;
+
+        let meta = env.runtime.observe_thread(env.thread_id.clone())?;
+        let row = meta
+            .next()
+            .await?
+            .and_then(|frame| frame.row)
+            .context("root agent")?;
+        meta.close().await?;
+        let handle = factory
+            .open_observation(BridgeObservationRequest::SessionCosts {
+                session_id: row.session_id.clone(),
+            })
+            .await?;
+        ensure!(matches!(handle.next().await?, Frame::Snapshot { .. }));
+        env.runtime
+            .delete_thread("delete-observed-session".into(), env.thread_id.clone())
+            .await?
+            .context("deleted root")?;
+        assert_eq!(
+            handle.next().await?,
+            Frame::Deleted {
+                resource_key: serde_json::json!(["studio.session_costs.v1", row.session_id])
+                    .to_string(),
+                owner_epoch: env.runtime.owner_epoch().to_owned(),
+                revision: None,
+            }
+        );
+        ensure!(matches!(handle.next().await?, Frame::Closed));
+        handle.close().await?;
+        ensure!(scope.wait_closed().await.is_clean());
+        Ok(())
+    })
+    .await
+    .context("SessionCosts scenario exceeded its test budget")
     .and_then(|result| result);
     env.finish(result).await
 }

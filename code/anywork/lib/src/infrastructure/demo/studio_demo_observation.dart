@@ -1,5 +1,7 @@
 part of 'studio_demo_api.dart';
 
+typedef _Topic = StudioObservation;
+
 /// A bounded latest-only pull source. The owner publishes full snapshots;
 /// an idle reader needs only the newest one, not an event backlog.
 final class _DemoLatestSource implements ObservationSource {
@@ -21,6 +23,7 @@ final class _DemoLatestSource implements ObservationSource {
     } else {
       _pending = null;
       pending.complete(frame);
+      if (frame is ObservationRawDeleted) requestClose();
     }
   }
 
@@ -32,6 +35,7 @@ final class _DemoLatestSource implements ObservationSource {
     }
     if (_latest case final frame?) {
       _latest = null;
+      if (frame is ObservationRawDeleted) requestClose();
       return Future.value(frame);
     }
     return (_pending = Completer()).future;
@@ -92,11 +96,6 @@ final class _DemoDirectoryChangeSignal {
   Future<void> retryClose() => close();
 }
 
-List<String> _mcpObservationKey(McpScope scope) => switch (scope) {
-  HostMcpScope() => const ['host'],
-  SshMcpScope(:final sshAlias) => ['ssh', sshAlias],
-};
-
 extension on DemoStudioTransport {
   void _notifyDirectoryListeners(List<String> threadIds) {
     if (_runtimeExiting) return;
@@ -105,20 +104,20 @@ extension on DemoStudioTransport {
     }
   }
 
-  void _publishObservation(String id, [List<String> key = const []]) {
+  void _publishObservation(StudioObservation observation, [Object? key]) {
     if (_runtimeExiting) return;
-    if (id == SettingsConfigRequest.id) {
+    if (observation == _Topic.settingsConfig) {
       _notifyAccountObservations(
         (target) =>
             target is AccountSummariesTarget ||
             target is AccountDetailTarget ||
             target is ChatGptLoginTarget,
       );
-    } else if (id == ModelCatalogRequest.id) {
+    } else if (observation == _Topic.modelCatalog) {
       _notifyAccountObservations((target) => target is AccountModelsTarget);
     }
     final listeners =
-        _observationListeners[encodeObservationResourceKey(id, key)];
+        _observationListeners[observation.requestFor(key).resourceKey];
     if (listeners == null) return;
     for (final notify in listeners.toList()) {
       notify();
@@ -126,183 +125,163 @@ extension on DemoStudioTransport {
   }
 
   ObservationSource _openStudioObservation(
-    ObservationRequest request,
+    ObservationRequest<Object?> request,
     ClientResourceId resourceId,
   ) {
     _ensureDemoRunning();
-    return switch (request) {
-      ProjectDirectoryRequest() => _listenSnapshot<ProjectDirectoryState>(
+    final observation = _Topic.of(request);
+    final resourceKey = request.resourceKey;
+    String id() => request.key as String;
+    ObservationSource listenFrames(ObservationRawFrame Function() frame) {
+      final baseline = frame();
+      final source = _DemoLatestSource(resourceId, baseline);
+      if (baseline is! ObservationRawDeleted) {
+        final listeners = _observationListeners.putIfAbsent(
+          resourceKey,
+          () => {},
+        );
+        void notify() => source.publish(frame());
+        listeners.add(notify);
+        source.onClose = () {
+          listeners.remove(notify);
+          if (listeners.isEmpty) _observationListeners.remove(resourceKey);
+        };
+      }
+      return source;
+    }
+
+    ObservationSource listen<T extends Object>(
+      T Function() read,
+      int Function(T) revision,
+    ) => listenFrames(() {
+      final value = read();
+      return _observationSnapshot(resourceKey, revision(value), value);
+    });
+
+    final source = switch (observation) {
+      _Topic.tokenSpeed => _DemoLatestSource(
         resourceId,
-        request.exportId,
-        const [],
-        () => _demoProjectDirectory(),
+        _tokenSpeedFrame(request),
+      ),
+      _Topic.recoveryState => listen(
+        () => _recovery,
         (value) => value.revision,
       ),
-      AgentDirectoryRequest() => _listenSnapshot<AgentDirectoryState>(
-        resourceId,
-        request.exportId,
-        const [],
-        () => _demoAgentDirectory(),
+      _Topic.projectDirectory => listen(
+        _demoProjectDirectory,
         (value) => value.revision,
       ),
-      SessionAgentsRequest(:final sessionId) =>
-        _listenSnapshot<SessionAgentsState>(
-          resourceId,
-          request.exportId,
-          [sessionId],
-          () => SessionAgentsState(
-            sessionId,
-            _demoAgentDirectory(sessionId: sessionId),
-          ),
-          (value) => value.directory.revision,
-        ),
-      SettingsConfigRequest() => _listenSnapshot<SettingsConfigState>(
-        resourceId,
-        request.exportId,
-        const [],
+      _Topic.agentDirectory => listen(
+        _demoAgentDirectory,
+        (value) => value.revision,
+      ),
+      _Topic.sessionAgents => listen(
+        () => SessionAgentsState(id(), _demoAgentDirectory(sessionId: id())),
+        (value) => value.directory.revision,
+      ),
+      _Topic.settingsConfig => listen(
         () => SettingsConfigState(_demoSettingsState()),
         (value) => value.snapshot.revision,
       ),
-      ModelCatalogRequest() => _listenSnapshot<ModelCatalogState>(
-        resourceId,
-        request.exportId,
-        const [],
+      _Topic.modelCatalog => listen(
         () => ModelCatalogState(_demoSettingsState()),
         (value) => value.snapshot.modelCatalogRevision,
       ),
-      McpCatalogRequest(:final scope) => _listenSnapshot<McpCatalogSnapshot>(
-        resourceId,
-        request.exportId,
-        _mcpObservationKey(scope),
-        () => _demoMcpCatalog(scope),
+      _Topic.mcpCatalog => listen(
+        () => _demoMcpCatalog(request.key as McpScope),
         (value) => value.revision,
       ),
-      ThreadMcpRequest(:final threadId) =>
-        _listenSnapshot<ThreadMcpStateSnapshot>(
-          resourceId,
-          request.exportId,
-          [threadId],
-          () => _demoThreadMcp(threadId),
-          (value) => value.generation,
-        ),
-      ThreadLspRequest(:final threadId) =>
-        _listenSnapshot<ThreadLspStateSnapshot>(
-          resourceId,
-          request.exportId,
-          [threadId],
-          () => _demoThreadLsp(threadId),
-          (value) => value.revision,
-        ),
-      LspRequest() => _listenSnapshot<LspStateSnapshot>(
-        resourceId,
-        request.exportId,
-        const [],
-        () => _demoLspState(),
+      _Topic.threadMcp => listen(
+        () => _demoThreadMcp(id()),
+        (value) => value.generation,
+      ),
+      _Topic.threadLsp => listen(
+        () => _demoThreadLsp(id()),
         (value) => value.revision,
       ),
-      SkillsRequest(:final workspaceId) => _listenSnapshot<SkillsStateSnapshot>(
-        resourceId,
-        request.exportId,
-        [workspaceId],
-        () => _demoSkillsState(workspaceId, _skillsRevision),
+      _Topic.lsp => listen(_demoLspState, (value) => value.revision),
+      _Topic.skills => listen(
+        () => _demoSkillsState(id(), _skillsRevision),
         (value) => value.revision,
       ),
-      ThreadModeCatalogRequest() => _listenSnapshot<ThreadModeCatalogView>(
-        resourceId,
-        request.exportId,
-        const [],
-        () => _demoThreadModeCatalog(),
+      _Topic.threadModeCatalog => listen(
+        _demoThreadModeCatalog,
         (value) => value.revision,
       ),
-      SessionCostsRequest(:final rootThreadId) =>
-        _listenSnapshot<SessionCostsStateView>(
-          resourceId,
-          request.exportId,
-          [rootThreadId],
-          () => _demoSessionCosts(rootThreadId),
-          (value) => value.revision,
-        ),
-      ChildInteractionsRequest(:final hostThreadId) =>
-        _listenSnapshot<ChildInteractionsStateView>(
-          resourceId,
-          request.exportId,
-          [hostThreadId],
-          () => _demoChildInteractionsState(hostThreadId),
-          (value) => value.state.revision,
-        ),
-      UpdaterRequest() => _listenSnapshot<UpdaterStateSnapshot>(
-        resourceId,
-        request.exportId,
-        const [],
-        () => _demoUpdaterState(),
+      _Topic.sessionCosts => listenFrames(
+        () => _sessionCostsFrame(id(), resourceKey),
+      ),
+      _Topic.childInteractions => listen(
+        () => _demoChildInteractionsState(id()),
+        (value) => value.state.revision,
+      ),
+      _Topic.updater => listen(_demoUpdaterState, (value) => value.revision),
+      _Topic.persistence => listen(
+        _demoPersistenceState,
         (value) => value.revision,
       ),
-      PersistenceRequest() => _listenSnapshot<PersistenceStateSnapshot>(
-        resourceId,
-        request.exportId,
-        const [],
-        () => _demoPersistenceState(),
+      _Topic.persistenceQueue => listen(
+        _demoPersistenceQueueState,
         (value) => value.revision,
       ),
-      PersistenceQueueRequest() => _listenSnapshot<PersistenceQueueStateView>(
-        resourceId,
-        request.exportId,
-        const [],
-        () => _demoPersistenceQueueState(),
+      _Topic.agentProfiles => listen(
+        readAgentProfilesStateSync,
         (value) => value.revision,
       ),
-      AgentProfilesRequest() => _listenSnapshot<AgentProfilesStateView>(
-        resourceId,
-        request.exportId,
-        const [],
-        () => readAgentProfilesStateSync(),
-        (value) => value.revision,
-      ),
-      BotsRequest() => _listenSnapshot<BotsStateSnapshot>(
-        resourceId,
-        request.exportId,
-        const [],
-        () => _demoBotsState(),
-        (value) => value.revision,
-      ),
-
-      _ => throw ArgumentError.value(
-        request,
-        'request',
-        'Unsupported demo observation',
-      ),
+      _Topic.bots => listen(_demoBotsState, (value) => value.revision),
     };
-  }
-
-  ObservationSource _listenSnapshot<T extends Object>(
-    ClientResourceId resourceId,
-    String id,
-    List<String> key,
-    T Function() read,
-    int Function(T) revision,
-  ) {
-    final resourceKey = encodeObservationResourceKey(id, key);
-    ObservationRawFrame snapshot() {
-      final value = read();
-      return ObservationRawFrame.snapshot(
-        stamp: ResourceStamp(
-          resourceKey: resourceKey,
-          ownerEpoch: _ownerEpoch,
-          revision: revision(value),
-        ),
-        payload: value,
-      );
-    }
-
-    final source = _DemoLatestSource(resourceId, snapshot());
-    void notify() => source.publish(snapshot());
-    final listeners = _observationListeners.putIfAbsent(resourceKey, () => {});
-    listeners.add(notify);
-    source.onClose = () {
-      listeners.remove(notify);
-      if (listeners.isEmpty) _observationListeners.remove(resourceKey);
-    };
-    if (lspActivityLoop && id == LspRequest.id) _startLspActivityLoop();
+    if (lspActivityLoop && observation == _Topic.lsp) _startLspActivityLoop();
     return source;
   }
+
+  ObservationRawFrame _tokenSpeedFrame(ObservationRequest<Object?> request) {
+    final key = request.key as AgentKey;
+    final speed = DemoAgentStatisticsPort.fixtureOutputSpeed(key);
+    if (speed == null || statisticsRuntime(key.agentId) == null) {
+      return _observationDeleted(request.resourceKey);
+    }
+    return _observationSnapshot(
+      request.resourceKey,
+      1,
+      TokenSpeedSnapshot(
+        tokensPerSecond: speed,
+        source: TokenSpeedSource.lastCompleted,
+        evidence: StatisticsEvidence.measured,
+      ),
+    );
+  }
+
+  ObservationRawFrame _sessionCostsFrame(String sessionId, String resourceKey) {
+    if (_deletedCostSessions.contains(sessionId)) {
+      return _observationDeleted(resourceKey);
+    }
+    final value = _demoSessionCosts(sessionId);
+    if (value != null) {
+      return _observationSnapshot(resourceKey, _threadDirectoryRevision, value);
+    }
+    throw StudioFailure(
+      code: StudioFailureCode.notFound,
+      message: 'Unknown demo session $sessionId',
+      retryable: false,
+      correlationId: 'demo-session-costs',
+    );
+  }
+
+  ObservationRawFrame _observationDeleted(String key) =>
+      ObservationRawFrame.deleted(
+        stamp: (resourceKey: key, ownerEpoch: _ownerEpoch, revision: null),
+      );
+
+  ObservationRawFrame _observationSnapshot(
+    String key,
+    int revision,
+    Object payload,
+  ) => ObservationRawFrame.snapshot(
+    stamp: ResourceStamp(
+      resourceKey: key,
+      ownerEpoch: _ownerEpoch,
+      revision: revision,
+    ),
+    payload: payload,
+  );
 }

@@ -1,40 +1,31 @@
+use pl_studio_runtime::SessionCostsSnapshot;
+
 use crate::api::studio::types::{
-    BridgePurposeCostSnapshot, BridgeSessionCostSnapshot, BridgeSessionCostsSource,
-    BridgeSessionCostsState,
+    BridgePurposeCostSnapshot, BridgeSessionCostSnapshot, BridgeSessionCostsSnapshot,
 };
 
-pub(crate) fn bridge_session_costs_state(
-    value: pl_studio_runtime::StudioSessionCostsState,
-) -> BridgeSessionCostsState {
-    BridgeSessionCostsState {
-        root_thread_id: value.root_thread_id,
-        revision: value.revision,
-        updated_at: value.updated_at,
-        statistics_pending: value.statistics_pending,
-        statistics_gap: value.statistics_gap,
-        read_failed: value.read_failed,
-        source: value.source.map(|source| BridgeSessionCostsSource {
-            owner_epoch: source.owner_epoch,
-            session_id: source.session_id,
-            archived: source.archived,
-            ledger_revision: source.ledger_revision,
-            directory_revision: source.directory_revision,
-            admitted_ticket: source.admitted_ticket,
-            processed_ticket: source.processed_ticket,
-            writer_status_revision: source.writer_status_revision,
-        }),
-        cost: value.cost.map(|cost| BridgeSessionCostSnapshot {
-            root_thread_id: cost.root_thread_id,
-            purpose_costs: cost
-                .purpose_costs
-                .into_iter()
-                .map(|purpose| BridgePurposeCostSnapshot {
-                    purpose: purpose.purpose,
-                    costs: (&purpose.costs).into(),
-                })
-                .collect(),
-            costs: (&cost.costs).into(),
-        }),
+impl From<SessionCostsSnapshot> for BridgeSessionCostsSnapshot {
+    fn from(value: SessionCostsSnapshot) -> Self {
+        Self {
+            session_id: value.session_id.into_string(),
+            root_agent_id: value.root_agent_id,
+            root_thread_id: value.root_thread_id,
+            archived: value.archived,
+            ledger_revision: value.ledger_revision,
+            statistics_pending: value.statistics_pending,
+            global_writer_statistics_gap: value.global_writer_statistics_gap,
+            cost: value.cost.map(|cost| BridgeSessionCostSnapshot {
+                purpose_costs: cost
+                    .purpose_costs
+                    .into_iter()
+                    .map(|purpose| BridgePurposeCostSnapshot {
+                        purpose: purpose.purpose,
+                        costs: (&purpose.costs).into(),
+                    })
+                    .collect(),
+                costs: (&cost.costs).into(),
+            }),
+        }
     }
 }
 
@@ -42,7 +33,7 @@ pub(crate) fn bridge_session_costs_state(
 mod tests {
     use super::*;
     use crate::api::studio::types::cost::BridgeCostCompleteness;
-    use pl_studio_runtime::{StudioSessionCostSnapshot, StudioSessionCostsState};
+    use pl_studio_runtime::{SessionId, StudioSessionCostSnapshot};
 
     #[test]
     fn session_cost_preserves_currency_precision_and_uncertainty_per_dimension() {
@@ -52,19 +43,21 @@ mod tests {
         )))
         .unwrap();
 
-        let bridge = bridge_session_costs_state(StudioSessionCostsState {
-            root_thread_id: "root".into(),
-            revision: u64::MAX,
-            updated_at: 1000,
+        let snapshot = BridgeSessionCostsSnapshot::from(SessionCostsSnapshot {
+            session_id: SessionId::new("session").unwrap(),
+            root_agent_id: "agent".into(),
+            root_thread_id: cost.root_thread_id,
+            archived: true,
+            ledger_revision: u64::MAX,
             statistics_pending: false,
-            statistics_gap: true,
-            read_failed: false,
-            cost: Some(cost),
-            source: None,
-        });
-        assert_eq!(bridge.revision, u64::MAX);
-        assert!(bridge.statistics_gap);
-        let snapshot = bridge.cost.unwrap();
+            global_writer_statistics_gap: true,
+            cost: Some(pl_studio_runtime::CommittedSessionCosts {
+                purpose_costs: cost.purpose_costs,
+                costs: cost.costs,
+            }),
+        })
+        .cost
+        .unwrap();
         let standard = &snapshot.costs.standard;
         assert_eq!(standard.completeness, BridgeCostCompleteness::Complete);
         let [eur, usd] = standard.amounts.as_slice() else {

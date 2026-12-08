@@ -38,7 +38,7 @@ abstract class AccountsTestTransport
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
     final controller = StreamController<ObservationRawFrame>();

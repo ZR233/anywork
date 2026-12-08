@@ -1578,7 +1578,7 @@ async fn session_cost_waits_borrow_registration_and_last_drop_reclaims() -> Resu
     let mut second = store.subscribe_session_costs(&session);
     let generation = first.progress_cut()?.generation;
     assert_eq!(second.progress_cut()?.generation, generation);
-    assert_eq!(store.session_cost_registration_count(), 1);
+    assert!(store.has_session_cost_subscribers(&session));
     {
         // The pending future borrows `first`; dropping it releases the borrow,
         // not the registration. It cannot yield a receiver to keep alive.
@@ -1592,15 +1592,17 @@ async fn session_cost_waits_borrow_registration_and_last_drop_reclaims() -> Resu
     }
 
     store.writer.wake_cost_sessions([session.as_str()]);
-    assert!(first.has_changed()?);
-    first.changed().await?;
+    assert!(matches!(
+        futures::poll!(Box::pin(first.changed())),
+        std::task::Poll::Ready(Ok(()))
+    ));
     second.mark_current();
-    assert!(!second.has_changed()?);
+    assert!(futures::poll!(Box::pin(second.changed())).is_pending());
     drop(first);
     assert_eq!(second.progress_cut()?.generation, generation);
-    assert_eq!(store.session_cost_registration_count(), 1);
+    assert!(store.has_session_cost_subscribers(&session));
     drop(second);
-    assert_eq!(store.session_cost_registration_count(), 0);
+    assert!(!store.has_session_cost_subscribers(&session));
     assert!(store.writer.progress().active_costs.is_empty());
 
     let reopened = store.subscribe_session_costs(&session);
@@ -1613,7 +1615,7 @@ async fn session_cost_waits_borrow_registration_and_last_drop_reclaims() -> Resu
     drop(reopened);
     assert_eq!(replacement_signal.progress_cut()?, replacement_cut);
     drop(replacement_signal);
-    assert_eq!(replacement.session_cost_registration_count(), 0);
+    assert!(!replacement.has_session_cost_subscribers(&session));
     Ok(())
 }
 
@@ -1647,11 +1649,13 @@ async fn overflowing_session_cost_registration_cannot_release_another_lease() ->
     }
 
     store.writer.wake_cost_sessions([session.as_str()]);
-    assert!(overflow.has_changed()?);
-    overflow.changed().await?;
+    assert!(matches!(
+        futures::poll!(Box::pin(overflow.changed())),
+        std::task::Poll::Ready(Ok(()))
+    ));
     drop(counted);
     assert!(store.writer.progress().active_costs.is_empty());
-    assert_eq!(store.session_cost_registration_count(), 1);
+    assert!(store.has_session_cost_subscribers(&session));
     let reopened = store.subscribe_session_costs(&session);
     let reopened_cut = reopened.progress_cut()?;
     assert!(reopened_cut.generation > generation);
@@ -1660,7 +1664,7 @@ async fn overflowing_session_cost_registration_cannot_release_another_lease() ->
     assert_eq!(reopened.progress_cut()?, reopened_cut);
     drop(reopened);
     assert!(store.writer.progress().active_costs.is_empty());
-    assert_eq!(store.session_cost_registration_count(), 0);
+    assert!(!store.has_session_cost_subscribers(&session));
     Ok(())
 }
 
@@ -1683,7 +1687,7 @@ async fn session_cost_cut_retains_registration_without_retaining_wake_channel() 
     assert!(pending.pending && pending.generation > initial.generation);
 
     drop(signal);
-    assert_eq!(store.session_cost_registration_count(), 0);
+    assert!(!store.has_session_cost_subscribers(&session));
     assert_eq!(view.progress_cut()?, pending);
     advance_processed(&store.writer, store.admitted_ticket());
     let settled = view.progress_cut()?;
@@ -1693,7 +1697,7 @@ async fn session_cost_cut_retains_registration_without_retaining_wake_channel() 
     assert!(reopened.progress_cut()?.generation > settled.generation);
     drop(reopened);
     assert!(store.writer.progress().active_costs.is_empty());
-    assert_eq!(store.session_cost_registration_count(), 0);
+    assert!(!store.has_session_cost_subscribers(&session));
     Ok(())
 }
 
@@ -1711,7 +1715,7 @@ async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Re
     .await?;
     let mut first = store.subscribe_session_costs(&pl_protocol::SessionId::new("first")?);
     let mut second = store.subscribe_session_costs(&pl_protocol::SessionId::new("second")?);
-    let idle = store.subscribe_session_costs(&pl_protocol::SessionId::new("idle")?);
+    let mut idle = store.subscribe_session_costs(&pl_protocol::SessionId::new("idle")?);
     for (session, id) in [("first", "alpha"), ("second", "beta"), ("first", "gamma")] {
         let identity = CallIdentity::new(agent(session, id)?, "instance")?;
         store
@@ -1734,7 +1738,7 @@ async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Re
         second.changed().await
     })
     .await??;
-    assert!(!idle.has_changed()?);
+    assert!(futures::poll!(Box::pin(idle.changed())).is_pending());
     assert!(!store.session_costs_pending(
         &pl_protocol::SessionId::new("first")?,
         store.processed_ticket()

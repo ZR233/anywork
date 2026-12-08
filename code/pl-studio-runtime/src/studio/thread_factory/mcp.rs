@@ -1,5 +1,7 @@
 //! Per-Thread `McpRuntime` ownership, `ThreadMcpStateSnapshot` projection, and lifecycle management.
 
+use crate::studio::runtime::latest_observation::LatestObservation;
+use crate::studio::runtime::latest_observation::validate_scope;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -945,6 +947,35 @@ fn server_state_from_availability(
 }
 
 impl StudioThreadFactory {
+    pub(crate) fn observe_thread_mcp(
+        &self,
+        thread_id: String,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> crate::StudioResult<LatestObservation<crate::ThreadMcpStateSnapshot>> {
+        validate_scope(&thread_id, "thread_id")?;
+        let signal = self.subscribe_thread_mcp(thread_id.clone());
+        let owner = self.clone();
+        Ok(LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                let (owner, thread_id) = (owner.clone(), thread_id.clone());
+                async move {
+                    owner
+                        .read_thread_mcp(&thread_id)
+                        .await
+                        .map(Some)
+                        .map_err(crate::studio_error_from_anyhow)
+                }
+            },
+            |value| value.generation,
+        ))
+    }
+
     pub(in crate::studio) fn subscribe_thread_mcp_catalog(
         &self,
         thread_id: &str,

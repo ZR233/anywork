@@ -1,7 +1,5 @@
-import 'package:anywork/src/infrastructure/frb/observation_bindings.dart';
 import 'package:anywork_client/observation_composition.dart';
-import 'package:anywork_client/observation_requests.dart'
-    show TokenSpeedRequest;
+import 'package:anywork_client/observation_requests.dart';
 
 import 'dart:async';
 
@@ -62,13 +60,13 @@ class TestDemoStudioTransport extends DemoStudioTransport
       publishRecovery(snapshot);
 
   TestObservationFrames testObservationFrames(
-    ObservationRequest topic,
+    ObservationRequest<Object?> topic,
     TestObservationFrames upstream,
   ) => upstream;
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest topic, {
+    ObservationRequest<Object?> topic, {
     required ClientResourceId resourceId,
   }) async {
     final source = await super.open(topic, resourceId: resourceId);
@@ -96,7 +94,7 @@ class TestDemoStudioTransport extends DemoStudioTransport
 Stream<ObservationRawFrame> _readObservation(ObservationSource source) async* {
   while (true) {
     final frame = await source.next();
-    if (frame.kind == ObservationRawFrameKind.closed) return;
+    if (frame is ObservationRawClosed) return;
     yield frame;
   }
 }
@@ -202,7 +200,7 @@ AnyworkClient testAnyworkClient({
   return AnyworkClient(
     scope: root.child('client'),
     observations: composeObservationClient(
-      bindings: observationBindings,
+      bindings: createStudioObservationBindings(),
       transport: transport is ObservationTransport
           ? transport as ObservationTransport
           : DemoStudioTransport(contentScope: root.child('test-observations')),
@@ -254,10 +252,11 @@ final class _TokenSpeedOverride implements ObservationTransport {
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
-  }) => (request is TokenSpeedRequest ? statistics : studio).open(
-    request,
-    resourceId: resourceId,
-  );
+  }) =>
+      (StudioObservation.of(request) == StudioObservation.tokenSpeed
+              ? statistics
+              : studio)
+          .open(request, resourceId: resourceId);
 }

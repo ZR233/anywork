@@ -31,7 +31,13 @@ use crate::{
 };
 
 use super::StudioDirectoryState;
-use crate::studio::keyed_watch::{KeyedWatch, WatchLease};
+use membership_watch::{KeyedWatch, WatchLease};
+use pl_bus::{Signal, Subscription};
+
+mod membership_watch;
+
+pl_bus::channel_family!(THREAD_METADATA: String => (), Signal);
+pl_bus::channel_family!(SESSION_COST_DIRECTORY: String => (), Signal);
 
 const THREAD_DIRECTORY_PATCH_CAPACITY: usize = 256;
 pl_bus::channel_family!(
@@ -102,52 +108,29 @@ pub(in crate::studio) struct SessionCostRootIdentity {
 pub(super) mod tests;
 
 /// A demand-scoped wakeup registration, not a metadata/version source.
-pub(crate) struct ThreadMetadataSignal {
+pub(in crate::studio) struct ChildMembershipSignal {
     receiver: Option<watch::Receiver<()>>,
     index: Weak<Mutex<ThreadDirectoryIndex>>,
-    registration: DirectorySignalRegistration,
+    registration: WatchLease<String>,
 }
 
-enum DirectorySignalRegistration {
-    Thread(WatchLease<String>),
-    SessionCosts(WatchLease<String>),
-    ChildMembership(WatchLease<String>),
-}
-
-impl DirectorySignalRegistration {
-    #[cfg(test)]
-    fn generation(&self) -> u64 {
-        match self {
-            Self::Thread(lease) | Self::SessionCosts(lease) | Self::ChildMembership(lease) => {
-                lease.generation()
-            }
-        }
-    }
-}
-
-impl ThreadMetadataSignal {
+impl ChildMembershipSignal {
     pub(crate) fn receiver(&mut self) -> &mut watch::Receiver<()> {
-        self.receiver.as_mut().expect("live metadata registration")
+        self.receiver
+            .as_mut()
+            .expect("live child membership registration")
     }
 }
 
-impl Drop for ThreadMetadataSignal {
+impl Drop for ChildMembershipSignal {
     fn drop(&mut self) {
-        // Remove the receiver before checking the last demand under the same lock as registration.
         self.receiver.take();
         if let Some(index) = self.index.upgrade() {
-            let mut index = index
+            index
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match &self.registration {
-                DirectorySignalRegistration::Thread(lease) => index.metadata_signals.reclaim(lease),
-                DirectorySignalRegistration::SessionCosts(lease) => {
-                    index.session_cost_signals.reclaim(lease)
-                }
-                DirectorySignalRegistration::ChildMembership(lease) => {
-                    index.child_membership_signals.reclaim(lease)
-                }
-            }
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .child_membership_signals
+                .reclaim(&self.registration);
         }
     }
 }
@@ -206,56 +189,53 @@ impl StudioDirectoryState {
     pub(in crate::studio) fn subscribe_child_membership(
         &self,
         session_id: &str,
-    ) -> ThreadMetadataSignal {
+    ) -> ChildMembershipSignal {
         let (receiver, registration) = self
             .thread_index
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .child_membership_signals
             .subscribe(session_id.to_owned());
-        ThreadMetadataSignal {
+        ChildMembershipSignal {
             receiver: Some(receiver),
             index: Arc::downgrade(&self.thread_index),
-            registration: DirectorySignalRegistration::ChildMembership(registration),
+            registration,
         }
     }
 
-    pub(crate) fn subscribe_thread_metadata(&self, thread_id: &str) -> ThreadMetadataSignal {
-        let mut index = self
+    pub(crate) fn subscribe_thread_metadata(&self, thread_id: &str) -> Subscription<(), Signal> {
+        // Register under the same lock used to test demand and materialize member rows.
+        let index = self
             .thread_index
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (receiver, registration) = index.metadata_signals.subscribe(thread_id.to_owned());
-        ThreadMetadataSignal {
-            receiver: Some(receiver),
-            index: Arc::downgrade(&self.thread_index),
-            registration: DirectorySignalRegistration::Thread(registration),
-        }
+        index
+            .updates
+            .subscribe(THREAD_METADATA.at(thread_id.to_owned()))
+            .expect("directory owns the signal bus")
     }
 
     pub(in crate::studio) fn subscribe_session_cost_directory(
         &self,
         session_id: &pl_protocol::SessionId,
-    ) -> ThreadMetadataSignal {
-        let mut index = self
+    ) -> Subscription<(), Signal> {
+        let index = self
             .thread_index
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (receiver, registration) = index.session_cost_signals.subscribe(session_id.to_string());
-        ThreadMetadataSignal {
-            receiver: Some(receiver),
-            index: Arc::downgrade(&self.thread_index),
-            registration: DirectorySignalRegistration::SessionCosts(registration),
-        }
+        index
+            .updates
+            .subscribe(SESSION_COST_DIRECTORY.at(session_id.to_string()))
+            .expect("directory owns the signal bus")
     }
 
     #[cfg(test)]
-    pub(in crate::studio) fn session_cost_directory_registration_count(&self) -> usize {
-        self.thread_index
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .session_cost_signals
-            .len()
+    pub(in crate::studio) fn has_session_cost_directory_subscribers(
+        &self,
+        session_id: &pl_protocol::SessionId,
+    ) -> bool {
+        self.directory_updates
+            .has_subscribers(&SESSION_COST_DIRECTORY.at(session_id.to_string()))
     }
 
     pub async fn read_thread_directory(&self) -> Result<StudioThreadDirectoryState> {

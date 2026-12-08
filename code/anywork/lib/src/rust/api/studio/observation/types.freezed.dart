@@ -56,13 +56,11 @@ extension BridgeObservationFramePatterns on BridgeObservationFrame {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeObservationFrame_Snapshot value)?  snapshot,TResult Function( BridgeObservationFrame_Lagged value)?  lagged,TResult Function( BridgeObservationFrame_ResyncRequired value)?  resyncRequired,TResult Function( BridgeObservationFrame_Deleted value)?  deleted,TResult Function( BridgeObservationFrame_Closed value)?  closed,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeObservationFrame_Snapshot value)?  snapshot,TResult Function( BridgeObservationFrame_Deleted value)?  deleted,TResult Function( BridgeObservationFrame_Closed value)?  closed,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case BridgeObservationFrame_Snapshot() when snapshot != null:
-return snapshot(_that);case BridgeObservationFrame_Lagged() when lagged != null:
-return lagged(_that);case BridgeObservationFrame_ResyncRequired() when resyncRequired != null:
-return resyncRequired(_that);case BridgeObservationFrame_Deleted() when deleted != null:
+return snapshot(_that);case BridgeObservationFrame_Deleted() when deleted != null:
 return deleted(_that);case BridgeObservationFrame_Closed() when closed != null:
 return closed(_that);case _:
   return orElse();
@@ -82,13 +80,11 @@ return closed(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeObservationFrame_Snapshot value)  snapshot,required TResult Function( BridgeObservationFrame_Lagged value)  lagged,required TResult Function( BridgeObservationFrame_ResyncRequired value)  resyncRequired,required TResult Function( BridgeObservationFrame_Deleted value)  deleted,required TResult Function( BridgeObservationFrame_Closed value)  closed,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeObservationFrame_Snapshot value)  snapshot,required TResult Function( BridgeObservationFrame_Deleted value)  deleted,required TResult Function( BridgeObservationFrame_Closed value)  closed,}){
 final _that = this;
 switch (_that) {
 case BridgeObservationFrame_Snapshot():
-return snapshot(_that);case BridgeObservationFrame_Lagged():
-return lagged(_that);case BridgeObservationFrame_ResyncRequired():
-return resyncRequired(_that);case BridgeObservationFrame_Deleted():
+return snapshot(_that);case BridgeObservationFrame_Deleted():
 return deleted(_that);case BridgeObservationFrame_Closed():
 return closed(_that);}
 }
@@ -104,13 +100,11 @@ return closed(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeObservationFrame_Snapshot value)?  snapshot,TResult? Function( BridgeObservationFrame_Lagged value)?  lagged,TResult? Function( BridgeObservationFrame_ResyncRequired value)?  resyncRequired,TResult? Function( BridgeObservationFrame_Deleted value)?  deleted,TResult? Function( BridgeObservationFrame_Closed value)?  closed,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeObservationFrame_Snapshot value)?  snapshot,TResult? Function( BridgeObservationFrame_Deleted value)?  deleted,TResult? Function( BridgeObservationFrame_Closed value)?  closed,}){
 final _that = this;
 switch (_that) {
 case BridgeObservationFrame_Snapshot() when snapshot != null:
-return snapshot(_that);case BridgeObservationFrame_Lagged() when lagged != null:
-return lagged(_that);case BridgeObservationFrame_ResyncRequired() when resyncRequired != null:
-return resyncRequired(_that);case BridgeObservationFrame_Deleted() when deleted != null:
+return snapshot(_that);case BridgeObservationFrame_Deleted() when deleted != null:
 return deleted(_that);case BridgeObservationFrame_Closed() when closed != null:
 return closed(_that);case _:
   return null;
@@ -129,13 +123,11 @@ return closed(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeObservationStamp stamp,  BridgeObservationValue value)?  snapshot,TResult Function( BigInt missed)?  lagged,TResult Function()?  resyncRequired,TResult Function( BridgeObservationStamp? stamp)?  deleted,TResult Function()?  closed,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeObservationStamp stamp,  BridgeObservationValue value)?  snapshot,TResult Function( String resourceKey,  String ownerEpoch,  BigInt? revision)?  deleted,TResult Function()?  closed,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeObservationFrame_Snapshot() when snapshot != null:
-return snapshot(_that.stamp,_that.value);case BridgeObservationFrame_Lagged() when lagged != null:
-return lagged(_that.missed);case BridgeObservationFrame_ResyncRequired() when resyncRequired != null:
-return resyncRequired();case BridgeObservationFrame_Deleted() when deleted != null:
-return deleted(_that.stamp);case BridgeObservationFrame_Closed() when closed != null:
+return snapshot(_that.stamp,_that.value);case BridgeObservationFrame_Deleted() when deleted != null:
+return deleted(_that.resourceKey,_that.ownerEpoch,_that.revision);case BridgeObservationFrame_Closed() when closed != null:
 return closed();case _:
   return orElse();
 
@@ -154,13 +146,11 @@ return closed();case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeObservationStamp stamp,  BridgeObservationValue value)  snapshot,required TResult Function( BigInt missed)  lagged,required TResult Function()  resyncRequired,required TResult Function( BridgeObservationStamp? stamp)  deleted,required TResult Function()  closed,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeObservationStamp stamp,  BridgeObservationValue value)  snapshot,required TResult Function( String resourceKey,  String ownerEpoch,  BigInt? revision)  deleted,required TResult Function()  closed,}) {final _that = this;
 switch (_that) {
 case BridgeObservationFrame_Snapshot():
-return snapshot(_that.stamp,_that.value);case BridgeObservationFrame_Lagged():
-return lagged(_that.missed);case BridgeObservationFrame_ResyncRequired():
-return resyncRequired();case BridgeObservationFrame_Deleted():
-return deleted(_that.stamp);case BridgeObservationFrame_Closed():
+return snapshot(_that.stamp,_that.value);case BridgeObservationFrame_Deleted():
+return deleted(_that.resourceKey,_that.ownerEpoch,_that.revision);case BridgeObservationFrame_Closed():
 return closed();}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -175,13 +165,11 @@ return closed();}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeObservationStamp stamp,  BridgeObservationValue value)?  snapshot,TResult? Function( BigInt missed)?  lagged,TResult? Function()?  resyncRequired,TResult? Function( BridgeObservationStamp? stamp)?  deleted,TResult? Function()?  closed,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeObservationStamp stamp,  BridgeObservationValue value)?  snapshot,TResult? Function( String resourceKey,  String ownerEpoch,  BigInt? revision)?  deleted,TResult? Function()?  closed,}) {final _that = this;
 switch (_that) {
 case BridgeObservationFrame_Snapshot() when snapshot != null:
-return snapshot(_that.stamp,_that.value);case BridgeObservationFrame_Lagged() when lagged != null:
-return lagged(_that.missed);case BridgeObservationFrame_ResyncRequired() when resyncRequired != null:
-return resyncRequired();case BridgeObservationFrame_Deleted() when deleted != null:
-return deleted(_that.stamp);case BridgeObservationFrame_Closed() when closed != null:
+return snapshot(_that.stamp,_that.value);case BridgeObservationFrame_Deleted() when deleted != null:
+return deleted(_that.resourceKey,_that.ownerEpoch,_that.revision);case BridgeObservationFrame_Closed() when closed != null:
 return closed();case _:
   return null;
 
@@ -272,111 +260,13 @@ $BridgeObservationValueCopyWith<$Res> get value {
 /// @nodoc
 
 
-class BridgeObservationFrame_Lagged extends BridgeObservationFrame {
-  const BridgeObservationFrame_Lagged({required this.missed}): super._();
-
-
- final  BigInt missed;
-
-/// Create a copy of BridgeObservationFrame
-/// with the given fields replaced by the non-null parameter values.
-@JsonKey(includeFromJson: false, includeToJson: false)
-@pragma('vm:prefer-inline')
-$BridgeObservationFrame_LaggedCopyWith<BridgeObservationFrame_Lagged> get copyWith => _$BridgeObservationFrame_LaggedCopyWithImpl<BridgeObservationFrame_Lagged>(this, _$identity);
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeObservationFrame_Lagged&&(identical(other.missed, missed) || other.missed == missed));
-}
-
-
-@override
-int get hashCode {
-    return Object.hash(runtimeType,missed);
-}
-
-@override
-String toString() {
-    return 'BridgeObservationFrame.lagged(missed: $missed)';
-}
-
-
-}
-
-/// @nodoc
-abstract mixin class $BridgeObservationFrame_LaggedCopyWith<$Res> implements $BridgeObservationFrameCopyWith<$Res> {
-  factory $BridgeObservationFrame_LaggedCopyWith(BridgeObservationFrame_Lagged value, $Res Function(BridgeObservationFrame_Lagged) _then) = _$BridgeObservationFrame_LaggedCopyWithImpl;
-@useResult
-$Res call({
- BigInt missed
-});
-
-
-
-
-}
-/// @nodoc
-class _$BridgeObservationFrame_LaggedCopyWithImpl<$Res>
-    implements $BridgeObservationFrame_LaggedCopyWith<$Res> {
-  _$BridgeObservationFrame_LaggedCopyWithImpl(this._self, this._then);
-
-  final BridgeObservationFrame_Lagged _self;
-  final $Res Function(BridgeObservationFrame_Lagged) _then;
-
-/// Create a copy of BridgeObservationFrame
-/// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? missed = null,}) {
-  return _then(BridgeObservationFrame_Lagged(
-missed: null == missed ? _self.missed : missed // ignore: cast_nullable_to_non_nullable
-as BigInt,
-  ));
-}
-
-
-}
-
-/// @nodoc
-
-
-class BridgeObservationFrame_ResyncRequired extends BridgeObservationFrame {
-  const BridgeObservationFrame_ResyncRequired(): super._();
-
-
-
-
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeObservationFrame_ResyncRequired);
-}
-
-
-@override
-int get hashCode => runtimeType.hashCode;
-
-@override
-String toString() {
-    return 'BridgeObservationFrame.resyncRequired()';
-}
-
-
-}
-
-
-
-
-/// @nodoc
-
-
 class BridgeObservationFrame_Deleted extends BridgeObservationFrame {
-  const BridgeObservationFrame_Deleted({this.stamp}): super._();
+  const BridgeObservationFrame_Deleted({required this.resourceKey, required this.ownerEpoch, this.revision}): super._();
 
 
- final  BridgeObservationStamp? stamp;
+ final  String resourceKey;
+ final  String ownerEpoch;
+ final  BigInt? revision;
 
 /// Create a copy of BridgeObservationFrame
 /// with the given fields replaced by the non-null parameter values.
@@ -388,18 +278,18 @@ $BridgeObservationFrame_DeletedCopyWith<BridgeObservationFrame_Deleted> get copy
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeObservationFrame_Deleted&&(identical(other.stamp, stamp) || other.stamp == stamp));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeObservationFrame_Deleted&&(identical(other.resourceKey, resourceKey) || other.resourceKey == resourceKey)&&(identical(other.ownerEpoch, ownerEpoch) || other.ownerEpoch == ownerEpoch)&&(identical(other.revision, revision) || other.revision == revision));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,stamp);
+    return Object.hash(runtimeType,resourceKey,ownerEpoch,revision);
 }
 
 @override
 String toString() {
-    return 'BridgeObservationFrame.deleted(stamp: $stamp)';
+    return 'BridgeObservationFrame.deleted(resourceKey: $resourceKey, ownerEpoch: $ownerEpoch, revision: $revision)';
 }
 
 
@@ -410,7 +300,7 @@ abstract mixin class $BridgeObservationFrame_DeletedCopyWith<$Res> implements $B
   factory $BridgeObservationFrame_DeletedCopyWith(BridgeObservationFrame_Deleted value, $Res Function(BridgeObservationFrame_Deleted) _then) = _$BridgeObservationFrame_DeletedCopyWithImpl;
 @useResult
 $Res call({
- BridgeObservationStamp? stamp
+ String resourceKey, String ownerEpoch, BigInt? revision
 });
 
 
@@ -427,10 +317,12 @@ class _$BridgeObservationFrame_DeletedCopyWithImpl<$Res>
 
 /// Create a copy of BridgeObservationFrame
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? stamp = freezed,}) {
+@pragma('vm:prefer-inline') $Res call({Object? resourceKey = null,Object? ownerEpoch = null,Object? revision = freezed,}) {
   return _then(BridgeObservationFrame_Deleted(
-stamp: freezed == stamp ? _self.stamp : stamp // ignore: cast_nullable_to_non_nullable
-as BridgeObservationStamp?,
+resourceKey: null == resourceKey ? _self.resourceKey : resourceKey // ignore: cast_nullable_to_non_nullable
+as String,ownerEpoch: null == ownerEpoch ? _self.ownerEpoch : ownerEpoch // ignore: cast_nullable_to_non_nullable
+as String,revision: freezed == revision ? _self.revision : revision // ignore: cast_nullable_to_non_nullable
+as BigInt?,
   ));
 }
 
@@ -631,7 +523,7 @@ return bots(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAgentKey field0)?  tokenSpeed,TResult Function()?  recoveryState,TResult Function()?  projectDirectory,TResult Function()?  agentDirectory,TResult Function( String sessionId)?  sessionAgents,TResult Function()?  settingsConfig,TResult Function()?  modelCatalog,TResult Function( BridgeMcpScope scope)?  mcpCatalog,TResult Function( String threadId)?  threadMcp,TResult Function( String threadId)?  threadLsp,TResult Function()?  lsp,TResult Function( String workspaceId)?  skills,TResult Function()?  threadModeCatalog,TResult Function( String rootThreadId)?  sessionCosts,TResult Function( String hostThreadId)?  childInteractions,TResult Function()?  updater,TResult Function()?  persistence,TResult Function()?  persistenceQueue,TResult Function()?  agentProfiles,TResult Function()?  bots,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAgentKey field0)?  tokenSpeed,TResult Function()?  recoveryState,TResult Function()?  projectDirectory,TResult Function()?  agentDirectory,TResult Function( String sessionId)?  sessionAgents,TResult Function()?  settingsConfig,TResult Function()?  modelCatalog,TResult Function( BridgeMcpScope scope)?  mcpCatalog,TResult Function( String threadId)?  threadMcp,TResult Function( String threadId)?  threadLsp,TResult Function()?  lsp,TResult Function( String workspaceId)?  skills,TResult Function()?  threadModeCatalog,TResult Function( String sessionId)?  sessionCosts,TResult Function( String hostThreadId)?  childInteractions,TResult Function()?  updater,TResult Function()?  persistence,TResult Function()?  persistenceQueue,TResult Function()?  agentProfiles,TResult Function()?  bots,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeObservationRequest_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that.field0);case BridgeObservationRequest_RecoveryState() when recoveryState != null:
@@ -647,7 +539,7 @@ return threadLsp(_that.threadId);case BridgeObservationRequest_Lsp() when lsp !=
 return lsp();case BridgeObservationRequest_Skills() when skills != null:
 return skills(_that.workspaceId);case BridgeObservationRequest_ThreadModeCatalog() when threadModeCatalog != null:
 return threadModeCatalog();case BridgeObservationRequest_SessionCosts() when sessionCosts != null:
-return sessionCosts(_that.rootThreadId);case BridgeObservationRequest_ChildInteractions() when childInteractions != null:
+return sessionCosts(_that.sessionId);case BridgeObservationRequest_ChildInteractions() when childInteractions != null:
 return childInteractions(_that.hostThreadId);case BridgeObservationRequest_Updater() when updater != null:
 return updater();case BridgeObservationRequest_Persistence() when persistence != null:
 return persistence();case BridgeObservationRequest_PersistenceQueue() when persistenceQueue != null:
@@ -671,7 +563,7 @@ return bots();case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAgentKey field0)  tokenSpeed,required TResult Function()  recoveryState,required TResult Function()  projectDirectory,required TResult Function()  agentDirectory,required TResult Function( String sessionId)  sessionAgents,required TResult Function()  settingsConfig,required TResult Function()  modelCatalog,required TResult Function( BridgeMcpScope scope)  mcpCatalog,required TResult Function( String threadId)  threadMcp,required TResult Function( String threadId)  threadLsp,required TResult Function()  lsp,required TResult Function( String workspaceId)  skills,required TResult Function()  threadModeCatalog,required TResult Function( String rootThreadId)  sessionCosts,required TResult Function( String hostThreadId)  childInteractions,required TResult Function()  updater,required TResult Function()  persistence,required TResult Function()  persistenceQueue,required TResult Function()  agentProfiles,required TResult Function()  bots,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAgentKey field0)  tokenSpeed,required TResult Function()  recoveryState,required TResult Function()  projectDirectory,required TResult Function()  agentDirectory,required TResult Function( String sessionId)  sessionAgents,required TResult Function()  settingsConfig,required TResult Function()  modelCatalog,required TResult Function( BridgeMcpScope scope)  mcpCatalog,required TResult Function( String threadId)  threadMcp,required TResult Function( String threadId)  threadLsp,required TResult Function()  lsp,required TResult Function( String workspaceId)  skills,required TResult Function()  threadModeCatalog,required TResult Function( String sessionId)  sessionCosts,required TResult Function( String hostThreadId)  childInteractions,required TResult Function()  updater,required TResult Function()  persistence,required TResult Function()  persistenceQueue,required TResult Function()  agentProfiles,required TResult Function()  bots,}) {final _that = this;
 switch (_that) {
 case BridgeObservationRequest_TokenSpeed():
 return tokenSpeed(_that.field0);case BridgeObservationRequest_RecoveryState():
@@ -687,7 +579,7 @@ return threadLsp(_that.threadId);case BridgeObservationRequest_Lsp():
 return lsp();case BridgeObservationRequest_Skills():
 return skills(_that.workspaceId);case BridgeObservationRequest_ThreadModeCatalog():
 return threadModeCatalog();case BridgeObservationRequest_SessionCosts():
-return sessionCosts(_that.rootThreadId);case BridgeObservationRequest_ChildInteractions():
+return sessionCosts(_that.sessionId);case BridgeObservationRequest_ChildInteractions():
 return childInteractions(_that.hostThreadId);case BridgeObservationRequest_Updater():
 return updater();case BridgeObservationRequest_Persistence():
 return persistence();case BridgeObservationRequest_PersistenceQueue():
@@ -707,7 +599,7 @@ return bots();}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAgentKey field0)?  tokenSpeed,TResult? Function()?  recoveryState,TResult? Function()?  projectDirectory,TResult? Function()?  agentDirectory,TResult? Function( String sessionId)?  sessionAgents,TResult? Function()?  settingsConfig,TResult? Function()?  modelCatalog,TResult? Function( BridgeMcpScope scope)?  mcpCatalog,TResult? Function( String threadId)?  threadMcp,TResult? Function( String threadId)?  threadLsp,TResult? Function()?  lsp,TResult? Function( String workspaceId)?  skills,TResult? Function()?  threadModeCatalog,TResult? Function( String rootThreadId)?  sessionCosts,TResult? Function( String hostThreadId)?  childInteractions,TResult? Function()?  updater,TResult? Function()?  persistence,TResult? Function()?  persistenceQueue,TResult? Function()?  agentProfiles,TResult? Function()?  bots,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAgentKey field0)?  tokenSpeed,TResult? Function()?  recoveryState,TResult? Function()?  projectDirectory,TResult? Function()?  agentDirectory,TResult? Function( String sessionId)?  sessionAgents,TResult? Function()?  settingsConfig,TResult? Function()?  modelCatalog,TResult? Function( BridgeMcpScope scope)?  mcpCatalog,TResult? Function( String threadId)?  threadMcp,TResult? Function( String threadId)?  threadLsp,TResult? Function()?  lsp,TResult? Function( String workspaceId)?  skills,TResult? Function()?  threadModeCatalog,TResult? Function( String sessionId)?  sessionCosts,TResult? Function( String hostThreadId)?  childInteractions,TResult? Function()?  updater,TResult? Function()?  persistence,TResult? Function()?  persistenceQueue,TResult? Function()?  agentProfiles,TResult? Function()?  bots,}) {final _that = this;
 switch (_that) {
 case BridgeObservationRequest_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that.field0);case BridgeObservationRequest_RecoveryState() when recoveryState != null:
@@ -723,7 +615,7 @@ return threadLsp(_that.threadId);case BridgeObservationRequest_Lsp() when lsp !=
 return lsp();case BridgeObservationRequest_Skills() when skills != null:
 return skills(_that.workspaceId);case BridgeObservationRequest_ThreadModeCatalog() when threadModeCatalog != null:
 return threadModeCatalog();case BridgeObservationRequest_SessionCosts() when sessionCosts != null:
-return sessionCosts(_that.rootThreadId);case BridgeObservationRequest_ChildInteractions() when childInteractions != null:
+return sessionCosts(_that.sessionId);case BridgeObservationRequest_ChildInteractions() when childInteractions != null:
 return childInteractions(_that.hostThreadId);case BridgeObservationRequest_Updater() when updater != null:
 return updater();case BridgeObservationRequest_Persistence() when persistence != null:
 return persistence();case BridgeObservationRequest_PersistenceQueue() when persistenceQueue != null:
@@ -1382,10 +1274,10 @@ String toString() {
 
 
 class BridgeObservationRequest_SessionCosts extends BridgeObservationRequest {
-  const BridgeObservationRequest_SessionCosts({required this.rootThreadId}): super._();
+  const BridgeObservationRequest_SessionCosts({required this.sessionId}): super._();
 
 
- final  String rootThreadId;
+ final  String sessionId;
 
 /// Create a copy of BridgeObservationRequest
 /// with the given fields replaced by the non-null parameter values.
@@ -1397,18 +1289,18 @@ $BridgeObservationRequest_SessionCostsCopyWith<BridgeObservationRequest_SessionC
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeObservationRequest_SessionCosts&&(identical(other.rootThreadId, rootThreadId) || other.rootThreadId == rootThreadId));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeObservationRequest_SessionCosts&&(identical(other.sessionId, sessionId) || other.sessionId == sessionId));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,rootThreadId);
+    return Object.hash(runtimeType,sessionId);
 }
 
 @override
 String toString() {
-    return 'BridgeObservationRequest.sessionCosts(rootThreadId: $rootThreadId)';
+    return 'BridgeObservationRequest.sessionCosts(sessionId: $sessionId)';
 }
 
 
@@ -1419,7 +1311,7 @@ abstract mixin class $BridgeObservationRequest_SessionCostsCopyWith<$Res> implem
   factory $BridgeObservationRequest_SessionCostsCopyWith(BridgeObservationRequest_SessionCosts value, $Res Function(BridgeObservationRequest_SessionCosts) _then) = _$BridgeObservationRequest_SessionCostsCopyWithImpl;
 @useResult
 $Res call({
- String rootThreadId
+ String sessionId
 });
 
 
@@ -1436,9 +1328,9 @@ class _$BridgeObservationRequest_SessionCostsCopyWithImpl<$Res>
 
 /// Create a copy of BridgeObservationRequest
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? rootThreadId = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? sessionId = null,}) {
   return _then(BridgeObservationRequest_SessionCosts(
-rootThreadId: null == rootThreadId ? _self.rootThreadId : rootThreadId // ignore: cast_nullable_to_non_nullable
+sessionId: null == sessionId ? _self.sessionId : sessionId // ignore: cast_nullable_to_non_nullable
 as String,
   ));
 }
@@ -1841,7 +1733,7 @@ return bots(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeTokenSpeedSnapshot field0)?  tokenSpeed,TResult Function( BridgeRecoveryStateSnapshot field0)?  recoveryState,TResult Function( BridgeProjectDirectoryState field0)?  projectDirectory,TResult Function( BridgeAgentDirectoryState field0)?  agentDirectory,TResult Function( BridgeSessionAgentsState field0)?  sessionAgents,TResult Function( BridgeSettingsConfigStateSnapshot field0)?  settingsConfig,TResult Function( BridgeModelCatalogStateSnapshot field0)?  modelCatalog,TResult Function( BridgeMcpCatalogSnapshot field0)?  mcpCatalog,TResult Function( BridgeThreadMcpStateSnapshot field0)?  threadMcp,TResult Function( BridgeThreadLspStateSnapshot field0)?  threadLsp,TResult Function( BridgeLspStateSnapshot field0)?  lsp,TResult Function( BridgeSkillsStateSnapshot field0)?  skills,TResult Function( BridgeThreadModeCatalogSnapshot field0)?  threadModeCatalog,TResult Function( BridgeSessionCostsState field0)?  sessionCosts,TResult Function( BridgeChildInteractionsState field0)?  childInteractions,TResult Function( BridgeUpdaterStateSnapshot field0)?  updater,TResult Function( BridgePersistenceStateSnapshot field0)?  persistence,TResult Function( BridgePersistenceQueueStateSnapshot field0)?  persistenceQueue,TResult Function( BridgeAgentProfilesStateSnapshot field0)?  agentProfiles,TResult Function( BridgeBotsStateSnapshot field0)?  bots,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeTokenSpeedSnapshot field0)?  tokenSpeed,TResult Function( BridgeRecoveryStateSnapshot field0)?  recoveryState,TResult Function( BridgeProjectDirectoryState field0)?  projectDirectory,TResult Function( BridgeAgentDirectoryState field0)?  agentDirectory,TResult Function( BridgeSessionAgentsState field0)?  sessionAgents,TResult Function( BridgeSettingsConfigStateSnapshot field0)?  settingsConfig,TResult Function( BridgeModelCatalogStateSnapshot field0)?  modelCatalog,TResult Function( BridgeMcpCatalogSnapshot field0)?  mcpCatalog,TResult Function( BridgeThreadMcpStateSnapshot field0)?  threadMcp,TResult Function( BridgeThreadLspStateSnapshot field0)?  threadLsp,TResult Function( BridgeLspStateSnapshot field0)?  lsp,TResult Function( BridgeSkillsStateSnapshot field0)?  skills,TResult Function( BridgeThreadModeCatalogSnapshot field0)?  threadModeCatalog,TResult Function( BridgeSessionCostsSnapshot field0)?  sessionCosts,TResult Function( BridgeChildInteractionsState field0)?  childInteractions,TResult Function( BridgeUpdaterStateSnapshot field0)?  updater,TResult Function( BridgePersistenceStateSnapshot field0)?  persistence,TResult Function( BridgePersistenceQueueStateSnapshot field0)?  persistenceQueue,TResult Function( BridgeAgentProfilesStateSnapshot field0)?  agentProfiles,TResult Function( BridgeBotsStateSnapshot field0)?  bots,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeObservationValue_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that.field0);case BridgeObservationValue_RecoveryState() when recoveryState != null:
@@ -1881,7 +1773,7 @@ return bots(_that.field0);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeTokenSpeedSnapshot field0)  tokenSpeed,required TResult Function( BridgeRecoveryStateSnapshot field0)  recoveryState,required TResult Function( BridgeProjectDirectoryState field0)  projectDirectory,required TResult Function( BridgeAgentDirectoryState field0)  agentDirectory,required TResult Function( BridgeSessionAgentsState field0)  sessionAgents,required TResult Function( BridgeSettingsConfigStateSnapshot field0)  settingsConfig,required TResult Function( BridgeModelCatalogStateSnapshot field0)  modelCatalog,required TResult Function( BridgeMcpCatalogSnapshot field0)  mcpCatalog,required TResult Function( BridgeThreadMcpStateSnapshot field0)  threadMcp,required TResult Function( BridgeThreadLspStateSnapshot field0)  threadLsp,required TResult Function( BridgeLspStateSnapshot field0)  lsp,required TResult Function( BridgeSkillsStateSnapshot field0)  skills,required TResult Function( BridgeThreadModeCatalogSnapshot field0)  threadModeCatalog,required TResult Function( BridgeSessionCostsState field0)  sessionCosts,required TResult Function( BridgeChildInteractionsState field0)  childInteractions,required TResult Function( BridgeUpdaterStateSnapshot field0)  updater,required TResult Function( BridgePersistenceStateSnapshot field0)  persistence,required TResult Function( BridgePersistenceQueueStateSnapshot field0)  persistenceQueue,required TResult Function( BridgeAgentProfilesStateSnapshot field0)  agentProfiles,required TResult Function( BridgeBotsStateSnapshot field0)  bots,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeTokenSpeedSnapshot field0)  tokenSpeed,required TResult Function( BridgeRecoveryStateSnapshot field0)  recoveryState,required TResult Function( BridgeProjectDirectoryState field0)  projectDirectory,required TResult Function( BridgeAgentDirectoryState field0)  agentDirectory,required TResult Function( BridgeSessionAgentsState field0)  sessionAgents,required TResult Function( BridgeSettingsConfigStateSnapshot field0)  settingsConfig,required TResult Function( BridgeModelCatalogStateSnapshot field0)  modelCatalog,required TResult Function( BridgeMcpCatalogSnapshot field0)  mcpCatalog,required TResult Function( BridgeThreadMcpStateSnapshot field0)  threadMcp,required TResult Function( BridgeThreadLspStateSnapshot field0)  threadLsp,required TResult Function( BridgeLspStateSnapshot field0)  lsp,required TResult Function( BridgeSkillsStateSnapshot field0)  skills,required TResult Function( BridgeThreadModeCatalogSnapshot field0)  threadModeCatalog,required TResult Function( BridgeSessionCostsSnapshot field0)  sessionCosts,required TResult Function( BridgeChildInteractionsState field0)  childInteractions,required TResult Function( BridgeUpdaterStateSnapshot field0)  updater,required TResult Function( BridgePersistenceStateSnapshot field0)  persistence,required TResult Function( BridgePersistenceQueueStateSnapshot field0)  persistenceQueue,required TResult Function( BridgeAgentProfilesStateSnapshot field0)  agentProfiles,required TResult Function( BridgeBotsStateSnapshot field0)  bots,}) {final _that = this;
 switch (_that) {
 case BridgeObservationValue_TokenSpeed():
 return tokenSpeed(_that.field0);case BridgeObservationValue_RecoveryState():
@@ -1917,7 +1809,7 @@ return bots(_that.field0);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeTokenSpeedSnapshot field0)?  tokenSpeed,TResult? Function( BridgeRecoveryStateSnapshot field0)?  recoveryState,TResult? Function( BridgeProjectDirectoryState field0)?  projectDirectory,TResult? Function( BridgeAgentDirectoryState field0)?  agentDirectory,TResult? Function( BridgeSessionAgentsState field0)?  sessionAgents,TResult? Function( BridgeSettingsConfigStateSnapshot field0)?  settingsConfig,TResult? Function( BridgeModelCatalogStateSnapshot field0)?  modelCatalog,TResult? Function( BridgeMcpCatalogSnapshot field0)?  mcpCatalog,TResult? Function( BridgeThreadMcpStateSnapshot field0)?  threadMcp,TResult? Function( BridgeThreadLspStateSnapshot field0)?  threadLsp,TResult? Function( BridgeLspStateSnapshot field0)?  lsp,TResult? Function( BridgeSkillsStateSnapshot field0)?  skills,TResult? Function( BridgeThreadModeCatalogSnapshot field0)?  threadModeCatalog,TResult? Function( BridgeSessionCostsState field0)?  sessionCosts,TResult? Function( BridgeChildInteractionsState field0)?  childInteractions,TResult? Function( BridgeUpdaterStateSnapshot field0)?  updater,TResult? Function( BridgePersistenceStateSnapshot field0)?  persistence,TResult? Function( BridgePersistenceQueueStateSnapshot field0)?  persistenceQueue,TResult? Function( BridgeAgentProfilesStateSnapshot field0)?  agentProfiles,TResult? Function( BridgeBotsStateSnapshot field0)?  bots,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeTokenSpeedSnapshot field0)?  tokenSpeed,TResult? Function( BridgeRecoveryStateSnapshot field0)?  recoveryState,TResult? Function( BridgeProjectDirectoryState field0)?  projectDirectory,TResult? Function( BridgeAgentDirectoryState field0)?  agentDirectory,TResult? Function( BridgeSessionAgentsState field0)?  sessionAgents,TResult? Function( BridgeSettingsConfigStateSnapshot field0)?  settingsConfig,TResult? Function( BridgeModelCatalogStateSnapshot field0)?  modelCatalog,TResult? Function( BridgeMcpCatalogSnapshot field0)?  mcpCatalog,TResult? Function( BridgeThreadMcpStateSnapshot field0)?  threadMcp,TResult? Function( BridgeThreadLspStateSnapshot field0)?  threadLsp,TResult? Function( BridgeLspStateSnapshot field0)?  lsp,TResult? Function( BridgeSkillsStateSnapshot field0)?  skills,TResult? Function( BridgeThreadModeCatalogSnapshot field0)?  threadModeCatalog,TResult? Function( BridgeSessionCostsSnapshot field0)?  sessionCosts,TResult? Function( BridgeChildInteractionsState field0)?  childInteractions,TResult? Function( BridgeUpdaterStateSnapshot field0)?  updater,TResult? Function( BridgePersistenceStateSnapshot field0)?  persistence,TResult? Function( BridgePersistenceQueueStateSnapshot field0)?  persistenceQueue,TResult? Function( BridgeAgentProfilesStateSnapshot field0)?  agentProfiles,TResult? Function( BridgeBotsStateSnapshot field0)?  bots,}) {final _that = this;
 switch (_that) {
 case BridgeObservationValue_TokenSpeed() when tokenSpeed != null:
 return tokenSpeed(_that.field0);case BridgeObservationValue_RecoveryState() when recoveryState != null:
@@ -2892,7 +2784,7 @@ class BridgeObservationValue_SessionCosts extends BridgeObservationValue {
   const BridgeObservationValue_SessionCosts(this.field0): super._();
 
 
-@override final  BridgeSessionCostsState field0;
+@override final  BridgeSessionCostsSnapshot field0;
 
 /// Create a copy of BridgeObservationValue
 /// with the given fields replaced by the non-null parameter values.
@@ -2926,7 +2818,7 @@ abstract mixin class $BridgeObservationValue_SessionCostsCopyWith<$Res> implemen
   factory $BridgeObservationValue_SessionCostsCopyWith(BridgeObservationValue_SessionCosts value, $Res Function(BridgeObservationValue_SessionCosts) _then) = _$BridgeObservationValue_SessionCostsCopyWithImpl;
 @useResult
 $Res call({
- BridgeSessionCostsState field0
+ BridgeSessionCostsSnapshot field0
 });
 
 
@@ -2946,7 +2838,7 @@ class _$BridgeObservationValue_SessionCostsCopyWithImpl<$Res>
 @pragma('vm:prefer-inline') $Res call({Object? field0 = null,}) {
   return _then(BridgeObservationValue_SessionCosts(
 null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
-as BridgeSessionCostsState,
+as BridgeSessionCostsSnapshot,
   ));
 }
 

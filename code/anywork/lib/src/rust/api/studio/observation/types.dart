@@ -35,14 +35,12 @@ sealed class BridgeObservationFrame with _$BridgeObservationFrame {
     required BridgeObservationStamp stamp,
     required BridgeObservationValue value,
   }) = BridgeObservationFrame_Snapshot;
-  const factory BridgeObservationFrame.lagged({required BigInt missed}) =
-      BridgeObservationFrame_Lagged;
-  const factory BridgeObservationFrame.resyncRequired() =
-      BridgeObservationFrame_ResyncRequired;
 
-  /// Permanent domain deletion. The owner may not have delivered a stamp.
+  /// Permanent domain deletion. Some owners do not publish a deletion revision.
   const factory BridgeObservationFrame.deleted({
-    BridgeObservationStamp? stamp,
+    required String resourceKey,
+    required String ownerEpoch,
+    BigInt? revision,
   }) = BridgeObservationFrame_Deleted;
 
   /// Transport ended, distinct from a domain deletion or a typed error.
@@ -80,10 +78,8 @@ sealed class BridgeObservationRequest with _$BridgeObservationRequest {
       BridgeObservationRequest_Skills;
   const factory BridgeObservationRequest.threadModeCatalog() =
       BridgeObservationRequest_ThreadModeCatalog;
-
-  /// The historical `root_thread_id` field carries the SessionId.
   const factory BridgeObservationRequest.sessionCosts({
-    required String rootThreadId,
+    required String sessionId,
   }) = BridgeObservationRequest_SessionCosts;
   const factory BridgeObservationRequest.childInteractions({
     required String hostThreadId,
@@ -169,7 +165,7 @@ sealed class BridgeObservationValue with _$BridgeObservationValue {
     BridgeThreadModeCatalogSnapshot field0,
   ) = BridgeObservationValue_ThreadModeCatalog;
   const factory BridgeObservationValue.sessionCosts(
-    BridgeSessionCostsState field0,
+    BridgeSessionCostsSnapshot field0,
   ) = BridgeObservationValue_SessionCosts;
   const factory BridgeObservationValue.childInteractions(
     BridgeChildInteractionsState field0,

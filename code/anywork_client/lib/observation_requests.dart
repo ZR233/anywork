@@ -1,194 +1,118 @@
-/// Typed requests shared by observation transports, not UI consumers.
+/// The ordinary Studio observation contract, shared by production and demo.
 library;
 
-import 'src/models/settings_models.dart' show McpScope;
+import 'models.dart';
 import 'src/observation/observation_binding.dart';
-import 'src/statistics/agent/domain/agent_statistics_models.dart' show AgentKey;
+import 'statistics.dart' show AgentKey, TokenSpeedSnapshot;
 
-final class TokenSpeedRequest implements ObservationRequest {
-  const TokenSpeedRequest(this.key);
+export 'src/observation/observation_binding.dart' show ObservationRequest;
 
-  static const id = 'statistics.token_speed.v1';
-  final AgentKey key;
+enum StudioObservation {
+  tokenSpeed('statistics.token_speed.v1'),
+  recoveryState('recovery.state.v1'),
+  projectDirectory('studio.project_directory.v1'),
+  agentDirectory('studio.agent_directory.v1'),
+  sessionAgents('studio.session_agents.v1'),
+  settingsConfig('config.settings.v1'),
+  modelCatalog('config.model_catalog.v1'),
+  mcpCatalog('config.mcp_catalog.v1'),
+  threadMcp('studio.thread_mcp.v1'),
+  threadLsp('studio.thread_lsp.v1'),
+  lsp('studio.lsp.v1'),
+  skills('studio.skills.v1'),
+  threadModeCatalog('config.thread_mode_catalog.v1'),
+  sessionCosts('studio.session_costs.v1'),
+  childInteractions('studio.child_interactions.v1'),
+  updater('studio.updater.v1'),
+  persistence('studio.persistence.v1'),
+  persistenceQueue('studio.persistence_queue.v1'),
+  agentProfiles('config.agent_profiles.v1'),
+  bots('studio.bots.v1');
 
-  @override
-  String get exportId => id;
+  const StudioObservation(this.exportId);
+  final String exportId;
+
+  static final _byExportId = {
+    for (final observation in values) observation.exportId: observation,
+  };
+
+  /// Dispatches the shared request; scoped keys keep their SDK type.
+  static StudioObservation of(ObservationRequest<Object?> request) =>
+      _byExportId[request.exportId] ??
+      (throw ArgumentError.value(
+        request.exportId,
+        'request',
+        'unknown Studio observation',
+      ));
+
+  /// Builds the same validated request as the SDK observer.
+  ObservationRequest<Object?> requestFor([Object? key]) =>
+      _bindings[this]!.requestFor(key);
+
+  ObservationBinding<Object> _createBinding() => switch (this) {
+    tokenSpeed => scopedBinding<AgentKey, TokenSpeedSnapshot>(
+      id: exportId,
+      normalize: (key) {
+        _nonblank(key.sessionId);
+        _nonblank(key.agentId);
+        return key;
+      },
+      keyParts: (key) => [key.sessionId, key.agentId],
+    ),
+    recoveryState => globalBinding<RecoveryStateSnapshot>(id: exportId),
+    projectDirectory => globalBinding<ProjectDirectoryState>(id: exportId),
+    agentDirectory => globalBinding<AgentDirectoryState>(id: exportId),
+    sessionAgents => _byId<SessionAgentsState>((value) => value.sessionId),
+    settingsConfig => globalBinding<SettingsConfigState>(id: exportId),
+    modelCatalog => globalBinding<ModelCatalogState>(id: exportId),
+    mcpCatalog => scopedBinding<McpScope, McpCatalogSnapshot>(
+      id: exportId,
+      normalize: (scope) {
+        if (scope case SshMcpScope(:final sshAlias)) _nonblank(sshAlias);
+        return scope;
+      },
+      valueKey: (value) => value.scope,
+      keyParts: (scope) => switch (scope) {
+        HostMcpScope() => ['host'],
+        SshMcpScope(:final sshAlias) => ['ssh', sshAlias],
+      },
+    ),
+    threadMcp => _byId<ThreadMcpStateSnapshot>((value) => value.threadId),
+    threadLsp => _byId<ThreadLspStateSnapshot>((value) => value.threadId),
+    lsp => globalBinding<LspStateSnapshot>(id: exportId),
+    skills => _byId<SkillsStateSnapshot>((value) => value.workspaceId),
+    threadModeCatalog => globalBinding<ThreadModeCatalogView>(id: exportId),
+    sessionCosts => _byId<SessionCostsStateView>((value) => value.sessionId),
+    childInteractions => _byId<ChildInteractionsStateView>(
+      (value) => value.hostThreadId,
+    ),
+    updater => globalBinding<UpdaterStateSnapshot>(id: exportId),
+    persistence => globalBinding<PersistenceStateSnapshot>(id: exportId),
+    persistenceQueue => globalBinding<PersistenceQueueStateView>(id: exportId),
+    agentProfiles => globalBinding<AgentProfilesStateView>(id: exportId),
+    bots => globalBinding<BotsStateSnapshot>(id: exportId),
+  };
+
+  ObservationBinding<T> _byId<T extends Object>(String Function(T) valueKey) =>
+      scopedBinding<String, T>(
+        id: exportId,
+        keyParts: (key) => [key],
+        normalize: _nonblank,
+        valueKey: valueKey,
+      );
 }
 
-final class RecoveryStateRequest implements ObservationRequest {
-  const RecoveryStateRequest();
-
-  static const id = 'recovery.state.v1';
-
-  @override
-  String get exportId => id;
+String _nonblank(String key) {
+  if (key.trim().isEmpty) throw ArgumentError('key must not be blank');
+  return key;
 }
 
-final class ProjectDirectoryRequest implements ObservationRequest {
-  const ProjectDirectoryRequest();
+final _bindings = {
+  for (final observation in StudioObservation.values)
+    observation: observation._createBinding(),
+};
 
-  static const id = 'studio.project_directory.v1';
-
-  @override
-  String get exportId => id;
-}
-
-final class AgentDirectoryRequest implements ObservationRequest {
-  const AgentDirectoryRequest();
-
-  static const id = 'studio.agent_directory.v1';
-
-  @override
-  String get exportId => id;
-}
-
-final class SessionAgentsRequest implements ObservationRequest {
-  const SessionAgentsRequest(this.sessionId);
-
-  static const id = 'studio.session_agents.v1';
-  final String sessionId;
-
-  @override
-  String get exportId => id;
-}
-
-final class SettingsConfigRequest implements ObservationRequest {
-  const SettingsConfigRequest();
-
-  static const id = 'config.settings.v1';
-
-  @override
-  String get exportId => id;
-}
-
-final class ModelCatalogRequest implements ObservationRequest {
-  const ModelCatalogRequest();
-
-  static const id = 'config.model_catalog.v1';
-
-  @override
-  String get exportId => id;
-}
-
-final class McpCatalogRequest implements ObservationRequest {
-  const McpCatalogRequest(this.scope);
-
-  static const id = 'config.mcp_catalog.v1';
-  final McpScope scope;
-
-  @override
-  String get exportId => id;
-}
-
-final class ThreadMcpRequest implements ObservationRequest {
-  const ThreadMcpRequest(this.threadId);
-
-  static const id = 'studio.thread_mcp.v1';
-  final String threadId;
-
-  @override
-  String get exportId => id;
-}
-
-final class ThreadLspRequest implements ObservationRequest {
-  const ThreadLspRequest(this.threadId);
-
-  static const id = 'studio.thread_lsp.v1';
-  final String threadId;
-
-  @override
-  String get exportId => id;
-}
-
-final class LspRequest implements ObservationRequest {
-  const LspRequest();
-
-  static const id = 'studio.lsp.v1';
-
-  @override
-  String get exportId => id;
-}
-
-final class SkillsRequest implements ObservationRequest {
-  const SkillsRequest(this.workspaceId);
-
-  static const id = 'studio.skills.v1';
-  final String workspaceId;
-
-  @override
-  String get exportId => id;
-}
-
-final class ThreadModeCatalogRequest implements ObservationRequest {
-  const ThreadModeCatalogRequest();
-
-  static const id = 'config.thread_mode_catalog.v1';
-
-  @override
-  String get exportId => id;
-}
-
-final class SessionCostsRequest implements ObservationRequest {
-  const SessionCostsRequest(this.rootThreadId);
-
-  static const id = 'studio.session_costs.v1';
-  final String rootThreadId;
-
-  @override
-  String get exportId => id;
-}
-
-final class ChildInteractionsRequest implements ObservationRequest {
-  const ChildInteractionsRequest(this.hostThreadId);
-
-  static const id = 'studio.child_interactions.v1';
-  final String hostThreadId;
-
-  @override
-  String get exportId => id;
-}
-
-final class UpdaterRequest implements ObservationRequest {
-  const UpdaterRequest();
-
-  static const id = 'studio.updater.v1';
-
-  @override
-  String get exportId => id;
-}
-
-final class PersistenceRequest implements ObservationRequest {
-  const PersistenceRequest();
-
-  static const id = 'studio.persistence.v1';
-
-  @override
-  String get exportId => id;
-}
-
-final class PersistenceQueueRequest implements ObservationRequest {
-  const PersistenceQueueRequest();
-
-  static const id = 'studio.persistence_queue.v1';
-
-  @override
-  String get exportId => id;
-}
-
-final class AgentProfilesRequest implements ObservationRequest {
-  const AgentProfilesRequest();
-
-  static const id = 'config.agent_profiles.v1';
-
-  @override
-  String get exportId => id;
-}
-
-final class BotsRequest implements ObservationRequest {
-  const BotsRequest();
-
-  static const id = 'studio.bots.v1';
-
-  @override
-  String get exportId => id;
-}
+/// Canonical complete-state bindings. A transport only maps its native or
+/// demo data to SDK snapshots; it does not declare key or value bindings.
+List<ObservationBinding<Object>> createStudioObservationBindings() =>
+    List.unmodifiable(_bindings.values);

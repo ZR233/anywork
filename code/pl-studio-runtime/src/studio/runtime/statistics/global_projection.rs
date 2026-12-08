@@ -4,6 +4,8 @@
 #[cfg(test)]
 mod refresh_tests;
 
+use crate::studio::runtime::latest_observation::LatestObservation;
+use pl_lifecycle::CancellationToken;
 use std::sync::{Arc, Mutex};
 
 use crate::{InferenceModelObservation, ModelMatchState};
@@ -62,6 +64,27 @@ impl Drop for PerformanceObserver {
 }
 
 impl GlobalStatisticsProjection {
+    pub(crate) fn observe_model_performance(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<pl_studio_statistics::StudioModelPerformanceSnapshot> {
+        let signal = self.subscribe_state();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                let owner = owner.clone();
+                async move { Ok(Some(owner.snapshot().await)) }
+            },
+            |value| value.revision,
+        )
+    }
+
     pub(in crate::studio) fn new(store: StudioStore, owner_epoch: String) -> Self {
         let global = StudioModelPerformanceSnapshot::default();
         let statistics = StatisticsPublisher::new(owner_epoch, &global);

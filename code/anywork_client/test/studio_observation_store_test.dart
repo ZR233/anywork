@@ -3,6 +3,8 @@ import 'support/studio_observation_fixture.dart';
 
 import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/observation_composition.dart';
+import 'package:anywork_client/observations.dart'
+    show ObservationPhase, ObservationProtocolMismatch;
 
 import 'dart:async';
 
@@ -41,7 +43,7 @@ final class _TopicTransport implements StudioTransport, ObservationTransport {
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
     final source = _TopicSource(request, resourceId);
@@ -103,7 +105,7 @@ final class _TopicSource implements ObservationSource {
     );
   }
 
-  final ObservationRequest topic;
+  final ObservationRequest<Object?> topic;
   @override
   final ClientResourceId resourceId;
   late final StreamController<_Delivery> _frames;
@@ -220,12 +222,12 @@ ChildInteractionSummary _hostedChildSummary(
   ),
 );
 
-ObservationRawFrame _childEvent(
+ObservationRawSnapshot _childEvent(
   String hostThreadId,
   int revision,
   List<ChildInteractionSummary> items,
 ) => observationSnapshot(
-  ChildInteractionsRequest(hostThreadId),
+  StudioObservation.childInteractions.requestFor(hostThreadId),
   ChildInteractionsStateView(
     hostThreadId: hostThreadId,
     state: ReadyObservedResource(
@@ -247,13 +249,31 @@ LspServerStateView _threadLspServer(LspServerState state) => LspServerStateView(
 
 ObservationRawFrame _threadLspBaseline(ThreadLspStateSnapshot snapshot) =>
     observationSnapshot(
-      ThreadLspRequest(snapshot.threadId),
+      StudioObservation.threadLsp.requestFor(snapshot.threadId),
       snapshot,
       snapshot.revision,
     );
 
 ObservationRawFrame _threadLspEvent(ThreadLspStateSnapshot snapshot) =>
-    observationSnapshot(ThreadLspRequest(snapshot.threadId), snapshot);
+    observationSnapshot(
+      StudioObservation.threadLsp.requestFor(snapshot.threadId),
+      snapshot,
+    );
+
+SessionCostsStateView _costs(
+  String sessionId,
+  int ledgerRevision, {
+  String? rootThreadId,
+}) => SessionCostsStateView(
+  sessionId: sessionId,
+  rootAgentId: 'agent-for-$sessionId',
+  rootThreadId: rootThreadId ?? 'root-thread-for-$sessionId',
+  archived: false,
+  ledgerRevision: ledgerRevision,
+  statisticsPending: false,
+  statisticsGap: false,
+  cost: null,
+);
 
 void main() {
   test(
@@ -262,59 +282,67 @@ void main() {
       final transport = _BootstrapTopicTransport();
       final client = _client(transport, 'cost-owner-epoch');
       client.applyBootstrap(await transport.readBootstrap());
-      const topic = SessionCostsRequest('root');
-      final lease = client.channels.observeSessionCosts(topic.rootThreadId);
+      const sessionId = 'session';
+      final topic = StudioObservation.sessionCosts.requestFor(sessionId);
+      final lease = client.channels.observeSessionCosts(sessionId);
       final first = await transport.opened(0);
-      SessionCostsStateView costs(String epoch, int revision) =>
-          SessionCostsStateView(
-            sessionId: topic.rootThreadId,
-            revision: revision,
-            source: (
-              ownerEpoch: epoch,
-              sessionId: topic.rootThreadId,
-              archived: false,
-              ledgerRevision: BigInt.from(revision),
-              directoryRevision: BigInt.zero,
-              admittedTicket: BigInt.zero,
-              processedTicket: BigInt.zero,
-              writerStatusRevision: BigInt.zero,
-            ),
-          );
-      ObservationRawFrame baseline(SessionCostsStateView state) =>
-          observationSnapshot(
-            topic,
-            state,
-            state.revision,
-            state.source!.ownerEpoch,
-          );
 
-      final previous = costs(transport.epoch, 30);
-      await first.emit(baseline(previous));
-      final mirror = client.existingSessionCosts(topic.rootThreadId)!;
+      final previous = _costs(sessionId, 30);
+      final previousFrame = observationSnapshot(
+        topic,
+        previous,
+        30,
+        transport.epoch,
+      );
+      await first.emit(previousFrame);
+      final mirror = client.existingSessionCosts(sessionId)!;
       expect(mirror.state.value, previous);
 
       transport.epoch = 'epoch-reopened';
       client.applyBootstrap(await transport.readBootstrap());
-      client.applySessionCosts(previous);
+      client.applySessionCosts(previous, stamp: previousFrame.stamp);
       expect(mirror.state.loaded, isFalse);
       final second = await transport.opened(1);
-      final current = costs(transport.epoch, 1);
-      await second.emit(baseline(current));
+      final current = _costs(sessionId, 1);
+      await second.emit(
+        observationSnapshot(topic, current, 1, transport.epoch),
+      );
       expect(mirror.state.value, current);
       await lease.release();
     },
   );
 
+  test('cost observation rejects another session even when its root thread matches the request', () async {
+    final transport = _TopicTransport();
+    final client = _client(transport, 'cost-session-key');
+    const sessionId = 'requested-session';
+    final lease = client.channels.observeSessionCosts(sessionId);
+    final source = await transport.opened(0);
+    await source.emit(
+      observationSnapshot(
+        source.topic,
+        _costs('other-session', 1, rootThreadId: sessionId),
+        1,
+      ),
+    );
+
+    expect(lease.current.phase, ObservationPhase.failed);
+    expect(lease.current.error, isA<ObservationProtocolMismatch>());
+    expect(client.existingSessionCosts(sessionId)!.state.value, isNull);
+    expect(client.existingSessionCosts('other-session'), isNull);
+    await lease.release();
+  });
+
   test('retiring cost demand releases one hundred scoped mirrors', () async {
     final transport = _TopicTransport();
     final client = _client(transport, 'repeated-cost-demand');
     for (var index = 0; index < 100; index++) {
-      final root = 'root-$index';
-      final lease = client.channels.observeSessionCosts(root);
+      final sessionId = 'session-$index';
+      final lease = client.channels.observeSessionCosts(sessionId);
       await transport.opened(index);
-      expect(client.existingSessionCosts(root), isNotNull);
+      expect(client.existingSessionCosts(sessionId), isNotNull);
       await lease.release();
-      expect(client.existingSessionCosts(root), isNull);
+      expect(client.existingSessionCosts(sessionId), isNull);
     }
     expect((await client.close(budget: _budget())).complete, isTrue);
   });
@@ -324,8 +352,9 @@ void main() {
     () async {
       final transport = _TopicTransport();
       final client = _client(transport, 'session-cost');
-      const sessionId = 'root';
-      const topic = SessionCostsRequest(sessionId);
+      const sessionId = 'session';
+      const rootThreadId = 'root-thread';
+      final topic = StudioObservation.sessionCosts.requestFor(sessionId);
       final lease = client.channels.observeSessionCosts(sessionId);
       final costs = client.existingSessionCosts(sessionId)!;
       final source = await transport.opened(0);
@@ -336,7 +365,12 @@ void main() {
           topic,
           SessionCostsStateView(
             sessionId: sessionId,
-            revision: 1,
+            rootAgentId: 'root-agent',
+            rootThreadId: rootThreadId,
+            archived: false,
+            ledgerRevision: 1,
+            statisticsPending: false,
+            statisticsGap: false,
             cost: SessionCostView(
               sessionId: sessionId,
               costs: CostSummary(
@@ -352,6 +386,10 @@ void main() {
           1,
         ),
       );
+      expect(source.topic.key, sessionId);
+      expect(costs.state.value?.sessionId, sessionId);
+      expect(costs.state.value?.rootThreadId, rootThreadId);
+      expect(client.existingSessionCosts(rootThreadId), isNull);
       final before = costs.state.value!.cost!;
       expect(before.costs.standard.completeness, CostCompleteness.complete);
       expect(before.costs.standard.amounts.single.knownAmount, '0.25');
@@ -361,7 +399,12 @@ void main() {
           topic,
           const SessionCostsStateView(
             sessionId: sessionId,
-            revision: 2,
+            rootAgentId: 'root-agent',
+            rootThreadId: rootThreadId,
+            archived: false,
+            ledgerRevision: 1,
+            statisticsPending: false,
+            statisticsGap: false,
             cost: SessionCostView(
               sessionId: sessionId,
               costs: CostSummary(
@@ -374,6 +417,7 @@ void main() {
               ),
             ),
           ),
+          2,
         ),
       );
       final after = costs.state.value!;
@@ -384,7 +428,7 @@ void main() {
       expect(after.cost, isNot(before));
       expect(after.statisticsPending, isFalse);
       expect(after.statisticsGap, isFalse);
-      expect(after.readFailed, isFalse);
+      expect(after.ledgerRevision, 1);
       await lease.release();
       expect((await client.close(budget: _budget())).complete, isTrue);
     },
@@ -393,22 +437,23 @@ void main() {
   test(
     'scoped topic demand installs mirrors before the first native callback',
     () async {
+      const sessionId = 'session';
       final transport = _TopicTransport();
       final client = _client(transport, 'scoped');
       expect(client.existingSkills('project'), isNull);
-      expect(client.existingSessionCosts('root'), isNull);
+      expect(client.existingSessionCosts(sessionId), isNull);
       final skillsLease = client.channels.observeSkills('project');
-      final summary = client.channels.observeSessionCosts('root');
-      final details = client.channels.observeSessionCosts('root');
+      final summary = client.channels.observeSessionCosts(sessionId);
+      final details = client.channels.observeSessionCosts(sessionId);
       final skills = client.existingSkills('project')!;
-      final costs = client.existingSessionCosts('root')!;
+      final costs = client.existingSessionCosts(sessionId)!;
       expect(skills.state.loaded, isFalse);
       expect(costs.state.loaded, isFalse);
       final skillSource = await transport.opened(0);
       final costSource = await transport.opened(1);
       await skillSource.emit(
         observationSnapshot(
-          const SkillsRequest('project'),
+          StudioObservation.skills.requestFor('project'),
           SkillsStateSnapshot(
             workspaceId: 'project',
             configFingerprint: 'configured',
@@ -422,31 +467,31 @@ void main() {
       );
       await costSource.emit(
         observationSnapshot(
-          SessionCostsRequest('root'),
-          SessionCostsStateView(sessionId: 'root', revision: 3),
+          StudioObservation.sessionCosts.requestFor(sessionId),
+          _costs(sessionId, 3),
           3,
         ),
       );
       expect(client.existingSkills('project'), same(skills));
-      expect(client.existingSessionCosts('root'), same(costs));
+      expect(client.existingSessionCosts(sessionId), same(costs));
       expect(skills.state.value?.skills, ['skill']);
       expect(costs.state.revision, 3);
       await skillsLease.release();
       await summary.release();
-      expect(client.existingSessionCosts('root'), same(costs));
+      expect(client.existingSessionCosts(sessionId), same(costs));
       await details.release();
-      expect(client.existingSessionCosts('root'), isNull);
-      final reopened = client.channels.observeSessionCosts('root');
+      expect(client.existingSessionCosts(sessionId), isNull);
+      final reopened = client.channels.observeSessionCosts(sessionId);
       final newSource = await transport.opened(2);
       await newSource.emit(
         observationSnapshot(
-          SessionCostsRequest('root'),
-          SessionCostsStateView(sessionId: 'root', revision: 1),
+          StudioObservation.sessionCosts.requestFor(sessionId),
+          _costs(sessionId, 1),
           1,
         ),
       );
-      expect(client.existingSessionCosts('root'), isNot(same(costs)));
-      expect(client.existingSessionCosts('root')!.state.revision, 1);
+      expect(client.existingSessionCosts(sessionId), isNot(same(costs)));
+      expect(client.existingSessionCosts(sessionId)!.state.revision, 1);
       await reopened.release();
       expect((await client.close(budget: _budget())).complete, isTrue);
     },
@@ -548,7 +593,7 @@ void main() {
       // 无值基线只建立资源观察，不代表完整集合，也不能确认决议消失。
       await sourceA.emit(
         observationSnapshot(
-          const ChildInteractionsRequest('host-a'),
+          StudioObservation.childInteractions.requestFor('host-a'),
           ChildInteractionsStateView(
             hostThreadId: 'host-a',
             state: const UninitializedObservedResource(
@@ -573,7 +618,7 @@ void main() {
       final decisionSummary = _hostedChildSummary('host-a', 'child-1', 5);
       await sourceA.emit(
         observationSnapshot(
-          const ChildInteractionsRequest('host-a'),
+          StudioObservation.childInteractions.requestFor('host-a'),
           ChildInteractionsStateView(
             hostThreadId: 'host-a',
             state: ReadyObservedResource(
@@ -599,7 +644,7 @@ void main() {
       final sourceB = await transport.opened(1);
       await sourceB.emit(
         observationSnapshot(
-          const ChildInteractionsRequest('host-b'),
+          StudioObservation.childInteractions.requestFor('host-b'),
           ChildInteractionsStateView(
             hostThreadId: 'host-b',
             state: ReadyObservedResource(
@@ -629,10 +674,10 @@ void main() {
       // 旧 revision 事件被拒；新 revision 事件替换集合。
       await sourceA.emit(
         observationSnapshot(
-          const ChildInteractionsRequest('host-a'),
+          StudioObservation.childInteractions.requestFor('host-a'),
           _childEvent('host-a', 1, [
             _hostedChildSummary('host-a', 'child-1', 9),
-          ]).payload!,
+          ]).payload,
           4,
         ),
       );
@@ -643,8 +688,8 @@ void main() {
       final nextCollection = _childEvent('host-a', 3, const []);
       await sourceA.emit(
         observationSnapshot(
-          const ChildInteractionsRequest('host-a'),
-          nextCollection.payload!,
+          StudioObservation.childInteractions.requestFor('host-a'),
+          nextCollection.payload,
           5,
         ),
       );
@@ -685,7 +730,7 @@ void main() {
       final thirdSourceA = await transport.opened(2);
       await thirdSourceA.emit(
         observationSnapshot(
-          const ChildInteractionsRequest('host-a'),
+          StudioObservation.childInteractions.requestFor('host-a'),
           ChildInteractionsStateView(
             hostThreadId: 'host-a',
             state: ReadyObservedResource(
@@ -705,7 +750,7 @@ void main() {
       expect(storeA.state.canonical.value?.state.value?.items, isEmpty);
       await thirdSourceA.emit(
         observationSnapshot(
-          const ChildInteractionsRequest('host-a'),
+          StudioObservation.childInteractions.requestFor('host-a'),
           ChildInteractionsStateView(
             hostThreadId: 'host-a',
             state: ReadyObservedResource(
@@ -777,7 +822,14 @@ void main() {
 
     final lease = client.channels.observePersistenceQueue();
     final queue = await transport.opened(5);
-    expect(queue.topic, isA<PersistenceQueueRequest>());
+    expect(
+      queue.topic,
+      isA<ObservationRequest<Null>>().having(
+        StudioObservation.of,
+        "export",
+        StudioObservation.persistenceQueue,
+      ),
+    );
     expect(client.observations.demandCount<PersistenceQueueStateView>(), 1);
 
     await lease.release();
@@ -796,10 +848,17 @@ void main() {
       expect(client.observations.demandCount<BotsStateSnapshot>(), 0);
       final scope = client.channels.observeBots();
       final source = await transport.opened(5);
-      expect(source.topic, isA<BotsRequest>());
+      expect(
+        source.topic,
+        isA<ObservationRequest<Null>>().having(
+          StudioObservation.of,
+          "export",
+          StudioObservation.bots,
+        ),
+      );
       await source.emit(
         observationSnapshot(
-          const BotsRequest(),
+          StudioObservation.bots.requestFor(),
           BotsStateSnapshot(
             revision: 2,
             updatedAt: 1718000000,
@@ -834,7 +893,7 @@ void main() {
       // Typed increments keep flowing into the canonical store.
       await source.emit(
         observationSnapshot(
-          const BotsRequest(),
+          StudioObservation.bots.requestFor(),
           BotsStateSnapshot(revision: 3, updatedAt: 1718000001, bots: const []),
         ),
       );

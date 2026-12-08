@@ -5,11 +5,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::{self, BoxStream};
-use pl_studio_runtime::observation::{LatestObservation, SessionCostsFrame, ThreadDirectoryFrame};
+use pl_studio_runtime::observation::{
+    LatestObservation, LatestObservationFrame, SessionCostsFrame, ThreadDirectoryFrame,
+};
 use pl_studio_runtime::{
-    McpScope, SessionId, StudioAgentProfilesStateSnapshot, StudioError, StudioErrorCode,
-    StudioModelCatalogStateSnapshot, StudioRecoveryStateSnapshot, StudioRuntime,
-    StudioSessionCostSnapshot, StudioSettingsConfigStateSnapshot,
+    McpScope, SessionId, StudioError, StudioErrorCode, StudioRuntime, StudioSessionCostSnapshot,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -170,11 +170,11 @@ where
     .boxed()
 }
 
-fn latest<T: Serialize + Send + 'static>(owner: LatestObservation<T>) -> Observation {
+fn latest<T: Clone + Serialize + Send + 'static>(owner: LatestObservation<T>) -> Observation {
     frames(
         owner,
         |owner| Box::pin(owner.next()),
-        |frame| Frame::snapshot(frame.stamp.revision, frame.value),
+        |LatestObservationFrame { stamp, value }| Frame::snapshot(stamp.revision, value),
     )
 }
 
@@ -201,41 +201,12 @@ pub(crate) async fn open(
         SessionAgents { session_id } => {
             latest(runtime.open_session_agents_observation(session_id.clone(), shutdown)?)
         }
-        SettingsConfig => frames(
-            runtime.open_settings_config_observation(shutdown),
-            |owner| Box::pin(owner.next()),
-            |frame| {
-                Frame::snapshot(
-                    frame.revision,
-                    StudioSettingsConfigStateSnapshot { state: frame.state },
-                )
-            },
-        ),
-        ModelCatalog => frames(
-            runtime.open_model_catalog_observation(shutdown),
-            |owner| Box::pin(owner.next()),
-            |frame| {
-                Frame::snapshot(
-                    frame.revision,
-                    StudioModelCatalogStateSnapshot { state: frame.state },
-                )
-            },
-        ),
-        Recovery => frames(
-            runtime.open_recovery_state_observation(shutdown),
-            |owner| Box::pin(owner.next()),
-            |frame| {
-                Frame::snapshot(
-                    frame.revision,
-                    StudioRecoveryStateSnapshot { state: frame.state },
-                )
-            },
-        ),
-        McpCatalog { scope } => frames(
-            runtime.open_mcp_catalog_observation(scope.clone(), shutdown)?,
-            |owner| Box::pin(owner.next()),
-            |frame| Frame::snapshot(frame.revision, frame.state),
-        ),
+        SettingsConfig => latest(runtime.open_settings_config_observation(shutdown)),
+        ModelCatalog => latest(runtime.open_model_catalog_observation(shutdown)),
+        Recovery => latest(runtime.open_recovery_state_observation(shutdown)),
+        McpCatalog { scope } => {
+            latest(runtime.open_mcp_catalog_observation(scope.clone(), shutdown)?)
+        }
         ThreadMcp { thread_id } => {
             latest(runtime.open_thread_mcp_observation(thread_id.clone(), shutdown)?)
         }
@@ -245,11 +216,9 @@ pub(crate) async fn open(
                 .await?,
         ),
         Lsp => latest(runtime.open_lsp_observation(shutdown)),
-        Skills { workspace_id } => frames(
-            runtime.open_skills_observation(workspace_id.clone(), shutdown)?,
-            |owner| Box::pin(owner.next()),
-            |frame| Frame::snapshot(frame.revision, frame.snapshot),
-        ),
+        Skills { workspace_id } => {
+            latest(runtime.open_skills_observation(workspace_id.clone(), shutdown)?)
+        }
         ThreadModeCatalog => latest(runtime.open_thread_mode_catalog_observation(shutdown)),
         AcpAuth => latest(runtime.open_acp_auth_observation(shutdown)),
         AcpInstall => latest(runtime.open_acp_install_observation(shutdown)),
@@ -260,23 +229,10 @@ pub(crate) async fn open(
             SessionId::new(session_id).map_err(anyhow::Error::from)?,
             shutdown,
         ),
-        Updater => frames(
-            runtime.open_updater_observation(shutdown),
-            |owner| Box::pin(owner.next()),
-            |frame| Frame::snapshot(frame.revision, frame.state),
-        ),
+        Updater => latest(runtime.open_updater_observation(shutdown)),
         Persistence => latest(runtime.open_persistence_observation(shutdown)),
         PersistenceQueue => latest(runtime.open_persistence_queue_observation(shutdown)),
-        AgentProfiles => frames(
-            runtime.open_agent_profiles_observation(shutdown),
-            |owner| Box::pin(owner.next()),
-            |frame| {
-                Frame::snapshot(
-                    frame.revision,
-                    StudioAgentProfilesStateSnapshot { state: frame.state },
-                )
-            },
-        ),
+        AgentProfiles => latest(runtime.open_agent_profiles_observation(shutdown)),
         Bots => latest(runtime.open_bots_observation(shutdown)),
         ChildInteractions { host_thread_id } => latest(
             runtime

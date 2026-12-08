@@ -176,8 +176,7 @@ class _SessionCostChip extends ConsumerWidget {
     final view = ref.watch(
       visibleSessionCostsProvider(sessionId).select((clock) {
         final state = clock.value;
-        if (clock.sync.phase == DomainSyncPhase.failed ||
-            state?.readFailed == true) {
+        if (clock.sync.phase == DomainSyncPhase.failed) {
           return const _SessionCostView.state(_SessionCostAvailability.failed);
         }
         if (state != null) {
@@ -297,7 +296,7 @@ class _SessionCostDetails extends ConsumerWidget {
         context,
         pending: state?.statisticsPending ?? false,
         gap: state?.statisticsGap ?? false,
-        readFailed: failed || (state?.readFailed ?? false),
+        readFailed: failed,
       ),
       groupsBuilder: (groupBy, dimension, showInlineCoverage) =>
           _SessionCostGroups(
@@ -349,18 +348,16 @@ class _SessionCostGroupsState extends ConsumerState<_SessionCostGroups> {
       endUtc: null,
       groupBy: widget.groupBy,
     );
-    final stamp = ref.watch(
-      visibleSessionCostsProvider(widget.sessionId).select((clock) {
-        final state = clock.value;
-        if (state == null) return null;
-        final source = state.source;
-        return (
-          widget.sessionId,
-          source?.ownerEpoch,
-          source?.ledgerRevision ?? BigInt.from(state.revision),
-        );
-      }),
+    final ledgerRevision = ref.watch(
+      visibleSessionCostsProvider(widget.sessionId)
+          .select((clock) => clock.value?.ledgerRevision),
     );
+    final ownerEpoch = ref.watch(
+      visibleSessionCostOwnerEpochProvider(widget.sessionId),
+    );
+    final stamp = ledgerRevision == null
+        ? null
+        : (widget.sessionId, ownerEpoch, ledgerRevision);
     if (_stamp != null && _stamp != stamp) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) ref.invalidate(costLedgerProvider(query));

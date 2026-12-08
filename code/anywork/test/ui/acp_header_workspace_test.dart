@@ -26,6 +26,7 @@ import 'package:material_ui/material_ui.dart';
 import '../support/pump_client_future.dart';
 import '../support/recording_demo_transport.dart';
 import '../support/test_app_lifecycle.dart';
+import '../support/test_resource_owners.dart';
 import '../support/test_statistics_feed.dart';
 
 final _project = StudioProject(id: 'project', name: 'Demo', path: '/workspace');
@@ -124,14 +125,25 @@ class _HeaderCostTransport extends RecordingDemoTransport {
       <({CostLedgerQuery query, Completer<CostLedgerProjection> result})>[];
 
   final rootCostOpens = <ClientResourceId>[];
+  late StreamController<ObservationRawFrame> costFrames;
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest topic, {
+    ObservationRequest<Object?> topic, {
     required ClientResourceId resourceId,
   }) {
-    if (topic is SessionCostsRequest && topic.rootThreadId == 'session') {
+    if (StudioObservation.of(topic) == StudioObservation.sessionCosts &&
+        topic.key == 'session') {
       rootCostOpens.add(resourceId);
+      final frames = costFrames = StreamController<ObservationRawFrame>();
+      return ownTestObservation(
+        contentScope,
+        resourceId,
+        frames.stream,
+        requestSource: () => unawaited(frames.close()),
+        closeSource: frames.close,
+        retrySource: frames.close,
+      );
     }
     return super.open(topic, resourceId: resourceId);
   }
@@ -236,12 +248,13 @@ void main() {
           owner: 'header-test',
           resourceTrace: (id, _, owner, _, phase) {
             if (owner == 'costs:session') detailsPhases.add(phase);
-            if (owner.contains(SessionCostsRequest.id)) {
+            if (owner.contains(StudioObservation.sessionCosts.exportId)) {
               (transportPhases[id] ??= []).add(phase);
             }
           },
         ),
       );
+      final owner = (await transport.readBootstrap()).ownerEpoch;
       final graph = _testGraph(tester, transport: transport);
       final chip = find.byKey(StudioDriverKeys.sessionCost);
       final dialog = find.byType(AlertDialog);
@@ -260,34 +273,33 @@ void main() {
         CostSummary costs, {
         bool pending = false,
         int? ledgerRevision,
-        String ownerEpoch = 'fixture',
+        String? ownerEpoch,
       }) {
-        graph.client
-            .sessionCosts(root.sessionId)
-            .apply(
-              SessionCostsStateView(
+        transport.costFrames.add(
+          ObservationRawFrame.snapshot(
+            stamp: ResourceStamp(
+              resourceKey: StudioObservation.sessionCosts
+                  .requestFor(root.sessionId)
+                  .resourceKey,
+              ownerEpoch: ownerEpoch ?? owner,
+              revision: revision,
+            ),
+            payload: SessionCostsStateView(
+              sessionId: root.sessionId,
+              rootAgentId: root.agentId,
+              rootThreadId: root.threadId,
+              archived: false,
+              ledgerRevision: ledgerRevision ?? revision,
+              statisticsPending: pending,
+              statisticsGap: false,
+              cost: SessionCostView(
                 sessionId: root.sessionId,
-                revision: revision,
-                statisticsPending: pending,
-                source: (
-                  ownerEpoch: ownerEpoch,
-                  sessionId: root.sessionId,
-                  archived: false,
-                  ledgerRevision: BigInt.from(ledgerRevision ?? revision),
-                  directoryRevision: BigInt.zero,
-                  admittedTicket: BigInt.zero,
-                  processedTicket: BigInt.zero,
-                  writerStatusRevision: BigInt.zero,
-                ),
-                cost: SessionCostView(
-                  sessionId: root.sessionId,
-                  costs: costs,
-                  purposeCosts: [
-                    PurposeCostView(purpose: 'turn', costs: costs),
-                  ],
-                ),
+                costs: costs,
+                purposeCosts: [PurposeCostView(purpose: 'turn', costs: costs)],
               ),
-            );
+            ),
+          ),
+        );
       }
 
       CostLedgerProjection groups(CostSummary costs, String name) => (
@@ -312,6 +324,13 @@ void main() {
         1,
       );
       publish(10, partialUsdCosts);
+      await pumpClientUntil(
+        tester,
+        () =>
+            graph.client.existingSessionCosts(root.sessionId)?.state.revision ==
+            10,
+        'apply the first fee snapshot from the observation source',
+      );
       await tester.pump();
       expect(
         find.descendant(of: chip, matching: find.text(r'$0.25')),
@@ -378,7 +397,11 @@ void main() {
       expect(find.text('FIRST ACCOUNT'), findsOneWidget);
 
       publish(11 + materialUpdates, refreshed, pending: true);
-      await tester.pump();
+      await pumpClientUntil(
+        tester,
+        () => transport.reads.length == 3,
+        'query the changed ledger',
+      );
       await tester.pump();
       expect(detailsPhases, [
         ClientResourcePhase.registered,
@@ -409,6 +432,13 @@ void main() {
         refreshed,
         ledgerRevision: 11 + materialUpdates,
       );
+      await pumpClientUntil(
+        tester,
+        () =>
+            graph.client.existingSessionCosts(root.sessionId)?.state.revision ==
+            12 + materialUpdates,
+        'adopt the publication without changing the ledger cut',
+      );
       await tester.pump();
       expect(transport.reads, hasLength(3));
 
@@ -417,8 +447,11 @@ void main() {
         refreshed,
         ledgerRevision: 12 + materialUpdates,
       );
-      await tester.pump();
-      await tester.pump();
+      await pumpClientUntil(
+        tester,
+        () => transport.reads.length == 4,
+        'query the next ledger revision',
+      );
       expect(transport.reads, hasLength(4));
       transport.reads.last.result.complete(
         groups(refreshed, 'MATERIAL ACCOUNT'),
@@ -427,14 +460,23 @@ void main() {
       expect(find.text('MATERIAL ACCOUNT'), findsOneWidget);
       expect(tester.widget<AgentSwitcherMenu>(agents), same(originalAgents));
 
+      graph.client.retryResource<SessionCostsStateView>(root.sessionId);
+      await pumpClientUntil(
+        tester,
+        () => transport.rootCostOpens.length == 2,
+        'open replacement cost source',
+      );
       publish(
         14 + materialUpdates,
         refreshed,
         ledgerRevision: 12 + materialUpdates,
         ownerEpoch: 'restarted',
       );
-      await tester.pump();
-      await tester.pump();
+      await pumpClientUntil(
+        tester,
+        () => transport.reads.length == 5,
+        'query the replacement owner at the same ledger revision',
+      );
       expect(transport.reads, hasLength(5));
       transport.reads.last.result.complete(
         groups(refreshed, 'RESTART ACCOUNT'),
@@ -473,9 +515,15 @@ void main() {
     store.apply(
       SessionCostsStateView(
         sessionId: root.sessionId,
-        revision: 5,
+        rootAgentId: root.agentId,
+        rootThreadId: root.threadId,
+        archived: false,
+        ledgerRevision: 0,
+        statisticsPending: false,
         statisticsGap: true,
+        cost: null,
       ),
+      revision: 5,
     );
     await tester.pump();
     expectUnresolved(l10n.sessionCostUnavailable);
@@ -488,7 +536,19 @@ void main() {
     await tester.pump();
     expectUnresolved(l10n.sessionCostReadFailed);
     expect(insideChip(find.text(l10n.statusCost)), findsNothing);
-    store.apply(SessionCostsStateView(sessionId: root.sessionId, revision: 10));
+    store.apply(
+      SessionCostsStateView(
+        sessionId: root.sessionId,
+        rootAgentId: root.agentId,
+        rootThreadId: root.threadId,
+        archived: false,
+        ledgerRevision: 0,
+        statisticsPending: false,
+        statisticsGap: false,
+        cost: null,
+      ),
+      revision: 10,
+    );
     await tester.pump();
     // Empty costs read as a plain dash: the main surface carries no status word.
     expect(
@@ -523,12 +583,18 @@ void main() {
     next.apply(
       const SessionCostsStateView(
         sessionId: 'next-session',
-        revision: 5,
+        rootAgentId: 'next-agent',
+        rootThreadId: 'next',
+        archived: false,
+        ledgerRevision: 5,
+        statisticsPending: false,
+        statisticsGap: false,
         cost: SessionCostView(
           sessionId: 'next-session',
           costs: partialUsdCosts,
         ),
       ),
+      revision: 5,
     );
     await tester.pumpAndSettle();
     expect(
@@ -543,7 +609,17 @@ void main() {
     replacement.client
         .sessionCosts('next-session')
         .apply(
-          const SessionCostsStateView(sessionId: 'next-session', revision: 10),
+          const SessionCostsStateView(
+            sessionId: 'next-session',
+            rootAgentId: 'next-agent',
+            rootThreadId: 'next',
+            archived: false,
+            ledgerRevision: 0,
+            statisticsPending: false,
+            statisticsGap: false,
+            cost: null,
+          ),
+          revision: 10,
         );
     await tester.pumpWidget(
       _host(
@@ -573,11 +649,23 @@ void main() {
     graph.client.applySessionCosts(
       const SessionCostsStateView(
         sessionId: 'next-session',
-        revision: 12,
+        rootAgentId: 'next-agent',
+        rootThreadId: 'next',
+        archived: false,
+        ledgerRevision: 12,
+        statisticsPending: false,
+        statisticsGap: false,
         cost: SessionCostView(
           sessionId: 'next-session',
           costs: partialUsdCosts,
         ),
+      ),
+      stamp: ResourceStamp(
+        resourceKey: StudioObservation.sessionCosts
+            .requestFor('next-session')
+            .resourceKey,
+        ownerEpoch: 'fixture',
+        revision: 12,
       ),
     );
     await tester.pump();

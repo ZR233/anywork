@@ -5,6 +5,8 @@ mod state;
 
 pub use state::*;
 
+use crate::studio::runtime::latest_observation::LatestObservation;
+use pl_lifecycle::CancellationToken;
 use std::{future::Future, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
 use crate::StateError;
@@ -82,6 +84,27 @@ pub(crate) struct StudioUpdateRuntime {
 }
 
 impl StudioUpdateRuntime {
+    pub(crate) fn observe_updater(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::StudioUpdateStateSnapshot> {
+        let signal = self.subscribe();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                let owner = owner.clone();
+                async move { Ok(Some(owner.read().await)) }
+            },
+            |value| value.revision(),
+        )
+    }
+
     pub(crate) async fn record_installation_failure(&self, message: String) -> Result<()> {
         let mut state = self.state.write().await;
         anyhow::ensure!(

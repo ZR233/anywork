@@ -353,7 +353,7 @@ class _SidebarSessionCostDetails extends ConsumerWidget {
       loading: state == null && !failed,
       pending: state?.statisticsPending ?? false,
       gap: state?.statisticsGap ?? false,
-      readFailed: failed || (state?.readFailed ?? false),
+      readFailed: failed,
     );
   }
 

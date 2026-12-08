@@ -89,7 +89,9 @@ impl StudioDirectoryState {
 
     fn notify_acp_activity(&self, index: &mut ThreadDirectoryIndex, thread_id: &str) {
         self.bump(&self.revisions.thread);
-        index.metadata_signals.wake(thread_id);
+        let _ = index
+            .updates
+            .notify(THREAD_METADATA.at(thread_id.to_owned()));
         // Root activity can now put a member into (or out of) a filtered window.
         // Wake pull observers without publishing a structural upsert or persisting activity.
         if index

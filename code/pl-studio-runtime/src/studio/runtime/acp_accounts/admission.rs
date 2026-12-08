@@ -4,6 +4,8 @@
 //! 进程、登录或 IO。受理复用 [`crate::config::ConfigRuntime`] 的 Settings command 序列化边界，
 //! 因此"canonical 提交 → 身份撤代 → 本次准入"是同一个不可分割的序列，不会有提交插在中间。
 
+use crate::studio::runtime::latest_observation::LatestObservation;
+use pl_lifecycle::CancellationToken;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -36,6 +38,24 @@ pub(crate) struct AcpAccountRuntime {
 pub(crate) type AcpAccountAcceptance = super::super::acp_ops::TopicAcceptance<AcpAuthSnapshot>;
 
 impl AcpAccountRuntime {
+    pub(crate) fn observe_acp_auth(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::AcpAuthSnapshot> {
+        let signal = self.subscribe_state();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| std::future::ready(Ok(Some(owner.read_state()))),
+            |value| value.revision,
+        )
+    }
+
     pub(crate) fn new(
         store: StudioStore,
         config: ConfigRuntime,

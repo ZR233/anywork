@@ -589,45 +589,33 @@ ResourceStamp _resourceStampFromFrb(frb_command.BridgeResourceStamp value) =>
 
 /// A null cost carries no fee material.
 SessionCostsStateView _sessionCostsStateFromFrb(
-  frb.BridgeSessionCostsState value,
-) {
-  final updatedAt = value.updatedAt.toInt();
-  return SessionCostsStateView(
-    sessionId: value.rootThreadId,
-    revision: value.revision.toInt(),
-    updatedAt: updatedAt == 0 ? null : dateFromUnix(value.updatedAt),
-    statisticsPending: value.statisticsPending,
-    statisticsGap: value.statisticsGap,
-    readFailed: value.readFailed,
-    source: switch (value.source) {
-      final source? => (
-        ownerEpoch: source.ownerEpoch,
-        sessionId: source.sessionId,
-        archived: source.archived,
-        ledgerRevision: source.ledgerRevision,
-        directoryRevision: source.directoryRevision,
-        admittedTicket: source.admittedTicket,
-        processedTicket: source.processedTicket,
-        writerStatusRevision: source.writerStatusRevision,
-      ),
-      null => null,
-    },
-    cost: switch (value.cost) {
-      final cost? => SessionCostView(
-        sessionId: cost.rootThreadId,
-        purposeCosts: [
-          for (final purpose in cost.purposeCosts)
-            PurposeCostView(
-              purpose: purpose.purpose,
-              costs: costSummaryFromFrb(purpose.costs),
-            ),
-        ],
-        costs: costSummaryFromFrb(cost.costs),
-      ),
-      null => null,
-    },
-  );
-}
+  frb.BridgeSessionCostsSnapshot value,
+) => SessionCostsStateView(
+  sessionId: value.sessionId,
+  rootAgentId: value.rootAgentId,
+  rootThreadId: value.rootThreadId,
+  archived: value.archived,
+  ledgerRevision: exactObservationRevision(
+    StudioObservation.sessionCosts.exportId,
+    value.ledgerRevision,
+  ),
+  statisticsPending: value.statisticsPending,
+  statisticsGap: value.globalWriterStatisticsGap,
+  cost: switch (value.cost) {
+    final cost? => SessionCostView(
+      sessionId: value.sessionId,
+      purposeCosts: [
+        for (final purpose in cost.purposeCosts)
+          PurposeCostView(
+            purpose: purpose.purpose,
+            costs: costSummaryFromFrb(purpose.costs),
+          ),
+      ],
+      costs: costSummaryFromFrb(cost.costs),
+    ),
+    null => null,
+  },
+);
 
 /// 持久化队列 typed 观测（发布 revision + 时间基线 + 协调器真实观测）。
 PersistenceQueueStateView _persistenceQueueStateFromFrb(

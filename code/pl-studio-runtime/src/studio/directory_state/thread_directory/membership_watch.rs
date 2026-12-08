@@ -1,4 +1,5 @@
-//! Owner-local change notifications for resources identified by a key.
+//! Child membership uses separate watch cursors for synchronous tool target
+//! invalidation and for asynchronous waiting, both under the directory commit lock.
 
 use std::collections::BTreeMap;
 use tokio::sync::watch;
@@ -19,13 +20,6 @@ struct Entry {
 pub(super) struct WatchLease<K> {
     key: K,
     generation: u64,
-}
-
-#[cfg(test)]
-impl<K> WatchLease<K> {
-    pub(super) fn generation(&self) -> u64 {
-        self.generation
-    }
 }
 
 impl<K> Default for KeyedWatch<K> {
@@ -64,15 +58,6 @@ impl<K: Clone + Ord> KeyedWatch<K> {
         }) {
             self.entries.remove(&lease.key);
         }
-    }
-
-    pub(super) fn contains(&self, key: &K) -> bool {
-        self.entries.contains_key(key)
-    }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.entries.len()
     }
 }
 

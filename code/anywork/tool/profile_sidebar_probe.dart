@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anywork_client/observation_requests.dart'
-    show SessionCostsRequest;
+    show StudioObservation;
 import 'package:flutter_driver/flutter_driver.dart';
 
 const commandTimeout = Duration(seconds: 20);
@@ -803,7 +803,7 @@ bool _directoryResource(String owner) =>
     owner == 'sidebar-workspace-groups' ||
     owner.startsWith('thread-directory:') ||
     owner.startsWith('costs:') ||
-    owner.contains(':${SessionCostsRequest.id}:');
+    owner.contains(':${StudioObservation.sessionCosts.exportId}:');
 
 bool _pending(Map<String, int> owners) => owners.keys.any(
   (name) =>

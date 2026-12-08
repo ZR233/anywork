@@ -151,7 +151,7 @@ void main() {
             .open<ObservationSource>(
               'lsp-demand',
               (operation) => transport.open(
-                const LspRequest(),
+                StudioObservation.lsp.requestFor(),
                 resourceId: operation.resourceId,
               ),
               ownership: ClientOwnership.proxy,

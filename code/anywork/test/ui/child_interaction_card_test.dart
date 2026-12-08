@@ -214,16 +214,16 @@ final class _ChildCardTransport extends RecordingDemoTransport {
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
-    if (request is ChildInteractionsRequest) {
+    if (StudioObservation.of(request) == StudioObservation.childInteractions) {
       topicSubscriptions++;
       if (topicError case final failure?
           when topicSubscriptions >= (failTopicFrom ?? 1)) {
         throw failure;
       }
-      final host = request.hostThreadId;
+      final host = request.key as String;
       final sink = StreamController<ObservationRawFrame>(sync: true);
       _childSinks[host] = sink;
       sink.add(_baselineFrame(host));
@@ -236,25 +236,26 @@ final class _ChildCardTransport extends RecordingDemoTransport {
 
   @override
   TestObservationFrames testObservationFrames(
-    ObservationRequest topic,
+    ObservationRequest<Object?> topic,
     TestObservationFrames upstream,
   ) {
-    if (topic case SessionAgentsRequest(:final sessionId)) {
+    if (StudioObservation.of(topic) == StudioObservation.sessionAgents) {
+      final sessionId = topic.key as String;
       return TestObservationFrames.stream(
         upstream.frames.map((frame) {
-          if (frame.kind != ObservationRawFrameKind.snapshot) return frame;
+          if (frame is! ObservationRawSnapshot) return frame;
           return observationSnapshot(
             topic,
             SessionAgentsState(
               sessionId,
               AgentDirectoryState(
-                revision: frame.stamp!.revision,
+                revision: frame.stamp.revision,
                 values: _members()
                     .where((member) => member.sessionId == sessionId)
                     .toList(),
               ),
             ),
-            frame.stamp!.revision,
+            frame.stamp.revision,
           );
         }),
       );
@@ -265,7 +266,7 @@ final class _ChildCardTransport extends RecordingDemoTransport {
   ObservationRawFrame _baselineFrame(String hostThreadId) {
     final revision = _childRevisions[hostThreadId] ?? 0;
     return observationSnapshot(
-      ChildInteractionsRequest(hostThreadId),
+      StudioObservation.childInteractions.requestFor(hostThreadId),
       ChildInteractionsStateView(
         hostThreadId: hostThreadId,
         state: ReadyObservedResource(
@@ -294,7 +295,7 @@ final class _ChildCardTransport extends RecordingDemoTransport {
     if (sink == null || sink.isClosed) return;
     sink.add(
       observationSnapshot(
-        ChildInteractionsRequest(hostThreadId),
+        StudioObservation.childInteractions.requestFor(hostThreadId),
         ChildInteractionsStateView(
           hostThreadId: hostThreadId,
           state: ReadyObservedResource(

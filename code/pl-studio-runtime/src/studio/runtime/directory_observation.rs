@@ -11,8 +11,9 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::StudioRuntime;
-use crate::studio::directory_state::{StudioDirectoryState, ThreadMetadataSignal};
+use crate::studio::directory_state::StudioDirectoryState;
 use crate::studio::store::directory::{ThreadDirectoryCursor, WorkspaceDirectoryCursor};
+use pl_bus::{Signal, Subscription};
 use pl_observation::{ObservationGate, PullStep};
 
 #[derive(Clone)]
@@ -40,7 +41,7 @@ struct MetadataInner {
     epoch: String,
     thread_id: String,
     // Outer Option is delivery memory: None means unseen, Some(None) is a delivered absence.
-    next: ObservationGate<ThreadMetadataSignal, Option<Option<crate::SessionDirectoryRow>>>,
+    next: ObservationGate<Subscription<(), Signal>, Option<Option<crate::SessionDirectoryRow>>>,
 }
 
 impl StudioRuntime {
@@ -535,7 +536,8 @@ mod tests {
         list.close().await?;
         a.close().await?;
         b.close().await?;
-        assert_eq!(events.metadata_signal_count(), 0);
+        assert!(!events.has_metadata_subscribers("a"));
+        assert!(!events.has_metadata_subscribers("b"));
         Ok(())
     }
 
@@ -544,7 +546,7 @@ mod tests {
         let (_temp, events) = fixture().await?;
         let a = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "a".into())?;
         let other = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "a".into())?;
-        assert_eq!(events.metadata_signal_count(), 1);
+        assert!(events.has_metadata_subscribers("a"));
         assert!(a.next().await?.unwrap().row.is_none());
         let mut waiting = Box::pin(a.next());
         assert!(futures::poll!(waiting.as_mut()).is_pending());
@@ -557,21 +559,20 @@ mod tests {
         events.apply_thread_delta(vec![row("a", 1)], vec![]).await?;
         assert_eq!(a.next().await?.unwrap().row.unwrap().thread_id, "a");
         a.close().await?;
-        assert_eq!(events.metadata_signal_count(), 1);
+        assert!(events.has_metadata_subscribers("a"));
         assert!(other.next().await?.unwrap().row.is_some());
         let mut waiting = std::pin::pin!(other.next());
         assert!(futures::poll!(waiting.as_mut()).is_pending());
         other.request_close();
         assert!(waiting.await?.is_none());
         other.close().await?;
-        assert_eq!(events.metadata_signal_count(), 0);
+        assert!(!events.has_metadata_subscribers("a"));
         let dropped =
             ThreadMetadataObservation::open(events.clone(), "epoch".into(), "missing".into())?;
-        assert_eq!(events.metadata_signal_count(), 1);
+        assert!(events.has_metadata_subscribers("missing"));
         drop(dropped);
-        assert_eq!(
-            events.metadata_signal_count(),
-            0,
+        assert!(
+            !events.has_metadata_subscribers("missing"),
             "abandoned handles release registration"
         );
         Ok(())
@@ -664,7 +665,9 @@ mod tests {
             observation.close().await?;
         }
         unrelated.close().await?;
-        assert_eq!(events.metadata_signal_count(), 0);
+        for id in ["root-thread", "child-thread", "unrelated"] {
+            assert!(!events.has_metadata_subscribers(id));
+        }
         Ok(())
     }
 

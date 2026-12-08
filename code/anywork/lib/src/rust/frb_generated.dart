@@ -12447,14 +12447,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  BridgeSessionCostsSource dco_decode_box_autoadd_bridge_session_costs_source(
-    dynamic raw,
-  ) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return dco_decode_bridge_session_costs_source(raw);
-  }
-
-  @protected
   BridgeSessionDirectoryRow dco_decode_box_autoadd_bridge_session_directory_row(
     dynamic raw,
   ) {
@@ -13230,11 +13222,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  BridgeSessionCostsState dco_decode_box_bridge_session_costs_state(
+  BridgeSessionCostsSnapshot dco_decode_box_bridge_session_costs_snapshot(
     dynamic raw,
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
-    return dco_decode_bridge_session_costs_state(raw);
+    return dco_decode_bridge_session_costs_snapshot(raw);
   }
 
   @protected
@@ -20113,14 +20105,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           value: dco_decode_box_bridge_observation_value(raw[2]),
         );
       case 1:
-        return BridgeObservationFrame_Lagged(missed: dco_decode_u_64(raw[1]));
-      case 2:
-        return BridgeObservationFrame_ResyncRequired();
-      case 3:
         return BridgeObservationFrame_Deleted(
-          stamp: dco_decode_opt_box_autoadd_bridge_observation_stamp(raw[1]),
+          resourceKey: dco_decode_String(raw[1]),
+          ownerEpoch: dco_decode_String(raw[2]),
+          revision: dco_decode_opt_box_autoadd_u_64(raw[3]),
         );
-      case 4:
+      case 2:
         return BridgeObservationFrame_Closed();
       default:
         throw Exception("unreachable");
@@ -20171,7 +20161,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return BridgeObservationRequest_ThreadModeCatalog();
       case 13:
         return BridgeObservationRequest_SessionCosts(
-          rootThreadId: dco_decode_String(raw[1]),
+          sessionId: dco_decode_String(raw[1]),
         );
       case 14:
         return BridgeObservationRequest_ChildInteractions(
@@ -20263,7 +20253,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
       case 13:
         return BridgeObservationValue_SessionCosts(
-          dco_decode_box_bridge_session_costs_state(raw[1]),
+          dco_decode_box_bridge_session_costs_snapshot(raw[1]),
         );
       case 14:
         return BridgeObservationValue_ChildInteractions(
@@ -20985,48 +20975,31 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
     return BridgeSessionCostSnapshot(
-      rootThreadId: dco_decode_String(arr[0]),
-      purposeCosts: dco_decode_list_bridge_purpose_cost_snapshot(arr[1]),
-      costs: dco_decode_bridge_cost_summary(arr[2]),
+      purposeCosts: dco_decode_list_bridge_purpose_cost_snapshot(arr[0]),
+      costs: dco_decode_bridge_cost_summary(arr[1]),
     );
   }
 
   @protected
-  BridgeSessionCostsSource dco_decode_bridge_session_costs_source(dynamic raw) {
+  BridgeSessionCostsSnapshot dco_decode_bridge_session_costs_snapshot(
+    dynamic raw,
+  ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
     if (arr.length != 8)
       throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
-    return BridgeSessionCostsSource(
-      ownerEpoch: dco_decode_String(arr[0]),
-      sessionId: dco_decode_opt_String(arr[1]),
-      archived: dco_decode_bool(arr[2]),
-      ledgerRevision: dco_decode_u_64(arr[3]),
-      directoryRevision: dco_decode_u_64(arr[4]),
-      admittedTicket: dco_decode_u_64(arr[5]),
-      processedTicket: dco_decode_u_64(arr[6]),
-      writerStatusRevision: dco_decode_u_64(arr[7]),
-    );
-  }
-
-  @protected
-  BridgeSessionCostsState dco_decode_bridge_session_costs_state(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
-    return BridgeSessionCostsState(
-      rootThreadId: dco_decode_String(arr[0]),
-      revision: dco_decode_u_64(arr[1]),
-      updatedAt: dco_decode_i_64(arr[2]),
-      statisticsPending: dco_decode_bool(arr[3]),
-      statisticsGap: dco_decode_bool(arr[4]),
-      readFailed: dco_decode_bool(arr[5]),
-      cost: dco_decode_opt_box_autoadd_bridge_session_cost_snapshot(arr[6]),
-      source: dco_decode_opt_box_autoadd_bridge_session_costs_source(arr[7]),
+    return BridgeSessionCostsSnapshot(
+      sessionId: dco_decode_String(arr[0]),
+      rootAgentId: dco_decode_String(arr[1]),
+      rootThreadId: dco_decode_String(arr[2]),
+      archived: dco_decode_bool(arr[3]),
+      ledgerRevision: dco_decode_u_64(arr[4]),
+      statisticsPending: dco_decode_bool(arr[5]),
+      globalWriterStatisticsGap: dco_decode_bool(arr[6]),
+      cost: dco_decode_opt_box_autoadd_bridge_session_cost_snapshot(arr[7]),
     );
   }
 
@@ -26692,16 +26665,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  BridgeObservationStamp? dco_decode_opt_box_autoadd_bridge_observation_stamp(
-    dynamic raw,
-  ) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return raw == null
-        ? null
-        : dco_decode_box_autoadd_bridge_observation_stamp(raw);
-  }
-
-  @protected
   BridgePlanDocument? dco_decode_opt_box_autoadd_bridge_plan_document(
     dynamic raw,
   ) {
@@ -26763,15 +26726,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return raw == null
         ? null
         : dco_decode_box_autoadd_bridge_session_cost_snapshot(raw);
-  }
-
-  @protected
-  BridgeSessionCostsSource?
-  dco_decode_opt_box_autoadd_bridge_session_costs_source(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return raw == null
-        ? null
-        : dco_decode_box_autoadd_bridge_session_costs_source(raw);
   }
 
   @protected
@@ -30324,14 +30278,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  BridgeSessionCostsSource sse_decode_box_autoadd_bridge_session_costs_source(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return (sse_decode_bridge_session_costs_source(deserializer));
-  }
-
-  @protected
   BridgeSessionDirectoryRow sse_decode_box_autoadd_bridge_session_directory_row(
     SseDeserializer deserializer,
   ) {
@@ -31221,11 +31167,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  BridgeSessionCostsState sse_decode_box_bridge_session_costs_state(
+  BridgeSessionCostsSnapshot sse_decode_box_bridge_session_costs_snapshot(
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    return (sse_decode_bridge_session_costs_state(deserializer));
+    return (sse_decode_bridge_session_costs_snapshot(deserializer));
   }
 
   @protected
@@ -40103,16 +40049,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           value: var_value,
         );
       case 1:
-        var var_missed = sse_decode_u_64(deserializer);
-        return BridgeObservationFrame_Lagged(missed: var_missed);
-      case 2:
-        return BridgeObservationFrame_ResyncRequired();
-      case 3:
-        var var_stamp = sse_decode_opt_box_autoadd_bridge_observation_stamp(
-          deserializer,
+        var var_resourceKey = sse_decode_String(deserializer);
+        var var_ownerEpoch = sse_decode_String(deserializer);
+        var var_revision = sse_decode_opt_box_autoadd_u_64(deserializer);
+        return BridgeObservationFrame_Deleted(
+          resourceKey: var_resourceKey,
+          ownerEpoch: var_ownerEpoch,
+          revision: var_revision,
         );
-        return BridgeObservationFrame_Deleted(stamp: var_stamp);
-      case 4:
+      case 2:
         return BridgeObservationFrame_Closed();
       default:
         throw UnimplementedError('');
@@ -40160,10 +40105,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 12:
         return BridgeObservationRequest_ThreadModeCatalog();
       case 13:
-        var var_rootThreadId = sse_decode_String(deserializer);
-        return BridgeObservationRequest_SessionCosts(
-          rootThreadId: var_rootThreadId,
-        );
+        var var_sessionId = sse_decode_String(deserializer);
+        return BridgeObservationRequest_SessionCosts(sessionId: var_sessionId);
       case 14:
         var var_hostThreadId = sse_decode_String(deserializer);
         return BridgeObservationRequest_ChildInteractions(
@@ -40276,7 +40219,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             );
         return BridgeObservationValue_ThreadModeCatalog(var_field0);
       case 13:
-        var var_field0 = sse_decode_box_bridge_session_costs_state(
+        var var_field0 = sse_decode_box_bridge_session_costs_snapshot(
           deserializer,
         );
         return BridgeObservationValue_SessionCosts(var_field0);
@@ -41180,69 +41123,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_rootThreadId = sse_decode_String(deserializer);
     var var_purposeCosts = sse_decode_list_bridge_purpose_cost_snapshot(
       deserializer,
     );
     var var_costs = sse_decode_bridge_cost_summary(deserializer);
     return BridgeSessionCostSnapshot(
-      rootThreadId: var_rootThreadId,
       purposeCosts: var_purposeCosts,
       costs: var_costs,
     );
   }
 
   @protected
-  BridgeSessionCostsSource sse_decode_bridge_session_costs_source(
+  BridgeSessionCostsSnapshot sse_decode_bridge_session_costs_snapshot(
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_ownerEpoch = sse_decode_String(deserializer);
-    var var_sessionId = sse_decode_opt_String(deserializer);
+    var var_sessionId = sse_decode_String(deserializer);
+    var var_rootAgentId = sse_decode_String(deserializer);
+    var var_rootThreadId = sse_decode_String(deserializer);
     var var_archived = sse_decode_bool(deserializer);
     var var_ledgerRevision = sse_decode_u_64(deserializer);
-    var var_directoryRevision = sse_decode_u_64(deserializer);
-    var var_admittedTicket = sse_decode_u_64(deserializer);
-    var var_processedTicket = sse_decode_u_64(deserializer);
-    var var_writerStatusRevision = sse_decode_u_64(deserializer);
-    return BridgeSessionCostsSource(
-      ownerEpoch: var_ownerEpoch,
-      sessionId: var_sessionId,
-      archived: var_archived,
-      ledgerRevision: var_ledgerRevision,
-      directoryRevision: var_directoryRevision,
-      admittedTicket: var_admittedTicket,
-      processedTicket: var_processedTicket,
-      writerStatusRevision: var_writerStatusRevision,
-    );
-  }
-
-  @protected
-  BridgeSessionCostsState sse_decode_bridge_session_costs_state(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_rootThreadId = sse_decode_String(deserializer);
-    var var_revision = sse_decode_u_64(deserializer);
-    var var_updatedAt = sse_decode_i_64(deserializer);
     var var_statisticsPending = sse_decode_bool(deserializer);
-    var var_statisticsGap = sse_decode_bool(deserializer);
-    var var_readFailed = sse_decode_bool(deserializer);
+    var var_globalWriterStatisticsGap = sse_decode_bool(deserializer);
     var var_cost = sse_decode_opt_box_autoadd_bridge_session_cost_snapshot(
       deserializer,
     );
-    var var_source = sse_decode_opt_box_autoadd_bridge_session_costs_source(
-      deserializer,
-    );
-    return BridgeSessionCostsState(
+    return BridgeSessionCostsSnapshot(
+      sessionId: var_sessionId,
+      rootAgentId: var_rootAgentId,
       rootThreadId: var_rootThreadId,
-      revision: var_revision,
-      updatedAt: var_updatedAt,
+      archived: var_archived,
+      ledgerRevision: var_ledgerRevision,
       statisticsPending: var_statisticsPending,
-      statisticsGap: var_statisticsGap,
-      readFailed: var_readFailed,
+      globalWriterStatisticsGap: var_globalWriterStatisticsGap,
       cost: var_cost,
-      source: var_source,
     );
   }
 
@@ -49263,19 +49177,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  BridgeObservationStamp? sse_decode_opt_box_autoadd_bridge_observation_stamp(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    if (sse_decode_bool(deserializer)) {
-      return (sse_decode_box_autoadd_bridge_observation_stamp(deserializer));
-    } else {
-      return null;
-    }
-  }
-
-  @protected
   BridgePlanDocument? sse_decode_opt_box_autoadd_bridge_plan_document(
     SseDeserializer deserializer,
   ) {
@@ -49371,20 +49272,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       return (sse_decode_box_autoadd_bridge_session_cost_snapshot(
         deserializer,
       ));
-    } else {
-      return null;
-    }
-  }
-
-  @protected
-  BridgeSessionCostsSource?
-  sse_decode_opt_box_autoadd_bridge_session_costs_source(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    if (sse_decode_bool(deserializer)) {
-      return (sse_decode_box_autoadd_bridge_session_costs_source(deserializer));
     } else {
       return null;
     }
@@ -53514,15 +53401,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_box_autoadd_bridge_session_costs_source(
-    BridgeSessionCostsSource self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_bridge_session_costs_source(self, serializer);
-  }
-
-  @protected
   void sse_encode_box_autoadd_bridge_session_directory_row(
     BridgeSessionDirectoryRow self,
     SseSerializer serializer,
@@ -54474,12 +54352,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_box_bridge_session_costs_state(
-    BridgeSessionCostsState self,
+  void sse_encode_box_bridge_session_costs_snapshot(
+    BridgeSessionCostsSnapshot self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_bridge_session_costs_state(self, serializer);
+    sse_encode_bridge_session_costs_snapshot(self, serializer);
   }
 
   @protected
@@ -61482,16 +61360,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_i_32(0, serializer);
         sse_encode_box_autoadd_bridge_observation_stamp(stamp, serializer);
         sse_encode_box_bridge_observation_value(value, serializer);
-      case BridgeObservationFrame_Lagged(missed: final missed):
+      case BridgeObservationFrame_Deleted(
+        resourceKey: final resourceKey,
+        ownerEpoch: final ownerEpoch,
+        revision: final revision,
+      ):
         sse_encode_i_32(1, serializer);
-        sse_encode_u_64(missed, serializer);
-      case BridgeObservationFrame_ResyncRequired():
-        sse_encode_i_32(2, serializer);
-      case BridgeObservationFrame_Deleted(stamp: final stamp):
-        sse_encode_i_32(3, serializer);
-        sse_encode_opt_box_autoadd_bridge_observation_stamp(stamp, serializer);
+        sse_encode_String(resourceKey, serializer);
+        sse_encode_String(ownerEpoch, serializer);
+        sse_encode_opt_box_autoadd_u_64(revision, serializer);
       case BridgeObservationFrame_Closed():
-        sse_encode_i_32(4, serializer);
+        sse_encode_i_32(2, serializer);
     }
   }
 
@@ -61534,11 +61413,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(workspaceId, serializer);
       case BridgeObservationRequest_ThreadModeCatalog():
         sse_encode_i_32(12, serializer);
-      case BridgeObservationRequest_SessionCosts(
-        rootThreadId: final rootThreadId,
-      ):
+      case BridgeObservationRequest_SessionCosts(sessionId: final sessionId):
         sse_encode_i_32(13, serializer);
-        sse_encode_String(rootThreadId, serializer);
+        sse_encode_String(sessionId, serializer);
       case BridgeObservationRequest_ChildInteractions(
         hostThreadId: final hostThreadId,
       ):
@@ -61634,7 +61511,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
       case BridgeObservationValue_SessionCosts(field0: final field0):
         sse_encode_i_32(13, serializer);
-        sse_encode_box_bridge_session_costs_state(field0, serializer);
+        sse_encode_box_bridge_session_costs_snapshot(field0, serializer);
       case BridgeObservationValue_ChildInteractions(field0: final field0):
         sse_encode_i_32(14, serializer);
         sse_encode_box_bridge_child_interactions_state(field0, serializer);
@@ -62323,45 +62200,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_String(self.rootThreadId, serializer);
     sse_encode_list_bridge_purpose_cost_snapshot(self.purposeCosts, serializer);
     sse_encode_bridge_cost_summary(self.costs, serializer);
   }
 
   @protected
-  void sse_encode_bridge_session_costs_source(
-    BridgeSessionCostsSource self,
+  void sse_encode_bridge_session_costs_snapshot(
+    BridgeSessionCostsSnapshot self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_String(self.ownerEpoch, serializer);
-    sse_encode_opt_String(self.sessionId, serializer);
+    sse_encode_String(self.sessionId, serializer);
+    sse_encode_String(self.rootAgentId, serializer);
+    sse_encode_String(self.rootThreadId, serializer);
     sse_encode_bool(self.archived, serializer);
     sse_encode_u_64(self.ledgerRevision, serializer);
-    sse_encode_u_64(self.directoryRevision, serializer);
-    sse_encode_u_64(self.admittedTicket, serializer);
-    sse_encode_u_64(self.processedTicket, serializer);
-    sse_encode_u_64(self.writerStatusRevision, serializer);
-  }
-
-  @protected
-  void sse_encode_bridge_session_costs_state(
-    BridgeSessionCostsState self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_String(self.rootThreadId, serializer);
-    sse_encode_u_64(self.revision, serializer);
-    sse_encode_i_64(self.updatedAt, serializer);
     sse_encode_bool(self.statisticsPending, serializer);
-    sse_encode_bool(self.statisticsGap, serializer);
-    sse_encode_bool(self.readFailed, serializer);
+    sse_encode_bool(self.globalWriterStatisticsGap, serializer);
     sse_encode_opt_box_autoadd_bridge_session_cost_snapshot(
       self.cost,
-      serializer,
-    );
-    sse_encode_opt_box_autoadd_bridge_session_costs_source(
-      self.source,
       serializer,
     );
   }
@@ -68916,19 +68773,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_opt_box_autoadd_bridge_observation_stamp(
-    BridgeObservationStamp? self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    sse_encode_bool(self != null, serializer);
-    if (self != null) {
-      sse_encode_box_autoadd_bridge_observation_stamp(self, serializer);
-    }
-  }
-
-  @protected
   void sse_encode_opt_box_autoadd_bridge_plan_document(
     BridgePlanDocument? self,
     SseSerializer serializer,
@@ -69019,19 +68863,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_bridge_session_cost_snapshot(self, serializer);
-    }
-  }
-
-  @protected
-  void sse_encode_opt_box_autoadd_bridge_session_costs_source(
-    BridgeSessionCostsSource? self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    sse_encode_bool(self != null, serializer);
-    if (self != null) {
-      sse_encode_box_autoadd_bridge_session_costs_source(self, serializer);
     }
   }
 

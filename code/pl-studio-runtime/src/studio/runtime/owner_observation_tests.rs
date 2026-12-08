@@ -11,7 +11,7 @@ use any_agent::thread::{ThreadLifecycle, ThreadSnapshot};
 use anyhow::{Context, Result};
 use tokio::sync::Barrier;
 
-use super::{StudioRuntime, persistence_projection::queue_shape};
+use super::StudioRuntime;
 use crate::studio::store::directory::DirectoryDelta;
 use crate::{StudioHostKind, StudioRuntimeOptions};
 use tokio_util::sync::CancellationToken;
@@ -338,26 +338,6 @@ async fn queue_queries_use_the_committed_history_and_current_cuts_before_notific
     Ok(())
 }
 
-#[test]
-fn queue_shape_tracks_the_oldest_admission_instead_of_elapsed_time() {
-    let mut state = crate::StudioPersistenceQueueStateSnapshot {
-        revision: 5,
-        updated_at: 20,
-        queue: crate::PersistenceQueueSnapshot {
-            pending_operations: 1,
-            oldest_pending_age_millis: Some(3000),
-            ..Default::default()
-        },
-    };
-    let original = queue_shape(&state);
-    state.revision += 1;
-    state.updated_at += 1;
-    state.queue.oldest_pending_age_millis = Some(4000);
-    assert_eq!(queue_shape(&state), original);
-    state.queue.oldest_pending_age_millis = Some(1000);
-    assert_ne!(queue_shape(&state), original);
-}
-
 fn assert_error_matches_queue(
     health: &crate::PersistenceStateSnapshot,
     queue: &crate::StudioPersistenceQueueStateSnapshot,
@@ -395,7 +375,7 @@ async fn configuration_observations_pull_the_latest_committed_cut_and_close_with
     let settings = runtime.open_settings_config_observation(Default::default());
     let catalogs = runtime.open_model_catalog_observation(Default::default());
     let settings_baseline = settings.next().await?.context("settings baseline")?;
-    assert_eq!(settings_baseline.revision, before.revision + 1);
+    assert_eq!(settings_baseline.stamp.revision, before.revision + 1);
     assert!(catalogs.next().await?.is_some());
 
     // A -> B -> A while the receiver is idle covers both commits with one complete frame.
@@ -407,9 +387,9 @@ async fn configuration_observations_pull_the_latest_committed_cut_and_close_with
         })?;
     }
     let update = settings.next().await?.context("settings update")?;
-    assert_eq!(update.revision, before.revision + 3);
+    assert_eq!(update.stamp.revision, before.revision + 3);
     assert_eq!(
-        update.state,
+        update.value.state,
         super::settings_api::read_settings_config_state(&runtime.acp_accounts, &owner.read()?)?
             .state
     );
@@ -418,12 +398,12 @@ async fn configuration_observations_pull_the_latest_committed_cut_and_close_with
 
     let reloaded = runtime.reload_settings(before.revision + 3).await?;
     let catalog = catalogs.next().await?.context("catalog reload")?;
-    assert_eq!(catalog.state.value(), Some(&reloaded.catalog));
+    assert_eq!(catalog.value.state.value(), Some(&reloaded.catalog));
     assert!(futures::poll!(Box::pin(catalogs.next())).is_pending());
     let cancel = CancellationToken::new();
     let reopened = runtime.open_model_catalog_observation(cancel.clone());
     let baseline = reopened.next().await?.context("fresh catalog baseline")?;
-    assert_eq!(baseline.revision, owner.read_catalog()?.revision);
+    assert_eq!(baseline.stamp.revision, owner.read_catalog()?.revision);
     cancel.cancel();
     assert!(reopened.next().await?.is_none());
     let mut waiting = Box::pin(catalogs.next());

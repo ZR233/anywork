@@ -30,11 +30,7 @@ import 'stores/mcp_store.dart';
 import 'stores/lsp_store.dart';
 import '../modes/domain/mode_catalog_store.dart';
 import '../../observations.dart'
-    show
-        ObservationClient,
-        ObservationLease,
-        ObservationFrame,
-        ObservationPhase;
+    show ObservationClient, ObservationLease, ObservationPhase, ResourceStamp;
 import 'stores/session_costs_store.dart';
 import 'stores/skills_store.dart';
 import 'stores/updater_store.dart';
@@ -482,9 +478,6 @@ class AnyworkClient {
   Stream<T> subscribe<T extends Object>([Object? key]) =>
       observations.subscribe<T>(key);
 
-  Stream<ObservationFrame<T>> frames<T extends Object>([Object? key]) =>
-      observations.frames<T>(key);
-
   /// Command guards borrow the same authoritative observation as the UI.
   RecoveryStateSnapshot? get recoverySnapshot {
     if (!_closed) _retainRecovery();
@@ -641,14 +634,14 @@ class AnyworkClient {
     () => _mirror(() => SessionCostsStore(sessionId)),
   );
 
-  void applySessionCosts(SessionCostsStateView state) {
-    final epoch = state.source?.ownerEpoch;
-    if (epoch != null &&
-        _runtimeOwnerEpoch != null &&
-        epoch != _runtimeOwnerEpoch) {
+  void applySessionCosts(
+    SessionCostsStateView state, {
+    required ResourceStamp stamp,
+  }) {
+    if (_runtimeOwnerEpoch != null && stamp.ownerEpoch != _runtimeOwnerEpoch) {
       return;
     }
-    _sessionCosts[state.sessionId]?.apply(state);
+    _sessionCosts[state.sessionId]?.apply(state, revision: stamp.revision);
   }
 
   void retireSessionCosts(String sessionId) {
@@ -1173,8 +1166,8 @@ class AnyworkClient {
         _joinOwner('bootstrap', boot, budget),
     ];
     await Future.wait(work);
-    for (final root in List.of(_sessionCosts.keys)) {
-      retireSessionCosts(root);
+    for (final sessionId in List.of(_sessionCosts.keys)) {
+      retireSessionCosts(sessionId);
     }
     _applicationObservationsStarted = false;
     _releaseMirrorsIfResolved();

@@ -1,5 +1,8 @@
 //! Project Skills catalog 的核心类型：运行时 owner、状态快照与本地 registry 构造。
 
+use crate::studio::runtime::latest_observation::LatestObservation;
+use crate::studio::runtime::latest_observation::validate_scope;
+use pl_lifecycle::CancellationToken;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -64,6 +67,34 @@ pub struct SkillSearchResult {
 }
 
 impl SkillCatalogRuntime {
+    /// Unknown workspaces deliver Uninitialized without inserting a catalog entry.
+    pub(crate) fn observe_skills(
+        &self,
+        workspace_id: String,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> crate::StudioResult<LatestObservation<crate::StudioSkillsStateSnapshot>> {
+        validate_scope(&workspace_id, "workspace_id")?;
+        let signal = self.subscribe_state(workspace_id.clone());
+        let owner = self.clone();
+        Ok(LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                let (owner, workspace_id) = (owner.clone(), workspace_id.clone());
+                async move {
+                    Ok(Some(crate::StudioSkillsStateSnapshot::from(
+                        owner.read(&workspace_id).await,
+                    )))
+                }
+            },
+            |value| value.state.revision(),
+        ))
+    }
+
     pub(in crate::studio::runtime) fn subscribe_state(
         &self,
         workspace_id: String,
@@ -194,6 +225,18 @@ mod tests {
                 state: ObservedResource::uninitialized(owner.initialized_at),
             };
 
+            let reader = owner
+                .observe_skills(
+                    "unknown".into(),
+                    "owner",
+                    Default::default(),
+                    Default::default(),
+                )
+                .unwrap();
+            let frame = reader.next().await.unwrap().expect("unknown baseline");
+            assert_eq!(frame.stamp.revision, expected.state.revision());
+            assert_eq!(frame.value, expected.clone().into());
+            reader.close().await.unwrap();
             assert_eq!(owner.read("unknown").await, expected);
             assert!(owner.search("unknown", "skill", 1).await.is_err());
             assert_eq!(cloned.read("unknown").await, expected);

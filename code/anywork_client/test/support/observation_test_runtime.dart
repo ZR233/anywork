@@ -7,76 +7,15 @@ typedef Speed = double;
 
 enum Agent { a, b }
 
-final class Request implements ObservationRequest {
-  const Request(this.exportId, [this.key]);
-  @override
-  final String exportId;
-  final Agent? key;
-}
-
-sealed class DirectoryValue {
-  const DirectoryValue();
-}
-
-final class DirectorySnapshot extends DirectoryValue {
-  DirectorySnapshot(Iterable<String> threads)
-    : threads = Set.unmodifiable(threads);
-
-  final Set<String> threads;
-}
-
-final class DirectoryDelta extends DirectoryValue {
-  const DirectoryDelta({this.upsert, this.remove});
-
-  final String? upsert;
-  final String? remove;
-}
-
-DirectorySnapshot reduceDirectory(
-  DirectorySnapshot snapshot,
-  DirectoryDelta delta,
-) => DirectorySnapshot(
-  {...snapshot.threads, ?delta.upsert}..remove(delta.remove),
-);
-
 ObservationBinding<Speed> speedBinding(String id) =>
-    scopedBinding<Agent, Speed>(
-      id: id,
-      delivery: ObservationDelivery.latest,
-      resourceKey: (key) => 'agent:${key.name}',
-      request: (key) => Request(id, key),
-      decode: (value) => value as Speed,
-    );
-
-ObservationBinding<String> noticeBinding(String id) => globalBinding<String>(
-  id: id,
-  delivery: ObservationDelivery.broadcast,
-  resourceKey: 'notice',
-  request: () => Request(id),
-  decode: (value) => value as String,
-);
-
-ObservationBinding<DirectoryValue> directoryBinding({required bool reducer}) =>
-    scopedPatchBinding<
-      Agent,
-      DirectoryValue,
-      DirectorySnapshot,
-      DirectoryDelta
-    >(
-      id: 'directory',
-      resourceKey: (key) => 'agent:${key.name}',
-      request: (key) => Request('directory', key),
-      decodeSnapshot: (value) => value as DirectorySnapshot,
-      decodePatch: (value) => value as DirectoryDelta,
-      reduce: reducer ? reduceDirectory : null,
-    );
+    scopedBinding<Agent, Speed>(id: id, keyParts: (key) => [key.name]);
 
 ResourceStamp stamp(
   int revision, {
   String epoch = 'e1',
   Agent agent = Agent.a,
 }) => ResourceStamp(
-  resourceKey: 'agent:${agent.name}',
+  resourceKey: encodeObservationResourceKey('speed', [agent.name]),
   ownerEpoch: epoch,
   revision: revision,
 );
@@ -91,15 +30,14 @@ ObservationRawFrame snapshot(
   payload: payload,
 );
 
-ObservationRawFrame patch(
-  int expected,
-  int next,
-  DirectoryDelta delta, {
+ObservationDeletion deletion({
+  int? revision,
   String epoch = 'e1',
-}) => ObservationRawFrame.patch(
-  expected: stamp(expected, epoch: epoch),
-  next: stamp(next, epoch: epoch),
-  payload: delta,
+  Agent agent = Agent.a,
+}) => (
+  resourceKey: stamp(0, agent: agent).resourceKey,
+  ownerEpoch: epoch,
+  revision: revision,
 );
 
 StudioFailure failure(StudioFailureCode code, {bool retryable = false}) =>
@@ -119,24 +57,19 @@ Future<void> pump() => Future<void>.delayed(Duration.zero);
 /// A controllable pull transport. Initial baselines are supplied by open, not
 /// injected into a handle that the SDK should already have retired.
 final class Transport implements ObservationTransport {
-  final opened = <(Request, Source)>[];
+  final opened = <(ObservationRequest<Object?>, Source)>[];
   final pendingOpens = Queue<Completer<Source>>();
-  ObservationRawFrame? directoryBaseline;
+  ClientResourceId? wrongIdentity;
   Future<void>? openingGate;
 
   @override
   Future<Source> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
-    request = request as Request;
     final gate = openingGate;
     if (gate != null) await gate;
-    final source = Source(resourceId);
-    if (directoryBaseline case final frame?
-        when request.exportId == 'directory') {
-      source.send(frame);
-    }
+    final source = Source(wrongIdentity ?? resourceId);
     opened.add((request, source));
     if (pendingOpens.isNotEmpty) pendingOpens.removeFirst().complete(source);
     return source;

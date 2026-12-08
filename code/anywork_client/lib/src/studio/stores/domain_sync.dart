@@ -3,7 +3,7 @@ import '../../../observations.dart';
 
 /// 领域传输状态：只描述订阅通道，不替代 canonical 内容。
 ///
-/// Lagged / failure / closed 把 phase 标成重同步或失败，并保留最后有效内容。
+/// 断开、失败和关闭不会丢弃最后有效内容。
 enum DomainSyncPhase { idle, connecting, ready, reconnecting, failed }
 
 class DomainSyncStatus {

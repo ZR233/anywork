@@ -6,6 +6,7 @@
 
 mod probe;
 
+use crate::studio::runtime::latest_observation::LatestObservation;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -81,6 +82,24 @@ struct Resources {
 }
 
 impl AcpLocalDetectionRuntime {
+    pub(crate) fn observe_acp_local_detection(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::AcpLocalDetectionSnapshot> {
+        let signal = self.subscribe_state();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| std::future::ready(Ok(Some(owner.read_state()))),
+            |value| value.revision,
+        )
+    }
+
     pub(crate) fn new(store: StudioStore, executor: Executor) -> Self {
         Self::with_services(store, executor, ProbeServices::new())
     }

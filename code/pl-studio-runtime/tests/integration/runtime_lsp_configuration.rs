@@ -4,7 +4,7 @@ use crate::support;
 use anyhow::{Context, Result, ensure};
 use pl_provider_fixture::{Protocol, Reply, Step};
 use pl_studio_runtime::ThreadWorkspaceMode;
-use pl_studio_runtime::observation::{LspObservation, ThreadLspObservation};
+use pl_studio_runtime::observation::LatestObservation;
 use pl_studio_runtime::{
     StudioLspServerState, StudioLspStateSnapshot, StudioThreadLspStateSnapshot,
 };
@@ -194,7 +194,11 @@ fn has_state(snapshot: &StudioLspStateSnapshot, id: &str, ready: bool) -> bool {
     })
 }
 
-async fn wait_lsp(subscription: &LspObservation, id: &str, ready: bool) -> Result<()> {
+async fn wait_lsp(
+    subscription: &LatestObservation<StudioLspStateSnapshot>,
+    id: &str,
+    ready: bool,
+) -> Result<()> {
     // The caller's one watchdog covers every event, including unrelated transitions.
     loop {
         let snapshot = subscription
@@ -209,7 +213,7 @@ async fn wait_lsp(subscription: &LspObservation, id: &str, ready: bool) -> Resul
 }
 
 async fn wait_lsp_revision(
-    subscription: &LspObservation,
+    subscription: &LatestObservation<StudioLspStateSnapshot>,
     id: &str,
     after_revision: u64,
 ) -> Result<()> {
@@ -226,7 +230,7 @@ async fn wait_lsp_revision(
 }
 
 async fn wait_thread_lsp(
-    subscription: &ThreadLspObservation,
+    subscription: &LatestObservation<StudioThreadLspStateSnapshot>,
     expected_ids: &[&str],
 ) -> Result<StudioThreadLspStateSnapshot> {
     loop {

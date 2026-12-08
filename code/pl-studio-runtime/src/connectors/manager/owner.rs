@@ -22,6 +22,7 @@ use crate::protocol::{
 };
 use crate::studio::StudioPaths;
 use crate::studio::StudioRuntime;
+use crate::studio::runtime::latest_observation::LatestObservation;
 use crate::studio::unix_seconds;
 use crate::{
     BotCredentialAvailability, BotCredentialOperation, BotPairingRequest, BotPlatform, BotSnapshot,
@@ -136,6 +137,27 @@ impl Clone for ConnectorManager {
 }
 
 impl ConnectorManager {
+    pub(crate) fn observe_bots(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::BotsStateSnapshot> {
+        let signal = self.subscribe_state();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                let owner = owner.clone();
+                async move { Ok(Some(owner.snapshot().await)) }
+            },
+            |value| value.revision,
+        )
+    }
+
     pub fn new(paths: StudioPaths, config: ConfigRuntime) -> Result<Self, FeishuError> {
         let http = FeishuHttp::new(EndpointPolicy::for_studio(&paths)?)?;
         Ok(Self {

@@ -1,125 +1,101 @@
 import 'observation_errors.dart';
-import 'observation_frame.dart';
+import 'observation_stamp_codec.dart';
 
-/// A typed request for the single transport entry point.
-abstract interface class ObservationRequest {
-  /// The stable export id declared by the owner, never a Dart type name.
-  String get exportId;
+/// A canonical request made only after its binding has validated its key.
+final class ObservationRequest<K> {
+  const ObservationRequest._(this.exportId, this.key, this.resourceKey);
+
+  final String exportId;
+  final K key;
+  final String resourceKey;
 }
 
-/// One explicit composition-root binding of a nominal SDK type.
+/// One immutable binding of a nominal SDK type to a complete-state export.
 final class ObservationBinding<T extends Object> {
-  const ObservationBinding._({
-    required this.exportId,
-    required this.delivery,
-    required this.normalizeKey,
-    required this.resourceKey,
-    required this.request,
-    required this.decode,
-    this.decodePatch,
-    this.reducePatch,
-  });
+  const ObservationBinding._(
+    this.exportId,
+    this._normalizeKey,
+    this._requestForNormalizedKey,
+    this._validateValue,
+  );
 
   Type get valueType => T;
   final String exportId;
-  final ObservationDelivery delivery;
+  final Object? Function(Object?) _normalizeKey;
+  final ObservationRequest<Object?> Function(Object?) _requestForNormalizedKey;
+  final bool Function(Object?, T)? _validateValue;
 
-  /// Returns a canonical key with structural equality, or rejects it.
-  final Object? Function(Object?) normalizeKey;
-  final String Function(Object?) resourceKey;
-  final ObservationRequest Function(Object?) request;
-  final T Function(Object?) decode;
-  final T Function(Object?)? decodePatch;
+  Object? normalizeKey(Object? key) {
+    try {
+      return _normalizeKey(key);
+    } on ArgumentError catch (error) {
+      throw ObservationKeyRejected(
+        exportId: exportId,
+        valueType: T,
+        reason: '$error',
+      );
+    }
+  }
 
-  /// The owner's reducer, if provided. It returns a full immutable snapshot
-  /// without changing the previous snapshot or the delta.
-  final T Function(Object snapshot, Object patch)? reducePatch;
+  ObservationRequest<Object?> requestFor([Object? key]) =>
+      _requestForNormalizedKey(normalizeKey(key));
+
+  T decode(ObservationRequest<Object?> request, Object payload) {
+    if (payload is! T) {
+      throw ObservationProtocolMismatch(
+        exportId: exportId,
+        reason: 'expected $T, received ${payload.runtimeType}',
+      );
+    }
+    if (_validateValue?.call(request.key, payload) == false) {
+      throw ObservationProtocolMismatch(
+        exportId: exportId,
+        reason: 'payload key does not match ${request.resourceKey}',
+      );
+    }
+    return payload;
+  }
 
   @override
   String toString() => '$valueType ($exportId)';
 }
 
-/// Binds a scoped export. [normalize] can validate required fields or
-/// canonicalize a key before it is used for sharing and making requests.
+/// Binds a scoped export. [normalize] validates or canonicalizes the typed
+/// key before it is used for sharing, requesting and encoding its identity.
 ObservationBinding<T> scopedBinding<K extends Object, T extends Object>({
   required String id,
-  required ObservationDelivery delivery,
-  required String Function(K) resourceKey,
-  required ObservationRequest Function(K) request,
-  required T Function(Object?) decode,
+  required List<String> Function(K) keyParts,
   K Function(K)? normalize,
+  K Function(T)? valueKey,
 }) => ObservationBinding<T>._(
-  exportId: id,
-  delivery: delivery,
-  normalizeKey: _scopedKey<K, T>(id, normalize),
-  resourceKey: (key) => resourceKey(key as K),
-  request: (key) => request(key as K),
-  decode: decode,
+  id,
+  (key) {
+    if (key is! K) throw ArgumentError('requires a $K key');
+    return normalize == null ? key : normalize(key);
+  },
+  (key) {
+    final canonical = key as K;
+    return ObservationRequest<K>._(
+      id,
+      canonical,
+      encodeObservationResourceKey(id, keyParts(canonical)),
+    );
+  },
+  valueKey == null ? null : (key, value) => valueKey(value) == key,
 );
 
 /// Binds a global export, rejecting any supplied key.
-ObservationBinding<T> globalBinding<T extends Object>({
-  required String id,
-  required ObservationDelivery delivery,
-  required String resourceKey,
-  required ObservationRequest Function() request,
-  required T Function(Object?) decode,
-}) => ObservationBinding<T>._(
-  exportId: id,
-  delivery: delivery,
-  normalizeKey: (key) {
-    if (key != null) {
-      throw ObservationKeyRejected(
-        exportId: id,
-        valueType: T,
-        reason: 'this export does not take a key',
-      );
-    }
-    return null;
-  },
-  resourceKey: (_) => resourceKey,
-  request: (_) => request(),
-  decode: decode,
-);
-
-/// Binds a scoped patch export whose public [T] has distinct snapshot and
-/// delta variants. Without [reduce], only real source snapshots are replayable.
-ObservationBinding<T> scopedPatchBinding<
-  K extends Object,
-  T extends Object,
-  S extends T,
-  P extends T
->({
-  required String id,
-  required String Function(K) resourceKey,
-  required ObservationRequest Function(K) request,
-  required S Function(Object?) decodeSnapshot,
-  required P Function(Object?) decodePatch,
-  K Function(K)? normalize,
-  S Function(S, P)? reduce,
-}) => ObservationBinding<T>._(
-  exportId: id,
-  delivery: ObservationDelivery.patch,
-  normalizeKey: _scopedKey<K, T>(id, normalize),
-  resourceKey: (key) => resourceKey(key as K),
-  request: (key) => request(key as K),
-  decode: decodeSnapshot,
-  decodePatch: decodePatch,
-  reducePatch: reduce == null
-      ? null
-      : (snapshot, patch) => reduce(snapshot as S, patch as P),
-);
-
-Object Function(Object?) _scopedKey<K extends Object, T extends Object>(
-  String id,
-  K Function(K)? normalize,
-) => (key) {
-  if (key is! K) {
-    throw ObservationKeyRejected(
-      exportId: id,
-      valueType: T,
-      reason: 'requires a $K key',
+ObservationBinding<T> globalBinding<T extends Object>({required String id}) =>
+    ObservationBinding<T>._(
+      id,
+      (key) {
+        if (key != null) throw ArgumentError('this export does not take a key');
+        return null;
+      },
+      (_) => ObservationRequest<Null>._(
+        id,
+        null,
+        encodeObservationResourceKey(id),
+      ),
+      null,
     );
-  }
-  return normalize == null ? key : normalize(key);
-};

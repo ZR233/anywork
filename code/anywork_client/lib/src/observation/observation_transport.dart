@@ -18,7 +18,7 @@ abstract interface class ObservationTransport {
   /// The returned source must carry [resourceId]; the owning scope verifies
   /// that identity before the source reaches any consumer.
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   });
 }

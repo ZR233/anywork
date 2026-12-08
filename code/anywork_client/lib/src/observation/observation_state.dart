@@ -1,4 +1,5 @@
 import '../contracts/stamps.dart';
+import 'observation_frame.dart';
 
 /// The lifecycle of one observed resource.
 ///
@@ -44,7 +45,7 @@ final class ObservationState<T extends Object> {
   final ResourceStamp? stamp;
 
   /// The business terminal stamp, distinct from the stamp of [value].
-  final ResourceStamp? terminalStamp;
+  final ObservationDeletion? terminalStamp;
   final Object? error;
 
   bool get hasValue => value != null;

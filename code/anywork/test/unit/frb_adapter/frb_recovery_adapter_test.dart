@@ -7,7 +7,6 @@ import 'dart:async';
 
 import 'package:anywork/src/app/app_composition.dart';
 import 'package:anywork/src/app/app_graph.dart';
-import 'package:anywork/src/infrastructure/frb/observation_bindings.dart';
 import 'package:anywork/src/presentation/providers/typed_observation.dart';
 import 'package:anywork/src/rust/api/studio/observation.dart';
 import 'package:anywork/src/rust/api/studio/observation/types.dart';
@@ -16,7 +15,7 @@ import 'package:anywork/src/rust/frb_generated.dart' show RustLib, RustLibApi;
 import 'package:anywork_client/observation_composition.dart';
 import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/observations.dart'
-    show ObservationProtocolMismatch, ObservationKeyRejected;
+    show ObservationProtocolMismatch;
 import 'package:anywork_client/statistics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anywork/src/rust/api/studio/types/response.dart'
@@ -26,71 +25,6 @@ import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test(
-    'production bindings reject ambiguous registrations and invalid keys',
-    () async {
-      final api = _Api();
-      final graph = _nativeGraph(api);
-      const agent = AgentKey(sessionId: 'session', agentId: 'agent');
-      expect(
-        () => graph.client.observe<TokenSpeedSnapshot>(),
-        throwsA(isA<ObservationKeyRejected>()),
-      );
-      expect(
-        () => graph.client.frames<TokenSpeedSnapshot>('agent'),
-        throwsA(isA<ObservationKeyRejected>()),
-      );
-      expect(
-        () => graph.client.subscribe<RecoveryStateSnapshot>(agent),
-        throwsA(isA<ObservationKeyRejected>()),
-      );
-      expect(observationBindings, hasLength(20));
-      final mcp = observationBindings.singleWhere(
-        (binding) => binding.exportId == McpCatalogRequest.id,
-      );
-      expect(
-        mcp.resourceKey(const HostMcpScope()),
-        '["config.mcp_catalog.v1","host"]',
-      );
-      expect(
-        mcp.resourceKey(const SshMcpScope(sshAlias: 'build/远端')),
-        '["config.mcp_catalog.v1","ssh","build/远端"]',
-      );
-
-      final port = graph.client.transport as FrbStudioTransport;
-      final scope = graph.scope.child('invalid-bindings');
-      ObservationBinding<T> global<T extends Object>(String id) =>
-          globalBinding<T>(
-            id: id,
-            delivery: ObservationDelivery.latest,
-            resourceKey: id,
-            request: RecoveryStateRequest.new,
-            decode: (value) => value as T,
-          );
-      for (final duplicate in [
-        global<_SpeedAlias>('other'),
-        global<String>(TokenSpeedRequest.id),
-      ]) {
-        expect(
-          () => composeObservationClient(
-            bindings: [...observationBindings, duplicate],
-            transport: port,
-            scope: scope,
-          ),
-          throwsArgumentError,
-        );
-      }
-      await expectLater(
-        port.open(
-          const _WrongRequest(),
-          resourceId: const ClientResourceId('test', 0),
-        ),
-        throwsA(isA<ObservationProtocolMismatch>()),
-      );
-      expect(api.opens, 0);
-    },
-  );
-
   test(
     'FRB, AppGraph and Riverpod share typed updates without mixing agents',
     () async {
@@ -145,6 +79,36 @@ void main() {
   );
 
   test(
+    'FRB keeps the terminal SessionCosts identity without a revision',
+    () async {
+      final api = _Api();
+      final graph = _nativeGraph(api);
+      const sessionId = 'session';
+      final lease = graph.client.observe<SessionCostsStateView>(sessionId);
+      addTearDown(lease.release);
+      final terminal = Completer<ObservationDeletion>();
+      final watcher = lease.state.watch((value) {
+        if (value.terminalStamp case final stamp?) terminal.complete(stamp);
+      });
+      addTearDown(watcher.cancel);
+      final handle = await api.costs.future;
+      const resourceKey = '["studio.session_costs.v1","session"]';
+      handle.emit(
+        const BridgeObservationFrame.deleted(
+          resourceKey: resourceKey,
+          ownerEpoch: 'runtime-owner',
+        ),
+      );
+      expect(await terminal.future, (
+        resourceKey: resourceKey,
+        ownerEpoch: 'runtime-owner',
+        revision: null,
+      ));
+      await handle.disposed.future;
+    },
+  );
+
+  test(
     'wrong union variant retires the opened handle without reopening',
     () async {
       final api = _Api();
@@ -159,7 +123,7 @@ void main() {
       final wrongValue = _recoveryFrame(1) as BridgeObservationFrame_Snapshot;
       handle.emit(
         BridgeObservationFrame.snapshot(
-          stamp: _stamp(TokenSpeedRequest.id, 1, [
+          stamp: _stamp(StudioObservation.tokenSpeed.exportId, 1, [
             agent.sessionId,
             agent.agentId,
           ]),
@@ -389,15 +353,6 @@ void main() {
   });
 }
 
-typedef _SpeedAlias = TokenSpeedSnapshot;
-
-final class _WrongRequest implements ObservationRequest {
-  const _WrongRequest();
-
-  @override
-  String get exportId => TokenSpeedRequest.id;
-}
-
 Future<void> _close(AppGraph graph) async {
   final budget = ClientCloseBudget(const Duration(seconds: 3));
   final report = await graph.close(budget: budget);
@@ -449,7 +404,7 @@ BridgeObservationStamp _stamp(
 
 BridgeObservationFrame _speedFrame(AgentKey key, int revision, double speed) =>
     BridgeObservationFrame.snapshot(
-      stamp: _stamp(TokenSpeedRequest.id, revision, [
+      stamp: _stamp(StudioObservation.tokenSpeed.exportId, revision, [
         key.sessionId,
         key.agentId,
       ]),
@@ -465,7 +420,7 @@ BridgeObservationFrame _recoveryFrame(
   int revision, [
   List<runtime_dto.BridgeStudioRecoveryIssueDto> issues = const [],
 ]) => BridgeObservationFrame.snapshot(
-  stamp: _stamp(RecoveryStateRequest.id, revision),
+  stamp: _stamp(StudioObservation.recoveryState.exportId, revision),
   value: BridgeObservationValue.recoveryState(_recoveryValue(revision, issues)),
 );
 
@@ -482,6 +437,7 @@ response_dto.BridgeRecoveryStateSnapshot _recoveryValue(
 
 final class _Api implements RustLibApi {
   Completer<_Handle> recovery = Completer();
+  final costs = Completer<_Handle>();
   final _speeds = <AgentKey, Completer<_Handle>>{};
   int opens = 0;
 
@@ -498,6 +454,7 @@ final class _Api implements RustLibApi {
         AgentKey(sessionId: field0.sessionId, agentId: field0.agentId),
       ),
       BridgeObservationRequest_RecoveryState() => recovery,
+      BridgeObservationRequest_SessionCosts(sessionId: "session") => costs,
       _ => throw StateError('Unexpected test request: $request'),
     };
     final handle = _Handle();

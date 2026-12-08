@@ -50,7 +50,7 @@ fn project_settings_config(
     settings_config_snapshot(state, acp_accounts)
 }
 
-pub(super) fn read_settings_config_state(
+pub(crate) fn read_settings_config_state(
     acp: &super::acp_accounts::AcpAccountRuntime,
     state: &crate::ConfigRuntimeSnapshot,
 ) -> Result<crate::StudioSettingsConfigStateSnapshot> {

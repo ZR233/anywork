@@ -9,6 +9,7 @@ pub(super) fn memory_index(rows: &[SessionDirectoryRow]) -> ThreadDirectoryIndex
         rows.iter().map(agent_from_row).collect(),
         &[],
         &std::collections::HashSet::new(),
+        pl_bus::Bus::new(),
     )
 }
 
@@ -139,7 +140,11 @@ fn session_cost_unknown_reads_do_not_register_and_deleted_sessions_do_not_revive
             .is_unknown()
     );
     assert_eq!(index.sessions.len(), 1);
-    assert_eq!(index.session_cost_signals.len(), 0);
+    assert!(
+        !index
+            .updates
+            .has_subscribers(&SESSION_COST_DIRECTORY.at(missing.to_string()))
+    );
     let id = pl_protocol::SessionId::new("root").unwrap();
     assert!(
         index
@@ -185,8 +190,8 @@ async fn session_cost_exhaustion_preserves_durable_mutations_and_only_wakes_its_
         // Register, mark, then read: a later publication must remain pending.
         let mut signal = events.subscribe_session_cost_directory(&id);
         let mut other_signal = events.subscribe_session_cost_directory(&other_id);
-        signal.receiver().borrow_and_update();
-        other_signal.receiver().borrow_and_update();
+        signal.mark_current();
+        other_signal.mark_current();
         let before = events.session_cost_directory_sample(&id)?;
         let other_before = events.session_cost_directory_sample(&other_id)?;
         assert_eq!(before.present().unwrap().generation.get(), u64::MAX);
@@ -202,8 +207,11 @@ async fn session_cost_exhaustion_preserves_durable_mutations_and_only_wakes_its_
         events
             .commit_session_update(baseline, archived.clone())
             .await?;
-        assert!(signal.receiver().has_changed()?);
-        assert!(!other_signal.receiver().has_changed()?);
+        assert!(matches!(
+            futures::poll!(Box::pin(signal.changed())),
+            std::task::Poll::Ready(Ok(()))
+        ));
+        assert!(futures::poll!(Box::pin(other_signal.changed())).is_pending());
         assert_eq!(
             events.session_cost_directory_sample(&other_id)?,
             other_before
@@ -541,6 +549,7 @@ fn repeated_cold_session_and_archive_keep_one_order_key_and_reverse_lookup() {
         vec![agent_from_row(&root)],
         &[],
         &std::collections::HashSet::new(),
+        pl_bus::Bus::new(),
     );
     assert_eq!(index.order.len(), 1);
     newer.archived = true;
@@ -557,8 +566,13 @@ fn repeated_cold_session_and_archive_keep_one_order_key_and_reverse_lookup() {
 fn cold_orphan_members_never_enter_reverse_indexes_or_close_projection() {
     let mut orphan = agent_from_row(&row("orphan", "p1", 1));
     orphan.explicitly_closed = true;
-    let index =
-        ThreadDirectoryIndex::new(vec![], vec![orphan], &[], &std::collections::HashSet::new());
+    let index = ThreadDirectoryIndex::new(
+        vec![],
+        vec![orphan],
+        &[],
+        &std::collections::HashSet::new(),
+        pl_bus::Bus::new(),
+    );
     assert!(index.agent_to_session.is_empty());
     assert!(index.thread_to_session.is_empty());
     assert!(index.explicitly_closed.is_empty());

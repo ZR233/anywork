@@ -237,7 +237,7 @@ final class ScriptedUsageTransport extends UnusedAccountPorts
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest topic, {
+    ObservationRequest<Object?> topic, {
     required ClientResourceId resourceId,
   }) => ownTestObservation(contentScope, resourceId, const Stream.empty());
 }

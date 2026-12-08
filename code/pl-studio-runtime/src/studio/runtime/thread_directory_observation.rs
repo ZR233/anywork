@@ -7,7 +7,7 @@ use pl_observation::{ObservationGate, PullSignal, PullStep, SignalClosed};
 use tokio_util::sync::CancellationToken;
 
 use super::StudioRuntime;
-use super::typed_observation::{ObservationStamp, busy};
+use super::latest_observation::{ObservationStamp, busy};
 use crate::studio::StudioDirectoryState;
 use crate::{
     StudioResult, StudioThreadDirectoryDelta, StudioThreadDirectoryPage, studio_error_from_anyhow,
@@ -338,7 +338,7 @@ mod tests {
             .open_mcp_catalog_observation(crate::McpScope::Ssh { ssh_alias: blank() }, cancel())
             .err()
             .context("MCP catalog scope")?;
-        assert_eq!(error.downcast::<crate::StudioError>()?.code, invalid);
+        assert_eq!(error.code, invalid);
         runtime.shutdown_runtime().await?;
         Ok(())
     }

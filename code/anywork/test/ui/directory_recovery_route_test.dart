@@ -834,10 +834,10 @@ final class _DirectoryFailureTransport extends RecordingDemoTransport {
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
-    if (request is! ProjectDirectoryRequest) {
+    if (StudioObservation.of(request) != StudioObservation.projectDirectory) {
       return super.open(request, resourceId: resourceId);
     }
     directoryAttempts++;

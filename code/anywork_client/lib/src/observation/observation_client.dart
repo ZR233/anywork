@@ -1,17 +1,14 @@
 import 'dart:async';
 import 'dart:developer' show log;
 
-import '../contracts/stamps.dart';
 import '../lifecycle/client_close_budget.dart';
 import '../lifecycle/client_resource.dart';
 import '../lifecycle/client_scope.dart';
 import '../lifecycle/close_report.dart';
 import '../lifecycle/reconnect_backoff.dart';
 import 'latest_value.dart';
-import 'observation_binding.dart';
+import 'observation_binding.dart' show ObservationBinding;
 import 'observation_errors.dart';
-import 'observation_frame.dart';
-import 'observation_frame_slot.dart';
 import 'observation_registry.dart';
 import 'observation_state.dart';
 import 'observation_transport.dart';
@@ -31,48 +28,15 @@ final class ObservationClient {
     required ObservationTransport transport,
     required ClientScope scope,
     String owner = 'observation',
-    int frameCapacity = 32,
     ReconnectBackoff backoff = const ReconnectBackoff(),
-  }) : _bindings = _indexBindings(bindings),
-       _frameCapacity = _positiveCapacity(frameCapacity),
-       _registry = ObservationRegistry(
+  }) : _registry = ObservationRegistry(
+         bindings: bindings,
          scope: scope,
          transport: transport,
          owner: owner,
          backoff: backoff,
        );
 
-  static Map<Type, ObservationBinding<Object>> _indexBindings(
-    Iterable<ObservationBinding<Object>> bindings,
-  ) {
-    final types = <Type, ObservationBinding<Object>>{};
-    final ids = <String, ObservationBinding<Object>>{};
-    for (final binding in bindings) {
-      final type = binding.valueType;
-      final id = binding.exportId;
-      if (types[type] case final previous?) {
-        throw ArgumentError(
-          'Duplicate observation Type: $previous and $binding',
-        );
-      }
-      if (ids[id] case final previous?) {
-        throw ArgumentError(
-          'Duplicate observation export id: $previous and $binding',
-        );
-      }
-      types[type] = binding;
-      ids[id] = binding;
-    }
-    return Map.unmodifiable(types);
-  }
-
-  static int _positiveCapacity(int capacity) {
-    if (capacity <= 0) throw ArgumentError.value(capacity, 'frameCapacity');
-    return capacity;
-  }
-
-  final Map<Type, ObservationBinding<Object>> _bindings;
-  final int _frameCapacity;
   final ObservationRegistry _registry;
 
   /// The number of logical observations that currently hold a native source.
@@ -81,94 +45,34 @@ final class ObservationClient {
   /// The number of logical observations that currently exist.
   int get entryCount => _registry.entryCount;
 
-  /// Observes an export with an authoritative state baseline.
-  ///
-  /// The demand is registered synchronously, so the returned lease already
-  /// carries the state of the same registration transaction. Only a latest
-  /// export can be observed this way.
+  /// Registers demand synchronously and borrows the latest state.
   ObservationLease<T> observe<T extends Object>([Object? key]) {
-    final binding = _bindingFor(T);
-    if (binding.delivery != ObservationDelivery.latest) {
-      throw ObservationDeliveryRejected(
-        exportId: binding.exportId,
-        delivery: binding.delivery,
-        entryPoint: 'observe',
-      );
-    }
-    final normalized = _normalizeKey<T>(binding, key);
-    return ObservationLease<T>._(_registry.acquireState(binding, normalized));
-  }
-
-  /// Streams the values of a latest or broadcast export.
-  ///
-  /// A baseline-dependent patch export is rejected: its version contract can
-  /// only be honoured by [frames].
-  Stream<T> subscribe<T extends Object>([Object? key]) {
-    final binding = _bindingFor(T);
-    if (binding.delivery == ObservationDelivery.patch) {
-      throw ObservationDeliveryRejected(
-        exportId: binding.exportId,
-        delivery: binding.delivery,
-        entryPoint: 'subscribe',
-      );
-    }
-    final normalized = _normalizeKey<T>(binding, key);
-    return _ObservationStream<T>(
-      registry: _registry,
-      binding: binding,
-      key: normalized,
-      capacity: _frameCapacity,
-      project: _valueFrame<T>,
+    final binding = _registry.bindingFor(T);
+    return ObservationLease<T>._(
+      _registry.acquireState(binding, binding.requestFor(key)),
     );
   }
 
-  /// Streams the typed frames of an export, including its version contract.
-  Stream<ObservationFrame<T>> frames<T extends Object>([Object? key]) =>
-      _frames<T>(_bindingFor(T), key);
-
-  /// Continues a patch observation from a baseline obtained by its consumer.
-  ///
-  /// The cursor must match the open source at registration; otherwise the
-  /// stream follows normal snapshot/resync admission. No other observer or
-  /// source is restarted by this subscription.
-  Stream<ObservationFrame<T>> framesFrom<T extends Object>(
-    ResourceStamp baseline, [
-    Object? key,
-  ]) {
-    final binding = _bindingFor(T);
-    if (binding.delivery != ObservationDelivery.patch) {
-      throw ObservationDeliveryRejected(
-        exportId: binding.exportId,
-        delivery: binding.delivery,
-        entryPoint: 'framesFrom',
-      );
-    }
-    return _frames<T>(binding, key, resumeFrom: baseline);
+  /// Each subscription owns a lease and retains at most one pending value
+  /// or recoverable error while paused, plus any terminal.
+  Stream<T> subscribe<T extends Object>([Object? key]) {
+    final binding = _registry.bindingFor(T);
+    final request = binding.requestFor(key);
+    return _LatestStream<T>(
+      () => ObservationLease<T>._(_registry.acquireState(binding, request)),
+    );
   }
-
-  Stream<ObservationFrame<T>> _frames<T extends Object>(
-    ObservationBinding<Object> binding,
-    Object? key, {
-    ResourceStamp? resumeFrom,
-  }) => _ObservationStream<ObservationFrame<T>>(
-    registry: _registry,
-    binding: binding,
-    key: _normalizeKey<T>(binding, key),
-    capacity: _frameCapacity,
-    project: _typedFrame<T>,
-    resumeFrom: resumeFrom,
-  );
 
   /// Number of live demands for this exact export and scope.
   int demandCount<T extends Object>([Object? key]) {
-    final binding = _bindingFor(T);
-    return _registry.demandCount(binding, _normalizeKey<T>(binding, key));
+    final binding = _registry.bindingFor(T);
+    return _registry.demandCount(binding, binding.normalizeKey(key));
   }
 
   /// Restarts a demanded non-deleted source after joining its old handle.
   void retry<T extends Object>([Object? key]) {
-    final binding = _bindingFor(T);
-    _registry.retry(binding, _normalizeKey<T>(binding, key));
+    final binding = _registry.bindingFor(T);
+    _registry.retry(binding, binding.normalizeKey(key));
   }
 
   /// Seals every observation of this client and reports unsettled cleanup.
@@ -181,29 +85,6 @@ final class ObservationClient {
   /// Retries failed cleanup on the original resources and resumes demand.
   Future<CloseReport> retryCleanup({required ClientCloseBudget budget}) =>
       _registry.retryCleanup(budget: budget);
-
-  ObservationBinding<Object> _bindingFor(Type valueType) {
-    final binding = _bindings[valueType];
-    if (binding == null) throw ObservationBindingMissing(valueType);
-    return binding;
-  }
-
-  Object? _normalizeKey<T extends Object>(
-    ObservationBinding<Object> binding,
-    Object? key,
-  ) {
-    try {
-      return binding.normalizeKey(key);
-    } on ObservationKeyRejected {
-      rethrow;
-    } on ArgumentError catch (error) {
-      throw ObservationKeyRejected(
-        exportId: binding.exportId,
-        valueType: T,
-        reason: '$error',
-      );
-    }
-  }
 }
 
 /// One observer's demand for the shared latest state of an observation.
@@ -289,182 +170,6 @@ final class _TypedState<T extends Object>
       .then((state) => _typedState<T>(state));
 }
 
-/// One bounded subscription path, independent of its public projection.
-final class _ObservationStream<S extends Object> extends Stream<S> {
-  const _ObservationStream({
-    required this.registry,
-    required this.binding,
-    required this.key,
-    required this.capacity,
-    required this.project,
-    this.resumeFrom,
-  });
-
-  final ObservationRegistry registry;
-  final ObservationBinding<Object> binding;
-  final Object? key;
-  final int capacity;
-  final ResourceStamp? resumeFrom;
-  final S? Function(ObservationFrame<Object>) project;
-
-  @override
-  StreamSubscription<S> listen(
-    void Function(S)? onData, {
-    Function? onError,
-    void Function()? onDone,
-    bool? cancelOnError,
-  }) {
-    final demand = registry.acquireFrames(
-      binding,
-      key,
-      capacity: capacity,
-      resumeFrom: resumeFrom,
-    );
-    final slot = demand.slot;
-    final controller = StreamController<S>(sync: true);
-    Future<void>? retirement;
-
-    Future<void> release() => retirement ??= demand.release();
-
-    controller.onCancel = () {
-      // Implicit cancel must not leave an unhandled close failure. The scope
-      // retains the failed identity; explicit cancel joins the same Future.
-      unawaited(
-        release().then<void>(
-          (_) {},
-          onError: (Object error, StackTrace stack) {
-            log(
-              'observation_stream_release_failed error=$error',
-              stackTrace: stack,
-            );
-          },
-        ),
-      );
-    };
-
-    final inner = controller.stream.listen(
-      onData,
-      onError: onError,
-      onDone: onDone,
-      cancelOnError: cancelOnError,
-    );
-    scheduleMicrotask(() {
-      slot.attach(
-        onFrame: (frame) {
-          final S? value;
-          try {
-            value = project(frame);
-          } catch (error, stack) {
-            controller.addError(error, stack);
-            return;
-          }
-          if (value != null) controller.add(value);
-        },
-        onError: controller.addError,
-        onDone: () => unawaited(controller.close()),
-      );
-    });
-    return _SlotSubscription(
-      inner: inner,
-      slot: slot,
-      onCancel: () {
-        unawaited(inner.cancel());
-        return release();
-      },
-    );
-  }
-}
-
-T? _valueFrame<T extends Object>(ObservationFrame<Object> frame) =>
-    switch (frame) {
-      ObservationSnapshotFrame<Object>(:final value) ||
-      ObservationEventFrame<Object>(:final value) => value as T,
-      ObservationLaggedFrame<Object>(:final missed, :final origin) =>
-        throw ObservationLagged(missed: missed, origin: origin),
-      ObservationResyncRequiredFrame<Object>() =>
-        throw const ObservationResyncRequired(),
-      ObservationDeletedFrame<Object>(:final stamp) => throw ObservationDeleted(
-        stamp: stamp,
-      ),
-      ObservationClosedFrame<Object>() => null,
-      ObservationPatchFrame<Object>() => throw StateError(
-        'Patch on value stream',
-      ),
-    };
-
-/// A subscription whose pause state drives the bounded slot.
-///
-/// The inner subscription's own counted pause is the authority: the slot only
-/// delivers while the inner subscription is not paused, so a nested pause can
-/// never fall back to the unbounded default pause buffer.
-final class _SlotSubscription<S> implements StreamSubscription<S> {
-  _SlotSubscription({
-    required StreamSubscription<S> inner,
-    required ObservationFrameSlot<Object> slot,
-    required Future<void> Function() onCancel,
-  }) : _inner = inner,
-       _slot = slot,
-       _onCancel = onCancel;
-
-  final StreamSubscription<S> _inner;
-  final ObservationFrameSlot<Object> _slot;
-  final Future<void> Function() _onCancel;
-  bool _cancelled = false;
-
-  @override
-  Future<void> cancel() {
-    _cancelled = true;
-    return _onCancel();
-  }
-
-  @override
-  void onData(void Function(S)? handleData) => _inner.onData(handleData);
-
-  @override
-  void onError(Function? handleError) => _inner.onError(handleError);
-
-  @override
-  void onDone(void Function()? handleDone) => _inner.onDone(handleDone);
-
-  @override
-  void pause([Future<void>? resumeSignal]) {
-    // Stop admitting into the controller before the inner subscription can
-    // start buffering.
-    _slot.pause();
-    _inner.pause(resumeSignal);
-    if (resumeSignal != null) {
-      // A signal that completes with an error resumes the subscription too.
-      unawaited(
-        resumeSignal.then<void>(
-          (_) => _syncSlot(),
-          onError: (Object _, StackTrace _) => _syncSlot(),
-        ),
-      );
-    }
-  }
-
-  @override
-  void resume() {
-    _inner.resume();
-    _syncSlot();
-  }
-
-  @override
-  bool get isPaused => _inner.isPaused;
-
-  @override
-  Future<E> asFuture<E>([E? futureValue]) => _inner.asFuture(futureValue);
-
-  void _syncSlot() {
-    if (_cancelled) return;
-    if (_inner.isPaused) {
-      _slot.pause();
-    } else {
-      _slot.resume();
-    }
-  }
-}
-
 ObservationState<T> _typedState<T extends Object>(
   ObservationState<Object> state,
 ) => ObservationState<T>(
@@ -475,30 +180,106 @@ ObservationState<T> _typedState<T extends Object>(
   error: state.error,
 );
 
-ObservationFrame<T> _typedFrame<T extends Object>(
-  ObservationFrame<Object> frame,
-) {
-  return switch (frame) {
-    ObservationSnapshotFrame<Object>(:final stamp, :final value) =>
-      ObservationSnapshotFrame<T>(stamp: stamp, value: value as T),
-    ObservationEventFrame<Object>(:final value) => ObservationEventFrame<T>(
-      value as T,
-    ),
-    ObservationPatchFrame<Object>(:final expected, :final next, :final value) =>
-      ObservationPatchFrame<T>(
-        expected: expected,
-        next: next,
-        value: value as T,
-      ),
-    ObservationLaggedFrame<Object>(:final missed, :final origin) =>
-      ObservationLaggedFrame<T>(missed: missed, origin: origin),
-    ObservationResyncRequiredFrame<Object>() =>
-      ObservationResyncRequiredFrame<T>(),
-    ObservationDeletedFrame<Object>(:final stamp) => ObservationDeletedFrame<T>(
-      stamp: stamp,
-    ),
-    ObservationClosedFrame<Object>(:final origin) => ObservationClosedFrame<T>(
-      origin: origin,
-    ),
-  };
+/// Adapts the lease's synchronous mirror without feeding Dart's pause buffer.
+/// A separate terminal cannot be overwritten by a newer publication.
+final class _LatestStream<T extends Object> extends Stream<T> {
+  const _LatestStream(this.acquire);
+
+  final ObservationLease<T> Function() acquire;
+
+  @override
+  StreamSubscription<T> listen(
+    void Function(T)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    final lease = acquire();
+    final controller = StreamController<T>(sync: true);
+    ({T? value, Object? error, StackTrace? stack})? pending;
+    ({Object? error, StackTrace? stack})? terminal;
+    var draining = false;
+
+    void drain() {
+      if (draining || controller.isPaused || !controller.hasListener) return;
+      draining = true;
+      try {
+        while (!controller.isPaused && controller.hasListener) {
+          if (pending case final item?) {
+            pending = null;
+            if (item.error case final error?) {
+              controller.addError(error, item.stack);
+            } else {
+              controller.add(item.value!);
+            }
+          } else if (terminal case final end?) {
+            terminal = null;
+            // A handler may pause the subscription while receiving this error.
+            // The controller then retains only the one done notification.
+            if (end.error case final error?)
+              controller.addError(error, end.stack);
+            unawaited(controller.close());
+            return;
+          } else {
+            return;
+          }
+        }
+      } finally {
+        draining = false;
+      }
+    }
+
+    void update(ObservationState<T> state, {bool initial = false}) {
+      if (terminal != null || controller.isClosed) return;
+      final stack = lease._demand.errorStack;
+      if (lease._demand.isTerminal) {
+        terminal = (
+          error: switch (state.phase) {
+            ObservationPhase.deleted => ObservationDeleted(
+              stamp: state.terminalStamp!,
+            ),
+            ObservationPhase.failed => state.error,
+            _ => null,
+          },
+          stack: stack,
+        );
+      } else if (state.error case final error?) {
+        pending = (value: null, error: error, stack: stack);
+      } else if (state.value case final value?
+          when initial || state.phase == ObservationPhase.ready) {
+        pending = (value: value, error: null, stack: null);
+      }
+      if (!initial) drain();
+    }
+
+    final watch = lease.state.watch(update);
+    update(lease.current, initial: true);
+    controller.onResume = drain;
+    controller.onCancel = () {
+      watch.cancel();
+      final retirement = lease.release();
+      // Implicit cancels have no caller to join; the scope still retains the
+      // original failed identity. Explicit cancel receives the same failure.
+      unawaited(
+        retirement.then<void>(
+          (_) {},
+          onError: (Object error, StackTrace stack) {
+            log(
+              'observation_stream_release_failed error=$error',
+              stackTrace: stack,
+            );
+          },
+        ),
+      );
+      return retirement;
+    };
+    final subscription = controller.stream.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+    scheduleMicrotask(drain);
+    return subscription;
+  }
 }

@@ -10,6 +10,9 @@ mod project;
 mod snapshots_tests;
 mod thread_directory;
 
+use crate::studio::runtime::latest_observation::LatestObservation;
+use crate::studio::runtime::latest_observation::validate_scope;
+use pl_lifecycle::CancellationToken;
 use std::collections::BTreeMap;
 use std::sync::{
     Arc,
@@ -23,7 +26,6 @@ use super::StudioStore;
 use super::ids::unix_seconds;
 use super::storage::write_behind::ThreadWriteBehindWriter;
 pub(in crate::studio) use thread_directory::NativeAgentObservation;
-pub(crate) use thread_directory::ThreadMetadataSignal;
 
 /// Studio 低频产品状态 owner 与事件通道。
 ///
@@ -85,6 +87,94 @@ struct DomainRevision {
 }
 
 impl StudioDirectoryState {
+    pub(crate) fn observe_agent_directory(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::StudioAgentDirectoryState> {
+        let signal = self.subscribe_agent_directory();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |last| std::future::ready(Ok(owner.read_agent_directory_if_changed(last))),
+            |value| value.state.revision(),
+        )
+    }
+
+    pub(crate) fn observe_session_agents(
+        &self,
+        session_id: String,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> crate::StudioResult<LatestObservation<crate::StudioSessionAgentsState>> {
+        validate_scope(&session_id, "session_id")?;
+        let signal = self.subscribe_session_agents(session_id.clone());
+        let owner = self.clone();
+        Ok(LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |last| std::future::ready(Ok(owner.read_session_agents(&session_id, last))),
+            |value| value.directory.state.revision(),
+        ))
+    }
+
+    pub(crate) fn observe_child_interactions(
+        &self,
+        host_thread_id: String,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::StudioChildInteractionsState> {
+        let signal = self.subscribe_child_interactions(host_thread_id.clone());
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                std::future::ready(Ok(Some(
+                    owner.read_child_interactions_state(&host_thread_id),
+                )))
+            },
+            |value| value.state.revision(),
+        )
+    }
+
+    pub(crate) fn observe_project_directory(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::StudioProjectDirectoryState> {
+        let signal = self.subscribe_project_directory();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                let owner = owner.clone();
+                async move {
+                    owner
+                        .read_project_directory()
+                        .await
+                        .map(Some)
+                        .map_err(crate::studio_error_from_anyhow)
+                }
+            },
+            |value| value.state.revision(),
+        )
+    }
+
     pub(in crate::studio) fn persistence_writer(&self) -> &ThreadWriteBehindWriter {
         &self.writer
     }
@@ -126,18 +216,20 @@ impl StudioDirectoryState {
             .filter(|record| project::is_public_project(store.paths(), record))
             .map(|record| record.id.as_str())
             .collect();
+        let directory_updates = pl_bus::Bus::new();
         let thread_index = thread_directory::ThreadDirectoryIndex::new(
             sessions,
             agents,
             &query_projects,
             &navigable,
+            directory_updates.clone(),
         );
         let events = Self {
             store,
             writer,
             revisions: Arc::new(ProductStateRevisions::default()),
             project_updates: Arc::new(tokio::sync::watch::Sender::new(())),
-            directory_updates: pl_bus::Bus::new(),
+            directory_updates,
             thread_window_updates: Arc::new(tokio::sync::watch::Sender::new(())),
             project_snapshot: Arc::new(std::sync::Mutex::new(projects)),
             thread_index: Arc::new(std::sync::Mutex::new(thread_index)),

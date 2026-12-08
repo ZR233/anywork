@@ -117,10 +117,10 @@ final class _FrbEnvelopeBotsTransport extends RecordingDemoTransport {
 
   @override
   TestObservationFrames testObservationFrames(
-    ObservationRequest topic,
+    ObservationRequest<Object?> topic,
     TestObservationFrames upstream,
   ) {
-    if (topic is BotsRequest) {
+    if (StudioObservation.of(topic) == StudioObservation.bots) {
       late final StreamController<ObservationRawFrame> controller;
       controller = StreamController<ObservationRawFrame>(
         onListen: () {
@@ -134,7 +134,12 @@ final class _FrbEnvelopeBotsTransport extends RecordingDemoTransport {
   }
 
   void emitBots(frb_bots.BridgeBotsStateSnapshot envelope) {
-    _bots?.add(observationSnapshot(const BotsRequest(), _decodeBots(envelope)));
+    _bots?.add(
+      observationSnapshot(
+        StudioObservation.bots.requestFor(),
+        _decodeBots(envelope),
+      ),
+    );
   }
 }
 
@@ -383,6 +388,6 @@ void main() {
 
 BotsStateSnapshot _decodeBots(frb_bots.BridgeBotsStateSnapshot snapshot) =>
     decodeFrbObservationValue(
-      const BotsRequest(),
+      StudioObservation.bots.requestFor(),
       BridgeObservationValue.bots(snapshot),
     ) as BotsStateSnapshot;

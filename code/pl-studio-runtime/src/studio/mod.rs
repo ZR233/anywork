@@ -9,7 +9,6 @@ pub(crate) mod delegation;
 mod directory_state;
 mod ids;
 mod instance;
-mod keyed_watch;
 pub(crate) mod model_binding;
 pub(crate) mod model_route;
 pub(crate) mod paths;

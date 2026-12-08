@@ -1,3 +1,5 @@
+use crate::studio::runtime::latest_observation::LatestObservation;
+use pl_lifecycle::CancellationToken;
 use std::{
     collections::BTreeMap,
     sync::{Arc, PoisonError},
@@ -44,6 +46,46 @@ pub(super) enum LspOperation {
 }
 
 impl LspStateRuntime {
+    pub(crate) fn observe_lsp(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::StudioLspStateSnapshot> {
+        let signal = self.subscribe_state();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                let owner = owner.clone();
+                async move { Ok(Some(owner.read().await)) }
+            },
+            |value| value.state.revision(),
+        )
+    }
+
+    pub(crate) fn observe_thread_lsp(
+        &self,
+        thread_id: String,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::StudioThreadLspStateSnapshot> {
+        let signal = self.subscribe_thread(thread_id.clone());
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| std::future::ready(Ok(Some(owner.read_thread(&thread_id)))),
+            |value| value.revision,
+        )
+    }
+
     pub(in crate::studio::runtime) fn new() -> Self {
         Self {
             command_lock: Arc::new(Mutex::new(())),

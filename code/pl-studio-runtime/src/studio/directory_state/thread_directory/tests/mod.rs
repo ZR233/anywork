@@ -193,21 +193,19 @@ mod agent_publication;
 mod index;
 
 impl StudioDirectoryState {
-    /// Publishes one metadata wake. Idle registrations are reclaimed here, matching topic notify.
     pub(crate) fn notify_thread_metadata_for_test(&self, thread_id: &str) {
-        let mut index = self
+        let index = self
             .thread_index
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        index.metadata_signals.wake(thread_id);
+        let _ = index
+            .updates
+            .notify(THREAD_METADATA.at(thread_id.to_owned()));
     }
 
-    pub(crate) fn metadata_signal_count(&self) -> usize {
-        self.thread_index
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .metadata_signals
-            .len()
+    pub(in crate::studio) fn has_metadata_subscribers(&self, thread_id: &str) -> bool {
+        self.directory_updates
+            .has_subscribers(&THREAD_METADATA.at(thread_id.to_owned()))
     }
 
     /// 应用一次目录增量并发布目录 patch（纯内存维护）。

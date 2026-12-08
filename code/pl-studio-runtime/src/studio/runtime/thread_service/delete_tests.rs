@@ -3917,9 +3917,10 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         removal.next().await?,
         Some(SessionCostsFrame::Snapshot { .. })
     ));
-    let cost_leases = calls.session_cost_registration_count();
+    let cost_lease_present = calls.has_session_cost_subscribers(&removed_session);
     let directory = &runtime.agent_facility.directory_state;
-    let directory_leases = directory.session_cost_directory_registration_count();
+    let directory_lease_present =
+        directory.has_session_cost_directory_subscribers(&removed_session);
     runtime
         .archive_thread("wake-cost-read".into(), removed.id.clone())
         .await?
@@ -3938,10 +3939,13 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     })
     .await?;
     removed?.context("permanent deletion should commit")?;
-    assert_eq!(calls.session_cost_registration_count(), cost_leases);
     assert_eq!(
-        directory.session_cost_directory_registration_count(),
-        directory_leases
+        calls.has_session_cost_subscribers(&removed_session),
+        cost_lease_present
+    );
+    assert_eq!(
+        directory.has_session_cost_directory_subscribers(&removed_session),
+        directory_lease_present
     );
     assert!(
         matches!(event?, Some(SessionCostsFrame::Deleted { session_id, .. }) if session_id == removed_session)
@@ -4198,16 +4202,16 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert_eq!(calls.subscribe_materials().borrow().versions, versions);
     let directory = &runtime.agent_facility.directory_state;
     drop(first);
-    assert_eq!(calls.session_cost_registration_count(), 0);
-    assert_eq!(directory.session_cost_directory_registration_count(), 0);
+    assert!(!calls.has_session_cost_subscribers(&first_id));
+    assert!(!directory.has_session_cost_directory_subscribers(&first_id));
     for _ in 0..100 {
         let lease =
             runtime.open_session_costs_observation(other.session_id.clone(), Default::default());
-        assert_eq!(calls.session_cost_registration_count(), 1);
-        assert_eq!(directory.session_cost_directory_registration_count(), 1);
+        assert!(calls.has_session_cost_subscribers(&other.session_id));
+        assert!(directory.has_session_cost_directory_subscribers(&other.session_id));
         drop(lease);
-        assert_eq!(calls.session_cost_registration_count(), 0);
-        assert_eq!(directory.session_cost_directory_registration_count(), 0);
+        assert!(!calls.has_session_cost_subscribers(&other.session_id));
+        assert!(!directory.has_session_cost_directory_subscribers(&other.session_id));
     }
     runtime.shutdown_runtime().await?;
     let reopened = StudioRuntime::initialize(options(&home)).await?;

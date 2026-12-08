@@ -6,19 +6,13 @@ import 'package:anywork_client/studio_client.dart';
 
 /// Drives the real Client reducer at the owner/transport boundary.
 final class RecoveryObservationFixture implements ObservationTransport {
-  static final _key = encodeObservationResourceKey(RecoveryStateRequest.id);
+  static final _key = StudioObservation.recoveryState.requestFor().resourceKey;
   final _state = LatestValue(RecoveryStateSnapshot());
 
   ObservationClient compose(ClientScope scope) => composeObservationClient(
-    bindings: [
-      globalBinding<RecoveryStateSnapshot>(
-        id: RecoveryStateRequest.id,
-        delivery: ObservationDelivery.latest,
-        resourceKey: _key,
-        request: RecoveryStateRequest.new,
-        decode: (value) => value as RecoveryStateSnapshot,
-      ),
-    ],
+    bindings: createStudioObservationBindings().where(
+      (binding) => binding.valueType == RecoveryStateSnapshot,
+    ),
     transport: this,
     scope: scope,
   );
@@ -41,7 +35,7 @@ final class RecoveryObservationFixture implements ObservationTransport {
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async => _Source(resourceId, _state);
 }

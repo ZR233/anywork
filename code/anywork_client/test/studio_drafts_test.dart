@@ -206,7 +206,7 @@ final class _DraftTransport extends AccountsTestTransport
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
     // The observation source closes this controller.
@@ -214,7 +214,7 @@ final class _DraftTransport extends AccountsTestTransport
     final controller = StreamController<ObservationRawFrame>(
       sync: true,
       onListen: () {
-        if (request is ProjectDirectoryRequest &&
+        if (request.exportId == StudioObservation.projectDirectory.exportId &&
             !projectDirectoryTopicListening.isCompleted) {
           projectDirectoryTopicListening.complete();
         }
@@ -226,8 +226,14 @@ final class _DraftTransport extends AccountsTestTransport
 
   void emitProjectDirectory(ProjectDirectoryState directory) {
     // ignore: close_sinks
-    final sink = _topicControllers[ProjectDirectoryRequest.id]!;
-    sink.add(observationSnapshot(const ProjectDirectoryRequest(), directory));
+    final sink =
+        _topicControllers[StudioObservation.projectDirectory.exportId]!;
+    sink.add(
+      observationSnapshot(
+        StudioObservation.projectDirectory.requestFor(),
+        directory,
+      ),
+    );
   }
 
   @override

@@ -1,3 +1,5 @@
+use crate::studio::runtime::latest_observation::{LatestObservation, validate_scope};
+use pl_lifecycle::CancellationToken;
 #[cfg(test)]
 use std::collections::BTreeMap;
 
@@ -13,6 +15,38 @@ type DocumentCommit =
     std::result::Result<(McpDocumentCommitReceipt, Vec<McpScope>), McpDocumentError>;
 
 impl ConfigRuntime {
+    /// Initialize and register the requested scope without activating any MCP connection.
+    pub(crate) fn observe_mcp_catalog(
+        &self,
+        scope: McpScope,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> crate::StudioResult<LatestObservation<crate::McpCatalogSnapshot>> {
+        if let McpScope::Ssh { ssh_alias } = &scope {
+            validate_scope(ssh_alias, "ssh_alias")?;
+        }
+        let signal = self
+            .watch_mcp_catalog(&scope)
+            .map_err(|error| crate::studio_error_from_anyhow(error.into()))?;
+        let owner = self.clone();
+        Ok(LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                std::future::ready(
+                    owner
+                        .mcp_catalog_snapshot(&scope)
+                        .map(Some)
+                        .map_err(|error| crate::studio_error_from_anyhow(error.into())),
+                )
+            },
+            |value| value.revision,
+        ))
+    }
+
     pub(crate) fn subscribe_mcp_authority(
         &self,
         scope: &McpScope,
@@ -229,6 +263,44 @@ impl ConfigRuntime {
         let snapshot = self.read()?;
         self.mcp_catalog
             .refresh_all_scopes(self.store.paths(), &snapshot.config.models);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ConfigPaths, ConfigStore};
+
+    #[tokio::test]
+    async fn opening_scope_and_closing_reader_preserves_execution_authority() -> anyhow::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let config =
+            ConfigRuntime::initialize(ConfigStore::new(ConfigPaths::from_config_dir(temp.path())))?;
+        let scope = McpScope::Ssh {
+            ssh_alias: "b".into(),
+        };
+        let reader = config.observe_mcp_catalog(
+            scope.clone(),
+            "runtime-epoch",
+            Default::default(),
+            Default::default(),
+        )?;
+        let baseline = reader.next().await?.expect("baseline");
+        assert_eq!(baseline.value.scope, scope);
+        assert_eq!(baseline.stamp.revision, baseline.value.revision);
+        let execution =
+            config.resolve_thread_mcp_snapshot(&scope, temp.path(), temp.path(), None)?;
+        let authority_updates = config
+            .subscribe_mcp_authority(&scope)
+            .expect("loaded scope");
+        assert!(execution.authorization.is_active());
+        reader.request_close();
+        reader.close().await?;
+        assert!(reader.next().await?.is_none());
+        assert!(execution.authorization.is_active());
+        assert!(!authority_updates.has_changed()?);
         Ok(())
     }
 }

@@ -387,7 +387,7 @@ class FrbStudioTransport
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
     await _ensureReady();

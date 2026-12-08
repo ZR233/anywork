@@ -49,22 +49,22 @@ class _SettingsTopicTransport extends TestDemoStudioTransport {
 
   @override
   TestObservationFrames testObservationFrames(
-    ObservationRequest topic,
+    ObservationRequest<Object?> topic,
     TestObservationFrames upstream,
   ) {
-    if (topic is! SettingsConfigRequest && topic is! ModelCatalogRequest) {
+    if (StudioObservation.of(topic) != StudioObservation.settingsConfig &&
+        StudioObservation.of(topic) != StudioObservation.modelCatalog) {
       return upstream;
     }
     var receivedBaseline = false;
     return TestObservationFrames.stream(
       upstream.frames.map((frame) {
-        if (!receivedBaseline &&
-            frame.kind == ObservationRawFrameKind.snapshot) {
+        if (!receivedBaseline && frame is ObservationRawSnapshot) {
           receivedBaseline = true;
-          baselines[topic.exportId] = frame.payload!;
+          baselines[topic.exportId] = frame.payload;
           if (baselines.length == 2 && !ready.isCompleted) ready.complete();
-        } else if (frame.kind == ObservationRawFrameKind.snapshot) {
-          updates.add(frame.payload!);
+        } else if (frame is ObservationRawSnapshot) {
+          updates.add(frame.payload);
         }
         return frame;
       }),
@@ -324,7 +324,8 @@ void main() {
     final first = await observation.next() as AccountModelsFrame;
     expect(first.catalog!.model(model.modelId)!.context, automatic);
     final catalogBaseline =
-        transport.baselines[ModelCatalogRequest.id] as ModelCatalogState;
+        transport.baselines[StudioObservation.modelCatalog.exportId]
+            as ModelCatalogState;
     expect(
       catalogBaseline.snapshot.accounts.first.models.first.context,
       automatic,
@@ -404,7 +405,10 @@ void main() {
       expect(
         delivered.map(_settingsExportId),
         changed
-            ? [SettingsConfigRequest.id, ModelCatalogRequest.id]
+            ? [
+                StudioObservation.settingsConfig.exportId,
+                StudioObservation.modelCatalog.exportId,
+              ]
             : <String>[],
         reason: label,
       );
@@ -457,7 +461,7 @@ void main() {
       expect(client.settings.state.settingsRevision, changed.snapshot.revision);
       expect(client.modelCatalogRevision, initial.modelCatalogRevision);
       expect(transport.updates.map(_settingsExportId), [
-        SettingsConfigRequest.id,
+        StudioObservation.settingsConfig.exportId,
       ]);
 
       const missingCredential = NativeAccountIdentity(
@@ -502,10 +506,10 @@ void main() {
       expect(client.settings.state.settingsRevision, account.snapshot.revision);
       expect(client.modelCatalogRevision, initial.modelCatalogRevision + 2);
       expect(transport.updates.skip(1).map(_settingsExportId), [
-        SettingsConfigRequest.id,
-        ModelCatalogRequest.id,
-        SettingsConfigRequest.id,
-        ModelCatalogRequest.id,
+        StudioObservation.settingsConfig.exportId,
+        StudioObservation.modelCatalog.exportId,
+        StudioObservation.settingsConfig.exportId,
+        StudioObservation.modelCatalog.exportId,
       ]);
 
       await transport.syncAccountModels(
@@ -782,7 +786,7 @@ final class _SettingsDemands {
 }
 
 String _settingsExportId(Object snapshot) => switch (snapshot) {
-  SettingsConfigState() => SettingsConfigRequest.id,
-  ModelCatalogState() => ModelCatalogRequest.id,
+  SettingsConfigState() => StudioObservation.settingsConfig.exportId,
+  ModelCatalogState() => StudioObservation.modelCatalog.exportId,
   _ => throw StateError('Unexpected settings update: $snapshot'),
 };

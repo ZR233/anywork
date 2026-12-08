@@ -66,8 +66,7 @@ pub(in crate::studio::directory_state) struct ThreadDirectoryIndex {
     pub(super) explicitly_closed: HashSet<String>,
     pub(super) deleted: HashSet<String>,
     pub(super) deleted_sessions: HashSet<String>,
-    pub(super) metadata_signals: KeyedWatch<String>,
-    pub(super) session_cost_signals: KeyedWatch<String>,
+    pub(super) updates: pl_bus::Bus,
     pub(super) child_membership_signals: KeyedWatch<String>,
     /// Only Native runtime facts. Membership and common metadata remain in `sessions`.
     pub(super) native_activity: HashMap<String, NativeAgentProjection>,
@@ -152,6 +151,7 @@ impl ThreadDirectoryIndex {
         agents: Vec<AgentDirectoryRecord>,
         projects: &[crate::WorkspaceRecord],
         navigable_ids: &HashSet<&str>,
+        updates: pl_bus::Bus,
     ) -> ThreadDirectoryIndex {
         let mut index = Self {
             sessions: HashMap::new(),
@@ -165,8 +165,7 @@ impl ThreadDirectoryIndex {
             explicitly_closed: HashSet::new(),
             deleted: HashSet::new(),
             deleted_sessions: HashSet::new(),
-            metadata_signals: KeyedWatch::default(),
-            session_cost_signals: KeyedWatch::default(),
+            updates,
             child_membership_signals: KeyedWatch::default(),
             native_activity: HashMap::new(),
             acp_activity: HashMap::new(),
@@ -217,7 +216,9 @@ impl ThreadDirectoryIndex {
             });
             if metadata_changed {
                 for agent in previous.agents.values() {
-                    if self.metadata_signals.contains(&agent.thread_id)
+                    if self
+                        .updates
+                        .has_subscribers(&THREAD_METADATA.at(agent.thread_id.clone()))
                         && row_projection(&previous.session, agent)
                             != row_projection(&session, agent)
                     {
@@ -251,7 +252,9 @@ impl ThreadDirectoryIndex {
             self.remove_order(&previous_workspace, &previous_key);
         }
         if cost_eligibility_changed {
-            self.session_cost_signals.wake(&key.1);
+            let _ = self
+                .updates
+                .notify(SESSION_COST_DIRECTORY.at(key.1.to_owned()));
         }
         self.order.insert(key.clone());
         self.order_by_workspace
@@ -259,7 +262,7 @@ impl ThreadDirectoryIndex {
             .or_default()
             .insert(key);
         for id in changed_members {
-            self.metadata_signals.wake(&id);
+            let _ = self.updates.notify(THREAD_METADATA.at(id.to_owned()));
         }
     }
 
@@ -352,10 +355,14 @@ impl ThreadDirectoryIndex {
         entry.insert_agent(agent);
         if cost_root_changed {
             entry.advance_session_cost_generation();
-            self.session_cost_signals.wake(&session_id);
+            let _ = self
+                .updates
+                .notify(SESSION_COST_DIRECTORY.at(session_id.to_owned()));
         }
         if changed {
-            self.metadata_signals.wake(&thread_id);
+            let _ = self
+                .updates
+                .notify(THREAD_METADATA.at(thread_id.to_owned()));
         }
         if membership_changed {
             self.child_membership_signals.wake(&session_id);
@@ -376,13 +383,17 @@ impl ThreadDirectoryIndex {
             entry.agents_by_thread.remove(&agent.thread_id);
             self.thread_to_session.remove(&agent.thread_id);
             self.acp_activity.remove(&agent.thread_id);
-            self.metadata_signals.wake(&agent.thread_id);
+            let _ = self
+                .updates
+                .notify(THREAD_METADATA.at(agent.thread_id.to_owned()));
             if agent.parent_agent_id.is_some() {
                 self.child_membership_signals.wake(&session_id);
             }
         }
         if let Some(session_id) = removed_cost_root {
-            self.session_cost_signals.wake(&session_id);
+            let _ = self
+                .updates
+                .notify(SESSION_COST_DIRECTORY.at(session_id.to_owned()));
         }
         self.agent_order.remove(agent_id);
         self.explicitly_closed.remove(agent_id);
@@ -393,7 +404,9 @@ impl ThreadDirectoryIndex {
         if let Some(agent) = self.agent_by_thread(thread_id).cloned() {
             if agent.is_root_agent() {
                 if let Some(entry) = self.sessions.remove(&agent.session_id) {
-                    self.session_cost_signals.wake(&agent.session_id);
+                    let _ = self
+                        .updates
+                        .notify(SESSION_COST_DIRECTORY.at(agent.session_id.to_owned()));
                     self.remove_order(
                         &(entry.session.workspace_id.clone(), entry.session.archived),
                         &(
@@ -405,7 +418,9 @@ impl ThreadDirectoryIndex {
                         self.thread_to_session.remove(&member.thread_id);
                         self.agent_to_session.remove(&member.agent_id);
                         self.agent_order.remove(&member.agent_id);
-                        self.metadata_signals.wake(&member.thread_id);
+                        let _ = self
+                            .updates
+                            .notify(THREAD_METADATA.at(member.thread_id.to_owned()));
                         self.explicitly_closed.remove(&member.agent_id);
                         self.native_activity.remove(&member.agent_id);
                         self.acp_activity.remove(&member.thread_id);

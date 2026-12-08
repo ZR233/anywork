@@ -837,25 +837,27 @@ final class _RecordingMcpReconnectTransport extends TestDemoStudioTransport {
 
   @override
   TestObservationFrames testObservationFrames(
-    ObservationRequest topic,
+    ObservationRequest<Object?> topic,
     TestObservationFrames upstream,
   ) {
-    if (topic is! ThreadLspRequest && topic is! ThreadMcpRequest) {
+    if (StudioObservation.of(topic) != StudioObservation.threadLsp &&
+        StudioObservation.of(topic) != StudioObservation.threadMcp) {
       return upstream;
     }
     late final StreamController<ObservationRawFrame> controller;
     controller = StreamController<ObservationRawFrame>(
       onListen: () {
-        if (topic is ThreadLspRequest && topic.threadId == 'thread-main') {
+        if (StudioObservation.of(topic) == StudioObservation.threadLsp &&
+            topic.key == 'thread-main') {
           threadLspMainBaselineCount++;
         }
         final baseline = observationSnapshot(
           topic,
-          topic is ThreadLspRequest
-              ? _threadLspSnapshot(topic.threadId)
+          StudioObservation.of(topic) == StudioObservation.threadLsp
+              ? _threadLspSnapshot(topic.key as String)
               : mcpSnapshot,
-          topic is ThreadLspRequest
-              ? _threadLspSnapshot(topic.threadId).revision
+          StudioObservation.of(topic) == StudioObservation.threadLsp
+              ? _threadLspSnapshot(topic.key as String).revision
               : mcpSnapshot.generation,
         );
         controller.add(baseline);
@@ -872,7 +874,7 @@ final class _RecordingMcpReconnectTransport extends TestDemoStudioTransport {
 
   void emitThreadLsp(ThreadLspStateSnapshot snapshot) {
     setThreadLspSnapshot(snapshot);
-    _emit(ThreadLspRequest(snapshot.threadId), snapshot);
+    _emit(StudioObservation.threadLsp.requestFor(snapshot.threadId), snapshot);
   }
 
   void setThreadLspSnapshot(ThreadLspStateSnapshot snapshot) {
@@ -892,10 +894,10 @@ final class _RecordingMcpReconnectTransport extends TestDemoStudioTransport {
 
   void emitMcp(ThreadMcpStateSnapshot snapshot) {
     mcpSnapshot = snapshot;
-    _emit(ThreadMcpRequest(snapshot.threadId), snapshot);
+    _emit(StudioObservation.threadMcp.requestFor(snapshot.threadId), snapshot);
   }
 
-  void _emit(ObservationRequest topic, Object payload) {
+  void _emit(ObservationRequest<Object?> topic, Object payload) {
     _topics[observationKey(topic)]!.add(observationSnapshot(topic, payload));
   }
 

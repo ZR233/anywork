@@ -5,6 +5,7 @@
 //! 监督任务被单独观测：JoinError 与业务失败、资源清理分别确认
 //! （见 design/28 §28.6）。
 
+use crate::studio::runtime::latest_observation::LatestObservation;
 use std::sync::Arc;
 
 use crate::{
@@ -36,6 +37,24 @@ pub(crate) struct AcpInstallRuntime {
 pub(crate) type AcpInstallAcceptance = super::super::acp_ops::TopicAcceptance<AcpInstallSnapshot>;
 
 impl AcpInstallRuntime {
+    pub(crate) fn observe_acp_install(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::AcpInstallSnapshot> {
+        let signal = self.subscribe_state();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| std::future::ready(Ok(Some(owner.read_state()))),
+            |value| value.revision,
+        )
+    }
+
     pub(crate) fn new(
         store: crate::studio::StudioStore,
         accounts: crate::studio::runtime::acp_accounts::AcpAccountRuntime,

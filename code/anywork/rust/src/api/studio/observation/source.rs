@@ -1,31 +1,24 @@
-//! Only selects a Runtime owner at open; subsequent operations use that concrete source.
+//! Selects the Runtime owner at open, then erases only the bridge-side pull operations.
+
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use pl_studio_runtime::{
-    McpScope, RecoveryStateObservation, SessionCostsFrame, SessionId, StudioRuntime,
-    StudioSessionCostSnapshot, StudioSessionCostsState, TokenSpeedFrame, TokenSpeedObservation,
-    TokenSpeedStamp, TypedSessionCostsObservation,
-    observation::{
-        AgentDirectoryObservation, AgentProfilesObservation, BotsObservation,
-        ChildInteractionsObservation, LatestObservation, LspObservation, McpCatalogObservation,
-        ModelCatalogObservation, PersistenceObservation, PersistenceQueueObservation,
-        ProjectDirectoryObservation, SessionAgentsObservation, SettingsConfigObservation,
-        SkillsObservation, ThreadLspObservation, ThreadMcpObservation,
-        ThreadModeCatalogObservation, UpdaterObservation,
-    },
+    McpScope, SessionCostsFrame, SessionId, StudioRuntime, TokenSpeedFrame,
+    observation::{LatestObservation, LatestObservationFrame},
 };
 use tokio_util::sync::CancellationToken;
 
 use super::types::{
-    BridgeObservationFrame, BridgeObservationRequest, BridgeObservationStamp,
-    BridgeObservationValue,
+    BridgeObservationFrame as Frame, BridgeObservationRequest as Request, BridgeObservationStamp,
+    BridgeObservationValue as Value,
 };
 use crate::api::studio::{
     convert::runtime::{
         bridge_agent_directory, bridge_agent_profiles, bridge_bots_state,
         bridge_child_interactions_resource, bridge_lsp_state, bridge_model_catalog_state,
         bridge_persistence_queue_state, bridge_persistence_state, bridge_project_directory,
-        bridge_recovery_state, bridge_session_costs_state, bridge_settings_config_state,
-        bridge_skills_state, bridge_thread_mode_catalog, bridge_update_state,
+        bridge_recovery_state, bridge_settings_config_state, bridge_skills_state,
+        bridge_thread_mode_catalog, bridge_update_state,
     },
     types::{
         BridgeAgentProfilesStateSnapshot, BridgeChildInteractionsState, BridgeError,
@@ -34,140 +27,255 @@ use crate::api::studio::{
 };
 use crate::pull_observation::PullObservationSource;
 
-use BridgeObservationValue as Value;
+type PullFuture<T> = Pin<Box<dyn Future<Output = Result<T, BridgeError>> + Send>>;
 
 #[flutter_rust_bridge::frb(ignore)]
-pub(super) enum ObservationSource {
-    TokenSpeed {
-        observation: TokenSpeedObservation,
-        resource_key: String,
-    },
-    RecoveryState(RecoveryStateObservation),
-    ProjectDirectory(ProjectDirectoryObservation),
-    AgentDirectory(AgentDirectoryObservation),
-    SessionAgents(SessionAgentsObservation),
-    SettingsConfig(SettingsConfigObservation),
-    ModelCatalog(ModelCatalogObservation),
-    McpCatalog(McpCatalogObservation),
-    ThreadMcp(ThreadMcpObservation),
-    ThreadLsp(ThreadLspObservation),
-    Lsp(LspObservation),
-    Skills(SkillsObservation),
-    ThreadModeCatalog(ThreadModeCatalogObservation),
-    SessionCosts(TypedSessionCostsObservation),
-    ChildInteractions(ChildInteractionsObservation),
-    Updater(UpdaterObservation),
-    Persistence(PersistenceObservation),
-    PersistenceQueue(PersistenceQueueObservation),
-    AgentProfiles(AgentProfilesObservation),
-    Bots(BotsObservation),
+pub(super) struct ObservationSource {
+    next: Box<dyn Fn() -> PullFuture<Option<Frame>> + Send + Sync>,
+    request_close: Box<dyn Fn() + Send + Sync>,
+    close: Box<dyn Fn() -> PullFuture<()> + Send + Sync>,
+}
+
+// All three operations retain the same receiver. ManagedPullObservation still
+// seals and joins the in-flight read before invoking close.
+macro_rules! mapped_source {
+    ($observation:expr, $map:expr) => {{
+        let observation = Arc::new($observation);
+        let read = Arc::clone(&observation);
+        let cancel = Arc::clone(&observation);
+        let map = Arc::new($map);
+        ObservationSource {
+            next: Box::new(move || {
+                let read = Arc::clone(&read);
+                let map = Arc::clone(&map);
+                Box::pin(async move { read.next().await?.map(|frame| map(frame)).transpose() })
+            }),
+            request_close: Box::new(move || cancel.request_close()),
+            close: Box::new(move || {
+                let observation = Arc::clone(&observation);
+                Box::pin(async move { Ok(observation.close().await?) })
+            }),
+        }
+    }};
 }
 
 impl ObservationSource {
     pub(super) async fn open(
         runtime: StudioRuntime,
-        request: BridgeObservationRequest,
+        request: Request,
         shutdown: CancellationToken,
     ) -> Result<Self, BridgeError> {
-        match request {
-            BridgeObservationRequest::TokenSpeed(key) => {
+        Ok(match request {
+            Request::TokenSpeed(key) => {
                 let observation = runtime
                     .open_token_speed_observation(key.try_into()?, shutdown)
                     .await?;
-                let key = observation.agent();
-                let resource_key = serde_json::json!([
+                let agent = observation.agent();
+                let key = resource_key(&[
                     "statistics.token_speed.v1",
-                    key.session_id.as_str(),
-                    key.agent_id.as_str()
-                ])
-                .to_string();
-                Ok(Self::TokenSpeed {
-                    observation,
-                    resource_key,
-                })
+                    agent.session_id.as_str(),
+                    agent.agent_id.as_str(),
+                ]);
+                // Stats is initialized with the runtime epoch. A deletion can
+                // arrive before the reader has delivered its first snapshot.
+                let owner_epoch = runtime.owner_epoch().to_owned();
+                mapped_source!(observation, move |frame| Ok(match frame {
+                    TokenSpeedFrame::Snapshot { stamp, value } => snapshot(
+                        key.clone(),
+                        stamp.owner_epoch,
+                        stamp.revision,
+                        Value::TokenSpeed(value.into()),
+                    ),
+                    TokenSpeedFrame::Deleted { stamp, revision } => Frame::Deleted {
+                        resource_key: key.clone(),
+                        owner_epoch: stamp
+                            .map_or_else(|| owner_epoch.clone(), |stamp| stamp.owner_epoch),
+                        revision: Some(revision),
+                    },
+                }))
             }
-            BridgeObservationRequest::RecoveryState => Ok(Self::RecoveryState(
+            Request::RecoveryState => global(
                 runtime.open_recovery_state_observation(shutdown),
-            )),
-            BridgeObservationRequest::ProjectDirectory => Ok(Self::ProjectDirectory(
+                "recovery.state.v1",
+                |value| Value::RecoveryState(bridge_recovery_state(value.state)),
+            ),
+            Request::ProjectDirectory => global(
                 runtime.open_project_directory_observation(shutdown),
-            )),
-            BridgeObservationRequest::AgentDirectory => Ok(Self::AgentDirectory(
+                "studio.project_directory.v1",
+                |value| Value::ProjectDirectory(bridge_project_directory(value.state)),
+            ),
+            Request::AgentDirectory => global(
                 runtime.open_agent_directory_observation(shutdown),
-            )),
-            BridgeObservationRequest::SessionAgents { session_id } => Ok(Self::SessionAgents(
+                "studio.agent_directory.v1",
+                |value| Value::AgentDirectory(bridge_agent_directory(value.state)),
+            ),
+            Request::SessionAgents { session_id } => latest(
                 runtime.open_session_agents_observation(session_id, shutdown)?,
-            )),
-            BridgeObservationRequest::SettingsConfig => Ok(Self::SettingsConfig(
+                |value| resource_key(&["studio.session_agents.v1", &value.session_id]),
+                |value| {
+                    Ok(Value::SessionAgents(BridgeSessionAgentsState {
+                        session_id: value.session_id,
+                        directory: bridge_agent_directory(value.directory.state),
+                    }))
+                },
+            ),
+            Request::SettingsConfig => global(
                 runtime.open_settings_config_observation(shutdown),
-            )),
-            BridgeObservationRequest::ModelCatalog => Ok(Self::ModelCatalog(
+                "config.settings.v1",
+                |value| Value::SettingsConfig(Box::new(bridge_settings_config_state(value.state))),
+            ),
+            Request::ModelCatalog => global(
                 runtime.open_model_catalog_observation(shutdown),
-            )),
-            BridgeObservationRequest::McpCatalog { scope } => Ok(Self::McpCatalog(
+                "config.model_catalog.v1",
+                |value| Value::ModelCatalog(Box::new(bridge_model_catalog_state(value.state))),
+            ),
+            Request::McpCatalog { scope } => latest(
                 runtime.open_mcp_catalog_observation(scope.into(), shutdown)?,
-            )),
-            BridgeObservationRequest::ThreadMcp { thread_id } => Ok(Self::ThreadMcp(
+                |value| match &value.scope {
+                    McpScope::Host => resource_key(&["config.mcp_catalog.v1", "host"]),
+                    McpScope::Ssh { ssh_alias } => {
+                        resource_key(&["config.mcp_catalog.v1", "ssh", ssh_alias])
+                    }
+                },
+                |value| Ok(Value::McpCatalog(value.into())),
+            ),
+            Request::ThreadMcp { thread_id } => latest(
                 runtime.open_thread_mcp_observation(thread_id, shutdown)?,
-            )),
-            BridgeObservationRequest::ThreadLsp { thread_id } => Ok(Self::ThreadLsp(
+                |value| resource_key(&["studio.thread_mcp.v1", &value.thread_id]),
+                |value| Ok(Value::ThreadMcp(value.into())),
+            ),
+            Request::ThreadLsp { thread_id } => latest(
                 runtime
                     .open_thread_lsp_observation(thread_id, shutdown)
                     .await?,
-            )),
-            BridgeObservationRequest::Lsp => Ok(Self::Lsp(runtime.open_lsp_observation(shutdown))),
-            BridgeObservationRequest::Skills { workspace_id } => Ok(Self::Skills(
+                |value| resource_key(&["studio.thread_lsp.v1", &value.thread_id]),
+                |value| Ok(Value::ThreadLsp(value.into())),
+            ),
+            Request::Lsp => global(
+                runtime.open_lsp_observation(shutdown),
+                "studio.lsp.v1",
+                |value| Value::Lsp(bridge_lsp_state(value.state)),
+            ),
+            Request::Skills { workspace_id } => latest(
                 runtime.open_skills_observation(workspace_id, shutdown)?,
-            )),
-            BridgeObservationRequest::ThreadModeCatalog => Ok(Self::ThreadModeCatalog(
+                |value| resource_key(&["studio.skills.v1", &value.workspace_id]),
+                |value| Ok(Value::Skills(bridge_skills_state(value))),
+            ),
+            Request::ThreadModeCatalog => global(
                 runtime.open_thread_mode_catalog_observation(shutdown),
-            )),
-            BridgeObservationRequest::SessionCosts { root_thread_id } => {
-                let session_id = SessionId::new(root_thread_id)
+                "config.thread_mode_catalog.v1",
+                |value| Value::ThreadModeCatalog(bridge_thread_mode_catalog(value)),
+            ),
+            Request::SessionCosts { session_id } => {
+                let session_id = SessionId::new(session_id)
                     .map_err(|_| BridgeError::invalid_argument("sessionId must not be empty"))?;
-                Ok(Self::SessionCosts(
+                mapped_source!(
                     runtime.open_session_costs_observation(session_id, shutdown),
-                ))
+                    |frame| Ok(session_costs_frame(frame))
+                )
             }
-            BridgeObservationRequest::ChildInteractions { host_thread_id } => {
-                Ok(Self::ChildInteractions(
-                    runtime
-                        .open_child_interactions_observation(host_thread_id, shutdown)
-                        .await?,
-                ))
-            }
-            BridgeObservationRequest::Updater => {
-                Ok(Self::Updater(runtime.open_updater_observation(shutdown)))
-            }
-            BridgeObservationRequest::Persistence => Ok(Self::Persistence(
+            Request::ChildInteractions { host_thread_id } => latest(
+                runtime
+                    .open_child_interactions_observation(host_thread_id, shutdown)
+                    .await?,
+                |value| resource_key(&["studio.child_interactions.v1", &value.host_thread_id]),
+                |value| {
+                    Ok(Value::ChildInteractions(Box::new(
+                        BridgeChildInteractionsState {
+                            host_thread_id: value.host_thread_id,
+                            state: bridge_child_interactions_resource(value.state)?,
+                        },
+                    )))
+                },
+            ),
+            Request::Updater => global(
+                runtime.open_updater_observation(shutdown),
+                "studio.updater.v1",
+                |value| Value::Updater(bridge_update_state(value)),
+            ),
+            Request::Persistence => global(
                 runtime.open_persistence_observation(shutdown),
-            )),
-            BridgeObservationRequest::PersistenceQueue => Ok(Self::PersistenceQueue(
+                "studio.persistence.v1",
+                |value| Value::Persistence(bridge_persistence_state(value)),
+            ),
+            Request::PersistenceQueue => global(
                 runtime.open_persistence_queue_observation(shutdown),
-            )),
-            BridgeObservationRequest::AgentProfiles => Ok(Self::AgentProfiles(
+                "studio.persistence_queue.v1",
+                |value| Value::PersistenceQueue(Box::new(bridge_persistence_queue_state(value))),
+            ),
+            Request::AgentProfiles => global(
                 runtime.open_agent_profiles_observation(shutdown),
-            )),
-            BridgeObservationRequest::Bots => {
-                Ok(Self::Bots(runtime.open_bots_observation(shutdown)))
-            }
-        }
+                "config.agent_profiles.v1",
+                |value| {
+                    Value::AgentProfiles(Box::new(BridgeAgentProfilesStateSnapshot {
+                        state: bridge_agent_profiles(value.state),
+                    }))
+                },
+            ),
+            Request::Bots => global(
+                runtime.open_bots_observation(shutdown),
+                "studio.bots.v1",
+                |value| Value::Bots(Box::new(bridge_bots_state(value))),
+            ),
+        })
     }
+}
+
+impl PullObservationSource for ObservationSource {
+    type Frame = Frame;
+
+    #[flutter_rust_bridge::frb(ignore)]
+    async fn next(&self) -> Result<Option<Frame>, BridgeError> {
+        (self.next)().await
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn request_close(&self) {
+        (self.request_close)();
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    async fn close(&self) -> Result<(), BridgeError> {
+        (self.close)().await
+    }
+}
+
+fn latest<T: Clone + Send + 'static>(
+    observation: LatestObservation<T>,
+    key: impl Fn(&T) -> String + Send + Sync + 'static,
+    convert: impl Fn(T) -> Result<Value, BridgeError> + Send + Sync + 'static,
+) -> ObservationSource {
+    mapped_source!(observation, move |frame: LatestObservationFrame<T>| Ok(
+        snapshot(
+            key(&frame.value),
+            frame.stamp.owner_epoch,
+            frame.stamp.revision,
+            convert(frame.value)?,
+        )
+    ))
+}
+
+fn global<T: Clone + Send + 'static>(
+    observation: LatestObservation<T>,
+    export_id: &str,
+    convert: impl Fn(T) -> Value + Send + Sync + 'static,
+) -> ObservationSource {
+    let key = resource_key(&[export_id]);
+    latest(
+        observation,
+        move |_| key.clone(),
+        move |value| Ok(convert(value)),
+    )
 }
 
 fn resource_key(parts: &[&str]) -> String {
     serde_json::json!(parts).to_string()
 }
 
-fn snapshot(
-    key: &[&str],
-    owner_epoch: String,
-    revision: u64,
-    value: Value,
-) -> BridgeObservationFrame {
-    BridgeObservationFrame::Snapshot {
+fn snapshot(resource_key: String, owner_epoch: String, revision: u64, value: Value) -> Frame {
+    Frame::Snapshot {
         stamp: BridgeObservationStamp {
-            resource_key: resource_key(key),
+            resource_key,
             owner_epoch,
             revision,
         },
@@ -175,314 +283,26 @@ fn snapshot(
     }
 }
 
-async fn latest<T: Send + 'static>(
-    observation: &LatestObservation<T>,
-    key: impl FnOnce(&T) -> String,
-    convert: impl FnOnce(T) -> Result<Value, BridgeError>,
-) -> Result<Option<BridgeObservationFrame>, BridgeError> {
-    observation
-        .next()
-        .await?
-        .map(|frame| {
-            Ok(BridgeObservationFrame::Snapshot {
-                stamp: BridgeObservationStamp {
-                    resource_key: key(&frame.value),
-                    owner_epoch: frame.stamp.owner_epoch,
-                    revision: frame.stamp.revision,
-                },
-                value: Box::new(convert(frame.value)?),
-            })
-        })
-        .transpose()
-}
-
-async fn latest_global<T: Send + 'static>(
-    observation: &LatestObservation<T>,
-    export_id: &str,
-    convert: impl FnOnce(T) -> Value,
-) -> Result<Option<BridgeObservationFrame>, BridgeError> {
-    latest(
-        observation,
-        |_| resource_key(&[export_id]),
-        |value| Ok(convert(value)),
-    )
-    .await
-}
-
-impl PullObservationSource for ObservationSource {
-    type Frame = BridgeObservationFrame;
-
-    #[flutter_rust_bridge::frb(ignore)]
-    async fn next(&self) -> Result<Option<Self::Frame>, BridgeError> {
-        match self {
-            Self::TokenSpeed {
-                observation,
-                resource_key,
-            } => {
-                let stamp = |stamp: TokenSpeedStamp| BridgeObservationStamp {
-                    resource_key: resource_key.clone(),
-                    owner_epoch: stamp.owner_epoch,
-                    revision: stamp.revision,
-                };
-                Ok(observation.next().await?.map(|frame| match frame {
-                    TokenSpeedFrame::Snapshot {
-                        stamp: version,
-                        value,
-                    } => BridgeObservationFrame::Snapshot {
-                        stamp: stamp(version),
-                        value: Box::new(Value::TokenSpeed(value.into())),
-                    },
-                    TokenSpeedFrame::Deleted { stamp: version, .. } => {
-                        BridgeObservationFrame::Deleted {
-                            stamp: version.map(stamp),
-                        }
-                    }
-                }))
-            }
-            Self::RecoveryState(observation) => Ok(observation.next().await?.map(|frame| {
-                snapshot(
-                    &["recovery.state.v1"],
-                    frame.owner_epoch,
-                    frame.revision,
-                    Value::RecoveryState(bridge_recovery_state(frame.state)),
-                )
-            })),
-            Self::ProjectDirectory(observation) => {
-                latest_global(observation, "studio.project_directory.v1", |value| {
-                    Value::ProjectDirectory(bridge_project_directory(value.state))
-                })
-                .await
-            }
-            Self::AgentDirectory(observation) => {
-                latest_global(observation, "studio.agent_directory.v1", |value| {
-                    Value::AgentDirectory(bridge_agent_directory(value.state))
-                })
-                .await
-            }
-            Self::SessionAgents(observation) => {
-                latest(
-                    observation,
-                    |value| resource_key(&["studio.session_agents.v1", &value.session_id]),
-                    |value| {
-                        Ok(Value::SessionAgents(BridgeSessionAgentsState {
-                            session_id: value.session_id,
-                            directory: bridge_agent_directory(value.directory.state),
-                        }))
-                    },
-                )
-                .await
-            }
-            Self::SettingsConfig(observation) => Ok(observation.next().await?.map(|frame| {
-                snapshot(
-                    &["config.settings.v1"],
-                    frame.owner_epoch,
-                    frame.revision,
-                    Value::SettingsConfig(Box::new(bridge_settings_config_state(frame.state))),
-                )
-            })),
-            Self::ModelCatalog(observation) => Ok(observation.next().await?.map(|frame| {
-                snapshot(
-                    &["config.model_catalog.v1"],
-                    frame.owner_epoch,
-                    frame.revision,
-                    Value::ModelCatalog(Box::new(bridge_model_catalog_state(frame.state))),
-                )
-            })),
-            Self::McpCatalog(observation) => Ok(observation.next().await?.map(|frame| {
-                let key = match &frame.state.scope {
-                    McpScope::Host => &["config.mcp_catalog.v1", "host"][..],
-                    McpScope::Ssh { ssh_alias } => &["config.mcp_catalog.v1", "ssh", ssh_alias][..],
-                };
-                let stamp = BridgeObservationStamp {
-                    resource_key: resource_key(key),
-                    owner_epoch: frame.owner_epoch,
-                    revision: frame.revision,
-                };
-                BridgeObservationFrame::Snapshot {
-                    stamp,
-                    value: Box::new(Value::McpCatalog(frame.state.into())),
-                }
-            })),
-            Self::ThreadMcp(observation) => {
-                latest(
-                    observation,
-                    |value| resource_key(&["studio.thread_mcp.v1", &value.thread_id]),
-                    |value| Ok(Value::ThreadMcp(value.into())),
-                )
-                .await
-            }
-            Self::ThreadLsp(observation) => {
-                latest(
-                    observation,
-                    |value| resource_key(&["studio.thread_lsp.v1", &value.thread_id]),
-                    |value| Ok(Value::ThreadLsp(value.into())),
-                )
-                .await
-            }
-            Self::Lsp(observation) => {
-                latest_global(observation, "studio.lsp.v1", |value| {
-                    Value::Lsp(bridge_lsp_state(value.state))
-                })
-                .await
-            }
-            Self::Skills(observation) => Ok(observation.next().await?.map(|frame| {
-                let value = bridge_skills_state(frame.snapshot);
-                let key = resource_key(&["studio.skills.v1", &value.workspace_id]);
-                BridgeObservationFrame::Snapshot {
-                    stamp: BridgeObservationStamp {
-                        resource_key: key,
-                        owner_epoch: frame.owner_epoch,
-                        revision: frame.revision,
-                    },
-                    value: Box::new(Value::Skills(value)),
-                }
-            })),
-            Self::ThreadModeCatalog(observation) => {
-                latest_global(observation, "config.thread_mode_catalog.v1", |value| {
-                    Value::ThreadModeCatalog(bridge_thread_mode_catalog(value))
-                })
-                .await
-            }
-            Self::SessionCosts(observation) => {
-                Ok(observation.next().await?.map(|frame| match frame {
-                    SessionCostsFrame::Snapshot {
-                        owner_epoch,
-                        revision,
-                        value,
-                    } => {
-                        let session_id = value.session_id.into_string();
-                        let state = bridge_session_costs_state(StudioSessionCostsState {
-                            root_thread_id: session_id.clone(),
-                            revision,
-                            // The typed owner does not publish a timestamp or the legacy writer cut.
-                            // The old DTO already encodes those absences as zero and None.
-                            updated_at: 0,
-                            statistics_pending: value.statistics_pending,
-                            statistics_gap: value.global_writer_statistics_gap,
-                            read_failed: false,
-                            cost: value.cost.map(|cost| StudioSessionCostSnapshot {
-                                root_thread_id: session_id.clone(),
-                                purpose_costs: cost.purpose_costs,
-                                costs: cost.costs,
-                            }),
-                            source: None,
-                        });
-                        snapshot(
-                            &["studio.session_costs.v1", &session_id],
-                            owner_epoch,
-                            revision,
-                            Value::SessionCosts(Box::new(state)),
-                        )
-                    }
-                    SessionCostsFrame::Deleted { .. } => {
-                        BridgeObservationFrame::Deleted { stamp: None }
-                    }
-                }))
-            }
-            Self::ChildInteractions(observation) => {
-                latest(
-                    observation,
-                    |value| resource_key(&["studio.child_interactions.v1", &value.host_thread_id]),
-                    |value| {
-                        Ok(Value::ChildInteractions(Box::new(
-                            BridgeChildInteractionsState {
-                                host_thread_id: value.host_thread_id,
-                                state: bridge_child_interactions_resource(value.state)?,
-                            },
-                        )))
-                    },
-                )
-                .await
-            }
-            Self::Updater(observation) => Ok(observation.next().await?.map(|frame| {
-                snapshot(
-                    &["studio.updater.v1"],
-                    frame.owner_epoch,
-                    frame.revision,
-                    Value::Updater(bridge_update_state(frame.state)),
-                )
-            })),
-            Self::Persistence(observation) => {
-                latest_global(observation, "studio.persistence.v1", |value| {
-                    Value::Persistence(bridge_persistence_state(value))
-                })
-                .await
-            }
-            Self::PersistenceQueue(observation) => {
-                latest_global(observation, "studio.persistence_queue.v1", |value| {
-                    Value::PersistenceQueue(Box::new(bridge_persistence_queue_state(value)))
-                })
-                .await
-            }
-            Self::AgentProfiles(observation) => Ok(observation.next().await?.map(|frame| {
-                snapshot(
-                    &["config.agent_profiles.v1"],
-                    frame.owner_epoch,
-                    frame.revision,
-                    Value::AgentProfiles(Box::new(BridgeAgentProfilesStateSnapshot {
-                        state: bridge_agent_profiles(frame.state),
-                    })),
-                )
-            })),
-            Self::Bots(observation) => {
-                latest_global(observation, "studio.bots.v1", |value| {
-                    Value::Bots(Box::new(bridge_bots_state(value)))
-                })
-                .await
-            }
-        }
-    }
-
-    #[flutter_rust_bridge::frb(ignore)]
-    fn request_close(&self) {
-        match self {
-            Self::TokenSpeed { observation, .. } => observation.request_close(),
-            Self::RecoveryState(observation) => observation.request_close(),
-            Self::ProjectDirectory(observation) => observation.request_close(),
-            Self::AgentDirectory(observation) => observation.request_close(),
-            Self::SessionAgents(observation) => observation.request_close(),
-            Self::SettingsConfig(observation) => observation.request_close(),
-            Self::ModelCatalog(observation) => observation.request_close(),
-            Self::McpCatalog(observation) => observation.request_close(),
-            Self::ThreadMcp(observation) => observation.request_close(),
-            Self::ThreadLsp(observation) => observation.request_close(),
-            Self::Lsp(observation) => observation.request_close(),
-            Self::Skills(observation) => observation.request_close(),
-            Self::ThreadModeCatalog(observation) => observation.request_close(),
-            Self::SessionCosts(observation) => observation.request_close(),
-            Self::ChildInteractions(observation) => observation.request_close(),
-            Self::Updater(observation) => observation.request_close(),
-            Self::Persistence(observation) => observation.request_close(),
-            Self::PersistenceQueue(observation) => observation.request_close(),
-            Self::AgentProfiles(observation) => observation.request_close(),
-            Self::Bots(observation) => observation.request_close(),
-        }
-    }
-
-    #[flutter_rust_bridge::frb(ignore)]
-    async fn close(&self) -> Result<(), BridgeError> {
-        match self {
-            Self::TokenSpeed { observation, .. } => observation.close().await?,
-            Self::RecoveryState(observation) => observation.close().await?,
-            Self::ProjectDirectory(observation) => observation.close().await?,
-            Self::AgentDirectory(observation) => observation.close().await?,
-            Self::SessionAgents(observation) => observation.close().await?,
-            Self::SettingsConfig(observation) => observation.close().await?,
-            Self::ModelCatalog(observation) => observation.close().await?,
-            Self::McpCatalog(observation) => observation.close().await?,
-            Self::ThreadMcp(observation) => observation.close().await?,
-            Self::ThreadLsp(observation) => observation.close().await?,
-            Self::Lsp(observation) => observation.close().await?,
-            Self::Skills(observation) => observation.close().await?,
-            Self::ThreadModeCatalog(observation) => observation.close().await?,
-            Self::SessionCosts(observation) => observation.close().await?,
-            Self::ChildInteractions(observation) => observation.close().await?,
-            Self::Updater(observation) => observation.close().await?,
-            Self::Persistence(observation) => observation.close().await?,
-            Self::PersistenceQueue(observation) => observation.close().await?,
-            Self::AgentProfiles(observation) => observation.close().await?,
-            Self::Bots(observation) => observation.close().await?,
-        }
-        Ok(())
+pub(super) fn session_costs_frame(frame: SessionCostsFrame) -> Frame {
+    const EXPORT_ID: &str = "studio.session_costs.v1";
+    match frame {
+        SessionCostsFrame::Snapshot {
+            owner_epoch,
+            revision,
+            value,
+        } => snapshot(
+            resource_key(&[EXPORT_ID, value.session_id.as_str()]),
+            owner_epoch,
+            revision,
+            Value::SessionCosts(Box::new((*value).into())),
+        ),
+        SessionCostsFrame::Deleted {
+            owner_epoch,
+            session_id,
+        } => Frame::Deleted {
+            resource_key: resource_key(&[EXPORT_ID, session_id.as_str()]),
+            owner_epoch,
+            revision: None,
+        },
     }
 }

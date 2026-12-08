@@ -618,16 +618,15 @@ async fn updater_imports_installation_failure_before_bootstrap_and_keeps_it_thro
     )
     .await
     .unwrap();
-    let observation = crate::UpdaterObservation::open(
-        owner.clone(),
-        "runtime-epoch".into(),
+    let observation = owner.observe_updater(
+        "runtime-epoch",
         pl_lifecycle::CancellationToken::new(),
         pl_lifecycle::CancellationToken::new(),
     );
     let initial = observation.next().await.unwrap().unwrap();
-    assert_eq!(initial.revision, 0);
-    assert_eq!(initial.revision, initial.state.revision());
-    assert!(initial.state.installation_error.is_none());
+    assert_eq!(initial.stamp.revision, 0);
+    assert_eq!(initial.stamp.revision, initial.value.revision());
+    assert!(initial.value.installation_error.is_none());
     let mut updates = owner.subscribe();
     owner
         .record_installation_failure("PackageKit installation failed".into())
@@ -642,9 +641,9 @@ async fn updater_imports_installation_failure_before_bootstrap_and_keeps_it_thro
         "PackageKit installation failed"
     );
     let imported = observation.next().await.unwrap().unwrap();
-    assert_eq!(imported.owner_epoch, "runtime-epoch");
-    assert_eq!(imported.revision, baseline.revision());
-    assert_eq!(imported.state, baseline);
+    assert_eq!(imported.stamp.owner_epoch, "runtime-epoch");
+    assert_eq!(imported.stamp.revision, baseline.revision());
+    assert_eq!(imported.value, baseline);
     observation.close().await.unwrap();
     // Closing this reader must not stop the business Owner's next round.
     owner

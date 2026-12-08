@@ -1,7 +1,6 @@
 /// Typed observation of owner-backed product data.
 ///
-/// This library is the consumer surface: data-type generics, typed frames,
-/// state and errors. Building a transport and injecting an explicit binding
+/// This library is the consumer surface: data-type generics, latest state and typed errors. Building a transport and injecting an explicit binding
 /// list belongs to `observation_composition.dart`.
 library;
 
@@ -15,17 +14,5 @@ export 'src/observation/latest_value.dart'
 export 'src/observation/observation_client.dart'
     show ObservationClient, ObservationLease;
 export 'src/observation/observation_errors.dart';
-export 'src/observation/observation_frame.dart'
-    show
-        ObservationClosedFrame,
-        ObservationCloseOrigin,
-        ObservationDeletedFrame,
-        ObservationDelivery,
-        ObservationEventFrame,
-        ObservationFrame,
-        ObservationLagOrigin,
-        ObservationLaggedFrame,
-        ObservationPatchFrame,
-        ObservationResyncRequiredFrame,
-        ObservationSnapshotFrame;
 export 'src/observation/observation_state.dart';
+export 'src/observation/observation_frame.dart' show ObservationDeletion;

@@ -77,7 +77,6 @@ pub use protocol::*;
 pub use resource_store::{ResourceReference, ResourceWindow};
 pub use studio::LocationPreviewSnapshot;
 pub(crate) use studio::StudioDatabaseError;
-pub use studio::{AgentProfilesFrame, AgentProfilesObservation};
 pub use studio::{
     AgentStatisticsEvent, AgentStatisticsFeed, AttachmentRecord, AttachmentStorage,
     DisplayDownloadOutcome, DisplayDownloadRequest, DraftAcpSelection, DraftAttachment,
@@ -109,14 +108,9 @@ pub use studio::{
     CommittedSessionCosts, SessionCostsFrame, SessionCostsSnapshot, TypedSessionCostsObservation,
 };
 pub use studio::{DraftStartRequest, DraftStartState};
-pub use studio::{McpCatalogFrame, McpCatalogObservation};
-pub use studio::{ModelCatalogFrame, ModelCatalogObservation};
 pub use studio::{
-    RecoveryStateFrame, RecoveryStateObservation, SettingsConfigFrame, SettingsConfigObservation,
     TokenSpeed, TokenSpeedFrame, TokenSpeedObservation, TokenSpeedSource, TokenSpeedStamp,
 };
-pub use studio::{SkillsFrame, SkillsObservation};
-pub use studio::{UpdaterFrame, UpdaterObservation};
 pub use timeline::{
     ConversationEvent, ConversationFeed, LiveStatusPhase, LiveStatusSnapshot, MemberHeadKind,
     SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem, TimelinePatch,
@@ -236,15 +230,14 @@ mod test_fixture_mcp_stdio;
 
 /// Direct, demand-scoped reads from Studio observation owners.
 pub mod observation {
+    pub use crate::studio::runtime::latest_observation::{
+        LatestObservation, LatestObservationFrame, ObservationStamp,
+    };
     pub use crate::studio::runtime::thread_directory_observation::{
         ThreadDirectoryFrame, ThreadDirectoryObservation,
     };
-    pub use crate::studio::runtime::typed_observation::*;
     pub use crate::{
-        AgentProfilesFrame, AgentProfilesObservation, McpCatalogFrame, McpCatalogObservation,
-        ModelCatalogFrame, ModelCatalogObservation, RecoveryStateFrame, RecoveryStateObservation,
-        SessionCostsFrame, SessionCostsSnapshot, SettingsConfigFrame, SettingsConfigObservation,
-        SkillsFrame, SkillsObservation, TokenSpeedObservation, TypedSessionCostsObservation,
-        UpdaterFrame, UpdaterObservation,
+        SessionCostsFrame, SessionCostsSnapshot, TokenSpeedObservation,
+        TypedSessionCostsObservation,
     };
 }

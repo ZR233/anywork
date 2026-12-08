@@ -26,34 +26,20 @@ pub struct BridgeStudioStateSnapshot {
 /// 一个根会话的作用域费用事实；`cost == null` 是显式清除，不是零费用。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct BridgeSessionCostsState {
+pub struct BridgeSessionCostsSnapshot {
+    pub session_id: String,
+    pub root_agent_id: String,
     pub root_thread_id: String,
-    pub revision: u64,
-    pub updated_at: i64,
-    pub statistics_pending: bool,
-    pub statistics_gap: bool,
-    pub read_failed: bool,
-    pub cost: Option<BridgeSessionCostSnapshot>,
-    pub source: Option<BridgeSessionCostsSource>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct BridgeSessionCostsSource {
-    pub owner_epoch: String,
-    pub session_id: Option<String>,
     pub archived: bool,
     pub ledger_revision: u64,
-    pub directory_revision: u64,
-    pub admitted_ticket: u64,
-    pub processed_ticket: u64,
-    pub writer_status_revision: u64,
+    pub statistics_pending: bool,
+    pub global_writer_statistics_gap: bool,
+    pub cost: Option<BridgeSessionCostSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeSessionCostSnapshot {
-    pub root_thread_id: String,
     pub purpose_costs: Vec<BridgePurposeCostSnapshot>,
     pub costs: BridgeCostSummary,
 }

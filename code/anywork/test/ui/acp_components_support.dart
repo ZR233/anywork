@@ -114,7 +114,7 @@ final class AcpComponentHarness {
 
   /// 发布一帧线程 MCP 事实：首帧是基线，之后是事件。
   Future<void> emitThreadMcp(ThreadMcpStateSnapshot snapshot) async {
-    final topic = ThreadMcpRequest(snapshot.threadId);
+    final topic = StudioObservation.threadMcp.requestFor(snapshot.threadId);
     await _transport.observationOpened(topic);
     if (_mcpBaselines.add(snapshot.threadId)) {
       _transport.emitObservation(

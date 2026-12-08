@@ -568,7 +568,9 @@ void main() {
         ..devicePixelRatio = 1
         ..physicalSize = const Size(440, 280);
       addTearDown(tester.view.reset);
-      final row = _row('A').copyWith(
+      final row = _row('thread-main').copyWith(
+        sessionId: 'thread-main',
+        agentId: 'thread-main',
         archived: true,
         title: '中文长标题用于验证悬浮详情在高倍率字号和矮窗口中仍可滚动',
         workspacePath: '/${List.filled(48, '长工作目录').join('/')}',
@@ -587,6 +589,10 @@ void main() {
           },
         ),
       )..seedThread(row);
+      await transport.archiveThread(
+        row.threadId,
+        operationId: const OperationId('archive-hover-fixture'),
+      );
       final graph = testAppGraph(
         transport: transport,
         statisticsFeed: const TestStatisticsFeedPort(),
@@ -597,7 +603,12 @@ void main() {
             .apply(
               SessionCostsStateView(
                 sessionId: row.sessionId,
-                revision: revision,
+                rootAgentId: row.agentId,
+                rootThreadId: row.threadId,
+                archived: row.archived,
+                ledgerRevision: revision,
+                statisticsPending: false,
+                statisticsGap: false,
                 cost: SessionCostView(
                   sessionId: row.sessionId,
                   costs: CostSummary(
@@ -617,6 +628,7 @@ void main() {
                   ),
                 ),
               ),
+              revision: revision,
             );
       }
 

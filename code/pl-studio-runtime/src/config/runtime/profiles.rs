@@ -3,9 +3,36 @@ use super::{
     ConfigRuntime, ConfigRuntimeResult, ConfigRuntimeSnapshot, ResolvedAgentProfile,
     config_runtime_poisoned,
 };
+use crate::studio::runtime::latest_observation::LatestObservation;
 use crate::{PureError, studio::unix_seconds};
+use pl_lifecycle::CancellationToken;
 
 impl ConfigRuntime {
+    pub(crate) fn observe_agent_profiles(
+        &self,
+        owner_epoch: &str,
+        cancellation: CancellationToken,
+        runtime_cancellation: CancellationToken,
+    ) -> LatestObservation<crate::StudioAgentProfilesStateSnapshot> {
+        let signal = self.subscribe_agent_profiles();
+        let owner = self.clone();
+        LatestObservation::open(
+            signal,
+            owner_epoch,
+            cancellation,
+            runtime_cancellation,
+            move |_| {
+                std::future::ready(
+                    owner
+                        .agent_profiles_snapshot()
+                        .map(|value| Some(crate::StudioAgentProfilesStateSnapshot::from(value)))
+                        .map_err(|error| crate::studio_error_from_anyhow(error.into())),
+                )
+            },
+            |value| value.state.revision(),
+        )
+    }
+
     /// 从已发布缓存取得启用 Profile 的执行视图；不扫描文件。
     #[cfg(test)]
     pub(crate) fn agent_profiles(&self) -> ConfigRuntimeResult<config::AgentProfileCatalog> {

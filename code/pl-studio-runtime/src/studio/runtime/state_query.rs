@@ -95,7 +95,10 @@ impl StudioRuntime {
                     .thread_persistence()
                     .diagnostic_cut(self.store.calls());
                 (
-                    super::persistence_projection::persistence_health(directory.clone(), thread),
+                    crate::studio::storage::coordinator::projection::persistence_health(
+                        directory.clone(),
+                        thread,
+                    ),
                     Some(queue),
                 )
             });

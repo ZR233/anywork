@@ -92,7 +92,15 @@ void main() {
     );
     expect(
       transport.openedTopics,
-      isNot(contains(const AgentDirectoryRequest())),
+      isNot(
+        contains(
+          predicate<ObservationRequest<Object?>>(
+            (request) =>
+                StudioObservation.of(request) ==
+                StudioObservation.agentDirectory,
+          ),
+        ),
+      ),
     );
     expect(
       graph.client
@@ -110,7 +118,8 @@ void main() {
     expect(
       transport.openedTopics.where(
         (topic) =>
-            topic is SessionAgentsRequest && topic.sessionId == 'thread-main',
+            StudioObservation.of(topic) == StudioObservation.sessionAgents &&
+            topic.key == 'thread-main',
       ),
       hasLength(2),
     );
@@ -140,7 +149,15 @@ void main() {
     expect(graph.client.existingSessionAgents('thread-alt'), same(alternate));
     expect(
       transport.openedTopics,
-      isNot(contains(const AgentDirectoryRequest())),
+      isNot(
+        contains(
+          predicate<ObservationRequest<Object?>>(
+            (request) =>
+                StudioObservation.of(request) ==
+                StudioObservation.agentDirectory,
+          ),
+        ),
+      ),
     );
     expect(alternateMembers.read()?.loaded, isTrue);
     graph.setHostVisible(false);
@@ -315,14 +332,14 @@ final class _PersistenceTransport extends RecordingDemoTransport {
 
   @override
   TestObservationFrames testObservationFrames(
-    ObservationRequest topic,
+    ObservationRequest<Object?> topic,
     TestObservationFrames upstream,
   ) {
-    if (topic is PersistenceRequest) {
+    if (StudioObservation.of(topic) == StudioObservation.persistence) {
       final stream = _health = StreamController<ObservationRawFrame>();
       stream.add(
         observationSnapshot(
-          PersistenceRequest(),
+          StudioObservation.persistence.requestFor(),
           PersistenceStateSnapshot(
             revision: 1,
             state: ReadyPersistenceState(pendingCommits: 0),
@@ -332,7 +349,7 @@ final class _PersistenceTransport extends RecordingDemoTransport {
       );
       return TestObservationFrames.controller(stream);
     }
-    if (topic is PersistenceQueueRequest) {
+    if (StudioObservation.of(topic) == StudioObservation.persistenceQueue) {
       final stream = _queue = StreamController<ObservationRawFrame>();
       stream.add(observationSnapshot(topic, _readQueue(), _queueRevision));
       return TestObservationFrames.controller(stream);
@@ -380,8 +397,8 @@ final class _PersistenceTransport extends RecordingDemoTransport {
   ObservationRawFrame _frame(int revision, Object payload) =>
       observationSnapshot(
         payload is PersistenceStateSnapshot
-            ? const PersistenceRequest()
-            : const PersistenceQueueRequest(),
+            ? StudioObservation.persistence.requestFor()
+            : StudioObservation.persistenceQueue.requestFor(),
         payload,
         revision,
       );
@@ -394,13 +411,15 @@ final class _SuspendedGlobalDirectoryTransport extends RecordingDemoTransport {
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest topic, {
+    ObservationRequest<Object?> topic, {
     required ClientResourceId resourceId,
   }) {
     openedTopics.add(topic);
-    if (topic is AgentDirectoryRequest) return globalDirectory.future;
-    if (topic is SessionAgentsRequest &&
-        topic.sessionId == 'thread-main' &&
+    if (StudioObservation.of(topic) == StudioObservation.agentDirectory) {
+      return globalDirectory.future;
+    }
+    if (StudioObservation.of(topic) == StudioObservation.sessionAgents &&
+        topic.key == 'thread-main' &&
         failFirstMembers) {
       failFirstMembers = false;
       return Future.error(

@@ -1,4 +1,3 @@
-import 'package:anywork_client/anywork_client.dart' show LatestValue;
 import 'package:anywork_client/observation_composition.dart';
 import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/statistics.dart'
@@ -359,70 +358,24 @@ class DemoStudioTransport extends StudioTransport
         AcpPort,
         CostLedgerPort,
         ObservationTransport {
-  final _recovery = LatestValue(RecoveryStateSnapshot(revision: 0));
+  var _recovery = RecoveryStateSnapshot(revision: 0);
 
   @protected
-  void publishRecovery(RecoveryStateSnapshot snapshot) =>
-      _recovery.publish(snapshot);
+  void publishRecovery(RecoveryStateSnapshot snapshot) {
+    _recovery = snapshot;
+    _publishObservation(StudioObservation.recoveryState);
+  }
 
   @override
   Future<void> retryRecovery() async {
-    publishRecovery(
-      RecoveryStateSnapshot(revision: _recovery.value.revision + 1),
-    );
+    publishRecovery(RecoveryStateSnapshot(revision: _recovery.revision + 1));
   }
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
-  }) async {
-    switch (request) {
-      case TokenSpeedRequest(:final key):
-        final speed = DemoAgentStatisticsPort.fixtureOutputSpeed(key);
-        if (speed == null || statisticsRuntime(key.agentId) == null) {
-          return _DemoLatestSource(
-            resourceId,
-            const ObservationRawFrame.deleted(),
-          );
-        }
-        return _DemoLatestSource(
-          resourceId,
-          ObservationRawFrame.snapshot(
-            stamp: ResourceStamp(
-              resourceKey: encodeObservationResourceKey(request.exportId, [
-                key.sessionId,
-                key.agentId,
-              ]),
-              ownerEpoch: _ownerEpoch,
-              revision: 1,
-            ),
-            payload: TokenSpeedSnapshot(
-              tokensPerSecond: speed,
-              source: TokenSpeedSource.lastCompleted,
-              evidence: StatisticsEvidence.measured,
-            ),
-          ),
-        );
-      case RecoveryStateRequest():
-        ObservationRawFrame snapshot(RecoveryStateSnapshot value) =>
-            ObservationRawFrame.snapshot(
-              stamp: ResourceStamp(
-                resourceKey: encodeObservationResourceKey(request.exportId),
-                ownerEpoch: _ownerEpoch,
-                revision: value.revision,
-              ),
-              payload: value,
-            );
-        final source = _DemoLatestSource(resourceId, snapshot(_recovery.value));
-        source.onClose = _recovery
-            .watch((value) => source.publish(snapshot(value)))
-            .cancel;
-        return source;
-      default:
-        return _openStudioObservation(request, resourceId);
-    }
-  }
+  }) async => _openStudioObservation(request, resourceId);
 
   DemoStudioTransport({
     required this.contentScope,
@@ -436,14 +389,14 @@ class DemoStudioTransport extends StudioTransport
 
   @override
   Future<CostLedgerProjection> readCostLedger(CostLedgerQuery query) async {
-    final current = _demoSessionCosts(query.sessionId ?? 'thread-main');
+    final sessionId = query.sessionId ?? 'thread-main';
     final recordedAt = _fixtureTime.millisecondsSinceEpoch ~/ 1000;
     final inRange =
         query.startUtc == null ||
         recordedAt >= query.startUtc! && recordedAt < query.endUtc!;
-    final cost = inRange ? current.cost?.costs : null;
+    final cost = inRange ? _demoCostSummary(sessionId) : null;
     return (
-      revision: BigInt.from(current.revision),
+      revision: BigInt.from(_demoCostLedgerRevision(sessionId)),
       costs: cost ?? CostSummary.empty,
       health: const StatisticsHealth(),
       groups: [
@@ -454,7 +407,7 @@ class DemoStudioTransport extends StudioTransport
               UsageCostGroupBy.model => 'gpt-5.5',
               UsageCostGroupBy.account =>
                 (_accounts ?? [_demoDefaultAccount()]).first.id,
-              UsageCostGroupBy.agent => current.sessionId,
+              UsageCostGroupBy.agent => sessionId,
               UsageCostGroupBy.purpose => 'main',
               UsageCostGroupBy.utcDay => null,
             },
@@ -462,10 +415,7 @@ class DemoStudioTransport extends StudioTransport
                 ? recordedAt ~/ 86400
                 : null,
             agent: query.groupBy == UsageCostGroupBy.agent
-                ? AgentKey(
-                    sessionId: current.sessionId,
-                    agentId: current.sessionId,
-                  )
+                ? AgentKey(sessionId: sessionId, agentId: sessionId)
                 : null,
           ),
       ],
@@ -1138,7 +1088,7 @@ class DemoStudioTransport extends StudioTransport
               : item,
       ];
       _modelCatalogRevision++;
-      _publishObservation(ModelCatalogRequest.id);
+      _publishObservation(StudioObservation.modelCatalog);
     }
 
     publish(true);
@@ -1204,6 +1154,7 @@ class DemoStudioTransport extends StudioTransport
   final Set<String> _archivedProjectIds = {};
   final Map<String, String> _projectNames = {};
   final Set<String> _archivedThreadIds = {};
+  final Set<String> _deletedCostSessions = {};
   final Map<
     String,
     ({
@@ -1645,8 +1596,8 @@ class DemoStudioTransport extends StudioTransport
       );
 
   void _notifyAgentDirectory(String sessionId) {
-    _publishObservation(SessionAgentsRequest.id, [sessionId]);
-    _publishObservation(AgentDirectoryRequest.id);
+    _publishObservation(StudioObservation.sessionAgents, sessionId);
+    _publishObservation(StudioObservation.agentDirectory);
   }
 
   AccountSettingsView _demoDefaultAccount() {
@@ -1708,25 +1659,35 @@ class DemoStudioTransport extends StudioTransport
     );
   }
 
-  SessionCostsStateView _demoSessionCosts(String sessionId) =>
-      SessionCostsStateView(
-        sessionId: sessionId,
-        revision: sessionId == 'thread-main' || sessionId == 'thread-alt'
-            ? 1
-            : 0,
-        updatedAt: _fixtureTime,
-        cost: switch (sessionId) {
-          'thread-main' => const SessionCostView(
-            sessionId: 'thread-main',
-            costs: _demoMainCosts,
-          ),
-          'thread-alt' => const SessionCostView(
-            sessionId: 'thread-alt',
-            costs: _demoAltCosts,
-          ),
-          _ => null,
-        },
-      );
+  SessionCostsStateView? _demoSessionCosts(String sessionId) {
+    _ensureWorkspaceFixture();
+    final root = _demoAllRows()
+        .where((row) => row.isRootRow && row.sessionId == sessionId)
+        .firstOrNull;
+    if (root == null) return null;
+    return SessionCostsStateView(
+      sessionId: sessionId,
+      rootThreadId: root.threadId,
+      rootAgentId: root.agentId,
+      archived: root.archived,
+      ledgerRevision: _demoCostLedgerRevision(sessionId),
+      statisticsPending: false,
+      statisticsGap: false,
+      cost: switch (_demoCostSummary(sessionId)) {
+        final costs? => SessionCostView(sessionId: sessionId, costs: costs),
+        null => null,
+      },
+    );
+  }
+
+  CostSummary? _demoCostSummary(String sessionId) => switch (sessionId) {
+    'thread-main' => _demoMainCosts,
+    'thread-alt' => _demoAltCosts,
+    _ => null,
+  };
+
+  int _demoCostLedgerRevision(String sessionId) =>
+      _demoCostSummary(sessionId) == null ? 0 : 1;
 
   UpdaterStateSnapshot _demoUpdaterState() => UpdaterStateSnapshot.idle(
     revision: 0,
@@ -3098,7 +3059,7 @@ class DemoStudioTransport extends StudioTransport
     );
     _projectNames[workspaceId] = name;
     _projectDirectoryRevision++;
-    _publishObservation(ProjectDirectoryRequest.id);
+    _publishObservation(StudioObservation.projectDirectory);
     return StudioProject(
       id: project.id,
       name: name,
@@ -3112,7 +3073,7 @@ class DemoStudioTransport extends StudioTransport
   Future<StudioProject> openProject(String path) async {
     if (_archivedProjectIds.remove('project-local')) {
       _projectDirectoryRevision += 1;
-      _publishObservation(ProjectDirectoryRequest.id);
+      _publishObservation(StudioObservation.projectDirectory);
     }
     return _demoProjectDirectory().values.first;
   }
@@ -3130,7 +3091,7 @@ class DemoStudioTransport extends StudioTransport
     );
     _standaloneProject = project;
     _projectDirectoryRevision++;
-    _publishObservation(ProjectDirectoryRequest.id);
+    _publishObservation(StudioObservation.projectDirectory);
     return _demoProjectDirectory();
   }
 
@@ -3243,7 +3204,7 @@ class DemoStudioTransport extends StudioTransport
         _projectDirectoryRevision += 1;
       }
     }
-    _publishObservation(ProjectDirectoryRequest.id);
+    _publishObservation(StudioObservation.projectDirectory);
     return project;
   }
 
@@ -3494,10 +3455,10 @@ class DemoStudioTransport extends StudioTransport
     if (catalogChanged) _modelCatalogRevision++;
     final snapshot = _demoSettingsState();
     if (settingsChanged) {
-      _publishObservation(SettingsConfigRequest.id);
+      _publishObservation(StudioObservation.settingsConfig);
     }
     if (catalogChanged) {
-      _publishObservation(ModelCatalogRequest.id);
+      _publishObservation(StudioObservation.modelCatalog);
     }
     return (snapshot: snapshot, changed: settingsChanged || catalogChanged);
   }
@@ -3762,7 +3723,7 @@ class DemoStudioTransport extends StudioTransport
   /// 但 Profiles 目录自身是独立资源；订阅者按 revision 前进）。
   void _emitAgentProfilesUpdate() {
     _agentProfilesRevision += 1;
-    _publishObservation(AgentProfilesRequest.id);
+    _publishObservation(StudioObservation.agentProfiles);
   }
 
   AgentProfilesStateView readAgentProfilesStateSync() {
@@ -3905,10 +3866,11 @@ class DemoStudioTransport extends StudioTransport
       for (final candidate in _ensureWorkspaceFixture().threads)
         if (_demoSessionIdOf(candidate) == threadId) candidate.id,
     }.toList();
-    _archivedThreadIds.add(threadId);
+    _archivedThreadIds.add(row.sessionId);
     if (_selectedThreadId == threadId) _selectedThreadId = nextRoot?.threadId;
     _threadDirectoryRevision += 1;
     _notifyDirectoryListeners(removedThreadIds);
+    _publishObservation(StudioObservation.sessionCosts, row.sessionId);
     // 归档真实提交后撤下该宿主的待决集合投影（成员同被移除）。
     _publishChildInteractionsIfChanged(threadId);
     return ArchiveThreadCommandReply(
@@ -4002,7 +3964,10 @@ class DemoStudioTransport extends StudioTransport
     }
     _threadDirectoryRevision += 1;
     _notifyDirectoryListeners(deletedThreadIds);
-    _notifyAgentDirectory(threadId);
+    final sessionId = _demoSessionIdOf(root);
+    _deletedCostSessions.add(sessionId);
+    _publishObservation(StudioObservation.sessionCosts, sessionId);
+    _notifyAgentDirectory(sessionId);
     return DeleteThreadCommandReply(
       result: DeleteThreadResult(
         deletedRootId: threadId,
@@ -4028,7 +3993,7 @@ class DemoStudioTransport extends StudioTransport
           .map((workspace) => workspace.thread.id)
           .toList();
       _threadDirectoryRevision += 1;
-      _publishObservation(ProjectDirectoryRequest.id);
+      _publishObservation(StudioObservation.projectDirectory);
       _notifyDirectoryListeners(removed);
     }
   }
@@ -4711,7 +4676,7 @@ class DemoStudioTransport extends StudioTransport
 
   void _emitModeCatalogUpdate() {
     _threadModeCatalogRevision += 1;
-    _publishObservation(ThreadModeCatalogRequest.id);
+    _publishObservation(StudioObservation.threadModeCatalog);
   }
 
   ModeDefinitionCommandReply _demoModeCommandReply(
@@ -4846,7 +4811,7 @@ class DemoStudioTransport extends StudioTransport
       _lspRevision += 1;
       final percentage = cycle[index];
       _lspActivityPercentage = percentage;
-      _publishObservation(LspRequest.id);
+      _publishObservation(StudioObservation.lsp);
       index = (index + 1) % cycle.length;
     });
   }
@@ -5698,7 +5663,7 @@ class DemoStudioTransport extends StudioTransport
     _childInteractionPublished[hostThreadId] = List.unmodifiable(current);
     final revision = (_childInteractionRevisions[hostThreadId] ?? 0) + 1;
     _childInteractionRevisions[hostThreadId] = revision;
-    _publishObservation(ChildInteractionsRequest.id, [hostThreadId]);
+    _publishObservation(StudioObservation.childInteractions, hostThreadId);
   }
 
   bool _sameChildInteractionSummaries(
@@ -6243,7 +6208,7 @@ class DemoStudioTransport extends StudioTransport
   Future<SkillsStateSnapshot> discoverSkills(String workspaceId) async {
     _skillsRevision += 1;
     final state = await readSkillsState(workspaceId);
-    _publishObservation(SkillsRequest.id, [workspaceId]);
+    _publishObservation(StudioObservation.skills, workspaceId);
     return state;
   }
 
@@ -6278,10 +6243,7 @@ class DemoStudioTransport extends StudioTransport
   Future<McpCatalogSnapshot> reloadMcpCatalog(McpScope scope) async {
     _bumpDemoMcpCatalogRevision(scope);
     final snapshot = _demoMcpCatalog(scope);
-    _publishObservation(
-      McpCatalogRequest.id,
-      _mcpObservationKey(snapshot.scope),
-    );
+    _publishObservation(StudioObservation.mcpCatalog, snapshot.scope);
     return snapshot;
   }
 
@@ -6321,10 +6283,7 @@ class DemoStudioTransport extends StudioTransport
     _mcpDocuments[document] = (id: trimmed, revision: 1, rawToml: rawToml);
     _bumpDemoMcpCatalogRevision(scope);
     final snapshot = _demoMcpCatalog(scope);
-    _publishObservation(
-      McpCatalogRequest.id,
-      _mcpObservationKey(snapshot.scope),
-    );
+    _publishObservation(StudioObservation.mcpCatalog, snapshot.scope);
     return McpDocumentCommitReceipt(
       document: document,
       revision: 1,
@@ -6363,10 +6322,7 @@ class DemoStudioTransport extends StudioTransport
     );
     _bumpDemoMcpCatalogRevision(document.scope);
     final snapshot = _demoMcpCatalog(document.scope);
-    _publishObservation(
-      McpCatalogRequest.id,
-      _mcpObservationKey(snapshot.scope),
-    );
+    _publishObservation(StudioObservation.mcpCatalog, snapshot.scope);
     return McpDocumentCommitReceipt(
       document: document,
       revision: nextRevision,
@@ -6399,10 +6355,7 @@ class DemoStudioTransport extends StudioTransport
     _mcpDocuments.remove(document);
     _bumpDemoMcpCatalogRevision(document.scope);
     final snapshot = _demoMcpCatalog(document.scope);
-    _publishObservation(
-      McpCatalogRequest.id,
-      _mcpObservationKey(snapshot.scope),
-    );
+    _publishObservation(StudioObservation.mcpCatalog, snapshot.scope);
     return McpDocumentCommitReceipt(
       document: null,
       revision: snapshot.revision,
@@ -6419,7 +6372,7 @@ class DemoStudioTransport extends StudioTransport
         (_threadMcpGenerations[threadId] ?? 1) + 1;
     final snapshot = _demoThreadMcp(threadId);
     _updateWorkspace(threadId, (workspace) => workspace);
-    _publishObservation(ThreadMcpRequest.id, [threadId]);
+    _publishObservation(StudioObservation.threadMcp, threadId);
     return snapshot;
   }
 
@@ -6452,7 +6405,7 @@ class DemoStudioTransport extends StudioTransport
     }
     _threadLspRevisions[threadId] = current.revision + 1;
     final snapshot = _demoThreadLsp(threadId);
-    _publishObservation(ThreadLspRequest.id, [threadId]);
+    _publishObservation(StudioObservation.threadLsp, threadId);
     return snapshot;
   }
 
@@ -6496,7 +6449,7 @@ class DemoStudioTransport extends StudioTransport
   BotsStateSnapshot _botsWriteResult() {
     _botsRevision += 1;
     final state = _demoBotsState();
-    _publishObservation(BotsRequest.id);
+    _publishObservation(StudioObservation.bots);
     return state;
   }
 
@@ -6969,7 +6922,7 @@ class DemoStudioTransport extends StudioTransport
   LspStateSnapshot _lspWriteResult() {
     _lspActivityPercentage = 40;
     final state = _demoLspState();
-    _publishObservation(LspRequest.id);
+    _publishObservation(StudioObservation.lsp);
     return state;
   }
 

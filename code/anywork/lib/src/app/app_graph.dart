@@ -1,6 +1,6 @@
 import 'package:anywork_client/observation_composition.dart';
+import 'package:anywork_client/observation_requests.dart';
 
-import '../infrastructure/frb/observation_bindings.dart';
 import '../domain/models/cost_ledger.dart';
 
 import 'dart:async';
@@ -76,7 +76,7 @@ class AppGraph {
       scope: clientScope,
       observations: observationPort != null
           ? composeObservationClient(
-              bindings: observationBindings,
+              bindings: createStudioObservationBindings(),
               transport: observationPort,
               scope: clientScope.child('observations'),
               owner: instanceId,

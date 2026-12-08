@@ -19,7 +19,7 @@ void main() {
           .open<ObservationSource>(
             'product-demand',
             (operation) => transport.open(
-              const BotsRequest(),
+              StudioObservation.bots.requestFor(),
               resourceId: operation.resourceId,
             ),
           );
@@ -120,7 +120,7 @@ final class _ScriptedTransport extends TestDemoStudioTransport {
   final controller = StreamController<ObservationRawFrame>();
   @override
   TestObservationFrames testObservationFrames(
-    ObservationRequest topic,
+    ObservationRequest<Object?> topic,
     TestObservationFrames upstream,
   ) => TestObservationFrames.controller(controller);
 }

@@ -259,7 +259,7 @@ class TestConversationTransport extends StudioTransport
   Future<void> feedOpened(int index) => feedOpens.length > index
       ? Future.value()
       : (_feedOpening[index] ??= Completer<void>()).future;
-  Future<void> observationOpened(ObservationRequest request) {
+  Future<void> observationOpened(ObservationRequest<Object?> request) {
     final key = observationKey(request);
     return _observationStreams.containsKey(key)
         ? Future.value()
@@ -268,7 +268,7 @@ class TestConversationTransport extends StudioTransport
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
     final key = observationKey(request);
@@ -280,8 +280,10 @@ class TestConversationTransport extends StudioTransport
     return TestObservationSource(resourceId, stream);
   }
 
-  void emitObservation(ObservationRequest request, ObservationRawFrame frame) =>
-      _observationStreams[observationKey(request)]?.add(frame);
+  void emitObservation(
+    ObservationRequest<Object?> request,
+    ObservationRawFrame frame,
+  ) => _observationStreams[observationKey(request)]?.add(frame);
 
   Future<CloseReport> closeObservations({required ClientCloseBudget budget}) =>
       lifecycleScope.close(budget: budget);

@@ -24,64 +24,52 @@ final class ModelCatalogState {
   final SettingsStateSnapshot snapshot;
 }
 
-typedef SessionCostsSource = ({
-  String ownerEpoch,
-  String? sessionId,
-  bool archived,
-  BigInt ledgerRevision,
-  BigInt directoryRevision,
-  BigInt admittedTicket,
-  BigInt processedTicket,
-  BigInt writerStatusRevision,
-});
-
-/// 单个 root 会话的作用域费用状态。
-///
-/// `cost == null` 表示没有费用材料。相关会话是否存在可由源身份判断。
-class SessionCostsStateView {
+/// 单个 root 会话的费用账本快照。无费用材料时 [cost] 为 null。
+/// 发布身份和版本来自观测 stamp；读取失败来自观测状态。
+final class SessionCostsStateView {
   const SessionCostsStateView({
     required this.sessionId,
-    required this.revision,
-    this.updatedAt,
-    this.statisticsPending = false,
-    this.statisticsGap = false,
-    this.readFailed = false,
-    this.cost,
-    this.source,
+    required this.rootAgentId,
+    required this.rootThreadId,
+    required this.archived,
+    required this.ledgerRevision,
+    required this.statisticsPending,
+    required this.statisticsGap,
+    required this.cost,
   });
 
   final String sessionId;
-  final int revision;
-  final DateTime? updatedAt;
+  final String rootAgentId;
+  final String rootThreadId;
+  final bool archived;
+  final int ledgerRevision;
   final bool statisticsPending;
   final bool statisticsGap;
-  final bool readFailed;
   final SessionCostView? cost;
-  final SessionCostsSource? source;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is SessionCostsStateView &&
           sessionId == other.sessionId &&
-          revision == other.revision &&
-          updatedAt == other.updatedAt &&
+          rootAgentId == other.rootAgentId &&
+          rootThreadId == other.rootThreadId &&
+          archived == other.archived &&
+          ledgerRevision == other.ledgerRevision &&
           statisticsPending == other.statisticsPending &&
           statisticsGap == other.statisticsGap &&
-          readFailed == other.readFailed &&
-          source == other.source &&
           cost == other.cost;
 
   @override
   int get hashCode => Object.hash(
     sessionId,
-    revision,
-    updatedAt,
+    rootAgentId,
+    rootThreadId,
+    archived,
+    ledgerRevision,
     statisticsPending,
     statisticsGap,
-    readFailed,
     cost,
-    source,
   );
 }
 

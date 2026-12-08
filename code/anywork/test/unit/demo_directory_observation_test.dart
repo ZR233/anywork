@@ -12,6 +12,67 @@ import 'package:anywork_client/studio_ports.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'Demo session costs keep the ledger cut across archive and end on deletion',
+    (tester) async {
+      final scope = ClientScope(owner: 'demo-session-costs');
+      final transport = DemoStudioTransport(
+        contentScope: scope.child('transport'),
+      );
+      try {
+        final bootstrap = await transport.readBootstrap();
+        final row = bootstrap.threadDirectory.rows.firstWhere(
+          (row) => row.isRootRow && !row.archived,
+        );
+        final request = StudioObservation.sessionCosts.requestFor(
+          row.sessionId,
+        );
+        final acquisition = scope.open<ObservationSource>(
+          'session-costs',
+          (op) => transport.open(request, resourceId: op.resourceId),
+        );
+        final source = await acquisition.ready;
+        final initial = await source.next() as ObservationRawSnapshot;
+        final costs = initial.payload as SessionCostsStateView;
+        expect(
+          (costs.sessionId, costs.rootThreadId, costs.rootAgentId),
+          (row.sessionId, row.threadId, row.agentId),
+        );
+
+        await transport.archiveThread(
+          row.threadId,
+          operationId: const OperationId('archive-demo-costs'),
+        );
+        final archived = await source.next() as ObservationRawSnapshot;
+        final archivedCosts = archived.payload as SessionCostsStateView;
+        expect(archived.stamp.revision, greaterThan(initial.stamp.revision));
+        expect(
+          (archivedCosts.archived, archivedCosts.ledgerRevision),
+          (true, costs.ledgerRevision),
+        );
+
+        final pending = source.next();
+        await transport.deleteThread(
+          row.threadId,
+          operationId: const OperationId('delete-demo-costs'),
+        );
+        expect((await pending as ObservationRawDeleted).stamp, (
+          resourceKey: request.resourceKey,
+          ownerEpoch: initial.stamp.ownerEpoch,
+          revision: null,
+        ));
+        expect(await source.next(), isA<ObservationRawClosed>());
+      } finally {
+        expect(
+          (await scope.close(
+            budget: ClientCloseBudget(const Duration(seconds: 3)),
+          )).complete,
+          isTrue,
+        );
+      }
+    },
+  );
+
   testWidgets('Demo routes metadata by ID and publishes only changed structure', (
     tester,
   ) async {
@@ -224,7 +285,10 @@ void main() {
         );
         final topic = sdk.open<ObservationSource>(
           'topic',
-          (op) => transport.open(const LspRequest(), resourceId: op.resourceId),
+          (op) => transport.open(
+            StudioObservation.lsp.requestFor(),
+            resourceId: op.resourceId,
+          ),
         );
         final accountPort = await account.ready;
         final metadataPort = await metadata.ready;
@@ -234,7 +298,7 @@ void main() {
         expect(topicPort.resourceId, topic.resourceId);
         expect(await accountPort.next(), isNotNull);
         expect(await metadataPort.next(), isNotNull);
-        expect((await topicPort.next()).kind, ObservationRawFrameKind.snapshot);
+        expect(await topicPort.next(), isA<ObservationRawSnapshot>());
         final pendingAccount = accountPort.next();
         final pendingMetadata = metadataPort.next();
         final pendingObservation = topicPort.next();
@@ -243,7 +307,7 @@ void main() {
         await topic.close();
         expect(await pendingAccount, isNull);
         expect(await pendingMetadata, isNull);
-        expect((await pendingObservation).kind, ObservationRawFrameKind.closed);
+        expect(await pendingObservation, isA<ObservationRawClosed>());
         expect(await accountPort.next(), isNull);
         expect(await metadataPort.next(), isNull);
         expect(
@@ -457,7 +521,10 @@ _openControlledTopic(
 ) async {
   final entry = sdk.open<ObservationSource>(
     'controlled-observation-proxy',
-    (op) => transport.open(const LspRequest(), resourceId: op.resourceId),
+    (op) => transport.open(
+      StudioObservation.lsp.requestFor(),
+      resourceId: op.resourceId,
+    ),
     ownership: ClientOwnership.proxy,
   );
   final port = await entry.ready;
@@ -474,7 +541,7 @@ final class _ControlledTopicTransport extends DemoStudioTransport {
   Duration get shutdownPhaseDelay => shutdownDelay;
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
     final entry = contentScope.open<_ControlledTopicResource>(

@@ -169,7 +169,7 @@ final class _Transport extends AccountsTestTransport with DirectoryFeedFixture {
   }
 
   Future<_TopicBinding> topicBinding(
-    ObservationRequest request,
+    ObservationRequest<Object?> request,
     int index,
   ) async {
     final topic = observationKey(request);
@@ -241,7 +241,7 @@ final class _Transport extends AccountsTestTransport with DirectoryFeedFixture {
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
     final topic = observationKey(request);
@@ -717,7 +717,7 @@ void _emitChildTopicFrame(
   String hostThreadId,
   ChildInteractionsStateView state,
 ) {
-  final topic = ChildInteractionsRequest(hostThreadId);
+  final topic = StudioObservation.childInteractions.requestFor(hostThreadId);
   transport.topicSinksByTopic[observationKey(topic)]?.add(
     observationSnapshot(topic, state),
   );
@@ -729,7 +729,7 @@ void _emitChildBaseline(
   required int revision,
   required List<ChildInteractionSummary> items,
 }) {
-  final topic = ChildInteractionsRequest(hostThreadId);
+  final topic = StudioObservation.childInteractions.requestFor(hostThreadId);
   transport.topicSinksByTopic[observationKey(topic)]?.add(
     observationSnapshot(
       topic,
@@ -901,7 +901,10 @@ Future<AnyworkClient> _client(
   client.conversations.setVisibleThread('thread');
   await scriptedConversationFeed('thread');
   await client.conversations.session('thread').deliverWorkspace(_workspace());
-  await transport.topicBinding(const ChildInteractionsRequest('thread'), 0);
+  await transport.topicBinding(
+    StudioObservation.childInteractions.requestFor('thread'),
+    0,
+  );
   addTearDown(runtime.close);
   client.conversations.setVisibleThread('thread');
   return client;
@@ -5505,7 +5508,7 @@ void main() {
         final reenter = ordering == 'new intent during acceptance';
         final transport = _Transport();
         final client = await _client(transport);
-        const topic = ChildInteractionsRequest('thread');
+        final topic = StudioObservation.childInteractions.requestFor('thread');
         final originalBinding = await transport.topicBinding(topic, 0);
         final originalOwner = originalBinding.observation;
         final summary = _childSummary(revision: 3);

@@ -125,6 +125,7 @@ async fn preview(
                 .next()
                 .await?
                 .context("Recovery observation closed")?
+                .value
                 .state;
             ensure!(
                 state.kind() != ObservedResourceKind::Failed,
@@ -165,6 +166,7 @@ async fn recovery_ready(runtime: &pl_studio_runtime::StudioRuntime) -> Result<()
                 .next()
                 .await?
                 .context("Recovery observation closed")?
+                .value
                 .state;
             ensure!(state.kind() != ObservedResourceKind::Failed, "{state:?}");
             if state.kind() == ObservedResourceKind::Ready {
@@ -182,6 +184,7 @@ async fn recovery_ready(runtime: &pl_studio_runtime::StudioRuntime) -> Result<()
                 .next()
                 .await?
                 .context("Recovery observation closed")?
+                .value
                 .state;
             ensure!(state.kind() != ObservedResourceKind::Failed, "{state:?}");
             if state.kind() == ObservedResourceKind::Ready && state.revision() > before {

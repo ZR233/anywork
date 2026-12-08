@@ -18,10 +18,11 @@ final class TokenSpeedObservationFixture implements ObservationTransport {
 
   @override
   Future<ObservationSource> open(
-    ObservationRequest request, {
+    ObservationRequest<Object?> request, {
     required ClientResourceId resourceId,
   }) async {
-    if (request case TokenSpeedRequest(:final key)) {
+    if (StudioObservation.of(request) == StudioObservation.tokenSpeed) {
+      final key = request.key as AgentKey;
       return _sources[key] = _TokenSpeedSource(resourceId, key);
     }
     final port = fallback;
@@ -52,10 +53,10 @@ final class _TokenSpeedSource implements ObservationSource {
     ObservationRawFrame.snapshot(
       stamp: ResourceStamp(
         ownerEpoch: 'test-agent-statistics',
-        resourceKey: encodeObservationResourceKey(TokenSpeedRequest.id, [
-          key.sessionId,
-          key.agentId,
-        ]),
+        resourceKey: encodeObservationResourceKey(
+          StudioObservation.tokenSpeed.exportId,
+          [key.sessionId, key.agentId],
+        ),
         revision: ++_revision,
       ),
       payload: value,

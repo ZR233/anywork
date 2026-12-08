@@ -28,7 +28,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::studio::keyed_watch::{KeyedWatch, WatchLease};
 use crate::{InferenceBillingRecord, LegacyCostAmount};
 #[cfg(test)]
 use any_agent::model::ModelUsage;
@@ -36,6 +35,7 @@ use any_agent::thread::journal::AttemptUpdate;
 #[cfg(test)]
 use any_agent::thread::{AttemptOutcome, ThreadEffectBatch};
 use anyhow::{Context, Result, bail, ensure};
+use pl_bus::{Signal, Subscription};
 use pl_studio_statistics::{Evidence, ObservationUnit, Source};
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 use sea_orm::{
@@ -389,7 +389,7 @@ struct CallsWriter {
     materials: watch::Sender<CallsMaterialProgress>,
     writer_health: watch::Sender<()>,
     queue_revision: watch::Sender<(u64, i64)>,
-    session_cost_signals: Mutex<KeyedWatch<String>>,
+    session_cost_signals: pl_bus::Bus,
     /// Encoded bytes of the batch currently being written; a read-only pressure observation.
     in_flight_bytes: AtomicU64,
     stopping: AtomicBool,
@@ -424,9 +424,10 @@ enum ReadControlScope {
     History(CallAgentKey),
 }
 
+pl_bus::channel_family!(SESSION_COSTS: String => (), Signal);
+
 pub(crate) struct SessionCostSignal {
-    receiver: Option<watch::Receiver<()>>,
-    registration: WatchLease<String>,
+    receiver: Subscription<(), Signal>,
     progress: SessionCostProgressView,
 }
 
@@ -482,37 +483,14 @@ impl SessionCostSignal {
         self.progress.progress_cut()
     }
 
-    // A wait borrows the RAII registration; no receiver can outlive its lease.
-    pub(crate) async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
-        self.receiver
-            .as_mut()
-            .expect("live session costs registration")
-            .changed()
-            .await
+    // The receiver cannot outlive its wake registration; an admitted read
+    // can independently retain the progress lease through its SQL await.
+    pub(crate) async fn changed(&mut self) -> Result<(), pl_bus::RecvError> {
+        self.receiver.changed().await
     }
 
     pub(crate) fn mark_current(&mut self) {
-        self.receiver
-            .as_mut()
-            .expect("live session costs registration")
-            .borrow_and_update();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_changed(&self) -> Result<bool, watch::error::RecvError> {
-        self.receiver
-            .as_ref()
-            .expect("live session costs registration")
-            .has_changed()
-    }
-}
-
-impl Drop for SessionCostSignal {
-    fn drop(&mut self) {
-        self.receiver.take();
-        if let Some(writer) = self.progress.0.writer.upgrade() {
-            writer.session_cost_signals().reclaim(&self.registration);
-        }
+        self.receiver.mark_current();
     }
 }
 
@@ -554,16 +532,11 @@ impl CallsWriter {
         });
     }
 
-    fn session_cost_signals(&self) -> std::sync::MutexGuard<'_, KeyedWatch<String>> {
-        self.session_cost_signals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     fn wake_cost_sessions<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
-        let mut signals = self.session_cost_signals();
         for id in ids {
-            signals.wake(id);
+            let _ = self
+                .session_cost_signals
+                .notify(SESSION_COSTS.at(id.to_owned()));
         }
     }
 
@@ -772,7 +745,7 @@ impl CallsStore {
             materials: watch::channel(CallsMaterialProgress::default()).0,
             writer_health: watch::channel(()).0,
             queue_revision: watch::channel((0, 0)).0,
-            session_cost_signals: Mutex::default(),
+            session_cost_signals: pl_bus::Bus::new(),
             in_flight_bytes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             deleted_threads: Mutex::new(BTreeSet::new()),
@@ -1166,10 +1139,13 @@ impl CallsStore {
         &self,
         session_id: &pl_protocol::SessionId,
     ) -> SessionCostSignal {
-        let (receiver, registration) = self
+        // Register the wake before reading progress. Commit and read validation
+        // still use the original progress lock and its generations.
+        let receiver = self
             .writer
-            .session_cost_signals()
-            .subscribe(session_id.to_string());
+            .session_cost_signals
+            .subscribe(SESSION_COSTS.at(session_id.to_string()))
+            .expect("calls writer owns the signal bus");
         let (active, exhausted) = {
             let mut progress = self.writer.progress();
             let was_exhausted = progress.observation_exhausted;
@@ -1198,8 +1174,7 @@ impl CallsStore {
         };
         self.writer.wake_observation_exhaustion(exhausted);
         SessionCostSignal {
-            receiver: Some(receiver),
-            registration,
+            receiver,
             progress: SessionCostProgressView(Arc::new(SessionCostProgressRegistration {
                 writer: Arc::downgrade(&self.writer),
                 session: session_id.clone(),
@@ -1209,8 +1184,10 @@ impl CallsStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn session_cost_registration_count(&self) -> usize {
-        self.writer.session_cost_signals().len()
+    pub(crate) fn has_session_cost_subscribers(&self, session_id: &pl_protocol::SessionId) -> bool {
+        self.writer
+            .session_cost_signals
+            .has_subscribers(&SESSION_COSTS.at(session_id.to_string()))
     }
 
     pub(crate) fn session_costs_pending(

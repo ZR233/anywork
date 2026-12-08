@@ -217,37 +217,21 @@ async fn invalid_window_cursor_and_oversized_frame_are_typed_failures() -> Resul
     Ok(())
 }
 
-/// Old Drop sits between receiver release and registry cleanup. A later generation of the
-/// same thread must survive that Drop even when its own receiver count is already zero.
 #[tokio::test]
-async fn delayed_metadata_drop_cannot_reclaim_a_new_generation_in_aba_order() -> Result<()> {
+async fn metadata_wakes_only_the_registered_thread_and_releases_demand() -> Result<()> {
     let (_temp, events) = fixture(vec![], vec![]).await?;
-    let mut old = events.subscribe_thread_metadata("thread-a");
-    let old_generation = old.registration.generation();
-    drop(old.receiver.take());
+    let mut reader = events.subscribe_thread_metadata("thread-a");
+    let mut other = events.subscribe_thread_metadata("thread-b");
+    assert!(events.has_metadata_subscribers("thread-a"));
     events.notify_thread_metadata_for_test("thread-a");
-    assert_eq!(events.metadata_signal_count(), 0);
-    let unrelated = events.subscribe_thread_metadata("thread-b");
-    let mut replacement = events.subscribe_thread_metadata("thread-a");
-    assert!(unrelated.registration.generation() > old_generation);
-    assert!(replacement.registration.generation() > unrelated.registration.generation());
-    events.notify_thread_metadata_for_test("thread-a");
-    assert!(
-        replacement
-            .receiver
-            .as_mut()
-            .expect("replacement receiver")
-            .has_changed()
-            .expect("replacement sender")
-    );
-    // The new receiver can itself be dropping. Count == 0 alone must not let the old Drop
-    // remove its entry: only the matching generation owns that cleanup.
-    drop(replacement.receiver.take());
-    drop(old);
-    assert_eq!(events.metadata_signal_count(), 2);
-    drop(replacement);
-    drop(unrelated);
-    assert_eq!(events.metadata_signal_count(), 0);
+    assert!(matches!(
+        futures::poll!(Box::pin(reader.changed())),
+        std::task::Poll::Ready(Ok(()))
+    ));
+    assert!(futures::poll!(Box::pin(other.changed())).is_pending());
+    drop(reader);
+    assert!(!events.has_metadata_subscribers("thread-a"));
+    assert!(events.has_metadata_subscribers("thread-b"));
     events.writer.shutdown().await?;
     Ok(())
 }

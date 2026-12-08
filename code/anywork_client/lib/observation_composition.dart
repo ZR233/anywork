@@ -3,7 +3,7 @@
 /// An adapter implements [ObservationTransport] and injects the
 /// explicit binding list through [composeObservationClient]. This library
 /// exists so that no application code has to import a `src/` path, while
-/// consumers of `observe`, `subscribe` and `frames` keep using
+/// consumers of `observe` and `subscribe` keep using
 /// `observations.dart` and never see a binding, a request or a native handle.
 library;
 

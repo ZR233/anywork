@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:anywork_client/lifecycle.dart' show ClientResourceClosed;
+import 'package:anywork_client/models.dart'
+    show HostMcpScope, McpCatalogSnapshot, McpScope;
+import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/observation_composition.dart';
 import 'package:anywork_client/observations.dart';
 import 'package:test/test.dart';
@@ -20,30 +23,19 @@ void main() {
 
   ObservationClient compose(
     Iterable<ObservationBinding<Object>> bindings, {
-    int capacity = 32,
     ReconnectBackoff backoff = instantRetry,
   }) => composeObservationClient(
     bindings: bindings,
     transport: transport,
     scope: scope,
-    frameCapacity: capacity,
     backoff: backoff,
   );
 
-  ObservationClient client({
-    int capacity = 32,
-    bool reducer = true,
-    ReconnectBackoff backoff = instantRetry,
-  }) {
-    final result = compose(
-      [
-        speedBinding('speed'),
-        noticeBinding('notice'),
-        directoryBinding(reducer: reducer),
-      ],
-      capacity: capacity,
-      backoff: backoff,
-    );
+  ObservationClient client({ReconnectBackoff backoff = instantRetry}) {
+    final result = compose([
+      speedBinding('speed'),
+      globalBinding<String>(id: 'notice'),
+    ], backoff: backoff);
     addTearDown(() async {
       expect((await result.close(budget: budget())).unresolved, isEmpty);
     });
@@ -54,16 +46,13 @@ void main() {
     'explicit bindings reject alias/ID conflicts before building the map',
     () {
       final speed = speedBinding('speed');
-      final alias = globalBinding<SpeedAlias>(
-        id: 'alias',
-        delivery: ObservationDelivery.latest,
-        resourceKey: 'alias',
-        request: () => const Request('alias'),
-        decode: (payload) => payload as SpeedAlias,
-      );
+      final alias = globalBinding<SpeedAlias>(id: 'alias');
       for (final (bindings, conflicts) in [
         ([speed, alias], ['Type', 'speed', 'alias']),
-        ([speed, noticeBinding('speed')], ['export id', 'double', 'String']),
+        (
+          [speed, globalBinding<String>(id: 'speed')],
+          ['export id', 'double', 'String'],
+        ),
       ]) {
         expect(
           () => compose(bindings),
@@ -79,24 +68,16 @@ void main() {
     },
   );
 
-  test('wrong, missing and extra keys, unbound types and unsuitable delivery never open', () async {
+  test('wrong, missing and extra keys and unbound types never open', () async {
     final c = client();
     for (final call in [
       () => c.observe<Speed>(),
-      () => c.frames<Speed>('a'),
+      () => c.subscribe<Speed>('a'),
       () => c.subscribe<String>(Agent.a),
     ]) {
       expect(call, throwsA(isA<ObservationKeyRejected>()));
     }
     expect(() => c.observe<int>(), throwsA(isA<ObservationBindingMissing>()));
-    expect(
-      () => c.observe<String>(),
-      throwsA(isA<ObservationDeliveryRejected>()),
-    );
-    expect(
-      () => c.subscribe<DirectoryValue>(Agent.a),
-      throwsA(isA<ObservationDeliveryRejected>()),
-    );
     expect(counts(c), (0, 0));
   });
 
@@ -151,214 +132,133 @@ void main() {
   });
 
   test(
-    'two distinct deltas produce a full, versioned snapshot for a late join',
+    'ten leases share one source and joining the last release closes it',
     () async {
-      transport.directoryBaseline = snapshot(1, DirectorySnapshot(['A', 'B']));
       final c = client();
-      final early = Recorder(c.frames<DirectoryValue>(Agent.a));
+      final leases = List.generate(10, (_) => c.observe<Speed>(Agent.a));
       final source = await transport.opening(0);
-      await pump();
-      expect(early.kinds, [
-        'snapshot',
-      ]); // Waiting for the first cut is not a gap.
-      source
-        ..send(patch(1, 2, const DirectoryDelta(upsert: 'C')))
-        ..send(patch(2, 3, const DirectoryDelta(remove: 'A')));
-      await pump();
-
-      final late = await c.frames<DirectoryValue>(Agent.a).first;
-      expect(
-        late,
-        isA<ObservationSnapshotFrame<DirectoryValue>>()
-            .having((f) => f.stamp, 'stamp', stamp(3))
-            .having((f) => (f.value as DirectorySnapshot).threads, 'threads', {
-              'B',
-              'C',
-            }),
-      );
-      expect(early.kinds, ['snapshot', 'patch', 'patch']);
-      await early.subscription.cancel();
+      source.send(snapshot(1, 10.0));
+      final states = await Future.wait([
+        for (final lease in leases) lease.state.waitFor((s) => s.hasValue),
+      ]);
+      expect(states.map((state) => state.value), everyElement(10.0));
+      expect((c.demandCount<Speed>(Agent.a), counts(c)), (10, (1, 1)));
+      expect(transport.opened, hasLength(1));
+      await Future.wait(leases.take(9).map((lease) => lease.release()));
+      expect(source.closeRequested, isFalse);
+      await leases.last.release();
+      expect(source.closes, [source.resourceId]);
+      expect(counts(c), (0, 0));
     },
   );
 
-  test('source without reducer never replays a delta as baseline or stalls a healthy observer', () async {
-    transport.directoryBaseline = snapshot(1, DirectorySnapshot(['A']));
-    final c = client(reducer: false, capacity: 1);
-    final healthy = Recorder(c.frames<DirectoryValue>(Agent.a));
-    final source = await transport.opening(0);
-    await pump();
-    source.send(patch(1, 2, const DirectoryDelta(upsert: 'B')));
-    await pump();
-    final late = Recorder(c.frames<DirectoryValue>(Agent.a));
-    source.send(patch(2, 3, const DirectoryDelta(remove: 'A')));
-    await pump();
-    expect(
-      [healthy.kinds, late.kinds, transport.opened.length],
-      [
-        ['snapshot', 'patch', 'patch'],
-        ['resync'],
-        1,
-      ],
-    );
-    await late.subscription.cancel();
-    // The domain has independently loaded the list at r3.
-    final recovered = Recorder(c.framesFrom<DirectoryValue>(stamp(3), Agent.a));
-    source.send(patch(3, 4, const DirectoryDelta(upsert: 'C')));
-    await pump();
-    expect(
-      [recovered.kinds, transport.opened.length],
-      [
-        ['patch'],
-        1,
-      ],
-    );
-    await c.close(budget: budget());
-    await Future.wait([healthy.done, recovered.done]);
-  });
-
-  for (final explicit in [false, true]) {
+  for (final deleted in [false, true]) {
     test(
-      'source ${explicit ? 'resync demand' : 'revision gap'} joins old source before opening a real baseline',
+      'paused latest stream coalesces values without losing ${deleted ? 'deletion' : 'close'}',
       () async {
-        transport.directoryBaseline = snapshot(1, DirectorySnapshot(['A']));
-        final c = client(backoff: const ReconnectBackoff(maxAttempts: 0));
-        final output = Recorder(c.frames<DirectoryValue>(Agent.a));
-        final old = await transport.opening(0);
-        await pump();
-
-        transport.directoryBaseline = snapshot(
-          4,
-          DirectorySnapshot(['D']),
-          epoch: 'e2',
-        );
-        final ack = old.closeGate = Completer<void>();
-        old.send(
-          explicit
-              ? const ObservationRawFrame.resyncRequired()
-              : patch(3, 4, const DirectoryDelta(upsert: 'D')),
-        );
-        await pump();
-        expect((old.closeRequested, transport.opened.length), (true, 1));
-        ack.complete();
-        final replacement = await transport.opening(1);
-        expect(old.closed, isTrue);
-        replacement.send(
-          patch(4, 5, const DirectoryDelta(upsert: 'E'), epoch: 'e2'),
-        );
-        await pump();
-        expect(output.kinds, ['snapshot', 'resync', 'snapshot', 'patch']);
-        expect(
-          output.frames
-              .whereType<ObservationSnapshotFrame<DirectoryValue>>()
-              .last
-              .stamp,
-          stamp(4, epoch: 'e2'),
-        );
-        await output.subscription.cancel();
-      },
-    );
-  }
-
-  for (final terminal in ['deleted', 'closed', 'error']) {
-    test(
-      'capacity=1 retains $terminal after patch overflow and admits a fresh baseline',
-      () async {
-        transport.directoryBaseline = snapshot(1, DirectorySnapshot(['A']));
-        final c = client(reducer: false, capacity: 1);
-        final slow = Recorder(c.frames<DirectoryValue>(Agent.a));
-        final healthy = Recorder(c.frames<DirectoryValue>(Agent.a));
-        slow.subscription.pause();
+        final c = client();
+        final lease = c.observe<Speed>(Agent.a);
+        final output = Recorder(c.subscribe<Speed>(Agent.a));
+        final signal = Completer<void>();
+        output.subscription
+          ..pause()
+          ..pause(signal.future);
+        final states = <ObservationPhase>[];
+        final watch = lease.state.watch((state) => states.add(state.phase))
+          ..pause();
         final source = await transport.opening(0);
-        source
-          ..send(patch(1, 2, const DirectoryDelta(upsert: 'B')))
-          ..send(patch(2, 3, const DirectoryDelta(remove: 'A')))
-          ..send(snapshot(4, DirectorySnapshot(['D'])));
-        await pump();
-        slow.subscription.resume();
-        expect(slow.kinds, ['lag:observer:1', 'resync', 'snapshot']);
-        slow.subscription.pause();
-        source.send(patch(4, 5, const DirectoryDelta(upsert: 'E')));
-        await pump();
-        switch (terminal) {
-          case 'deleted':
-            source.send(ObservationRawFrame.deleted(stamp: stamp(6)));
-          case 'error':
-            source.send(const ObservationRawFrame.event(payload: 'illegal'));
-          case 'closed':
-            expect((await c.close(budget: budget())).complete, isTrue);
+        for (var revision = 1; revision <= 10; revision++) {
+          source.send(snapshot(revision, revision.toDouble()));
         }
-        await healthy.done;
-        await source.closeAcknowledged;
-        expect(
-          source.closed,
-          isTrue,
-          reason: 'native cleanup does not wait for paused consumers',
-        );
-        expect(healthy.kinds, [
-          'snapshot',
-          'patch',
-          'patch',
-          'snapshot',
-          'patch',
-          if (terminal != 'error') terminal,
+        await lease.state.waitFor((s) => s.stamp == stamp(10));
+        if (deleted) {
+          source.send(ObservationRawFrame.deleted(stamp: deletion()));
+          await source.closeAcknowledged;
+        } else {
+          expect((await c.close(budget: budget())).complete, isTrue);
+        }
+        expect(output.values, isEmpty);
+        expect(states, isEmpty);
+        output.subscription.resume();
+        await pump();
+        expect(output.values, isEmpty, reason: 'one pause remains');
+        signal.complete();
+        await output.done;
+        expect(output.values, [10.0]);
+        expect(output.errors, deleted ? [isA<ObservationDeleted>()] : isEmpty);
+        watch.resume();
+        expect(states, [
+          deleted ? ObservationPhase.deleted : ObservationPhase.closed,
         ]);
-        slow.subscription.resume();
-        await slow.done;
-        expect(slow.kinds, [
-          'lag:observer:1',
-          'resync',
-          'snapshot',
-          'patch',
-          if (terminal != 'error') terminal,
-        ]);
-        if (terminal == 'error')
-          expect(slow.errors, [isA<ObservationProtocolMismatch>()]);
+        await lease.release();
       },
     );
   }
 
-  test('canonical baseline repairs one paused observer without reopening the shared source', () async {
-    transport.directoryBaseline = snapshot(1, DirectorySnapshot(['A']));
-    final c = client(capacity: 1);
-    final slow = Recorder(c.frames<DirectoryValue>(Agent.a));
-    slow.subscription.pause();
-    final source = await transport.opening(0);
-    source.send(patch(1, 2, const DirectoryDelta(upsert: 'B')));
-    await pump();
-    slow.subscription.resume();
-    expect(
-      slow.frames.last,
-      isA<ObservationSnapshotFrame<DirectoryValue>>()
-          .having((f) => f.stamp, 'stamp', stamp(2))
-          .having((f) => (f.value as DirectorySnapshot).threads, 'threads', {
-            'A',
-            'B',
-          }),
-    );
-    expect(transport.opened, hasLength(1));
-    await slow.subscription.cancel();
-  });
+  test(
+    'wrong native handle identity is closed without admitting any values',
+    () async {
+      final c = client();
+      transport.wrongIdentity = const ClientResourceId('wrong-scope', 1);
+      final lease = c.observe<Speed>(Agent.a);
+      final source = await transport.opening(0);
+      await source.closeAcknowledged;
+      expect(source.closes, [transport.wrongIdentity]);
+      expect(lease.current.phase, ObservationPhase.failed);
+      expect(lease.current.value, isNull);
+      expect(
+        lease.current.error,
+        isA<StateError>().having(
+          (error) => error.message,
+          'identity failure',
+          contains('different resource identity'),
+        ),
+      );
+      await lease.release();
+    },
+  );
 
-  test('broadcast resumes in retained order with a local gap and independent native lag', () async {
-    final c = client(capacity: 1);
-    final output = Recorder(c.frames<String>());
-    output.subscription
-      ..pause()
-      ..pause();
+  test('Studio bindings build typed keys and reject a mismatched snapshot for the request', () async {
+    final c = compose(createStudioObservationBindings());
+    addTearDown(
+      () async => expect((await c.close(budget: budget())).complete, isTrue),
+    );
+    final kind = StudioObservation.mcpCatalog;
+    final expected = kind.requestFor(
+      const McpScope.ssh(sshAlias: 'build/host'),
+    );
+    expect(expected, isA<ObservationRequest<McpScope>>());
+    expect(
+      expected.resourceKey,
+      '["config.mcp_catalog.v1","ssh","build/host"]',
+    );
+    expect(StudioObservation.of(expected), kind);
+    expect(
+      () => kind.requestFor(const McpScope.ssh(sshAlias: ' ')),
+      throwsA(isA<ObservationKeyRejected>()),
+    );
+
+    final lease = c.observe<McpCatalogSnapshot>(
+      const McpScope.ssh(sshAlias: 'build/host'),
+    );
     final source = await transport.opening(0);
-    for (final value in ['one', 'two', 'three']) {
-      source.send(ObservationRawFrame.event(payload: value));
-    }
-    await pump();
-    output.subscription.resume();
-    expect(output.kinds, isEmpty);
-    output.subscription.resume();
-    source
-      ..send(const ObservationRawFrame.lagged(4))
-      ..send(const ObservationRawFrame.event(payload: 'four'));
-    await pump();
-    expect(output.kinds, ['one', 'lag:observer:2', 'lag:native:4', 'four']);
-    await output.subscription.cancel();
+    expect(transport.opened.single.$1.resourceKey, expected.resourceKey);
+    source.send(
+      ObservationRawFrame.snapshot(
+        stamp: ResourceStamp(
+          resourceKey: expected.resourceKey,
+          ownerEpoch: 'e1',
+          revision: 1,
+        ),
+        payload: const McpCatalogSnapshot(scope: HostMcpScope()),
+      ),
+    );
+    await expectLater(
+      lease.state.waitFor((state) => state.hasValue),
+      throwsA(isA<ObservationProtocolMismatch>()),
+    );
+    expect(lease.current.hasValue, isFalse);
+    await lease.release();
   });
 
   test('close immediately forgets a synchronous acquire, cancels waiters, and leaves the parent usable', () async {
@@ -426,16 +326,26 @@ void main() {
     final source = await transport.opening(0);
     source
       ..send(snapshot(1, 42.0))
-      ..send(ObservationRawFrame.deleted(stamp: stamp(2)));
+      ..send(ObservationRawFrame.deleted(stamp: deletion()));
     await pump();
     final state = lease.current;
     expect(
       (state.phase, state.value, state.stamp, state.terminalStamp),
-      (ObservationPhase.deleted, 42.0, stamp(1), stamp(2)),
+      (ObservationPhase.deleted, 42.0, stamp(1), deletion()),
     );
-    expect(await c.frames<Speed>(Agent.a).toList(), [
-      isA<ObservationDeletedFrame<Speed>>(),
-    ]);
+    await expectLater(
+      c.subscribe<Speed>(Agent.a),
+      emitsInOrder([
+        emitsError(
+          isA<ObservationDeleted>().having(
+            (error) => error.stamp,
+            'deletion identity',
+            deletion(),
+          ),
+        ),
+        emitsDone,
+      ]),
+    );
     expect(counts(c), (1, 0));
     expect((await c.close(budget: budget())).complete, isTrue);
     expect(counts(c), (0, 0));
@@ -478,7 +388,7 @@ void main() {
 
   test('cancel reports close failure, and a new demand waits for cleanup of the old identity', () async {
     final c = client();
-    final output = Recorder(c.frames<Speed>(Agent.a));
+    final output = Recorder(c.subscribe<Speed>(Agent.a));
     final old = await transport.opening(0);
     final problem = old.closeFailure = StateError('failed close');
     final cancelled = output.subscription.cancel();
@@ -498,11 +408,13 @@ void main() {
   final protocolFailures = <String, ObservationRawFrame>{
     'owner cut rollback': snapshot(2, 4.0, epoch: 'older'),
     'deletion on a wrong cut': ObservationRawFrame.deleted(
-      stamp: stamp(2, epoch: 'wrong'),
+      stamp: deletion(revision: 2, epoch: 'wrong'),
     ),
     'revision rollback': snapshot(0, 4.0),
-    'lag on latest': const ObservationRawFrame.lagged(1),
-    'patch on latest': patch(1, 2, const DirectoryDelta(remove: 'A')),
+    'deletion with wrong resource key': ObservationRawFrame.deleted(
+      stamp: deletion(agent: Agent.b),
+    ),
+    'wrong snapshot key': snapshot(2, 4.0, agent: Agent.b),
     'wrong payload': snapshot(2, 'not speed'),
   };
   for (final (name, invalid) in protocolFailures.entries.map(
@@ -521,7 +433,7 @@ void main() {
         (ObservationPhase.failed, 1.0, stamp(1)),
       );
       await expectLater(
-        c.frames<Speed>(Agent.a),
+        c.subscribe<Speed>(Agent.a),
         emitsInOrder([
           emitsError(isA<ObservationProtocolMismatch>()),
           emitsDone,
@@ -530,19 +442,6 @@ void main() {
       expect((source.closed, transport.opened.length), (true, 1));
     });
   }
-
-  test('patch stamps must advance; broadcast lag must be positive', () async {
-    final c = client();
-    transport.directoryBaseline = snapshot(1, DirectorySnapshot(['A']));
-    final updates = Recorder(c.frames<DirectoryValue>(Agent.a));
-    final notices = Recorder(c.frames<String>());
-    (await transport.opening(0))
-        .send(patch(1, 1, const DirectoryDelta(remove: 'A')));
-    (await transport.opening(1)).send(const ObservationRawFrame.lagged(0));
-    await Future.wait([updates.done, notices.done]);
-    expect(updates.errors, [isA<ObservationProtocolMismatch>()]);
-    expect(notices.errors, [isA<ObservationProtocolMismatch>()]);
-  });
 
   for (final error in [
     failure(StudioFailureCode.notFound),
@@ -655,9 +554,34 @@ void main() {
     },
   );
 
+  test(
+    'retry seals a pending old-epoch snapshot before opening the new source',
+    () async {
+      final c = client();
+      final lease = c.observe<Speed>(Agent.a);
+      final old = await transport.opening(0);
+      old.send(snapshot(1, 5.0));
+      await lease.state.waitFor((s) => s.stamp == stamp(1));
+      old.lateRead = true;
+      c.retry<Speed>(Agent.a);
+      await pump();
+      expect(transport.opened, hasLength(1));
+      old.send(snapshot(2, 99.0));
+      final replacement = await transport.opening(1);
+      expect(lease.current.value, 5.0);
+      replacement.send(snapshot(1, 7.0, epoch: 'e2'));
+      expect(
+        (await lease.state.waitFor((s) => s.stamp == stamp(1, epoch: 'e2')))
+            .value,
+        7.0,
+      );
+      await lease.release();
+    },
+  );
+
   test('a late read error from a sealed source cannot consume the replacement budget', () async {
     final c = client(backoff: const ReconnectBackoff(maxAttempts: 0));
-    final old = Recorder(c.frames<Speed>(Agent.a));
+    final old = Recorder(c.subscribe<Speed>(Agent.a));
     final source = await transport.opening(0);
     await pump();
     source.lateRead = true;
@@ -678,33 +602,19 @@ void main() {
     (client.entryCount, client.openSourceCount);
 
 final class Recorder<T extends Object> {
-  Recorder(Stream<ObservationFrame<T>> stream) {
+  Recorder(Stream<T> stream) {
     subscription = stream.listen(
-      frames.add,
+      values.add,
       onError: errors.add,
       onDone: _done.complete,
     );
   }
 
-  final frames = <ObservationFrame<T>>[];
+  final values = <T>[];
   final errors = <Object>[];
   final _done = Completer<void>();
   Future<void> get done => _done.future.timeout(const Duration(seconds: 1));
   // Tests either cancel explicitly or observe the terminal via [done].
   // ignore: cancel_subscriptions
-  late final StreamSubscription<ObservationFrame<T>> subscription;
-
-  List<String> get kinds => [
-    for (final frame in frames)
-      switch (frame) {
-        ObservationSnapshotFrame<T>() => 'snapshot',
-        ObservationPatchFrame<T>() => 'patch',
-        ObservationEventFrame<T>(:final value) => '$value',
-        ObservationLaggedFrame<T>(:final origin, :final missed) =>
-          'lag:${origin.name}:$missed',
-        ObservationResyncRequiredFrame<T>() => 'resync',
-        ObservationDeletedFrame<T>() => 'deleted',
-        ObservationClosedFrame<T>() => 'closed',
-      },
-  ];
+  late final StreamSubscription<T> subscription;
 }

@@ -964,17 +964,21 @@ final class _StatusTransport extends RecordingDemoTransport {
 
   @override
   TestObservationFrames testObservationFrames(
-    ObservationRequest topic,
+    ObservationRequest<Object?> topic,
     TestObservationFrames upstream,
   ) {
-    if (topic is! ThreadLspRequest) return upstream;
+    if (StudioObservation.of(topic) != StudioObservation.threadLsp) {
+      return upstream;
+    }
     StreamSubscription<ObservationRawFrame>? subscription;
     late final StreamController<ObservationRawFrame> controller;
     controller = StreamController<ObservationRawFrame>(
       onListen: () {
         subscription = upstream.frames.listen(
           (frame) {
-            _lspOwnerEpoch = frame.stamp?.ownerEpoch;
+            if (frame is ObservationRawSnapshot) {
+              _lspOwnerEpoch = frame.stamp.ownerEpoch;
+            }
             controller.add(frame);
           },
           onError: controller.addError,
@@ -992,7 +996,7 @@ final class _StatusTransport extends RecordingDemoTransport {
   void emitThreadLsp(ThreadLspStateSnapshot snapshot) {
     _lspFrames!.add(
       observationSnapshot(
-        ThreadLspRequest(snapshot.threadId),
+        StudioObservation.threadLsp.requestFor(snapshot.threadId),
         snapshot,
         snapshot.revision,
         _lspOwnerEpoch!,

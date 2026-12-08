@@ -589,7 +589,7 @@ mod tests {
             assert_eq!(read.scope_revision, target_stamp);
             let found = read.rollup;
             assert_eq!(found.as_ref(), Some(&rollup));
-            assert_eq!(calls.session_cost_registration_count(), 0);
+            assert!(!calls.has_session_cost_subscribers(&session_id));
             eprintln!(
                 "root cost sample rows={size} full_us={} keyed_us={} full_bytes={} keyed_bytes={}",
                 full_elapsed.as_micros(),

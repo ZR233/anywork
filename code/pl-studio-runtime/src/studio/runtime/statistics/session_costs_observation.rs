@@ -9,9 +9,9 @@ use tokio_util::sync::CancellationToken;
 use super::super::StudioRuntime;
 use super::StatisticsService;
 use crate::studio::StudioDirectoryState;
-use crate::studio::directory_state::ThreadMetadataSignal;
 use crate::studio::storage::calls::{SessionCostProgressView, SessionCostSignal};
 use crate::{StudioError, StudioErrorCode, StudioPurposeCostSnapshot, StudioResult};
+use pl_bus::{Signal, Subscription};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommittedSessionCosts {
@@ -46,7 +46,7 @@ pub enum SessionCostsFrame {
 }
 
 struct Signals {
-    directory: ThreadMetadataSignal,
+    directory: Subscription<(), Signal>,
     costs: SessionCostSignal,
     health: watch::Receiver<()>,
 }
@@ -537,7 +537,7 @@ mod tests {
         close_result?;
         assert!(closed?.is_none());
         read.close().await?;
-        assert_eq!(calls.session_cost_registration_count(), 1);
+        assert!(calls.has_session_cost_subscribers(&key));
         let previous_generation = calls
             .subscribe_session_costs(&key)
             .progress_cut()?
@@ -594,8 +594,8 @@ mod tests {
         );
         assert!(deleting.next().await?.is_none());
         deleting.close().await?;
-        assert_eq!(calls.session_cost_registration_count(), 0);
-        assert_eq!(events.session_cost_directory_registration_count(), 0);
+        assert!(!calls.has_session_cost_subscribers(&key));
+        assert!(!events.has_session_cost_directory_subscribers(&key));
         let reopened_generation = calls
             .subscribe_session_costs(&key)
             .progress_cut()?
@@ -611,7 +611,7 @@ mod tests {
         ));
         assert!(retained.next().await?.is_none());
         tokio::time::timeout(Duration::from_secs(5), retained.close()).await??;
-        assert_eq!(calls.session_cost_registration_count(), 0);
+        assert!(!calls.has_session_cost_subscribers(&key));
         drop(terminal);
         runtime.shutdown_runtime().await?;
         Ok(())

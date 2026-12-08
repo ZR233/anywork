@@ -24,10 +24,10 @@ import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/observations.dart'
     show ObservationProtocolMismatch;
 import 'package:anywork_client/statistics.dart'
-    show TokenSpeedSnapshot, TokenSpeedSource;
+    show AgentKey, TokenSpeedSnapshot, TokenSpeedSource;
 
 import '../../rust/api/studio/observation.dart' as frb_observation;
-import '../../rust/api/studio/observation/types.dart' as frb_observation_types;
+import '../../rust/api/studio/observation/types.dart';
 import '../../rust/api/studio/statistics/types/agent.dart' as frb_agent;
 
 import 'package:anywork_client/drafts_ports.dart'

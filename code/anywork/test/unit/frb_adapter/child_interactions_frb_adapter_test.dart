@@ -11,7 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('child collection FRB snapshots retain host and frozen payload', () {
-    const request = ChildInteractionsRequest('root');
+    final request = StudioObservation.childInteractions.requestFor('root');
     final snapshot = directory_dto.BridgeChildInteractionsState(
       hostThreadId: 'root',
       state: directory_dto.BridgeChildInteractionsResource.ready(

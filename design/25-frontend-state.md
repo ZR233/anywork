@@ -22,7 +22,7 @@ flowchart LR
 
 上图展示现有 Client 管辖领域的分层流向，统计领域的独立切片依赖方向见 [§25.13](#2513-独立统计领域与呈现模块)。`anywork_client` 的运行期依赖仅限 Dart SDK，不依赖 Flutter、`Riverpod`、FRB、`Ref` 或 `BuildContext`。FRB 生成的 DTO 与原生句柄封装在适配器（adapter）层内部，Client 仅消费类型化的领域契约；业务视图模块（`features/**`）不得导入生成代码、适配器、传输层或 Client 私有实现。唯有应用装配入口同时感知 Client 与适配器，其余各层仅依赖各自的公开契约。
 
-普通观察采用显式手写协议与官方 FRB 2.13 生成（`cargo xtask generate-gui`），不维护自定义观察扫描器、导出 DSL 或独立 Dart analyzer 工具。Rust 侧在 `code/anywork/rust/src/api/studio/observation/` 显式声明 `BridgeObservationRequest`／`BridgeObservationValue`／`BridgeObservationFrame` 与 `From`/`TryFrom` 转换；Dart 侧保持 Type-centric（`ObservationClient` 提供 `observe<T>`／`subscribe<T>`／`frames<T>`），通过单一手写的薄类型化 `observationBindings` 列表（`scopedBinding<K, T>`／`globalBinding<T>`）在冻结前校验重复 `Type`（含 `typedef` 别名）与重复稳定 ID，不将 App 的 FRB 类型暴露为 `anywork_client` 公共类型。
+普通观察采用完整最新值（`Latest`）显式手写协议与官方 FRB 2.13 生成（`cargo xtask generate-gui`），不维护自定义观察扫描器、导出 DSL 或独立 Dart analyzer 工具。Rust 侧在 `code/anywork/rust/src/api/studio/observation/` 显式声明 `BridgeObservationRequest`／`BridgeObservationValue`／`BridgeObservationFrame`（`Snapshot`／`Deleted`／`Closed`）与 `From`/`TryFrom` 转换；Dart 侧保持 Type-centric（`ObservationClient` 提供 `observe<T>`／`subscribe<T>`），由 `anywork_client` 共享导出 `StudioObservation`、`ObservationRequest<K>` 与单一薄类型化 `createStudioObservationBindings()`（`scopedBinding<K, T>`／`globalBinding<T>`）在冻结前校验重复 `Type`（含 `typedef` 别名）与重复稳定 ID，Native 与 Demo 共用该定义且不将 App 的 FRB 类型暴露为 `anywork_client` 公共类型。
 
 每个应用实例装配独立的 Client、生命周期根作用域、只读模型（read model）、变更看板（`MutationBoard`）、输入草稿与附件所有者。严禁使用模块级全局 Client、全局业务字典或跨 `ProviderContainer` 共享的会话资源。原生动态库的进程级初始化与宿主退出仍归原生宿主管理，但不得借此在两个 Client 实例间共享观察句柄或草稿；`ProviderScope` 仅借用注入的实例并管理自身的观察注册。
 
