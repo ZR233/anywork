@@ -1,0 +1,7 @@
+pub mod bot_credentials;
+pub mod current_document;
+pub mod document_migration;
+pub mod document_wire;
+
+pub const STUDIO_CONFIG_SCHEMA_VERSION: u32 = 36;
+pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 65_536;

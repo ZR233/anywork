@@ -6,6 +6,11 @@
 
 ```text
 pl-studio-bridge / pl-studio-server / pl-studio-cli → pl-studio-runtime
+pl-studio-runtime → pl-studio-protocol / pl-acp-install / pl-studio-connectors / pl-studio-migration
+pl-studio-migration → pl-studio-connectors / pl-studio-protocol / pl-model / pl-tool
+pl-studio-connectors → pl-studio-protocol / any-agent / pl-model
+pl-acp-install → pl-studio-protocol / pl-studio-update / pl-acp / pl-lifecycle / any-agent / pl-tool
+pl-studio-protocol → any-agent / pl-acp / pl-model / pl-model-auth / pl-protocol / pl-studio-statistics / pl-studio-update / pl-tool / pl-tool-plan
 pl-studio-runtime → any-agent / pl-model / pl-acp / pl-tool / pl-protocol
 pl-studio-runtime → pl-studio-update / pl-studio-statistics / pl-lifecycle
 pl-studio-bridge → pl-studio-update / pl-studio-statistics / pl-lifecycle
@@ -68,7 +73,11 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 | `pl-studio-mcp` | 传输无关的 Host MCP 服务、工具消费投影与领域调用端口、本地 IPC 契约及客户端，以及宿主原生 stdio 服务程序；不依赖 Studio runtime、Flutter/FRB、`any-agent`、`pl-model` 或 `pl-tool`，不拥有产品存储、成员目录或业务调度。Studio 实现该端口并持有原实例 IPC 服务 |
 | `pl-studio-update` | 稳定更新清单与来源校验、可信下载、安装缓存锁、长度/摘要/签名流式验证、只读安装包租约和安装器交接；不依赖 Studio runtime、模型、工具、配置或数据库，不持有产品更新状态机，也不决定应用退出 |
 | `pl-studio-statistics` | 来源无关的统计合同与纯计算：Agent 身份（`AgentKey`、`AgentExecutionKey`）、显式枚举的输入事实（`StatisticsInput`）、归一化终态、按 Agent 的绝对快照与 keyset 历史分页合同，以及 Live 差分速率、加权性能、累计用量与费用的纯 reducer；另含全局模型性能快照与分页契约、同源不可变统计材料的发布、读取信用及关闭生命周期。同时承接与来源无关的双维费用纯归约器（`CostReducer`、`CostQuery`、`CostProjection`、`CostSummary`，独立维护 `Standard` 与 `Actual` 两个正交维度、多币种精确 `Decimal` 分组、覆盖率与 ACP 防重归属）。不依赖 Studio runtime、模型、工具或数据库，不执行 IO、不拥有任务，也不直接读取调用库。Runtime 唯一统计服务负责身份绑定、持久化、查询与发布 |
-| `pl-studio-runtime` | Studio 传输无关产品协议、会话目录与成员定义（`SessionDirectoryRow`、`AgentDefinitionSnapshot`、`AgentBinding`）、TOML/SQLite 持久化与完成历史存储适配、产品完成事实及真实来源生命周期、唯一 Native 读取分类与活动快照、每个运行时唯一的统计服务（绑定执行实例的写端、按 Agent 的快照/查询/订阅与全局性能/费用投影）、项目管理、智能体预设、工作模式（`mode`）/工作流（`workflow_tool`）/计划（`plan_tool`）状态机、子智能体协调、外部连接器及独立原生会话装配，以及会话作用域内的成员资源所有权、Native 统一装配和关闭（见 [14](./14-runtime-host.md)）。公开签名引用的下层类型由本 crate 重导出，供上层适配器直接使用。 |
+| `pl-studio-protocol` | Studio 传输无关产品协议与纯状态 DTO（`SessionDirectoryRow`、`AgentDefinitionSnapshot`、`AgentBinding`、`StudioError`、`ThreadModeId`、Workflow/Plan/RuntimeSnapshot/Skills/Updater/Workspaces DTO 等）；不依赖运行时存储、数据库或网络连接器，均不反向依赖 `pl-studio-runtime` |
+| `pl-acp-install` | 受管 Antigravity/ACP 服务端发现、准入锁、安装校验与离线准备实现，通过 `AcpInstallHost` 特征与宿主解耦，不反向依赖 `pl-studio-runtime` |
+| `pl-studio-connectors` | 渠道输出契约（`ChannelOutputBinding`）、平台适配器端口（`PlatformConnector`/`InboundHost`/`PlatformConversation`）、发送限流原语及飞书协议与长连接驱动，不持有 `ConnectorManager` 或数据库，不反向依赖 `pl-studio-runtime` |
+| `pl-studio-migration` | 现役 TOML 文档与冻结历史格式的唯一 `version-migrate` 迁移边界（主配置 v34→v36、Profile v1→v3、Catalog v8→v9、Workspaces v1→v2、Settings v1→v2、SessionLayout、AttachmentCatalog、BotConfig 及共享 `toml_schema`/`toml_store`），不含业务运行时所有权，不反向依赖 `pl-studio-runtime` |
+| `pl-studio-runtime` | Studio 运行时编排核心：配置存储与凭据、SQLite（`history.sqlite` / `calls.sqlite` / `studio.sqlite`）持久化、产品事件总线与目录投影、统计服务、项目/预设/模式运行时状态机、连接器管理器与原生统一会话装配（见 [14](./14-runtime-host.md)）。公共签名引用的下层类型（含 `pl-studio-protocol` 与 `pl-acp-install`/`pl-studio-connectors`/`pl-studio-migration` 契约）按需由本 crate 重导出，供上层适配器直接使用。 |
 | `pl-studio-bridge` / `pl-studio-server` | 同一 Studio 运行时的 FRB 桌面桥接适配与本地 HTTP 服务端适配 |
 | `pl-studio-cli` | `anywk` 非交互式生产宿主；命令参数、输入预检、原生任务终态观察与退出编排，不拥有第二套智能体循环，见 [29](./29-cli-harbor.md) |
 | `pl-xtask` | 轻量工程命令编排（含 `test-project` 桌面/原生套件）；仅在执行验收命令时按需通过子进程调用独立验收工具，自身不链接 Studio 运行时、模型层或数据库 |

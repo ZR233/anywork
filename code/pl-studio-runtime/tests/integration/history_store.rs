@@ -8,7 +8,7 @@ use pl_studio_runtime::resource_store::{
     FileResourceStore, ResourceReference, spill_oversized_json_leaves,
 };
 use pl_studio_runtime::{ChatActiveStatus, ChatTerminalOutcome};
-use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement};
+use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -1039,124 +1039,6 @@ async fn source_composite_identity_and_close_do_not_share_query_consumption() ->
         Err(HistoryError::InvalidCursor)
     ));
     new_reader.close().await;
-    reopened.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn schema25_upgrade_preserves_backup_and_large_body_bytes_without_copying_chunks()
--> Result<()> {
-    use sea_orm::TransactionTrait;
-    use sha2::Digest;
-
-    let temp = tempfile::tempdir()?;
-    let resources = FileResourceStore::new(temp.path().join("resources"));
-    let source_path = temp.path().join("v25.sqlite");
-    let source_db = raw(&source_path).await?;
-    source_db
-        .execute_unprepared(include_str!("../../src/history/upgrade/schema_v25.sql"))
-        .await?;
-    source_db
-        .execute_unprepared(
-            "CREATE TABLE IF NOT EXISTS seaql_migrations (version TEXT PRIMARY KEY NOT NULL, applied_at INTEGER NOT NULL);\
-             INSERT INTO seaql_migrations(version, applied_at) VALUES('m20261116_000001_append_only_history', 1);",
-        )
-        .await?;
-    let database_id = uuid::Uuid::new_v4().to_string();
-    let body_id = uuid::Uuid::new_v4().to_string();
-    let payload = b"preserved binary original".repeat(7000);
-    let digest = sha2::Sha256::digest(&payload).to_vec();
-
-    let tx = source_db.begin().await?;
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Sqlite,
-        "INSERT INTO history_store_meta(singleton,schema_version,database_id,thread_id) VALUES(1,25,?,'import')",
-        vec![database_id.clone().into()],
-    ))
-    .await?;
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Sqlite,
-        "INSERT INTO history_bodies(body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest) VALUES(?,'original',0,'body','body',?,'application/octet-stream',?)",
-        vec![
-            body_id.clone().into(),
-            (payload.len() as i64).into(),
-            digest.into(),
-        ],
-    ))
-    .await?;
-    for (chunk_no, chunk) in payload.chunks(64 * 1024).enumerate() {
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Sqlite,
-            "INSERT INTO history_body_chunks(body_id,chunk_no,data) VALUES(?,?,?)",
-            vec![
-                body_id.clone().into(),
-                (chunk_no as i64).into(),
-                chunk.to_vec().into(),
-            ],
-        ))
-        .await?;
-    }
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Sqlite,
-        "INSERT INTO history_events(seq,event_id,kind,entity_id,is_anchor,recorded_at) VALUES(1,'original','legacy_observed','original',0,20)",
-        vec![],
-    ))
-    .await?;
-    tx.commit().await?;
-    source_db.close().await?;
-
-    let report = upgrade_history(&source_path, "import", temp.path()).await?;
-    assert_eq!(report.status, UpgradeStatus::Upgraded);
-    let backup = report.backup.as_ref().expect("v25 backup path");
-    assert!(backup.starts_with(temp.path()));
-    assert_eq!(
-        backup.file_name().and_then(|name| name.to_str()),
-        Some("history.v25.sqlite")
-    );
-    let backup_db = raw(backup).await?;
-    let meta = backup_db
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Sqlite,
-            "SELECT schema_version, database_id, thread_id FROM history_store_meta WHERE singleton = 1",
-            vec![],
-        ))
-        .await?
-        .expect("v25 backup meta row");
-    assert_eq!(meta.try_get::<i64>("", "schema_version")?, 25);
-    assert_eq!(meta.try_get::<String>("", "database_id")?, database_id);
-    assert_eq!(meta.try_get::<String>("", "thread_id")?, "import");
-    let event_count = backup_db
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Sqlite,
-            "SELECT COUNT(*) AS c FROM history_events WHERE event_id = 'original'",
-            vec![],
-        ))
-        .await?
-        .expect("v25 backup event count");
-    assert_eq!(event_count.try_get::<i64>("", "c")?, 1);
-    let chunks = backup_db
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Sqlite,
-            "SELECT data FROM history_body_chunks WHERE body_id = ? ORDER BY chunk_no ASC",
-            vec![body_id.clone().into()],
-        ))
-        .await?;
-    let mut backup_payload = Vec::new();
-    for row in chunks {
-        backup_payload.extend(row.try_get::<Vec<u8>>("", "data")?);
-    }
-    assert_eq!(backup_payload, payload);
-    backup_db.close().await?;
-
-    let reopened = HistoryStore::open(&source_path, "import", HistoryLimits::default()).await?;
-    let reader = reopened.reader();
-    let event = reader.read_event("original".into(), demand()).await?;
-    let document: Value = serde_json::from_str(&event.payload_json)?;
-    let reference = reference(&document["text"])?;
-    let actual = resource_bytes(&resources, &reference).await?;
-    assert_eq!(actual, payload);
-    assert_eq!(event.event_id, "original");
-    reader.close().await;
     reopened.close().await?;
     Ok(())
 }

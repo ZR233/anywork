@@ -6,6 +6,7 @@ use super::*;
 use pl_studio_statistics::CostSummary;
 
 /// 旧版本摘要的编码，用于验证或迁移已经保存的摘要。
+#[cfg(test)]
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionUsageProjection {
@@ -19,79 +20,12 @@ pub(crate) struct SessionUsageProjection {
 }
 
 /// 单个 purpose 的绝对累计投影。
+#[cfg(test)]
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PurposeUsageProjection {
     pub(crate) purpose: Option<String>,
     pub(crate) estimated_costs: Vec<LegacyCostAmount>,
-}
-
-/// 无费用仅标记未定价用量的行的占位币种；真实币种不会为空。
-const UNPRICED_CURRENCY: &str = "";
-
-/// 迁移时先把旧 `model_calls` 的累计费用保全为摘要（revision 0）。
-pub(super) async fn migrate_from_legacy(db: &impl ConnectionTrait) -> Result<()> {
-    use pl_model::model::checked_add_decimal;
-    use pl_studio_statistics::Decimal;
-
-    // This is historical diagnostic material only. Keep SQLite's stored
-    // scalar spelling, never a REAL aggregate or a current tariff estimate.
-    let rows = db
-        .query_all_raw(statement(
-            "SELECT root_thread_id,thread_id,COALESCE(purpose,'') AS purpose,cost_currency,
-                CAST(cost_amount AS TEXT) AS amount,has_unpriced_usage
-         FROM model_calls
-         WHERE terminal=1 AND root_thread_id IS NOT NULL
-           AND cost_currency IS NOT NULL AND cost_amount IS NOT NULL",
-            vec![],
-        ))
-        .await?;
-    let mut totals = BTreeMap::<(String, String, String, String), (Decimal, bool)>::new();
-    for row in rows {
-        let key = (
-            row.try_get("", "root_thread_id")?,
-            row.try_get("", "thread_id")?,
-            row.try_get("", "purpose")?,
-            row.try_get("", "cost_currency")?,
-        );
-        let text: String = row.try_get("", "amount")?;
-        let amount = if text.contains(['e', 'E']) {
-            Decimal::from_scientific(&text)
-        } else {
-            Decimal::from_str_exact(&text)
-        }
-        .context("legacy call amount cannot be recovered as a decimal")?;
-        let total = totals.entry(key).or_default();
-        total.0 = checked_add_decimal(total.0, amount)
-            .context("legacy diagnostic call amount exceeds decimal capacity")?;
-        total.1 |= row.try_get::<i64>("", "has_unpriced_usage")? != 0;
-    }
-    for ((root, thread, purpose, currency), (amount, unpriced)) in totals {
-        db.execute_raw(statement(
-            "INSERT INTO call_usage_summary(
-                root_thread_id,thread_id,purpose,cost_currency,amount,has_unpriced_usage,revision)
-             VALUES(?,?,?,?,?,?,0)
-             ON CONFLICT(root_thread_id,thread_id,purpose,cost_currency) DO UPDATE SET
-                amount=excluded.amount,
-                has_unpriced_usage=MAX(call_usage_summary.has_unpriced_usage,excluded.has_unpriced_usage)",
-            vec![root.into(),thread.into(),purpose.into(),currency.into(),
-                 amount.normalize().to_string().into(),i64::from(unpriced).into()],
-        )).await?;
-    }
-    db.execute_raw(statement(
-        "INSERT INTO call_usage_summary(
-            root_thread_id,thread_id,purpose,cost_currency,amount,has_unpriced_usage,revision)
-         SELECT root_thread_id,thread_id,COALESCE(purpose,''),?,0.0,1,0
-         FROM model_calls
-         WHERE terminal=1 AND root_thread_id IS NOT NULL AND has_unpriced_usage=1
-           AND (cost_currency IS NULL OR cost_amount IS NULL)
-         GROUP BY root_thread_id,thread_id,COALESCE(purpose,'')
-         ON CONFLICT(root_thread_id,thread_id,purpose,cost_currency) DO UPDATE SET
-            has_unpriced_usage=1",
-        vec![UNPRICED_CURRENCY.into()],
-    ))
-    .await?;
-    Ok(())
 }
 
 /// The ungrouped key is not a JSON value. Grouped keys encode `Option<String>`,

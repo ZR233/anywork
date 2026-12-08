@@ -1,172 +1,12 @@
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
-use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
+pub(in crate::studio) use pl_studio_migration::attachment::catalog_schema::{
+    ENTITY, VERSION_KEY, decode_v4_table, encode,
+};
 
 use super::{ATTACHMENT_CATALOG_SCHEMA_VERSION, AttachmentCatalog};
 
-const ENTITY: &str = "attachment-catalog";
-const VERSION_KEY: &str = "schemaVersion";
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum AttachmentModalityV1 {
-    Image,
-    Video,
-    File,
-}
-
-impl From<AttachmentModalityV1> for crate::StudioAttachmentModality {
-    fn from(value: AttachmentModalityV1) -> Self {
-        match value {
-            AttachmentModalityV1::Image => Self::Image,
-            AttachmentModalityV1::Video => Self::Video,
-            AttachmentModalityV1::File => Self::File,
-        }
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize, Versioned)]
-#[versioned(version = "1.0.0")]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(in crate::studio) struct AttachmentRecordV1 {
-    pub(in crate::studio) id: String,
-    pub(in crate::studio) thread_id: String,
-    modality: AttachmentModalityV1,
-    media_type: String,
-    filename: Option<String>,
-    #[serde(rename = "storagePath")]
-    pub(in crate::studio) blob_relative_path: String,
-    pub(in crate::studio) byte_size: u64,
-    pub(in crate::studio) content_sha256: String,
-    width: Option<u32>,
-    height: Option<u32>,
-    created_at: i64,
-}
-
-#[derive(Debug, Serialize, Deserialize, Versioned)]
-#[versioned(version = "1.0.0")]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AttachmentCatalogV1 {
-    pub(in crate::studio) thread_id: String,
-    pub(in crate::studio) records: Vec<AttachmentRecordV1>,
-}
-
-impl IntoDomain<AttachmentRecordV1> for AttachmentRecordV1 {
-    fn into_domain(self) -> AttachmentRecordV1 {
-        self
-    }
-}
-
-impl IntoDomain<AttachmentCatalogV1> for AttachmentCatalogV1 {
-    fn into_domain(self) -> AttachmentCatalogV1 {
-        self
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize, Versioned)]
-#[versioned(version = "2.0.0")]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(in crate::studio) struct AttachmentCatalogV2 {
-    pub(in crate::studio) thread_id: String,
-    pub(in crate::studio) records: Vec<AttachmentRecordV1>,
-}
-impl MigratesTo<AttachmentCatalogV2> for AttachmentCatalogV1 {
-    fn migrate(self) -> AttachmentCatalogV2 {
-        AttachmentCatalogV2 {
-            thread_id: self.thread_id,
-            records: self.records,
-        }
-    }
-}
-impl IntoDomain<AttachmentCatalogV2> for AttachmentCatalogV2 {
-    fn into_domain(self) -> Self {
-        self
-    }
-}
-impl AttachmentRecordV1 {
-    pub(in crate::studio) fn into_record(self, resource_id: String) -> crate::AttachmentRecord {
-        crate::AttachmentRecord {
-            id: self.id,
-            thread_id: self.thread_id,
-            modality: self.modality.into(),
-            media_type: self.media_type,
-            filename: self.filename,
-            storage: crate::AttachmentStorage::Snapshot {
-                resource_id,
-                byte_size: self.byte_size,
-            },
-            width: self.width,
-            height: self.height,
-            created_at: self.created_at,
-        }
-    }
-}
-
-fn migrator() -> Result<&'static Migrator> {
-    static MIGRATOR: std::sync::OnceLock<Migrator> = std::sync::OnceLock::new();
-    if let Some(migrator) = MIGRATOR.get() {
-        return Ok(migrator);
-    }
-    let mut migrator = Migrator::new();
-    migrator
-        .register(
-            Migrator::define(ENTITY)
-                .with_keys(VERSION_KEY, "data")
-                .from::<AttachmentCatalogV1>()
-                .step::<AttachmentCatalogV2>()
-                .into::<AttachmentCatalogV2>(),
-        )
-        .map_err(|error| crate::toml_schema::chain_error(ENTITY, error))?;
-    Ok(MIGRATOR.get_or_init(|| migrator))
-}
-
-pub(in crate::studio) fn decode_v2(
-    path: &std::path::Path,
-    content: &str,
-) -> Result<AttachmentCatalogV2> {
-    let loaded = crate::toml_schema::load::<AttachmentCatalogV1, AttachmentCatalogV2>(
-        path,
-        content,
-        migrator()?,
-        ENTITY,
-        VERSION_KEY,
-    )?;
-    Ok(loaded.document)
-}
-
-#[derive(Debug, Serialize, Deserialize, Versioned)]
-#[versioned(version = "4.0.0")]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AttachmentCatalogV4 {
-    pub(in crate::studio) thread_id: String,
-    records: Vec<crate::AttachmentRecord>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    host_authorizations: Vec<crate::HostAttachmentAuthorization>,
-}
-
 pub(super) fn decode(path: &std::path::Path, content: &str) -> Result<AttachmentCatalog> {
-    let target = ATTACHMENT_CATALOG_SCHEMA_VERSION;
-    let table = crate::toml_schema::parse(path, content, ENTITY, target)?;
-    match crate::toml_schema::integer_header(&table, VERSION_KEY) {
-        Some(version) if version == target => {
-            let document: AttachmentCatalogV4 =
-                crate::toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
-            Ok(AttachmentCatalog {
-                schema_version: target,
-                thread_id: document.thread_id,
-                records: document.records,
-                host_authorizations: document.host_authorizations,
-            })
-        }
-        version => Err(crate::toml_schema::migration_error(
-            path,
-            ENTITY,
-            version,
-            target,
-            "preflight",
-            anyhow::anyhow!("unsupported attachment catalog schema"),
-        )),
-    }
+    pl_studio_migration::attachment::catalog_schema::decode(path, content)
 }
 
 /// Upgrade under the catalog reader/writer gate; only the current decoder is used afterward.
@@ -224,14 +64,7 @@ pub(super) fn prepare_v3(
         VERSION_KEY.into(),
         i64::from(ATTACHMENT_CATALOG_SCHEMA_VERSION).into(),
     );
-    let document: AttachmentCatalogV4 =
-        crate::toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
-    let mut catalog = AttachmentCatalog {
-        schema_version: ATTACHMENT_CATALOG_SCHEMA_VERSION,
-        thread_id: document.thread_id,
-        records: document.records,
-        host_authorizations: document.host_authorizations,
-    };
+    let mut catalog: AttachmentCatalog = decode_v4_table(path, table)?;
     for authority in &mut catalog.host_authorizations {
         if let Some(path) = archive_paths.get(&authority.path) {
             authority.path = path.clone();
@@ -255,17 +88,6 @@ pub(super) fn backup_v3(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
         pl_tool::workspace::write_file_atomically(&backup, bytes)?;
     }
     Ok(())
-}
-
-pub(super) fn encode(document: &AttachmentCatalog) -> Result<String> {
-    crate::toml_schema::encode(
-        &AttachmentCatalogV4 {
-            thread_id: document.thread_id.clone(),
-            records: document.records.clone(),
-            host_authorizations: document.host_authorizations.clone(),
-        },
-        VERSION_KEY,
-    )
 }
 
 #[cfg(test)]

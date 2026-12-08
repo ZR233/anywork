@@ -14,7 +14,9 @@ use crate::studio::store::StudioStore;
 pub(in crate::studio) mod authority;
 pub(in crate::studio) mod catalog_schema;
 
-pub(in crate::studio) const ATTACHMENT_CATALOG_SCHEMA_VERSION: u32 = 4;
+pub(in crate::studio) use pl_studio_migration::attachment::ATTACHMENT_CATALOG_SCHEMA_VERSION;
+pub(in crate::studio) type AttachmentCatalog =
+    pl_studio_migration::attachment::AttachmentCatalog<crate::HostAttachmentAuthorization>;
 
 #[derive(Default)]
 pub(super) struct AttachmentCatalogLocks {
@@ -30,16 +32,6 @@ pub(super) struct AttachmentCatalogLocks {
 pub(in crate::studio) enum AttachmentWriteFault {
     BeforeReplace,
     AfterReplace { fail_restore: bool },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(in crate::studio) struct AttachmentCatalog {
-    pub(in crate::studio) schema_version: u32,
-    pub(in crate::studio) thread_id: String,
-    pub(in crate::studio) records: Vec<AttachmentRecord>,
-    #[serde(default)]
-    pub(in crate::studio) host_authorizations: Vec<crate::HostAttachmentAuthorization>,
 }
 
 /// Retains the catalog's reader/writer gate until the actor accepts the input or rollback ends.

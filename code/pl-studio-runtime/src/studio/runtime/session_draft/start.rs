@@ -14,15 +14,7 @@ mod direct;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DraftStartRequest {
-    #[schema(value_type = String)]
-    pub thread_id: ThreadId,
-    pub workspace_id: String,
-    pub expected_revision: u64,
-    pub operation_id: String,
-}
+pub use pl_studio_protocol::DraftStartRequest;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -272,7 +264,7 @@ impl DraftStart {
                 .attachments
                 .into_iter()
                 .map(|attachment| ComposerAttachmentSource::Retained {
-                    store: store.clone(),
+                    store_root: store.root_arc().clone(),
                     reference: attachment.resource,
                     filename: attachment.filename,
                 })

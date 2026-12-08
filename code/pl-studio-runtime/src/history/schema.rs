@@ -1,8 +1,4 @@
-use std::{
-    path::Path,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
 use sea_orm::{
     ConnectionTrait, Database, DatabaseConnection, SqliteTransactionMode, TransactionOptions,
@@ -17,9 +13,6 @@ pub(super) const MIGRATION_V26: &str = "m20261119_000026_atomic_event_history";
 pub(super) const MIGRATION_V27: &str = "m20261125_000027_boundary_role_and_sparse_indexes";
 pub(super) const MIGRATION_V28: &str = "m20261126_000028_resource_references";
 pub(super) const MIGRATION_V29: &str = "m20261206_000029_resource_uuid";
-
-pub(super) type StageUpgradeReport =
-    Box<dyn FnOnce(super::upgrade::ImportCounts) -> Result<()> + Send>;
 
 fn known_legacy_versions() -> &'static std::collections::BTreeSet<String> {
     static VERSIONS: std::sync::OnceLock<std::collections::BTreeSet<String>> =
@@ -37,11 +30,8 @@ fn known_legacy_versions() -> &'static std::collections::BTreeSet<String> {
     })
 }
 
-/// Names already recorded in `seaql_migrations` for a frozen v1..v24 history.
-///
-/// Schema 26 upgrade never executes these steps. SeaORM only needs the applied names in its
-/// migrator list so it can skip them; constructing the 34 migration structs just to read those
-/// names is startup work with no production effect.
+/// Names already recorded in `seaql_migrations` for a frozen v1..v24 history
+/// that was previously upgraded into v27/v28/v29.
 const FROZEN_V24_MIGRATION_NAMES: &[&str] = &[
     "m20261026_000001_history_schema",
     "m20261026_000002_history_input_presentation",
@@ -80,54 +70,6 @@ const FROZEN_V24_MIGRATION_NAMES: &[&str] = &[
     "m20261026_000008_history_execution_identity",
 ];
 
-fn applied_legacy_placeholders(applied: &[String]) -> Vec<Box<dyn MigrationTrait>> {
-    FROZEN_V24_MIGRATION_NAMES
-        .iter()
-        .filter(|name| applied.iter().any(|version| version == *name))
-        .map(|name| Box::new(AlreadyAppliedLegacy { name }) as Box<dyn MigrationTrait>)
-        .collect()
-}
-
-struct AlreadyAppliedLegacy {
-    name: &'static str,
-}
-
-impl MigrationName for AlreadyAppliedLegacy {
-    fn name(&self) -> &str {
-        self.name
-    }
-}
-
-#[sea_orm_migration::async_trait::async_trait]
-impl MigrationTrait for AlreadyAppliedLegacy {
-    async fn up(&self, _manager: &SchemaManager) -> std::result::Result<(), DbErr> {
-        Err(DbErr::Migration(format!(
-            "expected {} to already be applied before the Schema 26 upgrade",
-            self.name
-        )))
-    }
-}
-
-async fn legacy_versions(db: &DatabaseConnection) -> Result<Vec<String>> {
-    let rows = db
-        .query_all_raw(statement(
-            "SELECT version FROM seaql_migrations ORDER BY version",
-            vec![],
-        ))
-        .await?;
-    let mut versions = Vec::with_capacity(rows.len());
-    for row in rows {
-        let version: String = row.try_get("", "version")?;
-        if !known_legacy_versions().contains(&version) {
-            return Err(HistoryError::Integrity(format!(
-                "unknown legacy history migration {version}"
-            )));
-        }
-        versions.push(version);
-    }
-    Ok(versions)
-}
-
 /// Initializes an empty DB directly into Schema 29.
 struct FreshSchema29Migration {
     thread_id: String,
@@ -158,281 +100,16 @@ impl MigrationTrait for FreshSchema29Migration {
     }
 }
 
-/// Step 1 of v24->v25->v26 chained upgrade: creates Schema 25 tables and imports v24 rows.
-struct MigrationV25Import {
-    thread_id: String,
-    database_id: String,
-    source: super::import::V24HistorySource,
-    source_watermark: u64,
-    stage_report: Arc<Mutex<Option<StageUpgradeReport>>>,
-}
-
-impl MigrationName for MigrationV25Import {
-    fn name(&self) -> &str {
-        MIGRATION_V25
-    }
-}
-
-#[sea_orm_migration::async_trait::async_trait]
-impl MigrationTrait for MigrationV25Import {
-    fn use_transaction(&self) -> Option<bool> {
-        Some(false)
-    }
-
-    async fn up(&self, manager: &SchemaManager) -> std::result::Result<(), DbErr> {
-        let db = manager.get_connection();
-        let stage_report = self
-            .stage_report
-            .lock()
-            .map_err(|_| DbErr::Migration("pending report stage lock poisoned".into()))?
-            .take();
-        db.execute_unprepared(include_str!("upgrade/schema_v25.sql"))
-            .await?;
-        db.execute_raw(statement(
-            "INSERT INTO history_store_meta(singleton,schema_version,database_id,thread_id) VALUES(1,25,?,?)",
-            vec![self.database_id.clone().into(), self.thread_id.clone().into()],
-        ))
-        .await?;
-        let counts = super::upgrade::import_database(
-            db,
-            &self.source,
-            &self.database_id,
-            &self.thread_id,
-            self.source_watermark,
-        )
-        .await
-        .map_err(|error| DbErr::Migration(format!("{error:#}")))?;
-        if let Some(stage_report) = stage_report {
-            stage_report(counts).map_err(|error| {
-                DbErr::Migration(format!("schema 25->26 report staging failed: {error:#}"))
-            })?;
-        }
-        Ok(())
-    }
-}
-
-type StageV25Report = Arc<Mutex<Option<Box<dyn FnOnce(u64) -> Result<()> + Send>>>>;
-
-/// Transforms a Schema 25 database in-place (zero BLOB copy) into Schema 26.
-struct MigrationV26Upgrade {
-    thread_id: String,
-    stage_v25_report: Option<StageV25Report>,
-}
-
-impl MigrationName for MigrationV26Upgrade {
-    fn name(&self) -> &str {
-        MIGRATION_V26
-    }
-}
-
-#[sea_orm_migration::async_trait::async_trait]
-impl MigrationTrait for MigrationV26Upgrade {
-    fn use_transaction(&self) -> Option<bool> {
-        Some(false)
-    }
-
-    async fn up(&self, manager: &SchemaManager) -> std::result::Result<(), DbErr> {
-        let db = manager.get_connection();
-        let stage_report = match &self.stage_v25_report {
-            Some(slot) => slot
-                .lock()
-                .map_err(|_| DbErr::Migration("pending report stage lock poisoned".into()))?
-                .take(),
-            None => None,
-        };
-        let (_, migrated_rows) = super::upgrade::migrate_v25_to_v26(db, &self.thread_id)
-            .await
-            .map_err(|error| DbErr::Migration(format!("{error:#}")))?;
-        if let Some(stage_report) = stage_report {
-            stage_report(migrated_rows).map_err(|error| {
-                DbErr::Migration(format!("schema 25->26 report staging failed: {error:#}"))
-            })?;
-        }
-        Ok(())
-    }
-}
-
-/// Transforms a Schema 26 database in-place (zero BLOB copy) into Schema 27.
-struct MigrationV27Upgrade {
-    thread_id: String,
-    stage_v26_report: Option<StageV25Report>,
-}
-
-impl MigrationName for MigrationV27Upgrade {
-    fn name(&self) -> &str {
-        MIGRATION_V27
-    }
-}
-
-#[sea_orm_migration::async_trait::async_trait]
-impl MigrationTrait for MigrationV27Upgrade {
-    fn use_transaction(&self) -> Option<bool> {
-        Some(false)
-    }
-
-    async fn up(&self, manager: &SchemaManager) -> std::result::Result<(), DbErr> {
-        let db = manager.get_connection();
-        let stage_report = match &self.stage_v26_report {
-            Some(slot) => slot
-                .lock()
-                .map_err(|_| DbErr::Migration("pending report stage lock poisoned".into()))?
-                .take(),
-            None => None,
-        };
-        let (_, migrated_rows) = super::upgrade::migrate_v26_to_v27(db, &self.thread_id)
-            .await
-            .map_err(|error| DbErr::Migration(format!("{error:#}")))?;
-        if let Some(stage_report) = stage_report {
-            stage_report(migrated_rows).map_err(|error| {
-                DbErr::Migration(format!("schema 26->27 report staging failed: {error:#}"))
-            })?;
-        }
-        Ok(())
-    }
-}
-
-enum MigratorKind {
-    Fresh {
-        thread_id: String,
-    },
-    V24ToV27 {
-        thread_id: String,
-        legacy_versions: Vec<String>,
-        database_id: String,
-        source: super::import::V24HistorySource,
-        source_watermark: u64,
-        stage_report: Arc<Mutex<Option<StageUpgradeReport>>>,
-    },
-    V25ToV27 {
-        thread_id: String,
-        legacy_versions: Vec<String>,
-        stage_v25_report: StageV25Report,
-    },
-    V26ToV27 {
-        thread_id: String,
-        legacy_versions: Vec<String>,
-        stage_v26_report: StageV25Report,
-    },
-}
-
-impl MigratorKind {
-    fn thread_id(&self) -> &str {
-        match self {
-            Self::Fresh { thread_id }
-            | Self::V24ToV27 { thread_id, .. }
-            | Self::V25ToV27 { thread_id, .. }
-            | Self::V26ToV27 { thread_id, .. } => thread_id,
-        }
-    }
-}
-
 struct Migrator {
-    kind: MigratorKind,
+    thread_id: String,
 }
 
 impl MigratorTraitSelf for Migrator {
     fn migrations(&self) -> Vec<Box<dyn MigrationTrait>> {
-        match &self.kind {
-            MigratorKind::Fresh { thread_id } => vec![Box::new(FreshSchema29Migration {
-                thread_id: thread_id.clone(),
-                database_id: uuid::Uuid::new_v4().to_string(),
-            })],
-            MigratorKind::V24ToV27 {
-                thread_id,
-                legacy_versions,
-                database_id,
-                source,
-                source_watermark,
-                stage_report,
-            } => {
-                let mut migrations = applied_legacy_placeholders(legacy_versions);
-                migrations.push(Box::new(MigrationV25Import {
-                    thread_id: thread_id.clone(),
-                    database_id: database_id.clone(),
-                    source: source.clone(),
-                    source_watermark: *source_watermark,
-                    stage_report: stage_report.clone(),
-                }));
-                migrations.push(Box::new(MigrationV26Upgrade {
-                    thread_id: thread_id.clone(),
-                    stage_v25_report: None,
-                }));
-                migrations.push(Box::new(MigrationV27Upgrade {
-                    thread_id: thread_id.clone(),
-                    stage_v26_report: None,
-                }));
-                migrations
-            }
-            MigratorKind::V25ToV27 {
-                thread_id,
-                legacy_versions,
-                stage_v25_report,
-            } => {
-                let mut migrations = applied_legacy_placeholders(legacy_versions);
-                // Dummy MigrationV25 placeholder if already in seaql_migrations (SeaORM skips applied names).
-                migrations.push(Box::new(AlreadyAppliedV25Placeholder));
-                migrations.push(Box::new(MigrationV26Upgrade {
-                    thread_id: thread_id.clone(),
-                    stage_v25_report: Some(stage_v25_report.clone()),
-                }));
-                migrations.push(Box::new(MigrationV27Upgrade {
-                    thread_id: thread_id.clone(),
-                    stage_v26_report: None,
-                }));
-                migrations
-            }
-            MigratorKind::V26ToV27 {
-                thread_id,
-                legacy_versions,
-                stage_v26_report,
-            } => {
-                let mut migrations = applied_legacy_placeholders(legacy_versions);
-                if legacy_versions
-                    .iter()
-                    .any(|version| version == MIGRATION_V25)
-                {
-                    migrations.push(Box::new(AlreadyAppliedV25Placeholder));
-                }
-                migrations.push(Box::new(AlreadyAppliedV26Placeholder));
-                migrations.push(Box::new(MigrationV27Upgrade {
-                    thread_id: thread_id.clone(),
-                    stage_v26_report: Some(stage_v26_report.clone()),
-                }));
-                migrations
-            }
-        }
-    }
-}
-
-struct AlreadyAppliedV25Placeholder;
-impl MigrationName for AlreadyAppliedV25Placeholder {
-    fn name(&self) -> &str {
-        MIGRATION_V25
-    }
-}
-#[sea_orm_migration::async_trait::async_trait]
-impl MigrationTrait for AlreadyAppliedV25Placeholder {
-    async fn up(&self, _manager: &SchemaManager) -> std::result::Result<(), DbErr> {
-        Err(DbErr::Migration(
-            "expected m20261116_000001_append_only_history to already be applied in Schema 25"
-                .into(),
-        ))
-    }
-}
-
-struct AlreadyAppliedV26Placeholder;
-impl MigrationName for AlreadyAppliedV26Placeholder {
-    fn name(&self) -> &str {
-        MIGRATION_V26
-    }
-}
-#[sea_orm_migration::async_trait::async_trait]
-impl MigrationTrait for AlreadyAppliedV26Placeholder {
-    async fn up(&self, _manager: &SchemaManager) -> std::result::Result<(), DbErr> {
-        Err(DbErr::Migration(
-            "expected m20261119_000026_atomic_event_history to already be applied in Schema 26"
-                .into(),
-        ))
+        vec![Box::new(FreshSchema29Migration {
+            thread_id: self.thread_id.clone(),
+            database_id: uuid::Uuid::new_v4().to_string(),
+        })]
     }
 }
 
@@ -440,22 +117,6 @@ pub(super) async fn connect(
     path: &Path,
     read_only: bool,
     create: bool,
-) -> Result<DatabaseConnection> {
-    connect_with_fk(path, read_only, create, true).await
-}
-
-/// Opens a read-write WAL connection with `PRAGMA foreign_keys = OFF` strictly for `history_events`
-/// table replacement during Schema 25 -> 26 migration; `v25_to_v26` checks `PRAGMA foreign_key_check`
-/// before committing.
-pub(super) async fn connect_for_migration(path: &Path) -> Result<DatabaseConnection> {
-    connect_with_fk(path, false, false, false).await
-}
-
-async fn connect_with_fk(
-    path: &Path,
-    read_only: bool,
-    create: bool,
-    foreign_keys: bool,
 ) -> Result<DatabaseConnection> {
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
     use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
@@ -468,7 +129,7 @@ async fn connect_with_fk(
     };
     let mut options = sqlite_file_options(path, mode, move |options| {
         let options = options
-            .foreign_keys(foreign_keys)
+            .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5));
         if read_only {
             options
@@ -488,87 +149,9 @@ async fn connect_with_fk(
 }
 
 pub(super) async fn initialize(db: &DatabaseConnection, thread_id: &str) -> Result<()> {
-    run_immediate(
-        Migrator {
-            kind: MigratorKind::Fresh {
-                thread_id: thread_id.into(),
-            },
-        },
-        db,
-    )
-    .await?;
-    Ok(())
-}
-
-pub(super) async fn run_upgrade_v24(
-    db: &DatabaseConnection,
-    thread_id: &str,
-    database_id: &str,
-    source_watermark: u64,
-    source: super::import::V24HistorySource,
-    stage_report: StageUpgradeReport,
-) -> Result<()> {
-    let stage_report = Arc::new(Mutex::new(Some(stage_report)));
-    run_immediate(
-        Migrator {
-            kind: MigratorKind::V24ToV27 {
-                thread_id: thread_id.into(),
-                legacy_versions: legacy_versions(db).await?,
-                database_id: database_id.to_owned(),
-                source,
-                source_watermark,
-                stage_report,
-            },
-        },
-        db,
-    )
-    .await?;
-    Ok(())
-}
-
-pub(super) async fn run_upgrade_v25(
-    db: &DatabaseConnection,
-    thread_id: &str,
-    stage_v25_report: Box<dyn FnOnce(u64) -> Result<()> + Send>,
-) -> Result<()> {
-    let stage_v25_report = Arc::new(Mutex::new(Some(stage_v25_report)));
-    run_immediate(
-        Migrator {
-            kind: MigratorKind::V25ToV27 {
-                thread_id: thread_id.into(),
-                legacy_versions: legacy_versions(db).await?,
-                stage_v25_report,
-            },
-        },
-        db,
-    )
-    .await?;
-    Ok(())
-}
-
-pub(super) async fn run_upgrade_v26(
-    db: &DatabaseConnection,
-    thread_id: &str,
-    stage_v26_report: Box<dyn FnOnce(u64) -> Result<()> + Send>,
-) -> Result<()> {
-    let stage_v26_report = Arc::new(Mutex::new(Some(stage_v26_report)));
-    run_immediate(
-        Migrator {
-            kind: MigratorKind::V26ToV27 {
-                thread_id: thread_id.into(),
-                legacy_versions: legacy_versions(db).await?,
-                stage_v26_report,
-            },
-        },
-        db,
-    )
-    .await?;
-    Ok(())
-}
-
-async fn run_immediate(migrator: Migrator, db: &DatabaseConnection) -> Result<()> {
-    let thread_id = migrator.kind.thread_id().to_owned();
-    let fresh = matches!(migrator.kind, MigratorKind::Fresh { .. });
+    let migrator = Migrator {
+        thread_id: thread_id.into(),
+    };
     let tx = db
         .begin_with_options(TransactionOptions {
             sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
@@ -578,11 +161,7 @@ async fn run_immediate(migrator: Migrator, db: &DatabaseConnection) -> Result<()
     migrator.up(&tx, None).await?;
     match tx.commit().await {
         Ok(()) => Ok(()),
-        Err(commit_error) => match if fresh {
-            require_current(db, &thread_id).await
-        } else {
-            migration_identity_v27(db, &thread_id).await
-        } {
+        Err(commit_error) => match require_current(db, thread_id).await {
             Ok(_) => Ok(()),
             Err(_) => Err(commit_error.into()),
         },
@@ -740,19 +319,4 @@ async fn identity(
         .map_err(|_| HistoryError::Integrity("negative history sequence".into()))?;
     tx.commit().await?;
     Ok((database_id, head))
-}
-
-#[cfg(test)]
-mod frozen_name_tests {
-    use super::FROZEN_V24_MIGRATION_NAMES;
-
-    #[test]
-    fn placeholder_names_match_the_frozen_v24_migrator() {
-        let migrations = crate::studio::storage::history_migration::frozen_v24_migrations(
-            "ledger",
-            std::path::Path::new("."),
-        );
-        let actual: Vec<&str> = migrations.iter().map(|step| step.name()).collect();
-        assert_eq!(actual, FROZEN_V24_MIGRATION_NAMES);
-    }
 }

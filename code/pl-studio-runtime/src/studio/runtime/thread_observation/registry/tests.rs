@@ -423,6 +423,7 @@ async fn child_terminal_report_reaches_parent_while_display_fails() -> Result<()
 }
 
 #[tokio::test]
+#[ignore = "scale test; run via rust-scale-checks"]
 async fn agent_ledger_commit_only_runs_the_target_thread_projection_at_scale() -> Result<()> {
     use crate::studio::storage::calls::{CallAgentKey, CallIdentity, native_call_fixture};
     use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};

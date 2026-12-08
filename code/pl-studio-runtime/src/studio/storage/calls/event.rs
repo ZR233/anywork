@@ -82,20 +82,6 @@ impl CallTimingRecord {
         }
     }
 
-    /// 旧调用结构的耗时列；它们只作诊断，不进入速度样本。
-    pub(super) fn legacy(
-        ttft_millis: Option<u64>,
-        decode_millis: Option<u64>,
-        response_millis: Option<u64>,
-    ) -> Self {
-        Self {
-            first_output_source: crate::FirstOutputSource::LegacyUnknown,
-            ttft_millis,
-            decode_millis,
-            response_millis,
-        }
-    }
-
     fn protocol_timing(self) -> crate::InferenceTiming {
         crate::InferenceTiming {
             first_output_source: self.first_output_source,
@@ -476,6 +462,7 @@ pub(super) fn decode_record(line: &str) -> Result<CallLogRecord> {
 }
 
 /// Stops encoding before allocating an unbounded diagnostic buffer.
+#[cfg(test)]
 pub(super) fn diagnostic(value: &impl serde::Serialize) -> (String, bool) {
     struct Bounded(Vec<u8>);
     impl std::io::Write for Bounded {
@@ -498,6 +485,7 @@ pub(super) fn diagnostic(value: &impl serde::Serialize) -> (String, bool) {
     (String::from_utf8_lossy(&writer.0).into_owned(), truncated)
 }
 
+#[cfg(test)]
 pub(super) fn tool_record(
     thread_id: &str,
     turn_id: Option<String>,

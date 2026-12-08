@@ -507,11 +507,11 @@ async fn prepare_source(
             )
         }
         ComposerAttachmentSource::Retained {
-            store,
+            store_root,
             reference,
             filename,
         } => {
-            let lease = store
+            let lease = FileResourceStore::from_root(store_root.clone())
                 .open_file(reference.clone(), operation.cancellation.clone())
                 .await?;
             let lease = tokio::fs::File::from_std(lease);

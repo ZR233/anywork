@@ -41,15 +41,6 @@ pub(in crate::studio) fn tool_background_started_id(id: &str) -> String {
     format!("{}:background-started", tool_id(id))
 }
 
-/// Durable receipt identity of one terminal interaction/permission record.
-///
-/// The writer records the receipt in the same transaction as the effect that produced it and the
-/// host reads it back by this identity, so both sides derive it from the same function instead of
-/// duplicating a format.
-pub(in crate::studio) fn receipt_id(kind: &str, id: &str) -> String {
-    format!("{kind}:{}:{id}", id.len())
-}
-
 pub(super) fn response_id(id: &str, kind: &str) -> String {
     format!("model:{}:{id}:{kind}", id.len())
 }

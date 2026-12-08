@@ -29,19 +29,13 @@ ACP 用户定义的 command、args、env 和认证始终属于 Studio 宿主；S
 
 启动时校验版本键并直接解码当前主配置和用户 Profile。Settings、Catalog、附件清单和会话布局各自采用同样的当前版本读取方式。升级入口复用已构建的迁移链。配置迁移准备阶段共享同一次主文档解析的结果，用于目标配置与旧资源提取。
 
-历史配置版本迁移链摘要如下：
-- **版本 `18 → 19 → 20`**：`18 → 19` 从 `disabled_system_agents` 移除 `planner` 并保留五条模型路由；`19 → 20` 将旧 `planner` 路由复制为 `mode.simple` 与 `mode.task` 的默认路由，从 `models.routes` 中删除 `planner`，并保留四个系统子智能体路由、账号及凭据关联。
-- **版本 `20 → 21`**：将 `models.providers.<id>.capabilities.web_search.standalone = "deep_seek_anthropic_messages"` 改写为 `"deep_seek_tools_api"`，并按版本默认值补齐 `[deepseek_web_search]` 的 `fetch_enabled`。
-- **版本 `21 → 22 → 23`**：`21 → 22` 将旧模型声明中的 `slug` 转换为 `model_id`；`22 → 23` 将模型接入领域的 `Provider/Preset` 统一迁移为 `Account/AccountTemplate`（`models.providers` 转为 `models.accounts`，账号 `preset` 转为 `template`、`adapter` 转为 `protocol`，角色、工作模式与用户智能体模板中的 `provider`/`model` 转为 `account_id`/`model_id`）。
-- **版本 `24 → 25`**：保留或补齐 ACP 账号集合，显式移除旧版 ACP 的自定义 `program`/`args` 字段，同时保留模型禁用集合（`disabled_models`）、计费类别覆盖（`billing_kind`）与子智能体分发默认设置（`[delegation]`）。
-- **版本 `25 → 26`**：退役账号 `pricing_mode`，计费意图统一由 `billing_kind` 表达；保留既有类别覆盖、参考价格、账号身份与凭据，不将旧的关闭估算状态推断为用户声明不计费，也不回写历史账单。
-- **版本 `26 → 27`**：将各账号旧 `disabled_models` 成员转换为 `model_enabled_overrides` 中值为 `false` 的条目，移除旧字段；未明确禁用的模型保持自动，不批量写入 `true`。转换保持账号身份、凭据关联、路由及其余覆盖不变，并沿用启动期备份、原子提交与中断恢复边界；正常读写仅消费新映射。
-- **版本 `27 → 28`**：为已有账号明确补入 `authentication = "apiKey"`，不从计费类别推断订阅登录；端点、环境变量引用、受保护凭据关联、路由及模型覆盖保持不变。ChatGPT 注册仅来自新版本中用户完成并保存的授权，升级本身不读取 Codex 凭据或自动创建订阅连接。
-- **版本 `28 → 29`**：移除旧 `skills.user_dir`，保留其余技能设置、账号认证身份及凭据关联；旧技能内容原样保留，不复制或覆盖标准用户技能目录。
-- **版本 `29 → 30`**：允许已验证的 Codex workspace 和套餐元数据；已有 API、SIWC 账号、资源、凭据关联和模型选择保持原样，不自动转换或重新登录。新字段只随用户完成并保存的授权写入。
-- **版本 `30 → 31`**：将旧版 `config.toml` 中的 `[mcp.servers.<id>]` 与 `[mcp.builtin_servers.<id>]` 拆分迁移为 `<StudioHome>/mcp/host/<server-key>.toml` 独立单文件配置（各自携带 `schema_version = 1` 与 `kind = "server" | "builtin"`，`server-key` 为稳定服务 ID 的 SHA-256），同时从 `config.toml` 移除 `[mcp]` 配置段与退役字段 `[runtime].active_mcp_servers`，保持其余账号、凭据关联、路由及技能设置不变。迁移前完整备份原文件，中断后可安全恢复；正常读写仅消费单文件 MCP 目录，不双读 `config.toml` 中的旧 `[mcp]` 段。
-- **版本 `34 → 35`**：将内建工作模式路由从 `mode.simple` 与 `mode.task` 收敛为唯一的 `mode.auto`（优先继承原 `mode.task` 路由，缺失时回退原 `mode.simple` 路由），移除旧双模式路由键。
-- **版本 `35 → 36`**：将 Native 与 ACP 账号的旧 `billing_kind` 升级为结构化 `billing_policy`（`metered` 含可选 `tariff`、`subscription` 含 `overage: unknown | included | metered`、`noCharge`、`unknown`），原样保留账号身份、凭据关联、路由及模型覆盖；旧 `subscription` 迁移后默认保持 `overage = unknown`（不伪造零费用），省略 `billing_policy` 表示自动推导，显式写入 `unknown` 表示手动声明未知，二者语义严格分离；同时模型费率字段升级为精确十进制 `Decimal`。
+现役配置迁移窗口（更早的历史版本已在截断点正式退役，遇到时按 fail-closed 返回明确错误，绝不删除或静默覆盖磁盘原件）：
+- **主配置 `34 → 35 → 36`**（`schema_version < 34` 及 `v1` 操作日志已退役）：
+  - `34 → 35`：将内建工作模式路由从 `mode.simple` 与 `mode.task` 收敛为唯一的 `mode.auto`（优先继承原 `mode.task` 路由，缺失时回退原 `mode.simple` 路由），移除旧双模式路由键。
+  - `35 → 36`：将 Native 与 ACP 账号的旧 `billing_kind` 升级为结构化 `billing_policy`（`metered`、`subscription`、`noCharge`、`unknown`），保留账号身份、凭据关联、路由及模型覆盖；旧 `subscription` 默认保持 `overage = unknown`，同时模型费率字段升级为精确十进制 `Decimal`。
+- **用户 Profile `1 → 2 → 3`**（并继续保留专属无版本旧 `provider/model` 单文件导入）：`1 → 2` 将 Native 账号、模型、effort 与指令迁入封闭 `binding`；`2 → 3` 移除 ACP 进程内 `connection_revision`，改为直接引用稳定用户级 ACP ID。
+
+（早期 `18 → 33` 主配置链、`planner`/`Provider→Account` 术语迁移及 `[mcp]` 单文件拆迁已在历史版本完成；现行代码不再内置这些前置链路。）
 
 设置所有者串行应用普通字段和列表单项更新。整份设置替换或重载校验设置版本，独立文档校验自身版本。配置和凭据持久化成功并撤销失效身份后，`ConfigRuntime` 同步推进原授权所有者，再唤醒设置观察。无实质变更的保存保留当前修订，CAS 冲突或失败保留当前权威值，显式重载仍提交两域的新基线。模型目录变更从同一配置所有者推进独立修订，设置提交改变有效账号目录与在线探测提交共用目录通知。探测的进度与失败只推进目录展示修订，有效执行输入变化才推进 Native 运行配置修订。工具刷新消费源唤醒后先比较执行资格，资格未改变便继续等待，无需枚举会话或准备候选。
 
@@ -97,7 +91,7 @@ Antigravity 是普通定义的内置启动模板，其受管安装、固定发�
 
 模块职责边界如下：
 - **`pl-model`**：拥有产品无关的模型配置值对象，包括角色路由配置（`account_id`、`model_id`、`effort` 的校验与解析）、账号配置与模型路由配置，负责将路由解析为运行时端点与唯一选中的不可变模型信息，不执行文件 I/O 或路径定位。
-- **`pl-studio-runtime`**：拥有 Studio 配置结构与启动期版本迁移、配置文件路径、TOML 解析、原子保存与默认值、系统指令、技能、MCP、运行时声明、`disabled_system_agents`、UI 配置、智能体模板文件的逐文件解析与原子保存，以及会话首轮固定系统指令快照的生成。配置所有者在同一发布边界区分磁盘期望配置与非持久化在线模型目录覆盖层（overlay）；保存操作仅序列化磁盘期望配置，绝不将在线发现的模型写入 `additional_models` 或转存为自定义模型。
+- **`pl-studio-migration` / `pl-studio-runtime`**：`pl-studio-migration` 拥有现役主配置与用户智能体模板 TOML 编解码及 `34→36` / `1→3` 类型迁移链；`pl-studio-runtime` 拥有配置文件路径、可恢复迁移协调与系统凭据联合提交、默认值、系统指令、技能、MCP、运行时声明、`disabled_system_agents`、UI 配置与逐文件保存，并在同一发布边界区分磁盘期望配置与非持久化在线模型目录覆盖层（overlay），保存操作绝不将在线发现的模型写入 `additional_models` 或转存为自定义模型。
 
 `[ui]` 配置段持有界面偏好，包括 `follow_active_turn`（默认 `true`）、`compact_timeline`（默认 `false`）及侧栏布局和固定项目／会话选择；视觉主题不属于持久化配置项。
 

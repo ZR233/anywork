@@ -1,5 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+pub(in crate::studio) use pl_studio_migration::records::{
+    AcpDirectoryTitle, AcpPeerTitle, AcpTitleLabel, AgentDirectoryRecord, SessionDirectoryRecord,
+};
+pub use pl_studio_migration::records::{
+    AttachmentRecord, AttachmentStorage, LocationPreviewSnapshot,
+};
+
 /// A frozen directory read, without any Native execution or history projection.
 #[derive(Debug, Clone)]
 pub(in crate::studio) struct DirectoryMember {
@@ -62,152 +69,13 @@ impl DirectoryMember {
     }
 }
 
-/// 会话目录事实：`catalog.toml` `sessions` 记录的运行期形态。
-///
-/// 会话级字段（标题、排序时间、归档、工作区与分发设置）在此唯一归属；成员事实见
-/// [`AgentDirectoryRecord`]。它由目录 owner 提交，查询侧只读，不构成第二个可写源。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(in crate::studio) struct SessionDirectoryRecord {
-    /// 业务会话 ID；由根 Thread 的既有 ID 字节迁移而来，原值不变。
-    pub(in crate::studio) session_id: String,
-    /// 会话主成员 ID；首版与 `session_id` 同字节，类型与字段语义分开。
-    pub(in crate::studio) root_agent_id: String,
-    pub(in crate::studio) workspace_id: String,
-    /// 本地备用名称、别名或旧标签；Native 保持原标题语义，不被对端标题覆盖。
-    pub(in crate::studio) title: String,
-    /// 仅 ACP 根会话拥有的标题来源事实；不另存派生显示标题。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::studio) acp_title: Option<AcpDirectoryTitle>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::studio) native_mode: Option<crate::mode::ThreadModeId>,
-    pub(in crate::studio) workspace_mode: crate::ThreadWorkspaceMode,
-    pub(in crate::studio) delegation_mode: crate::DelegationMode,
-    pub(in crate::studio) delegation_preference: crate::DelegationPreference,
-    pub(in crate::studio) workspace_path: String,
-    pub(in crate::studio) created_at: i64,
-    pub(in crate::studio) updated_at: i64,
-    /// 服务端最近一次成功受理用户消息的时间；缺失即尚未有已受理用户消息。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::studio) last_user_message_at: Option<i64>,
-    #[serde(default)]
-    pub(in crate::studio) archived: bool,
-}
-
-impl SessionDirectoryRecord {
-    /// 只投影已接纳的事实，不清理文本或判断对端标题的更新资格。
-    pub(in crate::studio) fn display_title(&self) -> &str {
-        match &self.acp_title {
-            Some(AcpDirectoryTitle {
-                label: AcpTitleLabel::Alias,
-                ..
-            })
-            | None => &self.title,
-            Some(acp) => match &acp.peer {
-                Some(AcpPeerTitle::Listed { title })
-                | Some(AcpPeerTitle::Pushed { title: Some(title) }) => title,
-                Some(AcpPeerTitle::Pushed { title: None }) | None => &self.title,
-            },
-        }
-    }
-
-    /// 与 [`crate::SessionDirectoryRow::directory_sort_time`] 相同的目录排序键。
-    pub(in crate::studio) fn directory_sort_time(&self) -> i64 {
-        self.last_user_message_at.unwrap_or(self.created_at)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(in crate::studio) struct AcpDirectoryTitle {
-    pub(in crate::studio) label: AcpTitleLabel,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::studio) peer: Option<AcpPeerTitle>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(in crate::studio) enum AcpTitleLabel {
-    AwaitingInput,
-    Fallback,
-    Alias,
-    Legacy,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "source", rename_all = "camelCase", deny_unknown_fields)]
-pub(in crate::studio) enum AcpPeerTitle {
-    Listed {
-        title: String,
-    },
-    Pushed {
-        /// `None` 是对端明确清空，不等同于尚未收到对端标题。
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        title: Option<String>,
-    },
-}
-
-/// 成员目录事实：`catalog.toml` `agents` 记录的运行期形态。
-///
-/// 成员关系（`parent_agent_id`）在此唯一归属；主成员 `parent_agent_id = None`。
-/// 后端关联见 `backend`；完整指令、Profile 正文与 ACP 执行状态不进入目录。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(in crate::studio) struct AgentDirectoryRecord {
-    /// 会话内成员 ID；首版迁移复用原 Thread ID 字节。
-    pub(in crate::studio) agent_id: String,
-    pub(in crate::studio) session_id: String,
-    /// 所属会话内的父成员；主成员为 `None`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::studio) parent_agent_id: Option<String>,
-    /// 成员的默认本地执行上下文；首版一名成员恰有一个默认 Thread。
-    pub(in crate::studio) thread_id: String,
-    /// 成员定义 ID：root 为内置根定义，child 为创建期冻结的 Profile ID。
-    pub(in crate::studio) role: String,
-    /// child 创建期冻结的任务摘要标题；主成员省略（显示标题为会话标题）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::studio) title: Option<String>,
-    pub(in crate::studio) backend: crate::AgentBackend,
-    pub(in crate::studio) explicitly_closed: bool,
-    pub(in crate::studio) created_at: i64,
-    pub(in crate::studio) updated_at: i64,
-}
-
-impl AgentDirectoryRecord {
-    pub(in crate::studio) fn native_status(&self) -> Option<crate::ThreadStatus> {
-        self.backend.native_status()
-    }
-
-    pub(in crate::studio) fn set_native_status(&mut self, next: crate::ThreadStatus) {
-        if let crate::AgentBackend::Native { status, .. } = &mut self.backend {
-            *status = next;
-        }
-    }
-    /// 是否为主成员（会话的 root Agent）。
-    pub(in crate::studio) fn is_root_agent(&self) -> bool {
-        self.parent_agent_id.is_none()
-    }
-
-    /// 与 `CatalogEntry::projected_status` 相同的目录状态投影。
-    pub(in crate::studio) fn projected_backend(&self) -> crate::AgentBackend {
-        match &self.backend {
-            crate::AgentBackend::Native { config, status } => crate::AgentBackend::Native {
-                config: config.clone(),
-                status: crate::studio::agent_close::directory_status(
-                    *status,
-                    self.explicitly_closed,
-                ),
-            },
-            backend @ crate::AgentBackend::Acp { .. } => backend.clone(),
-        }
-    }
-
-    /// Native 冻结模型身份摘要（binding 的只读投影）；ACP 成员没有该事实。
-    pub(in crate::studio) fn frozen_model(&self) -> Option<crate::NewThreadModelRoute> {
-        match &self.backend {
-            crate::AgentBackend::Native { config, .. } => config.route.clone(),
-            crate::AgentBackend::Acp { .. } => None,
-        }
+pub(in crate::studio) fn projected_backend(agent: &AgentDirectoryRecord) -> crate::AgentBackend {
+    match &agent.backend {
+        crate::AgentBackend::Native { config, status } => crate::AgentBackend::Native {
+            config: config.clone(),
+            status: crate::studio::agent_close::directory_status(*status, agent.explicitly_closed),
+        },
+        backend @ crate::AgentBackend::Acp { .. } => backend.clone(),
     }
 }
 
@@ -242,7 +110,7 @@ pub(in crate::studio) fn row_projection(
         delegation_preference: session.delegation_preference,
         workspace_path: session.workspace_path.clone(),
         role: agent.role.clone(),
-        backend: agent.projected_backend(),
+        backend: projected_backend(agent),
         acp_activity: None,
         created_at: agent.created_at,
         updated_at: agent.updated_at,
@@ -263,7 +131,7 @@ pub(in crate::studio) fn thread_projection(
     agent: &AgentDirectoryRecord,
     resolve_thread: impl Fn(&str) -> Option<String>,
 ) -> anyhow::Result<crate::Thread> {
-    let crate::AgentBackend::Native { status, .. } = agent.projected_backend() else {
+    let crate::AgentBackend::Native { status, .. } = projected_backend(agent) else {
         return Err(
             crate::thread_assembler::ThreadAssemblyError::UnsupportedBackend {
                 backend: crate::AgentBackendKind::Acp,
@@ -362,36 +230,7 @@ pub(in crate::studio) fn directory_facts_from_thread(
     (session, agent)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceRecord {
-    pub id: String,
-    pub kind: crate::WorkspaceKind,
-    pub name: String,
-    pub path: String,
-    pub ssh_alias: Option<String>,
-    pub updated_at: i64,
-}
-
-impl WorkspaceRecord {
-    pub(in crate::studio) fn from_directory_projection(
-        id: impl Into<String>,
-        kind: crate::WorkspaceKind,
-        name: impl Into<String>,
-        path: impl Into<String>,
-        ssh_alias: Option<String>,
-        updated_at: i64,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            kind,
-            name: name.into(),
-            path: path.into(),
-            ssh_alias,
-            updated_at,
-        }
-    }
-}
+pub use pl_studio_protocol::WorkspaceRecord;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -516,60 +355,6 @@ impl ThreadVisibility {
         match self {
             Self::Active => "active",
             Self::Archived => "archived",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AttachmentRecord {
-    pub id: String,
-    pub thread_id: String,
-    pub modality: crate::StudioAttachmentModality,
-    pub media_type: String,
-    pub filename: Option<String>,
-    pub storage: AttachmentStorage,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    pub created_at: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum AttachmentStorage {
-    /// Retained resource rooted in the owning session's `resources/`.
-    Snapshot { resource_id: String, byte_size: u64 },
-    /// Historical position fact. Only the owning session can resolve its locator.
-    Location {
-        domain: crate::AttachmentDomain,
-        locator_id: String,
-        byte_size: Option<u64>,
-        origin_kind: crate::AttachmentOriginKind,
-        lifetime: crate::AttachmentLocationLifetime,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        preview: Option<LocationPreviewSnapshot>,
-    },
-}
-
-/// A display-only image in the owning session's retained resources.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LocationPreviewSnapshot {
-    pub resource_id: String,
-    pub media_type: String,
-    pub byte_size: u64,
-}
-
-impl AttachmentStorage {
-    pub fn byte_size(&self) -> Option<u64> {
-        match self {
-            Self::Snapshot { byte_size, .. } => Some(*byte_size),
-            Self::Location { byte_size, .. } => *byte_size,
         }
     }
 }

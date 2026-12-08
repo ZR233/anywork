@@ -5,17 +5,61 @@ use crate::{Turn, TurnState};
 use sea_orm::ConnectionTrait;
 use serde_json::Value;
 
-use super::{
-    LEGACY_EVENT_PREFIX,
-    legacy_bodies::{
-        self, HistoryBodyManifestEntry, HistoryEventBodyRef, INLINE_BODY_MAX_BYTES,
-        INLINE_EVENT_MAX_BYTES,
-    },
-    v25_to_v26::insert_migrated_inline_blob,
+use super::legacy_bodies::{
+    self, BODY_CHUNK_BYTES, HistoryBodyManifestEntry, HistoryEventBodyRef, INLINE_BODY_MAX_BYTES,
+    INLINE_EVENT_MAX_BYTES,
 };
+use sha2::{Digest, Sha256};
+
+const LEGACY_EVENT_PREFIX: &str = "legacy:v24:";
 
 pub(super) const TURN_DETAIL: &str = "turn_detail";
 pub(super) const MIGRATED_TURN_DETAIL: &str = "turn_detail.v2";
+
+async fn insert_migrated_inline_blob(
+    db: &impl ConnectionTrait,
+    owner_event_id: &str,
+    ordinal: u64,
+    body_key: &str,
+    role: &str,
+    media_type: Option<&str>,
+    bytes: &[u8],
+) -> Result<String> {
+    let number = |value: u64| -> Result<i64> {
+        i64::try_from(value).map_err(|_| {
+            HistoryError::Integrity("Turn body ordinal overflows SQLite integer".into())
+        })
+    };
+    let body_id = uuid::Uuid::new_v4().to_string();
+    let digest = Sha256::digest(bytes).to_vec();
+    db.execute_raw(statement(
+        "INSERT INTO history_bodies(body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest) \
+         VALUES(?,?,?,?,?,?,?,?)",
+        vec![
+            body_id.clone().into(),
+            owner_event_id.to_owned().into(),
+            number(ordinal)?.into(),
+            body_key.to_owned().into(),
+            role.to_owned().into(),
+            number(bytes.len() as u64)?.into(),
+            media_type.map(str::to_owned).into(),
+            digest.into(),
+        ],
+    ))
+    .await?;
+    for (chunk_no, chunk) in bytes.chunks(BODY_CHUNK_BYTES).enumerate() {
+        db.execute_raw(statement(
+            "INSERT INTO history_body_chunks(body_id,chunk_no,data) VALUES(?,?,?)",
+            vec![
+                body_id.clone().into(),
+                number(chunk_no as u64)?.into(),
+                chunk.to_vec().into(),
+            ],
+        ))
+        .await?;
+    }
+    Ok(body_id)
+}
 
 fn rewrite_failed_state(state: &mut Value) -> Result<bool> {
     if state.get("kind").and_then(Value::as_str) != Some("failed") {

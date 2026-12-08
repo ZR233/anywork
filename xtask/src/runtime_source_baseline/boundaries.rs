@@ -37,44 +37,14 @@ pub(super) fn generated(path: &str, bytes: &[u8]) -> Option<&'static str> {
 pub(super) fn migration(path: &str) -> Option<&'static str> {
     let path = path.strip_prefix("src/")?;
     match path {
-        "history/import.rs" => Some("history/import.rs: bounded schema-24 conversion primitives"),
-        "history/upgrade/v25_schema.rs"
-        | "history/upgrade/v25_to_v26.rs"
-        | "history/upgrade/v26_to_v27.rs"
-        | "history/upgrade/schema_v25.sql" => {
-            Some("history/upgrade.rs: frozen v25/v26 schema conversion")
-        }
-        "context_preparation/migration.rs" => {
-            Some("module documentation: persisted checkpoint migration boundary")
-        }
         "studio/storage/history/conversation/migration.rs" => {
-            Some("module documentation: frozen schema-11 to schema-13 container decoding")
+            Some("module documentation: retained history container helpers")
         }
         "studio/storage/history/timeline/legacy.rs" => {
-            Some("module documentation: v9 execution-item to immutable-completion migration")
+            Some("module documentation: legacy execution-item container helpers")
         }
         "studio/storage/history/schema/work_snapshots/legacy.rs" => {
             Some("module documentation: retired formats inside migration transaction")
-        }
-        "studio/storage/history/schema/legacy_completion_projection.rs"
-        | "studio/storage/history/schema/legacy_completion_projection/completion.rs"
-        | "studio/storage/history/schema/legacy_completion_projection/members.rs"
-        | "studio/storage/history/schema/legacy_completion_types.rs"
-        | "studio/storage/history/schema/legacy_content.rs"
-        | "studio/storage/history/schema/legacy_current.rs"
-        | "studio/storage/history/schema/legacy_execution_item.rs"
-        | "studio/storage/history/schema/legacy_timeline_projection.rs"
-        | "studio/storage/history/schema/legacy_timeline_store.rs"
-        | "studio/storage/history/schema/legacy_timeline_store/complete.rs"
-        | "studio/storage/history/schema/legacy_timeline_types.rs" => {
-            Some("studio/storage/history/schema.rs: legacy history schema transaction modules")
-        }
-        "studio/storage/legacy_checkpoint/usage.rs" => {
-            Some("module documentation: retired flat accounting layout")
-        }
-        "studio/storage/history_migration/toml_checkpoint.rs"
-        | "studio/storage/history_migration/toml_import.rs" => {
-            Some("studio/storage/history_migration.rs: v2 TOML validation and frozen v24 import")
         }
         _ => None,
     }
@@ -82,20 +52,17 @@ pub(super) fn migration(path: &str) -> Option<&'static str> {
 
 pub(super) fn mixed_production_boundary(path: &str) -> Option<&'static str> {
     match path {
-        "src/history/upgrade.rs" => {
-            Some("current history admission/maintenance and legacy orchestration remain production")
-        }
+        "src/history/upgrade.rs" => Some(
+            "current history admission/maintenance and v27/v28->v29 orchestration remain production",
+        ),
         "src/instruction/migration.rs" => {
             Some("current and legacy instruction reads/validation share this module")
         }
         "src/config/schema_migration.rs" => {
             Some("current config admission and resumable migration management remain production")
         }
-        _ if in_dir(path, "src/config/document_migration") => Some(
-            "config document migration boundary: conservative historical comparison; review leaf reachability before reclassification",
-        ),
-        "src/config/document_wire.rs" => {
-            Some("shared persisted fields used by the current codec and frozen config versions")
+        _ if in_dir(path, "src/config/schema_migration") => {
+            Some("resumable config schema migration coordinator over pl-studio-migration codecs")
         }
         "src/studio/storage/history_migration.rs" => {
             Some("exclusive history maintenance orchestration, including current admission")
@@ -103,20 +70,9 @@ pub(super) fn mixed_production_boundary(path: &str) -> Option<&'static str> {
         "src/studio/worktree/worktree_lease/migration.rs" => {
             Some("startup lease admission validates current records in the same transaction")
         }
-        "src/studio/storage/legacy_checkpoint/mod.rs" => Some(
-            "current ThreadCheckpoint and body recovery are used by storage/history/checkpoint.rs",
-        ),
-        "src/studio/producer_migration.rs" | "src/studio/producer_migration/model_current.rs" => {
-            Some(
-                "current Plan/model validation on recovery is shared with old payload normalization",
-            )
-        }
         "src/studio/startup/storage_layout.rs" => {
-            Some("startup admission and layout migration orchestration remain production")
+            Some("startup admission and fail-closed legacy layout rejection remain production")
         }
-        "src/studio/storage/history/schema.rs" => Some(
-            "official schema admission/orchestration remain production; only audited leaf converters are separate",
-        ),
         _ => None,
     }
 }

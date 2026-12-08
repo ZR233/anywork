@@ -887,7 +887,7 @@ async fn billing_ledger_deduplicates_replays_and_rejects_conflicting_identity() 
     let path = temp.path().join("calls.sqlite");
     schema::seed_version_for_test(
         &path,
-        11,
+        13,
         "INSERT INTO call_usage_summary(root_thread_id,thread_id,purpose,cost_currency,amount,
              has_incomplete_usage,revision) VALUES('root','thread','','USD',1.25,1,1);
          INSERT INTO performance_samples(thread_id,call_id,completed_at)

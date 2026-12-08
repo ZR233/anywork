@@ -20,7 +20,7 @@ mod account_usage;
 pub mod agent;
 mod agent_host;
 pub(crate) mod approval;
-pub(crate) mod channel_output;
+pub(crate) use pl_studio_connectors::channel_output;
 #[doc(hidden)] // Shared with the crate's timeline integration tests.
 pub mod chat;
 pub mod composer;
@@ -32,7 +32,7 @@ pub mod diagnostics;
 mod error_mapping;
 pub mod history;
 mod instruction;
-mod protocol;
+pub(crate) use pl_studio_protocol::prelude as protocol;
 mod resource_migration;
 pub mod resource_store;
 mod studio;
@@ -72,7 +72,7 @@ pub use config::{
 pub(crate) use config::{ModelCatalogRuntimeSnapshot, WebSearchLocation};
 pub use error_mapping::{studio_error_from_anyhow, studio_error_from_anyhow_ref};
 pub use host_mcp_assets::HostMcpSource;
-pub use protocol::*;
+pub use pl_studio_protocol::prelude::*;
 
 pub use resource_store::{ResourceReference, ResourceWindow};
 pub use studio::LocationPreviewSnapshot;
@@ -135,25 +135,6 @@ pub use pl_model::model::{
     ModelContextAdjustment, ModelContextUnavailable, ModelPricingDto, ModelType,
     ModelTypeExclusion, OveragePolicy, UsageReport,
 };
-/// A historic SQLite/JSONL amount, never used as a current billing dimension.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-pub struct LegacyCostAmount {
-    pub currency: String,
-    #[serde(deserialize_with = "legacy_finite_number")]
-    pub amount: f64,
-}
-
-pub(crate) fn legacy_finite_number<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<f64, D::Error> {
-    use serde::Deserialize;
-    // A tagged legacy enum buffers arbitrary-precision JSON numbers.
-    // Number understands that representation; direct f64 deserialization does not.
-    serde_json::Number::deserialize(deserializer)?
-        .as_f64()
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| serde::de::Error::custom("legacy number must be finite"))
-}
 pub use pl_model::runtime::{ModelRecoveryStopReason, PromptPrefixChangedReason};
 pub use pl_model_auth::chatgpt::ChatGptAccountInfo;
 #[cfg(test)]
@@ -190,7 +171,7 @@ pub mod timeline;
 pub mod workflow_tool;
 
 pub mod mode;
-mod thread_mode_id;
+pub(crate) use pl_studio_protocol::thread_mode_id;
 
 mod tool_review;
 

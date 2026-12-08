@@ -202,6 +202,7 @@ fn workspace_search_pages_global_pins_and_current_projects_without_projecting_ro
 }
 
 #[test]
+#[ignore = "scale test; run via rust-scale-checks"]
 fn fixed_pin_queries_and_seek_materialize_only_the_requested_window_at_scale() {
     let rows = (0..10_000)
         .map(|n| row(&format!("row-{n:05}"), "p1", n))
@@ -402,6 +403,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ComparisonWork {
 }
 
 #[tokio::test]
+#[ignore = "scale test; run via rust-scale-checks"]
 async fn hot_runtime_patch_compares_one_member_at_scale_and_deduplicates_publication() -> Result<()>
 {
     use tracing_subscriber::prelude::*;

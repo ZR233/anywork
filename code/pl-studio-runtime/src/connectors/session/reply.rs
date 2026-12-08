@@ -4,12 +4,7 @@ use anyhow::Result;
 use std::{collections::BTreeMap, future::Future, time::Duration};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) trait ReplyStream {
-    fn update_preview(&mut self, text: &str) -> impl Future<Output = Result<()>> + Send;
-    fn reset_preview(&mut self) -> impl Future<Output = Result<()>> + Send;
-    fn finish(&mut self, text: &str) -> impl Future<Output = Result<()>> + Send;
-    fn fail(&mut self) -> impl Future<Output = Result<()>> + Send;
-}
+pub(crate) use pl_studio_connectors::port::ReplyStream;
 
 pub(crate) async fn observe_turn<T>(
     turn: impl Future<Output = Result<T>>,

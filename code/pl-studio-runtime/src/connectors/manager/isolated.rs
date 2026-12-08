@@ -5,14 +5,11 @@ use pl_tool::workspace::{AgentWorkspace, SessionFiles, ToolWorkspace};
 use std::sync::{Arc, atomic::Ordering};
 use tokio_util::sync::CancellationToken;
 
-use super::{ConnectorManager, owner::ManagedBot};
+use super::{ConnectorManager, feishu_turn::FeishuConversation, owner::ManagedBot};
 use crate::{
     agent_host::{configured_model, session::ComposedAgentSession},
     connectors::{
-        platforms::feishu::{
-            protocol::error::{FeishuError, FeishuErrorKind},
-            turn::FeishuConversation,
-        },
+        platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind},
         port::PlatformConversation,
         session::{
             LaneSession, ResidentSession,

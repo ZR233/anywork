@@ -7,7 +7,6 @@
 
 mod db;
 pub mod event;
-pub(crate) mod import;
 mod reader;
 mod schema;
 mod store;

@@ -24,6 +24,22 @@ impl AcpProvider {
     }
 }
 
+impl From<AcpProvider> for crate::AcpProvider {
+    fn from(provider: AcpProvider) -> Self {
+        match provider {
+            AcpProvider::Antigravity => Self::Antigravity,
+        }
+    }
+}
+
+impl From<crate::AcpProvider> for AcpProvider {
+    fn from(provider: crate::AcpProvider) -> Self {
+        match provider {
+            crate::AcpProvider::Antigravity => Self::Antigravity,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum AcpLaunch {
     Command { command: String, args: Vec<String> },

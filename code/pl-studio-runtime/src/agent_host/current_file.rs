@@ -32,6 +32,7 @@ type BlockingCurrentWrite = Arc<dyn Fn(&std::path::Path, &[u8]) -> io::Result<()
 pub(super) type VerifiedResources = HashSet<(String, u64)>;
 
 /// Explicit history-upgrade read boundary. Verify the decoded Current and preserve its exact bytes.
+#[cfg(test)]
 pub(crate) async fn read_for_upgrade(
     directory: impl Into<PathBuf>,
     thread_id: &str,
@@ -106,21 +107,6 @@ fn decode_current(
         tool_result_upgrade::upgrade_pending_tool_messages(&mut current.state)?;
     }
     Ok(current)
-}
-
-pub(crate) async fn verify_for_upgrade(
-    directory: impl Into<PathBuf>,
-    thread_id: &str,
-    current: &ThreadCurrent,
-) -> Result<()> {
-    let file = CurrentFile::new(directory.into(), thread_id.to_owned());
-    file.validate(current, None)?;
-    file.verify_resources(
-        current,
-        &mut VerifiedResources::new(),
-        CancellationToken::new(),
-    )
-    .await
 }
 
 #[derive(Clone)]
