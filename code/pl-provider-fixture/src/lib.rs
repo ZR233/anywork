@@ -1230,6 +1230,12 @@ pub enum RequestMatch {
         marker: String,
         step: usize,
     },
+    /// Matches an incoming child report by exact runtime child and Turn identities.
+    AgentReportIdentity {
+        child_id: String,
+        turn_id: String,
+        step: usize,
+    },
     /// Matches actual output from one exact tool call. A Program must have a
     /// successful completion associated with the call's accepted receipt.
     ToolOutput {
@@ -1496,6 +1502,25 @@ impl Step {
             protocol,
             request: RequestMatch::AgentReport {
                 marker: marker.into(),
+                step,
+            },
+            reply,
+            optional: false,
+        }
+    }
+
+    pub fn agent_report_identity(
+        protocol: Protocol,
+        child_id: impl Into<String>,
+        turn_id: impl Into<String>,
+        step: usize,
+        reply: Reply,
+    ) -> Self {
+        Self {
+            protocol,
+            request: RequestMatch::AgentReportIdentity {
+                child_id: child_id.into(),
+                turn_id: turn_id.into(),
                 step,
             },
             reply,
@@ -4853,6 +4878,11 @@ fn match_step(
                     RequestMatch::AgentReport { marker, step } => {
                         *step == index && agent_report_contains(body, marker)
                     }
+                    RequestMatch::AgentReportIdentity {
+                        child_id,
+                        turn_id,
+                        step,
+                    } => *step == index && agent_report_identity(body, child_id, turn_id),
                     RequestMatch::ToolOutput {
                         call_id,
                         marker,
@@ -5030,6 +5060,12 @@ fn reject_diagnostic(
         Some(RequestMatch::Compaction { marker, .. }) => ("compaction", Some(marker.clone())),
         Some(RequestMatch::Delivery { marker, .. }) => ("delivery", Some(marker.clone())),
         Some(RequestMatch::AgentReport { marker, .. }) => ("agent_report", Some(marker.clone())),
+        Some(RequestMatch::AgentReportIdentity {
+            child_id, turn_id, ..
+        }) => (
+            "agent_report_identity",
+            Some(format!("{child_id}:{turn_id}")),
+        ),
         Some(RequestMatch::ToolOutput {
             call_id, marker, ..
         }) => ("tool_output", Some(format!("{call_id}:{marker}"))),
@@ -5082,6 +5118,9 @@ fn reject_diagnostic(
             actual.is_some_and(|value| value.contains(marker.as_str()))
         }
         Some(RequestMatch::AgentReport { marker, .. }) => agent_report_contains(body, marker),
+        Some(RequestMatch::AgentReportIdentity {
+            child_id, turn_id, ..
+        }) => agent_report_identity(body, child_id, turn_id),
         Some(RequestMatch::ToolOutput {
             call_id, marker, ..
         }) => tool_output_contains(&context, call_id, marker),
@@ -5531,6 +5570,25 @@ fn runtime_event_header(item: &Value) -> Option<&str> {
 fn runtime_event_name(item: &Value) -> Option<String> {
     let event: Value = serde_json::from_str(runtime_event_header(item)?).ok()?;
     event["event"].as_str().map(str::to_owned)
+}
+
+/// Whether the request carries a child report with exact runtime identities in its header.
+fn agent_report_identity(body: &Value, child_id: &str, turn_id: &str) -> bool {
+    prompt(body)
+        .and_then(|text| text.lines().next())
+        .and_then(|header| header.strip_prefix("[child_report] "))
+        .is_some_and(|fields| {
+            let mut observed_child = None;
+            let mut observed_turn = None;
+            for field in fields.split_whitespace() {
+                if let Some(value) = field.strip_prefix("childId=") {
+                    observed_child = Some(value);
+                } else if let Some(value) = field.strip_prefix("turnId=") {
+                    observed_turn = Some(value);
+                }
+            }
+            observed_child == Some(child_id) && observed_turn == Some(turn_id)
+        })
 }
 
 /// Whether the request carries a formatted child-agent terminal report (`[child_report]` / `[review_report]`) for `marker`.

@@ -1022,7 +1022,7 @@ mod tests {
                     assert!(matches!(program.outcome, ToolOutcome::Succeeded));
                     assert_eq!(
                         program.output.data().context("review result")?["output"],
-                        "Reviewed the original diff"
+                        "Turn report submitted."
                     );
                 }
             }
