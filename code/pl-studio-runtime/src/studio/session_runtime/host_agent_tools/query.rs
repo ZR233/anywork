@@ -115,6 +115,44 @@ impl QueryTool {
     }
 }
 impl SessionRuntime {
+    pub(crate) fn evaluate_agent_tool(
+        &self,
+        host: Arc<crate::studio::session_runtime::agents::StudioAgentHost>,
+    ) -> Result<Registration, ThreadAssemblyError> {
+        if self.0.state().agent_services.is_none() {
+            return Err(ThreadAssemblyError::Resource {
+                operation: "prepare Agent query catalog",
+                source: Box::new(std::io::Error::other(
+                    "Agent Profile service is not configured",
+                )),
+            });
+        }
+        let description = const {
+            pl_agent_tool::checked_tool_description(
+                "Record a final evaluation for a direct child after accepting its completed work.\nUse close_agent to record the final evaluation and close in one call. Use this tool if you need to record an evaluation while retaining the child. Pass target with the evaluation object from the latest committed report after all follow-up work has finished.",
+            )
+        };
+        let mut definition = ToolDefinition::json(
+            "evaluate_agent",
+            description,
+            pl_agent_tool::typed::input_schema_for::<crate::EvaluateAgentRequest>(),
+        )?;
+        definition = definition.with_output_schema(pl_agent_tool::typed::output_schema_for::<
+            crate::EvaluateAgentReceipt,
+        >())?;
+        let prepared =
+            prepare_registration("evaluate_agent", &definition, ToolCallPolicy::DirectOnly)?;
+        Ok(prepared
+            .attach(ToolHandle::new(QueryTool {
+                definition,
+                host,
+                kind: Kind::Evaluate,
+            }))
+            .with_presentation_contract(any_agent::model::ToolPresentationContract::new(
+                "builtin.evaluate_agent@1",
+            )))
+    }
+
     pub(crate) fn agent_query_tools(
         &self,
         host: Arc<crate::studio::session_runtime::agents::StudioAgentHost>,
@@ -128,7 +166,7 @@ impl SessionRuntime {
                 )),
             });
         }
-        let mut definitions = vec![(
+        let definitions = vec![(
             "read_agent_session",
             const {
                 pl_agent_tool::checked_tool_description(
@@ -138,31 +176,17 @@ impl SessionRuntime {
             Kind::Session,
             pl_agent_tool::typed::input_schema_for::<SessionInput>(),
         )];
-        if has_native_child && host.identity.parent_agent_id.is_none() {
-            definitions.push((
-                "evaluate_agent",
-                const { pl_agent_tool::checked_tool_description("Record a final evaluation for a direct child after accepting its completed work.\nUse close_agent to record the final evaluation and close in one call. Use this tool if you need to record an evaluation while retaining the child. Pass target with the evaluation object from the latest committed report after all follow-up work has finished.") },
-                Kind::Evaluate,
-                pl_agent_tool::typed::input_schema_for::<crate::EvaluateAgentRequest>(),
-            ));
-        }
+        let include_evaluation = has_native_child && host.identity.parent_agent_id.is_none();
         definitions
             .into_iter()
             .map(|(name, description, kind, schema)| {
-                let mut definition = ToolDefinition::json(name, description, schema)?;
-                if matches!(kind, Kind::Evaluate) {
-                    definition =
-                        definition
-                            .with_output_schema(pl_agent_tool::typed::output_schema_for::<
-                                crate::EvaluateAgentReceipt,
-                            >())?;
-                }
+                let definition = ToolDefinition::json(name, description, schema)?;
                 let prepared = prepare_registration(name, &definition, ToolCallPolicy::DirectOnly)?;
                 let contract = match &kind {
                     Kind::Session => "builtin.read_agent_session@1",
                     Kind::Evaluate => "builtin.evaluate_agent@1",
                 };
-                Ok(prepared
+                let registration = prepared
                     .attach(ToolHandle::new(QueryTool {
                         definition,
                         host: host.clone(),
@@ -170,9 +194,16 @@ impl SessionRuntime {
                     }))
                     .with_presentation_contract(any_agent::model::ToolPresentationContract::new(
                         contract,
-                    )))
+                    ));
+                Ok(registration)
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|mut registrations| {
+                if include_evaluation {
+                    registrations.push(self.evaluate_agent_tool(host)?);
+                }
+                Ok(registrations)
+            })
     }
 }
 

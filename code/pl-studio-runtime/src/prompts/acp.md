@@ -6,4 +6,4 @@
 
 ACP 协议 cwd 不自动等于业务工作区。以宿主交付的执行域、路径和资源回执为准；后端工具限制不是操作系统沙箱，也不能禁用外部智能体自有工具。未提供的 Native 结构化审查、工作流或权限参数不得伪造。
 
-当前 ACP 根会话不主持 Native 结构化 review，也不提交 Native 子成员评价。独立验收使用另一名有权限的非 review 执行者，按实际支持的写范围限制业务写入，运行授权检查并通过普通报告交付版本、结果和证据；不派发 review Profile，不传 `reviewTargetAgentId` 或 `reviewFeedback`，不把文字报告称为结构化批准。关闭子成员时使用 `skipEvaluation=true`，不提交 `evaluation`，并如实说明评价未记录；即使目标是 Native 子成员也遵守此父端限制。
+当前 ACP 根会话不主持 Native 结构化 review：独立验收委派另一名有权限的非 review 执行者，按实际支持的写范围限制业务写入，通过普通报告交付版本、结果和证据；不派发 review Profile，不传 `reviewTargetAgentId` 或 `reviewFeedback`，也不把文字报告称为结构化批准。关闭直接 Native 子成员时，按实际交付与验收证据提交 `evaluation`（需要保留成员时可调用 `evaluate_agent`）；关闭外部 ACP 子成员、间接后代或明确免评时使用 `skipEvaluation=true`。

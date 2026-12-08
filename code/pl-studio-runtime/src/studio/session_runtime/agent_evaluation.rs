@@ -4,7 +4,7 @@ use crate::{AgentEvaluation, EvaluateAgentReceipt, EvaluateAgentRequest};
 use any_agent::{
     context::AgentMessageKind,
     thread::{
-        ThreadLifecycle, ThreadSnapshot, ToolDelivery, ToolDeliveryTarget, TurnState,
+        ThreadSnapshot, ToolDelivery, ToolDeliveryTarget, TurnState,
         inbox::InboxRecord,
         input::{InputExecution, InputState},
         interactions::InteractionState,
@@ -31,11 +31,19 @@ impl StudioSessionOwner {
     ) -> Result<EvaluateAgentReceipt> {
         let _operation = owner.agent_operation(&request.target).await;
         let record = self.record(&request.target).await?;
+        // This check only needs the directory lifecycle field. Do not convert the caller's
+        // directory row to the Native execution-domain Thread: ACP roots have no such owner.
+        let parent_archived = self
+            .store
+            .directory_member(caller)?
+            .context("evaluation caller has no directory row")?
+            .session
+            .archived;
         ensure!(
             self.direct_child(caller, &request.target)?,
             "evaluate_agent target must be the caller's direct child"
         );
-        let thread = {
+        let (thread, acp_parent) = {
             let state = owner.0.state();
             ensure!(!state.close.closing, "agent coordinator is closing");
             let parent = state
@@ -44,12 +52,20 @@ impl StudioSessionOwner {
                 .get(caller)
                 .context("evaluation caller is not active")?;
             ensure!(
-                parent.native()?.ready
-                    && !state.close.sealed_agents.contains_key(caller)
+                !state.close.sealed_agents.contains_key(caller)
                     && parent.identity.parent_agent_id.is_none()
-                    && parent.native()?.thread.snapshot().lifecycle == ThreadLifecycle::Open,
+                    && !parent_archived
+                    && crate::thread_assembler::SessionRuntime::member_runtime_is_open(
+                        &parent.runtime
+                    ),
                 "only an active parent root may evaluate its direct child"
             );
+            let acp_parent = match &parent.runtime {
+                crate::session::AgentRuntime::Acp(acp) => {
+                    Some((acp.session()?.clone(), acp.cancellation.clone()))
+                }
+                crate::session::AgentRuntime::Native(_) => None,
+            };
             ensure!(
                 state.close.sealed_agents.contains_key(&request.target)
                     == (admission == EvaluationAdmission::Closing)
@@ -61,10 +77,18 @@ impl StudioSessionOwner {
                 .entries
                 .get(&request.target)
                 .context("evaluation target has no current owner")?
-                .native()?;
+                .native()
+                .context("evaluation target is not a Native child")?;
             ensure!(target.ready, "evaluation target is not ready");
-            target.thread.clone()
+            (target.thread.clone(), acp_parent)
         };
+        if let Some((session, cancellation)) = acp_parent {
+            let snapshot = session.snapshot().await?;
+            ensure!(
+                snapshot.ready && !snapshot.closing && !cancellation.is_cancelled(),
+                "only a ready, open ACP root may evaluate its direct child"
+            );
+        }
         let snapshot = thread.snapshot();
         validate_idle(&snapshot)?;
         ensure!(

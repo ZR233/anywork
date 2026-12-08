@@ -763,18 +763,22 @@ impl SessionRuntime {
                 .members
                 .entries
                 .get(id)
-                .is_some_and(|entry| match &entry.runtime {
-                    crate::session::AgentRuntime::Native(native) => {
-                        native.ready && native.thread.snapshot().lifecycle == ThreadLifecycle::Open
-                    }
-                    crate::session::AgentRuntime::Acp(acp) => {
-                        !acp.cancellation.is_cancelled() && acp.session().is_ok()
-                    }
-                })
+                .is_some_and(|entry| Self::member_runtime_is_open(&entry.runtime))
         {
             return Err(ThreadAssemblyError::Closed);
         }
         Ok(())
+    }
+
+    pub(crate) fn member_runtime_is_open(runtime: &crate::session::AgentRuntime) -> bool {
+        match runtime {
+            crate::session::AgentRuntime::Native(native) => {
+                native.ready && native.thread.snapshot().lifecycle == ThreadLifecycle::Open
+            }
+            crate::session::AgentRuntime::Acp(acp) => {
+                !acp.cancellation.is_cancelled() && acp.session().is_ok()
+            }
+        }
     }
     /// Installs the product factory before publishing any Thread that can create descendants.
     ///

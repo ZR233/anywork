@@ -310,19 +310,40 @@ fn matches_host_mcp_tool_call(
 /// another Thread's catalog or another member's MCP owner.
 pub(super) async fn program_catalog(
     host: std::sync::Arc<crate::thread_assembler::StudioAgentHost>,
-    has_children: bool,
     workspace: Option<&std::sync::Arc<super::acp_workspace_tools::WorkspaceTools>>,
 ) -> Result<Vec<any_agent::tool::opaque::Registration>> {
     let mut registrations = match workspace {
         Some(workspace) => workspace.registrations().await?,
         None => vec![pl_tool::lua::LuaTool::new().registration()?],
     };
+    let (has_children, has_native_child) = host
+        .owner()?
+        .child_tool_targets(host.identity.thread_id.as_str());
     let mut agents = crate::thread_assembler::host_agent_tools::NativeAgentTools(Vec::new());
-    crate::thread_assembler::host_agent_tools::register(host, has_children, true, &mut agents)?;
+    crate::thread_assembler::host_agent_tools::register(
+        host.clone(),
+        has_children,
+        true,
+        &mut agents,
+    )?;
     registrations.extend(agents.0.into_iter().map(|registration| {
         registration
             .with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false })
     }));
+    let is_root = host.identity.parent_agent_id.is_none();
+    let allow_spawn = host.spawn_enabled()?;
+    let has_native_profile = host
+        .spawn_profiles()
+        .iter()
+        .any(|profile| profile.backend == crate::AgentBackendKind::Native);
+    if is_root && (has_native_child || (allow_spawn && has_native_profile)) {
+        registrations.push(
+            host.owner()?
+                .evaluate_agent_tool(host.clone())
+                .map_err(anyhow::Error::from)?
+                .with_exposure(any_agent::tool::opaque::ToolExposure::Program { parallel: false }),
+        );
+    }
     registrations.push(crate::agent_host::tools::discovery()?);
     Ok(registrations)
 }
@@ -433,10 +454,6 @@ impl HostMcp {
         Arc::get_mut(&mut self.interactions)
             .context("Host MCP interactions already published")?
             .workflow = workflow_plan.clone();
-        let (has_children, _) = self
-            .host
-            .owner()?
-            .child_tool_targets(self.host.identity.thread_id.as_str());
         let program_owner = any_agent::thread::AgentHost::start_external(
             self.host.identity.thread_id.as_str().to_owned(),
         )?;
@@ -474,8 +491,7 @@ impl HostMcp {
             .as_deref()
             .and_then(super::acp_workspace_tools::WorkspaceTools::mcp_catalog)
             .map(|(catalog, _)| catalog);
-        let registrations =
-            program_catalog(self.host.clone(), has_children, workspace.as_ref()).await?;
+        let registrations = program_catalog(self.host.clone(), workspace.as_ref()).await?;
         program_owner.register_tools(registrations).await?;
         program::attach(tools, program_owner.clone(), resources)?;
         if let (Some(workspace), Some(catalog)) = (workspace.as_ref(), mcp_catalog) {
@@ -489,7 +505,6 @@ impl HostMcp {
                     workspace.clone(),
                     catalog,
                     self.host.clone(),
-                    has_children,
                     program_owner.clone(),
                     self.domain_closed.clone(),
                 )
