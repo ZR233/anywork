@@ -33,14 +33,20 @@ struct ChildEvidence {
 }
 
 impl ChildEvidence {
-    fn new(child: &Spawn, report: &Report, receipt: &EvaluationReceipt) -> Result<Self> {
+    fn new(
+        flow: &Flow<'_>,
+        label: &str,
+        child: &Spawn,
+        report: &Report,
+        receipt: &EvaluationReceipt,
+    ) -> Progress<Self> {
         require(
             child.agent_id == report.child_id
                 && receipt.target == child.agent_id
                 && receipt.evaluation.agent_id == child.agent_id
                 && receipt.evaluation.profile_id == child.profile_id
                 && receipt.evaluation.model == child.model
-                && receipt.evaluation.turn_id == report.turn.turn_id,
+                && receipt.evaluation.turn_id == report.turn_id,
             "recovery evidence did not bind the real frozen child and completed Turn",
         )?;
         report.completed()?;
@@ -51,6 +57,7 @@ impl ChildEvidence {
                 .context("recovery reviewer lacks typed conclusion")?
                 .require_legacy(APPROVED, report)?;
         }
+        let fact = flow.parent_report_fact(label, &child.agent_id, &report.turn_id)?;
         Ok(Self {
             agent_id: child.agent_id.clone(),
             profile_id: child.profile_id.clone(),
@@ -59,8 +66,8 @@ impl ChildEvidence {
                 .message_sequence
                 .filter(|sequence| *sequence > 0)
                 .context("recovery spawn has no accepted delivery sequence")?,
-            turn_id: report.turn.turn_id.clone(),
-            commit_sequence: report.commit_sequence,
+            turn_id: report.turn_id.clone(),
+            commit_sequence: fact.commit_sequence,
             evaluation: receipt.evaluation.clone(),
         })
     }
@@ -93,7 +100,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     let delivery = flow.report("recovery-initial", &executor, INITIAL, 0)?;
     let review_message = format!(
         "[[delegation:child:recovery-review-initial]]\nIndependently accept the complete synthetic initial task for executor {}. Approved scope: deliver one isolated synthetic result, without external data changes. Executor Turn {} delivered: {}. Review that evidence before either final task evaluation.",
-        executor.agent_id, delivery.turn.turn_id, delivery.message,
+        executor.agent_id, delivery.turn_id, delivery.message,
     );
     let reviewer = flow.spawn(
         "recovery-reviewer-initial",
@@ -168,8 +175,8 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     );
     decision.receipt = Some(json!({
         "rootAgentId":root,
-        "executor":ChildEvidence::new(&executor, &delivery, &first)?,
-        "reviewer":ChildEvidence::new(&reviewer, &review, &reviewed)?,
+        "executor":ChildEvidence::new(flow, "recovery-exec-fact", &executor, &delivery, &first)?,
+        "reviewer":ChildEvidence::new(flow, "recovery-rev-fact", &reviewer, &review, &reviewed)?,
         "reviewerClose":closed,
     }));
     Ok(decision)
@@ -239,7 +246,7 @@ fn resumed(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
         child: &old_reviewer,
         close: &old_close,
         root,
-        turn_id: &review.turn.turn_id,
+        turn_id: &review.turn_id,
         marker: "[[delegation:child:recovery-closed-probe]]",
     })?;
     require(
@@ -270,9 +277,9 @@ fn resumed(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
     let review_message = format!(
         "[[delegation:child:recovery-review-resumed]]\nFresh-context independent acceptance for executor {}. Approved scope: original synthetic delivery plus one new small post-restart revision, with no external data changes or route change. Original Turn {} delivered: {}. New Turn {} delivered: {}. The first reviewer is explicitly closed; independently review this evidence, do not reuse its context or conclusion.",
         executor.agent_id,
-        delivery.turn.turn_id,
+        delivery.turn_id,
         delivery.message,
-        repaired.turn.turn_id,
+        repaired.turn_id,
         repaired.message,
     );
     let reviewer = flow.spawn(
@@ -367,9 +374,9 @@ fn resumed(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
     let mut decision = Decision::answer("recovery_complete", "delegation recovery complete");
     decision.receipt = Some(json!({
         "rootAgentId":root,
-        "executor":ChildEvidence::new(&executor, &repaired, &updated)?,
-        "initialReviewer":ChildEvidence::new(&old_reviewer, &review, &old_review)?,
-        "reviewer":ChildEvidence::new(&reviewer, &approval, &reviewed)?,
+        "executor":ChildEvidence::new(flow, "recovery-repaired-fact", &executor, &repaired, &updated)?,
+        "initialReviewer":ChildEvidence::new(flow, "recovery-oldrev-fact", &old_reviewer, &review, &old_review)?,
+        "reviewer":ChildEvidence::new(flow, "recovery-resumedrev-fact", &reviewer, &approval, &reviewed)?,
         "continuation":input.receipt,
         "closedSend":closed_send,
         "closeReceipts":[old_close, reviewer_close, executor_close],
@@ -424,7 +431,7 @@ fn check_directory(
             LatestTurnCheck {
                 row,
                 child: entry.child,
-                turn_id: &entry.report.turn.turn_id,
+                turn_id: &entry.report.turn_id,
                 history: TurnHistory::WhenMissing,
             },
         )?;
@@ -494,16 +501,22 @@ fn original<T: DeserializeOwned>(flow: &Flow<'_>, label: &str, tool: &str) -> Pr
     )
 }
 
-fn saved_report(flow: &Flow<'_>, child: &Spawn, receipt: &EvaluationReceipt) -> Result<Report> {
+fn saved_report(flow: &Flow<'_>, child: &Spawn, receipt: &EvaluationReceipt) -> Progress<Report> {
     let report = flow
         .request
         .reports()?
         .into_iter()
         .find(|report| {
-            report.child_id == child.agent_id && report.turn.turn_id == receipt.evaluation.turn_id
+            report.child_id == child.agent_id && report.turn_id == receipt.evaluation.turn_id
         })
         .context("reopened recovery lost original child report")?;
-    let _ = ChildEvidence::new(child, &report, receipt)?;
+    let _ = ChildEvidence::new(
+        flow,
+        &format!("recovery-saved-fact-{}", child.agent_id),
+        child,
+        &report,
+        receipt,
+    )?;
     Ok(report)
 }
 

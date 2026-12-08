@@ -5533,12 +5533,10 @@ fn runtime_event_name(item: &Value) -> Option<String> {
     event["event"].as_str().map(str::to_owned)
 }
 
-/// Whether the request carries a serialized child-agent terminal report (`TurnReport`) for `marker`.
+/// Whether the request carries a formatted child-agent terminal report (`[child_report]` / `[review_report]`) for `marker`.
 fn agent_report_contains(body: &Value, marker: &str) -> bool {
     prompt(body).is_some_and(|text| {
-        serde_json::from_str::<Value>(text)
-            .ok()
-            .is_some_and(|report| report.get("childId").is_some())
+        (text.starts_with("[child_report] ") || text.starts_with("[review_report] "))
             && text.contains(marker)
     })
 }
@@ -5763,11 +5761,8 @@ fn current_program_delivery(body: &Value, delivery: &Value) -> bool {
                 }
                 user_text(item).is_some_and(|text| {
                     text.starts_with("[当前宿主事实：")
-                        || serde_json::from_str::<Value>(text).is_ok_and(|report| {
-                            report["childId"].is_string()
-                                && report["commitSequence"].is_u64()
-                                && report["turn"].is_object()
-                        })
+                        || text.starts_with("[child_report] ")
+                        || text.starts_with("[review_report] ")
                 })
             })
             .any(|item| std::ptr::eq(item, delivery))
@@ -6738,19 +6733,15 @@ mod agent_report_tests {
             .unwrap();
         assert_eq!(plain.status(), reqwest::StatusCode::BAD_REQUEST);
 
-        let report_json = json!({
-            "childId": "child-1",
-            "status": "completed",
-            "message": "child finished"
-        })
-        .to_string();
+        let report_context =
+            "[child_report] childId=child-1 turnId=turn-1 status=completed\n\nchild finished";
         let compaction = client
             .post(&url)
             .json(&json!({
                 "model": "fixture-model",
                 "stream": true,
                 "input": [
-                    {"role": "user", "content": report_json},
+                    {"role": "user", "content": report_context},
                     {"role": "user", "content": "你负责将当前对话压缩为可交接给下一轮模型的上下文摘要。"}
                 ]
             }))
@@ -6765,7 +6756,7 @@ mod agent_report_tests {
                 "model": "fixture-model",
                 "stream": true,
                 "input": [
-                    {"role": "user", "content": report_json},
+                    {"role": "user", "content": report_context},
                     {"role": "user", "content": "[当前宿主事实：workspace=/tmp]"}
                 ]
             }))

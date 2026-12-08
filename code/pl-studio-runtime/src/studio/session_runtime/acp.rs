@@ -329,23 +329,44 @@ impl SessionRuntime {
             Box::pin(async move {
                 let owner = SessionRuntime(registry.upgrade().ok_or(ThreadAssemblyError::Closed)?);
                 let services = owner.0.state().agent_services.clone().ok_or(ThreadAssemblyError::Closed)?;
+                let status_text = match &completed.result {
+                    Ok(response) => serde_json::to_value(response.stop_reason)
+                        .ok()
+                        .and_then(|value| value.as_str().map(str::to_owned))
+                        .unwrap_or_else(|| format!("{:?}", response.stop_reason)),
+                    Err(_) => "error".to_owned(),
+                };
                 let result = match &completed.result {
                     Ok(response) => serde_json::to_value(response)?,
                     Err(error) => serde_json::json!({"error": error}),
                 };
-                let text = serde_json::to_string(&serde_json::json!({
+                let payload_text = serde_json::to_string(&serde_json::json!({
                     "agentId": child.agent_id, "backend": "acp", "generation": generation,
                     "run": {"instance": completed.run.instance, "sequence": completed.run.sequence},
                     "completionSequence": completed.completion_sequence,
                     "result": result, "summary": completed.summary, "truncated": completed.truncated,
                 }))?;
+                let truncated_suffix = if completed.truncated {
+                    " truncated=true"
+                } else {
+                    ""
+                };
+                let body = match &completed.result {
+                    Ok(_) => completed.summary.clone(),
+                    Err(error) if completed.summary.trim().is_empty() => error.to_string(),
+                    Err(error) => format!("error: {error}\n\n{}", completed.summary),
+                };
+                let context_text = format!(
+                    "[child_report] childId={} backend=acp status={}{}\n\n{}",
+                    child.agent_id, status_text, truncated_suffix, body
+                );
                 let message = any_agent::thread::inbox::ThreadMessage {
                     kind: any_agent::context::AgentMessageKind::Report,
                     id: format!("studio.acp.{}:{}:{generation}:{}", child.agent_id.as_str().len(),
                         child.agent_id, completed.completion_sequence),
                     source_id: format!("agent:{}", child.thread_id),
-                    payload: any_agent::context::OpaquePayload::text(text.clone()),
-                    context: vec![any_agent::context::ContextContent::Text { text: text.into() }],
+                    payload: any_agent::context::OpaquePayload::text(payload_text),
+                    context: vec![any_agent::context::ContextContent::Text { text: context_text.into() }],
                 };
                 if native {
                     let wake = owner.should_wake_parent_for_child(

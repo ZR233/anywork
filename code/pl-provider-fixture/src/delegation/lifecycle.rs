@@ -85,9 +85,9 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     let repair_review_message = format!(
         "[[delegation:child:review-pass]]\nFresh-context independent acceptance for executor {}. Approved scope: synthetic initial delivery, the reported finding, and its repair; no external data changes. Initial review Turn {} reported: {}. Repaired executor Turn {} delivered: {}. Verify the repair against that scope, not the previous reviewer's conclusion.",
         executor.agent_id,
-        changes.turn.turn_id,
+        changes.turn_id,
         changes.message,
-        repaired.turn.turn_id,
+        repaired.turn_id,
         repaired.message,
     );
     let repair_reviewer = flow.spawn(
@@ -106,8 +106,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     require(
         repair_reviewer.agent_id != initial_reviewer.agent_id
             && repair_reviewer.agent_id != executor.agent_id
-            && (&approved.child_id, &approved.turn.turn_id)
-                != (&changes.child_id, &changes.turn.turn_id),
+            && (&approved.child_id, &approved.turn_id) != (&changes.child_id, &changes.turn_id),
         "repair acceptance did not use a fresh reviewer child and scoped Turn identity",
     )?;
     // The first evaluation is deliberately after delivery, review, repair and
@@ -192,7 +191,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     )?;
     let late_review_message = format!(
         "[[delegation:child:review-pass]]\nFresh-context independent acceptance for executor {}. Approved scope: the same repaired synthetic delivery plus a genuinely new post-delivery requirement for one additional revision, without changing model or external data. Earlier accepted executor Turn {} delivered: {}. Latest executor Turn {} delivered: {}. Independently verify the added scope before the executor's final evaluation is updated; do not reuse earlier reviewers' contexts or authority.",
-        executor.agent_id, repaired.turn.turn_id, repaired.message, late.turn.turn_id, late.message,
+        executor.agent_id, repaired.turn_id, repaired.message, late.turn_id, late.message,
     );
     let late_reviewer = flow.spawn(
         "reviewer-late",
@@ -212,8 +211,8 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
             .iter()
             .all(|child| child.agent_id != late_reviewer.agent_id)
             && [&changes, &approved].iter().all(|report| {
-                (&report.child_id, &report.turn.turn_id)
-                    != (&late_approved.child_id, &late_approved.turn.turn_id)
+                (&report.child_id, &report.turn_id)
+                    != (&late_approved.child_id, &late_approved.turn_id)
             }),
         "late acceptance did not use a third distinct reviewer child and scoped Turn identity",
     )?;
@@ -280,6 +279,21 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
         .lock()
         .map_err(|_| anyhow::anyhow!("foreign receipt lock poisoned"))? =
         Some(updated.evaluation.clone());
+    let changes_fact = flow.parent_report_fact(
+        "lifecycle-changes-fact",
+        &initial_reviewer.agent_id,
+        &changes.turn_id,
+    )?;
+    let approved_fact = flow.parent_report_fact(
+        "lifecycle-approved-fact",
+        &repair_reviewer.agent_id,
+        &approved.turn_id,
+    )?;
+    let late_approved_fact = flow.parent_report_fact(
+        "lifecycle-late-approved-fact",
+        &late_reviewer.agent_id,
+        &late_approved.turn_id,
+    )?;
     let mut decision = Decision::answer(
         "lifecycle_complete",
         "delegation lifecycle complete; probe a different root with [[delegation:foreign]], then reopen this root and submit [[delegation:cold]].",
@@ -290,9 +304,9 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
         "closedBeforeReopen":[initial_reviewer.agent_id,repair_reviewer.agent_id],
         "pendingColdClose":[executor.agent_id,late_reviewer.agent_id],
         "reviewReports":[
-            {"agentId":initial_reviewer.agent_id,"turnId":changes.turn.turn_id,"commitSequence":changes.commit_sequence,"reviewTargetAgentId":executor.agent_id},
-            {"agentId":repair_reviewer.agent_id,"turnId":approved.turn.turn_id,"commitSequence":approved.commit_sequence,"reviewTargetAgentId":executor.agent_id},
-            {"agentId":late_reviewer.agent_id,"turnId":late_approved.turn.turn_id,"commitSequence":late_approved.commit_sequence,"reviewTargetAgentId":executor.agent_id},
+            {"agentId":initial_reviewer.agent_id,"turnId":changes.turn_id,"commitSequence":changes_fact.commit_sequence,"reviewTargetAgentId":executor.agent_id},
+            {"agentId":repair_reviewer.agent_id,"turnId":approved.turn_id,"commitSequence":approved_fact.commit_sequence,"reviewTargetAgentId":executor.agent_id},
+            {"agentId":late_reviewer.agent_id,"turnId":late_approved.turn_id,"commitSequence":late_approved_fact.commit_sequence,"reviewTargetAgentId":executor.agent_id},
         ],
     }));
     Ok(decision)

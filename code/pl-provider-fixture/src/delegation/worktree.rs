@@ -156,7 +156,7 @@ fn child_report(flow: &Flow<'_>, label: &str, child: &Spawn) -> Progress<(Report
         .request
         .reports()?
         .into_iter()
-        .filter(|report| report.child_id == child.agent_id && report.commit_sequence > 0)
+        .filter(|report| report.child_id == child.agent_id)
         .collect();
     require(
         matching.len() <= 1,
@@ -201,9 +201,14 @@ fn observe_child(flow: &Flow<'_>, label: &str, root: &str, child: Spawn) -> Prog
             && evaluation.evaluation.instruction_following.is_none(),
         "worktree evaluation lost actual parent or invented a quality score",
     )?;
+    let fact = flow.parent_report_fact(
+        &format!("{label}-parent-report-fact"),
+        &child.agent_id,
+        &report.turn_id,
+    )?;
     Ok(Child {
         spawn: child.into(),
-        report: TerminalReport::observed(report)?,
+        report: TerminalReport::observed(fact)?,
         git,
         evaluation: evaluation.evaluation,
         checkout_history: Vec::new(),

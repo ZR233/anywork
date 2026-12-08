@@ -173,10 +173,15 @@ pub(super) fn wait_exception(flow: &Flow<'_>, report: &Report, target: &Spawn) -
         .find(|notice| notice.payload.reviewer_id == report.child_id)
     {
         let exception = &notice.payload;
+        let fact = flow.parent_report_fact(
+            "rf-exception-fact",
+            &report.child_id,
+            &report.turn_id,
+        )?;
         require(
             exception.turn_id == report.turn_id
                 && exception.input_id == report.input_id
-                && exception.terminal_sequence == report.commit_sequence
+                && exception.terminal_sequence == fact.commit_sequence
                 && exception.target_agent_id == target.agent_id
                 && exception.observation == Observation::LiveTerminal,
             "exception is not bound to this original review terminal/target",

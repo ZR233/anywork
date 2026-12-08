@@ -31,8 +31,8 @@ fixture 仅模拟 loopback 外部供应商及响应 gate。`verdict.json` 始终
   reviewer 的命令必须观察同一实际目录，不产生新工作树或分支。
 - 工作树 reviewer 用 `tools.submit_report` 提交实际 Git JSON 作为 `message`。结构化
   `approved` 仅表示物理观察完成、材料有效，不表示业务代码已被审。summary 明确该边界，
-  reviewedVersion 取实际 HEAD、物理 assignment 路径身份及 status 的简短 hash。父先核 v3
-  compact 的真实 reviewer/turn，再通过公开 `read_agent_session detail=full` 取原 Git JSON，
+  reviewedVersion 取实际 HEAD、物理 assignment 路径身份及 status 的简短 hash。父先核
+  compact 的真实 reviewer/turn，再通过公开 `read_agent_session`（`turnId` / 分层参数）取原 Git JSON，
   继续全部 HEAD、assignment、refs 和关闭后物理断言。评价仍为 `notRated`；普通 executor
   保持完整普通交付，不恢复 reviewer 默认父全文。
 - 可变分支：只在 directory 阶段的一名已完成 child 上，经真实 exec 显式创建合成业务分支，
@@ -164,7 +164,7 @@ child 的真实 committed completed/no-pending 报告；最终评价仍核对它
 
 - 有值时必须是同一真实 report/evaluation 所绑定的 Turn 且 finished/completed；不同 Turn、
   running、failed、cancelled、interrupted 等明确失败，不改走历史来掩盖冲突。
-- 缺失时必须真实调用既有 read_agent_session：descending/full，每页50、最多4页，核对
+- 缺失时必须真实调用既有 `read_agent_session`：`descending`、启用 `includeHidden: true`，每页50、最多4页，核对
   target/直接父子 path/稳定分页水位/顺序，找到最新 typed normal completed Turn，且其
   opaque turnId 与真实 report 完全一致；没有页、越界、错误目标/状态都失败，不跳过。
 - 关闭负例保持更强的前后独立历史查询，即使列表有合法值也照样取证。所有调用共用已有
@@ -437,7 +437,7 @@ CAS 冲突/快速开关必须由 UI canonical 观察或允许的真实 settings 
   非空诊断关联 ID；供应商与 harness 消费同一判定契约。前后都真实
   list_agents，目标仍 Closed、同 parent/route、无 pending inputs/tasks、latest completed Turn
   等于原最终 Turn。Open/cold list 的 lastTurn 都可为 null，不能伪造或要求该摘要加载历史；
-  最新终态另经真实 read_agent_session（descending/full，每页50、最多4页）核对，前后各自
+  最新终态另经真实 `read_agent_session`（`descending`、`includeHidden: true`，每页50、最多4页）核对，前后各自
   从新水位读取、仅在同目标历史中找到最新正常 completed Turn 才通过，不解析 opaque item ID。
   recovery 的冷目录核对同样用该只读历史证据补足缺失的 Turn，而不激活 child。
   该目标新输入 provider 请求（含 discover）计数在实际派发前冻结基线，
@@ -603,7 +603,7 @@ Simple 只避免无关 Plan 交互；这不能证明 Task 的提示词、模型�
 4. 在父主动全文读取之前，每个实际父 provider 请求都检查上述 sentinel 没有经默认
    message/commentary/finish 参数或最后工具注入。GUI compact 截图仅是辅助；不是零泄漏
    的主证据。记录 `rf-normal-compact-complete` 后才提交 normal-full。它通过公开
-   `read_agent_session` 的真实 agent/turn、descending/full、每页50、最多4页找到精确
+   `read_agent_session` 的真实 agent/turn、`descending`（及 `eventId` 完整读取）、每页50、最多4页找到精确
    原文和 commentary；随后出现全文属于显式授权读取，不记为默认泄漏。
 5. 操作者打开已有 agent 菜单，核各实际 child 的冻结 route；再进入原 reviewer 只读历史，
    展开真实正文详情、复制后通过既有只读 clipboard 命令逐字核全文并留截图。无需也不要求
