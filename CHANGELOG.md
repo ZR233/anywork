@@ -22,6 +22,28 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.82.0](https://github.com/ZR233/anywork/compare/v6.81.0...v6.82.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **studio:** 移除 AgentSessionReadDetail/detail=full/throughSequence 与 v4 分页游标；Native/ACP 子智能体注入父模型上下文的 ThreadMessage.context 改为纯文本 [child_report]/[review_report] 格式（pl.studio.turn-report v3 规范 JSON 仍保留于 payload），read_agent_session 统一按 Schema 29 分层视图（boundary 默认 + workAfter/includeWork/includeHidden/turnId/callId/afterSeq/beforeSeq/eventId UTF-8 切片）且省略 target 时允许调用方查询自身历史。
+
+### Bug Fixes
+
+* **agent-runtime:** 以设计变化为界恢复计划确认 ([#809](https://github.com/ZR233/anywork/issues/809)) ([f093e38](https://github.com/ZR233/anywork/commit/f093e387d99222ca24cd55894f2074695b2944dc))
+* **ci:** 修复 Rust 检查与回执断言失败 ([#813](https://github.com/ZR233/anywork/issues/813)) ([041b7c8](https://github.com/ZR233/anywork/commit/041b7c8265631001b8f03a209c8fd6b6ec389e00))
+* **statistics:** 修复调用历史打开时遗漏 AGY 实测记录 ([#810](https://github.com/ZR233/anywork/issues/810)) ([1723255](https://github.com/ZR233/anywork/commit/1723255fd22da948ddca9cb94833cc52c19ef6c9))
+* **studio:** compress pasted clipboard images ([#815](https://github.com/ZR233/anywork/issues/815)) ([0cfc7e4](https://github.com/ZR233/anywork/commit/0cfc7e4faba4c0108cf3fa92f515867115edf05d))
+* **studio:** 修复唤醒注册器与子智能体派发时序导致的 turn 意外关闭 ([#816](https://github.com/ZR233/anywork/issues/816)) ([88264b5](https://github.com/ZR233/anywork/commit/88264b541de946081e60c7161b30915968a4cc1e))
+* **studio:** 恢复飞书机器人旧会话 ([#812](https://github.com/ZR233/anywork/issues/812)) ([33d4f9e](https://github.com/ZR233/anywork/commit/33d4f9e02ade7e509f5418f7464f8a5b169402f2))
+* **studio:** 重构 ACP 成员持久关闭状态机并修复断连恢复卡死 ([#817](https://github.com/ZR233/anywork/issues/817)) ([1562ab3](https://github.com/ZR233/anywork/commit/1562ab30f1259c55ef87d88f030b97036ac4ef04))
+
+
+### Refactoring
+
+* **studio:** 优化子智能体报告上下文与统一分层会话历史查询 ([#814](https://github.com/ZR233/anywork/issues/814)) ([12c325a](https://github.com/ZR233/anywork/commit/12c325a9ddfefd7ddded104807aa9ed90ca1f804))
+
 ## [6.81.0](https://github.com/ZR233/anywork/compare/v6.80.0...v6.81.0) (2026-12-07)
 
 
