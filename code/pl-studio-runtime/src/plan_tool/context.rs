@@ -52,7 +52,7 @@ pub fn plan_model_context_section(
         last_revision_feedback: snapshot.last_revision_feedback.as_deref(),
         allowed_transitions: &snapshot.allowed_transitions,
         all_states: &snapshot.all_states,
-        constraint: "This agent owns its Plan. A draft is optional and does not block authorized work. Approval applies only to the actual user-approved document and task; it survives compaction and restart but is not authorization for a new task. Never repeat a resolved decision.",
+        constraint: "This agent owns its Plan. Work following an established design needs no Plan unless requested. Internal drafts do not block authorized work; when approval is required, submit the Plan for confirmation and wait for the user's decision before dependent implementation (neither drafting nor awaitingConfirmation is approved). Approval applies to the approved document and scope, survives compaction and restart, and does not carry over to a new task or new design change.",
     })?;
     Ok(ModelContextSectionSnapshot {
         id: ContextSectionId::new(PLAN_CONTEXT_SECTION_ID)

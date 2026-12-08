@@ -216,7 +216,7 @@ impl<H> PlanTransitionTool<H> {
 
 impl<H: PlanHost> TypedTool for PlanTransitionTool<H> {
     const NAME: &'static str = PLAN_TRANSITION_TOOL;
-    const DESCRIPTION: &'static str = "Draft a plan or request approval for an overall proposal.\n\nUse targetState=drafting with Markdown content to save or update a non-blocking internal draft. Submit targetState=awaitingConfirmation with force=false only when the user explicitly requests approval or an unresolved material decision requires approval of the overall proposal. Explain why confirmation is needed, expected outcomes, key trade-offs, impacts and acceptance criteria. Do not repeat a decision already answered; use request_user_input for a necessary local question. Approved is reserved for an actual user decision. Do not use force to bypass approval. A draft or absent Plan does not block already authorized work.";
+    const DESCRIPTION: &'static str = "Draft a plan or request user approval for an overall proposal.\n\nUse targetState=drafting with Markdown content to save an internal draft. Submit targetState=awaitingConfirmation with force=false when design changes, unresolved overall trade-offs, or explicit user instructions require approval. Start content with a concise # title, cover expected outcomes, trade-offs, impacts, and acceptance criteria, and wait for the user's decision before dependent implementation. Use request_user_input for isolated local questions. Work following an established design needs no Plan unless requested, and an existing approval stays valid for the same task and scope. Keep force=false; approval always comes from the user.";
     type Args = PlanTransitionArgs;
     type Context = H::Context;
     type Output = PlanTransitionOutcome;

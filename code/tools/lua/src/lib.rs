@@ -231,7 +231,7 @@ pub fn run_code_description_for_entry(discover_tool: &str, task_tool: &str) -> S
     format!(
         r#"{SUMMARY}
 
-Call {discover_tool} and {task_tool} directly, outside the program. Copy the Lua call and argument shape returned by {discover_tool}. Submit source without Markdown fences. Use awaited results directly. Use plain Lua for tables, simple text and ordinary tool calls. Add --! args=raw only when the program reads a named raw text block.
+Call {discover_tool} and {task_tool} directly, outside the program. Copy the Lua call and argument shape returned by {discover_tool}. Submit source without Markdown fences. Use plain Lua for tables, simple text and ordinary tool calls; tools marked awaited return their results directly (Lua has no await keyword). Add --! args=raw only when the program reads a named raw text block.
 
 For a shell process, pass the PID from tools.exec to proc.wait:
 ```lua
