@@ -35,13 +35,13 @@ use crate::mode::{
 };
 use crate::workflow_tool::WorkflowStateKind;
 
-pub const PROMPT: &str = "遵循当前工作流快照中的阶段、完成条件和允许转换，通过 workflow_transition 推进；最新宿主状态在压缩或恢复后继续有效。遵循既有设计的修复和维护直接推进，涉及设计变化时进入 planning 讨论并取得计划批准，局部问题用询问用户工具。阶段只决定流程深度，工程执行与独立验收仍由主智能体委派完成。";
+pub const PROMPT: &str = "遵循当前工作流快照中的阶段、完成条件和允许转换，通过 workflow_transition 推进；最新宿主状态在压缩或恢复后继续有效。遵循既有设计的修复和维护直接推进，涉及设计变化时进入 planning 讨论并取得计划批准，局部问题用询问用户工具。阶段只决定流程深度；主智能体按任务收益选择直接执行或委派，负责工作树审查与合入，按风险决定独立验收。";
 
 const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "triage",
         title: "需求评估",
-        instructions: "核实目标、约束、已有授权、现场和是否涉及设计变化。边界尚不明确时先委派只读调查；确认遵循既有设计的明确小任务进 simple 轻量委派，涉及设计变化、需要深入探索或用户要求先看方案时进 planning。",
+        instructions: "核实目标、约束、已有授权、现场和是否涉及设计变化。边界尚不明确时按需只读调查；确认遵循既有设计的明确小任务进 simple 直接处理，涉及设计变化、需要深入探索或用户要求先看方案时进 planning。",
         completion_criteria: &[
             "已核实任务目标、范围、授权与关键约束，并明确是否涉及设计变化。",
             "已据此选择进入 simple 或 planning。",
@@ -51,7 +51,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "simple",
         title: "直接处理",
-        instructions: "轻量交付遵循既有设计的修复、维护或已授权操作，无需 Plan。工程任务委派执行者做最小检查，完成后由独立验收者验证，主智能体凭报告与证据收尾。遇到局部缺口先查证再询问用户；若发现需要调整设计或深入规划，保留现场并转入 planning。仅要求分析时只交付结论。",
+        instructions: "轻量交付遵循既有设计的修复、维护或已授权操作，无需 Plan。主智能体优先亲自执行并核验明确的简单操作，直接执行更经济时不选模、不派发；仅在有实际收益时委派，按风险安排必要验收。遇到局部缺口先查证再询问用户；若发现需要调整设计或深入规划，保留现场并转入 planning。仅要求分析时只交付结论。",
         completion_criteria: &["已完成用户要求的交付与适用验证，或因需重新规划转入 planning。"],
         kind: WorkflowStateKind::Atomic,
     },
@@ -78,7 +78,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "working",
         title: "执行实现",
-        instructions: "在授权与既定方案内委派执行者实施，开发阶段只做受影响范围的快速静态/编译检查与必要关键逻辑验证。既有设计内的常规调整直接处理；若实施中发现必须改动设计或超出授权，暂停受影响改动并退回 planning；局部问题用询问用户工具。需要同步设计文档时进入 editing_documents。",
+        instructions: "在授权与既定方案内按任务收益直接实施或委派执行者，开发阶段只做受影响范围的快速静态/编译检查与必要关键逻辑验证。既有设计内的常规调整直接处理；若实施中发现必须改动设计或超出授权，暂停受影响改动并退回 planning；局部问题用询问用户工具。需要同步设计文档时进入 editing_documents。",
         completion_criteria: &[
             "实施和局部验证已完成，改动归属及实际版本清晰；或已保留现场并进入适用返工阶段。",
         ],
@@ -87,7 +87,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "integrating",
         title: "集成验证",
-        instructions: "由明确执行者完成整合、生成和接口适配，交付稳定版本、差异与已有证据，准备整体验收。实现缺陷退回 working，文档偏差退回 editing_documents，涉及设计调整则暂停相关工作并退回 planning。",
+        instructions: "主智能体核对工作树交付的实际版本与差异并审查，问题打回原执行者；通过后在已有授权内亲自串行 Merge 精确提交，完成必要生成与接口适配，核对整合版本及证据，准备整体验收。实现缺陷退回 working，文档偏差退回 editing_documents，涉及设计调整则暂停相关工作并退回 planning。",
         completion_criteria: &[
             "整合和适用联调证据有效，具备整体验收条件；或已明确返工目标并保留证据。",
         ],
@@ -96,7 +96,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "reviewing",
         title: "复核验收",
-        instructions: "将整体稳定交付交给独立验收者，对照目标、约束和适用方案核查差异、运行相关测试，并在条件允许时实际操作取证；存在适用 Plan 时一并核对。主智能体据证据做最终判断，缺陷交执行者返修并仅复验受影响部分；发现未经批准的设计变化时暂停相关实施并退回 planning。",
+        instructions: "对照目标、约束和适用方案核查整体稳定交付、运行相关测试，并在条件允许时实际操作取证；按风险和所需能力决定是否委派独立验收者；存在适用 Plan 时一并核对。主智能体据证据做最终判断，子任务缺陷打回原执行者返修并仅复验受影响部分；发现未经批准的设计变化时暂停相关实施并退回 planning。",
         completion_criteria: &[
             "已根据当前用户目标与适用方案完成或指导逐项审查。",
             "关键验证结果、实际完成情况与资源回收真实明确。",
@@ -123,7 +123,7 @@ const TRANSITIONS: &[StaticWorkflowTransition] = &[
     edge(
         "triage",
         "simple",
-        "目标明确、遵循既有设计，无需深入规划或先看方案，可直接委派处理。",
+        "目标明确、遵循既有设计，无需深入规划或先看方案，可直接处理。",
     ),
     edge(
         "triage",
