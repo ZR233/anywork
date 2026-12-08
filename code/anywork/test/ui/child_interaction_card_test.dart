@@ -1,3 +1,7 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
+import '../../../anywork_client/test/support/studio_observation_fixture.dart';
 import '../support/test_app_lifecycle.dart';
 import '../support/chat_fixtures.dart';
 
@@ -197,7 +201,7 @@ final class _ChildCardTransport extends RecordingDemoTransport {
 
   int get readCalls => readHosts.length;
 
-  final Map<String, StreamController<ProductTopicFrame>> _childSinks = {};
+  final Map<String, StreamController<ObservationRawFrame>> _childSinks = {};
   final Map<String, int> _childRevisions = {};
 
   Completer<void>? _topicReady;
@@ -209,68 +213,69 @@ final class _ChildCardTransport extends RecordingDemoTransport {
   }
 
   @override
-  TestTopicFrames testProductTopicFrames(
-    ProductTopic topic,
-    TestTopicFrames upstream,
+  Future<ObservationSource> open(
+    ObservationRequest request, {
+    required ClientResourceId resourceId,
+  }) async {
+    if (request is ChildInteractionsRequest) {
+      topicSubscriptions++;
+      if (topicError case final failure?
+          when topicSubscriptions >= (failTopicFrom ?? 1)) {
+        throw failure;
+      }
+      final host = request.hostThreadId;
+      final sink = StreamController<ObservationRawFrame>(sync: true);
+      _childSinks[host] = sink;
+      sink.add(_baselineFrame(host));
+      _topicReady?.complete();
+      _topicReady = null;
+      return TestObservationSource(resourceId, sink);
+    }
+    return super.open(request, resourceId: resourceId);
+  }
+
+  @override
+  TestObservationFrames testObservationFrames(
+    ObservationRequest topic,
+    TestObservationFrames upstream,
   ) {
-    if (topic case SessionAgentsTopic(:final sessionId)) {
-      return TestTopicFrames.stream(
+    if (topic case SessionAgentsRequest(:final sessionId)) {
+      return TestObservationFrames.stream(
         upstream.frames.map((frame) {
-          if (frame is! ProductTopicBaselineFrame) return frame;
-          return ProductTopicBaselineFrame(
-            topic: topic,
-            revision: frame.revision,
-            state: SessionAgentsBaseline(
+          if (frame.kind != ObservationRawFrameKind.snapshot) return frame;
+          return observationSnapshot(
+            topic,
+            SessionAgentsState(
               sessionId,
               AgentDirectoryState(
-                revision: frame.revision,
+                revision: frame.stamp!.revision,
                 values: _members()
                     .where((member) => member.sessionId == sessionId)
                     .toList(),
               ),
             ),
+            frame.stamp!.revision,
           );
         }),
       );
     }
-    if (topic is! ChildInteractionsTopic) {
-      return upstream;
-    }
-    final host = topic.hostThreadId;
-    topicSubscriptions++;
-    final sink = StreamController<ProductTopicFrame>(sync: true);
-    addTearDown(() => sink.close());
-    _childSinks[host] = sink;
-    _topicReady?.complete();
-    _topicReady = null;
-    final failure = topicError;
-    final from = failTopicFrom;
-    if (failure != null && (from == null || topicSubscriptions >= from)) {
-      scheduleMicrotask(() => sink.addError(failure));
-      return TestTopicFrames.controller(sink);
-    }
-    scheduleMicrotask(() {
-      sink.add(_baselineFrame(host));
-    });
-    return TestTopicFrames.controller(sink);
+    return upstream;
   }
 
-  ProductTopicBaselineFrame _baselineFrame(String hostThreadId) {
+  ObservationRawFrame _baselineFrame(String hostThreadId) {
     final revision = _childRevisions[hostThreadId] ?? 0;
-    return ProductTopicBaselineFrame(
-      topic: ChildInteractionsTopic(hostThreadId: hostThreadId),
-      revision: revision,
-      state: ChildInteractionsBaseline(
-        ChildInteractionsStateView(
-          hostThreadId: hostThreadId,
-          state: ReadyObservedResource(
-            revision: revision,
-            updatedAt: DateTime.now().millisecondsSinceEpoch,
-            lastCheckedAt: null,
-            value: ChildInteractionsData(items: summaries),
-          ),
+    return observationSnapshot(
+      ChildInteractionsRequest(hostThreadId),
+      ChildInteractionsStateView(
+        hostThreadId: hostThreadId,
+        state: ReadyObservedResource(
+          revision: revision,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+          lastCheckedAt: null,
+          value: ChildInteractionsData(items: summaries),
         ),
       ),
+      revision,
     );
   }
 
@@ -288,22 +293,15 @@ final class _ChildCardTransport extends RecordingDemoTransport {
     final sink = _childSinks[hostThreadId];
     if (sink == null || sink.isClosed) return;
     sink.add(
-      ProductTopicDataFrame(
-        topic: ChildInteractionsTopic(hostThreadId: hostThreadId),
-        event: ProductTopicEventEnvelope(
-          eventId: 'child-evt-$hostThreadId-$revision',
-          sequence: BigInt.from(revision),
-          createdAt: DateTime.now(),
-          payload: ChildInteractionsChangedPayload(
-            ChildInteractionsStateView(
-              hostThreadId: hostThreadId,
-              state: ReadyObservedResource(
-                revision: revision,
-                updatedAt: DateTime.now().millisecondsSinceEpoch,
-                lastCheckedAt: null,
-                value: ChildInteractionsData(items: summaries),
-              ),
-            ),
+      observationSnapshot(
+        ChildInteractionsRequest(hostThreadId),
+        ChildInteractionsStateView(
+          hostThreadId: hostThreadId,
+          state: ReadyObservedResource(
+            revision: revision,
+            updatedAt: DateTime.now().millisecondsSinceEpoch,
+            lastCheckedAt: null,
+            value: ChildInteractionsData(items: summaries),
           ),
         ),
       ),
@@ -934,7 +932,12 @@ void main() {
         // The first subscription happens while the fixture selects the root;
         // inject the transport failure before that demand starts.
         transport.failTopicFrom = 1;
-        transport.topicError = StateError('child interactions unavailable');
+        transport.topicError = const StudioFailure(
+          code: StudioFailureCode.unavailable,
+          message: 'child interactions unavailable',
+          retryable: true,
+          correlationId: 'child-observation-test',
+        );
       },
     );
     await _pump(tester, fixture);
@@ -1051,7 +1054,12 @@ void main() {
 
     // 返回 A 时订阅失败：失败来自真实 topic 状态，而不是查询错误。
     final firstFailedSubscription = transport.topicSubscriptions + 1;
-    transport.topicError = StateError('current A2 failure');
+    transport.topicError = const StudioFailure(
+      code: StudioFailureCode.unavailable,
+      message: 'current A2 failure',
+      retryable: true,
+      correlationId: 'child-observation-test',
+    );
     await pumpClientFuture(
       tester,
       client.directoryCommands.selectThread(_rootId),

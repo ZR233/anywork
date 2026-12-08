@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork_client/accounts.dart';
+import 'package:anywork_client/observations.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -12,12 +13,12 @@ import 'support/history_turns.dart';
 import 'support/production_studio_harness.dart';
 import 'support/sidebar_fixture.dart';
 
-// Only native boundaries live here: real FRB topic/command round trips and LSP
+// Only native boundaries live here: real FRB observation/command round trips and LSP
 // process reclamation. Presentation, menu lifecycle and command state are
 // covered by the production component tests in test/ui.
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets('native LSP topics and reset preserve directory binding', (
+  testWidgets('native LSP observations and reset preserve directory binding', (
     _,
   ) async {
     expect(Platform.operatingSystem, 'linux');
@@ -68,13 +69,15 @@ void main() {
 
     ProductionStudioHarness? harness;
     SidebarProviderFixture? provider;
-    BridgeTopicLeaseBundle? topics;
+    ObservationLease<ThreadLspStateSnapshot>? lspA;
+    ObservationLease<ThreadLspStateSnapshot>? lspB;
     AccountDemand? accounts;
     final evidence = <String, Object?>{'platform': Platform.operatingSystem};
     addTearDown(() async {
       final failures = <String>[];
       for (final close in <Future<void> Function()>[
-        if (topics != null) topics.release,
+        if (lspA != null) lspA.release,
+        if (lspB != null) lspB.release,
         if (accounts != null)
           () async {
             accounts!.release();
@@ -163,10 +166,8 @@ void main() {
         inputId: 'lsp-b',
         route: route,
       );
-      topics = graph.client.channels.acquireTopics([
-        ThreadLspTopic(threadId: threadA.id),
-        ThreadLspTopic(threadId: threadB.id),
-      ]);
+      lspA = graph.client.channels.observeThreadLsp(threadA.id);
+      lspB = graph.client.channels.observeThreadLsp(threadB.id);
       final storeA = graph.client.existingThreadLsp(threadA.id)!;
       final storeB = graph.client.existingThreadLsp(threadB.id)!;
       final stateA = await storeA.source

@@ -103,7 +103,6 @@ impl StudioThreadFactory {
                 resolved.servers,
                 Some(resolved.authorization.clone()),
                 remote_binding,
-                &self.services.product_events,
                 request.cancellation,
             )
             .await;

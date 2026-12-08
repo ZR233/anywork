@@ -1,9 +1,14 @@
+import '../../../../presentation/providers/typed_observation.dart';
+
+import 'package:anywork_client/observations.dart' show ObservationPhase;
+
 import 'dart:async';
 
 import 'package:anywork_client/models.dart' show ThreadMcpServerState;
 import 'package:anywork_client/studio_client.dart'
-    show DomainSyncPhase, ThreadMcpTopic;
-import 'package:anywork_client/statistics.dart' show StatisticsEvidence;
+    show DomainSyncPhase, ThreadMcpStateSnapshot;
+import 'package:anywork_client/statistics.dart'
+    show StatisticsEvidence, TokenSpeedSnapshot;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -160,7 +165,7 @@ class _AcpStartedItemsConnector extends ConsumerWidget {
     final retrySync = mcp.sync.phase == DomainSyncPhase.failed
         ? () => ref
               .read(anyworkClientProvider)
-              .retryResource(ThreadMcpTopic(threadId: threadId))
+              .retryResource<ThreadMcpStateSnapshot>(threadId)
         : null;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -322,7 +327,15 @@ class _AcpThroughputConnector extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final speed = ref.watch(agentTokenSpeedProvider(threadId));
+    final key = ref.watch(agentKeyForThreadProvider(threadId));
+    final speed = key == null
+        ? null
+        : ref.watch(
+            observe<TokenSpeedSnapshot>(key).select(
+              (state) =>
+                  state.phase == ObservationPhase.deleted ? null : state.value,
+            ),
+          );
     return AcpThroughputReadoutView(
       tokensPerSecond: speed?.tokensPerSecond,
       estimated: speed?.evidence == StatisticsEvidence.estimated,

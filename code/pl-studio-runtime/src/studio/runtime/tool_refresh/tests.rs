@@ -528,7 +528,7 @@ async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale(
                 history_delta.session_upserts.append(&mut delta.session_upserts);
                 history_delta.agent_upserts.append(&mut delta.agent_upserts);
             }
-            runtime.agent_facility.product_events.commit_directory(history_delta).await?;
+            runtime.agent_facility.directory_state.commit_directory(history_delta).await?;
             assert!(runtime.sessions.observed_threads().is_empty());
 
             let mut threads = Vec::new();

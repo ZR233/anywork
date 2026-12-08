@@ -1,3 +1,4 @@
+import '../../../lifecycle.dart' show ClientLease;
 import '../../../conversation.dart';
 import '../../../drafts_ports.dart';
 
@@ -17,7 +18,6 @@ import '../../../anywork_client.dart'
 import '../anywork_client.dart';
 import '../stores/domain_sync.dart';
 import '../stores/project_store.dart';
-import '../bridge/product_topic_registry.dart' show BridgeTopicLease;
 import '../../commands/mutation_board.dart' show OperationPhase;
 import 'command_lane.dart';
 
@@ -995,9 +995,9 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     _begin(key, label: summary.interactionId);
     // 在途决议自己保留该宿主的主题份额：离开页面只 detach 展示，不撤销本次
     // 操作的事实观察；观察结算或失败时随 binding 一并回收。
-    BridgeTopicLease decisionLease;
+    ClientLease decisionLease;
     try {
-      decisionLease = _client.channels.acquireChildInteractions(hostThreadId);
+      decisionLease = _client.channels.observeChildInteractions(hostThreadId);
     } catch (error) {
       operation.reject(error);
       if (_isLatest(operation)) _fail(key, summary.interactionId, error);
@@ -1629,21 +1629,21 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     String threadId, {
     String? workspaceId,
   }) => recoveryIssueBlockingAccess(
-    _client.recovery.state.value?.values ?? const [],
+    _client.recoverySnapshot?.values ?? const [],
     workspaceId: workspaceId ?? _workspaceIdForThread(threadId),
     threadId: threadId,
   );
 
   StudioRecoveryIssue? _executionBlockerForThread(String threadId) =>
       recoveryIssueBlockingExecution(
-        _client.recovery.state.value?.values ?? const [],
+        _client.recoverySnapshot?.values ?? const [],
         workspaceId: _workspaceIdForThread(threadId),
         threadId: threadId,
       );
 
   StudioRecoveryIssue? _executionBlockerForProject(String workspaceId) =>
       recoveryIssueBlockingExecution(
-        _client.recovery.state.value?.values ?? const [],
+        _client.recoverySnapshot?.values ?? const [],
         workspaceId: workspaceId,
       );
 
@@ -1799,7 +1799,7 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     void Function() onObserved, {
     _ObservationFailurePolicy policy =
         _ObservationFailurePolicy.cancelOnFailure,
-    BridgeTopicLease? topicLease,
+    ClientLease? topicLease,
   }) {
     final binding = _IdentityOperationObservation(topicLease);
     var confirmed = false;
@@ -1987,7 +1987,7 @@ final class _IdentityOperationObservation implements Observation {
 
   /// 本次观察保留的主题份额；观察结算、失败或关闭时一并释放。
   /// 释放失败由订阅登记表保留原句柄与许可，这里只记录诊断。
-  final BridgeTopicLease? topicLease;
+  final ClientLease? topicLease;
   Observation? owner;
   Observation? operation;
   @override
@@ -2017,7 +2017,7 @@ final class _IdentityOperationObservation implements Observation {
           (_) {},
           onError: (Object error, StackTrace stack) {
             log(
-              'command_topic_lease_release_failed topic=${lease.topic} '
+              'command_observation_release_failed '
               'error=$error',
               stackTrace: stack,
             );

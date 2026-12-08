@@ -2,7 +2,7 @@
 //!
 //! 本模块负责已提交摘要的持久化，不承担运行期目录查询；不读取任何会话
 //! `state.toml`/`history.sqlite`（design/17 §17.1、§17.2）。目录 mutation 的唯一
-//! 命令通道是 `ProductEventBus::commit_directory`：它同步写入本模块的 `catalog.toml`
+//! 命令通道是 `StudioDirectoryState::commit_directory`：它同步写入本模块的 `catalog.toml`
 //! 事实，write-behind 队列再幂等重放同一 TOML delta。
 
 use anyhow::Result;
@@ -13,7 +13,7 @@ use crate::studio::store::directory::DirectoryDelta;
 impl StudioStore {
     /// 把一次目录 delta 幂等写入 canonical TOML 目录事实源（`workspaces.toml` + `catalog.toml`）。
     ///
-    /// 这是目录摘要持久化的唯一实现：命令通道（`ProductEventBus::commit_directory`）同步调用
+    /// 这是目录摘要持久化的唯一实现：命令通道（`StudioDirectoryState::commit_directory`）同步调用
     /// 它保证发布 revision 前事实已落盘，write-behind 批次在 [`super::directory::apply_directory_delta`]
     /// 中异步调用同一实现，使观察热路径的状态摘要经现有 writer/revision 机制合并落盘。
     /// 各写入彼此幂等：内容一致时不推进 revision、不落盘；命令与观察 delta 按 FIFO 顺序

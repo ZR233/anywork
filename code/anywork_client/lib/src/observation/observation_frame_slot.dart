@@ -1,164 +1,174 @@
-import 'dart:async';
 import 'dart:collection';
 
 import 'observation_frame.dart';
 
-/// One observer's own bounded delivery buffer.
-///
-/// A paused or not yet attached observer never blocks another observer, and it
-/// never relies on the unbounded buffering of a paused Dart stream
-/// subscription. A latest delivery keeps only the newest pending frame; a
-/// bounded event delivery drops on overflow and reports an explicit
-/// [ObservationLaggedFrame] with its own origin.
+/// One subscription's bounded data queue and a non-droppable terminal.
 final class ObservationFrameSlot<T extends Object> {
-  ObservationFrameSlot({
-    required int capacity,
-    required bool coalesce,
-    required bool patchDependent,
-  }) : _capacity = capacity,
-       _coalesce = coalesce,
-       _patchDependent = patchDependent {
-    if (capacity <= 0) {
-      throw ArgumentError.value(capacity, 'capacity', 'must be positive');
-    }
-  }
+  ObservationFrameSlot({required this.capacity, required this.delivery});
 
-  final int _capacity;
-  final bool _coalesce;
-  final bool _patchDependent;
-  final Queue<ObservationFrame<T>> _pending = Queue<ObservationFrame<T>>();
+  final int capacity;
+  final ObservationDelivery delivery;
+  final _pending = Queue<Object>();
 
   void Function(ObservationFrame<T>)? _onFrame;
-  void Function(Object, StackTrace)? _onError;
+  late void Function(Object, StackTrace) _onError;
+  late void Function() _onDone;
   bool _paused = false;
   bool _cancelled = false;
-  bool _resyncRequired = false;
+  bool _draining = false;
+  bool _stale = false;
+  bool _resync = false;
   int _missed = 0;
-  Object? _pendingError;
-  StackTrace? _pendingErrorStack;
+  int _nativeMissed = 0;
+  Object? _terminal;
 
-  bool get isCancelled => _cancelled;
-  bool get isPaused => _paused;
-  int get pendingCount => _pending.length;
-  int get missedCount => _missed;
+  bool get _patch => delivery == ObservationDelivery.patch;
+  bool get _live => !_cancelled && _terminal == null;
 
-  bool get _holding => _paused || _onFrame == null;
-
-  /// Attaches the consumer sink and delivers everything held so far.
   void attach({
     required void Function(ObservationFrame<T>) onFrame,
     required void Function(Object, StackTrace) onError,
+    required void Function() onDone,
   }) {
     if (_cancelled) return;
     _onFrame = onFrame;
     _onError = onError;
+    _onDone = onDone;
     _drain();
   }
 
-  /// Admits one frame; admission is synchronous and bounded.
-  void offer(ObservationFrame<T> frame) {
-    if (_cancelled) return;
+  void offer(
+    ObservationFrame<T> frame, {
+    ObservationSnapshotFrame<T>? Function()? recover,
+  }) {
+    if (!_live) return;
     if (frame is ObservationSnapshotFrame<T>) {
-      _resyncRequired = false;
-    } else if (_resyncRequired && frame is ObservationPatchFrame<T>) {
-      // A baseline-dependent delta is not applied across a reported gap.
+      // A complete baseline supersedes any obsolete prefix. Stale is
+      // cleared only in this same admission, never for a dropped frame.
+      if (_stale || _pending.length == capacity) _pending.clear();
+      _stale = false;
+    } else if (_stale && frame is ObservationPatchFrame<T>) {
       return;
     }
-    if (!_holding) {
-      _deliver(frame);
-      return;
-    }
-    if (_coalesce) {
-      _pending
-        ..clear()
-        ..add(frame);
-      return;
-    }
-    if (_pending.length >= _capacity) {
+    _offerData(frame, recover: recover);
+  }
+
+  void offerError(Object error, StackTrace stack) => _offerData((error, stack));
+
+  void _offerData(
+    Object data, {
+    ObservationSnapshotFrame<T>? Function()? recover,
+  }) {
+    if (!_live) return;
+    if (delivery == ObservationDelivery.latest) _pending.clear();
+    if (_pending.length == capacity || (!_patch && _missed > 0)) {
       _missed++;
-      if (_patchDependent) _resyncRequired = true;
-      return;
+      if (_patch) {
+        _stale = true;
+        if (recover?.call() case final snapshot?) {
+          _missed += _pending.length;
+          offer(snapshot);
+        } else {
+          _resync = true;
+        }
+      }
+    } else {
+      _pending.add(data);
     }
-    _pending.add(frame);
+    _drain();
   }
 
-  /// Admits one failure; at most one failure is retained while holding.
-  void offerError(Object error, StackTrace stack) {
-    if (_cancelled) return;
-    if (_holding) {
-      _pendingError = error;
-      _pendingErrorStack = stack;
-      return;
-    }
-    _deliverError(error, stack);
+  /// Invalidates queued deltas of a sealed source, not other subscriptions.
+  void requireBaseline({int nativeMissed = 0}) {
+    if (!_live) return;
+    _pending.clear();
+    _nativeMissed += nativeMissed;
+    _stale = true;
+    _resync = true;
+    _drain();
   }
 
-  void pause() {
-    if (!_cancelled) _paused = true;
+  void end(ObservationFrame<T> terminal) => _end(terminal);
+  void fail(Object error, StackTrace stack) => _end((error, stack));
+
+  void _end(Object terminal) {
+    if (!_live) return;
+    _terminal = terminal;
+    _drain();
   }
+
+  void pause() => _paused = true;
 
   void resume() {
-    if (_cancelled || !_paused) return;
     _paused = false;
     _drain();
   }
 
   void cancel() {
-    if (_cancelled) return;
     _cancelled = true;
     _pending.clear();
-    _pendingError = null;
-    _pendingErrorStack = null;
-    _missed = 0;
+    _terminal = null;
     _onFrame = null;
-    _onError = null;
   }
 
   void _drain() {
-    if (_holding) return;
-    // The frames this slot admitted before a gap come first, so a gap is
-    // always reported after them and never before them.
-    while (_pending.isNotEmpty && !_cancelled && !_holding) {
-      _deliver(_pending.removeFirst());
-    }
-    if (_cancelled || _holding) return;
-    if (_missed > 0) {
-      final missed = _missed;
-      _missed = 0;
-      _deliver(
-        ObservationLaggedFrame<T>(
-          missed: missed,
-          origin: ObservationLagOrigin.observer,
-        ),
-      );
-    }
-    // A failure retained while holding follows the frames and the gap.
-    final error = _pendingError;
-    final stack = _pendingErrorStack;
-    if (error != null && stack != null) {
-      _pendingError = null;
-      _pendingErrorStack = null;
-      _deliverError(error, stack);
+    if (_draining || _onFrame == null) return;
+    _draining = true;
+    try {
+      while (!_paused && !_cancelled) {
+        // For patch recovery, gap notifications precede the new baseline.
+        // Without a replacement baseline, retained prefix frames come first.
+        final recovering =
+            _patch &&
+            _pending.firstOrNull is ObservationSnapshotFrame<T> &&
+            !_stale;
+        if (!recovering && _pending.isNotEmpty) {
+          _deliver(_pending.removeFirst());
+        } else if (_missed > 0) {
+          final missed = _missed;
+          _missed = 0;
+          _deliver(
+            ObservationLaggedFrame<T>(
+              missed: missed,
+              origin: ObservationLagOrigin.observer,
+            ),
+          );
+        } else if (_nativeMissed > 0) {
+          final missed = _nativeMissed;
+          _nativeMissed = 0;
+          _deliver(
+            ObservationLaggedFrame<T>(
+              missed: missed,
+              origin: ObservationLagOrigin.native,
+            ),
+          );
+        } else if (_resync) {
+          _resync = false;
+          _deliver(ObservationResyncRequiredFrame<T>());
+        } else if (_pending.isNotEmpty) {
+          _deliver(_pending.removeFirst());
+        } else if (_terminal case final terminal?) {
+          _deliver(terminal);
+          if (!_cancelled) {
+            cancel();
+            _onDone();
+          }
+          return;
+        } else {
+          return;
+        }
+      }
+    } finally {
+      _draining = false;
     }
   }
 
-  void _deliver(ObservationFrame<T> frame) {
-    final onFrame = _onFrame;
-    if (_cancelled || onFrame == null) return;
-    try {
-      onFrame(frame);
-    } catch (error, stack) {
-      Zone.current.handleUncaughtError(error, stack);
-    }
-  }
-
-  void _deliverError(Object error, StackTrace stack) {
-    final onError = _onError;
-    if (_cancelled || onError == null) return;
-    try {
-      onError(error, stack);
-    } catch (nested, nestedStack) {
-      Zone.current.handleUncaughtError(nested, nestedStack);
+  void _deliver(Object item) {
+    switch (item) {
+      case final ObservationFrame<T> frame:
+        _onFrame!(frame);
+      case (final Object error, final StackTrace stack):
+        _onError(error, stack);
     }
   }
 }

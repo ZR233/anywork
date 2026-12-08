@@ -101,10 +101,8 @@ class SessionHeader extends ConsumerWidget {
                     onPressed: members.sync.phase == DomainSyncPhase.failed
                         ? () => ref
                               .read(anyworkClientProvider)
-                              .retryResource(
-                                SessionAgentsTopic(
-                                  sessionId: thread!.sessionId,
-                                ),
+                              .retryResource<SessionAgentsState>(
+                                thread!.sessionId,
                               )
                         : null,
                     tooltip: context.l10n.sidebarRetry,
@@ -218,7 +216,7 @@ class _SessionCostChip extends ConsumerWidget {
         if (view.availability == _SessionCostAvailability.failed) {
           ref
               .read(anyworkClientProvider)
-              .retryResource(SessionCostsTopic(sessionId: sessionId));
+              .retryResource<SessionCostsStateView>(sessionId);
         }
         showDialog<void>(
           context: context,

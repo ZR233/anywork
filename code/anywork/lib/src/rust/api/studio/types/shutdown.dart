@@ -12,7 +12,7 @@ import 'runtime.dart';
 part 'shutdown.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `is_clean`, `not_started`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 @freezed
 sealed class BridgeExitIntent with _$BridgeExitIntent {
@@ -91,6 +91,27 @@ class BridgeShutdownIssue {
 
 /// Shutdown result classification.
 enum BridgeShutdownOutcome { notStarted, clean, degraded }
+
+@freezed
+sealed class BridgeShutdownProgress with _$BridgeShutdownProgress {
+  const BridgeShutdownProgress._();
+
+  const factory BridgeShutdownProgress.stoppingSubscriptions() =
+      BridgeShutdownProgress_StoppingSubscriptions;
+  const factory BridgeShutdownProgress.cancellingTurns() =
+      BridgeShutdownProgress_CancellingTurns;
+  const factory BridgeShutdownProgress.flushingPersistence({
+    required BigInt pendingCommits,
+  }) = BridgeShutdownProgress_FlushingPersistence;
+  const factory BridgeShutdownProgress.stoppingAgents() =
+      BridgeShutdownProgress_StoppingAgents;
+  const factory BridgeShutdownProgress.stoppingMcp() =
+      BridgeShutdownProgress_StoppingMcp;
+  const factory BridgeShutdownProgress.stoppingLsp() =
+      BridgeShutdownProgress_StoppingLsp;
+  const factory BridgeShutdownProgress.stopped() =
+      BridgeShutdownProgress_Stopped;
+}
 
 /// Result of `shutdown_runtime(remaining_ms)`.
 class BridgeShutdownReport {

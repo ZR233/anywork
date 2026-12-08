@@ -47,7 +47,7 @@ impl StudioRuntime {
 mod projection {
     use crate::config::{ConfigPaths, ConfigRuntime, ConfigStore, StudioConfig};
     use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
-    use crate::studio::{ProductEventBus, StatisticsService, StudioStore};
+    use crate::studio::{StatisticsService, StudioDirectoryState, StudioStore};
     use crate::thread_assembler::delegation_models::DelegationModels;
     use crate::{
         DelegationModelResult, GetDelegationModelRequest, GetDelegationModelsRequest,
@@ -125,7 +125,7 @@ mod projection {
             .expect("projection config initializes");
         let store = StudioStore::open_memory().await?;
         let events =
-            ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
+            StudioDirectoryState::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
         let statistics = StatisticsService::new(store.clone(), events, "projection-test".into());
         Ok(Projection {
             models: DelegationModels {

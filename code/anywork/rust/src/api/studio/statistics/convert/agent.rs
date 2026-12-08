@@ -23,16 +23,17 @@ use super::super::types::agent::{
 use crate::api::studio::types::BridgeError;
 
 /// 桥接身份 → 合同身份；空身份在进入运行时前就以 `InvalidArgument` 拒绝。
-pub(in crate::api::studio) fn agent_key(agent: BridgeAgentKey) -> Result<AgentKey, BridgeError> {
-    let invalid = |_| {
-        BridgeError::from(pl_studio_runtime::StudioError::invalid_argument(
-            "agent statistics identity must not be empty",
-        ))
-    };
-    Ok(AgentKey {
-        session_id: SessionId::new(agent.session_id).map_err(invalid)?,
-        agent_id: AgentId::new(agent.agent_id).map_err(invalid)?,
-    })
+impl TryFrom<BridgeAgentKey> for AgentKey {
+    type Error = BridgeError;
+
+    fn try_from(agent: BridgeAgentKey) -> Result<Self, Self::Error> {
+        let invalid =
+            |_| BridgeError::invalid_argument("agent statistics identity must not be empty");
+        Ok(Self {
+            session_id: SessionId::new(agent.session_id).map_err(invalid)?,
+            agent_id: AgentId::new(agent.agent_id).map_err(invalid)?,
+        })
+    }
 }
 
 pub(in crate::api::studio) fn bridge_agent_key(agent: &AgentKey) -> BridgeAgentKey {

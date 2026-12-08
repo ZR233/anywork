@@ -281,7 +281,7 @@ async fn host_with_model(
         let identity = fixture
             .runtime
             .agent_facility
-            .product_events
+            .directory_state
             .agent_execution_identity(&root.id)
             .context("Native identity")?
             .0;
@@ -372,7 +372,7 @@ fn rebuild_native_parent_and_restore_child<'a>(
             let host = owner.native_agent_host(caller, &resources, &profiles, selection)?;
             let restored_identity = runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .member_identity(&caller.session_id, &child.agent_id)
                 .context("reconstructed public child identity")?;
             assert_eq!(restored_identity.thread_id, child.thread_id);
@@ -526,7 +526,7 @@ async fn spawn_child(
     let identity = fixture
         .runtime
         .agent_facility
-        .product_events
+        .directory_state
         .member_identity(&caller.session_id, &agent)
         .context("child identity")?;
     assert_eq!(identity.parent_agent_id.as_ref(), Some(&caller.agent_id));
@@ -1021,7 +1021,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     assert!(result.receipt.model.is_some());
     assert!(result.receipt.message_sequence.is_some());
     let agent = crate::AgentId::new(result.receipt.agent_id)?;
-    let identity = fixture.runtime.agent_facility.product_events
+    let identity = fixture.runtime.agent_facility.directory_state
         .member_identity(&caller.session_id, &agent).context("Native child identity")?;
     assert_eq!(identity.parent_agent_id.as_ref(), Some(&caller.agent_id));
     let observed = wait_report(&host, &caller, &agent, "wait-native", None)
@@ -1077,7 +1077,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
         }),
         "the child's original failed Turn remains durable"
     );
-    let protocol = fixture.runtime.agent_facility.product_events
+    let protocol = fixture.runtime.agent_facility.directory_state
         .thread_snapshot(identity.thread_id.as_str())?.context("Native child projection")?;
     assert_eq!(
         owner.acknowledge_parent_reports(&protocol).await?,

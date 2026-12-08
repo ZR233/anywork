@@ -1309,56 +1309,17 @@ async fn query_usage_on_ready_verified_connection_keeps_verified_and_single_proc
         .await;
         let pid = fixture.pid("pid")?;
 
-        let mut updates = fixture
-            .runtime
-            .subscribe_product_topic(crate::StudioProductTopic::AcpAuth)
-            .await?;
         fixture.runtime.start_acp_auth(StartAcpAuthRequest {
             operation_id: "usage-1".into(),
             account_id: "business-peer".into(),
             expected_connection_revision: ready.connection_revision,
             action: AcpAuthAction::QueryUsage,
         })?;
-        let finished = tokio::time::timeout(Duration::from_secs(15), async {
-            let mut saw_active = false;
-            loop {
-                let frame = updates
-                    .recv()
-                    .await
-                    .expect("auth stream ok")
-                    .expect("auth stream open");
-                let snapshot = match frame {
-                    crate::StudioProductFrame::Baseline(baseline) => match baseline.state {
-                        crate::StudioProductBaselineState::AcpAuth(snapshot) => *snapshot,
-                        other => panic!("unexpected baseline: {other:?}"),
-                    },
-                    crate::StudioProductFrame::Event(event) => match event.kind {
-                        crate::StudioProductEventKind::AcpAuthStateChanged(snapshot) => *snapshot,
-                        other => panic!("unexpected event: {other:?}"),
-                    },
-                    crate::StudioProductFrame::Lagged { dropped, .. } => {
-                        panic!("lagged {dropped} auth frames")
-                    }
-                };
-                let account = snapshot
-                    .accounts
-                    .into_iter()
-                    .find(|account| account.account_id == "business-peer")
-                    .expect("account present");
-                assert!(
-                    matches!(account.state, AcpAuthState::Verified { .. }),
-                    "QueryUsage must not clobber Verified auth state: {:?}",
-                    account.state
-                );
-                if let Some(op) = account.active_operation.as_ref() {
-                    assert_eq!(op.action, AcpAuthAction::QueryUsage);
-                    saw_active = true;
-                } else if saw_active && account.usage.is_some() {
-                    return account;
-                }
-            }
+        let finished = wait_account_state(&fixture.runtime, "business-peer", |account| {
+            account.active_operation.is_none() && account.usage.is_some()
         })
-        .await?;
+        .await;
+        assert!(matches!(finished.state, AcpAuthState::Verified { .. }));
         assert!(matches!(
             finished.usage,
             Some(crate::AcpUsageObservation {
@@ -1376,6 +1337,15 @@ async fn query_usage_on_ready_verified_connection_keeps_verified_and_single_proc
             action: AcpAuthAction::QueryUsage,
         })?;
         marker(&fixture.home.path().join("prompting")).await;
+        let active = wait_account_state(&fixture.runtime, "business-peer", |account| {
+            account.active_operation.is_some()
+        })
+        .await;
+        assert!(matches!(active.state, AcpAuthState::Verified { .. }));
+        assert_eq!(
+            active.active_operation.unwrap().action,
+            AcpAuthAction::QueryUsage
+        );
         fixture.runtime.cancel_acp_auth(CancelAcpAuthRequest {
             operation_id: "cancel-usage-op".into(),
             account_id: "business-peer".into(),

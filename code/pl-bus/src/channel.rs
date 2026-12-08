@@ -90,7 +90,11 @@ pub trait Policy: private::Sealed + 'static {
     /// 在 registry 锁内发送；被替换或退回的值引用进入 `deferred`，由调用
     /// 方在释放 registry 锁之后释放。
     #[doc(hidden)]
-    fn send<T>(state: &mut Self::State<T>, value: T, deferred: &mut Vec<Arc<T>>) -> PublishOutcome
+    fn send<T>(
+        state: &mut Self::State<T>,
+        value: T,
+        deferred: &mut Option<Arc<T>>,
+    ) -> PublishOutcome
     where
         T: Send + Sync + 'static;
 
@@ -134,16 +138,12 @@ impl Policy for Latest {
     fn send<T>(
         state: &mut watch::Sender<Option<Arc<T>>>,
         value: T,
-        deferred: &mut Vec<Arc<T>>,
+        deferred: &mut Option<Arc<T>>,
     ) -> PublishOutcome
     where
         T: Send + Sync + 'static,
     {
-        let frame = Arc::new(value);
-        // send_replace 在 watch 写锁内只做 swap：旧值交还调用方，锁内无析构。
-        if let Some(previous) = state.send_replace(Some(Arc::clone(&frame))) {
-            deferred.push(previous);
-        }
+        *deferred = state.send_replace(Some(Arc::new(value)));
         PublishOutcome::Delivered {
             receivers: state.receiver_count(),
         }
@@ -184,7 +184,7 @@ impl Policy for Broadcast {
     fn send<T>(
         state: &mut broadcast::Sender<Arc<T>>,
         value: T,
-        deferred: &mut Vec<Arc<T>>,
+        deferred: &mut Option<Arc<T>>,
     ) -> PublishOutcome
     where
         T: Send + Sync + 'static,
@@ -194,8 +194,7 @@ impl Policy for Broadcast {
             Ok(receivers) => PublishOutcome::Delivered { receivers },
             Err(send_error) => {
                 // 发送瞬间接收者全部退出：退回的帧移出锁后释放。
-                // SendError 的负载字段是公开的 `.0`。
-                deferred.push(send_error.0);
+                *deferred = Some(send_error.0);
                 PublishOutcome::NoSubscribers
             }
         }
@@ -237,7 +236,7 @@ impl Policy for Signal {
     fn send<T>(
         state: &mut watch::Sender<()>,
         _value: T,
-        _deferred: &mut Vec<Arc<T>>,
+        _deferred: &mut Option<Arc<T>>,
     ) -> PublishOutcome
     where
         T: Send + Sync + 'static,
@@ -324,11 +323,6 @@ where
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
-
-    #[cfg(test)]
-    pub(crate) fn entry_count(&self, key: &K) -> usize {
-        usize::from(self.entries.contains_key(key))
-    }
 }
 
 impl<K, T, P: Policy> FamilyTable<K, T, P>
@@ -398,7 +392,7 @@ where
         P::receivers(&self.state)
     }
 
-    pub(crate) fn send(&mut self, value: T, deferred: &mut Vec<Arc<T>>) -> PublishOutcome {
+    pub(crate) fn send(&mut self, value: T, deferred: &mut Option<Arc<T>>) -> PublishOutcome {
         P::send(&mut self.state, value, deferred)
     }
 }

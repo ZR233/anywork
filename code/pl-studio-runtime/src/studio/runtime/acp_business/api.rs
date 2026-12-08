@@ -38,7 +38,7 @@ pub(crate) struct AcpBusinessOwner {
     factory: crate::studio::StudioThreadFactory,
     config: crate::config::ConfigRuntime,
     store: crate::studio::StudioStore,
-    events: crate::studio::ProductEventBus,
+    events: crate::studio::StudioDirectoryState,
     connections: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
     thread_modes: crate::mode::ThreadModeManager,
     /// 唯一统计服务的句柄。`None` 只出现在组合根（`lifecycle/builder.rs`）尚未把它交给
@@ -117,7 +117,7 @@ impl StudioRuntime {
         self.ensure_project_thread_admission_open(&workspace_id)?;
         let project = self
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .into_iter()
@@ -198,7 +198,7 @@ impl StudioRuntime {
                 self.thread_factory.clone(),
                 self.config_runtime.clone(),
                 self.store.clone(),
-                self.agent_facility.product_events.clone(),
+                self.agent_facility.directory_state.clone(),
                 self.acp_accounts.clone(),
                 self.thread_modes.clone(),
             )
@@ -271,7 +271,7 @@ impl StudioRuntime {
             Err(error) => {
                 if self
                     .agent_facility
-                    .product_events
+                    .directory_state
                     .directory_facts(thread_id.as_str())
                     .is_some()
                 {
@@ -292,7 +292,7 @@ impl StudioRuntime {
         let result = async {
             let (_, agent) = self
                 .agent_facility
-                .product_events
+                .directory_state
                 .directory_facts(&target.thread_id)
                 .context("published ACP draft is missing its association")?;
             let AgentBackend::Acp { reference } = agent.backend else {
@@ -470,7 +470,7 @@ impl StudioRuntime {
             .as_deref()
             .map(|id| {
                 self.agent_facility
-                    .product_events
+                    .directory_state
                     .directory_facts(id)
                     .context("ACP product member is missing")
             })
@@ -491,7 +491,7 @@ impl StudioRuntime {
             });
             let (session, agent) = self
                 .agent_facility
-                .product_events
+                .directory_state
                 .directory_facts(&agent.thread_id)
                 .context("ACP product member is missing")?;
             let reference = validate_existing_member(request, &session, &agent)?;
@@ -617,7 +617,7 @@ impl StudioRuntime {
             self.thread_factory.clone(),
             self.config_runtime.clone(),
             self.store.clone(),
-            self.agent_facility.product_events.clone(),
+            self.agent_facility.directory_state.clone(),
             self.acp_accounts.clone(),
             self.thread_modes.clone(),
         )
@@ -813,7 +813,7 @@ impl StudioRuntime {
                 .await
                 .map(projection::run);
         };
-        let events = self.agent_facility.product_events.clone();
+        let events = self.agent_facility.directory_state.clone();
         // The lifecycle worker owns first-input admission and its fallback label
         // even if the caller stops waiting.
         self.run_thread_lifecycle_operation(async move {
@@ -850,7 +850,7 @@ impl StudioRuntime {
 
     fn acp_first_prompt_reference(&self, target: &AcpSessionTarget) -> Option<AcpSessionReference> {
         self.agent_facility
-            .product_events
+            .directory_state
             .directory_facts(&target.thread_id)
             .and_then(|(session, agent)| {
                 if !agent.is_root_agent()
@@ -1024,7 +1024,7 @@ impl StudioRuntime {
         request: ListSessionsRequest,
     ) -> Result<ListSessionsResponse, AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
-        let events = &self.agent_facility.product_events;
+        let events = &self.agent_facility.directory_state;
         let source = events
             .directory_facts(&target.thread_id)
             .and_then(|(_, agent)| {
@@ -1281,7 +1281,7 @@ async fn workflow_host_context(
 
 async fn record_acp_prompt_title(
     resources: &AcpResources,
-    events: &crate::studio::ProductEventBus,
+    events: &crate::studio::StudioDirectoryState,
     target: &AcpSessionTarget,
     first: Option<AcpSessionReference>,
     title_prompt: &str,

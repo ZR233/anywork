@@ -51,6 +51,10 @@ impl ConfigRuntime {
         self.modes.clone()
     }
 
+    pub(crate) fn subscribe_thread_modes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.mode_updates.subscribe()
+    }
+
     pub(crate) fn read_thread_mode_catalog(&self) -> ThreadModeCatalogSnapshot {
         self.modes.snapshot().catalog().clone()
     }
@@ -282,7 +286,9 @@ impl ConfigRuntime {
         &self,
         documents: &BTreeMap<ThreadModeId, ThreadModeDocument>,
     ) -> Result<()> {
-        publish_documents(&self.modes, documents)
+        publish_documents(&self.modes, documents)?;
+        self.mode_updates.send_replace(());
+        Ok(())
     }
 }
 

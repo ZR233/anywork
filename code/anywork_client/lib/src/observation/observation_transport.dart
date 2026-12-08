@@ -27,7 +27,8 @@ abstract interface class ObservationTransport {
 ///
 /// [next] is a pull: the SDK keeps a single in-flight call and only asks again
 /// after the delivered frame has been admitted. A real failure is thrown; a
-/// normal end is delivered as a closed frame.
+/// normal end is delivered as a closed frame. Errors from a read that finishes
+/// after sealing the handle are cleanup diagnostics, not observation failures.
 ///
 /// Closing is never assumed to be immediate and never waits for a pending
 /// [next] to be woken:

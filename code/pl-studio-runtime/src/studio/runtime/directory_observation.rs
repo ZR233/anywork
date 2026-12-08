@@ -7,12 +7,11 @@ use crate::{
     ThreadDirectoryWindow, ThreadMetadataFrame,
 };
 use anyhow::Result;
-use pl_bus::{Signal, Subscription};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::StudioRuntime;
-use crate::StudioProductTopic;
-use crate::studio::product_event_bus::{ProductEventBus, ThreadMetadataSignal};
+use crate::studio::directory_state::{StudioDirectoryState, ThreadMetadataSignal};
 use crate::studio::store::directory::{ThreadDirectoryCursor, WorkspaceDirectoryCursor};
 use pl_observation::{ObservationGate, PullStep};
 
@@ -22,11 +21,11 @@ pub struct ThreadsObservation {
 }
 
 struct ThreadsInner {
-    events: ProductEventBus,
+    events: StudioDirectoryState,
     epoch: String,
     query: ThreadDirectoryQuery,
     window: ThreadDirectoryWindow,
-    next: ObservationGate<Subscription<(), Signal>, Option<DirectorySelection>>,
+    next: ObservationGate<watch::Receiver<()>, Option<DirectorySelection>>,
 }
 
 type DirectorySelection = (Vec<String>, Vec<String>, Option<String>);
@@ -37,7 +36,7 @@ pub struct ThreadMetadataObservation {
 }
 
 struct MetadataInner {
-    events: ProductEventBus,
+    events: StudioDirectoryState,
     epoch: String,
     thread_id: String,
     // Outer Option is delivery memory: None means unseen, Some(None) is a delivered absence.
@@ -51,7 +50,7 @@ impl StudioRuntime {
         window: ThreadDirectoryWindow,
     ) -> Result<ThreadsObservation> {
         ThreadsObservation::open(
-            self.agent_facility.product_events.clone(),
+            self.agent_facility.directory_state.clone(),
             self.owner_epoch.clone(),
             query,
             window,
@@ -60,7 +59,7 @@ impl StudioRuntime {
 
     pub fn observe_thread(&self, thread_id: String) -> Result<ThreadMetadataObservation> {
         ThreadMetadataObservation::open(
-            self.agent_facility.product_events.clone(),
+            self.agent_facility.directory_state.clone(),
             self.owner_epoch.clone(),
             thread_id,
         )
@@ -69,7 +68,7 @@ impl StudioRuntime {
 
 impl ThreadsObservation {
     fn open(
-        events: ProductEventBus,
+        events: StudioDirectoryState,
         epoch: String,
         query: ThreadDirectoryQuery,
         window: ThreadDirectoryWindow,
@@ -87,7 +86,7 @@ impl ThreadsObservation {
         }
         // Registration precedes every initial read, including an empty result.
         let next = ObservationGate::open(
-            events.subscribe_topic_signal(&StudioProductTopic::ThreadDirectory)?,
+            events.subscribe_thread_window(),
             None,
             CancellationToken::new(),
         );
@@ -104,7 +103,7 @@ impl ThreadsObservation {
 }
 
 impl ThreadMetadataObservation {
-    fn open(events: ProductEventBus, epoch: String, thread_id: String) -> Result<Self> {
+    fn open(events: StudioDirectoryState, epoch: String, thread_id: String) -> Result<Self> {
         if thread_id.trim().is_empty() {
             return Err(StudioError::invalid_argument("Thread identity is required").into());
         }
@@ -227,11 +226,11 @@ mod tests {
     use crate::studio::{StudioStore, storage::write_behind::ThreadWriteBehindWriter};
     use anyhow::Context;
 
-    async fn fixture() -> Result<(tempfile::TempDir, ProductEventBus)> {
+    async fn fixture() -> Result<(tempfile::TempDir, StudioDirectoryState)> {
         let temp = tempfile::tempdir()?;
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
         let writer = ThreadWriteBehindWriter::new(store.clone());
-        let events = ProductEventBus::new(store, writer);
+        let events = StudioDirectoryState::new(store, writer);
         events.initialize_directories().await?;
         Ok((temp, events))
     }
@@ -265,7 +264,7 @@ mod tests {
         }
     }
 
-    fn observe(events: &ProductEventBus, limit: u32) -> Result<ThreadsObservation> {
+    fn observe(events: &StudioDirectoryState, limit: u32) -> Result<ThreadsObservation> {
         ThreadsObservation::open(
             events.clone(),
             "pull-fixture".into(),
@@ -340,8 +339,7 @@ mod tests {
     -> Result<()> {
         let (_temp, events) = fixture().await?;
         let observation = observe(&events, 2)?;
-        let baseline_value_channels = events.topic_value_channel_count();
-        assert!(events.topic_signal_registered(&StudioProductTopic::ThreadDirectory));
+        assert_eq!(events.thread_window_observer_count(), 1);
         // 首个 next 消费初始基线读取；此后的 next 必须等待新唤醒。
         let baseline = observation.next().await?.expect("initial baseline");
         assert!(baseline.thread_ids.is_empty());
@@ -356,15 +354,7 @@ mod tests {
         let mut waiting = Box::pin(observation.next());
         assert!(futures::poll!(waiting.as_mut()).is_pending());
         drop(waiting);
-        assert_eq!(
-            events.topic_value_channel_count(),
-            baseline_value_channels,
-            "a cancelled next keeps the value channel cardinality unchanged"
-        );
-        assert!(
-            events.topic_signal_registered(&StudioProductTopic::ThreadDirectory),
-            "a cancelled next keeps its registered demand"
-        );
+        assert_eq!(events.thread_window_observer_count(), 1);
         events
             .apply_thread_delta(vec![row("after-cancel", 2)], vec![])
             .await?;
@@ -374,24 +364,14 @@ mod tests {
             .expect("retained demand after cancelled next");
         assert_eq!(frame.thread_ids, ["after-cancel", "during-read"]);
         observation.close().await?;
-        assert_eq!(
-            events.topic_value_channel_count(),
-            baseline_value_channels,
-            "close releases only the signal registration, not a value channel"
-        );
-        assert!(
-            !events.topic_signal_registered(&StudioProductTopic::ThreadDirectory),
-            "close releases the registration"
-        );
+        assert_eq!(events.thread_window_observer_count(), 0);
         // 关闭释放登记：关闭期间提交的唤醒不会被后来的登记重放，观察方必须重新读基线。
         events
             .apply_thread_delta(vec![row("after-close", 3)], vec![])
             .await?;
-        let mut fresh = events.subscribe_topic_signal(&StudioProductTopic::ThreadDirectory)?;
+        let mut fresh = events.subscribe_thread_window();
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), fresh.changed())
-                .await
-                .is_err(),
+            futures::poll!(Box::pin(fresh.changed())).is_pending(),
             "关闭期间提交的唤醒不得被后来的登记重放（有界窗口观察）"
         );
         Ok(())
@@ -486,7 +466,7 @@ mod tests {
         observation.request_close();
         assert!(waiting.await?.is_none());
         observation.close().await?;
-        assert!(!events.topic_signal_registered(&StudioProductTopic::ThreadDirectory));
+        assert_eq!(events.thread_window_observer_count(), 0);
         assert!(observation.next().await?.is_none());
 
         let missing = ThreadMetadataObservation::open(
@@ -730,7 +710,7 @@ mod tests {
                 ssh_alias: None,
                 updated_at: 3,
             })
-            .await?;
+            .await;
         assert_eq!(search.next().await?.unwrap().thread_ids, ["a", "b"]);
         let mut unchanged = Box::pin(list.next());
         assert!(

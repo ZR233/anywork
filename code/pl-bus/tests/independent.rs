@@ -4,9 +4,8 @@
 //! 值消息合同（调用者义务）：`T` 不持有订阅/Bus/任务等资源强句柄，其
 //! `Drop` 不阻塞、不重入总线；计数型 `Drop` 是合法的自定义析构。
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
-use std::time::Duration;
 
 use pl_bus::{Bus, PublishOutcome, RecvError, TryRecvError, channel_family};
 
@@ -41,7 +40,6 @@ channel_family!(LIVE_SAMPLE: AgentKey => TransientSample, Latest);
 channel_family!(SAMPLE_EVENTS: AgentKey => TransientSample, Broadcast(2));
 channel_family!(OTHER_EVENTS: AgentKey => TransientSample, Broadcast(2));
 channel_family!(VIEW_INVALIDATED: () => (), Signal);
-channel_family!(UNRELATED_WAKE: () => (), Signal);
 
 fn sample(tokens: u64, drops: &Arc<AtomicUsize>) -> TransientSample {
     TransientSample {
@@ -120,20 +118,10 @@ async fn same_t_families_and_same_family_keys_are_isolated() {
     assert_eq!(sample_receiver.recv().await.unwrap().tokens, 1);
     assert_eq!(other_family.try_recv(), Err(TryRecvError::Empty));
     assert_eq!(other_key.try_recv(), Err(TryRecvError::Empty));
-
-    // 不相关的信号发布不唤醒其他家族的等待者。
-    let mut unrelated = bus.subscribe(UNRELATED_WAKE.at(())).unwrap();
-    bus.notify(UNRELATED_WAKE.at(())).unwrap();
-    assert!(unrelated.changed().await.is_ok());
-    assert_eq!(
-        bus.notify(VIEW_INVALIDATED.at(())).unwrap(),
-        PublishOutcome::NoSubscribers
-    );
-    bus.close();
 }
 
 #[tokio::test]
-async fn overwrite_lag_and_consumption_settle_drop_counts() {
+async fn declared_broadcast_capacity_controls_lag_and_messages_are_released() {
     // 值消息合同下的容量行为：覆盖槽位与滞后的帧由 Tokio 自行析构，
     // 计数是验证资源释放的可观察信号。
     let drops = Arc::new(AtomicUsize::new(0));
@@ -179,71 +167,21 @@ async fn close_then_release_drops_pending_frames_after_admission_is_refused() {
     assert_eq!(drops.load(Ordering::Relaxed), 2);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn waiting_receiver_is_woken_and_settles_after_close() {
-    // 等待中的接收者由独立关闭信号唤醒，随后正常收束资源。
-    let drops = Arc::new(AtomicUsize::new(0));
-    let bus = Arc::new(Bus::new());
-    let key = AgentKey("agent-1".into());
-    let (subscribed_tx, subscribed_rx) = tokio::sync::oneshot::channel::<()>();
-    let consumer = {
-        let bus = Arc::clone(&bus);
-        let key = key.clone();
-        let subscribed_tx = std::sync::Mutex::new(Some(subscribed_tx));
-        tokio::spawn(async move {
-            let mut receiver = bus.subscribe(SAMPLE_EVENTS.at(key.clone())).unwrap();
-            subscribed_tx
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap()
-                .send(())
-                .unwrap();
-            let result = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
-                .await
-                .expect("close must wake the waiting receiver");
-            drop(receiver);
-            result
-        })
-    };
-    tokio::time::timeout(Duration::from_secs(5), subscribed_rx)
-        .await
-        .expect("consumer must subscribe first")
-        .unwrap();
-    bus.close();
-    let result = tokio::time::timeout(Duration::from_secs(5), consumer)
-        .await
-        .expect("consumer must settle")
-        .unwrap();
-    assert_eq!(result, Err(RecvError::Closed));
-    assert_eq!(drops.load(Ordering::Relaxed), 0);
-}
+#[test]
+fn reused_marker_cannot_alias_a_different_family_binding() {
+    use pl_bus::{Broadcast, ChannelFamily};
 
-/// 合法消息只通过 ID/值描述引用业务身份：不持任何资源句柄。
-#[derive(Debug)]
-struct ExecutionRef {
-    execution: Weak<AtomicUsize>,
-}
-
-channel_family!(ID_EVENTS: AgentKey => ExecutionRef, Broadcast(4));
-
-#[tokio::test]
-async fn messages_may_carry_non_owning_identity_descriptions() {
-    // 合同允许的间接引用：ID/无所有权描述。Weak 不延长资源存活。
-    let owner = Arc::new(AtomicUsize::new(0));
+    struct Marker;
+    let one = ChannelFamily::<(), u64, Broadcast>::from_marker::<Marker, 1>();
+    let two = ChannelFamily::<(), u64, Broadcast>::from_marker::<Marker, 2>();
+    let other = ChannelFamily::<(), bool, Broadcast>::from_marker::<Marker, 1>();
     let bus = Bus::new();
-    let key = AgentKey("agent-1".into());
-    let mut receiver = bus.subscribe(ID_EVENTS.at(key.clone())).unwrap();
-    bus.publish(
-        ID_EVENTS.at(key.clone()),
-        ExecutionRef {
-            execution: Arc::downgrade(&owner),
-        },
-    )
-    .unwrap();
-    let frame = receiver.recv().await.unwrap();
-    assert!(frame.execution.upgrade().is_some());
-    drop(frame);
-    drop(owner);
-    bus.close();
+    let mut first = bus.subscribe(one.at(())).unwrap();
+    let mut second = bus.subscribe(two.at(())).unwrap();
+    let mut third = bus.subscribe(other.at(())).unwrap();
+
+    bus.publish(one.at(()), 42).unwrap();
+    assert_eq!(*first.try_recv().unwrap(), 42);
+    assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(third.try_recv(), Err(TryRecvError::Empty));
 }

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anywork_client/observation_requests.dart'
+    show SessionCostsRequest;
 import 'package:flutter_driver/flutter_driver.dart';
 
 const commandTimeout = Duration(seconds: 20);
@@ -369,7 +371,7 @@ Future<void> main(List<String> args) async {
         });
         final ids = targets(baseline);
         final coldOwners = await waitForSettledOwners(all: true);
-        final baselineTopics = baseline['topics'] as Map;
+        final baselineDemands = baseline['observationDemands'] as Map;
         report['interactionBaseline'] = baseline;
         report['interactionColdOwners'] = coldOwners;
         final warmup = <Map<String, dynamic>>[];
@@ -388,7 +390,9 @@ Future<void> main(List<String> args) async {
             return state['selectedThread'] == id &&
                 state['readyThread'] == id &&
                 state['timelineThread'] == id &&
-                (state['topics'] as Map)['sessionAgents:$sessionId'] == 1;
+                (state['observationDemands']
+                        as Map)['sessionAgents:$sessionId'] ==
+                    1;
           });
           final active = await collectLifecycle(all: true);
           if (!active.keys.any(
@@ -399,13 +403,13 @@ Future<void> main(List<String> args) async {
           await returnToStartPage();
           final settled = await waitForState('closed thread $id', (state) {
             report['lastCloseObservation'] = state;
-            final topics = state['topics'] as Map;
+            final demands = state['observationDemands'] as Map;
             return state['readyThread'] == null &&
                 state['timelineThread'] == null &&
                 state['commandObservers'] == baseline['commandObservers'] &&
-                topics.length == baselineTopics.length &&
-                baselineTopics.entries.every(
-                  (entry) => topics[entry.key] == entry.value,
+                demands.length == baselineDemands.length &&
+                baselineDemands.entries.every(
+                  (entry) => demands[entry.key] == entry.value,
                 );
           });
           final expectedOwners = {
@@ -431,8 +435,8 @@ Future<void> main(List<String> args) async {
           (warming ? warmup : samples).add({
             'cycle': warming ? index + 1 : index - ids.length + 1,
             'thread': id,
-            'opened': opened['topics'],
-            'settled': settled['topics'],
+            'opened': opened['observationDemands'],
+            'settled': settled['observationDemands'],
             'owners': owners,
           });
           save();
@@ -739,7 +743,9 @@ Future<void> main(List<String> args) async {
           await returnToStartPage();
           await observe('hover', {'threadId': ids.first});
           final hovered = await waitForState('hover cost demand', (state) {
-            return (state['topics'] as Map)['sessionCosts:$sessionId'] == 1;
+            return (state['observationDemands']
+                    as Map)['sessionCosts:$sessionId'] ==
+                1;
           });
           await observe('leave');
           final settled = await waitForState('original sidebar resources', (
@@ -797,7 +803,7 @@ bool _directoryResource(String owner) =>
     owner == 'sidebar-workspace-groups' ||
     owner.startsWith('thread-directory:') ||
     owner.startsWith('costs:') ||
-    owner.contains('sessionCosts:');
+    owner.contains(':${SessionCostsRequest.id}:');
 
 bool _pending(Map<String, int> owners) => owners.keys.any(
   (name) =>
@@ -814,8 +820,8 @@ bool _sameSet(List left, List right) =>
     left.length == right.length && left.toSet().containsAll(right);
 
 String _resourceSignature(Map<String, dynamic> state) {
-  final topics =
-      (state['topics'] as Map).entries
+  final demands =
+      (state['observationDemands'] as Map).entries
           .map((entry) => '${entry.key}:${entry.value}')
           .toList()
         ..sort();
@@ -826,7 +832,7 @@ String _resourceSignature(Map<String, dynamic> state) {
     state['transientFrameCallbacks'],
     state['mountedRows'],
     state['visibleRows'],
-    topics,
+    demands,
     windows,
   ]);
 }

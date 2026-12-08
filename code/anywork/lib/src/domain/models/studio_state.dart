@@ -41,7 +41,6 @@ class StudioState {
     this.agentProfilesState,
     this.sessionCostsByRoot = const {},
     this.mutations = const {},
-    this.topicConnections = const {},
     this.workspacesByThread = const {},
     this.workspaceUiByThread = const {},
     this.openedThreadIds = const {},
@@ -110,10 +109,6 @@ class StudioState {
   /// 由 data 层的单一 topic 接线写入：Baseline/Data 表示 connected，Lagged/Failure/
   /// closed 表示 reconnecting/failed，同时保留 canonical 领域数据。scope 释放后
   /// 由 data 层清理对应条目，避免无界墓碑。
-  final Map<ProductTopic, ProductTopicConnectionStateView> topicConnections;
-
-  ProductTopicConnectionStateView? topicConnection(ProductTopic topic) =>
-      topicConnections[topic];
 
   List<StudioProject> get projects => projectDirectory.values;
   List<SessionDirectoryRow> get rows => threadDirectory.rows;
@@ -349,7 +344,6 @@ class StudioState {
     Object? agentProfilesState = _studioStateUnset,
     Map<String, SessionCostsStateView>? sessionCostsByRoot,
     Map<String, StudioMutationView>? mutations,
-    Map<ProductTopic, ProductTopicConnectionStateView>? topicConnections,
   }) {
     return StudioState(
       workspacesByThread: workspacesByThread ?? this.workspacesByThread,
@@ -390,7 +384,6 @@ class StudioState {
           : agentProfilesState as AgentProfilesStateView?,
       sessionCostsByRoot: sessionCostsByRoot ?? this.sessionCostsByRoot,
       mutations: mutations ?? this.mutations,
-      topicConnections: topicConnections ?? this.topicConnections,
     );
   }
 }

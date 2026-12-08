@@ -45,6 +45,7 @@ pub struct ConfigRuntime {
     mcp_catalog: McpCatalogResource,
     /// 配置 owner 独占的 Mode 注册表；StudioRuntime 只持有同一 manager 的克隆。
     modes: ThreadModeManager,
+    mode_updates: Arc<watch::Sender<()>>,
     /// 文件定义的完整编辑文档；查询只读该缓存，不扫描目录。
     mode_documents: Arc<RwLock<BTreeMap<ThreadModeId, ThreadModeDocument>>>,
 }
@@ -431,6 +432,7 @@ impl ConfigRuntime {
             acp,
             mcp_catalog,
             modes,
+            mode_updates: Arc::new(watch::Sender::new(())),
             mode_documents: Arc::new(RwLock::new(mode_documents)),
         })
     }

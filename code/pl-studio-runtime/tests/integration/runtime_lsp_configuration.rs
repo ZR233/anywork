@@ -4,10 +4,9 @@ use crate::support;
 use anyhow::{Context, Result, ensure};
 use pl_provider_fixture::{Protocol, Reply, Step};
 use pl_studio_runtime::ThreadWorkspaceMode;
+use pl_studio_runtime::observation::{LspObservation, ThreadLspObservation};
 use pl_studio_runtime::{
-    StudioLspServerState, StudioLspStateSnapshot, StudioProductBaselineState,
-    StudioProductEventKind, StudioProductFrame, StudioProductTopic, StudioProductTopicSubscription,
-    StudioThreadLspStateSnapshot,
+    StudioLspServerState, StudioLspStateSnapshot, StudioThreadLspStateSnapshot,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -195,26 +194,14 @@ fn has_state(snapshot: &StudioLspStateSnapshot, id: &str, ready: bool) -> bool {
     })
 }
 
-async fn wait_lsp(
-    subscription: &mut StudioProductTopicSubscription,
-    id: &str,
-    ready: bool,
-) -> Result<()> {
+async fn wait_lsp(subscription: &LspObservation, id: &str, ready: bool) -> Result<()> {
     // The caller's one watchdog covers every event, including unrelated transitions.
     loop {
-        let snapshot = match subscription.recv().await?.context("LSP topic closed")? {
-            StudioProductFrame::Baseline(baseline) => match baseline.state {
-                StudioProductBaselineState::Lsp(snapshot) => snapshot,
-                other => anyhow::bail!("unexpected LSP baseline: {other:?}"),
-            },
-            StudioProductFrame::Event(event) => match event.kind {
-                StudioProductEventKind::LspStateChanged(snapshot) => Box::new(snapshot),
-                other => anyhow::bail!("unexpected LSP event: {other:?}"),
-            },
-            StudioProductFrame::Lagged { dropped, .. } => {
-                anyhow::bail!("LSP fixture subscription lost {dropped} events")
-            }
-        };
+        let snapshot = subscription
+            .next()
+            .await?
+            .context("LSP observation closed")?
+            .value;
         if has_state(&snapshot, id, ready) {
             return Ok(());
         }
@@ -222,24 +209,16 @@ async fn wait_lsp(
 }
 
 async fn wait_lsp_revision(
-    subscription: &mut StudioProductTopicSubscription,
+    subscription: &LspObservation,
     id: &str,
     after_revision: u64,
 ) -> Result<()> {
     loop {
-        let snapshot = match subscription.recv().await?.context("LSP topic closed")? {
-            StudioProductFrame::Baseline(baseline) => match baseline.state {
-                StudioProductBaselineState::Lsp(snapshot) => snapshot,
-                other => anyhow::bail!("unexpected LSP baseline: {other:?}"),
-            },
-            StudioProductFrame::Event(event) => match event.kind {
-                StudioProductEventKind::LspStateChanged(snapshot) => Box::new(snapshot),
-                other => anyhow::bail!("unexpected LSP event: {other:?}"),
-            },
-            StudioProductFrame::Lagged { dropped, .. } => {
-                anyhow::bail!("LSP fixture subscription lost {dropped} events")
-            }
-        };
+        let snapshot = subscription
+            .next()
+            .await?
+            .context("LSP observation closed")?
+            .value;
         if snapshot.state.revision() > after_revision && has_state(&snapshot, id, true) {
             return Ok(());
         }
@@ -247,27 +226,15 @@ async fn wait_lsp_revision(
 }
 
 async fn wait_thread_lsp(
-    subscription: &mut StudioProductTopicSubscription,
+    subscription: &ThreadLspObservation,
     expected_ids: &[&str],
 ) -> Result<StudioThreadLspStateSnapshot> {
     loop {
-        let snapshot = match subscription
-            .recv()
+        let snapshot = subscription
+            .next()
             .await?
-            .context("Thread LSP topic closed")?
-        {
-            StudioProductFrame::Baseline(baseline) => match baseline.state {
-                StudioProductBaselineState::ThreadLsp(snapshot) => *snapshot,
-                other => anyhow::bail!("unexpected Thread LSP baseline: {other:?}"),
-            },
-            StudioProductFrame::Event(event) => match event.kind {
-                StudioProductEventKind::ThreadLspStateChanged(snapshot) => snapshot,
-                other => anyhow::bail!("unexpected Thread LSP event: {other:?}"),
-            },
-            StudioProductFrame::Lagged { dropped, .. } => {
-                anyhow::bail!("Thread LSP fixture subscription lost {dropped} events")
-            }
-        };
+            .context("Thread LSP observation closed")?
+            .value;
         if snapshot.binding_id.is_some() {
             let mut actual = snapshot
                 .servers
@@ -339,36 +306,28 @@ async fn configuration_journey(shell: bool) -> Result<()> {
              language_ids = ['missing']\nextensions = ['missing']\n",
         )?;
         std::fs::write(env.repo.join("source.fixture"), "line one\nline two\n")?;
-        let mut events = env
-            .runtime
-            .subscribe_product_topic(StudioProductTopic::Lsp)
-            .await?;
+        let mut events = env.runtime.open_lsp_observation(Default::default());
         // Do not configure/probe the registry directly: Thread assembly owns discovery.
         let started = env.start(ThreadWorkspaceMode::Local, "plain").await?;
         let thread = &started.thread.id;
         ensure!(PathBuf::from(&started.thread.workspace_path) == env.repo);
         completed(&env, thread, "plain").await?;
         if !shell {
-            wait_lsp(&mut events, "fixture", false).await?;
+            wait_lsp(&events, "fixture", false).await?;
         }
         // A fresh subscription includes the latest baseline even if both failures coalesced.
-        events = env
+        events = env.runtime.open_lsp_observation(Default::default());
+        wait_lsp(&events, "missing", false).await?;
+        let thread_lsp = env
             .runtime
-            .subscribe_product_topic(StudioProductTopic::Lsp)
-            .await?;
-        wait_lsp(&mut events, "missing", false).await?;
-        let mut thread_lsp = env
-            .runtime
-            .subscribe_product_topic(StudioProductTopic::ThreadLsp {
-                thread_id: thread.clone(),
-            })
+            .open_thread_lsp_observation(thread.clone(), Default::default())
             .await?;
         let failed_ids: &[&str] = if shell {
             &["missing"]
         } else {
             &["fixture", "missing"]
         };
-        let association = wait_thread_lsp(&mut thread_lsp, failed_ids).await?;
+        let association = wait_thread_lsp(&thread_lsp, failed_ids).await?;
         ensure!(association.thread_id == *thread);
         ensure!(
             association
@@ -404,14 +363,11 @@ async fn configuration_journey(shell: bool) -> Result<()> {
 
         // Real file and shell writes must trigger reloading; no test-owned registry refresh,
         // runtime restart, new Thread or explicit GUI reload is allowed here.
-        events = env
-            .runtime
-            .subscribe_product_topic(StudioProductTopic::Lsp)
-            .await?;
+        events = env.runtime.open_lsp_observation(Default::default());
         submit(&env, thread, "repair configuration").await?;
         ensure!(std::fs::read_to_string(env.repo.join(REPAIR_PATH))? == configuration);
-        wait_lsp(&mut events, "fixture", true).await?;
-        let published = wait_thread_lsp(&mut thread_lsp, &["fixture", "missing"]).await?;
+        wait_lsp(&events, "fixture", true).await?;
+        let published = wait_thread_lsp(&thread_lsp, &["fixture", "missing"]).await?;
         ensure!(published.binding_id == association.binding_id);
         let expected = ["lsp_capabilities", "lsp_query", "lsp_status"];
         let mut recovered = false;
@@ -458,10 +414,7 @@ async fn configuration_journey(shell: bool) -> Result<()> {
             .clone()
             .context("current Thread LSP binding ID")?;
         let before_reset_revision = env.runtime.read_lsp_state().await.state.revision();
-        let mut reset_events = env
-            .runtime
-            .subscribe_product_topic(StudioProductTopic::Lsp)
-            .await?;
+        let reset_events = env.runtime.open_lsp_observation(Default::default());
         let reset = env
             .runtime
             .reset_thread_lsp_server(pl_studio_runtime::ThreadLspResetRequest {
@@ -487,7 +440,7 @@ async fn configuration_journey(shell: bool) -> Result<()> {
                 .is_some_and(|server| server.phase == "failed"),
             "reset of fixture must not reset the neighboring missing server"
         );
-        wait_lsp_revision(&mut reset_events, "fixture", before_reset_revision).await?;
+        wait_lsp_revision(&reset_events, "fixture", before_reset_revision).await?;
         let after_reset = env.runtime.read_thread_lsp_state(thread).await?;
         ensure!(after_reset.binding_id.as_deref() == Some(binding.as_str()));
         ensure!(

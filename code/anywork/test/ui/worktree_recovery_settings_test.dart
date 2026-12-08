@@ -62,10 +62,11 @@ Future<void> _close(WidgetTester tester, AppGraph graph) async {
 
 void main() {
   testWidgets('工作目录故障在通用设置中展示，文件类别与诊断不重复', (tester) async {
-    final graph = await _bootstrap(tester, RecordingDemoTransport());
-    graph.client.recovery.apply(
+    final transport = RecordingDemoTransport();
+    final graph = await _bootstrap(tester, transport);
+    transport.emitRecovery(
       RecoveryStateSnapshot(
-        revision: graph.client.recovery.state.revision + 1,
+        revision: (graph.client.recoverySnapshot?.revision ?? 0) + 1,
         values: const [
           StudioRecoveryIssue(
             id: 'retained-site-failure',

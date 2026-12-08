@@ -14,7 +14,7 @@ impl StudioRuntime {
     fn ensure_attachment_owner(&self, thread_id: &str) -> Result<()> {
         let (session, member) = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(thread_id)
             .ok_or_else(|| crate::StudioError::not_found("session"))?;
         self.recovery

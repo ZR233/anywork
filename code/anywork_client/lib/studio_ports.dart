@@ -12,19 +12,6 @@ export 'src/modes/modes_ports.dart';
 export 'src/studio/bootstrap.dart';
 export 'directory_ports.dart';
 
-/// 一个产品主题的显式资源代理；流取消不代表原生资源已经关闭。
-abstract interface class ProductTopicObservation implements ClientResource {
-  /// 仅供所属 SDK acquisition 的单个消费者读取。
-  Stream<ProductTopicFrame> get frames;
-}
-
-abstract interface class RuntimeTransport {
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
-    required ClientResourceId resourceId,
-  });
-}
-
 abstract interface class AttachmentTransport {
   Future<AttachmentLocationView?> threadAttachmentLocation(
     String threadId,
@@ -95,7 +82,6 @@ final class DartResourceCloseResult {
 
 abstract class StudioTransport
     implements
-        RuntimeTransport,
         AttachmentTransport,
         BootstrapTransport,
         DirectoryFeedPort,
@@ -130,7 +116,7 @@ abstract class StudioTransport
   /// FRB may dispose RustLib here; Dart-only transports are a no-op.
   Future<void> finishShutdownDiagnostics() async {}
 
-  Future<RecoveryStateSnapshot> retryRecovery();
+  Future<void> retryRecovery();
 
   Future<SettingsCommandReply> setSystemAgentEnabled({
     required OperationId operationId,
@@ -235,20 +221,6 @@ abstract class StudioTransport
     required OperationId operationId,
     required String threadId,
     required ThreadModeId mode,
-  });
-
-  /// 打开一个 typed 产品 topic；一次观察只包含一个领域。
-  ///
-  /// 首帧是 register receiver 之后读取的 canonical Baseline（含领域 revision），
-  /// 随后是携带领域 revision 的 owner 事件；`Lagged` 表示无法证明增量连续，调用方
-  /// 只重建该 topic（旧资源真实关闭后重新打开、以新 Baseline 首帧恢复），不做全量重读。
-  /// [resourceId] 沿调用链传给实际 owner；返回的代理不另持有原生关闭工作。
-  /// `frames` 的监听取消只停止消费，`close` 才等待 native ACK、句柄与底层流清理；
-  /// 失败保留原资源，普通 close 不重试，管理侧显式 retryClose 才重试同一原件。
-  @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
-    required ClientResourceId resourceId,
   });
 
   Stream<StudioShutdownProgress> subscribeShutdownProgress();

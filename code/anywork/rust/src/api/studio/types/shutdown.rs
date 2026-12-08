@@ -82,3 +82,16 @@ impl BridgeShutdownReport {
         matches!(self.outcome, BridgeShutdownOutcome::Clean)
     }
 }
+
+/// 一次关机进度的精确阶段状态；只有持久化刷新阶段携带 pending commit 数。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
+pub enum BridgeShutdownProgress {
+    StoppingSubscriptions,
+    CancellingTurns,
+    FlushingPersistence { pending_commits: u64 },
+    StoppingAgents,
+    StoppingMcp,
+    StoppingLsp,
+    Stopped,
+}

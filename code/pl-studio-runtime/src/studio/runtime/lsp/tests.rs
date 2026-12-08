@@ -74,35 +74,18 @@ async fn wait_thread_lsp(
     thread_id: &str,
     matches: impl Fn(&crate::StudioThreadLspStateSnapshot) -> bool,
 ) -> Result<crate::protocol::StudioThreadLspStateSnapshot> {
-    let mut subscription = runtime
-        .subscribe_product_topic(crate::StudioProductTopic::ThreadLsp {
-            thread_id: thread_id.to_owned(),
-        })
+    let subscription = runtime
+        .open_thread_lsp_observation(thread_id.to_owned(), Default::default())
         .await?;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let Some(frame) = subscription.recv().await? else {
-                anyhow::bail!("Thread LSP topic closed");
-            };
-            let snapshot = match frame {
-                crate::StudioProductFrame::Baseline(baseline) => match baseline.state {
-                    crate::StudioProductBaselineState::ThreadLsp(snapshot) => Some(*snapshot),
-                    _ => {
-                        anyhow::bail!("Thread LSP topic produced a different baseline")
-                    }
-                },
-                crate::StudioProductFrame::Event(event) => match event.kind {
-                    crate::StudioProductEventKind::ThreadLspStateChanged(snapshot) => {
-                        Some(snapshot)
-                    }
-                    _ => None,
-                },
-                crate::StudioProductFrame::Lagged { .. } => None,
-            };
-            if let Some(snapshot) = snapshot
-                && matches(&snapshot)
-            {
-                return Ok(snapshot);
+            let snapshot = subscription
+                .next()
+                .await?
+                .context("Thread LSP observation closed")?
+                .value;
+            if matches(&snapshot) {
+                return Ok::<_, anyhow::Error>(snapshot);
             }
         }
     })
@@ -349,11 +332,9 @@ async fn thread_lsp_rejects_invalid_bindings_and_publishes_retirement() -> Resul
         Some(crate::StudioErrorCode::NotFound)
     );
 
-    let mut retired_subscription = env
+    let retired_subscription = env
         .runtime
-        .subscribe_product_topic(crate::StudioProductTopic::ThreadLsp {
-            thread_id: first.id.clone(),
-        })
+        .open_thread_lsp_observation(first.id.clone(), Default::default())
         .await?;
     let scope = env
         .runtime
@@ -366,29 +347,13 @@ async fn thread_lsp_rejects_invalid_bindings_and_publishes_retirement() -> Resul
         .await?;
     let retired = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let Some(frame) = retired_subscription.recv().await? else {
-                anyhow::bail!("Thread LSP topic closed before retirement");
-            };
-            let snapshot = match frame {
-                crate::StudioProductFrame::Baseline(baseline) => match baseline.state {
-                    crate::StudioProductBaselineState::ThreadLsp(snapshot) => Some(*snapshot),
-                    _ => {
-                        anyhow::bail!("Thread LSP topic produced a different baseline")
-                    }
-                },
-                crate::StudioProductFrame::Event(event) => match event.kind {
-                    crate::StudioProductEventKind::ThreadLspStateChanged(snapshot) => {
-                        Some(snapshot)
-                    }
-                    _ => None,
-                },
-                crate::StudioProductFrame::Lagged { .. } => None,
-            };
-            if let Some(snapshot) = snapshot
-                && snapshot.binding_id.is_none()
-                && snapshot.revision > first_state.revision
-            {
-                return Ok(snapshot);
+            let snapshot = retired_subscription
+                .next()
+                .await?
+                .context("Thread LSP observation closed before retirement")?
+                .value;
+            if snapshot.binding_id.is_none() && snapshot.revision > first_state.revision {
+                return Ok::<_, anyhow::Error>(snapshot);
             }
         }
     })
@@ -439,42 +404,26 @@ async fn thread_lsp_cancellation_after_snapshot_commits_only_empty_projection() 
     env.install_lsp_fixture("fixture").await?;
     let created = env.create_active().await?;
     let thread_id = created.id.clone();
-    let mut topic = env
+    let observation = env
         .runtime
-        .subscribe_product_topic(crate::StudioProductTopic::ThreadLsp {
-            thread_id: thread_id.clone(),
-        })
+        .open_thread_lsp_observation(thread_id.clone(), Default::default())
         .await?;
     let initial = loop {
-        let Some(frame) = topic.recv().await? else {
-            anyhow::bail!("Thread LSP topic closed");
-        };
-        let snapshot = match frame {
-            crate::StudioProductFrame::Baseline(baseline) => match baseline.state {
-                crate::StudioProductBaselineState::ThreadLsp(snapshot) => Some(*snapshot),
-                _ => anyhow::bail!("unexpected Thread LSP baseline"),
-            },
-            crate::StudioProductFrame::Event(event) => match event.kind {
-                crate::StudioProductEventKind::ThreadLspStateChanged(snapshot) => Some(snapshot),
-                _ => None,
-            },
-            crate::StudioProductFrame::Lagged { dropped, .. } => {
-                anyhow::bail!("Thread LSP topic lost {dropped} frames")
-            }
-        };
-        if let Some(snapshot) = snapshot
-            && snapshot.binding_id.is_some()
+        let snapshot = observation
+            .next()
+            .await?
+            .context("Thread LSP observation closed")?
+            .value;
+        if snapshot.binding_id.is_some()
             && snapshot.servers.iter().any(|server| server.id == "fixture")
         {
             break snapshot;
         }
     };
     let binding_id = initial.binding_id.clone().unwrap();
-    let mut result_topic = env
+    let retirement = env
         .runtime
-        .subscribe_product_topic(crate::StudioProductTopic::ThreadLsp {
-            thread_id: thread_id.clone(),
-        })
+        .open_thread_lsp_observation(thread_id.clone(), Default::default())
         .await?;
     let (entered, captured) = oneshot::channel();
     let (resume, released) = oneshot::channel();
@@ -511,25 +460,12 @@ async fn thread_lsp_cancellation_after_snapshot_commits_only_empty_projection() 
     assert_eq!(published.binding_id, None);
     assert!(published.servers.is_empty());
     let retired_event = loop {
-        let Some(frame) = result_topic.recv().await? else {
-            anyhow::bail!("Thread LSP topic closed before invalidation event");
-        };
-        let snapshot = match frame {
-            crate::StudioProductFrame::Baseline(baseline) => match baseline.state {
-                crate::StudioProductBaselineState::ThreadLsp(snapshot) => Some(*snapshot),
-                _ => anyhow::bail!("unexpected Thread LSP baseline"),
-            },
-            crate::StudioProductFrame::Event(event) => match event.kind {
-                crate::StudioProductEventKind::ThreadLspStateChanged(snapshot) => Some(snapshot),
-                _ => None,
-            },
-            crate::StudioProductFrame::Lagged { dropped, .. } => {
-                anyhow::bail!("Thread LSP topic lost {dropped} events")
-            }
-        };
-        if let Some(snapshot) = snapshot
-            && snapshot.revision > initial.revision
-        {
+        let snapshot = retirement
+            .next()
+            .await?
+            .context("Thread LSP observation closed before invalidation")?
+            .value;
+        if snapshot.revision > initial.revision {
             break snapshot;
         }
     };

@@ -22,7 +22,7 @@ use super::storage::calls::{
 };
 use super::storage::thread_writer::benchmark::WriterFixture;
 use super::storage::write_behind::ThreadWriteBehindWriter;
-use super::{ProductEventBus, StudioStore};
+use super::{StudioDirectoryState, StudioStore};
 
 mod storage_io;
 
@@ -213,7 +213,7 @@ impl PublicationFixture {
     async fn open(root: &Path) -> Result<Self> {
         let store = StudioStore::open(root.join("data/studio.sqlite")).await?;
         let events =
-            ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
+            StudioDirectoryState::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
         let owner =
             GlobalStatisticsProjection::new(store.clone(), events, "statistics-benchmark".into());
         Ok(Self { store, owner })

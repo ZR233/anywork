@@ -1006,8 +1006,7 @@ async fn acp_cli_opens_when_native_discovery_cache_requires_removed_authenticati
     use pl_model::protocol::discovery::ModelCatalogQuery;
     use pl_provider_fixture::{FixtureOptions, ModelCatalogControl};
     use pl_studio_runtime::{
-        StudioHostKind, StudioModelCatalogSource, StudioProductTopic, StudioRuntime,
-        StudioRuntimeOptions,
+        StudioHostKind, StudioModelCatalogSource, StudioRuntime, StudioRuntimeOptions,
     };
 
     const DISCOVERED_MODEL: &str = "fixture-model-old";
@@ -1048,25 +1047,27 @@ async fn acp_cli_opens_when_native_discovery_cache_requires_removed_authenticati
         ..StudioRuntimeOptions::desktop()
     })
     .await?;
+    let updates = runtime.open_model_catalog_observation(Default::default());
     let seeded = tokio::time::timeout(Duration::from_secs(15), async {
-        let mut updates = runtime
-            .subscribe_product_topic(StudioProductTopic::ModelCatalog)
-            .await?;
         loop {
-            let snapshot = runtime.read_settings()?;
+            let frame = updates
+                .next()
+                .await?
+                .context("model catalog observation ended")?;
+            let Some(snapshot) = frame.state.value() else {
+                continue;
+            };
             let account = snapshot
-                .catalog
                 .accounts
                 .iter()
                 .find(|item| item.account_id == discovery_id.as_str())
                 .context("discovery fixture account missing")?;
-            for catalog in &snapshot.catalog.accounts {
+            for catalog in &snapshot.accounts {
                 if let Some(error) = &catalog.model_catalog.error {
                     anyhow::bail!("{} discovery fixture failed: {error:?}", catalog.account_id);
                 }
             }
             if snapshot
-                .catalog
                 .accounts
                 .iter()
                 .all(|catalog| catalog.model_catalog.source == StudioModelCatalogSource::Online)
@@ -1079,13 +1080,10 @@ async fn acp_cli_opens_when_native_discovery_cache_requires_removed_authenticati
                 );
                 return Ok::<_, anyhow::Error>(());
             }
-            updates
-                .recv()
-                .await?
-                .context("model catalog observation ended")?;
         }
     })
     .await;
+    updates.close().await?;
     runtime.shutdown_runtime().await?;
     seeded??;
     let before = server.model_catalog_hits();

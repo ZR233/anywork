@@ -1,7 +1,7 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork/src/rust/api/studio/observation/types.dart';
 import 'package:anywork/src/infrastructure/frb/studio_api.dart';
 import 'package:anywork/src/rust/api/studio/types/cost.dart';
-import 'package:anywork/src/rust/api/studio/types/product_topic.dart'
-    as topic_dto;
 import 'package:anywork/src/rust/api/studio/types/response.dart'
     as response_dto;
 import 'package:anywork_client/studio_client.dart';
@@ -31,27 +31,20 @@ void main() {
     SessionCostsStateView project(
       response_dto.BridgeSessionCostSnapshot? snapshot,
     ) {
-      final frame = productTopicFrameFromEnvelope(
-        const SessionCostsTopic(sessionId: root),
-        topic_dto.BridgeProductTopicStreamEnvelope.baseline(
-          topic: const topic_dto.BridgeProductTopic.sessionCosts(
+      return decodeFrbObservationValue(
+        const SessionCostsRequest(root),
+        BridgeObservationValue.sessionCosts(
+          response_dto.BridgeSessionCostsState(
             rootThreadId: root,
-          ),
-          revision: BigInt.one,
-          state: topic_dto.BridgeProductBaseline.sessionCosts(
-            response_dto.BridgeSessionCostsState(
-              rootThreadId: root,
-              revision: BigInt.one,
-              updatedAt: 0,
-              statisticsPending: true,
-              statisticsGap: false,
-              readFailed: true,
-              cost: snapshot,
-            ),
+            revision: BigInt.one,
+            updatedAt: 0,
+            statisticsPending: true,
+            statisticsGap: false,
+            readFailed: true,
+            cost: snapshot,
           ),
         ),
-      ) as ProductTopicBaselineFrame;
-      return (frame.state as SessionCostsBaseline).state;
+      ) as SessionCostsStateView;
     }
 
     final reading = project(

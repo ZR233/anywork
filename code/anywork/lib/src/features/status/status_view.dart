@@ -1,3 +1,9 @@
+import '../../presentation/providers/typed_observation.dart';
+
+import 'package:anywork_client/observations.dart' show ObservationPhase;
+import 'package:anywork_client/statistics.dart'
+    show TokenSpeedSnapshot, StatisticsEvidence;
+
 import 'dart:async';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -81,7 +87,7 @@ class StartedItemsViewModel extends _$StartedItemsViewModel {
     try {
       scope.acquireLease(
         'thread-lsp-popover',
-        () => client.channels.acquireThreadLsp(threadId),
+        () => client.channels.observeThreadLsp(threadId),
       );
     } catch (_) {
       scope.requestClose();
@@ -350,13 +356,25 @@ StudioContextProjection? statusContextProjection(Ref ref, String threadId) {
   );
 }
 
-/// The runtime's rate of the current member; see [agentTokenSpeedProvider].
+/// The runtime's rate of the current member, without an Agent statistics feed.
 @riverpod
 StudioThroughputProjection? statusThroughputProjection(
   Ref ref,
   String threadId,
 ) {
-  return ref.watch(agentTokenSpeedProvider(threadId));
+  final key = ref.watch(agentKeyForThreadProvider(threadId));
+  if (key == null) return null;
+  final speed = ref.watch(observe<TokenSpeedSnapshot>(key));
+  final value = speed.value;
+  if (speed.phase == ObservationPhase.deleted ||
+      value?.tokensPerSecond == null) {
+    return null;
+  }
+  return StudioThroughputProjection(
+    threadId: threadId,
+    tokensPerSecond: value!.tokensPerSecond,
+    evidence: value.evidence ?? StatisticsEvidence.unknown,
+  );
 }
 
 typedef _StatusChrome = ({bool isBusy, ThreadModelRouteView? modelRoute});

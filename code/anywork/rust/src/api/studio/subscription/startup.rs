@@ -9,7 +9,7 @@
 
 use super::{
     BridgeEventSubscription, BridgeSubscriptionInner, BridgeSubscriptionKind,
-    BridgeSubscriptionReceiver, error::open_error, startup_child_scope, task::OwnedTaskSlot,
+    BridgeSubscriptionReceiver, error::open_error, startup_child_scope,
 };
 use crate::api::studio::handlers::{startup_attempt_active, subscribe_startup_attempt};
 use crate::api::studio::types::{BridgeError, BridgeStartupStage};
@@ -31,8 +31,7 @@ pub async fn subscribe_startup_progress(
             Ok(BridgeSubscriptionInner {
                 kind: BridgeSubscriptionKind::Startup { attempt },
                 cancel,
-                producer_task: tokio::sync::Mutex::new(OwnedTaskSlot::default()),
-                sink_task: tokio::sync::Mutex::new(OwnedTaskSlot::default()),
+                sink_task: Default::default(),
                 receiver: tokio::sync::Mutex::new(Some(BridgeSubscriptionReceiver::Startup(
                     events,
                 ))),

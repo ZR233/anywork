@@ -42,7 +42,7 @@ impl StudioRuntime {
     fn ensure_acp_display_read_access(&self, thread_id: &str) -> Result<()> {
         let member = match self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_member(thread_id)?
         {
             Some(member) => Some(member),
@@ -273,7 +273,7 @@ impl StudioRuntime {
     fn display_file_binding(&self, thread_id: &str) -> Result<DisplayFileBinding> {
         if let Some((session, agent)) = self
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(thread_id)
             && matches!(agent.backend, crate::AgentBackend::Acp { .. })
         {

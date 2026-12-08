@@ -24,4 +24,4 @@ pub mod pull;
 pub mod source;
 
 pub use pull::{ObservationGate, PullSignal, PullStep};
-pub use source::{ObservationFrame, SignalClosed};
+pub use source::SignalClosed;

@@ -14,7 +14,7 @@ import 'observation_frame.dart';
 import 'observation_frame_slot.dart';
 import 'observation_state.dart';
 import 'observation_transport.dart';
-import 'read_model.dart';
+import '../models/failure_models.dart';
 
 /// One registered demand for the shared latest mirror of an observation.
 abstract interface class ObservationStateDemand implements ClientLease {
@@ -27,10 +27,16 @@ abstract interface class ObservationFrameDemand implements ClientLease {
   ObservationFrameSlot<Object> get slot;
 }
 
-typedef _Source = ({
-  ClientAcquisition<ObservationSource> acquisition,
-  int epoch,
-});
+final class _Source {
+  late final ClientAcquisition<ObservationSource> acquisition;
+  Future<void>? retirement;
+  Future<void>? closeAttempt;
+  ResourceStamp? position;
+  bool delivered = false;
+}
+
+typedef _Failure = ({Object error, StackTrace stack});
+typedef _End = ({ObservationFrame<Object>? frame, _Failure? failure});
 
 /// The single shared registry of native observations of one client instance.
 ///
@@ -96,27 +102,55 @@ final class ObservationRegistry {
     ObservationBinding<Object> binding,
     Object? normalizedKey, {
     required int capacity,
+    ResourceStamp? resumeFrom,
   }) {
     final entry = _entryFor(binding, normalizedKey);
-    return entry._acquireFrames(capacity: capacity);
+    return entry._acquireFrames(capacity: capacity, resumeFrom: resumeFrom);
+  }
+
+  int demandCount(ObservationBinding<Object> binding, Object? key) =>
+      _entries[_LogicalKey(binding.exportId, key)]?._demand ?? 0;
+
+  void retry(ObservationBinding<Object> binding, Object? key) {
+    _entries[_LogicalKey(binding.exportId, key)]?._retry();
   }
 
   /// Seals every observation and reports what did not settle within [budget].
-  Future<CloseReport> close({required ClientCloseBudget budget}) {
-    _disposed = true;
-    for (final entry in List.of(_entries.values)) {
-      entry._sealForShutdown();
+  Future<CloseReport> close({required ClientCloseBudget budget}) async {
+    if (!_disposed) {
+      _disposed = true;
+      for (final entry in List.of(_entries.values)) {
+        entry._sealForShutdown();
+      }
     }
-    return _scope.close(budget: budget);
+    final report = await _scope.close(budget: budget);
+    _collectClosedSources();
+    return report;
   }
 
-  /// Retries failed cleanup on the original resources and resumes demand.
+  /// Retries cleanup on the original resources, without rearming reconnects.
   Future<CloseReport> retryCleanup({required ClientCloseBudget budget}) async {
-    final report = await _scope.retryCleanup(budget: budget);
+    final pending = _scope.retryCleanup(budget: budget);
     for (final entry in List.of(_entries.values)) {
-      entry._reconcile();
+      if (entry._source case final source? when source.retirement != null) {
+        _observeBackground(
+          entry._trackCleanup(source, source.acquisition.close()),
+        );
+      }
     }
+    final report = await pending;
+    _collectClosedSources();
     return report;
+  }
+
+  // Scope owns the deadline and the close acknowledgements. Collection is
+  // synchronous after its report, even if an entry's continuation is queued.
+  void _collectClosedSources() {
+    for (final entry in List.of(_entries.values)) {
+      if (entry._source case final source? when source.acquisition.isClosed) {
+        entry._finishRetirement(source);
+      }
+    }
   }
 
   _ObservationEntry _entryFor(
@@ -190,425 +224,480 @@ final class _ObservationEntry {
       LatestValue<ObservationState<Object>>(
         const ObservationState<Object>(phase: ObservationPhase.connecting),
       );
-  final CanonicalReadModel<Object> _canonical = CanonicalReadModel<Object>();
+  final Set<_StateDemand> _states = {};
   final Set<ObservationFrameSlot<Object>> _slots = {};
 
   int _demand = 0;
-  int _epoch = 0;
   _Source? _source;
-  bool _retiring = false;
-  bool _cleanupFailed = false;
-  bool _reopenBlocked = false;
+  _End? _end;
+  _Failure? _cleanupFailure;
+  ResourceStamp? _lastPosition;
+  bool _openQueued = false;
   bool _reconnectPending = false;
-  bool _exhausted = false;
-  bool _terminal = false;
-  bool _resyncRequired = false;
-  bool _baselineAdmitted = false;
+  bool _recoveringBaseline = false;
   int _reconnectAttempts = 0;
   Object? _lastError;
   Timer? _retryTimer;
   Timer? _stabilityTimer;
-  Future<void> _ops = Future.value();
 
   ObservationStateDemand _acquireState() {
     _registerDemand();
-    return _StateDemand(this);
+    final demand = _StateDemand(this);
+    if (_end?.frame is ObservationDeletedFrame<Object>) {
+      demand.withdraw();
+    } else {
+      _states.add(demand);
+    }
+    return demand;
   }
 
-  ObservationFrameDemand _acquireFrames({required int capacity}) {
-    if (capacity <= 0) {
-      throw ArgumentError.value(capacity, 'capacity', 'must be positive');
-    }
+  ObservationFrameDemand _acquireFrames({
+    required int capacity,
+    required ResourceStamp? resumeFrom,
+  }) {
     final slot = ObservationFrameSlot<Object>(
       capacity: capacity,
-      coalesce: _binding.delivery == ObservationDelivery.latest,
-      patchDependent: _binding.delivery == ObservationDelivery.patch,
+      delivery: _binding.delivery,
     );
     _registerDemand();
     _slots.add(slot);
-    // A joining observer receives the authoritative baseline of the same
-    // synchronous registration transaction.
-    _seedSlot(slot);
+    if (_end case final end?) {
+      _offerEnd(slot, end);
+    } else if (_cleanupFailure case (:final error, :final stack)) {
+      slot.fail(error, stack);
+    } else if (resumeFrom == null ||
+        _source?.retirement != null ||
+        _source?.position != resumeFrom) {
+      if (_baseline case final snapshot?) {
+        slot.offer(snapshot);
+      } else if (_source?.position != null &&
+          _binding.delivery == ObservationDelivery.patch) {
+        // This source is past its first snapshot, and has no current material.
+        slot.requireBaseline();
+      }
+    }
     return _FrameDemand(this, slot);
   }
 
-  /// Gives a joining observer the current authoritative baseline.
-  ///
-  /// A latest or patch observer that joins an existing observation receives the
-  /// admitted snapshot. A patch observer without an admitted baseline receives
-  /// an explicit resync requirement; a baseline is never fabricated. A
-  /// broadcast export has no baseline and receives nothing.
-  void _seedSlot(ObservationFrameSlot<Object> slot) {
-    switch (_binding.delivery) {
-      case ObservationDelivery.broadcast:
-        return;
-      case ObservationDelivery.latest:
-        final state = _state.value;
-        final stamp = state.stamp;
-        final value = state.value;
-        if (stamp == null || value == null) return;
-        slot.offer(
-          ObservationSnapshotFrame<Object>(stamp: stamp, value: value),
-        );
-        return;
-      case ObservationDelivery.patch:
-        final canonical = _canonical.state.value;
-        if (_baselineAdmitted && !_resyncRequired && canonical != null) {
-          slot.offer(
-            ObservationSnapshotFrame<Object>(
-              stamp: canonical.stamp,
-              value: canonical.value,
-            ),
-          );
-          return;
-        }
-        slot.offer(const ObservationResyncRequiredFrame<Object>());
-        return;
+  ObservationSnapshotFrame<Object>? get _baseline {
+    final state = _state.value;
+    final stamp = state.stamp;
+    final value = state.value;
+    if (stamp == null || value == null) return null;
+    if (_binding.delivery == ObservationDelivery.patch &&
+        (_source?.retirement != null || _source?.position != stamp)) {
+      return null;
     }
+    return ObservationSnapshotFrame(stamp: stamp, value: value);
   }
 
   void _registerDemand() {
-    _demand++;
-    // A new demand re-arms a source that stopped after exhausting its
-    // retries, but it still waits until the old resource has really joined.
-    _reopenBlocked = false;
-    _exhausted = false;
-    _reconnectAttempts = 0;
-    _ensureSource();
+    if (_demand++ == 0) {
+      _end = null;
+      _reconnectAttempts = 0;
+      _reconnectPending = false;
+      _recoveringBaseline = false;
+      _lastError = null;
+      _ensureSource();
+    }
   }
 
-  bool get _canEstablish =>
-      !_registry._disposed &&
-      _demand > 0 &&
-      !_terminal &&
-      !_reopenBlocked &&
-      !_cleanupFailed &&
-      !_retiring &&
-      !_reconnectPending &&
-      _source == null;
+  void _retry() {
+    if (_registry._disposed ||
+        _demand == 0 ||
+        _state.value.phase == ObservationPhase.deleted)
+      return;
+    _stopTimers();
+    _end = null;
+    _reconnectPending = false;
+    _reconnectAttempts = 0;
+    _lastError = null;
+    if (_source case final source?) {
+      // Business retry does not retry failed native cleanup.
+      _retireInBackground(source);
+    } else {
+      _ensureSource();
+    }
+  }
+
+  bool get _canOpen =>
+      !_registry._disposed && _demand > 0 && _end == null && _source == null;
 
   void _ensureSource() {
-    if (!_canEstablish) return;
-    _registry._observeBackground(_enqueue(_establish));
+    if (_openQueued || !_canOpen) return;
+    _openQueued = true;
+    scheduleMicrotask(() {
+      _openQueued = false;
+      if (_canOpen) _open();
+    });
   }
 
-  Future<void> _enqueue(FutureOr<void> Function() operation) {
-    final chained = _ops.then((_) => operation());
-    _ops = chained.then<void>(
-      (_) {},
-      onError: (Object error, StackTrace stack) {
-        log(
-          'observation_entry_failed export=${_binding.exportId} '
-          'resource=$_resourceKey error=$error',
-          stackTrace: stack,
-        );
-      },
-    );
-    return chained;
-  }
-
-  void _establish() {
-    if (!_canEstablish) return;
-    final epoch = ++_epoch;
-    // A new generation only accepts its own authoritative baseline.
-    _baselineAdmitted = false;
-    // A replacement source keeps an already admitted value visible.
-    final reconnecting = _state.value.hasValue;
-    final ClientAcquisition<ObservationSource> acquisition;
+  void _open() {
+    final source = _Source();
     try {
-      acquisition = _registry._scope.open<ObservationSource>(
+      source.acquisition = _registry._scope.open<ObservationSource>(
         '${_registry._owner}:${_binding.exportId}:$_resourceKey',
-        (operation) => _registry._transport.open(
-          _binding.request(_key),
-          resourceId: operation.resourceId,
-        ),
-        consume: (source, operation) => _consume(source, operation, epoch),
-        onFailure: (error, stack) => _onFailure(epoch, error, stack),
+        (operation) async {
+          // The acquisition is installed before calling the external adapter.
+          await Future<void>.value();
+          if (operation.closeRequested) throw const ClientResourceClosed();
+          return _registry._transport.open(
+            _binding.request(_key),
+            resourceId: operation.resourceId,
+          );
+        },
+        consume: (handle, operation) => _consume(source, handle, operation),
+        onFailure: (error, stack) => _onFailure(source, error, stack),
       );
     } catch (error, stack) {
-      _onOpenFailure(error, stack);
+      _finishFailure(error, stack);
       return;
     }
-    _source = (acquisition: acquisition, epoch: epoch);
-    _publish(
-      reconnecting
-          ? ObservationPhase.reconnecting
-          : ObservationPhase.connecting,
-    );
-  }
-
-  /// One in-flight pull per handle; the next read starts after admission.
-  Future<void> _consume(
-    ObservationSource source,
-    ClientOperation operation,
-    int epoch,
-  ) async {
-    _armStabilityWindow(epoch);
-    while (!operation.closeRequested) {
-      final ObservationRawFrame raw;
-      try {
-        raw = await source.next();
-      } catch (error, stack) {
-        // A close request may wake a pending read; that is not a failure.
-        if (operation.closeRequested) return;
-        Error.throwWithStackTrace(error, stack);
-      }
-      if (operation.closeRequested) return;
-      _admit(raw, epoch);
+    _source = source;
+    if (_state.value.phase
+        case ObservationPhase.ready ||
+            ObservationPhase.failed ||
+            ObservationPhase.deleted ||
+            ObservationPhase.closed) {
+      _publish(ObservationPhase.reconnecting, error: _lastError);
     }
   }
 
-  void _admit(ObservationRawFrame raw, int epoch) {
-    // A frame of a sealed epoch can never enter a newer generation, and a
-    // terminal observation admits nothing further.
-    if (epoch != _epoch || _registry._disposed || _terminal) return;
+  Future<void> _consume(
+    _Source source,
+    ObservationSource handle,
+    ClientOperation operation,
+  ) async {
+    while (!operation.closeRequested) {
+      final frame = await handle.next();
+      if (operation.closeRequested) return;
+      _admit(source, frame);
+    }
+  }
+
+  void _admit(_Source source, ObservationRawFrame raw) {
+    final delivery = _binding.delivery;
     switch (raw.kind) {
       case ObservationRawFrameKind.snapshot:
-        {
-          if (_binding.delivery == ObservationDelivery.broadcast) {
-            throw _mismatch('a broadcast export delivered a baseline');
-          }
-          final stamp = raw.stamp;
-          if (stamp == null) {
-            throw _mismatch('a snapshot frame without a stamp');
-          }
-          if (stamp.resourceKey != _resourceKey) {
-            throw _mismatch('a snapshot stamp of ${stamp.resourceKey}');
-          }
-          _acceptSnapshot(stamp, _binding.decode(raw.payload));
+        if (delivery == ObservationDelivery.broadcast) {
+          throw _mismatch('broadcast delivered a snapshot');
         }
-        break;
-      case ObservationRawFrameKind.event:
-        if (_binding.delivery != ObservationDelivery.broadcast) {
-          throw _mismatch(
-            'a ${_binding.delivery.name} export delivered an event',
-          );
+        final stamp = raw.stamp!;
+        _validateStamp(source, stamp);
+        final previous = source.position ?? _lastPosition;
+        if (previous != null &&
+            previous.ownerEpoch == stamp.ownerEpoch &&
+            stamp.revision < previous.revision) {
+          throw _mismatch('snapshot revision regressed');
         }
-        final value = _binding.decode(raw.payload);
-        _publish(ObservationPhase.ready, clearError: true);
-        _deliver(ObservationEventFrame<Object>(value));
-        break;
-      case ObservationRawFrameKind.patch:
-        if (_binding.delivery != ObservationDelivery.patch) {
-          throw _mismatch(
-            'a ${_binding.delivery.name} export delivered a patch',
-          );
-        }
-        _applyPatch(raw);
-        break;
-      case ObservationRawFrameKind.lagged:
-        final missed = raw.missed;
-        if (missed == null) throw _mismatch('a lagged frame without a count');
-        if (_binding.delivery == ObservationDelivery.patch) _requireResync();
-        _deliver(
-          ObservationLaggedFrame<Object>(
-            missed: missed,
-            origin: ObservationLagOrigin.native,
-          ),
+        final value = _decode(raw.payload);
+        _advance(source, stamp);
+        _recoveringBaseline = false;
+        _publish(
+          ObservationPhase.ready,
+          material: (value: value, stamp: stamp),
         );
-        break;
+        _deliver(ObservationSnapshotFrame(stamp: stamp, value: value));
+
+      case ObservationRawFrameKind.event:
+        if (delivery != ObservationDelivery.broadcast) {
+          throw _mismatch('$delivery delivered an event');
+        }
+        final value = _decode(raw.payload);
+        _markDelivered(source);
+        if (_state.value.phase != ObservationPhase.ready) {
+          _publish(ObservationPhase.ready);
+        }
+        _deliver(ObservationEventFrame(value));
+
+      case ObservationRawFrameKind.patch:
+        if (delivery != ObservationDelivery.patch) {
+          throw _mismatch('$delivery delivered a patch');
+        }
+        _applyPatch(source, raw);
+
+      case ObservationRawFrameKind.lagged:
+        final missed = raw.missed!;
+        if (delivery == ObservationDelivery.latest || missed <= 0) {
+          throw _mismatch('$delivery delivered invalid lag ($missed)');
+        }
+        if (delivery == ObservationDelivery.patch) {
+          _resync(source, nativeMissed: missed);
+        } else {
+          _deliver(
+            ObservationLaggedFrame(
+              missed: missed,
+              origin: ObservationLagOrigin.native,
+            ),
+          );
+        }
+
       case ObservationRawFrameKind.resyncRequired:
-        _requireResync();
-        break;
+        if (delivery != ObservationDelivery.patch) {
+          throw _mismatch('$delivery requested patch resynchronization');
+        }
+        _resync(source);
+
       case ObservationRawFrameKind.deleted:
-        {
-          final stamp = raw.stamp;
-          if (stamp != null && stamp.resourceKey != _resourceKey) {
-            throw _mismatch('a deletion stamp of ${stamp.resourceKey}');
+        final stamp = raw.stamp;
+        if (stamp != null) {
+          _validateStamp(source, stamp);
+          final previous = source.position;
+          if (previous != null && stamp.revision < previous.revision) {
+            throw _mismatch('deletion revision regressed');
           }
-          // A permanent deletion is terminal and never reconnects.
-          _terminal = true;
-          _publish(ObservationPhase.deleted, stamp: stamp, clearError: true);
-          _deliver(ObservationDeletedFrame<Object>(stamp: stamp));
-          _retireAfterTerminal();
         }
-        break;
+        _end = (frame: ObservationDeletedFrame(stamp: stamp), failure: null);
+        _retireInBackground(source);
+        _publish(ObservationPhase.deleted, terminalStamp: stamp);
+        _endSlots();
+
       case ObservationRawFrameKind.closed:
-        {
-          final source = _source;
-          final reconnect = source != null && _demand > 0;
-          if (reconnect) {
-            // A source that ends while demand persists is a recoverable end:
-            // the old handle still joins its real close before a new epoch
-            // opens, and an explicit local close never reaches this path.
-            _reconnectPending = true;
-            _seal(source);
-            _publish(ObservationPhase.reconnecting);
-          } else {
-            _terminal = true;
-            _publish(ObservationPhase.closed, clearError: true);
-          }
-          _deliver(const ObservationClosedFrame<Object>());
-          if (reconnect) {
-            _registry._observeBackground(
-              _enqueue(() => _joinRetirement(source)),
-            );
-          } else {
-            _retireAfterTerminal();
-          }
-        }
-        break;
+        _reconnectPending = true;
+        _lastError = null;
+        _retireInBackground(source);
+        _publish(ObservationPhase.reconnecting);
+        _deliver(const ObservationClosedFrame());
     }
   }
 
-  void _acceptSnapshot(ResourceStamp stamp, Object value) {
-    final current = _canonical.state.value;
-    final reset =
-        current != null && current.stamp.ownerEpoch != stamp.ownerEpoch;
-    final bool accepted;
-    try {
-      accepted = _canonical.replace(stamp, value, reset: reset);
-    } on ArgumentError catch (error) {
-      throw _mismatch('a stamp the read model rejected ($error)');
+  void _applyPatch(_Source source, ObservationRawFrame raw) {
+    final expected = raw.expected!;
+    final next = raw.next!;
+    _validateStamp(source, expected);
+    _validateStamp(source, next);
+    if (next.ownerEpoch != expected.ownerEpoch ||
+        next.revision <= expected.revision) {
+      throw _mismatch('patch must advance the same owner cut');
     }
-    // A late frame of an older revision is refused; a new owner epoch is an
-    // authoritative baseline and resets the canonical mirror.
-    if (!accepted) return;
-    _baselineAdmitted = true;
-    _resyncRequired = false;
-    _publish(
-      ObservationPhase.ready,
-      value: value,
-      replaceValue: true,
-      stamp: stamp,
-      clearError: true,
-    );
-    _deliver(ObservationSnapshotFrame<Object>(stamp: stamp, value: value));
-  }
+    if (source.position == null) {
+      throw _mismatch('patch delivered before its initial snapshot');
+    }
+    final delta = _decode(raw.payload, patch: true);
+    if (source.position != expected) {
+      _resync(source);
+      return;
+    }
 
-  void _applyPatch(ObservationRawFrame raw) {
-    final expected = raw.expected;
-    final next = raw.next;
-    if (expected == null || next == null) {
-      throw _mismatch('a patch frame without stamps');
+    final reduce = _binding.reducePatch;
+    final value = reduce?.call(_state.value.value!, delta);
+    _advance(source, next);
+    if (value != null) {
+      _publish(ObservationPhase.ready, material: (value: value, stamp: next));
     }
-    if (expected.resourceKey != _resourceKey ||
-        next.resourceKey != _resourceKey) {
-      throw _mismatch('a patch stamp of ${next.resourceKey}');
-    }
-    final value = _binding.decode(raw.payload);
-    // A delta cannot apply before the authoritative baseline of this epoch,
-    // and it stops applying after a reported gap until a new baseline arrives.
-    if (!_baselineAdmitted || _resyncRequired) {
-      _requireResync();
-      return;
-    }
-    final bool applied;
-    try {
-      applied = _canonical.patch(
-        expected: expected,
-        next: next,
-        reduce: (_) => value,
-      );
-    } on ArgumentError catch (error) {
-      throw _mismatch('a patch that does not advance its owner ($error)');
-    }
-    if (!applied) {
-      _requireResync();
-      return;
-    }
-    _publish(ObservationPhase.ready, stamp: next, clearError: true);
     _deliver(
-      ObservationPatchFrame<Object>(
-        expected: expected,
-        next: next,
-        value: value,
-      ),
+      ObservationPatchFrame(expected: expected, next: next, value: delta),
     );
   }
 
-  void _requireResync() {
-    if (_resyncRequired) return;
-    _resyncRequired = true;
-    _deliver(const ObservationResyncRequiredFrame<Object>());
+  void _validateStamp(_Source source, ResourceStamp stamp) {
+    final cut = source.position;
+    if (stamp.resourceKey != _resourceKey ||
+        stamp.ownerEpoch.isEmpty ||
+        stamp.revision < 0 ||
+        (cut != null && stamp.ownerEpoch != cut.ownerEpoch)) {
+      throw _mismatch(
+        'invalid stamp for $_resourceKey: '
+        '${stamp.resourceKey}/${stamp.ownerEpoch}/${stamp.revision}',
+      );
+    }
+  }
+
+  Object _decode(Object? payload, {bool patch = false}) {
+    final decode = patch
+        ? _binding.decodePatch ?? _binding.decode
+        : _binding.decode;
+    try {
+      return decode(payload);
+    } on ObservationProtocolMismatch {
+      rethrow;
+    } catch (error) {
+      throw _mismatch('invalid ${patch ? 'patch' : 'payload'}: $error');
+    }
+  }
+
+  void _advance(_Source source, ResourceStamp stamp) {
+    source.position = _lastPosition = stamp;
+    _markDelivered(source);
+  }
+
+  void _markDelivered(_Source source) {
+    if (source.delivered) return;
+    source.delivered = true;
+    _stabilityTimer = Timer(_registry.backoff.stableWindow, () {
+      _stabilityTimer = null;
+      _reconnectAttempts = 0;
+    });
+  }
+
+  void _resync(_Source source, {int nativeMissed = 0}) {
+    if (_recoveringBaseline && source.position == null) {
+      throw _mismatch('replacement source did not supply a baseline');
+    }
+    _recoveringBaseline = true;
+    _retireInBackground(source);
+    _publish(ObservationPhase.reconnecting);
+    for (final slot in List.of(_slots)) {
+      slot.requireBaseline(nativeMissed: nativeMissed);
+    }
   }
 
   void _deliver(ObservationFrame<Object> frame) {
     for (final slot in List.of(_slots)) {
-      slot.offer(frame);
+      slot.offer(frame, recover: () => _baseline);
     }
   }
 
-  void _failSlots(Object error, StackTrace stack) {
+  void _offerEnd(ObservationFrameSlot<Object> slot, _End end) {
+    if (end.frame case final frame?) {
+      slot.end(frame);
+    } else if (end.failure case (:final error, :final stack)) {
+      slot.fail(error, stack);
+    }
+  }
+
+  void _endSlots() {
+    final end = _end;
+    if (end == null) return; // A synchronous callback began a new demand epoch.
     for (final slot in List.of(_slots)) {
-      slot.offerError(error, stack);
+      _offerEnd(slot, end);
+    }
+    for (final demand in List.of(_states)) {
+      if (end.failure case final failure? when !_registry._disposed) {
+        demand.failWaiters(failure.error, failure.stack);
+      } else {
+        demand.withdraw();
+      }
     }
   }
 
   void _publish(
     ObservationPhase phase, {
-    Object? value,
-    bool replaceValue = false,
-    ResourceStamp? stamp,
+    ({Object value, ResourceStamp stamp})? material,
+    ResourceStamp? terminalStamp,
     Object? error,
-    bool clearError = false,
   }) {
-    final current = _state.value;
+    final previous = _state.value;
     _state.publish(
       ObservationState<Object>(
         phase: phase,
-        value: replaceValue ? value : current.value,
-        stamp: stamp ?? current.stamp,
-        // The last failure stays visible until a new authoritative value or
-        // a terminal fact replaces it.
-        error: clearError ? null : (error ?? current.error),
+        value: material?.value ?? previous.value,
+        stamp: material?.stamp ?? previous.stamp,
+        terminalStamp: terminalStamp,
+        error: error,
       ),
     );
   }
 
-  void _onOpenFailure(Object error, StackTrace stack) {
-    _lastError = error;
-    if (_isRecoverable(error)) {
-      _reconnectPending = true;
-      _publish(ObservationPhase.reconnecting, error: error);
-      _failSlots(error, stack);
-      _scheduleReconnect();
+  void _onFailure(_Source source, Object error, StackTrace stack) {
+    if (!identical(_source, source) ||
+        source.retirement != null ||
+        _registry._disposed) {
+      // Failures of a sealed source belong to the scope's cleanup report.
       return;
     }
-    _reopenBlocked = true;
-    _publish(ObservationPhase.failed, error: error);
-    _failSlots(error, stack);
-  }
-
-  void _onFailure(int epoch, Object error, StackTrace stack) {
-    final source = _source;
-    // A sealed source reports its own late failure; its retirement is already
-    // in flight and it cannot change a newer generation.
-    if (source == null || source.epoch != epoch) return;
+    final recoverable =
+        error is StudioFailure &&
+        error.retryable &&
+        switch (error.code) {
+          StudioFailureCode.notFound ||
+          StudioFailureCode.permissionDenied ||
+          StudioFailureCode.invalidArgument ||
+          StudioFailureCode.protocol => false,
+          _ => true,
+        };
+    _reconnectPending = recoverable;
     _lastError = error;
-    final recoverable = _isRecoverable(error);
+    _retireInBackground(source);
     if (recoverable) {
-      _reconnectPending = true;
+      _publish(ObservationPhase.reconnecting, error: error);
+      for (final slot in List.of(_slots)) {
+        slot.offerError(error, stack);
+      }
     } else {
-      // A contract violation or a closed scope is never masked by reopening.
-      if (error is ObservationProtocolMismatch) _terminal = true;
-      _reopenBlocked = true;
+      _finishFailure(error, stack);
     }
-    _seal(source);
-    _publish(
-      recoverable ? ObservationPhase.reconnecting : ObservationPhase.failed,
-      error: error,
-    );
-    _failSlots(error, stack);
-    _registry._observeBackground(_enqueue(() => _joinRetirement(source)));
   }
 
-  bool _isRecoverable(Object error) =>
-      error is! ObservationProtocolMismatch && error is! ClientResourceClosed;
-
-  void _retireAfterTerminal() {
-    final source = _source;
-    if (source == null) return;
-    _seal(source);
-    _registry._observeBackground(_enqueue(() => _joinRetirement(source)));
+  void _finishFailure(Object error, StackTrace stack) {
+    _end = (frame: null, failure: (error: error, stack: stack));
+    _publish(ObservationPhase.failed, error: error);
+    // Frame streams terminate on failure; state leases stay subscribed so a
+    // user-initiated retry can publish a new snapshot to the existing display.
+    _endSlots();
   }
 
-  /// Seals this generation and issues the native close request synchronously.
-  void _seal(_Source source) {
-    if (source.epoch == _epoch) ++_epoch;
-    _retiring = true;
+  void _retireInBackground(_Source source) {
+    _registry._observeBackground(_retire(source));
+  }
+
+  Future<void> _retire(_Source source) {
+    if (source.retirement case final pending?) return pending;
     _stopTimers();
-    source.acquisition.requestClose();
+    final completion = Completer<void>();
+    source.retirement = completion.future;
+    completion.complete(_trackCleanup(source, source.acquisition.close()));
+    return completion.future;
+  }
+
+  Future<void> _trackCleanup(_Source source, Future<void> attempt) {
+    if (identical(attempt, source.closeAttempt)) return source.retirement!;
+    source.closeAttempt = attempt;
+    return source.retirement = _join(source, attempt);
+  }
+
+  Future<void> _join(_Source source, Future<void> close) async {
+    try {
+      await close;
+    } catch (error, stack) {
+      if (identical(_source, source) &&
+          identical(source.closeAttempt, close) &&
+          !_registry._disposed &&
+          _end == null) {
+        _cleanupFailure = (error: error, stack: stack);
+        _publish(ObservationPhase.failed, error: error);
+        for (final slot in List.of(_slots)) {
+          slot.offerError(error, stack);
+        }
+      }
+      rethrow;
+    }
+    _finishRetirement(source);
+  }
+
+  void _finishRetirement(_Source source) {
+    if (!identical(_source, source)) return;
+    _source = null;
+    _cleanupFailure = null;
+    if (_demand == 0 || _registry._disposed) {
+      _registry._forget(this);
+    } else if (_end == null) {
+      if (_reconnectPending) {
+        _scheduleReconnect();
+      } else {
+        _ensureSource();
+      }
+    }
+  }
+
+  void _scheduleReconnect() {
+    final backoff = _registry.backoff;
+    if (_reconnectAttempts >= backoff.maxAttempts) {
+      _finishFailure(
+        ObservationReconnectExhausted(
+          exportId: _binding.exportId,
+          attempts: _reconnectAttempts,
+          cause: _lastError,
+        ),
+        StackTrace.current,
+      );
+      return;
+    }
+    _retryTimer = Timer(backoff.delayFor(_reconnectAttempts++), () {
+      _retryTimer = null;
+      _reconnectPending = false;
+      _ensureSource();
+    });
   }
 
   void _stopTimers() {
@@ -618,166 +707,32 @@ final class _ObservationEntry {
     _stabilityTimer = null;
   }
 
-  void _armStabilityWindow(int epoch) {
-    _stabilityTimer?.cancel();
-    _stabilityTimer = Timer(_registry.backoff.stableWindow, () {
-      _stabilityTimer = null;
-      if (epoch != _epoch || _registry._disposed || _source == null) return;
-      _reconnectAttempts = 0;
-      _exhausted = false;
-    });
-  }
-
-  /// Schedules the next attempt of a recoverable failure.
-  ///
-  /// It never runs while the old resource is still retiring or its cleanup
-  /// failed, so a replacement can never overlap the old resource.
-  void _scheduleReconnect() {
-    if (_registry._disposed ||
-        _demand == 0 ||
-        _terminal ||
-        _cleanupFailed ||
-        _retiring ||
-        _source != null ||
-        _retryTimer != null) {
-      return;
-    }
-    final backoff = _registry.backoff;
-    if (_exhausted || _reconnectAttempts >= backoff.maxAttempts) {
-      _exhausted = true;
-      _reconnectPending = false;
-      _reopenBlocked = true;
-      // A stopped observation reports a diagnosable failure; a normal local
-      // close and a business deletion never reach this path.
-      final exhausted = ObservationReconnectExhausted(
-        exportId: _binding.exportId,
-        attempts: _reconnectAttempts,
-        cause: _lastError,
-      );
-      _publish(ObservationPhase.failed, error: exhausted);
-      _failSlots(exhausted, StackTrace.current);
-      return;
-    }
-    final delay = backoff.delayFor(_reconnectAttempts);
-    _reconnectAttempts++;
-    _retryTimer = Timer(delay, () {
-      _retryTimer = null;
-      if (_registry._disposed || _demand == 0 || _terminal || _cleanupFailed) {
-        return;
-      }
-      _reconnectPending = false;
-      _ensureSource();
-    });
-  }
-
-  ({Future<void> future, List<ClientResourceId> resourceIds, _Source? source})
-  _retireDemand() {
-    if (_demand > 0) _demand--;
-    if (_demand > 0) {
-      return (
-        future: Future<void>.value(),
-        resourceIds: const <ClientResourceId>[],
-        source: null,
-      );
-    }
+  _Source? _retireDemand() {
+    if (_registry._disposed || --_demand > 0) return null;
+    _stopTimers();
     final source = _source;
-    if (source == null) {
-      _stopTimers();
-      _registry._forget(this);
-      return (
-        future: Future<void>.value(),
-        resourceIds: const <ClientResourceId>[],
-        source: null,
-      );
-    }
-    _seal(source);
-    final resourceIds = source.acquisition.isClosed
-        ? const <ClientResourceId>[]
-        : List<ClientResourceId>.unmodifiable([source.acquisition.resourceId]);
-    return (
-      future: _enqueue(() => _joinRetirement(source)),
-      resourceIds: resourceIds,
-      source: source,
-    );
-  }
-
-  Future<void> _retryRetirement(_Source? source) {
-    if (source == null) return Future<void>.value();
-    return _enqueue(() => _joinRetirement(source, retry: true));
-  }
-
-  Future<void> _joinRetirement(_Source source, {bool retry = false}) async {
-    try {
-      await (retry
-          ? source.acquisition.retryClose()
-          : source.acquisition.close());
-    } catch (error, stack) {
-      // The resource keeps its identity; no replacement is opened for it.
-      _cleanupFailed = true;
-      _publish(ObservationPhase.failed, error: error);
-      _failSlots(error, stack);
-      Error.throwWithStackTrace(error, stack);
-    }
-    _cleanupFailed = false;
-    _finishRetirement(source);
-  }
-
-  void _finishRetirement(_Source source) {
-    if (!identical(_source, source)) return;
-    _source = null;
-    _retiring = false;
-    if (_demand == 0) {
-      _stopTimers();
-      _registry._forget(this);
-      return;
-    }
-    if (_terminal || _cleanupFailed) return;
-    // A new demand or a reconnect only opens after the old resource joined.
-    if (_reconnectPending) {
-      _scheduleReconnect();
-      return;
-    }
-    _ensureSource();
-  }
-
-  void _reconcile() {
-    final source = _source;
-    if (source != null) {
-      if (!_retiring) return;
-      _registry._observeBackground(_enqueue(() => _joinRetirement(source)));
-      return;
-    }
-    if (_demand == 0 || _terminal) return;
-    _cleanupFailed = false;
-    _reopenBlocked = false;
-    if (_reconnectPending) {
-      _scheduleReconnect();
-      return;
-    }
-    _ensureSource();
+    if (source == null) _registry._forget(this);
+    return source;
   }
 
   void _sealForShutdown() {
     _demand = 0;
-    _terminal = true;
-    _reconnectPending = false;
     _stopTimers();
-    final source = _source;
-    if (source != null) {
-      _seal(source);
-      // The real handle leaves the counts only after its close really joined;
-      // a failed cleanup keeps the original identity for retryCleanup.
-      _registry._observeBackground(_enqueue(() => _joinRetirement(source)));
+    if (_source case final source?) {
+      _retireInBackground(source);
+    } else {
+      _registry._forget(this);
     }
-    if (_state.value.phase != ObservationPhase.deleted) {
-      // A permanent deletion is never overwritten by an explicit close.
-      _publish(ObservationPhase.closed, clearError: true);
-      _deliver(
-        const ObservationClosedFrame<Object>(
+    if (_end == null) {
+      _end = (
+        frame: const ObservationClosedFrame(
           origin: ObservationCloseOrigin.local,
         ),
+        failure: null,
       );
+      _publish(ObservationPhase.closed);
     }
+    _endSlots();
   }
 
   ObservationProtocolMismatch _mismatch(String reason) =>
@@ -805,19 +760,32 @@ abstract class _Demand implements ClientLease {
     if (!_released) {
       _released = true;
       withdraw();
-      final retirement = _entry._retireDemand();
-      _retired = retirement.source;
-      _retirementResourceIds = retirement.resourceIds;
-      completion.complete(_settle(retirement.future, result));
-    } else {
+      final source = _retired = _entry._retireDemand();
+      if (source != null && !source.acquisition.isClosed) {
+        _retirementResourceIds = List.unmodifiable([
+          source.acquisition.resourceId,
+        ]);
+      }
+      completion.complete(
+        _settle(
+          source == null ? Future<void>.value() : _entry._retire(source),
+          result,
+        ),
+      );
+    } else if (_retired case final source?) {
       // A retry rejoins the captured old resource; it never opens another.
-      completion.complete(_settle(_entry._retryRetirement(_retired), result));
+      completion.complete(
+        _settle(
+          _entry._trackCleanup(source, source.acquisition.retryClose()),
+          result,
+        ),
+      );
     }
     return result;
   }
 
   /// Withdraws this demand's own synchronous state before any close is joined.
-  void withdraw() {}
+  void withdraw();
 
   Future<void> _settle(Future<void> work, Future<void> result) {
     return work.then<void>(
@@ -830,11 +798,129 @@ abstract class _Demand implements ClientLease {
   }
 }
 
-final class _StateDemand extends _Demand implements ObservationStateDemand {
+final class _StateDemand extends _Demand
+    implements
+        ObservationStateDemand,
+        ValueObservation<ObservationState<Object>> {
   _StateDemand(super.entry);
 
+  final _watches = <_LeaseWatch>{};
+  final _waiters = <Completer<ObservationState<Object>>>{};
+  ObservationState<Object>? _last;
+
   @override
-  ValueObservation<ObservationState<Object>> get state => _entry._state;
+  ValueObservation<ObservationState<Object>> get state => this;
+
+  @override
+  ObservationState<Object> get value => _last ?? _entry._state.value;
+
+  @override
+  Observation watch(
+    void Function(ObservationState<Object>) listener, {
+    bool fireImmediately = false,
+  }) {
+    _checkOpen();
+    final watch = _LeaseWatch(_watches, _entry._state.watch(listener));
+    _watches.add(watch);
+    if (fireImmediately) Zone.current.runUnaryGuarded(listener, value);
+    return watch;
+  }
+
+  @override
+  LatestWatch<ObservationState<Object>> watchLatest(
+    void Function(ObservationState<Object>) listener,
+  ) => LatestWatch(observation: watch(listener), value: value);
+
+  @override
+  Future<ObservationState<Object>> waitFor(
+    bool Function(ObservationState<Object>) predicate,
+  ) async {
+    _checkOpen();
+    final completer = Completer<ObservationState<Object>>();
+    _waiters.add(completer);
+    late final Observation observation;
+    void check(ObservationState<Object> current) {
+      if (completer.isCompleted) return;
+      try {
+        if (predicate(current) && !completer.isCompleted) {
+          completer.complete(current);
+        }
+      } catch (error, stack) {
+        if (!completer.isCompleted) completer.completeError(error, stack);
+      }
+    }
+
+    observation = watch(check);
+    check(value);
+    if (_entry._end?.failure case final failure? when !completer.isCompleted) {
+      completer.completeError(failure.error, failure.stack);
+    }
+    try {
+      return await completer.future;
+    } finally {
+      observation.cancel();
+      _waiters.remove(completer);
+    }
+  }
+
+  void _checkOpen() {
+    if (_last case final last?) {
+      throw _released
+          ? const ClientResourceClosed()
+          : last.error ?? const ClientResourceClosed();
+    }
+  }
+
+  void failWaiters(Object error, StackTrace stack) {
+    for (final waiter in _waiters) {
+      if (!waiter.isCompleted) waiter.completeError(error, stack);
+    }
+  }
+
+  @override
+  void withdraw() {
+    if (_last != null) return;
+    _last = _entry._state.value;
+    _entry._states.remove(this);
+    for (final watch in List.of(_watches)) {
+      watch.cancel();
+    }
+    for (final waiter in _waiters) {
+      if (!waiter.isCompleted) {
+        waiter.completeError(
+          _released
+              ? const ClientResourceClosed()
+              : _last!.error ?? const ClientResourceClosed(),
+        );
+      }
+    }
+    _waiters.clear();
+  }
+}
+
+final class _LeaseWatch implements Observation {
+  _LeaseWatch(this._owner, this._inner);
+
+  final Set<_LeaseWatch> _owner;
+  final Observation _inner;
+
+  @override
+  bool get isCancelled => _inner.isCancelled;
+
+  @override
+  bool get isPaused => _inner.isPaused;
+
+  @override
+  void pause() => _inner.pause();
+
+  @override
+  void resume() => _inner.resume();
+
+  @override
+  void cancel() {
+    _owner.remove(this);
+    _inner.cancel();
+  }
 }
 
 final class _FrameDemand extends _Demand implements ObservationFrameDemand {

@@ -83,7 +83,7 @@ impl StudioRuntime {
     pub(crate) fn find_owned_thread(&self, thread_id: &str) -> Result<Option<ThreadRecord>> {
         let Some(thread) = self
             .agent_facility
-            .product_events
+            .directory_state
             .thread_snapshot(thread_id)?
         else {
             return Ok(None);

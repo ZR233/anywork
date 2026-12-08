@@ -7,24 +7,9 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-import 'types/acp.dart';
-import 'types/agent_profile.dart';
-import 'types/billing.dart';
-import 'types/bots.dart';
-import 'types/chatgpt_auth.dart';
-import 'types/cost.dart';
-import 'types/delegation.dart';
 import 'types/error.dart';
-import 'types/event.dart';
-import 'types/mcp.dart';
-import 'types/product_topic.dart';
-import 'types/response.dart';
 import 'types/runtime.dart';
-import 'types/session_directory.dart';
-import 'types/settings.dart';
-import 'types/thread_lsp.dart';
-import 'types/thread_stream.dart';
-import 'types/updater.dart';
+import 'types/shutdown.dart';
 
 // These functions are ignored because they are not marked as `pub`: `attach_sink`, `child`, `close_startup_scope`, `prepare_startup_scope`, `prepare`, `send_or_cancel`, `shutdown_progress_scope`, `startup_child_scope`, `wait_startup_scope`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgeSubscriptionInner`, `BridgeSubscriptionKind`, `BridgeSubscriptionReceiver`, `StartupScopes`
@@ -34,12 +19,6 @@ import 'types/updater.dart';
 abstract class BridgeEventSubscription implements RustOpaqueInterface {
   /// 请求取消并等待原订阅任务真正结束；失败保留原句柄以供显式重试。
   Future<void> cancel();
-
-  /// 打开该 topic 订阅的产品流；每个订阅只能打开一次。
-  ///
-  /// # Errors
-  /// 拒绝其他订阅种类或第二个流消费者。
-  Stream<BridgeProductTopicStreamEnvelope> productTopicStream();
 
   /// Opens this shutdown subscription once. Cancellation closes the native sink.
   ///

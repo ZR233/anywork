@@ -13,9 +13,6 @@ use pl_studio_runtime::{
     CreateMcpDocumentRequest, DeleteMcpDocumentRequest, McpScope, ThreadMcpLifecycleKind,
     ThreadWorkspaceMode, UpdateMcpDocumentRequest,
 };
-use pl_studio_runtime::{
-    StudioProductBaselineState, StudioProductEventKind, StudioProductFrame, StudioProductTopic,
-};
 use serde_json::json;
 use support::{
     Environment, completed, program_reply, prompt_step, receipt, submit, text_reply, tool_output,
@@ -95,26 +92,15 @@ fn script() -> Vec<Step> {
 }
 
 async fn state(env: &Environment, id: &str, present: bool, after: u64) -> Result<()> {
-    let mut events = env
+    let observation = env
         .runtime
-        .subscribe_product_topic(StudioProductTopic::ThreadMcp {
-            thread_id: id.into(),
-        })
-        .await?;
+        .open_thread_mcp_observation(id.to_owned(), Default::default())?;
     loop {
-        let snapshot = match events.recv().await?.context("MCP topic ended")? {
-            StudioProductFrame::Baseline(baseline) => match baseline.state {
-                StudioProductBaselineState::ThreadMcp(snapshot) => *snapshot,
-                other => anyhow::bail!("unexpected baseline: {other:?}"),
-            },
-            StudioProductFrame::Event(event) => match event.kind {
-                StudioProductEventKind::ThreadMcpStateChanged(snapshot) => snapshot,
-                other => anyhow::bail!("unexpected event: {other:?}"),
-            },
-            StudioProductFrame::Lagged { dropped, .. } => {
-                anyhow::bail!("lost {dropped} MCP events")
-            }
-        };
+        let snapshot = observation
+            .next()
+            .await?
+            .context("Thread MCP observation closed")?
+            .value;
         let server = snapshot
             .servers
             .iter()

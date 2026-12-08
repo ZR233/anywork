@@ -29,7 +29,7 @@ impl StudioThreadFactory {
         check_cancelled(request)?;
         let (caller_identity, caller_binding, _) = self
             .services
-            .product_events
+            .directory_state
             .agent_execution_identity(&request.caller)
             .ok_or_else(|| ThreadAssemblyError::Identity(request.caller.clone()))?;
         if matches!(caller_binding, crate::AgentBinding::Acp(_))
@@ -66,7 +66,7 @@ impl StudioThreadFactory {
             .map_err(|error| resource_error("record private assembly owner", error))?;
         let mut project = self
             .services
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .into_iter()
@@ -348,7 +348,7 @@ impl StudioThreadFactory {
             .await?;
         }
         self.services
-            .product_events
+            .directory_state
             .register_child_agent(crate::studio::store::directory::RegisteredChildAgent {
                 agent_id: child_identity.agent_id.to_string(),
                 parent_agent_id: caller_identity.agent_id.to_string(),
@@ -361,7 +361,7 @@ impl StudioThreadFactory {
             .map_err(|error| resource_error("register child product association", error))?;
         let persisted_thread = self
             .services
-            .product_events
+            .directory_state
             .thread_snapshot(&request.id)
             .map_err(|error| resource_error("read Native child directory", error))?
             .ok_or_else(|| ThreadAssemblyError::Identity(request.id.clone()))?;
@@ -550,13 +550,13 @@ impl StudioChildFactory for StudioThreadFactory {
         }
         if self
             .services
-            .product_events
+            .directory_state
             .thread_snapshot(id)
             .map_err(|error| resource_error("read Native child directory", error))?
             .is_some_and(|thread| thread.parent_thread_id.is_some())
         {
             self.services
-                .product_events
+                .directory_state
                 .fault_unregistered_child(id, "child preparation was not published")
                 .await
                 .map_err(|error| resource_error("record abandoned child", error))?;

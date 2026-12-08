@@ -179,7 +179,7 @@ cargo dart --packages=.dart_tool/package_config.json tool/profile_sidebar_probe.
 
 为 `expanded` 模式再传入 `100`，可在静态取样后连续执行滚动、搜索和清除、折叠和展开、切换会话、悬浮详情打开和离开。每轮回到同一项目，并等待已挂载与可见行、目录窗口、主题引用、命令观察数和 Client 资源回到起点，并记录进程内存与 Dart 堆。悬浮以实际行元数据中的会话 ID 核对费用主题。相邻的 `.lifecycle.ndjson` 记录资源标识、所有者作用域、真实所有者与代理的注册、获取、请求释放及完成或失败。探针使用正式 Widget 树与 Client 所有权，采集器只在专用 Profile 入口启用。
 
-活动智能体单独采样。用同一版造数工具准备隔离数据，再启动 `cargo run --locked -p pl-provider-fixture -- --scenario sidebar-profile-load --bind-port 19332 --ready-file <就绪文件> --status-file <请求状态文件>`。原生进程设置 `ANYWORK_SIDEBAR_PROFILE_TOKEN=fixture`，采样参数使用 `60 3 expanded 0 1` 或 `60 3 expanded 0 5`，各用新进程和干净的数据副本。探针从实际会话输入框发出请求，并在每轮前后核对同一批会话的运行状态和身份。另起进程用 `RUST_LOG=warn,studio_directory_profile=trace,pl_studio_runtime::studio::product_event_bus::thread_directory=trace` 记录目录通知扇出、读取、去重后的交付、访问项目数、扫描根会话数、实际投影行数和目录锁的等待与持有时间。日志取样独立于稳定期 CPU 和帧测量。
+活动智能体单独采样。用同一版造数工具准备隔离数据，再启动 `cargo run --locked -p pl-provider-fixture -- --scenario sidebar-profile-load --bind-port 19332 --ready-file <就绪文件> --status-file <请求状态文件>`。原生进程设置 `ANYWORK_SIDEBAR_PROFILE_TOKEN=fixture`，采样参数使用 `60 3 expanded 0 1` 或 `60 3 expanded 0 5`，各用新进程和干净的数据副本。探针从实际会话输入框发出请求，并在每轮前后核对同一批会话的运行状态和身份。另起进程用 `RUST_LOG=warn,studio_directory_profile=trace,pl_studio_runtime::studio::directory_state::thread_directory=trace` 记录目录通知扇出、读取、去重后的交付、访问项目数、扫描根会话数、实际投影行数和目录锁的等待与持有时间。日志取样独立于稳定期 CPU 和帧测量。
 
 ## 24.9 按需打开、交付与保存的证据口径
 

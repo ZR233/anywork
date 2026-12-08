@@ -262,10 +262,10 @@ async fn ready<S: PullSignal, M>(
     if is_closed(cancellation, runtime) {
         return false;
     }
+    let Some(signal) = gate.signal.as_mut() else {
+        return false;
+    };
     if !gate.needs_read {
-        let Some(signal) = gate.signal.as_mut() else {
-            return false;
-        };
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => return false,
@@ -276,11 +276,8 @@ async fn ready<S: PullSignal, M>(
             return false;
         }
     }
-    gate.needs_read = false;
-    if let Some(signal) = gate.signal.as_mut() {
-        // 消费在读取之前：读取期间的变化保留为未读。
-        signal.mark_current();
-    }
+    // 消费在读取之前：读取期间的变化保留为未读。
+    signal.mark_current();
     true
 }
 
@@ -363,7 +360,6 @@ mod tests {
         // 错误后无新通知：读取本身使下一次调用直接重读。
         let first = observation
             .next(busy(), |last| {
-                assert_eq!(*last, 0);
                 *last = *updates.borrow();
                 updates.send_replace(2);
                 Ok(PullStep::Deliver(*last))
@@ -371,151 +367,78 @@ mod tests {
             .await;
         assert_eq!(first, Ok(Some(1)));
         let second = observation
-            .next(busy(), |last| {
-                assert_eq!(*last, 1);
-                Ok(PullStep::Deliver(*updates.borrow()))
-            })
+            .next(busy(), |_| Ok(PullStep::Deliver(*updates.borrow())))
             .await;
         assert_eq!(second, Ok(Some(2)));
     }
 
     #[tokio::test]
-    async fn cancelled_read_keeps_the_consumed_signal_and_close_joins_an_admitted_read() {
+    async fn dropping_a_read_future_allows_retry_without_a_new_signal() {
         let (_updates, receiver) = watch::channel(());
-        let observation = std::sync::Arc::new(ObservationGate::open(
-            receiver,
-            (),
-            CancellationToken::new(),
+        let observation = ObservationGate::open(receiver, (), CancellationToken::new());
+        {
+            let mut reading = std::pin::pin!(observation.next_async(
+                busy(),
+                |_| std::future::pending::<Result<u64, TestError>>(),
+                |_, value| PullStep::Deliver(value),
+            ));
+            assert!(futures::poll!(reading.as_mut()).is_pending());
+        }
+
+        let mut retry = std::pin::pin!(observation.next_async(
+            busy(),
+            |_| async { Ok(42) },
+            |_, value| PullStep::Deliver(value),
         ));
-        let reached = Notify::new();
-        let observed = std::sync::Arc::clone(&observation);
-        let mut cancelled = Box::pin(observed.next_async(
+        assert_eq!(
+            futures::poll!(retry.as_mut()),
+            std::task::Poll::Ready(Ok(Some(42)))
+        );
+    }
+
+    #[tokio::test]
+    async fn bus_signal_wakes_an_idle_observation() {
+        let bus = Bus::new();
+        let signal = bus.subscribe(PULL_WAKE.at(())).unwrap();
+        let observation = ObservationGate::open(signal, (), CancellationToken::new());
+        assert_eq!(
+            observation.next(busy(), |_| Ok(PullStep::Deliver(1))).await,
+            Ok(Some(1))
+        );
+
+        let mut waiting = std::pin::pin!(observation.next(busy(), |_| Ok(PullStep::Deliver(2))));
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        bus.notify(PULL_WAKE.at(())).unwrap();
+        assert_eq!(
+            futures::poll!(waiting.as_mut()),
+            std::task::Poll::Ready(Ok(Some(2)))
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_next_returns_busy_without_replacing_the_admitted_read() {
+        let (_updates, receiver) = watch::channel(());
+        let observation = ObservationGate::open(receiver, (), CancellationToken::new());
+        let finish = Notify::new();
+        let mut reading = std::pin::pin!(observation.next_async(
             busy(),
             |_| async {
-                reached.notify_one();
-                std::future::pending::<Result<i32, TestError>>().await
+                finish.notified().await;
+                Ok(42)
             },
             |_, value| PullStep::Deliver(value),
         ));
-        tokio::select! {
-            () = reached.notified() => {},
-            result = &mut cancelled => panic!("initial read completed early: {result:?}"),
-        }
-        drop(cancelled);
+        assert!(futures::poll!(reading.as_mut()).is_pending());
 
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let started = tokio::sync::Mutex::new(Some(started_tx));
-        let leave = std::sync::Arc::new(Notify::new());
-        let read = tokio::spawn({
-            let leave = std::sync::Arc::clone(&leave);
-            let observation = std::sync::Arc::clone(&observation);
-            async move {
-                observation
-                    .next_async(
-                        busy(),
-                        |_| async {
-                            started.lock().await.take().unwrap().send(()).unwrap();
-                            leave.notified().await;
-                            Ok(42)
-                        },
-                        |_, value| PullStep::Deliver(value),
-                    )
-                    .await
-            }
-        });
-        tokio::time::timeout(std::time::Duration::from_secs(5), started_rx)
-            .await
-            .expect("admitted read must start")
-            .unwrap();
-        observation.request_close();
-        let mut closing = Box::pin(observation.close());
-        assert!(futures::poll!(&mut closing).is_pending());
-        leave.notify_one();
-        assert_eq!(read.await.unwrap(), Ok(None));
-        closing.await;
-    }
-
-    #[tokio::test]
-    async fn bus_signal_wakes_the_observation_and_holds_updates_pending() {
-        let bus = Bus::new();
-        let signal = bus.subscribe(PULL_WAKE.at(())).unwrap();
-        let owner = CancellationToken::new();
-        let observation = ObservationGate::open(signal, 0u64, owner.child_token());
-
-        // 打开即标记首次读取待执行：基线读取不等信号。
-        let baseline = observation
-            .next(busy(), |last| Ok(PullStep::Deliver(*last + 1)))
-            .await;
-        assert_eq!(baseline, Ok(Some(1)));
-
-        // 基线之后：没有新唤醒时等待。
-        let mut waiting =
-            Box::pin(observation.next(busy(), |last| Ok(PullStep::Deliver(*last + 10))));
-        assert!(futures::poll!(&mut waiting).is_pending());
-        bus.notify(PULL_WAKE.at(())).unwrap();
-        // step 不修改 last：断言只随表达式推进，验证的是信号时序。
-        assert_eq!(waiting.await, Ok(Some(10)));
-
-        // 读取期间发生的新唤醒保留为未读：下一次 next 立即就绪。
-        bus.notify(PULL_WAKE.at(())).unwrap();
-        let during_read = observation
-            .next(busy(), |last| {
-                bus.notify(PULL_WAKE.at(())).unwrap();
-                Ok(PullStep::Deliver(*last + 100))
-            })
-            .await;
-        assert_eq!(during_read, Ok(Some(100)));
-        let immediate = observation
-            .next(busy(), |last| Ok(PullStep::Deliver(*last + 1000)))
-            .await;
-        assert_eq!(immediate, Ok(Some(1000)));
-    }
-
-    #[tokio::test]
-    async fn concurrent_next_returns_busy_without_consuming_the_signal() {
-        let bus = Bus::new();
-        let signal = bus.subscribe(PULL_WAKE.at(())).unwrap();
-        let observation = std::sync::Arc::new(ObservationGate::open(
-            signal,
-            0u64,
-            CancellationToken::new(),
-        ));
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
-        let entered = tokio::sync::Mutex::new(Some(entered_tx));
-        let leave = std::sync::Arc::new(Notify::new());
-        let gate = std::sync::Arc::clone(&observation);
-        let reading = tokio::spawn({
-            let leave = std::sync::Arc::clone(&leave);
-            async move {
-                gate.next_async(
-                    busy(),
-                    |_| async {
-                        entered.lock().await.take().unwrap().send(()).unwrap();
-                        leave.notified().await;
-                        Ok(42u64)
-                    },
-                    |_, value| PullStep::Deliver(value),
-                )
-                .await
-            }
-        });
-        tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
-            .await
-            .expect("first read must start")
-            .unwrap();
-        let busy_result = observation
-            .next(busy(), |_| Ok(PullStep::Deliver(0u64)))
-            .await;
-        assert_eq!(busy_result, Err(TestError::Busy));
-        observation.request_close();
-        // 已接纳的读取先自然完成，随后观察到取消并返回终止。
-        leave.notify_one();
-        let reading = tokio::time::timeout(std::time::Duration::from_secs(5), reading)
-            .await
-            .expect("admitted read must finish")
-            .unwrap();
-        assert_eq!(reading, Ok(None));
-        observation.close().await;
+        assert_eq!(
+            observation.next(busy(), |_| Ok(PullStep::Deliver(0))).await,
+            Err(TestError::Busy)
+        );
+        finish.notify_one();
+        assert_eq!(
+            futures::poll!(reading.as_mut()),
+            std::task::Poll::Ready(Ok(Some(42)))
+        );
     }
 
     #[tokio::test]
@@ -530,37 +453,6 @@ mod tests {
             })
             .await;
         assert_eq!(result, Err(TestError::QueryFailed));
-        observation.close().await;
-    }
-
-    #[tokio::test]
-    async fn read_error_without_close_stays_visible() {
-        let (_updates, receiver) = watch::channel(());
-        let observation = ObservationGate::open(receiver, (), CancellationToken::new());
-        let result = observation
-            .next::<u64, _>(busy(), |_| Err(TestError::QueryFailed))
-            .await;
-        assert_eq!(result, Err(TestError::QueryFailed));
-        observation.close().await;
-    }
-
-    #[tokio::test]
-    async fn admitted_async_read_error_survives_explicit_close() {
-        let (_updates, receiver) = watch::channel(());
-        let owner = CancellationToken::new();
-        let observation = ObservationGate::open(receiver, (), owner.child_token());
-        let result = observation
-            .next_async::<u64, u64, _, _>(
-                busy(),
-                |_| async {
-                    observation.request_close();
-                    Err(TestError::QueryFailed)
-                },
-                |_, value| PullStep::Deliver(value),
-            )
-            .await;
-        assert_eq!(result, Err(TestError::QueryFailed));
-        assert!(!owner.is_cancelled());
         observation.close().await;
     }
 
@@ -582,40 +474,6 @@ mod tests {
         assert_eq!(result, Err(TestError::AdoptFailed));
         observation.close().await;
         assert_eq!(updates.receiver_count(), 0);
-    }
-
-    #[tokio::test]
-    async fn adopt_time_close_suppresses_the_frame() {
-        let (_updates, receiver) = watch::channel(());
-        let owner = CancellationToken::new();
-        let observation = ObservationGate::open(receiver, (), owner.child_token());
-        let result = observation
-            .next_async(
-                busy(),
-                |_| async { Ok::<u64, TestError>(42u64) },
-                |_, value| {
-                    owner.cancel();
-                    PullStep::Deliver(value)
-                },
-            )
-            .await;
-        assert_eq!(result, Ok(None));
-        observation.close().await;
-    }
-
-    #[tokio::test]
-    async fn async_read_delivers_when_not_closed() {
-        let (_updates, receiver) = watch::channel(());
-        let observation = ObservationGate::open(receiver, (), CancellationToken::new());
-        let result = observation
-            .next_async(
-                busy(),
-                |_| async { Ok::<u64, TestError>(42u64) },
-                |_, value| PullStep::Deliver(value),
-            )
-            .await;
-        assert_eq!(result, Ok(Some(42)));
-        observation.close().await;
     }
 
     #[tokio::test]

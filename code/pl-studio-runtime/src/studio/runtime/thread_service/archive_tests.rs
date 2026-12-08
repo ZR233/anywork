@@ -534,7 +534,7 @@ mod worktree_settlement {
                 );
                 runtime
                     .agent_facility
-                    .product_events
+                    .directory_state
                     .commit_directory(delta)
                     .await?;
                 let root = crate::studio::ThreadRecord::from_directory_thread(

@@ -22,7 +22,7 @@ flowchart LR
 
 上图展示现有 Client 管辖领域的分层流向，统计领域的独立切片依赖方向见 [§25.13](#2513-独立统计领域与呈现模块)。`anywork_client` 的运行期依赖仅限 Dart SDK，不依赖 Flutter、`Riverpod`、FRB、`Ref` 或 `BuildContext`。FRB 生成的 DTO 与原生句柄封装在适配器（adapter）层内部，Client 仅消费类型化的领域契约；业务视图模块（`features/**`）不得导入生成代码、适配器、传输层或 Client 私有实现。唯有应用装配入口同时感知 Client 与适配器，其余各层仅依赖各自的公开契约。
 
-普通观察的扫描、验证与正式生成尚未完成接线。目标生成流程从真实运行时声明和类型化所有者读取生成输入，以最终 SDK DTO 的规范导入和类型为准，不将 App 的 FRB 类型当作 SDK 公共类型。目标中的生成工具在 `anywork_client` 的同一 analyzer 会话中验证真实 Dart 类型身份；绑定先以列表检查真实 `Type` 唯一性，再构造映射，不允许重复类型静默覆盖。首版公开值类型限非空具体名义类型及其别名和必要的闭合具体泛型，无法确定或不符合约束的类型显式报错。analyzer 只参与开发和生成，不进入 SDK 运行时。
+普通观察采用显式手写协议与官方 FRB 2.13 生成（`cargo xtask generate-gui`），不维护自定义观察扫描器、导出 DSL 或独立 Dart analyzer 工具。Rust 侧在 `code/anywork/rust/src/api/studio/observation/` 显式声明 `BridgeObservationRequest`／`BridgeObservationValue`／`BridgeObservationFrame` 与 `From`/`TryFrom` 转换；Dart 侧保持 Type-centric（`ObservationClient` 提供 `observe<T>`／`subscribe<T>`／`frames<T>`），通过单一手写的薄类型化 `observationBindings` 列表（`scopedBinding<K, T>`／`globalBinding<T>`）在冻结前校验重复 `Type`（含 `typedef` 别名）与重复稳定 ID，不将 App 的 FRB 类型暴露为 `anywork_client` 公共类型。
 
 每个应用实例装配独立的 Client、生命周期根作用域、只读模型（read model）、变更看板（`MutationBoard`）、输入草稿与附件所有者。严禁使用模块级全局 Client、全局业务字典或跨 `ProviderContainer` 共享的会话资源。原生动态库的进程级初始化与宿主退出仍归原生宿主管理，但不得借此在两个 Client 实例间共享观察句柄或草稿；`ProviderScope` 仅借用注入的实例并管理自身的观察注册。
 
@@ -264,13 +264,13 @@ ChatController、焦点、滚动、ConversationFeed 句柄、任务、附件和�
 
 源内已准入的读取或采纳若实际产生错误，应原样传播，不能因并发关闭改成正常结束；尚未准入时取消则无需执行读取。关闭需要等待已准入的源读取收束，再释放原 receiver 及相关视图，但不能依赖调用方析构已经 Ready 的 Future 才完成。源内逻辑交付不等于跨桥交付：桥接层在自身交付前收到关闭仍可抑制成功帧，但已准入读取实际返回的错误不得被转换成正常结束，资源释放错误也必须保留；桥接层仍须等待原读取并释放同一源。
 
-普通观察迁移后的目标是：同一 Client、导出身份、归一类型化键与必要查询共享一个观察；跨 FRB 只有异步打开和同一原生句柄的异步读取、关闭，均为共享借用。Dart `requestClose` 只同步封闭本地 epoch 与需求，并立即启动、缓存该次原生异步关闭，不等待挂起读取。关闭等待原生收束及旧读取任务，成功后才释放句柄；失败保留原句柄重试，不能同时打开替代资源。仍有需求时源意外关闭可按有界退避重连，新代次必须重新取得权威基线；本地关闭和 `Deleted` 不无限重连。后加入 latest 消费者获得当前权威值，patch 消费者先获得基线或显式重同步提示。完整业务、桥接及生成接线仍未完成。
+全部 20 个普通 FRB 观察（含 `TokenSpeed` 与 `RecoveryState`）已完成迁移并接入 `ObservationClient`：同一 Client、导出身份、归一类型化键与必要查询共享一个观察；跨 FRB 只有异步打开（`open_observation`）和单一原生句柄（`BridgeObservationHandle`）的异步读取与异步关闭，均为共享借用。Dart `requestClose` 只同步封闭本地 epoch 与需求，并立即启动、缓存该次原生异步关闭，不等待挂起读取。关闭等待原生收束及旧读取任务，成功后才释放句柄；失败保留原句柄重试，不能同时打开替代资源。仍有需求时源意外关闭可按有界退避重连，新代次必须重新取得权威基线；本地关闭和 `Deleted` 不无限重连。后加入 latest 消费者获得当前权威值，patch 消费者先获得基线或显式重同步提示。旧 `ProductTopicRegistry` 平行路径已移除。
 
 普通观察的资源身份由导出身份及类型化键确定；原生侧返回的身份必须来自实际打开的观察源，Client 则从规范化后的请求独立计算期望身份，再核对返回帧。不能用请求中的期望键覆盖返回身份，否则会掩盖资源串线。键由有序字符串组成时，SDK 可用 `jsonEncode([exportId, ...keyParts])` 表达 `ResourceKey`：无键资源仅包含导出身份，Agent 资源依次包含导出身份、会话 ID 和 Agent ID，原字符串不作裁剪。该编码只用于 SDK 的身份比较，不是通用事件载荷协议；其他类型的键由声明明确其编码。资源身份、一次受管资源的 `ClientResourceId` 和用于拒收迟到结果的本地打开代次各有职责，不能互相代替。
 
 原生版本号通过 FRB 以 `BigInt` 进入 Dart、适配到 SDK 的 `int` 时，必须检查非负且转换前后数值精确相等；不能表示时显式报告协议错误，不得静默截断。不同 Dart 平台的可表示范围可能不同，单个平台的检查结果不能外推到其他平台。
 
-Recovery 切换到普通观察后，新的无键观察是 Recovery 镜像的唯一更新来源；旧主题不再写入同一镜像，重试命令仍可向调用者返回结果，但不以缺少所有者代次的命令结果另行改写镜像。TokenSpeed 只替换现有速度消费者的数据来源，保留其他业务确实需要的完整统计观察和分页确认；同一个速度消费者不同时保留新旧两条订阅作为回退。以上是迁移后的目标，不能将尚未接通的生成器、桥接或消费者当作已完成。
+`RecoveryState` 与 `TokenSpeed` 均已切换至 `ObservationClient`：无键 `RecoveryState` 观察是 Recovery 镜像的唯一更新来源（旧 `RecoveryStore`／`RecoveryTopic` 已移除），重试命令仍向调用者返回结果，但不以缺少所有者代次的命令结果改写镜像；`TokenSpeed` 替换了旧速度消费者来源（旧 `agentTokenSpeedProvider` 已移除），并保留其他业务所需的完整统计观察和分页确认，不并存新旧双订阅回退。
 
 关闭失败继续保留原观察 owner 与结果释放责任，领域 Store 提供只重试 retiring／unresolved 观察的 `retryCleanup()`；该入口不封闭仍在运行的其他查询准入，并接入 Client 既有清理重试与最终关闭报告。Flutter 释放需求时接收并报告原关闭错误，不把旧查询清理失败写入新查询的 ready／failure，也不留下无人处理的异步异常。重试只收束原资源，不重新查询、恢复业务执行或取消已受理命令。
 

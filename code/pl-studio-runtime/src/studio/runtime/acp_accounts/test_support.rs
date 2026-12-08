@@ -46,29 +46,14 @@ pub(super) async fn wait_account_state(
     predicate: impl Fn(&AcpAuthAccount) -> bool,
 ) -> AcpAuthAccount {
     tokio::time::timeout(Duration::from_secs(20), async {
-        let mut updates = runtime
-            .subscribe_product_topic(crate::StudioProductTopic::AcpAuth)
-            .await
-            .expect("auth topic opens");
+        let updates = runtime.open_acp_auth_observation(Default::default());
         loop {
-            let snapshot = match updates
-                .recv()
+            let snapshot = updates
+                .next()
                 .await
-                .expect("auth subscription succeeds")
-                .expect("auth topic remains open")
-            {
-                crate::StudioProductFrame::Baseline(baseline) => match baseline.state {
-                    crate::StudioProductBaselineState::AcpAuth(snapshot) => *snapshot,
-                    other => panic!("unexpected auth baseline: {other:?}"),
-                },
-                crate::StudioProductFrame::Event(event) => match event.kind {
-                    crate::StudioProductEventKind::AcpAuthStateChanged(snapshot) => *snapshot,
-                    other => panic!("unexpected auth event: {other:?}"),
-                },
-                crate::StudioProductFrame::Lagged { dropped, .. } => {
-                    panic!("lost {dropped} auth changes")
-                }
-            };
+                .expect("auth observation read succeeds")
+                .expect("auth observation stays open")
+                .value;
             if let Some(state) = snapshot
                 .accounts
                 .into_iter()

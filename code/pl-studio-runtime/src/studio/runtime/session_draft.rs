@@ -279,7 +279,7 @@ impl StudioRuntime {
         if let Some(workspace_id) = &content.workspace_id {
             let project = self
                 .agent_facility
-                .product_events
+                .directory_state
                 .project_snapshot()
                 .await
                 .into_iter()
@@ -424,7 +424,7 @@ impl StudioRuntime {
             let paths = studio.store.paths().clone();
             let project = studio
                 .agent_facility
-                .product_events
+                .directory_state
                 .project_snapshot()
                 .await
                 .into_iter()
@@ -464,7 +464,7 @@ impl StudioRuntime {
                             && start.can_reopen()?
                             && studio
                                 .agent_facility
-                                .product_events
+                                .directory_state
                                 .directory_facts(request.thread_id.as_str())
                                 .is_none()
                             && (draft.content.workspace_mode == ThreadWorkspaceMode::Worktree || lease.is_none()),
@@ -570,7 +570,7 @@ impl StudioRuntime {
         let owner = scope.thread_id.as_str();
         ensure!(
             self.agent_facility
-                .product_events
+                .directory_state
                 .directory_facts(owner)
                 .is_none()
                 && self.agent_facility.worktrees.get(owner).is_none(),

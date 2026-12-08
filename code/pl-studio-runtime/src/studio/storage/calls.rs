@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::studio::product_event_bus::{TopicLease, TopicMap};
+use crate::studio::keyed_watch::{KeyedWatch, WatchLease};
 use crate::{InferenceBillingRecord, LegacyCostAmount};
 #[cfg(test)]
 use any_agent::model::ModelUsage;
@@ -389,7 +389,7 @@ struct CallsWriter {
     materials: watch::Sender<CallsMaterialProgress>,
     writer_health: watch::Sender<()>,
     queue_revision: watch::Sender<(u64, i64)>,
-    session_cost_signals: Mutex<TopicMap<watch::Sender<()>, String>>,
+    session_cost_signals: Mutex<KeyedWatch<String>>,
     /// Encoded bytes of the batch currently being written; a read-only pressure observation.
     in_flight_bytes: AtomicU64,
     stopping: AtomicBool,
@@ -426,7 +426,7 @@ enum ReadControlScope {
 
 pub(crate) struct SessionCostSignal {
     receiver: Option<watch::Receiver<()>>,
-    registration: TopicLease<String>,
+    registration: WatchLease<String>,
     progress: SessionCostProgressView,
 }
 
@@ -554,9 +554,7 @@ impl CallsWriter {
         });
     }
 
-    fn session_cost_signals(
-        &self,
-    ) -> std::sync::MutexGuard<'_, TopicMap<watch::Sender<()>, String>> {
+    fn session_cost_signals(&self) -> std::sync::MutexGuard<'_, KeyedWatch<String>> {
         self.session_cost_signals
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

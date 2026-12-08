@@ -21,8 +21,8 @@ use crate::protocol::{
     BotsCommandReply, CommandDisposition, CommandEffectPoint, ResourceStamp, StudioCommandReceipt,
 };
 use crate::studio::StudioPaths;
+use crate::studio::StudioRuntime;
 use crate::studio::unix_seconds;
-use crate::studio::{ProductEventBus, StudioRuntime};
 use crate::{
     BotCredentialAvailability, BotCredentialOperation, BotPairingRequest, BotPlatform, BotSnapshot,
     BotsStateSnapshot,
@@ -49,7 +49,6 @@ const PAIRING_UNREADABLE: &str =
 pub(crate) struct ConnectorManagerInner {
     pub(crate) paths: StudioPaths,
     pub(crate) config: ConfigRuntime,
-    pub(crate) events: ProductEventBus,
     pub(crate) http: FeishuHttp,
     pub(super) bots: Mutex<BotRegistry>,
     publication: BotPublication,
@@ -64,6 +63,7 @@ pub(crate) struct ConnectorManagerInner {
 struct BotPublication {
     canonical: Mutex<BotsStateSnapshot>,
     publish_gate: Mutex<()>,
+    updates: tokio::sync::watch::Sender<()>,
     publish_notify: Arc<Notify>,
     publisher: Mutex<Option<JoinHandle<()>>>,
     // Once exhausted, never issue another frame with a reused revision.
@@ -87,6 +87,7 @@ impl BotPublication {
                 pending_credential_operations: Vec::new(),
             }),
             publish_gate: Mutex::new(()),
+            updates: tokio::sync::watch::Sender::new(()),
             publish_notify: Arc::new(Notify::new()),
             publisher: Mutex::new(None),
             publish_exhausted: AtomicBool::new(false),
@@ -135,17 +136,12 @@ impl Clone for ConnectorManager {
 }
 
 impl ConnectorManager {
-    pub fn new(
-        paths: StudioPaths,
-        config: ConfigRuntime,
-        events: ProductEventBus,
-    ) -> Result<Self, FeishuError> {
+    pub fn new(paths: StudioPaths, config: ConfigRuntime) -> Result<Self, FeishuError> {
         let http = FeishuHttp::new(EndpointPolicy::for_studio(&paths)?)?;
         Ok(Self {
             inner: Arc::new(ConnectorManagerInner {
                 paths,
                 config,
-                events,
                 http,
                 bots: Mutex::new(BotRegistry::default()),
                 publication: BotPublication::new(),
@@ -280,6 +276,10 @@ impl ConnectorManager {
         join_publisher(&mut slot).await
     }
 
+    pub(crate) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+        self.inner.publication.updates.subscribe()
+    }
+
     pub async fn snapshot(&self) -> BotsStateSnapshot {
         self.inner.publication.canonical.lock().await.clone()
     }
@@ -399,11 +399,7 @@ impl ConnectorManager {
             registration,
             pending_credential_operations,
         };
-        self.inner
-            .events
-            .emit_observed(&crate::StudioProductTopic::Bots, || {
-                crate::StudioProductEventKind::BotsStateChanged(canonical.clone())
-            });
+        self.inner.publication.updates.send_replace(());
     }
 
     pub(crate) async fn list_snapshots(&self, previous: &BotsStateSnapshot) -> Vec<BotSnapshot> {

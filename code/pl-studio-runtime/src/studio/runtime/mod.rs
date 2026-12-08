@@ -4,7 +4,7 @@ use anyhow::Result;
 use crate::StudioPromptInput;
 use crate::config::ConfigRuntime;
 use crate::studio::records::ThreadRecord;
-use crate::studio::{ProductEventBus, StudioActiveTurn, StudioRuntimeState, StudioStore};
+use crate::studio::{StudioActiveTurn, StudioDirectoryState, StudioRuntimeState, StudioStore};
 
 pub use crate::{ThreadPreparationProgress, ThreadPreparationStage};
 
@@ -56,7 +56,9 @@ mod mode_definitions;
 mod model_catalog;
 mod model_catalog_observation;
 mod observation_lifecycle;
-mod product_subscription;
+#[cfg(test)]
+mod owner_observation_tests;
+mod persistence_projection;
 mod prompt_runner;
 mod pull_observation;
 mod recovery_observation;
@@ -65,6 +67,8 @@ mod residency;
 pub(in crate::studio) mod run_export;
 mod session_draft;
 mod session_entry;
+pub(crate) mod thread_directory_observation;
+pub(crate) mod typed_observation;
 pub use session_draft::{
     DraftAcpSelection, DraftAttachment, DraftBackend, DraftStartRequest, DraftStartState,
     SessionDraft, SessionDraftContent,
@@ -87,7 +91,6 @@ mod tool_refresh;
 pub use agent_profiles_observation::{AgentProfilesFrame, AgentProfilesObservation};
 pub use directory_observation::{ThreadMetadataObservation, ThreadsObservation};
 pub use model_catalog_observation::{ModelCatalogFrame, ModelCatalogObservation};
-pub use product_subscription::StudioProductTopicSubscription;
 pub use run_export::{
     BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
     EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
@@ -320,7 +323,7 @@ struct StudioExternalRuntimes {
 #[derive(Clone)]
 struct StudioAgentFacility {
     worktrees: crate::studio::worktree::worktree_lease::WorktreeLeaseOwner,
-    product_events: ProductEventBus,
+    directory_state: StudioDirectoryState,
     /// agent framework 的 write-behind writer 句柄；framework 被 take 后关机仍能排空。
     persistence: std::sync::Arc<
         tokio::sync::Mutex<Option<crate::studio::storage::write_behind::ThreadWriteBehindWriter>>,
@@ -474,7 +477,6 @@ impl StudioRuntime {
     ) -> crate::StudioResult<SkillsObservation> {
         SkillsObservation::open(
             self.skills.clone(),
-            &self.agent_facility.product_events,
             workspace_id,
             self.owner_epoch.clone(),
             cancellation,
@@ -542,8 +544,8 @@ impl StudioRuntime {
 
     /// Read directory and Thread persistence health from their owners.
     pub(super) fn read_persistence_state(&self) -> crate::PersistenceStateSnapshot {
-        product_subscription::read_persistence_state(
-            self.agent_facility.product_events.persistence_writer(),
+        persistence_projection::read_persistence_state(
+            self.agent_facility.directory_state.persistence_writer(),
             self.store.thread_persistence(),
         )
     }
@@ -590,7 +592,7 @@ impl StudioRuntime {
         for id in thread_ids {
             let member = self
                 .agent_facility
-                .product_events
+                .directory_state
                 .directory_member(id)?
                 .or(self.store.directory_member(id)?)
                 .ok_or_else(|| anyhow::anyhow!("close directory member is missing"))?;
@@ -598,7 +600,11 @@ impl StudioRuntime {
         }
         for root in roots {
             let mut members = self.store.read_directory_tree(&root).await?;
-            for hot in self.agent_facility.product_events.members_for_root(&root)? {
+            for hot in self
+                .agent_facility
+                .directory_state
+                .members_for_root(&root)?
+            {
                 members.retain(|member| member.agent.thread_id != hot.agent.thread_id);
                 members.push(hot);
             }

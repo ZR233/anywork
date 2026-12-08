@@ -54,7 +54,7 @@ final class StartedItemsViewModelProvider
 }
 
 String _$startedItemsViewModelHash() =>
-    r'cccceec050e57f29a671079bf61a16958f79d84e';
+    r'07463feeccd7d0ba8c275ceef612e56b151d93ef';
 
 /// A display observation only: Client remains the sole owner of topic streams.
 
@@ -286,12 +286,12 @@ final class StatusContextProjectionFamily extends $Family
   String toString() => r'statusContextProjectionProvider';
 }
 
-/// The runtime's rate of the current member; see [agentTokenSpeedProvider].
+/// The runtime's rate of the current member, without an Agent statistics feed.
 
 @ProviderFor(statusThroughputProjection)
 final statusThroughputProjectionProvider = StatusThroughputProjectionFamily._();
 
-/// The runtime's rate of the current member; see [agentTokenSpeedProvider].
+/// The runtime's rate of the current member, without an Agent statistics feed.
 
 final class StatusThroughputProjectionProvider
     extends
@@ -301,7 +301,7 @@ final class StatusThroughputProjectionProvider
           StudioThroughputProjection?
         >
     with $Provider<StudioThroughputProjection?> {
-  /// The runtime's rate of the current member; see [agentTokenSpeedProvider].
+  /// The runtime's rate of the current member, without an Agent statistics feed.
   StatusThroughputProjectionProvider._({
     required StatusThroughputProjectionFamily super.from,
     required String super.argument,
@@ -356,9 +356,9 @@ final class StatusThroughputProjectionProvider
 }
 
 String _$statusThroughputProjectionHash() =>
-    r'e90083d7a59a4a1ce8ffa8a3c2b65a15aaf35a36';
+    r'be631e6f8771a352ac74b871bfc0e0879910005f';
 
-/// The runtime's rate of the current member; see [agentTokenSpeedProvider].
+/// The runtime's rate of the current member, without an Agent statistics feed.
 
 final class StatusThroughputProjectionFamily extends $Family
     with $FunctionalFamilyOverride<StudioThroughputProjection?, String> {
@@ -371,7 +371,7 @@ final class StatusThroughputProjectionFamily extends $Family
         isAutoDispose: true,
       );
 
-  /// The runtime's rate of the current member; see [agentTokenSpeedProvider].
+  /// The runtime's rate of the current member, without an Agent statistics feed.
 
   StatusThroughputProjectionProvider call(String threadId) =>
       StatusThroughputProjectionProvider._(argument: threadId, from: this);

@@ -157,7 +157,9 @@ final class ObservationLaggedFrame<T extends Object>
   final ObservationLagOrigin origin;
 }
 
-/// The source requires a new authoritative baseline before patches apply again.
+/// This observer needs an authoritative baseline before it can apply patches.
+/// A source gap causes a reopen; an observer without replayable material can
+/// rejoin from a baseline obtained by the domain (using `framesFrom`).
 final class ObservationResyncRequiredFrame<T extends Object>
     extends ObservationFrame<T> {
   const ObservationResyncRequiredFrame();

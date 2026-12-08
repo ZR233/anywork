@@ -1,3 +1,5 @@
+import 'package:anywork_client/observation_composition.dart';
+
 import '../support/test_app_lifecycle.dart';
 import '../support/test_resource_owners.dart';
 import '../support/pump_client_future.dart';
@@ -270,12 +272,13 @@ void main() {
   });
 }
 
-class _UnusedTransport extends UnusedAccountPorts implements StudioTransport {
+class _UnusedTransport extends UnusedAccountPorts
+    implements StudioTransport, ObservationTransport {
   @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
+  Future<ObservationSource> open(
+    ObservationRequest topic, {
     required ClientResourceId resourceId,
-  }) => ownTestProductTopic(contentScope, resourceId, const Stream.empty());
+  }) => ownTestObservation(contentScope, resourceId, const Stream.empty());
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnsupportedError('Unused transport: ${invocation.memberName}');

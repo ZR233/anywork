@@ -243,7 +243,7 @@ impl StudioRuntime {
             .contains_key(crate::studio::model_route::AGENT_PROFILE_EXTENSION);
         let mut membership = (!child).then(|| {
             self.agent_facility
-                .product_events
+                .directory_state
                 .subscribe_child_membership(session.id().as_str())
         });
         let mut membership_reads = membership.as_mut().map(|signal| signal.receiver().clone());

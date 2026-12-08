@@ -615,7 +615,7 @@ pub(super) async fn search(
             }
             let page = search_read(
                 cancel,
-                runtime.agent_facility.product_events.query_threads(
+                runtime.agent_facility.directory_state.query_threads(
                     &crate::ThreadDirectoryQuery {
                         workspace_id: args.workspace_id.clone(),
                         archived: args.archived,

@@ -602,7 +602,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         ),
       );
       final blocker = recoveryIssueBlockingExecution(
-        _dependencies.recovery.value.value?.values ?? const [],
+        _dependencies.recovery()?.values ?? const [],
         workspaceId: workspaceId,
       );
       if (blocker != null) throw blocker.blockedFailure();

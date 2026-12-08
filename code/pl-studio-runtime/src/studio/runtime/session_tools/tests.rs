@@ -118,7 +118,7 @@ async fn cold_history_explains_unavailability_without_rpc_and_search_keeps_scann
         // Test the ACP row before the Native row, even within the same clock tick.
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .record_user_message(&id, native.created_at + 1);
         let source = connector(&fixture);
         let get = tool(&fixture, source.clone(), Operation::Get)?;
@@ -710,7 +710,7 @@ async fn native_read_interaction_exposes_only_the_shared_approval_fields() -> Re
         });
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .commit_directory(delta)
             .await?;
         let thread_id = agent.thread_id;

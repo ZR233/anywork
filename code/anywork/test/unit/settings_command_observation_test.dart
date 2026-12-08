@@ -1,3 +1,6 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
 import '../support/test_app_lifecycle.dart';
 
 import 'dart:async';
@@ -40,25 +43,28 @@ class _SettingsTransport extends RecordingDemoTransport {
 class _SettingsTopicTransport extends TestDemoStudioTransport {
   _SettingsTopicTransport({super.accountCatalog});
 
-  final baselines = <ProductTopic, ProductTopicBaselineState>{};
+  final baselines = <String, Object>{};
   final ready = Completer<void>();
-  final updates = <ProductTopicEventPayload>[];
+  final updates = <Object>[];
 
   @override
-  TestTopicFrames testProductTopicFrames(
-    ProductTopic topic,
-    TestTopicFrames upstream,
+  TestObservationFrames testObservationFrames(
+    ObservationRequest topic,
+    TestObservationFrames upstream,
   ) {
-    if (topic is! SettingsConfigTopic && topic is! ModelCatalogTopic) {
+    if (topic is! SettingsConfigRequest && topic is! ModelCatalogRequest) {
       return upstream;
     }
-    return TestTopicFrames.stream(
+    var receivedBaseline = false;
+    return TestObservationFrames.stream(
       upstream.frames.map((frame) {
-        if (frame is ProductTopicBaselineFrame) {
-          baselines[topic] = frame.state;
+        if (!receivedBaseline &&
+            frame.kind == ObservationRawFrameKind.snapshot) {
+          receivedBaseline = true;
+          baselines[topic.exportId] = frame.payload!;
           if (baselines.length == 2 && !ready.isCompleted) ready.complete();
-        } else if (frame is ProductTopicDataFrame) {
-          updates.add(frame.event.payload);
+        } else if (frame.kind == ObservationRawFrameKind.snapshot) {
+          updates.add(frame.payload!);
         }
         return frame;
       }),
@@ -115,10 +121,7 @@ void main() {
       statisticsFeed: const TestStatisticsFeedPort(),
     );
     await graph.client.bootstrap();
-    final topics = graph.client.channels.acquireTopics([
-      const SettingsConfigTopic(),
-      const ModelCatalogTopic(),
-    ]);
+    final topics = _SettingsDemands(graph.client);
     addTearDown(topics.release);
     addTearDown(transport.finishPendingProbes);
     await transport.ready.future;
@@ -257,14 +260,14 @@ void main() {
 
     // Verify the replacement's fresh status was also delivered as a catalog event.
     final replacementEvent = transport.updates
-        .whereType<ModelCatalogStateChangedPayload>()
+        .whereType<ModelCatalogState>()
         .singleWhere(
           (event) =>
-              event.state.modelCatalogRevision ==
+              event.snapshot.modelCatalogRevision ==
               replaced.snapshot.modelCatalogRevision,
         );
     expectFresh(
-      _probeSettings(replacementEvent.state).modelCatalog,
+      _probeSettings(replacementEvent.snapshot).modelCatalog,
       old.queryGeneration,
     );
   });
@@ -298,10 +301,7 @@ void main() {
     );
     final client = graph.client;
     await client.bootstrap();
-    final topics = client.channels.acquireTopics([
-      const SettingsConfigTopic(),
-      const ModelCatalogTopic(),
-    ]);
+    final topics = _SettingsDemands(client);
     addTearDown(topics.release);
     await transport.ready.future;
     final identity = NativeAccountIdentity(template.id);
@@ -324,9 +324,9 @@ void main() {
     final first = await observation.next() as AccountModelsFrame;
     expect(first.catalog!.model(model.modelId)!.context, automatic);
     final catalogBaseline =
-        transport.baselines[const ModelCatalogTopic()] as ModelCatalogBaseline;
+        transport.baselines[ModelCatalogRequest.id] as ModelCatalogState;
     expect(
-      catalogBaseline.state.accounts.first.models.first.context,
+      catalogBaseline.snapshot.accounts.first.models.first.context,
       automatic,
     );
 
@@ -402,16 +402,16 @@ void main() {
       );
       final delivered = transport.updates.skip(emissions).toList();
       expect(
-        delivered.map((item) => item.topic),
+        delivered.map(_settingsExportId),
         changed
-            ? [const SettingsConfigTopic(), const ModelCatalogTopic()]
-            : <ProductTopic>[],
+            ? [SettingsConfigRequest.id, ModelCatalogRequest.id]
+            : <String>[],
         reason: label,
       );
       if (changed) {
-        final event = delivered.last as ModelCatalogStateChangedPayload;
+        final event = delivered.last as ModelCatalogState;
         expect(
-          event.state.accounts.first.models.first.context.autoCompactLimit,
+          event.snapshot.accounts.first.models.first.context.autoCompactLimit,
           effective,
         );
         final frame = await observation.next() as AccountModelsFrame;
@@ -435,10 +435,7 @@ void main() {
       );
       final client = graph.client;
       await client.bootstrap();
-      final topics = client.channels.acquireTopics([
-        const SettingsConfigTopic(),
-        const ModelCatalogTopic(),
-      ]);
+      final topics = _SettingsDemands(client);
       addTearDown(topics.release);
       await transport.ready.future;
       final initial = await transport.readSettingsState();
@@ -459,8 +456,8 @@ void main() {
       expect(unchanged.snapshot.revision, changed.snapshot.revision);
       expect(client.settings.state.settingsRevision, changed.snapshot.revision);
       expect(client.modelCatalogRevision, initial.modelCatalogRevision);
-      expect(transport.updates.map((item) => item.topic), [
-        const SettingsConfigTopic(),
+      expect(transport.updates.map(_settingsExportId), [
+        SettingsConfigRequest.id,
       ]);
 
       const missingCredential = NativeAccountIdentity(
@@ -504,11 +501,11 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(client.settings.state.settingsRevision, account.snapshot.revision);
       expect(client.modelCatalogRevision, initial.modelCatalogRevision + 2);
-      expect(transport.updates.skip(1).map((item) => item.topic), [
-        const SettingsConfigTopic(),
-        const ModelCatalogTopic(),
-        const SettingsConfigTopic(),
-        const ModelCatalogTopic(),
+      expect(transport.updates.skip(1).map(_settingsExportId), [
+        SettingsConfigRequest.id,
+        ModelCatalogRequest.id,
+        SettingsConfigRequest.id,
+        ModelCatalogRequest.id,
       ]);
 
       await transport.syncAccountModels(
@@ -530,18 +527,18 @@ void main() {
       );
       final probeUpdates = transport.updates
           .skip(5)
-          .cast<ModelCatalogStateChangedPayload>()
+          .cast<ModelCatalogState>()
           .toList();
       expect(probeUpdates, hasLength(4));
       expect(
-        probeUpdates[1].state.accounts
+        probeUpdates[1].snapshot.accounts
             .firstWhere((item) => item.id == usable.accountId)
             .modelCatalog
             .source,
         ModelCatalogSource.online,
       );
       expect(
-        probeUpdates.last.state.accounts
+        probeUpdates.last.snapshot.accounts
             .firstWhere((item) => item.id == missingCredential.accountId)
             .modelCatalog
             .error
@@ -773,3 +770,19 @@ void main() {
     },
   );
 }
+
+final class _SettingsDemands {
+  _SettingsDemands(AnyworkClient client)
+    : config = client.channels.observeSettingsConfig(),
+      catalog = client.channels.observeModelCatalog();
+  final ClientLease config;
+  final ClientLease catalog;
+  Future<void> release() async =>
+      Future.wait([config.release(), catalog.release()]);
+}
+
+String _settingsExportId(Object snapshot) => switch (snapshot) {
+  SettingsConfigState() => SettingsConfigRequest.id,
+  ModelCatalogState() => ModelCatalogRequest.id,
+  _ => throw StateError('Unexpected settings update: $snapshot'),
+};

@@ -9,10 +9,6 @@ use futures::{StreamExt, stream::BoxStream};
 use pl_studio_runtime::{
     BotConnectionState, BotRegistrationStatus, BotSnapshot, BotsStateSnapshot,
 };
-use pl_studio_runtime::{
-    StudioProductBaseline, StudioProductBaselineState, StudioProductEventEnvelope,
-    StudioProductEventKind, StudioProductTopic,
-};
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -42,6 +38,44 @@ struct StaleFrame {
     #[serde(default)]
     dropped: Option<u64>,
     resync: String,
+}
+
+#[derive(Deserialize)]
+struct BotsBaseline {
+    topic: String,
+    revision: u64,
+    state: BotsBaselineState,
+}
+
+#[derive(Deserialize)]
+struct BotsBaselineState {
+    bots: BotsStateSnapshot,
+}
+
+impl BotsBaseline {
+    fn snapshot(self) -> Result<BotsStateSnapshot> {
+        ensure!(
+            self.topic == "bots",
+            "bots baseline belongs to another topic"
+        );
+        let snapshot = self.state.bots;
+        ensure!(
+            snapshot.revision == self.revision,
+            "bots baseline revision disagreed with payload"
+        );
+        Ok(snapshot)
+    }
+}
+
+#[derive(Deserialize)]
+struct BotsUpdate {
+    kind: BotsUpdateKind,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotsUpdateKind {
+    bots_state_changed: BotsStateSnapshot,
 }
 
 pub(crate) struct BotsTopicWatch {
@@ -266,31 +300,17 @@ impl BotsTopicWatch {
     }
 
     fn apply_baseline(&mut self, data: &str) -> Result<Option<BotsStateSnapshot>> {
-        let baseline: StudioProductBaseline = decode_json(data, "baseline")?;
-        ensure!(
-            baseline.topic == StudioProductTopic::Bots,
-            "bots topic baseline belonged to another topic"
-        );
-        let StudioProductBaselineState::Bots(snapshot) = baseline.state else {
-            bail!("bots topic baseline payload was not Bots");
-        };
-        ensure!(
-            snapshot.revision == baseline.revision,
-            "bots topic baseline revision disagreed with payload"
-        );
+        let snapshot = decode_json::<BotsBaseline>(data, "baseline")?.snapshot()?;
         self.saw_baseline = true;
-        self.accept_snapshot(*snapshot)
+        self.accept_snapshot(snapshot)
     }
 
     fn apply_event(&mut self, data: &str) -> Result<Option<BotsStateSnapshot>> {
         if !self.saw_baseline {
             bail!("bots topic delivered an event before a baseline");
         }
-        let envelope: StudioProductEventEnvelope = decode_json(data, "event")?;
-        let StudioProductEventKind::BotsStateChanged(snapshot) = envelope.kind else {
-            bail!("bots topic event was not BotsStateChanged");
-        };
-        self.accept_snapshot(snapshot)
+        let update: BotsUpdate = decode_json(data, "event")?;
+        self.accept_snapshot(update.kind.bots_state_changed)
     }
 
     fn accept_snapshot(
@@ -378,11 +398,7 @@ async fn read_baseline(origin: &str) -> Result<BotsStateSnapshot> {
         response.status()
     );
     let text = response.text().await.unwrap_or_default();
-    let baseline: StudioProductBaseline = decode_json(&text, "resync")?;
-    let StudioProductBaselineState::Bots(snapshot) = baseline.state else {
-        bail!("bots topic resync payload was not Bots");
-    };
-    Ok(*snapshot)
+    decode_json::<BotsBaseline>(&text, "resync")?.snapshot()
 }
 
 pub(crate) fn connection_kind(state: &BotConnectionState) -> &'static str {

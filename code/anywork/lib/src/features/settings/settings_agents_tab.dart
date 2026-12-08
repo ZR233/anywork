@@ -1,3 +1,5 @@
+import '../../presentation/providers/settings_store.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -66,13 +68,7 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
   Widget build(BuildContext context) {
     // 只在 Agents tab 可见时观察 Agent Profiles topic；隐藏页不因 keep-alive 保持显示观察。
     final visible = ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
-    if (visible) {
-      watchSettingsScope(
-        ref,
-        visible: true,
-        kind: BridgeSettingsScopeKind.agents,
-      );
-    }
+    if (visible) ref.watch(settingsProfilesDemand);
     final agents = ref.watch(settingsAgentsViewProvider);
     final profilesState = agents.profiles;
     final profiles = profilesState?.data.profiles ?? const <AgentProfileView>[];
@@ -107,7 +103,14 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
                     : context.l10n.settingsSshStateFailed,
               ),
             ),
-          if (visible) SettingsTopicStatus(topic: const AgentProfilesTopic()),
+          if (visible)
+            SettingsObservationStatus<AgentProfilesStateView>(
+              sync: ref.watch(
+                settingsStoreProvider.select(
+                  (state) => state.agentProfilesSync,
+                ),
+              ),
+            ),
         ],
       ),
       toolbar: SettingsSearchField(

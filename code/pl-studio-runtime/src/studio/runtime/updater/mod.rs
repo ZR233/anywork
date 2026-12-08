@@ -34,7 +34,7 @@ pub enum StudioUpdatePreparationResult {
 }
 
 // A publishing callback keeps clock/error tests independent of the product bus's database.
-// Production installs exactly one callback to the existing ProductEventBus.
+// Production installs exactly one callback to the existing StudioDirectoryState.
 
 #[derive(Default)]
 struct PreparedUpdate {

@@ -1,3 +1,7 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
+import '../../../anywork_client/test/support/studio_observation_fixture.dart';
 import '../support/test_app_lifecycle.dart';
 
 import 'dart:async';
@@ -272,7 +276,7 @@ void main() {
           ],
         ),
       );
-      final otherLspLease = graph.client.channels.acquireThreadLsp(
+      final otherLspLease = graph.client.channels.observeThreadLsp(
         'thread-other',
       );
       addTearDown(
@@ -827,51 +831,48 @@ final class _RecordingMcpReconnectTransport extends TestDemoStudioTransport {
     ],
   );
   final Map<String, ThreadLspStateSnapshot> _threadLspSnapshots = {};
-  final _topics = <ProductTopic, StreamController<ProductTopicFrame>>{};
-  int _sequence = 0;
+  final _topics = <String, StreamController<ObservationRawFrame>>{};
+
   int threadLspMainBaselineCount = 0;
 
   @override
-  TestTopicFrames testProductTopicFrames(
-    ProductTopic topic,
-    TestTopicFrames upstream,
+  TestObservationFrames testObservationFrames(
+    ObservationRequest topic,
+    TestObservationFrames upstream,
   ) {
-    if (topic is! ThreadLspTopic && topic is! ThreadMcpTopic) {
+    if (topic is! ThreadLspRequest && topic is! ThreadMcpRequest) {
       return upstream;
     }
-    late final StreamController<ProductTopicFrame> controller;
-    controller = StreamController<ProductTopicFrame>(
+    late final StreamController<ObservationRawFrame> controller;
+    controller = StreamController<ObservationRawFrame>(
       onListen: () {
-        if (topic is ThreadLspTopic && topic.threadId == 'thread-main') {
+        if (topic is ThreadLspRequest && topic.threadId == 'thread-main') {
           threadLspMainBaselineCount++;
         }
-        final baseline = ProductTopicBaselineFrame(
-          topic: topic,
-          revision: topic is ThreadLspTopic
+        final baseline = observationSnapshot(
+          topic,
+          topic is ThreadLspRequest
+              ? _threadLspSnapshot(topic.threadId)
+              : mcpSnapshot,
+          topic is ThreadLspRequest
               ? _threadLspSnapshot(topic.threadId).revision
               : mcpSnapshot.generation,
-          state: topic is ThreadLspTopic
-              ? ThreadLspBaseline(_threadLspSnapshot(topic.threadId))
-              : ThreadMcpBaseline(mcpSnapshot),
         );
         controller.add(baseline);
       },
       onCancel: () {
-        if (identical(_topics[topic], controller)) {
-          _topics.remove(topic);
+        if (identical(_topics[observationKey(topic)], controller)) {
+          _topics.remove(observationKey(topic));
         }
       },
     );
-    _topics[topic] = controller;
-    return TestTopicFrames.controller(controller);
+    _topics[observationKey(topic)] = controller;
+    return TestObservationFrames.controller(controller);
   }
 
   void emitThreadLsp(ThreadLspStateSnapshot snapshot) {
     setThreadLspSnapshot(snapshot);
-    _emit(
-      ThreadLspTopic(threadId: snapshot.threadId),
-      ThreadLspStateChangedPayload(snapshot),
-    );
+    _emit(ThreadLspRequest(snapshot.threadId), snapshot);
   }
 
   void setThreadLspSnapshot(ThreadLspStateSnapshot snapshot) {
@@ -891,24 +892,11 @@ final class _RecordingMcpReconnectTransport extends TestDemoStudioTransport {
 
   void emitMcp(ThreadMcpStateSnapshot snapshot) {
     mcpSnapshot = snapshot;
-    _emit(
-      ThreadMcpTopic(threadId: snapshot.threadId),
-      ThreadMcpStateChangedPayload(snapshot),
-    );
+    _emit(ThreadMcpRequest(snapshot.threadId), snapshot);
   }
 
-  void _emit(ProductTopic topic, ProductTopicEventPayload payload) {
-    _topics[topic]!.add(
-      ProductTopicDataFrame(
-        topic: topic,
-        event: ProductTopicEventEnvelope(
-          eventId: 'status-event-${++_sequence}',
-          sequence: BigInt.from(_sequence),
-          createdAt: DateTime.utc(2026, 11, 3),
-          payload: payload,
-        ),
-      ),
-    );
+  void _emit(ObservationRequest topic, Object payload) {
+    _topics[observationKey(topic)]!.add(observationSnapshot(topic, payload));
   }
 
   @override

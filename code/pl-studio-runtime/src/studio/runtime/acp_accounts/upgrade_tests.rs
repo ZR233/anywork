@@ -11,8 +11,7 @@ use crate::config::{AcpLaunch, AcpProvider as ConfigAcpProvider};
 use crate::studio::runtime::acp_install::seed_synthetic_install_version;
 use crate::{
     AcpAuthAction, AcpAuthState, AcpConnectionState, AcpOpenIntent, AcpProvider, AcpSessionEvent,
-    OpenAcpSessionRequest, StartAcpAuthRequest, StudioProductBaselineState, StudioProductEventKind,
-    StudioProductFrame, StudioProductTopic,
+    OpenAcpSessionRequest, StartAcpAuthRequest,
 };
 
 fn peer_wrapper_script(version: &str) -> Vec<u8> {
@@ -206,11 +205,10 @@ async fn managed_upgrade_defers_while_active_session_runs_then_switches_on_close
         );
         assert!(std::path::Path::new(&format!("/proc/{pid_v1}")).exists());
 
-        // Observe every AcpAuth snapshot transition around closing the active session.
-        let mut updates = fixture
+        // Observe the account’s cut as closing the active session releases the old connection.
+        let updates = fixture
             .runtime
-            .subscribe_product_topic(StudioProductTopic::AcpAuth)
-            .await?;
+            .open_acp_auth_observation(Default::default());
         fixture
             .runtime
             .close_acp_session(session.target.clone())
@@ -218,24 +216,11 @@ async fn managed_upgrade_defers_while_active_session_runs_then_switches_on_close
 
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                let snapshot = match updates
-                    .recv()
-                    .await
-                    .expect("auth subscription stays open")
-                    .expect("auth frame arrives")
-                {
-                    StudioProductFrame::Baseline(baseline) => match baseline.state {
-                        StudioProductBaselineState::AcpAuth(snapshot) => *snapshot,
-                        other => panic!("unexpected auth baseline: {other:?}"),
-                    },
-                    StudioProductFrame::Event(event) => match event.kind {
-                        StudioProductEventKind::AcpAuthStateChanged(snapshot) => *snapshot,
-                        other => panic!("unexpected auth event: {other:?}"),
-                    },
-                    StudioProductFrame::Lagged { dropped, .. } => {
-                        panic!("lagged {dropped} auth frames");
-                    }
-                };
+                let snapshot = updates
+                    .next()
+                    .await?
+                    .expect("auth observation stays open")
+                    .value;
                 if let Some(account) = snapshot
                     .accounts
                     .into_iter()

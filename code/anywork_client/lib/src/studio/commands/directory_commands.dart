@@ -526,9 +526,7 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
   });
 
   Future<void> retryRecovery() => _lane.run(() async {
-    final snapshot = await _api.retryRecovery();
-    if (_client.isClosed) return;
-    _client.recovery.apply(snapshot);
+    await _api.retryRecovery();
   });
 
   Future<void> cleanupPreservedWorktree(WorktreeRecoveryPreview worktree) =>
@@ -763,7 +761,7 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
     required String? workspaceId,
     String? threadId,
   }) => recoveryIssueBlockingAccess(
-    _client.recovery.state.value?.values ?? const [],
+    _client.recoverySnapshot?.values ?? const [],
     workspaceId: workspaceId,
     threadId: threadId,
   );
@@ -772,7 +770,7 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
     required String? workspaceId,
     String? threadId,
   }) => recoveryIssueBlockingExecution(
-    _client.recovery.state.value?.values ?? const [],
+    _client.recoverySnapshot?.values ?? const [],
     workspaceId: workspaceId,
     threadId: threadId,
   );

@@ -1,3 +1,6 @@
+import 'package:anywork_client/observation_composition.dart';
+
+import '../infrastructure/frb/observation_bindings.dart';
 import '../domain/models/cost_ledger.dart';
 
 import 'dart:async';
@@ -28,6 +31,7 @@ class AppGraph {
     required this.scope,
     required this.closeLifecycleRoot,
     required StudioTransport transport,
+    ObservationTransport? observationTransport,
     required StatisticsFeedPort statisticsFeed,
     required AgentStatisticsPort agentStatistics,
     CostLedgerPort? costLedger,
@@ -62,8 +66,22 @@ class AppGraph {
       mutations: mutations,
       owner: instanceId,
     );
+    final clientScope = scope.child('client');
+    final observationPort =
+        observationTransport ??
+        (transport is ObservationTransport
+            ? transport as ObservationTransport
+            : null);
     client = AnyworkClient(
-      scope: scope.child('client'),
+      scope: clientScope,
+      observations: observationPort != null
+          ? composeObservationClient(
+              bindings: observationBindings,
+              transport: observationPort,
+              scope: clientScope.child('observations'),
+              owner: instanceId,
+            )
+          : null,
       transport: transport,
       clientId: instanceId,
       mutationBoard: mutations,
@@ -75,9 +93,7 @@ class AppGraph {
     );
     accountDomains.onSettings = client.acceptSettingsSnapshot;
     accountDomains.attachDirectoryDemand(
-      () => _ModelDirectoryDemand(
-        client.channels.acquireTopic(const ModelCatalogTopic()),
-      ),
+      () => _ModelDirectoryDemand(client.channels.observeModelCatalog()),
     );
     statisticsRepository = createStatisticsRepository(
       feed: statisticsFeed,
@@ -227,9 +243,7 @@ class AppGraph {
         _conversationMembersSessionId = sessionId;
         members.acquireLease(
           'session-agents',
-          () => client.channels.acquireTopic(
-            SessionAgentsTopic(sessionId: sessionId),
-          ),
+          () => client.channels.observeSessionAgents(sessionId),
         );
       }
     }
@@ -331,7 +345,7 @@ class AppGraph {
 
 final class _ModelDirectoryDemand implements AccountDemand {
   _ModelDirectoryDemand(this.lease);
-  final BridgeTopicLease lease;
+  final ClientLease lease;
   @override
   List<ClientResourceId> get retirementResourceIds =>
       lease.retirementResourceIds;

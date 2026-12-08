@@ -8,12 +8,12 @@ use tokio::time::timeout;
 
 use crate::acp_schema::{ContentBlock, ImageContent, ResourceLink, TextContent};
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
+use crate::observation::{ThreadDirectoryFrame, ThreadDirectoryObservation};
 use crate::studio::catalog::CatalogStore;
 use crate::studio::records::AcpPeerTitle;
 use crate::{
     AcpBusinessFailureKind, AcpEntryChange, AcpEntryKind, AcpOpenIntent, AcpSessionEvent,
-    AcpSessionOpen, ListSessionsRequest, OpenAcpSessionRequest, StudioProductEventKind,
-    StudioProductFrame, StudioProductTopic, StudioProductTopicSubscription,
+    AcpSessionOpen, ListSessionsRequest, OpenAcpSessionRequest,
 };
 
 const DEADLINE: Duration = Duration::from_secs(15);
@@ -22,19 +22,17 @@ fn text(value: &str) -> ContentBlock {
     ContentBlock::Text(TextContent::new(value))
 }
 
-async fn next_title(directory: &mut StudioProductTopicSubscription, id: &str) -> Result<String> {
+async fn next_title(directory: &ThreadDirectoryObservation, id: &str) -> Result<String> {
     timeout(DEADLINE, async {
         loop {
-            match directory.recv().await?.context("directory closed")? {
-                StudioProductFrame::Event(event) => {
-                    if let StudioProductEventKind::ThreadDirectoryChanged(delta) = event.kind
-                        && let Some(row) = delta.upserted.iter().find(|row| row.thread_id == id)
-                    {
+            match directory.next().await?.context("directory closed")? {
+                ThreadDirectoryFrame::Patch { delta, .. } => {
+                    if let Some(row) = delta.upserted.iter().find(|row| row.thread_id == id) {
                         return Ok(row.title.clone());
                     }
                 }
-                StudioProductFrame::Baseline(_) => {}
-                StudioProductFrame::Lagged { .. } => anyhow::bail!("directory observation gap"),
+                ThreadDirectoryFrame::Snapshot { .. } => {}
+                ThreadDirectoryFrame::Lagged { .. } => anyhow::bail!("directory observation gap"),
             }
         }
     })
@@ -493,7 +491,7 @@ async fn acp_composer_can_cancel_before_fingerprinting() -> Result<()> {
         assert!(!fixture.home.path().join("composer-prompts").try_exists()?);
         let (directory, _) = runtime
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(&target.thread_id)
             .context("ACP directory")?;
         assert!(matches!(
@@ -1187,7 +1185,7 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
         );
         let (directory, _) = runtime
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(&target.thread_id)
             .context("published ACP directory")?;
         assert_eq!(directory.display_title(), "User title");
@@ -1324,21 +1322,19 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
     let fixture = Fixture::new("session-titles").await?;
     let runtime = &fixture.runtime;
     let outcome = async {
-        let mut directory = runtime
-            .subscribe_product_topic(StudioProductTopic::ThreadDirectory)
-            .await?;
+        let directory = runtime.open_thread_directory_observation(Default::default());
         let mut open = open_root(&fixture).await?;
         let target = open.target.clone();
         let thread = &target.thread_id;
         let current = || {
             runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .directory_facts(thread)
                 .context("published root")
                 .map(|(session, _)| session)
         };
-        ensure!(next_title(&mut directory, thread).await? == "New Session");
+        ensure!(next_title(&directory, thread).await? == "New Session");
         peer_turn(
             &fixture,
             &mut open,
@@ -1346,7 +1342,7 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
             json!([]),
         )
         .await?;
-        ensure!(next_title(&mut directory, thread).await? == "Fix the documentation");
+        ensure!(next_title(&directory, thread).await? == "Fix the documentation");
         let snapshot = runtime.acp_session_snapshot(target.clone()).await?;
         let remote_id = snapshot.acp_session_id.context("peer session ID")?;
         let cwd = &fixture.workspace.path;
@@ -1385,7 +1381,7 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
                 .len()
                 == 1
         );
-        ensure!(next_title(&mut directory, thread).await? == "Listed document title");
+        ensure!(next_title(&directory, thread).await? == "Listed document title");
 
         peer_turn(
             &fixture,
@@ -1398,7 +1394,7 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
             ]),
         )
         .await?;
-        ensure!(next_title(&mut directory, thread).await? == "Server document title");
+        ensure!(next_title(&directory, thread).await? == "Server document title");
         runtime
             .list_acp_sessions(target.clone(), ListSessionsRequest::new())
             .await?;
@@ -1411,7 +1407,7 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
             json!([{"fields":{"title":null}}]),
         )
         .await?;
-        ensure!(next_title(&mut directory, thread).await? == "Fix the documentation");
+        ensure!(next_title(&directory, thread).await? == "Fix the documentation");
         runtime
             .list_acp_sessions(target.clone(), ListSessionsRequest::new())
             .await?;
@@ -1523,13 +1519,11 @@ async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() ->
     let fixture = Fixture::new("session-titles").await?;
     let runtime = &fixture.runtime;
     let outcome = async {
-        let mut directory = runtime
-            .subscribe_product_topic(StudioProductTopic::ThreadDirectory)
-            .await?;
+        let directory = runtime.open_thread_directory_observation(Default::default());
         let mut open = open_root(&fixture).await?;
         let target = open.target.clone();
         let thread = &target.thread_id;
-        ensure!(next_title(&mut directory, thread).await? == "New Session");
+        ensure!(next_title(&directory, thread).await? == "New Session");
         ensure!(
             runtime
                 .prompt_acp_session(
@@ -1545,7 +1539,7 @@ async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() ->
                 == AcpBusinessFailureKind::Unsupported
         );
         peer_turn(&fixture, &mut open, "  Actual\t first input  ", json!([])).await?;
-        ensure!(next_title(&mut directory, thread).await? == "Actual first input");
+        ensure!(next_title(&directory, thread).await? == "Actual first input");
         peer_turn(
             &fixture,
             &mut open,
@@ -1555,7 +1549,7 @@ async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() ->
         .await?;
         let (session, _) = runtime
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(thread)
             .context("published root")?;
         ensure!(session.display_title() == "Actual first input");
@@ -1563,7 +1557,7 @@ async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() ->
 
         let attachments = open_root(&fixture).await?;
         let target = attachments.target;
-        ensure!(next_title(&mut directory, &target.thread_id).await? == "New Session");
+        ensure!(next_title(&directory, &target.thread_id).await? == "New Session");
         runtime
             .prompt_acp_session(
                 target.clone(),
@@ -1575,7 +1569,7 @@ async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() ->
             .await?;
         let (session, _) = runtime
             .agent_facility
-            .product_events
+            .directory_state
             .directory_facts(&target.thread_id)
             .context("attachment-only root")?;
         ensure!(session.display_title() == "New Session");

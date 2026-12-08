@@ -1,3 +1,8 @@
+import 'package:anywork/src/infrastructure/frb/observation_bindings.dart';
+import 'package:anywork_client/observation_composition.dart';
+import 'package:anywork_client/observation_requests.dart'
+    show TokenSpeedRequest;
+
 import 'dart:async';
 
 import 'package:anywork/src/app/app_graph.dart';
@@ -6,7 +11,6 @@ import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart';
 import 'package:anywork_client/accounts_ports.dart';
 import 'package:anywork_client/acp_ports.dart';
 import 'package:anywork_client/acp_sessions.dart';
-import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/statistics_ports.dart';
 import 'package:anywork_client/studio_client.dart';
 
@@ -54,34 +58,30 @@ class TestDemoStudioTransport extends DemoStudioTransport
   @override
   final ClientScope lifecycleRoot;
 
-  TestTopicFrames testProductTopicFrames(
-    ProductTopic topic,
-    TestTopicFrames upstream,
+  void emitRecovery(RecoveryStateSnapshot snapshot) =>
+      publishRecovery(snapshot);
+
+  TestObservationFrames testObservationFrames(
+    ObservationRequest topic,
+    TestObservationFrames upstream,
   ) => upstream;
 
   @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
+  Future<ObservationSource> open(
+    ObservationRequest topic, {
     required ClientResourceId resourceId,
   }) async {
-    final source = contentScope.open<ProductTopicObservation>(
-      'demo-source',
-      (operation) =>
-          super.openProductTopic(topic, resourceId: operation.resourceId),
-      ownership: ClientOwnership.proxy,
-    );
-    final upstream = await source.ready;
-    final mapped = testProductTopicFrames(
-      topic,
-      TestTopicFrames.stream(upstream.frames),
-    );
-    return ownTestProductTopic(
+    final source = await super.open(topic, resourceId: resourceId);
+    final upstream = TestObservationFrames.stream(_readObservation(source));
+    final mapped = testObservationFrames(topic, upstream);
+    if (identical(mapped, upstream)) return source;
+    return ownTestObservation(
       contentScope,
       resourceId,
       mapped.frames,
       requestSource: () {
-        mapped.requestClose();
         source.requestClose();
+        mapped.requestClose();
       },
       closeSource: () async {
         await Future.wait([mapped.close(), source.close()]);
@@ -93,14 +93,23 @@ class TestDemoStudioTransport extends DemoStudioTransport
   }
 }
 
-final class TestTopicFrames {
-  TestTopicFrames.stream(this.frames) : _controller = null;
-  TestTopicFrames.controller(StreamController<ProductTopicFrame> controller)
-    : frames = controller.stream,
+Stream<ObservationRawFrame> _readObservation(ObservationSource source) async* {
+  while (true) {
+    final frame = await source.next();
+    if (frame.kind == ObservationRawFrameKind.closed) return;
+    yield frame;
+  }
+}
+
+final class TestObservationFrames {
+  TestObservationFrames.stream(this.frames) : _controller = null;
+  TestObservationFrames.controller(
+    StreamController<ObservationRawFrame> controller,
+  ) : frames = controller.stream,
       _controller = controller;
 
-  final Stream<ProductTopicFrame> frames;
-  final StreamController<ProductTopicFrame>? _controller;
+  final Stream<ObservationRawFrame> frames;
+  final StreamController<ObservationRawFrame>? _controller;
   Future<void>? _closing;
 
   void requestClose() {
@@ -140,12 +149,24 @@ AppGraph testAppGraph({
   AcpBusinessPort? acpBusinessPort,
   AgentStatisticsPort? agentStatistics,
   StudioStartupHost? startupHost,
+  ObservationTransport? observationTransport,
 }) {
   final root = _transportRoot(transport);
   return AppGraph(
     scope: root.child('app'),
     closeLifecycleRoot: (budget) => root.close(budget: budget),
     transport: transport,
+    observationTransport:
+        observationTransport != null && transport is ObservationTransport
+        ? _TokenSpeedOverride(
+            observationTransport,
+            transport as ObservationTransport,
+          )
+        : (transport is ObservationTransport
+              ? null
+              : DemoStudioTransport(
+                  contentScope: root.child('test-observations'),
+                )),
     statisticsFeed: statisticsFeed,
     // A graph without scripted agent facts still answers every identity.
     agentStatistics: agentStatistics ?? FakeAgentStatisticsPort(),
@@ -180,6 +201,13 @@ AnyworkClient testAnyworkClient({
   });
   return AnyworkClient(
     scope: root.child('client'),
+    observations: composeObservationClient(
+      bindings: observationBindings,
+      transport: transport is ObservationTransport
+          ? transport as ObservationTransport
+          : DemoStudioTransport(contentScope: root.child('test-observations')),
+      scope: root.child('observations'),
+    ),
     transport: transport,
     clientId: clientId,
     settingsWrites: settingsWrites,
@@ -217,4 +245,19 @@ Matcher get isDartResourceCloseClean => isA<DartResourceCloseResult>()
 ClientCloseBudget testBudgetUntil(DateTime deadline) {
   final remaining = deadline.difference(DateTime.now());
   return ClientCloseBudget(remaining.isNegative ? Duration.zero : remaining);
+}
+
+final class _TokenSpeedOverride implements ObservationTransport {
+  const _TokenSpeedOverride(this.statistics, this.studio);
+  final ObservationTransport statistics;
+  final ObservationTransport studio;
+
+  @override
+  Future<ObservationSource> open(
+    ObservationRequest request, {
+    required ClientResourceId resourceId,
+  }) => (request is TokenSpeedRequest ? statistics : studio).open(
+    request,
+    resourceId: resourceId,
+  );
 }

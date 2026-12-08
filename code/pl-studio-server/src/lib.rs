@@ -7,6 +7,7 @@ mod acp_business;
 mod billing_schema;
 mod bots;
 mod error;
+mod product_observation;
 mod routes;
 mod security;
 mod skills_schema;

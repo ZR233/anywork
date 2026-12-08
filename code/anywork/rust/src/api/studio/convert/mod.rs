@@ -8,7 +8,6 @@ pub(crate) mod chatgpt_auth;
 pub(crate) mod commands;
 pub(crate) mod cost;
 pub(crate) mod delegation;
-pub(crate) mod event;
 pub(crate) mod mode_editor;
 pub(crate) mod presentation;
 pub(crate) mod records;

@@ -335,7 +335,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         session.directoryRow?.workspaceId ??
         session.workspace!.thread.workspaceId;
     final recoveryIssue = recoveryIssueBlockingExecution(
-      _dependencies.recovery.value.value?.values ?? const [],
+      _dependencies.recovery()?.values ?? const [],
       workspaceId: workspaceId,
       threadId: threadId,
     );
@@ -473,7 +473,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       throw StateError('ACP requires an available workspace');
     }
     final recoveryIssue = recoveryIssueBlockingExecution(
-      _dependencies.recovery.value.value?.values ?? const [],
+      _dependencies.recovery()?.values ?? const [],
       workspaceId: row.workspaceId,
       threadId: threadId,
     );

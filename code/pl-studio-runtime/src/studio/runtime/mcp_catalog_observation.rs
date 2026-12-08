@@ -37,6 +37,9 @@ impl McpCatalogObservation {
         cancellation: CancellationToken,
         runtime_cancellation: CancellationToken,
     ) -> Result<Self> {
+        if let McpScope::Ssh { ssh_alias } = &scope {
+            super::typed_observation::validate_scope(ssh_alias, "ssh_alias")?;
+        }
         // 先在同一个 Owner 中初始化并登记 scope；失败不会交付一个伪造空 reader。
         let signal = config.watch_mcp_catalog(&scope)?;
         Ok(Self {

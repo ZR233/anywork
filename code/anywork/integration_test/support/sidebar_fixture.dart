@@ -269,7 +269,7 @@ final class SidebarFixture {
 
   Future<void> settle(AppGraph graph) async {
     final client = graph.client;
-    final directory = client.channels.acquireTopic(const AgentDirectoryTopic());
+    final directory = client.channels.observeAgentDirectory();
     try {
       await client.project.source
           .waitFor((state) => state.agentsLoaded)

@@ -136,10 +136,7 @@ AnyworkClient _client(_Transport port) {
   addTearDown(() async {
     final budget = ClientCloseBudget(const Duration(seconds: 30));
     expect((await client.close(budget: budget)).complete, isTrue);
-    expect(
-      (await port.closeProductTopicStreams(budget: budget)).complete,
-      isTrue,
-    );
+    expect((await port.closeObservations(budget: budget)).complete, isTrue);
   });
   return client;
 }

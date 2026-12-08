@@ -36,6 +36,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 use crate::error::ApiError;
+use crate::product_observation::{self, ServerProductTopic};
 use crate::sse;
 use crate::timeline;
 use pl_studio_runtime::{
@@ -231,6 +232,7 @@ pub(crate) struct ProductTopicQuery {
     pub(crate) workspace_id: Option<String>,
     pub(crate) session_id: Option<String>,
     pub(crate) host_thread_id: Option<String>,
+    #[serde(alias = "mcpScope")]
     pub(crate) scope: Option<String>,
     pub(crate) ssh_alias: Option<String>,
     pub(crate) thread_id: Option<String>,
@@ -241,20 +243,19 @@ pub(crate) struct ProductTopicQuery {
 /// 未知 topic、缺失/多余的作用域身份都是 400 协议错误，不静默落到全局订阅。
 pub(crate) fn parse_product_topic(
     query: &ProductTopicQuery,
-) -> Result<pl_studio_runtime::StudioProductTopic, ApiError> {
-    use pl_studio_runtime::StudioProductTopic;
+) -> Result<ServerProductTopic, ApiError> {
     let invalid =
         |message: &str| ApiError(pl_studio_runtime::StudioError::invalid_argument(message));
     let topic = match query.topic.trim() {
-        "projectDirectory" => StudioProductTopic::ProjectDirectory,
-        "threadDirectory" => StudioProductTopic::ThreadDirectory,
-        "agentDirectory" => StudioProductTopic::AgentDirectory,
-        "sessionAgents" => StudioProductTopic::SessionAgents {
+        "projectDirectory" => ServerProductTopic::ProjectDirectory,
+        "threadDirectory" => ServerProductTopic::ThreadDirectory,
+        "agentDirectory" => ServerProductTopic::AgentDirectory,
+        "sessionAgents" => ServerProductTopic::SessionAgents {
             session_id: query.session_id.clone().unwrap_or_default(),
         },
-        "settingsConfig" => StudioProductTopic::SettingsConfig,
-        "modelCatalog" => StudioProductTopic::ModelCatalog,
-        "recovery" => StudioProductTopic::Recovery,
+        "settingsConfig" => ServerProductTopic::SettingsConfig,
+        "modelCatalog" => ServerProductTopic::ModelCatalog,
+        "recovery" => ServerProductTopic::Recovery,
         "mcpCatalog" => {
             let scope = match (query.scope.as_deref(), query.ssh_alias.as_ref()) {
                 (Some("host"), None) => McpScope::Host,
@@ -267,35 +268,33 @@ pub(crate) fn parse_product_topic(
                     ));
                 }
             };
-            StudioProductTopic::McpCatalog { scope }
+            ServerProductTopic::McpCatalog { scope }
         }
-        "threadMcp" => StudioProductTopic::ThreadMcp {
+        "threadMcp" => ServerProductTopic::ThreadMcp {
             thread_id: query.thread_id.clone().unwrap_or_default(),
         },
-        "threadLsp" => StudioProductTopic::ThreadLsp {
+        "threadLsp" => ServerProductTopic::ThreadLsp {
             thread_id: query.thread_id.clone().unwrap_or_default(),
         },
-        "lsp" => StudioProductTopic::Lsp,
-        "skills" => StudioProductTopic::Skills {
-            // scope 身份原样保留（不 trim），与 runtime / FRB 保持同一身份；`validate()` 只用
-            // trim 判定 blank，不做归一化，也不扩大允许的输入。
+        "lsp" => ServerProductTopic::Lsp,
+        "skills" => ServerProductTopic::Skills {
+            // Scope identities are preserved verbatim; validation only rejects blanks.
             workspace_id: query.workspace_id.clone().unwrap_or_default(),
         },
-        "threadModeCatalog" => StudioProductTopic::ThreadModeCatalog,
-        "acpAuth" => StudioProductTopic::AcpAuth,
-        "acpInstall" => StudioProductTopic::AcpInstall,
-        "acpLocalDetection" => StudioProductTopic::AcpLocalDetection,
-        "modelPerformance" => StudioProductTopic::ModelPerformance,
-        "sessionCosts" => StudioProductTopic::SessionCosts {
-            // `sessionId` 承载会话身份；runtime 侧的历史兼容字段名不随查询参数改名。
-            root_thread_id: query.session_id.clone().unwrap_or_default(),
+        "threadModeCatalog" => ServerProductTopic::ThreadModeCatalog,
+        "acpAuth" => ServerProductTopic::AcpAuth,
+        "acpInstall" => ServerProductTopic::AcpInstall,
+        "acpLocalDetection" => ServerProductTopic::AcpLocalDetection,
+        "modelPerformance" => ServerProductTopic::ModelPerformance,
+        "sessionCosts" => ServerProductTopic::SessionCosts {
+            session_id: query.session_id.clone().unwrap_or_default(),
         },
-        "updater" => StudioProductTopic::Updater,
-        "persistence" => StudioProductTopic::Persistence,
-        "persistenceQueue" => StudioProductTopic::PersistenceQueue,
-        "agentProfiles" => StudioProductTopic::AgentProfiles,
-        "bots" => StudioProductTopic::Bots,
-        "childInteractions" => StudioProductTopic::ChildInteractions {
+        "updater" => ServerProductTopic::Updater,
+        "persistence" => ServerProductTopic::Persistence,
+        "persistenceQueue" => ServerProductTopic::PersistenceQueue,
+        "agentProfiles" => ServerProductTopic::AgentProfiles,
+        "bots" => ServerProductTopic::Bots,
+        "childInteractions" => ServerProductTopic::ChildInteractions {
             host_thread_id: query.host_thread_id.clone().unwrap_or_default(),
         },
         other => {
@@ -305,13 +304,13 @@ pub(crate) fn parse_product_topic(
     let has_mcp_scope = query.scope.is_some() || query.ssh_alias.is_some();
     // 作用域位置依次为 workspaceId、hostThreadId、MCP scope、threadId、sessionId。
     let expected_scopes = match &topic {
-        StudioProductTopic::Skills { .. } => [true, false, false, false, false],
-        StudioProductTopic::SessionAgents { .. } | StudioProductTopic::SessionCosts { .. } => {
+        ServerProductTopic::Skills { .. } => [true, false, false, false, false],
+        ServerProductTopic::SessionAgents { .. } | ServerProductTopic::SessionCosts { .. } => {
             [false, false, false, false, true]
         }
-        StudioProductTopic::ChildInteractions { .. } => [false, true, false, false, false],
-        StudioProductTopic::McpCatalog { .. } => [false, false, true, false, false],
-        StudioProductTopic::ThreadMcp { .. } | StudioProductTopic::ThreadLsp { .. } => {
+        ServerProductTopic::ChildInteractions { .. } => [false, true, false, false, false],
+        ServerProductTopic::McpCatalog { .. } => [false, false, true, false, false],
+        ServerProductTopic::ThreadMcp { .. } | ServerProductTopic::ThreadLsp { .. } => {
             [false, false, false, true, false]
         }
         _ => [false; 5],
@@ -330,7 +329,17 @@ pub(crate) fn parse_product_topic(
             "global product topics do not accept scope parameters"
         }));
     }
-    if topic.validate().is_err() {
+    if [
+        &query.workspace_id,
+        &query.host_thread_id,
+        &query.ssh_alias,
+        &query.thread_id,
+        &query.session_id,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|identity| identity.trim().is_empty())
+    {
         return Err(invalid("product topic scope must be a non-empty identity"));
     }
     Ok(topic)
@@ -510,12 +519,10 @@ async fn read_product_baseline(
     ApiQuery(query): ApiQuery<ProductTopicQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let topic = parse_product_topic(&query)?;
+    let mut observation =
+        product_observation::open(&state.runtime, &topic, state.shutdown.child_token()).await?;
     Ok(Json(
-        state
-            .runtime
-            .read_product_baseline(&topic)
-            .await
-            .map_err(ApiError::from)?,
+        product_observation::baseline(&topic, &mut observation).await?,
     ))
 }
 

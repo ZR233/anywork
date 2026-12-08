@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, MutexGuard, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::convert::{
-    agent_key, bridge_agent_history, bridge_agent_key, bridge_agent_snapshot, history_query,
+    bridge_agent_history, bridge_agent_key, bridge_agent_snapshot, history_query,
 };
 use super::types::agent::{
     BridgeAgentKey, BridgeAgentStatisticsFeedEvent, BridgeAgentStatisticsPage,
@@ -43,7 +43,7 @@ pub(crate) async fn query_agent_statistics_on(
     runtime: &StudioRuntime,
     agent: BridgeAgentKey,
 ) -> Result<BridgeAgentStatisticsSnapshot, BridgeError> {
-    let snapshot = runtime.query_agent_statistics(agent_key(agent)?).await?;
+    let snapshot = runtime.query_agent_statistics(agent.try_into()?).await?;
     Ok(bridge_agent_snapshot(&snapshot))
 }
 
@@ -57,7 +57,7 @@ pub(crate) async fn query_agent_cost_on(
     runtime: &StudioRuntime,
     agent: BridgeAgentKey,
 ) -> Result<BridgeCostSummary, BridgeError> {
-    let cost = runtime.query_agent_cost(agent_key(agent)?).await?;
+    let cost = runtime.query_agent_cost(agent.try_into()?).await?;
     Ok((&cost).into())
 }
 
@@ -79,7 +79,7 @@ pub(crate) async fn query_agent_statistics_history_on(
 ) -> Result<BridgeAgentStatisticsPage, BridgeError> {
     let query = history_query(cursor, limit)?;
     let page = runtime
-        .query_agent_statistics_history(agent_key(agent)?, query)
+        .query_agent_statistics_history(agent.try_into()?, query)
         .await?;
     Ok(bridge_agent_history(&page))
 }
@@ -97,7 +97,7 @@ pub(crate) async fn open_agent_statistics_feed_on(
     factory: &BridgeObservationFactory,
     agent: BridgeAgentKey,
 ) -> Result<BridgeAgentStatisticsFeed, BridgeError> {
-    let key = agent_key(agent)?;
+    let key = agent.try_into()?;
     factory.open_agent_statistics(key).await
 }
 
@@ -509,7 +509,7 @@ mod tests {
             ensure!(feed.agent() == agent);
             let queried = env
                 .runtime
-                .query_agent_statistics(agent_key(agent.clone())?)
+                .query_agent_statistics(agent.clone().try_into()?)
                 .await?;
 
             // 首帧是注册时同 revision 的完整基线，而不是增量或空快照。
@@ -521,7 +521,7 @@ mod tests {
             let AgentStatisticsEvent::Snapshot(snapshot) = first else {
                 anyhow::bail!("the first agent feed frame was not a snapshot");
             };
-            ensure!(snapshot.agent == agent_key(agent.clone())?);
+            ensure!(snapshot.agent == pl_studio_statistics::AgentKey::try_from(agent.clone())?);
             ensure!(snapshot.totals == queried.totals);
             ensure!(snapshot.revision >= queried.revision);
 

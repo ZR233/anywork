@@ -1,8 +1,8 @@
 /// Typed observation of owner-backed product data.
 ///
 /// This library is the consumer surface: data-type generics, typed frames,
-/// state and errors. Building a transport and injecting the generated binding
-/// table belongs to `observation_composition.dart`.
+/// state and errors. Building a transport and injecting an explicit binding
+/// list belongs to `observation_composition.dart`.
 library;
 
 export 'src/contracts/stamps.dart' show ResourceStamp;

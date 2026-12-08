@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use super::acp_ops::AcpTaskSlot;
 use super::acp_worker::{AcpWorker, PROCESS_CLEANUP_LIMIT, Reclaim};
 use crate::config::AcpServiceDefinition;
-use crate::studio::{ProductEventBus, StudioStore};
+use crate::studio::StudioStore;
 use pl_remote_helper::Executor;
 
 #[derive(Clone)]
@@ -39,28 +39,20 @@ struct Inner {
     source: Executor,
     services: ProbeServices,
     slot: Mutex<Slot>,
+    updates: tokio::sync::watch::Sender<()>,
 }
 
-type PublishDetection = Arc<dyn Fn(AcpLocalDetectionSnapshot) + Send + Sync>;
 type ReclaimProbe = Arc<dyn for<'a> Fn(&'a Operation) -> BoxFuture<'a, bool> + Send + Sync>;
 
 struct ProbeServices {
     definition: AcpServiceDefinition,
-    publish: PublishDetection,
     reclaim: ReclaimProbe,
 }
 
 impl ProbeServices {
-    fn new(events: ProductEventBus) -> Self {
+    fn new() -> Self {
         Self {
             definition: probe::local_definition(),
-            publish: Arc::new(move |snapshot| {
-                events.emit(
-                    crate::StudioProductEventKind::AcpLocalDetectionStateChanged(Box::new(
-                        snapshot,
-                    )),
-                );
-            }),
             reclaim: Arc::new(|operation| Box::pin(release_resources(operation))),
         }
     }
@@ -89,8 +81,8 @@ struct Resources {
 }
 
 impl AcpLocalDetectionRuntime {
-    pub(crate) fn new(store: StudioStore, events: ProductEventBus, executor: Executor) -> Self {
-        Self::with_services(store, executor, ProbeServices::new(events))
+    pub(crate) fn new(store: StudioStore, executor: Executor) -> Self {
+        Self::with_services(store, executor, ProbeServices::new())
     }
 
     fn with_services(store: StudioStore, executor: Executor, services: ProbeServices) -> Self {
@@ -99,6 +91,7 @@ impl AcpLocalDetectionRuntime {
                 store,
                 source: executor,
                 services,
+                updates: tokio::sync::watch::Sender::new(()),
                 slot: Mutex::new(Slot {
                     closed: false,
                     snapshot: AcpLocalDetectionSnapshot {
@@ -110,6 +103,10 @@ impl AcpLocalDetectionRuntime {
                 }),
             }),
         }
+    }
+
+    pub(crate) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+        self.inner.updates.subscribe()
     }
 
     pub(crate) fn read_state(&self) -> AcpLocalDetectionSnapshot {
@@ -257,12 +254,6 @@ impl Inner {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn emit_snapshots(&self, snapshots: Vec<AcpLocalDetectionSnapshot>) {
-        for snapshot in snapshots {
-            (self.services.publish)(snapshot);
-        }
-    }
-
     fn finish(&self, operation: &Arc<Operation>, state: AcpLocalDetectionState) {
         let mut admission = Published::lock(self);
         if !admission
@@ -284,42 +275,38 @@ impl Inner {
     }
 }
 
-/// Updates admission under `slot`, then emits only after that lock is released.
+/// Commits state under the slot lock and wakes readers of the latest snapshot.
 struct Published<'a> {
     inner: &'a Inner,
-    slot: Option<MutexGuard<'a, Slot>>,
-    snapshots: Vec<AcpLocalDetectionSnapshot>,
+    slot: MutexGuard<'a, Slot>,
+    changed: bool,
 }
 
 impl<'a> Published<'a> {
     fn lock(inner: &'a Inner) -> Self {
         Self {
             inner,
-            slot: Some(inner.lock()),
-            snapshots: Vec::new(),
+            slot: inner.lock(),
+            changed: false,
         }
     }
 
     fn slot(&mut self) -> &mut Slot {
-        self.slot.as_mut().expect("detection admission slot")
+        &mut self.slot
     }
 
     fn assign(&mut self, state: AcpLocalDetectionState) {
-        let snapshot = {
-            let slot = self.slot();
-            slot.snapshot.state = state;
-            slot.snapshot.revision += 1;
-            slot.snapshot.clone()
-        };
-        self.snapshots.push(snapshot);
+        self.slot.snapshot.state = state;
+        self.slot.snapshot.revision += 1;
+        self.changed = true;
     }
 }
 
 impl Drop for Published<'_> {
     fn drop(&mut self) {
-        self.slot.take();
-        self.inner
-            .emit_snapshots(std::mem::take(&mut self.snapshots));
+        if self.changed {
+            self.inner.updates.send_replace(());
+        }
     }
 }
 
@@ -421,10 +408,7 @@ mod tests {
 
     use super::*;
     use crate::config::{AcpLaunch, AcpServiceDefinition};
-    use crate::{
-        StudioHostKind, StudioProductBaselineState, StudioProductEventKind, StudioProductFrame,
-        StudioProductTopic, StudioRuntime, StudioRuntimeOptions,
-    };
+    use crate::{StudioHostKind, StudioRuntime, StudioRuntimeOptions};
 
     const FIXTURE: &str = r#"#!/usr/bin/python3
 import json, os, pathlib, socket, subprocess, sys
@@ -562,7 +546,7 @@ sys.stderr.flush()
             ] {
                 env.insert(key.into(), isolated.to_string_lossy().into_owned());
             }
-            let mut services = ProbeServices::new(runtime.agent_facility.product_events.clone());
+            let mut services = ProbeServices::new();
             services.definition = AcpServiceDefinition {
                 billing_policy: None,
                 id: "synthetic-detection".into(),
@@ -747,29 +731,12 @@ sys.stderr.flush()
     async fn runtime_baseline_reads_are_inert_and_available_can_save_normal_command() -> Result<()>
     {
         let fixture = Fixture::new("available").await?;
-        for _ in 0..3 {
-            assert_eq!(
-                fixture.runtime.read_acp_local_detection_state().state,
-                State::Idle
-            );
-            let mut subscription = fixture
-                .runtime
-                .subscribe_product_topic(StudioProductTopic::AcpLocalDetection)
-                .await?;
-            let Some(StudioProductFrame::Baseline(baseline)) = subscription.recv().await? else {
-                panic!("typed baseline is required");
-            };
-            assert!(matches!(
-                baseline.state,
-                StudioProductBaselineState::AcpLocalDetection(state) if state.state == State::Idle
-            ));
-        }
-        assert!(fixture.calls().is_empty());
-        let mut subscription = fixture
+        let observation = fixture
             .runtime
-            .subscribe_product_topic(StudioProductTopic::AcpLocalDetection)
-            .await?;
-        subscription.recv().await?;
+            .open_acp_local_detection_observation(CancellationToken::new());
+        let initial = observation.next().await?.context("detection baseline")?;
+        assert_eq!(initial.value.state, State::Idle);
+        assert!(fixture.calls().is_empty());
         let accepted = fixture.start("available");
         assert_eq!(accepted.snapshot.state, State::Checking);
         assert_eq!(
@@ -785,22 +752,13 @@ sys.stderr.flush()
                 version: "1.5.4".into(),
             }
         );
-        let mut seen_terminal = false;
-        while let Some(StudioProductFrame::Event(event)) =
-            timeout(Duration::from_secs(1), subscription.recv()).await??
-        {
-            if let StudioProductEventKind::AcpLocalDetectionStateChanged(snapshot) = event.kind {
-                assert_eq!(snapshot.operation_id.as_deref(), Some("available"));
-                if snapshot.state == state {
-                    seen_terminal = true;
-                    break;
-                }
-            }
-        }
-        assert!(
-            seen_terminal,
-            "owner result must reach the registered topic"
-        );
+        let published = timeout(Duration::from_secs(1), observation.next())
+            .await??
+            .context("detection result")?;
+        assert_eq!(published.value.operation_id.as_deref(), Some("available"));
+        assert_eq!(published.value.state, state);
+        assert!(published.stamp.revision > initial.stamp.revision);
+        observation.close().await?;
         fixture.start("available");
         assert_eq!(fixture.calls().len(), 2, "same operation must not restart");
         fixture.runtime.save_acp_account(UpdateAcpAccountRequest {
@@ -1082,62 +1040,5 @@ sys.stderr.flush()
         fixture.cleanup.pending.store(false, Ordering::Release);
         fixture.finish().await;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod publication_tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
-
-    use super::*;
-    use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
-    use crate::studio::{ProductEventBus, StudioStore};
-
-    #[tokio::test]
-    async fn emit_releases_admission_before_a_synchronous_observer() {
-        let temp = tempfile::tempdir().expect("temp dir");
-        let store = StudioStore::open(temp.path().join("data/studio.sqlite"))
-            .await
-            .expect("store");
-        let writer = ThreadWriteBehindWriter::new(store.clone());
-        let events = ProductEventBus::new(store.clone(), writer);
-        let mut services = ProbeServices::new(events);
-        let locked = Arc::new(AtomicBool::new(false));
-        let flag = locked.clone();
-        let owner = Arc::new(Mutex::new(std::sync::Weak::<Inner>::new()));
-        let observed = owner.clone();
-        let publish = services.publish.clone();
-        services.publish = Arc::new(move |snapshot| {
-            let inner = observed.lock().unwrap().upgrade().unwrap();
-            {
-                let _slot = inner.lock();
-                flag.store(true, Ordering::Release);
-            }
-            publish(snapshot);
-        });
-        let runtime = AcpLocalDetectionRuntime::with_services(
-            store,
-            pl_remote_helper::Executor::local().expect("local executor"),
-            services,
-        );
-        *owner.lock().unwrap() = Arc::downgrade(&runtime.inner);
-
-        let publisher = runtime.clone();
-        let published = tokio::time::timeout(
-            Duration::from_secs(2),
-            tokio::task::spawn_blocking(move || {
-                Published::lock(&publisher.inner).assign(AcpLocalDetectionState::Checking);
-            }),
-        )
-        .await;
-        assert!(
-            published.is_ok(),
-            "synchronous observer could not re-lock admission during emit"
-        );
-        assert!(published.expect("join").is_ok());
-        assert!(locked.load(Ordering::Acquire));
-        assert_eq!(runtime.read_state().state, AcpLocalDetectionState::Checking);
     }
 }

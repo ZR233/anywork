@@ -65,7 +65,8 @@ impl<S: PullObservationSource> ManagedPullObservation<S> {
         if self.stop_requested() {
             return Ok(None);
         }
-        let mut reading = std::pin::pin!(self.source.next());
+        let reading = self.source.next();
+        tokio::pin!(reading);
         let result = tokio::select! {
             biased;
             _ = self.shutdown.cancelled() => {

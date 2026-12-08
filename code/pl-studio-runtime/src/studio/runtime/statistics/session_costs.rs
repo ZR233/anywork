@@ -2,21 +2,17 @@
 
 use anyhow::{Result, ensure};
 use pl_protocol::SessionId;
-use tokio::sync::watch;
-use tokio_util::sync::CancellationToken;
 
 use super::super::StudioRuntime;
 use super::StatisticsService;
-use crate::studio::product_event_bus::ThreadMetadataSignal;
 use crate::studio::storage::calls::{
-    CallsMaterialProgress, CallsStore, SessionCostRollup, SessionCostRollupRead, SessionCostSignal,
+    CallsMaterialProgress, CallsStore, SessionCostRollup, SessionCostRollupRead,
 };
-use crate::studio::{ProductEventBus, unix_seconds};
+use crate::studio::{StudioDirectoryState, unix_seconds};
 use crate::{
     StudioError, StudioErrorCode, StudioPurposeCostSnapshot, StudioSessionCostReadFailure,
     StudioSessionCostSnapshot, StudioSessionCostsSource, StudioSessionCostsState,
 };
-use pl_observation::{ObservationGate, PullSignal, PullStep, SignalClosed};
 
 struct WriterCut {
     admitted: u64,
@@ -64,7 +60,7 @@ struct CostQueryCut {
 
 impl CostQueryCut {
     fn capture(
-        events: &ProductEventBus,
+        events: &StudioDirectoryState,
         calls: &CallsStore,
         progress: MaterialCut,
         session_id: &SessionId,
@@ -102,12 +98,8 @@ impl CostQueryCut {
             );
         }
         Ok(CostRead {
-            version: CostVersion {
-                ledger: material.scope_revision,
-                session: after.session,
-                writer_status: self.writer.status,
-                pending: self.writer.pending,
-            },
+            ledger_revision: material.scope_revision,
+            session: after.session,
             directory_clock: after.directory_clock,
             ledger_clock: material.ledger_clock,
             // The writer cut before SQL is a completed lower bound for the material.
@@ -128,16 +120,9 @@ fn cost_read_error(error: anyhow::Error) -> StudioError {
     )
 }
 
-#[derive(PartialEq, Eq)]
-struct CostVersion {
-    ledger: u64,
-    session: Option<(String, bool)>,
-    writer_status: u64,
-    pending: bool,
-}
-
 struct CostRead {
-    version: CostVersion,
+    ledger_revision: u64,
+    session: Option<(String, bool)>,
     directory_clock: u64,
     ledger_clock: u64,
     writer: WriterCut,
@@ -164,10 +149,9 @@ impl CostRead {
         self,
         session_id: &SessionId,
         owner_epoch: &str,
-    ) -> Result<(StudioSessionCostsState, CostVersion)> {
+    ) -> Result<StudioSessionCostsState> {
         let revision = self.compatibility_revision()?;
         let (published_session, archived) = self
-            .version
             .session
             .as_ref()
             .map_or((None, false), |(_, archived)| {
@@ -177,7 +161,7 @@ impl CostRead {
             root_thread_id: session_id.to_string(),
             revision,
             updated_at: unix_seconds(),
-            statistics_pending: self.version.pending,
+            statistics_pending: self.writer.pending,
             statistics_gap: self.writer.gap,
             read_failed: false,
             cost: self.cost,
@@ -185,14 +169,14 @@ impl CostRead {
                 owner_epoch: owner_epoch.to_owned(),
                 session_id: published_session,
                 archived,
-                ledger_revision: self.version.ledger,
+                ledger_revision: self.ledger_revision,
                 directory_revision: self.directory_clock,
                 admitted_ticket: self.writer.admitted,
                 processed_ticket: self.writer.processed,
                 writer_status_revision: self.writer.status,
             }),
         };
-        Ok((state, self.version))
+        Ok(state)
     }
 }
 
@@ -212,51 +196,17 @@ impl StatisticsService {
         barrier
     }
 
-    async fn read_session_costs(
-        &self,
-        events: &ProductEventBus,
-        session_id: &SessionId,
-        missing_is_error: bool,
-    ) -> Result<CostRead> {
-        self.ensure_open().map_err(StudioError::from)?;
-        let calls = &self.inner.calls;
-        let progress = calls.subscribe_materials();
-        // End the watch borrow before taking either directory or CallsWriter locks.
-        let before_progress = MaterialCut::from(&*progress.borrow());
-        let before = CostQueryCut::capture(events, calls, before_progress, session_id);
-        if missing_is_error && before.session.is_none() {
-            return Err(StudioError::not_found("session costs").into());
+    #[cfg(test)]
+    pub(super) async fn wait_after_session_cost_sql(&self) {
+        let pause = self.inner.after_cost_sql.lock().unwrap().take();
+        if let Some(barrier) = pause {
+            barrier.wait().await;
+            barrier.wait().await;
         }
-        let material = calls
-            .read_session_cost_rollup(before.session.as_ref().map(|_| session_id))
-            .await
-            .map_err(cost_read_error)?;
-        #[cfg(test)]
-        {
-            let pause = self.inner.after_cost_sql.lock().unwrap().take();
-            if let Some(barrier) = pause {
-                barrier.wait().await;
-                barrier.wait().await;
-            }
-        }
-        let after_progress = MaterialCut::from(&*progress.borrow());
-        let after = CostQueryCut::capture(events, calls, after_progress, session_id);
-        before.accept(after, session_id, material)
     }
 }
 
 impl StudioRuntime {
-    pub(in crate::studio::runtime) async fn read_session_costs(
-        &self,
-        session_id: &SessionId,
-    ) -> Result<StudioSessionCostsState> {
-        self.statistics
-            .read_session_costs(&self.agent_facility.product_events, session_id, true)
-            .await?
-            .into_state(session_id, &self.owner_epoch)
-            .map(|(state, _)| state)
-    }
-
     pub(in crate::studio::runtime) async fn read_full_state_costs(
         &self,
         session_ids: Vec<SessionId>,
@@ -264,7 +214,7 @@ impl StudioRuntime {
         Vec<StudioSessionCostsState>,
         Vec<StudioSessionCostReadFailure>,
     ) {
-        let events = &self.agent_facility.product_events;
+        let events = &self.agent_facility.directory_state;
         let calls = &self.statistics.inner.calls;
         let progress = calls.subscribe_materials();
         let before_progress = MaterialCut::from(&*progress.borrow());
@@ -301,6 +251,8 @@ impl StudioRuntime {
                 return (costs, failures);
             }
         };
+        #[cfg(test)]
+        self.statistics.wait_after_session_cost_sql().await;
         let after_progress = MaterialCut::from(&*progress.borrow());
         for (id, before) in cuts {
             let Some(material) = rows.remove(id.as_str()) else {
@@ -314,7 +266,7 @@ impl StudioRuntime {
                 .and_then(|material| before.accept(after, &id, material))
                 .and_then(|read| read.into_state(&id, &self.owner_epoch));
             match result {
-                Ok((state, _)) => costs.push(state),
+                Ok(state) => costs.push(state),
                 Err(error) => failures.push(StudioSessionCostReadFailure {
                     session_id: id,
                     error: error
@@ -324,107 +276,6 @@ impl StudioRuntime {
             }
         }
         (costs, failures)
-    }
-
-    pub(in crate::studio::runtime) fn observe_session_costs(
-        &self,
-        session_id: SessionId,
-        cancellation: CancellationToken,
-    ) -> SessionCostsObservation {
-        let events = self.agent_facility.product_events.clone();
-        let calls = self.statistics.inner.calls.clone();
-        let signals = CostSignals {
-            directory: events.subscribe_session_cost_directory(&session_id),
-            writer_health: calls.subscribe_writer_health(),
-            costs: calls.subscribe_session_costs(&session_id),
-        };
-        SessionCostsObservation {
-            statistics: self.statistics.clone(),
-            events,
-            session_id,
-            owner_epoch: self.owner_epoch.clone(),
-            pull: ObservationGate::open(signals, None, cancellation),
-        }
-    }
-}
-
-pub(in crate::studio::runtime) struct SessionCostsObservation {
-    statistics: StatisticsService,
-    events: ProductEventBus,
-    session_id: SessionId,
-    owner_epoch: String,
-    pull: ObservationGate<CostSignals, Option<CostVersion>>,
-}
-
-impl SessionCostsObservation {
-    pub(in crate::studio::runtime) async fn next(&self) -> Result<Option<StudioSessionCostsState>> {
-        match self.next_read().await {
-            Err(error)
-                if error
-                    .downcast_ref::<StudioError>()
-                    .is_some_and(|error| error.code == StudioErrorCode::StaleRevision) =>
-            {
-                // The gate kept its current registration and marked the read pending.
-                // Bound the retry here so persistent contention still surfaces to transport.
-                self.next_read().await
-            }
-            other => other,
-        }
-    }
-
-    async fn next_read(&self) -> Result<Option<StudioSessionCostsState>> {
-        self.pull
-            .next_async(
-                StudioError::new(
-                    StudioErrorCode::Busy,
-                    "A session costs read is already in progress",
-                    true,
-                )
-                .into(),
-                |last| {
-                    self.statistics.read_session_costs(
-                        &self.events,
-                        &self.session_id,
-                        last.is_none(),
-                    )
-                },
-                |last, read| {
-                    if last.as_ref() == Some(&read.version) {
-                        return PullStep::WaitAgain;
-                    }
-                    let state = read.into_state(&self.session_id, &self.owner_epoch).map(
-                        |(state, version)| {
-                            *last = Some(version);
-                            state
-                        },
-                    );
-                    PullStep::Deliver(state)
-                },
-            )
-            .await?
-            .transpose()
-    }
-}
-
-struct CostSignals {
-    directory: ThreadMetadataSignal,
-    writer_health: watch::Receiver<()>,
-    costs: SessionCostSignal,
-}
-
-impl PullSignal for CostSignals {
-    async fn changed(&mut self) -> Result<(), SignalClosed> {
-        tokio::select! {
-            directory = self.directory.changed() => directory.map_err(|_| SignalClosed),
-            health = self.writer_health.changed() => health.map_err(|_| SignalClosed),
-            costs = self.costs.changed() => costs.map_err(|_| SignalClosed),
-        }
-    }
-
-    fn mark_current(&mut self) {
-        self.directory.mark_current();
-        self.writer_health.borrow_and_update();
-        self.costs.mark_current();
     }
 }
 

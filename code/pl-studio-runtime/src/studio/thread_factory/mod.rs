@@ -37,7 +37,7 @@ pub(crate) use workspace_validation::{ReviewWorkspaceCheck, ReviewWorkspaceError
 mod mode_binding_recovery_tests;
 mod workspace_usage;
 
-use crate::studio::{ProductEventBus, StudioStore};
+use crate::studio::{StudioDirectoryState, StudioStore};
 use std::sync::Arc;
 
 pub(crate) struct LspProjectionBinding<'a> {
@@ -52,7 +52,7 @@ pub(in crate::studio) struct StudioThreadServices {
     pub store: StudioStore,
     pub worktrees: crate::studio::worktree::worktree_lease::WorktreeLeaseOwner,
     pub recovery: crate::studio::StudioRecoveryRegistry,
-    pub product_events: ProductEventBus,
+    pub directory_state: StudioDirectoryState,
     pub config_runtime: crate::config::ConfigRuntime,
     pub mcp_connector: pl_tool::mcp::McpConnector,
     pub lsp_runtime: pl_lsp::runtime::LspRuntimeRegistry,
@@ -142,7 +142,7 @@ impl StudioThreadFactory {
     ) -> Result<crate::studio::records::DirectoryMember, crate::thread_assembler::ThreadAssemblyError>
     {
         self.services
-            .product_events
+            .directory_state
             .directory_member(id)
             .and_then(|member| match member {
                 Some(member) => Ok(Some(member)),
@@ -318,7 +318,7 @@ impl StudioThreadFactory {
     > {
         let (agent, binding, parent_thread_id) = self
             .services
-            .product_events
+            .directory_state
             .agent_execution_identity(thread_id)
             .ok_or_else(|| {
                 crate::thread_assembler::ThreadAssemblyError::Identity(thread_id.to_owned())
@@ -402,7 +402,7 @@ impl StudioThreadFactory {
     ) -> Result<crate::studio::ThreadRecord, crate::thread_assembler::ThreadAssemblyError> {
         if let Some(record) = self
             .services
-            .product_events
+            .directory_state
             .thread_snapshot(id)
             .map_err(|error| errors::resource_error("read Native association", error))?
         {
@@ -421,7 +421,7 @@ impl StudioThreadFactory {
     ) -> Result<crate::studio::WorkspaceRecord, crate::thread_assembler::ThreadAssemblyError> {
         if let Some(record) = self
             .services
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .into_iter()
@@ -622,7 +622,7 @@ mod review_archive_tests {
     }
 
     async fn register(
-        events: &crate::studio::ProductEventBus,
+        events: &crate::studio::StudioDirectoryState,
         protocol: &crate::Thread,
         root: &str,
     ) -> anyhow::Result<()> {

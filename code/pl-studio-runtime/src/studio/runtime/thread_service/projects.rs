@@ -33,7 +33,7 @@ impl StudioRuntime {
     ) -> Result<Option<FoundProject>> {
         if let Some(project) = self
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .into_iter()
@@ -134,7 +134,7 @@ impl StudioRuntime {
             closed: false,
         };
         self.agent_facility
-            .product_events
+            .directory_state
             .commit_directory(DirectoryDelta::upsert_project(delta))
             .await?;
         Ok(public)
@@ -167,7 +167,7 @@ impl StudioRuntime {
         self.prepare_standalone_workspace_at(dirs::document_dir().map(|root| root.join("anywork")))
             .await?;
         self.agent_facility
-            .product_events
+            .directory_state
             .read_project_directory()
             .await
     }
@@ -192,7 +192,7 @@ impl StudioRuntime {
     ) -> Result<WorkspaceRecord> {
         let published = self
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .into_iter()
@@ -244,7 +244,7 @@ impl StudioRuntime {
             // publishing its directory event. Replay the exact canonical entry: persistence is
             // content-idempotent, while the missing in-memory projection and revision are repaired.
             self.agent_facility
-                .product_events
+                .directory_state
                 .commit_directory(DirectoryDelta::upsert_project(ProjectDirectoryRecord {
                     id: entry.id,
                     kind: entry.kind,
@@ -273,7 +273,7 @@ impl StudioRuntime {
             updated_at: now,
         };
         self.agent_facility
-            .product_events
+            .directory_state
             .commit_directory(DirectoryDelta::upsert_project(ProjectDirectoryRecord {
                 id: project.id.clone(),
                 kind: project.kind,
@@ -299,7 +299,7 @@ impl StudioRuntime {
         );
         let mut project = self
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .into_iter()
@@ -318,7 +318,7 @@ impl StudioRuntime {
         let now = crate::studio::unix_seconds();
         project.updated_at = now;
         self.agent_facility
-            .product_events
+            .directory_state
             .commit_directory(DirectoryDelta::upsert_project(ProjectDirectoryRecord {
                 id: project.id.clone(),
                 kind: project.kind,
@@ -348,7 +348,7 @@ impl StudioRuntime {
         ensure!(
             !self
                 .agent_facility
-                .product_events
+                .directory_state
                 .project_snapshot()
                 .await
                 .iter()
@@ -364,7 +364,7 @@ impl StudioRuntime {
             .is_some_and(|operation| operation.phase != ArchivePhase::Published);
         let Some(project) = self
             .agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .into_iter()
@@ -483,7 +483,7 @@ impl StudioRuntime {
         self.finish_sealed_archive(&mut archive, &thread_ids)
             .await?;
         self.agent_facility
-            .product_events
+            .directory_state
             .commit_directory(DirectoryDelta {
                 project_removals: vec![ProjectRemoval {
                     workspace_id: project.id.clone(),

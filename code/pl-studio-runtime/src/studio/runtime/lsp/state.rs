@@ -15,16 +15,18 @@ use tokio::sync::{Mutex, RwLock};
 use crate::studio::ids::unix_seconds;
 use crate::{
     LspAvailable, LspAvailableActivity, LspBusy, LspChecking, LspDisabled, LspIdle, LspIndexing,
-    LspUnavailable, ProductEventBus, StudioLspHealth, StudioLspServer, StudioLspServerState,
-    StudioLspStateSnapshot,
+    LspUnavailable, StudioLspHealth, StudioLspServer, StudioLspServerState, StudioLspStateSnapshot,
 };
+
+pl_bus::channel_family!(THREAD_LSP: String => (), Signal);
 
 /// LSP published state 的唯一 owner。
 #[derive(Clone)]
 pub(in crate::studio::runtime) struct LspStateRuntime {
     command_lock: Arc<Mutex<()>>,
     state: Arc<RwLock<StudioLspStateSnapshot>>,
-    events: ProductEventBus,
+    updates: Arc<tokio::sync::watch::Sender<()>>,
+    thread_updates: pl_bus::Bus,
     threads: Arc<std::sync::Mutex<ThreadLspStates>>,
     thread_refresh_lock: Arc<Mutex<()>>,
 }
@@ -42,13 +44,14 @@ pub(super) enum LspOperation {
 }
 
 impl LspStateRuntime {
-    pub(in crate::studio::runtime) fn new(events: ProductEventBus) -> Self {
+    pub(in crate::studio::runtime) fn new() -> Self {
         Self {
             command_lock: Arc::new(Mutex::new(())),
             state: Arc::new(RwLock::new(StudioLspStateSnapshot {
                 state: ObservedResource::uninitialized(unix_seconds()),
             })),
-            events,
+            updates: Arc::new(tokio::sync::watch::Sender::new(())),
+            thread_updates: pl_bus::Bus::new(),
             threads: Arc::default(),
             thread_refresh_lock: Arc::new(Mutex::new(())),
         }
@@ -56,6 +59,19 @@ impl LspStateRuntime {
 
     pub(super) async fn command(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.command_lock.lock().await
+    }
+
+    pub(in crate::studio::runtime) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+        self.updates.subscribe()
+    }
+
+    pub(in crate::studio::runtime) fn subscribe_thread(
+        &self,
+        thread_id: String,
+    ) -> pl_bus::Subscription<(), pl_bus::Signal> {
+        self.thread_updates
+            .subscribe(THREAD_LSP.at(thread_id))
+            .expect("LSP owner does not explicitly close its bus")
     }
 
     pub(in crate::studio::runtime) async fn read(&self) -> StudioLspStateSnapshot {
@@ -163,7 +179,7 @@ impl LspStateRuntime {
             let decision = current.state.decide(command)?;
             if decision.changed {
                 current.state = decision.next_state;
-                self.events.notify_topic(&crate::StudioProductTopic::Lsp);
+                self.updates.send_replace(());
             }
         }
         Ok(())
@@ -230,24 +246,9 @@ impl LspStateRuntime {
         } else {
             threads.published.remove(thread_id);
         }
-        self.events.emit_observed(
-            &crate::StudioProductTopic::ThreadLsp {
-                thread_id: thread_id.to_owned(),
-            },
-            || {
-                let state = threads
-                    .published
-                    .get(thread_id)
-                    .cloned()
-                    .unwrap_or_else(|| crate::StudioThreadLspStateSnapshot {
-                        thread_id: thread_id.to_owned(),
-                        revision,
-                        binding_id: None,
-                        servers: Vec::new(),
-                    });
-                crate::StudioProductEventKind::ThreadLspStateChanged(state)
-            },
-        );
+        let _ = self
+            .thread_updates
+            .notify(THREAD_LSP.at(thread_id.to_owned()));
     }
 }
 

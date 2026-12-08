@@ -43,12 +43,11 @@ use tokio_util::sync::CancellationToken;
 use crate::studio::storage::calls::{
     CALLS_READ_CONNECTIONS, CallAgentKey, CallsStore, ThreadAgentMapping,
 };
-use crate::studio::{ProductEventBus, StudioStore};
+use crate::studio::{StudioDirectoryState, StudioStore};
 
 #[cfg(test)]
 pub(super) use crate::studio::storage::calls::CallReadControl;
 pub(crate) use global_projection::GlobalStatisticsProjection;
-pub(super) use session_costs::SessionCostsObservation;
 pub use session_costs_observation::{
     CommittedSessionCosts, SessionCostsFrame, SessionCostsSnapshot, TypedSessionCostsObservation,
 };
@@ -163,9 +162,9 @@ pub(crate) struct ResolvedAgent {
     pub(crate) root_thread_id: ThreadId,
 }
 
-/// 产品目录（`ProductEventBus`）作为统计身份来源。
+/// 产品目录（`StudioDirectoryState`）作为统计身份来源。
 struct ProductDirectory {
-    events: ProductEventBus,
+    events: StudioDirectoryState,
 }
 
 impl ProductDirectory {
@@ -612,27 +611,25 @@ impl StatisticsService {
 
     pub(crate) fn new(
         store: StudioStore,
-        product_events: ProductEventBus,
+        directory_state: StudioDirectoryState,
         owner_epoch: String,
     ) -> Self {
         Self::with_directory(
             store,
-            product_events.clone(),
             owner_epoch,
             Arc::new(ProductDirectory {
-                events: product_events,
+                events: directory_state,
             }),
         )
     }
 
-    /// 测试装配：以调用方的 store 建立自己的产品事件总线。独立宿主与 connector 的测试不在
-    /// `studio` 的可见范围内，拿不到总线与 write-behind writer 的私有构造。
+    /// 为独立宿主和 connector 测试装配与调用方 store 对应的目录 owner。
     #[cfg(test)]
     pub(crate) fn open(store: StudioStore, owner_epoch: String) -> Self {
         use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
         Self::new(
             store.clone(),
-            ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone())),
+            StudioDirectoryState::new(store.clone(), ThreadWriteBehindWriter::new(store.clone())),
             owner_epoch,
         )
     }
@@ -640,13 +637,11 @@ impl StatisticsService {
     /// 以给定的目录切面装配；生产固定使用产品目录，测试注入确定性身份。
     pub(super) fn with_directory(
         store: StudioStore,
-        product_events: ProductEventBus,
         owner_epoch: String,
         directory: Arc<dyn AgentDirectory>,
     ) -> Self {
         let calls = store.calls().clone();
-        let global =
-            GlobalStatisticsProjection::new(store, product_events.clone(), owner_epoch.clone());
+        let global = GlobalStatisticsProjection::new(store, owner_epoch.clone());
         let inner = Arc::new(ServiceInner {
             ingress: Ingress::new(calls.clone()),
             projection: Arc::new(AgentProjection::new(calls.clone(), owner_epoch)),

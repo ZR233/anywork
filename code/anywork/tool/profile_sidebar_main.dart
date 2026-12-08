@@ -228,11 +228,22 @@ void main() {
       final geometry = controller?.hasClients == true
           ? controller!.position
           : null;
-      final topics = graph.client.channels.activeTopicRefCountViews();
       final metadata = {
         for (final id in mountedRows.keys)
           id: ?graph.client.threadDirectory.observedThread(id),
       };
+      final observations = graph.client.observations;
+      final sessionIds = metadata.values.map((row) => row.sessionId).toSet();
+      final demands = <String, int>{
+        'projectDirectory': observations.demandCount<ProjectDirectoryState>(),
+        'agentDirectory': observations.demandCount<AgentDirectoryState>(),
+        for (final sessionId in sessionIds) ...{
+          'sessionAgents:$sessionId': observations
+              .demandCount<SessionAgentsState>(sessionId),
+          'sessionCosts:$sessionId': observations
+              .demandCount<SessionCostsStateView>(sessionId),
+        },
+      }..removeWhere((_, count) => count == 0);
       final visible = <String>[
         if (bounds != null)
           for (final MapEntry(key: id, value: rect) in mountedRows.entries)
@@ -281,7 +292,7 @@ void main() {
               .expand((window) => window.threadIds)
               .toSet()
               .length,
-          'topics': topics,
+          'observationDemands': demands,
           'startupWireBytes': startupWireBytes,
           'startupDirectoryRows': startupDirectoryRows,
           'startupPhaseMarks': {

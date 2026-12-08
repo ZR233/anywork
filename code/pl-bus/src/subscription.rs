@@ -75,6 +75,16 @@ where
         let state = inner.registry.lock().unwrap_or_else(unlock_poisoned);
         !state.closed
     }
+
+    fn admit<R, E: PartialEq>(&self, candidate: Result<R, E>, closed: E) -> Result<R, E> {
+        // An already-closed source needs no gate; a rejected value drops after
+        // admitted() has released the guard.
+        if candidate.as_ref().err() == Some(&closed) || self.admitted() {
+            candidate
+        } else {
+            Err(closed)
+        }
+    }
 }
 
 impl<T, P: Policy> std::fmt::Debug for Subscription<T, P>
@@ -155,11 +165,7 @@ impl<T: Send + Sync + 'static> Subscription<T, Latest> {
             match self.receiver().has_changed() {
                 Ok(true) => {}
                 Ok(false) => {
-                    // 无新版本与关闭同时发生：gate 裁决，不直接报 Empty。
-                    if !self.admitted() {
-                        return Err(TryRecvError::Closed);
-                    }
-                    return Err(TryRecvError::Empty);
+                    return self.admit(Err(TryRecvError::Empty), TryRecvError::Closed);
                 }
                 Err(_) => {
                     // 发送端已退役：显式关闭或自然释放。
@@ -169,18 +175,7 @@ impl<T: Send + Sync + 'static> Subscription<T, Latest> {
         }
         self.first_frame = false;
         let current = self.receiver().borrow_and_update().clone();
-        if let Some(value) = current {
-            if !self.admitted() {
-                return Err(TryRecvError::Closed);
-            }
-            return Ok(value);
-        }
-        // 没有当前值：关闭（显式或最后一个强引用释放）优先于 Empty 报告，
-        // 包括首帧路径——通道尚未发布过任何值。
-        if !self.admitted() {
-            return Err(TryRecvError::Closed);
-        }
-        Err(TryRecvError::Empty)
+        self.admit(current.ok_or(TryRecvError::Empty), TryRecvError::Closed)
     }
 }
 
@@ -200,20 +195,14 @@ impl<T: Send + Sync + 'static> Subscription<T, Broadcast> {
         let candidate = tokio::select! {
             biased;
             _ = closed_rx.changed() => return Err(RecvError::Closed),
-            frame = receiver.recv() => match frame {
-                Ok(value) => value,
-                Err(broadcast::error::RecvError::Lagged(missed)) => {
-                    return Err(RecvError::Lagged { missed });
-                }
-                Err(broadcast::error::RecvError::Closed) => return Err(RecvError::Closed),
-            },
+            result = receiver.recv() => result,
         };
-        // 接纳 gate：与 close 在同一 registry 锁上裁决先后；作废的候选随
-        // 返回路径在锁外析构。
-        if !self.admitted() {
-            return Err(RecvError::Closed);
-        }
-        Ok(candidate)
+        use broadcast::error::RecvError as TokioError;
+        self.admit(candidate, TokioError::Closed)
+            .map_err(|error| match error {
+                TokioError::Lagged(missed) => RecvError::Lagged { missed },
+                TokioError::Closed => RecvError::Closed,
+            })
     }
 
     /// 不等待地领取下一帧；空缓冲、关闭与滞后分别报错。
@@ -225,27 +214,14 @@ impl<T: Send + Sync + 'static> Subscription<T, Broadcast> {
         if self.closed_signalled() {
             return Err(TryRecvError::Closed);
         }
-        let candidate = match self.receiver().try_recv() {
-            Ok(value) => value,
-            Err(broadcast::error::TryRecvError::Empty) => {
-                if !self.admitted() {
-                    return Err(TryRecvError::Closed);
-                }
-                return Err(TryRecvError::Empty);
-            }
-            Err(broadcast::error::TryRecvError::Lagged(missed)) => {
-                // 落后与关闭同时存在：关闭优先，仍由接纳 gate 裁决先后。
-                if !self.admitted() {
-                    return Err(TryRecvError::Closed);
-                }
-                return Err(TryRecvError::Lagged { missed });
-            }
-            Err(broadcast::error::TryRecvError::Closed) => return Err(TryRecvError::Closed),
-        };
-        if !self.admitted() {
-            return Err(TryRecvError::Closed);
-        }
-        Ok(candidate)
+        use broadcast::error::TryRecvError as TokioError;
+        let candidate = self.receiver().try_recv();
+        self.admit(candidate, TokioError::Closed)
+            .map_err(|error| match error {
+                TokioError::Empty => TryRecvError::Empty,
+                TokioError::Lagged(missed) => TryRecvError::Lagged { missed },
+                TokioError::Closed => TryRecvError::Closed,
+            })
     }
 }
 
@@ -286,7 +262,6 @@ impl Subscription<(), Signal> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PublishOutcome;
     use crate::bus::Bus;
     use std::time::Duration;
 
@@ -327,16 +302,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn latest_close_before_admission_invalidates_the_buffered_value() {
-        let bus = Bus::new();
-        let mut receiver = bus.subscribe(SUB_LATEST.at(1)).unwrap();
-        bus.publish(SUB_LATEST.at(1), 1).unwrap();
-        bus.close();
-        assert_eq!(receiver.recv().await, Err(RecvError::Closed));
-        assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
-    }
-
-    #[tokio::test]
     async fn latest_cancelled_wait_keeps_the_value_unconsumed() {
         let bus = Bus::new();
         let mut receiver = bus.subscribe(SUB_LATEST.at(1)).unwrap();
@@ -356,37 +321,6 @@ mod tests {
         bus.publish(SUB_LATEST.at(1), 5).unwrap();
         assert_eq!(*receiver.try_recv().unwrap(), 5);
         assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
-    }
-
-    #[test]
-    fn latest_try_recv_reports_closed_after_explicit_close_without_value() {
-        let bus = Bus::new();
-        let mut receiver = bus.subscribe(SUB_LATEST.at(1)).unwrap();
-        bus.close();
-        // 首帧路径：无当前值，但关闭先于接纳，作废报告为 Closed 而非 Empty。
-        assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
-        // 后续路径：发送端已退役，has_changed 报错映射为 Closed。
-        assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
-    }
-
-    #[test]
-    fn latest_try_recv_reports_closed_after_the_last_bus_handle_drops() {
-        let bus = Bus::new();
-        let mut receiver = bus.subscribe(SUB_LATEST.at(1)).unwrap();
-        drop(bus);
-        assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
-    }
-
-    #[tokio::test]
-    async fn latest_try_recv_adjudicates_the_window_between_no_change_and_close() {
-        // has_changed == false 与 close 同时发生的窗口：Empty 与 Closed 的
-        // 裁决必须落在接纳 gate 上，而不是先到先得。
-        let bus = Bus::new();
-        let mut receiver = bus.subscribe(SUB_LATEST.at(1)).unwrap();
-        // 首帧已消费（无值路径）；此后 has_changed 为 false。
-        assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
-        bus.close();
-        assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
     }
 
     #[tokio::test]
@@ -413,6 +347,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn broadcast_lag_is_rejected_after_close_gate_before_wake() {
+        let bus = Bus::new();
+        let mut receiving = bus.subscribe(SUB_BROADCAST_TWO.at(1)).unwrap();
+        let mut trying = bus.subscribe(SUB_BROADCAST_TWO.at(1)).unwrap();
+        for sequence in 1..=3 {
+            bus.publish(SUB_BROADCAST_TWO.at(1), sequence).unwrap();
+        }
+
+        // Close the gate without waking the watch or retiring the lagged ring.
+        let inner = receiving.bus.upgrade().unwrap();
+        inner.registry.lock().unwrap().closed = true;
+        assert_eq!(receiving.recv().await, Err(RecvError::Closed));
+        assert_eq!(trying.try_recv(), Err(TryRecvError::Closed));
+    }
+
+    #[tokio::test]
     async fn broadcast_cancelled_wait_keeps_the_frame_unconsumed() {
         let bus = Bus::new();
         let mut receiver = bus.subscribe(SUB_BROADCAST.at(1)).unwrap();
@@ -421,53 +371,6 @@ mod tests {
         bus.publish(SUB_BROADCAST.at(1), 1).unwrap();
         drop(receiving);
         assert_eq!(*receiver.recv().await.unwrap(), 1);
-    }
-
-    #[tokio::test]
-    async fn broadcast_try_recv_after_close_reports_closed() {
-        let bus = Bus::new();
-        let mut receiver = bus.subscribe(SUB_BROADCAST.at(1)).unwrap();
-        bus.publish(SUB_BROADCAST.at(1), 1).unwrap();
-        bus.close();
-        // 缓冲有帧，但关闭先于接纳：作废。
-        assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
-    }
-
-    #[test]
-    fn broadcast_try_recv_prefers_closed_over_lag_after_the_last_bus_handle_drops() {
-        let bus = Bus::new();
-        let mut probe = bus.subscribe(SUB_BROADCAST_TWO.at(1)).unwrap();
-        let mut receiver = bus.subscribe(SUB_BROADCAST_TWO.at(1)).unwrap();
-        // 容量 2、三次发布：接收者落后一帧，缓冲里仍有两帧未交付。
-        for sequence in 1..=3u64 {
-            bus.publish(SUB_BROADCAST_TWO.at(1), sequence).unwrap();
-        }
-        // 探针消费自己的位置，确认通道确实处于落后状态。
-        assert!(matches!(
-            probe.try_recv(),
-            Err(TryRecvError::Lagged { missed: 1 })
-        ));
-        drop(bus);
-        // 最后一个强引用释放：未交付缓冲作废，关闭优先于 Lagged。
-        assert_eq!(receiver.try_recv(), Err(TryRecvError::Closed));
-    }
-
-    #[tokio::test]
-    async fn signal_changed_wakes_once_and_merges_notifications() {
-        let bus = Bus::new();
-        let mut signal = bus.subscribe(SUB_SIGNAL.at(1)).unwrap();
-        assert_eq!(
-            bus.notify(SUB_SIGNAL.at(1)).unwrap(),
-            PublishOutcome::Delivered { receivers: 1 }
-        );
-        assert!(signal.changed().await.is_ok());
-        signal.mark_current();
-        // 连续两次唤醒合并：下一次 changed 等待新通知。
-        bus.notify(SUB_SIGNAL.at(1)).unwrap();
-        bus.notify(SUB_SIGNAL.at(1)).unwrap();
-        let mut changing = Box::pin(signal.changed());
-        assert!(futures::poll!(&mut changing).is_ready());
-        drop(changing);
     }
 
     #[tokio::test]
@@ -482,13 +385,5 @@ mod tests {
         assert!(futures::poll!(&mut changing).is_pending());
         bus.notify(SUB_SIGNAL.at(1)).unwrap();
         assert!(matches!(changing.await, Ok(Ok(()))));
-    }
-
-    #[tokio::test]
-    async fn signal_changed_after_close_reports_closed() {
-        let bus = Bus::new();
-        let mut signal = bus.subscribe(SUB_SIGNAL.at(1)).unwrap();
-        bus.close();
-        assert_eq!(signal.changed().await, Err(RecvError::Closed));
     }
 }

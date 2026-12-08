@@ -17,7 +17,7 @@ use crate::{
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::studio::{ProductEventBus, unix_seconds};
+use crate::studio::unix_seconds;
 
 use pl_lifecycle::TaskCompletion;
 
@@ -401,22 +401,21 @@ pub(super) enum PublishRejection {
 
 pub(super) struct AcpInstallInner {
     pub(super) store: crate::studio::StudioStore,
-    events: ProductEventBus,
     accounts: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
     registry: Mutex<Registry>,
+    pub(super) updates: tokio::sync::watch::Sender<()>,
 }
 
 impl AcpInstallInner {
     pub(super) fn new(
         store: crate::studio::StudioStore,
-        events: ProductEventBus,
         accounts: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
     ) -> Self {
         Self {
             store,
-            events,
             accounts,
             registry: Mutex::new(Registry::default()),
+            updates: tokio::sync::watch::Sender::new(()),
         }
     }
 
@@ -424,15 +423,8 @@ impl AcpInstallInner {
         self.registry.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn emit(&self, snapshot: AcpInstallSnapshot) {
-        self.publish(|| snapshot);
-    }
-
-    pub(super) fn publish(&self, snapshot: impl FnOnce() -> AcpInstallSnapshot) {
-        self.events
-            .emit_observed(&crate::StudioProductTopic::AcpInstall, || {
-                crate::StudioProductEventKind::AcpInstallStateChanged(Box::new(snapshot()))
-            });
+    pub(super) fn notify(&self) {
+        self.updates.send_replace(());
     }
 
     /// 在当前操作代次内应用一次状态转换；任何代次不匹配都是迟到结果，直接丢弃。
@@ -465,7 +457,7 @@ impl AcpInstallInner {
         }
         slot.state = next;
         registry.bump();
-        self.publish(|| registry.snapshot());
+        self.notify();
         drop(registry);
     }
 
@@ -553,7 +545,7 @@ impl AcpInstallInner {
         registry.bump();
         let snapshot = registry.snapshot();
         drop(registry);
-        self.emit(snapshot.clone());
+        self.notify();
         Ok(snapshot)
     }
 
@@ -617,7 +609,7 @@ impl AcpInstallInner {
             slot.operation = None;
             registry.retire_operation(retired);
             registry.bump();
-            self.publish(|| registry.snapshot());
+            self.notify();
             ready_version
         };
         if let Some(version) = ready_version {
@@ -637,7 +629,7 @@ impl AcpInstallInner {
         }
         slot.update = update;
         registry.bump();
-        self.publish(|| registry.snapshot());
+        self.notify();
         drop(registry);
     }
 
@@ -680,7 +672,7 @@ impl AcpInstallInner {
         }
         slot.installed = next_installed;
         registry.bump();
-        self.publish(|| registry.snapshot());
+        self.notify();
         drop(registry);
     }
 
@@ -750,7 +742,7 @@ impl AcpInstallInner {
         }
         slot.update = next_update;
         registry.bump();
-        self.publish(|| registry.snapshot());
+        self.notify();
         drop(registry);
     }
 
@@ -783,7 +775,7 @@ impl AcpInstallInner {
         slot.operation = None;
         registry.retire_operation(retired);
         registry.bump();
-        self.publish(|| registry.snapshot());
+        self.notify();
         drop(registry);
     }
 
@@ -809,7 +801,7 @@ impl AcpInstallInner {
         }
         registry.residue.insert(provider, hold);
         registry.bump();
-        self.publish(|| registry.snapshot());
+        self.notify();
         drop(registry);
     }
 
@@ -856,7 +848,7 @@ impl AcpInstallInner {
             };
         }
         registry.bump();
-        self.publish(|| registry.snapshot());
+        self.notify();
         drop(registry);
     }
 

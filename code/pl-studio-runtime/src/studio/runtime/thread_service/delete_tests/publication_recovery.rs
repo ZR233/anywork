@@ -29,7 +29,7 @@ async fn publication_retry(restart: bool) -> Result<()> {
     assert!(
         runtime
             .agent_facility
-            .product_events
+            .directory_state
             .agent_execution_identity(&root.id)
             .is_none()
     );
@@ -51,7 +51,7 @@ async fn publication_retry(restart: bool) -> Result<()> {
         assert!(
             runtime
                 .agent_facility
-                .product_events
+                .directory_state
                 .agent_execution_identity(&root.id)
                 .is_none()
         );

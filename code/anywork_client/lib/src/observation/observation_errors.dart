@@ -1,7 +1,7 @@
 import '../contracts/stamps.dart';
 import 'observation_frame.dart';
 
-/// No generated binding exists for the requested SDK type.
+/// No binding exists for the requested SDK type.
 ///
 /// The type is never turned into a protocol identifier; an unbound type fails
 /// before any native request is issued.

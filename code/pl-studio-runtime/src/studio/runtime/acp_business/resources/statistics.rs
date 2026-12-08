@@ -640,12 +640,10 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
 
     use super::*;
     use crate::StudioStore;
-    use crate::studio::ProductEventBus;
     use crate::studio::runtime::statistics::{
         AgentDirectory, AgentStatisticsEvent, AgentStatisticsSubscription, ResolvedAgent,
         StatisticsService,
     };
-    use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 
     pub(in crate::studio::runtime::acp_business::resources) const GENERATION: &str =
         "5e1f0c2a-7e3b-4a1d-9c6e-2b8d4f1a0c3e";
@@ -706,7 +704,6 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
         });
         let service = StatisticsService::with_directory(
             store.clone(),
-            ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone())),
             "acp-statistics-test".into(),
             directory,
         );

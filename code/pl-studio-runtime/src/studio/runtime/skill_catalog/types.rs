@@ -16,6 +16,8 @@ use tokio::sync::{Mutex, RwLock, watch};
 
 use super::system;
 
+pl_bus::channel_family!(pub(super) SKILLS: String => (), Signal);
+
 /// Project skills catalog 的唯一内存 owner。
 #[derive(Clone)]
 pub struct SkillCatalogRuntime {
@@ -23,7 +25,7 @@ pub struct SkillCatalogRuntime {
     pub(super) initialized_at: i64,
     pub(super) command_lock: Arc<Mutex<()>>,
     pub(super) states: Arc<RwLock<BTreeMap<String, WorkspaceSkills>>>,
-    pub(super) events: Option<crate::ProductEventBus>,
+    pub(super) updates: pl_bus::Bus,
     pub(super) system_skills_dir: Option<Arc<PathBuf>>,
     pub(super) registry: SkillRegistry,
     pub(super) search_options: pl_tool::skill::SkillSearchOptions,
@@ -61,6 +63,17 @@ pub struct SkillSearchResult {
     pub truncated: bool,
 }
 
+impl SkillCatalogRuntime {
+    pub(in crate::studio::runtime) fn subscribe_state(
+        &self,
+        workspace_id: String,
+    ) -> pl_bus::Subscription<(), pl_bus::Signal> {
+        self.updates
+            .subscribe(SKILLS.at(workspace_id))
+            .expect("the Skills owner does not explicitly close its bus")
+    }
+}
+
 impl SkillsStateSnapshot {
     pub(in crate::studio) fn catalog_for_turn(&self) -> Option<Arc<FrozenSkillCatalog>> {
         self.state.value().map(|data| data.catalog.clone())
@@ -87,7 +100,6 @@ impl SkillCatalogRuntime {
 
     /// Creates the Studio catalog owner with its product-owned system Skills directory.
     pub(in crate::studio) fn new(
-        events: crate::ProductEventBus,
         system_skills_dir: PathBuf,
         executor: pl_remote_helper::Executor,
         search_options: pl_tool::skill::SkillSearchOptions,
@@ -99,7 +111,7 @@ impl SkillCatalogRuntime {
             initialized_at,
             command_lock: Arc::new(Mutex::new(())),
             states: Arc::new(RwLock::new(BTreeMap::new())),
-            events: Some(events),
+            updates: pl_bus::Bus::new(),
             local_executor: Ok(executor),
             system_skills_dir: Some(Arc::new(system_skills_dir)),
             registry,
@@ -129,7 +141,7 @@ impl Default for SkillCatalogRuntime {
             initialized_at,
             command_lock: Arc::new(Mutex::new(())),
             states: Arc::new(RwLock::new(BTreeMap::new())),
-            events: None,
+            updates: pl_bus::Bus::new(),
             local_executor: pl_remote_helper::Executor::local(),
             system_skills_dir: None,
             registry,

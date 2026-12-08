@@ -15,7 +15,7 @@ impl StudioRuntime {
         let mut snapshot = self.read_state_snapshot().await?;
         let directory = self
             .agent_facility
-            .product_events
+            .directory_state
             .read_thread_directory()
             .await?;
         if let Some(directory) = directory.state.value() {
@@ -32,7 +32,7 @@ impl StudioRuntime {
 
     /// Start with navigation, configuration and recovery facts required by the shell.
     pub async fn read_bootstrap_state(&self) -> Result<StudioBootstrapSnapshot> {
-        let events = &self.agent_facility.product_events;
+        let events = &self.agent_facility.directory_state;
         let settings_config = self
             .config_runtime
             .with_consistent_snapshot(|settings, _| {
@@ -57,17 +57,17 @@ impl StudioRuntime {
         let runtime = self.runtime_snapshot().await?;
         let project_directory = self
             .agent_facility
-            .product_events
+            .directory_state
             .read_project_directory()
             .await?;
         let thread_directory = self
             .agent_facility
-            .product_events
+            .directory_state
             .read_thread_directory_page(None, STATE_THREAD_PAGE_LIMIT)
             .await?;
         let agent_directory = self
             .agent_facility
-            .product_events
+            .directory_state
             .read_agent_directory()
             .await;
         let settings = self.read_settings()?;
@@ -87,7 +87,7 @@ impl StudioRuntime {
         }
         let (persistence, persistence_queue) = self
             .agent_facility
-            .product_events
+            .directory_state
             .persistence_writer()
             .with_state_snapshot(|directory| {
                 let (thread, queue) = self
@@ -95,7 +95,7 @@ impl StudioRuntime {
                     .thread_persistence()
                     .diagnostic_cut(self.store.calls());
                 (
-                    super::product_subscription::persistence_health(directory.clone(), thread),
+                    super::persistence_projection::persistence_health(directory.clone(), thread),
                     Some(queue),
                 )
             });
@@ -135,7 +135,7 @@ impl StudioRuntime {
         limit: usize,
     ) -> Result<StudioThreadDirectoryPage> {
         self.agent_facility
-            .product_events
+            .directory_state
             .read_thread_directory_page(cursor, limit)
             .await
     }
@@ -147,7 +147,7 @@ impl StudioRuntime {
         limit: usize,
     ) -> Result<StudioThreadDirectoryPage> {
         self.agent_facility
-            .product_events
+            .directory_state
             .query_threads(query, cursor, limit)
             .await
     }

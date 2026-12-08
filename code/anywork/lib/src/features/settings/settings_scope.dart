@@ -7,21 +7,12 @@ import 'package:anywork_client/studio_client.dart';
 
 import '../../presentation/providers/client_provider.dart';
 import '../../presentation/providers/use_client_resource.dart';
-import '../../presentation/providers/lsp_store.dart';
-import '../../presentation/providers/mcp_store.dart';
-import '../../presentation/providers/thread_lsp_store.dart';
-import '../../presentation/providers/recovery_store.dart';
-import '../../presentation/providers/settings_store.dart';
-import '../../presentation/providers/skills_store.dart';
-import '../../presentation/providers/bots_store.dart';
 import '../../l10n/studio_l10n.dart';
-
-export 'package:anywork_client/studio_client.dart' show BridgeSettingsScopeKind;
 
 /// The committed SettingsSection projected to the existing index-based
 /// visibility consumers. This is display visibility only, never navigation state.
 ///
-/// Visible tabs acquire their resource through the shared Client topic registry.
+/// Visible tabs share the Client’s typed observations.
 final settingsVisibleTabProvider =
     NotifierProvider<SettingsVisibleTabNotifier, int>(
       SettingsVisibleTabNotifier.new,
@@ -37,91 +28,22 @@ class SettingsVisibleTabNotifier extends Notifier<int> {
   }
 }
 
-/// A visible tab owns demand for the topics it renders.
-void watchSettingsScope(
-  WidgetRef ref, {
-  required bool visible,
-  required BridgeSettingsScopeKind kind,
-  String? workspaceId,
-}) {
-  if (!visible) return;
-  for (final topic in bridgeSettingsScopeTopics(kind, workspaceId)) {
-    ref.watch(_settingsTopicDemandProvider(topic));
-    ref.watch(settingsTopicSyncProvider(topic));
-  }
-}
-
-final _settingsTopicDemandProvider = Provider.autoDispose
-    .family<BridgeTopicLease, ProductTopic>((ref, topic) {
-      final client = ref.watch(anyworkClientProvider);
-      return useClientResource(
-        ref,
-        () => client.channels.acquireTopic(topic),
-        owner: 'visible-settings-topic',
-      );
-    });
-
-/// Generic settings topics exclude the migrated account domains. Account
-/// connectors observe their repositories, including target-local failures.
-final settingsTopicSyncProvider = Provider.autoDispose
-    .family<DomainSyncStatus, ProductTopic>((ref, topic) {
-      return switch (topic) {
-        SettingsConfigTopic() => ref.watch(
-          settingsStoreProvider.select((state) => state.configSync),
-        ),
-        RecoveryTopic() => ref.watch(
-          recoveryStoreProvider.select((state) => state.sync),
-        ),
-        AgentProfilesTopic() => ref.watch(
-          settingsStoreProvider.select((state) => state.agentProfilesSync),
-        ),
-        McpCatalogTopic(:final scope) => ref.watch(
-          mcpCatalogByScopeProvider(scope).select((state) => state.sync),
-        ),
-        ThreadMcpTopic(:final threadId) => ref.watch(
-          threadMcpProvider(threadId).select((state) => state.sync),
-        ),
-        ThreadLspTopic(:final threadId) => ref.watch(
-          threadLspStoreProvider(threadId).select((state) => state.sync),
-        ),
-        LspTopic() => ref.watch(lspStoreProvider.select((state) => state.sync)),
-        SkillsTopic(:final workspaceId) => ref.watch(
-          skillsStoreProvider(workspaceId).select((state) => state.sync),
-        ),
-        ModelCatalogTopic() => throw ArgumentError.value(
-          topic,
-          'topic',
-          'Account domains use repository observations, not settings topics',
-        ),
-        BotsTopic() => ref.watch(
-          botsStoreProvider.select((state) => state.sync),
-        ),
-        ProjectDirectoryTopic() ||
-        ThreadDirectoryTopic() ||
-        AgentDirectoryTopic() ||
-        SessionAgentsTopic() ||
-        ThreadModeCatalogTopic() ||
-        SessionCostsTopic() ||
-        ChildInteractionsTopic() ||
-        UpdaterTopic() ||
-        PersistenceTopic() ||
-        PersistenceQueueTopic() => const DomainSyncStatus(),
-      };
-    }, name: 'settingsTopicSyncProvider');
-
 /// 单个设置页局部 topic 的传输连接提示。
 ///
 /// 业务内容始终来自 store 的 last-known 值。connecting / ready / idle 不占布局；
 /// failed 给出 retry，重连中保留原来的警告行。
-class SettingsTopicStatus extends ConsumerWidget {
-  const SettingsTopicStatus({required this.topic, super.key});
+class SettingsObservationStatus<T extends Object> extends ConsumerWidget {
+  const SettingsObservationStatus({
+    required this.sync,
+    this.resourceKey,
+    super.key,
+  });
 
-  final ProductTopic topic;
+  final DomainSyncStatus sync;
+  final Object? resourceKey;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    ref.watch(_settingsTopicDemandProvider(topic));
-    final sync = ref.watch(settingsTopicSyncProvider(topic));
     if (sync.phase == DomainSyncPhase.idle ||
         sync.phase == DomainSyncPhase.connecting ||
         sync.phase == DomainSyncPhase.ready) {
@@ -157,9 +79,9 @@ class SettingsTopicStatus extends ConsumerWidget {
           ),
           if (failed)
             TextButton.icon(
-              key: ValueKey('settings-topic-retry-${topic.runtimeType}'),
+              key: ValueKey('settings-observation-retry-$T'),
               onPressed: () =>
-                  ref.read(anyworkClientProvider).retryResource(topic),
+                  ref.read(anyworkClientProvider).retryResource<T>(resourceKey),
               icon: const Icon(Icons.refresh, size: 16),
               label: Text(context.l10n.sidebarRetry),
             ),
@@ -168,3 +90,43 @@ class SettingsTopicStatus extends ConsumerWidget {
     );
   }
 }
+
+/// The settings pane leases its resource only while it is visible.
+final settingsProfilesDemand = Provider.autoDispose<void>((ref) {
+  final client = ref.watch(anyworkClientProvider);
+  useClientResource(
+    ref,
+    client.channels.observeAgentProfiles,
+    owner: 'settings-profiles',
+  );
+});
+final settingsLspDemand = Provider.autoDispose<void>((ref) {
+  final client = ref.watch(anyworkClientProvider);
+  useClientResource(ref, client.channels.observeLsp, owner: 'settings-lsp');
+});
+final settingsBotsDemand = Provider.autoDispose<void>((ref) {
+  final client = ref.watch(anyworkClientProvider);
+  useClientResource(ref, client.channels.observeBots, owner: 'settings-bots');
+});
+final settingsMcpDemand = Provider.autoDispose.family<void, McpScope>((
+  ref,
+  scope,
+) {
+  final client = ref.watch(anyworkClientProvider);
+  useClientResource(
+    ref,
+    () => client.channels.observeMcpCatalog(scope),
+    owner: 'settings-mcp',
+  );
+});
+final settingsSkillsDemand = Provider.autoDispose.family<void, String>((
+  ref,
+  key,
+) {
+  final client = ref.watch(anyworkClientProvider);
+  useClientResource(
+    ref,
+    () => client.channels.observeSkills(key),
+    owner: 'settings-skills',
+  );
+});

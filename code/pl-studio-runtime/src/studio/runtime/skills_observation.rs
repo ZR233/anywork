@@ -1,6 +1,6 @@
 //! 按 workspace 观察 Skills 的完整权威状态；仅提供 Rust 候选，不声明跨层接线。
 //!
-//! 复用既有产品 Signal 和 Skills Owner，不使用内容变化专用的工具刷新 watcher。
+//! 复用 Skills Owner 专用的 workspace Signal，不使用内容变化专用的工具刷新 watcher。
 //! 外部文件变化仍须由既有显式发现流程采用，本观察不扫描或监听文件。
 
 use anyhow::Result;
@@ -9,10 +9,7 @@ use pl_lifecycle::CancellationToken;
 use pl_observation::{ObservationGate, PullStep};
 
 use super::skill_catalog::SkillCatalogRuntime;
-use crate::studio::product_event_bus::ProductEventBus;
-use crate::{
-    StudioError, StudioErrorCode, StudioProductTopic, StudioResult, StudioSkillsStateSnapshot,
-};
+use crate::{StudioError, StudioErrorCode, StudioResult, StudioSkillsStateSnapshot};
 
 /// 一个 workspace 的完整 Skills 帧，包括无 payload 的状态及 last-known value。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,22 +36,20 @@ pub struct SkillsObservation {
 }
 
 impl SkillsObservation {
-    /// 只能由同一 StudioRuntime 提供其 Skills、产品通知、epoch 和读者取消令牌。
+    /// 只能由同一 StudioRuntime 提供其 Skills Owner、epoch 和读者取消令牌。
     ///
     /// `workspace_id` 原样用于登记和查询，不改写、推导或另外生成资源身份。
     /// 未知 workspace 仍交付 Uninitialized，登记与读取均不插入 Skills map。
     pub(super) fn open(
         skills: SkillCatalogRuntime,
-        events: &ProductEventBus,
         workspace_id: String,
         owner_epoch: String,
         cancellation: CancellationToken,
         runtime_cancellation: CancellationToken,
     ) -> StudioResult<Self> {
         // 先登记；首次 next 在 Gate 内 mark_current，然后才读取 Owner。
-        let signal = events.subscribe_topic_signal(&StudioProductTopic::Skills {
-            workspace_id: workspace_id.clone(),
-        })?;
+        super::typed_observation::validate_scope(&workspace_id, "workspace_id")?;
+        let signal = skills.subscribe_state(workspace_id.clone());
         Ok(Self {
             skills,
             workspace_id,
@@ -74,7 +69,7 @@ impl SkillsObservation {
     /// Failed / Degraded / Stale 都是完整领域值，不转成查询错误或空集合。
     /// 并发 next 返回可 downcast 的 Busy；关闭或任一取消返回 Ok(None)。
     /// Gate 在读取前消费通知，读取期间的新通知保留给后续；已接纳读取自然
-    /// 收束后，关闭优先抑制迟到结果（以及读取错误），不取消业务 Owner。
+    /// 收束后，关闭抑制迟到的成功交付，不取消业务 Owner。
     pub async fn next(&self) -> Result<Option<SkillsFrame>> {
         self.gate
             .next_async(

@@ -1734,7 +1734,7 @@ void main() {
   testWidgets('root Recovery诊断完整滚动展示且不遮挡后续异类错误', (tester) async {
     final composer = await _composer(tester);
     final workspaceId = composer.workspace.thread.workspaceId;
-    final current = composer.graph.client.recovery.state.value;
+    final current = composer.graph.client.recoverySnapshot;
     final issue = StudioRecoveryIssue(
       id: 'root-recovery-diagnostic',
       scope: RecoveryIssueScope.thread,
@@ -1745,7 +1745,7 @@ void main() {
       threadId: _threadId,
       detail: List.filled(12, 'The root worktree needs attention').join(' '),
     );
-    composer.graph.client.recovery.apply(
+    composer.transport.emitRecovery(
       RecoveryStateSnapshot(
         revision: (current?.revision ?? 0) + 1,
         values: [issue],
@@ -1888,8 +1888,8 @@ void main() {
     await tester.pump();
     final owner = composer.graph.client.drafts.composer(_threadId);
     owner.reportFailure(issue.blockedFailure());
-    final current = composer.graph.client.recovery.state.value;
-    composer.graph.client.recovery.apply(
+    final current = composer.graph.client.recoverySnapshot;
+    composer.transport.emitRecovery(
       RecoveryStateSnapshot(
         revision: (current?.revision ?? 0) + 1,
         values: [issue],
@@ -1918,7 +1918,7 @@ void main() {
     expect(find.textContaining('shared-recovery-diagnostic'), findsOneWidget);
 
     // 同 ID 不同 category/detail/actions：独特诊断不被 id 去重。
-    composer.graph.client.recovery.apply(
+    composer.transport.emitRecovery(
       RecoveryStateSnapshot(
         revision: (current?.revision ?? 0) + 2,
         values: [distinctIssue],

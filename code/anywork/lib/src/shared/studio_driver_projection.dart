@@ -202,7 +202,7 @@ StudioDriverFacts queryStudioDriverFacts(
     persistence:
         client.persistence.state.persistence ??
         const PersistenceStateSnapshot.ready(),
-    recoveryIssues: client.recovery.state.value?.values ?? const [],
+    recoveryIssues: client.recoverySnapshot?.values ?? const [],
     project: project,
     workspace: workspace,
     bots: _botsFacts(client),

@@ -10,7 +10,6 @@ import '../../commands/mutation_board.dart';
 import '../../studio/stores/settings_store.dart';
 import '../../studio/stores/project_store.dart';
 import '../../studio/stores/selection_store.dart';
-import '../../studio/stores/canonical_clock.dart';
 import '../domain/draft_owners.dart';
 import 'draft_attachment_operations.dart';
 import '../../conversation/data/input_turn_facts.dart';
@@ -42,7 +41,7 @@ final class DraftsDependencies {
   final ValueObservation<SettingsStoreState> settings;
   final ValueObservation<ProjectStoreState> project;
   final ValueObservation<SelectionStoreState> selection;
-  final ValueObservation<CanonicalClockState<RecoveryStateSnapshot>> recovery;
+  final RecoveryStateSnapshot? Function() recovery;
   final List<ModelSelectionAccount> Function() modelAccounts;
   final DraftSubmissionCommands threadCommands;
   final AttachmentTransport transport;

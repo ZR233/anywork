@@ -1220,12 +1220,10 @@ async fn associate_managed_bot_project(paths: &StudioPaths, old_root: &str) -> R
 
 async fn bot_workspace_completion(paths: &StudioPaths, thread: &str) -> Result<bool> {
     let store = StudioStore::prepare_database(&paths.database()).await?;
-    let writer = crate::studio::storage::write_behind::ThreadWriteBehindWriter::new(store.clone());
-    let events = crate::studio::ProductEventBus::new(store.clone(), writer.clone());
     let config = crate::config::ConfigRuntime::initialize(crate::config::ConfigStore::new(
         crate::config::ConfigPaths::from_config_dir(paths.home()),
     ))?;
-    let bots = crate::connectors::manager::ConnectorManager::new(paths.clone(), config, events)?;
+    let bots = crate::connectors::manager::ConnectorManager::new(paths.clone(), config)?;
     let config = crate::connectors::manager::load_config(
         &paths.bot_dir("bot-test-one").join("config.toml"),
     )?;
@@ -1237,7 +1235,6 @@ async fn bot_workspace_completion(paths: &StudioPaths, thread: &str) -> Result<b
         .workspace_migration_complete(&config, thread, &associated.path)
         .await;
     bots.shutdown().await?;
-    writer.shutdown().await?;
     store.close().await?;
     Ok(result?)
 }

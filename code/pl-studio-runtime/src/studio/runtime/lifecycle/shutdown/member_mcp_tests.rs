@@ -14,7 +14,7 @@ async fn exercise(fail_watcher: bool) -> anyhow::Result<()> {
     session.set_agent_services(
         runtime.config_runtime.clone(),
         runtime.store.clone(),
-        runtime.agent_facility.product_events.clone(),
+        runtime.agent_facility.directory_state.clone(),
         runtime.thread_factory.clone(),
         runtime.statistics().clone(),
         runtime.recovery.clone(),

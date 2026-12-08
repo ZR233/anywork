@@ -80,9 +80,7 @@ void main() {
       final transport = _ContractTransport();
       final client = _client(transport);
       expect(
-        client.client.channels.activeTopicRefCountViews().containsKey(
-          'acpAuth',
-        ),
+        client.client.observations.entryCount != 0,
         isFalse,
         reason: 'The old GUI product topic is not a parallel owner',
       );

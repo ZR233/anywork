@@ -6,15 +6,16 @@ pub(crate) mod bot_owner;
 pub(crate) mod catalog;
 pub(crate) mod conversation_store;
 pub(crate) mod delegation;
+mod directory_state;
 mod ids;
 mod instance;
+mod keyed_watch;
 pub(crate) mod model_binding;
 pub(crate) mod model_route;
 pub(crate) mod paths;
 pub(crate) mod payload_alias;
 mod persistence;
 pub(crate) mod producer_migration;
-mod product_event_bus;
 mod records;
 mod recovery_registry;
 pub(crate) mod runtime;
@@ -35,13 +36,11 @@ mod toml_store;
 pub(crate) mod transfer;
 pub(crate) mod workspace_receipt;
 
+pub use directory_state::StudioDirectoryState;
 pub(crate) use ids::{content_owner_key, new_id, unix_seconds};
 pub use instance::{StudioInstance, StudioInstanceLease};
 pub(crate) use paths::StudioPaths;
 pub use persistence::*;
-pub use product_event_bus::{
-    ProductEventBus, ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError,
-};
 pub use records::{
     AttachmentRecord, AttachmentStorage, LocationPreviewSnapshot, ThreadKind, ThreadRecord,
     ThreadVisibility, WorkspaceRecord,
@@ -52,7 +51,6 @@ pub use recovery_registry::{
     StudioRecoveryIssueCategory, StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner,
     StudioWorktreeInspection, StudioWorktreeRecoveryPreview,
 };
-pub use runtime::StudioProductTopicSubscription;
 pub use runtime::*;
 pub use runtime_options::{
     StudioConfigurationSource, StudioHostKind, StudioRuntimeOptions, StudioStartupPolicy,

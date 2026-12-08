@@ -139,7 +139,7 @@ impl AcpAccountRuntime {
                 registry.bump();
                 let snapshot = registry.snapshot();
                 drop(registry);
-                inner.emit(snapshot.clone());
+                inner.notify();
                 Ok(AcpAccountAcceptance {
                     snapshot,
                     changed: true,

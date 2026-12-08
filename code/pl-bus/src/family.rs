@@ -6,9 +6,8 @@
 //! [`ChannelKey`]：不分配、不查表、不创建通道；真正的通道由
 //! [`Bus`](crate::Bus) 在首次订阅时惰性创建。
 //!
-//! 家族身份来自声明内部的私有 marker 类型的 [`TypeId`]，与消息类型、类型名、
-//! 指针地址或字符串都无关：相同 `K`/`T` 的两个声明是完全隔离的两个家族，
-//! 而 `TypeId` 不作为跨语言或线协议标识使用。
+//! 家族身份由声明内部的私有 marker 类型与键、消息、策略、容量一起派生：
+//! 相同 `K`/`T` 的两个声明仍然隔离。`TypeId` 不作为跨语言或线协议标识使用。
 
 use std::any::TypeId;
 use std::marker::PhantomData;
@@ -27,6 +26,10 @@ pub struct Broadcast;
 #[derive(Debug)]
 pub struct Signal;
 
+// Identity includes the exact types, so neither a family nor its keys may
+// be coerced to a different type (e.g. via function pointer variance).
+type Invariant<K, T, P> = PhantomData<fn(K, T, P) -> (K, T, P)>;
+
 /// 一个 `channel_family!` 声明的静态描述。
 ///
 /// `ChannelFamily` 不含通道状态，可自由 [`Copy`]；`K`/`T` 不因此获得额外
@@ -34,21 +37,19 @@ pub struct Signal;
 pub struct ChannelFamily<K, T, P> {
     identity: fn() -> TypeId,
     capacity: usize,
-    _marker: PhantomData<fn(K) -> (T, P)>,
+    _marker: Invariant<K, T, P>,
 }
 
 impl<K, T, P> ChannelFamily<K, T, P> {
-    /// 构造一个家族静态描述。
-    ///
-    /// `#[doc(hidden)] pub` 只因 [`channel_family!`](crate::channel_family) 宏
-    /// 需要在其它 crate 中展开；**唯一支持的入口是该宏**。手动调用或复用其它
-    /// 声明的 identity 函数会让 registry 中出现与声明不一致的家族表，订阅时
-    /// 在 downcast 处 panic。
-    #[doc(hidden)]
-    pub const fn new(identity: fn() -> TypeId, capacity: usize) -> Self {
+    const fn from_types<M: 'static, const CAPACITY: usize>() -> Self
+    where
+        K: 'static,
+        T: 'static,
+        P: 'static,
+    {
         Self {
-            identity,
-            capacity,
+            identity: TypeId::of::<(M, K, T, P, [(); CAPACITY])>,
+            capacity: CAPACITY,
             _marker: PhantomData,
         }
     }
@@ -64,6 +65,16 @@ impl<K, T, P> Clone for ChannelFamily<K, T, P> {
 }
 
 impl<K, T> ChannelFamily<K, T, Latest> {
+    /// Macro helper; the marker and types determine identity.
+    #[doc(hidden)]
+    pub const fn from_marker<M: 'static>() -> Self
+    where
+        K: 'static,
+        T: 'static,
+    {
+        Self::from_types::<M, 0>()
+    }
+
     /// 针对一个键构造通道键。不分配、不查表、不创建通道。
     pub fn at(&self, key: K) -> ChannelKey<K, T, Latest> {
         ChannelKey::new(self.identity, 0, key)
@@ -71,14 +82,36 @@ impl<K, T> ChannelFamily<K, T, Latest> {
 }
 
 impl<K, T> ChannelFamily<K, T, Broadcast> {
+    /// Macro helper; identity includes the validated capacity.
+    #[doc(hidden)]
+    pub const fn from_marker<M: 'static, const CAPACITY: usize>() -> Self
+    where
+        K: 'static,
+        T: 'static,
+    {
+        assert!(
+            CAPACITY.is_power_of_two() && CAPACITY <= usize::MAX / 2,
+            "broadcast capacity must be a positive power of two no greater than usize::MAX / 2"
+        );
+        Self::from_types::<M, CAPACITY>()
+    }
+
     /// 针对一个键构造通道键。不分配、不查表、不创建通道。
     pub fn at(&self, key: K) -> ChannelKey<K, T, Broadcast> {
         ChannelKey::new(self.identity, self.capacity, key)
     }
 }
 
-// Signal 家族只存在于 `() => (), Signal` 声明：`at` 之外的组合无法构造键。
 impl<K> ChannelFamily<K, (), Signal> {
+    /// Macro helper; a Signal carries no message.
+    #[doc(hidden)]
+    pub const fn from_marker<M: 'static>() -> Self
+    where
+        K: 'static,
+    {
+        Self::from_types::<M, 0>()
+    }
+
     /// 针对一个键构造通道键。不分配、不查表、不创建通道。
     pub fn at(&self, key: K) -> ChannelKey<K, (), Signal> {
         ChannelKey::new(self.identity, 0, key)
@@ -93,11 +126,11 @@ pub struct ChannelKey<K, T, P> {
     identity: fn() -> TypeId,
     capacity: usize,
     key: K,
-    _marker: PhantomData<fn() -> (T, P)>,
+    _marker: Invariant<K, T, P>,
 }
 
 impl<K, T, P> ChannelKey<K, T, P> {
-    pub(crate) fn new(identity: fn() -> TypeId, capacity: usize, key: K) -> Self {
+    fn new(identity: fn() -> TypeId, capacity: usize, key: K) -> Self {
         Self {
             identity,
             capacity,
@@ -149,61 +182,33 @@ impl<K: std::fmt::Debug, T, P> std::fmt::Debug for ChannelKey<K, T, P> {
 /// channel_family!(pub LOCAL_WAKE: () => (), Signal);
 /// ```
 ///
-/// Broadcast 容量必须是非零的 2 的幂，由编译期断言强制；Signal 家族的消息
-/// 类型固定为 `()`，其他组合直接编译失败。声明是唯一允许创建家族身份的
-/// 入口：外部代码无法构造或篡改 identity/policy。
+/// Broadcast 容量必须是非零的 2 的幂，且不超过 Tokio 的上限
+/// （`usize::MAX / 2`），声明时校验。Signal 的消息类型固定为 `()`。
+/// 宏调用公开的构造辅助函数，外部可以用自己的 marker 声明家族，但不能
+/// 传入任意 identity；同一个 marker 改变类型、策略或容量会产生不同身份。
+///
+/// ```compile_fail,E0080
+/// pl_bus::channel_family!(INVALID: () => u64, Broadcast(3));
+/// ```
 #[macro_export]
 macro_rules! channel_family {
     ($( #[$meta:meta] )* $vis:vis $name:ident : $key:ty => $msg:ty, Latest) => {
-        $crate::channel_family_decl! {
-            $( #[$meta] )*
-            $vis $name : $key => $msg, policy = $crate::Latest, capacity = 0
-        }
+        $crate::channel_family!(@declare $( #[$meta] )* $vis $name: $key => $msg, $crate::Latest);
     };
     ($( #[$meta:meta] )* $vis:vis $name:ident : $key:ty => $msg:ty, Broadcast($capacity:expr)) => {
-        const _: () = {
-            // 容量在声明期固定：非零且为 2 的幂。
-            const CAPACITY: usize = $capacity;
-            assert!(
-                CAPACITY > 0 && CAPACITY.is_power_of_two(),
-                "broadcast capacity must be a positive power of two"
-            );
-        };
-        $crate::channel_family_decl! {
-            $( #[$meta] )*
-            $vis $name : $key => $msg, policy = $crate::Broadcast, capacity = $capacity
-        }
+        $crate::channel_family!(@declare $( #[$meta] )* $vis $name: $key => $msg, $crate::Broadcast, $capacity);
     };
     ($( #[$meta:meta] )* $vis:vis $name:ident : $key:ty => (), Signal) => {
-        $crate::channel_family_decl! {
-            $( #[$meta] )*
-            $vis $name : $key => (), policy = $crate::Signal, capacity = 0
-        }
+        $crate::channel_family!(@declare $( #[$meta] )* $vis $name: $key => (), $crate::Signal);
     };
     ($( #[$meta:meta] )* $vis:vis $name:ident : $key:ty => $msg:ty, Signal) => {
-        const _: () = compile_error!(
-            "signal families carry no message: declare them as `() => (), Signal`"
-        );
+        compile_error!("signal families must declare `()` as the message type");
     };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! channel_family_decl {
-    (
-        $( #[$meta:meta] )*
-        $vis:vis $name:ident : $key:ty => $msg:ty,
-        policy = $policy:ty,
-        capacity = $capacity:expr
-    ) => {
+    (@declare $( #[$meta:meta] )* $vis:vis $name:ident : $key:ty => $msg:ty, $policy:ty $(, $capacity:expr)?) => {
         $( #[$meta] )*
         $vis static $name: $crate::ChannelFamily<$key, $msg, $policy> = {
-            fn family() -> std::any::TypeId {
-                // 每个声明独立的 marker 类型：家族身份只由它决定。
-                struct Marker;
-                std::any::TypeId::of::<Marker>()
-            }
-            $crate::ChannelFamily::new(family, $capacity)
+            struct Marker;
+            $crate::ChannelFamily::<$key, $msg, $policy>::from_marker::<Marker $(, { $capacity })?>()
         };
     };
 }

@@ -15,7 +15,7 @@ use crate::{
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{AcpDefinitionEntry, AcpDefinitionsSnapshot, ConfigRuntime};
-use crate::studio::{ProductEventBus, StudioStore, unix_seconds};
+use crate::studio::{StudioDirectoryState, StudioStore, unix_seconds};
 
 use pl_remote_helper::Executor;
 
@@ -287,19 +287,20 @@ impl Registry {
 pub(super) struct AcpAccountInner {
     pub(super) store: StudioStore,
     pub(super) config: ConfigRuntime,
-    pub(super) events: ProductEventBus,
+    pub(super) events: StudioDirectoryState,
     pub(super) workers: Executor,
     pub(super) mcp_source: crate::host_mcp_assets::HostMcpSource,
     pub(super) retirement_wake: Arc<tokio::sync::Notify>,
     pub(super) retirement_join: AcpTaskSlot,
     registry: Mutex<Registry>,
+    pub(super) updates: tokio::sync::watch::Sender<()>,
 }
 
 impl AcpAccountInner {
     pub(super) fn new(
         store: StudioStore,
         config: ConfigRuntime,
-        events: ProductEventBus,
+        events: StudioDirectoryState,
         workers: Executor,
         mcp_source: crate::host_mcp_assets::HostMcpSource,
     ) -> Self {
@@ -312,6 +313,7 @@ impl AcpAccountInner {
             retirement_wake: Arc::new(tokio::sync::Notify::new()),
             retirement_join: AcpTaskSlot::default(),
             registry: Mutex::new(Registry::default()),
+            updates: tokio::sync::watch::Sender::new(()),
         }
     }
 
@@ -319,15 +321,8 @@ impl AcpAccountInner {
         self.registry.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn emit(&self, snapshot: AcpAuthSnapshot) {
-        self.publish(|| snapshot);
-    }
-
-    pub(super) fn publish(&self, snapshot: impl FnOnce() -> AcpAuthSnapshot) {
-        self.events
-            .emit_observed(&crate::StudioProductTopic::AcpAuth, || {
-                crate::StudioProductEventKind::AcpAuthStateChanged(Box::new(snapshot()))
-            });
+    pub(super) fn notify(&self) {
+        self.updates.send_replace(());
     }
 
     /// 与已提交的 canonical Settings 对齐连接身份：新接入登记、身份变化撤旧代次、删除标记退役。
@@ -470,7 +465,7 @@ impl AcpAccountInner {
             return;
         }
         registry.bump();
-        self.publish(|| registry.snapshot());
+        self.notify();
         drop(registry);
     }
 
@@ -519,7 +514,7 @@ impl AcpAccountInner {
         }
         slot.state = next;
         registry.bump();
-        self.publish(|| registry.snapshot());
+        self.notify();
         drop(registry);
     }
 
@@ -629,7 +624,7 @@ impl AcpAccountInner {
             }
         }
         registry.bump();
-        self.publish(|| registry.snapshot());
+        self.notify();
         drop(registry);
         // The lifecycle driver alone schedules follow-up work after this operation.
         self.retirement_wake.notify_one();

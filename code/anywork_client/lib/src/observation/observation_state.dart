@@ -33,12 +33,18 @@ final class ObservationState<T extends Object> {
     required this.phase,
     this.value,
     this.stamp,
+    this.terminalStamp,
     this.error,
   });
 
   final ObservationPhase phase;
   final T? value;
+
+  /// The stamp of [value], including when the observation is terminal.
   final ResourceStamp? stamp;
+
+  /// The business terminal stamp, distinct from the stamp of [value].
+  final ResourceStamp? terminalStamp;
   final Object? error;
 
   bool get hasValue => value != null;

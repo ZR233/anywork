@@ -1,3 +1,6 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
 import 'dart:async';
 
 import '../support/cost_fixtures.dart';
@@ -15,7 +18,7 @@ import 'package:anywork/src/platform/vscode_launcher.dart';
 import 'package:anywork/src/platform/zed_launcher.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart'
-    show DomainSyncPhase, DomainSyncStatus, ProductTopicObservation;
+    show DomainSyncPhase, DomainSyncStatus;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -123,14 +126,14 @@ class _HeaderCostTransport extends RecordingDemoTransport {
   final rootCostOpens = <ClientResourceId>[];
 
   @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
+  Future<ObservationSource> open(
+    ObservationRequest topic, {
     required ClientResourceId resourceId,
   }) {
-    if (topic is SessionCostsTopic && topic.sessionId == 'session') {
+    if (topic is SessionCostsRequest && topic.rootThreadId == 'session') {
       rootCostOpens.add(resourceId);
     }
-    return super.openProductTopic(topic, resourceId: resourceId);
+    return super.open(topic, resourceId: resourceId);
   }
 
   @override
@@ -233,7 +236,7 @@ void main() {
           owner: 'header-test',
           resourceTrace: (id, _, owner, _, phase) {
             if (owner == 'costs:session') detailsPhases.add(phase);
-            if (owner == 'scripted-topic-owner') {
+            if (owner.contains(SessionCostsRequest.id)) {
               (transportPhases[id] ??= []).add(phase);
             }
           },
@@ -305,8 +308,7 @@ void main() {
       final l10n = AppLocalizations.of(tester.element(chip));
       final originalAgents = tester.widget<AgentSwitcherMenu>(agents);
       expect(
-        graph.client.channels
-            .activeTopicRefCountViews()['sessionCosts:session'],
+        graph.client.observations.demandCount<SessionCostsStateView>('session'),
         1,
       );
       publish(10, partialUsdCosts);
@@ -345,8 +347,7 @@ void main() {
       expect(transport.reads.single.query.sessionId, root.sessionId);
       expect(transport.reads.single.query.groupBy, UsageCostGroupBy.agent);
       expect(
-        graph.client.channels
-            .activeTopicRefCountViews()['sessionCosts:session'],
+        graph.client.observations.demandCount<SessionCostsStateView>('session'),
         1,
       );
       expect(detailsPhases, [
@@ -555,14 +556,17 @@ void main() {
     );
     await pumpClientUntil(
       tester,
-      () => !graph.client.channels.activeTopicRefCountViews().containsKey(
-        'sessionCosts:next-session',
-      ),
+      () =>
+          graph.client.observations.demandCount<SessionCostsStateView>(
+            'next-session',
+          ) ==
+          0,
       'retire old Client cost topic while the dialog remains mounted',
     );
     expect(
-      replacement.client.channels
-          .activeTopicRefCountViews()['sessionCosts:next-session'],
+      replacement.client.observations.demandCount<SessionCostsStateView>(
+        'next-session',
+      ),
       1,
     );
     expect(graph.client.existingSessionCosts('next-session'), isNull);

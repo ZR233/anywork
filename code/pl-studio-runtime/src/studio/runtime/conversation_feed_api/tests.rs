@@ -757,7 +757,7 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
     let owner = runtime.require_session(&saved.thread_id)?;
     let (caller, _, _) = runtime
         .agent_facility
-        .product_events
+        .directory_state
         .agent_execution_identity(&saved.thread_id)
         .context("root execution identity")?;
     let resources = owner.native_resources(&root)?;
@@ -777,7 +777,7 @@ async fn cold_checkpoint_native_send_distinguishes_child_data_and_workspace_fail
     let agent = crate::AgentId::new(spawn.receipt.agent_id)?;
     let child = runtime
         .agent_facility
-        .product_events
+        .directory_state
         .member_identity(&caller.session_id, &agent)
         .context("child execution identity")?;
     let id = child.thread_id.as_str();

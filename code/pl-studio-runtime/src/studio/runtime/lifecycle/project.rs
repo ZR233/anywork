@@ -167,7 +167,7 @@ impl StudioRuntime {
         workspace_id: &str,
     ) -> Result<crate::WorkspaceRecord> {
         self.agent_facility
-            .product_events
+            .directory_state
             .project_snapshot()
             .await
             .into_iter()

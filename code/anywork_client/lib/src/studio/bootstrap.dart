@@ -22,7 +22,6 @@ class StudioBootstrap {
     required this.threadDirectory,
     this.agentDirectory,
     required this.settingsState,
-    required this.recoveryState,
     this.mcpCatalog,
     this.lspState,
     this.skillsByProject = const {},
@@ -39,7 +38,6 @@ class StudioBootstrap {
   final ThreadDirectoryPage threadDirectory;
   final AgentDirectoryState? agentDirectory;
   final SettingsStateSnapshot settingsState;
-  final RecoveryStateSnapshot recoveryState;
   final McpCatalogSnapshot? mcpCatalog;
   final LspStateSnapshot? lspState;
   final Map<String, SkillsStateSnapshot> skillsByProject;

@@ -25,8 +25,7 @@ use super::source::{self, RegistryLookup, ReleaseTransport};
 use crate::studio::runtime::acp_accounts::test_support::test_runtime;
 use crate::{
     AcpInstallFailureCode, AcpInstallSnapshot, AcpInstallState, AcpInstallUpdateState, AcpProvider,
-    CheckAcpInstallUpdateRequest, StartAcpInstallRequest, StudioProductBaselineState,
-    StudioProductEventKind, StudioProductFrame, StudioProductTopic, StudioRuntime,
+    CheckAcpInstallUpdateRequest, StartAcpInstallRequest, StudioRuntime,
 };
 
 #[derive(Clone, Default)]
@@ -221,28 +220,13 @@ async fn wait_install_snapshot(
     predicate: impl Fn(&AcpInstallSnapshot) -> bool,
 ) -> Result<AcpInstallSnapshot> {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let mut updates = runtime
-            .subscribe_product_topic(StudioProductTopic::AcpInstall)
-            .await?;
+        let updates = runtime.open_acp_install_observation(Default::default());
         loop {
-            let snapshot = match updates
-                .recv()
-                .await
-                .expect("install topic emits frames")
-                .expect("install topic stays open")
-            {
-                StudioProductFrame::Baseline(baseline) => match baseline.state {
-                    StudioProductBaselineState::AcpInstall(snapshot) => *snapshot,
-                    other => anyhow::bail!("unexpected install baseline: {other:?}"),
-                },
-                StudioProductFrame::Event(event) => match event.kind {
-                    StudioProductEventKind::AcpInstallStateChanged(snapshot) => *snapshot,
-                    other => anyhow::bail!("unexpected install event: {other:?}"),
-                },
-                StudioProductFrame::Lagged { dropped, .. } => {
-                    anyhow::bail!("lagged {dropped} install updates");
-                }
-            };
+            let snapshot = updates
+                .next()
+                .await?
+                .expect("install observation stays open")
+                .value;
             if predicate(&snapshot) {
                 return Ok(snapshot);
             }

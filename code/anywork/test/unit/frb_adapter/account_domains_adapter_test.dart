@@ -1,3 +1,6 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
 import '../../support/frb_test_lifecycle.dart';
 import '../../support/test_app_lifecycle.dart';
 
@@ -9,12 +12,11 @@ import 'package:anywork_client/account_usage.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:anywork_client/model_directory.dart';
 import 'package:anywork_client/studio_client.dart'
-    show OperationId, LspTopic, StudioFailure;
+    show OperationId, StudioFailure;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anywork/src/app/app_composition.dart';
 import 'package:anywork/src/app/app_graph.dart';
-import 'package:anywork/src/infrastructure/frb/studio_api.dart';
 import 'package:anywork/src/rust/api/studio/accounts/types.dart'
     as frb_accounts;
 import 'package:anywork/src/rust/api/studio/types/acp.dart' as frb_acp;
@@ -146,16 +148,15 @@ void main() {
         final transport = TestDemoStudioTransport(lspActivityLoop: true);
         final lspEntry = transport.lifecycleRoot
             .child('sdk')
-            .open<ProductTopicObservation>(
+            .open<ObservationSource>(
               'lsp-demand',
-              (operation) => transport.openProductTopic(
-                const LspTopic(),
+              (operation) => transport.open(
+                const LspRequest(),
                 resourceId: operation.resourceId,
               ),
               ownership: ClientOwnership.proxy,
             );
-        final lsp = (await lspEntry.ready).frames.listen((_) {});
-        addTearDown(lsp.cancel);
+        await (await lspEntry.ready).next();
         await transport.startAcpInstall(
           operationId: const OperationId('shutdown-install'),
           provider: AcpProviderView.antigravity,

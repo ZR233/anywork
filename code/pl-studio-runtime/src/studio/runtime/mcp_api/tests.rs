@@ -325,27 +325,18 @@ async fn wait_state(
     server: &str,
     state: Lifecycle,
 ) -> Result<()> {
-    let mut events = runtime.agent_facility.product_events.subscribe_topic(
-        &crate::StudioProductTopic::ThreadMcp {
-            thread_id: id.to_owned(),
-        },
-    );
-
-    loop {
-        if runtime
-            .read_thread_mcp(id)
-            .await?
+    let observation = runtime.open_thread_mcp_observation(id.to_owned(), Default::default())?;
+    while let Some(frame) = observation.next().await? {
+        if frame
+            .value
             .servers
             .iter()
             .any(|entry| entry.id == server && entry.lifecycle == state)
         {
             return Ok(());
         }
-        match events.recv().await {
-            Ok(_) | Err(crate::ProductTopicRecvError::Lagged(_)) => {}
-            Err(error) => return Err(error.into()),
-        }
     }
+    anyhow::bail!("Thread MCP observation closed before {server} reached {state:?}")
 }
 
 fn tool_id(server: &str) -> String {

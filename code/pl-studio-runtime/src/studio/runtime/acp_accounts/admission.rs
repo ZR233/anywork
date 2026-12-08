@@ -20,7 +20,7 @@ use super::registry::{
     AcceptedAction, AcceptedIntent, AcpAccountInner, ConnectionIdentity, Operation,
 };
 use crate::config::{AcpDefinitionsSnapshot, ConfigRuntime, SettingsCommitObserver};
-use crate::studio::{ProductEventBus, StudioStore};
+use crate::studio::{StudioDirectoryState, StudioStore};
 use pl_remote_helper::Executor;
 
 /// 认证 owner 本体；`Clone` 只克隆共享句柄，不复制事实。
@@ -39,7 +39,7 @@ impl AcpAccountRuntime {
     pub(crate) fn new(
         store: StudioStore,
         config: ConfigRuntime,
-        events: ProductEventBus,
+        events: StudioDirectoryState,
         source: Executor,
         mcp_source: crate::host_mcp_assets::HostMcpSource,
     ) -> Self {
@@ -62,6 +62,10 @@ impl AcpAccountRuntime {
     }
 
     /// 当前 canonical 认证快照；纯读取，不启动程序、不检查凭据。
+    pub(crate) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+        self.inner.updates.subscribe()
+    }
+
     pub(crate) fn read_state(&self) -> AcpAuthSnapshot {
         self.inner.lock().snapshot()
     }
@@ -173,7 +177,7 @@ impl AcpAccountRuntime {
         revision: u64,
         observation_id: uuid::Uuid,
     ) {
-        let result = {
+        {
             let mut registry = self.inner.lock();
             let Some(slot) = registry
                 .slots
@@ -192,9 +196,8 @@ impl AcpAccountRuntime {
             }
             slot.configuration_stale = true;
             registry.bump();
-            registry.snapshot()
-        };
-        self.inner.emit(result);
+        }
+        self.inner.notify();
         let Ok(definition) = self
             .inner
             .config
@@ -324,7 +327,7 @@ impl AcpAccountRuntime {
         drop(registry);
         // 先发布取消中，再发信号：收尾与终态仍由 operation supervisor 在资源停止后发布。
         cancel.cancel();
-        self.inner.emit(snapshot.clone());
+        self.inner.notify();
         Ok(AcpAccountAcceptance {
             snapshot,
             changed: true,
@@ -335,7 +338,7 @@ impl AcpAccountRuntime {
     ///
     /// 封闭发生在同一 owner 锁内、先于任何取消与 join 快照，因此不会有新 worker 在此期间登记。
     pub(crate) fn signal_cancel(&self) {
-        let (operations, snapshot) = {
+        let (operations, changed) = {
             let mut registry = self.inner.lock();
             let changed = !registry.closed;
             registry.closed = true;
@@ -357,14 +360,13 @@ impl AcpAccountRuntime {
                 .values()
                 .filter_map(|slot| slot.operation.clone())
                 .collect::<Vec<_>>();
-            let snapshot = changed.then(|| {
+            if changed {
                 registry.bump();
-                registry.snapshot()
-            });
-            (operations, snapshot)
+            }
+            (operations, changed)
         };
-        if let Some(snapshot) = snapshot {
-            self.inner.emit(snapshot);
+        if changed {
+            self.inner.notify();
         }
         for connection in self.connections() {
             connection.signal_cancel();
@@ -757,7 +759,7 @@ impl AcpAccountInner {
         // 在持有 registry 锁时记录 join 出口：并发关闭不会看到“有操作但没有句柄”的中间态。
         operation.join.install(task);
         drop(registry);
-        inner.emit(snapshot.clone());
+        inner.notify();
         Ok(AcpAccountAcceptance {
             snapshot,
             changed: true,

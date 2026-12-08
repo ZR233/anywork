@@ -33,279 +33,6 @@ int _exactSignedTimelineInt(Object value) {
   return converted;
 }
 
-ProductTopicEventPayload _productPayloadFromFrb(
-  frb.BridgeProductEventPayload payload,
-) {
-  return switch (payload) {
-    frb.BridgeProductEventPayload_ProjectDirectoryChanged(:final field0) =>
-      ProjectDirectoryChangedPayload(_projectDirectoryFromFrb(field0)),
-    frb.BridgeProductEventPayload_SessionAgentsChanged(:final field0) =>
-      SessionAgentsChangedPayload(
-        field0.sessionId,
-        _agentDirectoryFromFrb(field0.directory),
-      ),
-    frb.BridgeProductEventPayload_AgentDirectoryChanged(:final field0) =>
-      AgentDirectoryChangedPayload(_agentDirectoryFromFrb(field0)),
-    frb.BridgeProductEventPayload_SettingsConfigStateChanged(:final field0) =>
-      SettingsConfigStateChangedPayload(_settingsConfigStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_ModelCatalogStateChanged(:final field0) =>
-      ModelCatalogStateChangedPayload(_modelCatalogStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_RecoveryStateChanged(:final field0) =>
-      RecoveryStateChangedPayload(_recoveryStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_McpCatalogChanged(:final field0) =>
-      McpCatalogChangedPayload(_mcpCatalogFromFrb(field0)),
-    frb.BridgeProductEventPayload_ThreadMcpStateChanged(:final field0) =>
-      ThreadMcpStateChangedPayload(_threadMcpStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_ThreadLspStateChanged(:final field0) =>
-      ThreadLspStateChangedPayload(_threadLspStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_LspStateChanged(:final field0) =>
-      LspStateChangedPayload(_lspStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_SkillsStateChanged(:final field0) =>
-      SkillsStateChangedPayload(_skillsStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_ThreadModeCatalogChanged(:final field0) =>
-      ThreadModeCatalogChangedPayload(_threadModeCatalogFromFrb(field0)),
-    frb.BridgeProductEventPayload_SessionCostsChanged(:final field0) =>
-      SessionCostsChangedPayload(_sessionCostsStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_ChildInteractionsChanged(:final field0) =>
-      ChildInteractionsChangedPayload(_childInteractionsStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_UpdaterStateChanged(:final field0) =>
-      UpdaterStateChangedPayload(updaterStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_PersistenceStateChanged(:final field0) =>
-      PersistenceStateChangedPayload(_persistenceStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_PersistenceQueueStateChanged(:final field0) =>
-      PersistenceQueueStateChangedPayload(
-        _persistenceQueueStateFromFrb(field0),
-      ),
-    frb.BridgeProductEventPayload_AgentProfilesStateChanged(:final field0) =>
-      AgentProfilesStateChangedPayload(_agentProfilesStateFromFrb(field0)),
-    frb.BridgeProductEventPayload_BotsStateChanged(:final field0) =>
-      BotsStateChangedPayload(_botsStateFromFrb(field0)),
-  };
-}
-
-/// 把 FRB topic 帧信封转换成领域帧；`Closed` 由调用方结束流，返回 null。
-///
-/// [subscribedTopic] 只用于 `Failure` 帧（信封不携带 topic）；Baseline/Data/Lagged
-/// 的 topic 以 owner 声明为准。
-ProductTopicFrame? productTopicFrameFromEnvelope(
-  ProductTopic subscribedTopic,
-  frb_topic_types.BridgeProductTopicStreamEnvelope envelope,
-) {
-  return switch (envelope) {
-    frb_topic_types.BridgeProductTopicStreamEnvelope_Baseline(
-      :final topic,
-      :final revision,
-      :final state,
-    ) =>
-      ProductTopicBaselineFrame(
-        topic: _productTopicFromBridge(topic),
-        revision: revision.toInt(),
-        state: _productBaselineFromFrb(state),
-      ),
-    frb_topic_types.BridgeProductTopicStreamEnvelope_Data(:final event) =>
-      ProductTopicDataFrame(
-        topic: _productPayloadTopicFromBridge(event.payload),
-        event: ProductTopicEventEnvelope(
-          eventId: event.eventId,
-          sequence: event.sequence,
-          createdAt: dateFromUnix(event.createdAt),
-          payload: _productPayloadFromFrb(event.payload),
-        ),
-      ),
-    frb_topic_types.BridgeProductTopicStreamEnvelope_Lagged(
-      :final topic,
-      :final dropped,
-    ) =>
-      ProductTopicLaggedFrame(
-        topic: _productTopicFromBridge(topic),
-        dropped: dropped.toInt(),
-      ),
-    frb_topic_types.BridgeProductTopicStreamEnvelope_Failure(:final error) =>
-      ProductTopicFailureFrame(
-        topic: subscribedTopic,
-        error: _studioFailure(error),
-      ),
-    frb_topic_types.BridgeProductTopicStreamEnvelope_Closed() => null,
-  };
-}
-
-ProductTopic _productTopicFromBridge(frb_topic_types.BridgeProductTopic topic) {
-  return switch (topic) {
-    frb_topic_types.BridgeProductTopic_ProjectDirectory() =>
-      const ProjectDirectoryTopic(),
-    frb_topic_types.BridgeProductTopic_SessionAgents(:final sessionId) =>
-      SessionAgentsTopic(sessionId: sessionId),
-    frb_topic_types.BridgeProductTopic_AgentDirectory() =>
-      const AgentDirectoryTopic(),
-    frb_topic_types.BridgeProductTopic_SettingsConfig() =>
-      const SettingsConfigTopic(),
-    frb_topic_types.BridgeProductTopic_ModelCatalog() =>
-      const ModelCatalogTopic(),
-    frb_topic_types.BridgeProductTopic_Recovery() => const RecoveryTopic(),
-    frb_topic_types.BridgeProductTopic_McpCatalog(:final scope) =>
-      McpCatalogTopic(scope: _mcpScopeFromFrb(scope)),
-    frb_topic_types.BridgeProductTopic_ThreadMcp(:final threadId) =>
-      ThreadMcpTopic(threadId: threadId),
-    frb_topic_types.BridgeProductTopic_ThreadLsp(:final threadId) =>
-      ThreadLspTopic(threadId: threadId),
-    frb_topic_types.BridgeProductTopic_Lsp() => const LspTopic(),
-    frb_topic_types.BridgeProductTopic_Skills(:final workspaceId) =>
-      SkillsTopic(workspaceId: workspaceId),
-    frb_topic_types.BridgeProductTopic_ThreadModeCatalog() =>
-      const ThreadModeCatalogTopic(),
-    frb_topic_types.BridgeProductTopic_SessionCosts(:final rootThreadId) =>
-      SessionCostsTopic(sessionId: rootThreadId),
-    frb_topic_types.BridgeProductTopic_ChildInteractions(:final hostThreadId) =>
-      ChildInteractionsTopic(hostThreadId: hostThreadId),
-    frb_topic_types.BridgeProductTopic_Updater() => const UpdaterTopic(),
-    frb_topic_types.BridgeProductTopic_Persistence() =>
-      const PersistenceTopic(),
-    frb_topic_types.BridgeProductTopic_PersistenceQueue() =>
-      const PersistenceQueueTopic(),
-    frb_topic_types.BridgeProductTopic_AgentProfiles() =>
-      const AgentProfilesTopic(),
-    frb_topic_types.BridgeProductTopic_Bots() => const BotsTopic(),
-  };
-}
-
-ProductTopic _productPayloadTopicFromBridge(
-  frb.BridgeProductEventPayload payload,
-) {
-  return switch (payload) {
-    frb.BridgeProductEventPayload_ProjectDirectoryChanged() =>
-      const ProjectDirectoryTopic(),
-    frb.BridgeProductEventPayload_SessionAgentsChanged(:final field0) =>
-      SessionAgentsTopic(sessionId: field0.sessionId),
-    frb.BridgeProductEventPayload_AgentDirectoryChanged() =>
-      const AgentDirectoryTopic(),
-    frb.BridgeProductEventPayload_SettingsConfigStateChanged() =>
-      const SettingsConfigTopic(),
-    frb.BridgeProductEventPayload_ModelCatalogStateChanged() =>
-      const ModelCatalogTopic(),
-    frb.BridgeProductEventPayload_RecoveryStateChanged() =>
-      const RecoveryTopic(),
-    frb.BridgeProductEventPayload_McpCatalogChanged(:final field0) =>
-      McpCatalogTopic(scope: _mcpScopeFromFrb(field0.scope)),
-    frb.BridgeProductEventPayload_ThreadMcpStateChanged(:final field0) =>
-      ThreadMcpTopic(threadId: field0.threadId),
-    frb.BridgeProductEventPayload_ThreadLspStateChanged(:final field0) =>
-      ThreadLspTopic(threadId: field0.threadId),
-    frb.BridgeProductEventPayload_LspStateChanged() => const LspTopic(),
-    frb.BridgeProductEventPayload_SkillsStateChanged(:final field0) =>
-      SkillsTopic(workspaceId: field0.workspaceId),
-    frb.BridgeProductEventPayload_ThreadModeCatalogChanged() =>
-      const ThreadModeCatalogTopic(),
-    frb.BridgeProductEventPayload_SessionCostsChanged(:final field0) =>
-      SessionCostsTopic(sessionId: field0.rootThreadId),
-    frb.BridgeProductEventPayload_ChildInteractionsChanged(:final field0) =>
-      ChildInteractionsTopic(hostThreadId: field0.hostThreadId),
-    frb.BridgeProductEventPayload_UpdaterStateChanged() => const UpdaterTopic(),
-    frb.BridgeProductEventPayload_PersistenceStateChanged() =>
-      const PersistenceTopic(),
-    frb.BridgeProductEventPayload_PersistenceQueueStateChanged() =>
-      const PersistenceQueueTopic(),
-    frb.BridgeProductEventPayload_AgentProfilesStateChanged() =>
-      const AgentProfilesTopic(),
-    frb.BridgeProductEventPayload_BotsStateChanged() => const BotsTopic(),
-  };
-}
-
-frb_topic_types.BridgeProductTopic bridgeProductTopic(ProductTopic topic) {
-  return switch (topic) {
-    ProjectDirectoryTopic() =>
-      const frb_topic_types.BridgeProductTopic.projectDirectory(),
-    ThreadDirectoryTopic() => throw UnsupportedError(
-      'ThreadDirectoryTopic uses the dedicated directory observation feed',
-    ),
-    SessionAgentsTopic(:final sessionId) =>
-      frb_topic_types.BridgeProductTopic.sessionAgents(sessionId: sessionId),
-    AgentDirectoryTopic() =>
-      const frb_topic_types.BridgeProductTopic.agentDirectory(),
-    SettingsConfigTopic() =>
-      const frb_topic_types.BridgeProductTopic.settingsConfig(),
-    ModelCatalogTopic() =>
-      const frb_topic_types.BridgeProductTopic.modelCatalog(),
-    RecoveryTopic() => const frb_topic_types.BridgeProductTopic.recovery(),
-    McpCatalogTopic(:final scope) =>
-      frb_topic_types.BridgeProductTopic.mcpCatalog(
-        scope: _mcpScopeToFrb(scope),
-      ),
-    ThreadMcpTopic(:final threadId) =>
-      frb_topic_types.BridgeProductTopic.threadMcp(threadId: threadId),
-    ThreadLspTopic(:final threadId) =>
-      frb_topic_types.BridgeProductTopic.threadLsp(threadId: threadId),
-    LspTopic() => const frb_topic_types.BridgeProductTopic.lsp(),
-    SkillsTopic(:final workspaceId) =>
-      frb_topic_types.BridgeProductTopic.skills(workspaceId: workspaceId),
-    ThreadModeCatalogTopic() =>
-      const frb_topic_types.BridgeProductTopic.threadModeCatalog(),
-    SessionCostsTopic(:final sessionId) =>
-      frb_topic_types.BridgeProductTopic.sessionCosts(rootThreadId: sessionId),
-    ChildInteractionsTopic(:final hostThreadId) =>
-      frb_topic_types.BridgeProductTopic.childInteractions(
-        hostThreadId: hostThreadId,
-      ),
-    UpdaterTopic() => const frb_topic_types.BridgeProductTopic.updater(),
-    PersistenceTopic() =>
-      const frb_topic_types.BridgeProductTopic.persistence(),
-    PersistenceQueueTopic() =>
-      const frb_topic_types.BridgeProductTopic.persistenceQueue(),
-    AgentProfilesTopic() =>
-      const frb_topic_types.BridgeProductTopic.agentProfiles(),
-    BotsTopic() => const frb_topic_types.BridgeProductTopic.bots(),
-  };
-}
-
-ProductTopicBaselineState _productBaselineFromFrb(
-  frb_topic_types.BridgeProductBaseline baseline,
-) {
-  return switch (baseline) {
-    frb_topic_types.BridgeProductBaseline_ProjectDirectory(:final field0) =>
-      ProjectDirectoryBaseline(_projectDirectoryFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_SessionAgents(:final field0) =>
-      SessionAgentsBaseline(
-        field0.sessionId,
-        _agentDirectoryFromFrb(field0.directory),
-      ),
-    frb_topic_types.BridgeProductBaseline_AgentDirectory(:final field0) =>
-      AgentDirectoryBaseline(_agentDirectoryFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_SettingsConfig(:final field0) =>
-      SettingsConfigBaseline(_settingsConfigStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_ModelCatalog(:final field0) =>
-      ModelCatalogBaseline(_modelCatalogStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_Recovery(:final field0) =>
-      RecoveryBaseline(_recoveryStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_McpCatalog(:final field0) =>
-      McpCatalogBaseline(_mcpCatalogFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_ThreadMcp(:final field0) =>
-      ThreadMcpBaseline(_threadMcpStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_ThreadLsp(:final field0) =>
-      ThreadLspBaseline(_threadLspStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_Lsp(:final field0) => LspBaseline(
-      _lspStateFromFrb(field0),
-    ),
-    frb_topic_types.BridgeProductBaseline_Skills(:final field0) =>
-      SkillsBaseline(_skillsStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_ThreadModeCatalog(:final field0) =>
-      ThreadModeCatalogBaseline(_threadModeCatalogFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_SessionCosts(:final field0) =>
-      SessionCostsBaseline(_sessionCostsStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_ChildInteractions(:final field0) =>
-      ChildInteractionsBaseline(_childInteractionsStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_Updater(:final field0) =>
-      UpdaterBaseline(updaterStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_Persistence(:final field0) =>
-      PersistenceBaseline(_persistenceStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_PersistenceQueue(:final field0) =>
-      PersistenceQueueBaseline(_persistenceQueueStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_AgentProfiles(:final field0) =>
-      AgentProfilesBaseline(_agentProfilesStateFromFrb(field0)),
-    frb_topic_types.BridgeProductBaseline_Bots(:final field0) => BotsBaseline(
-      _botsStateFromFrb(field0),
-    ),
-  };
-}
-
 StudioAgentView _agentDirectoryEntryFromFrb(
   frb.BridgeAgentDirectoryEntryDto agent,
 ) {
@@ -684,7 +411,6 @@ StudioBootstrap studioBootstrapFromFrbSnapshot(
     projectDirectory: _projectDirectoryFromFrb(value.projectDirectory),
     threadDirectory: _threadDirectoryPageFromFrb(value.threadDirectory),
     settingsState: _settingsConfigStateFromFrb(value.settingsConfig),
-    recoveryState: _recoveryStateFromFrb(value.recovery),
     persistenceState: _persistenceStateFromFrb(value.persistence),
   );
 }
@@ -790,10 +516,10 @@ PersistenceQueueSnapshot _persistenceQueueFromFrb(
 }
 
 ChildInteractionsStateView _childInteractionsStateFromFrb(
-  frb_topic_types.BridgeChildInteractionsState value,
+  frb_child_interactions.BridgeChildInteractionsState value,
 ) {
   ChildInteractionsData convert(
-    frb_topic_types.BridgeChildInteractionsData data,
+    frb_child_interactions.BridgeChildInteractionsData data,
   ) => ChildInteractionsData(
     items: data.items.map(_childInteractionFromFrb).toList(),
   );
@@ -801,35 +527,41 @@ ChildInteractionsStateView _childInteractionsStateFromFrb(
   return ChildInteractionsStateView(
     hostThreadId: value.hostThreadId,
     state: switch (value.state) {
-      frb_topic_types.BridgeChildInteractionsResource_Uninitialized(
+      frb_child_interactions.BridgeChildInteractionsResource_Uninitialized(
         :final field0,
       ) =>
         _uninitializedResource(field0),
-      frb_topic_types.BridgeChildInteractionsResource_Loading(:final field0) =>
+      frb_child_interactions.BridgeChildInteractionsResource_Loading(
+        :final field0,
+      ) =>
         _loadingResource(field0),
-      frb_topic_types.BridgeChildInteractionsResource_Ready(
+      frb_child_interactions.BridgeChildInteractionsResource_Ready(
         :final resource,
         :final value,
       ) =>
         _readyResource(resource, convert(value)),
-      frb_topic_types.BridgeChildInteractionsResource_Refreshing(
+      frb_child_interactions.BridgeChildInteractionsResource_Refreshing(
         :final resource,
         :final value,
       ) =>
         _refreshingResource(resource, convert(value)),
-      frb_topic_types.BridgeChildInteractionsResource_Stale(
+      frb_child_interactions.BridgeChildInteractionsResource_Stale(
         :final resource,
         :final value,
       ) =>
         _staleResource(resource, convert(value)),
-      frb_topic_types.BridgeChildInteractionsResource_Degraded(
+      frb_child_interactions.BridgeChildInteractionsResource_Degraded(
         :final resource,
         :final value,
       ) =>
         _degradedResource(resource, convert(value)),
-      frb_topic_types.BridgeChildInteractionsResource_Failed(:final field0) =>
+      frb_child_interactions.BridgeChildInteractionsResource_Failed(
+        :final field0,
+      ) =>
         _failedResource(field0),
-      frb_topic_types.BridgeChildInteractionsResource_Stopped(:final field0) =>
+      frb_child_interactions.BridgeChildInteractionsResource_Stopped(
+        :final field0,
+      ) =>
         _stoppedResource(field0),
     },
   );

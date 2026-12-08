@@ -1,7 +1,5 @@
 import 'dart:async';
 
-import 'support/product_topic_owner.dart';
-
 import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:test/test.dart';
@@ -17,20 +15,6 @@ final class _BotsTransport implements StudioTransport {
   Completer<BotMessagePage>? messagesGate;
   Completer<BotSendResult>? sendGate;
   BotSendStatus sendStatus = BotSendStatus.succeeded;
-
-  @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
-    required ClientResourceId resourceId,
-  }) async {
-    final controller = StreamController<ProductTopicFrame>();
-    unawaited(controller.close());
-    return openTestProductTopic(
-      lifecycleScope.child('topic-owner'),
-      resourceId,
-      controller,
-    );
-  }
 
   @override
   Future<BotsCommandReply> saveBot(SaveBotRequest request) async {

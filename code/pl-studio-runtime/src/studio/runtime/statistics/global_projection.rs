@@ -13,14 +13,13 @@ use pl_studio_statistics::{
 };
 
 use crate::studio::storage::calls::{PerformanceSampleRow, PerformanceSummaryRow};
-use crate::studio::{ProductEventBus, StudioStore, unix_seconds};
+use crate::studio::{StudioStore, unix_seconds};
 
 const PROJECTION_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Clone)]
 pub(crate) struct GlobalStatisticsProjection {
     store: StudioStore,
-    product_events: ProductEventBus,
     /// Only external owners retain this cancellation/join owner. The observer's working clone
     /// carries None, so it cannot keep its own lifetime guard alive.
     observer: Option<Arc<PerformanceObserver>>,
@@ -30,6 +29,7 @@ pub(crate) struct GlobalStatisticsProjection {
     published: Arc<tokio::sync::Mutex<PublishedProjection>>,
     /// Same-owner latest-value source for the independent GUI feed.
     statistics: StatisticsPublisher,
+    updates: Arc<tokio::sync::watch::Sender<()>>,
 }
 
 /// 当前已发布的展示投影；查询路径只 clone，不推进。
@@ -62,16 +62,11 @@ impl Drop for PerformanceObserver {
 }
 
 impl GlobalStatisticsProjection {
-    pub(in crate::studio) fn new(
-        store: StudioStore,
-        product_events: ProductEventBus,
-        owner_epoch: String,
-    ) -> Self {
+    pub(in crate::studio) fn new(store: StudioStore, owner_epoch: String) -> Self {
         let global = StudioModelPerformanceSnapshot::default();
         let statistics = StatisticsPublisher::new(owner_epoch, &global);
         Self {
             store,
-            product_events,
             observer: Some(Arc::new(PerformanceObserver {
                 stopping: tokio_util::sync::CancellationToken::new(),
                 task: Mutex::new(None),
@@ -83,7 +78,12 @@ impl GlobalStatisticsProjection {
                 native_summaries: Vec::new(),
             })),
             statistics,
+            updates: Arc::new(tokio::sync::watch::Sender::new(())),
         }
+    }
+
+    pub(crate) fn subscribe_state(&self) -> tokio::sync::watch::Receiver<()> {
+        self.updates.subscribe()
     }
 
     pub(crate) fn subscribe_statistics(&self) -> StatisticsFeed {
@@ -298,7 +298,7 @@ impl GlobalStatisticsProjection {
     fn publish_changes(&self, global: Option<StudioModelPerformanceSnapshot>) {
         if let Some(global) = global {
             self.statistics.publish(&global);
-            let _ = self.product_events.emit_model_performance_state(global);
+            self.updates.send_replace(());
         }
     }
 }
@@ -701,9 +701,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
         let writer = ThreadWriteBehindWriter::new(store.clone());
-        let events = ProductEventBus::new(store.clone(), writer.clone());
-        let owner =
-            GlobalStatisticsProjection::new(store.clone(), events, "shared-material".into());
+        let owner = GlobalStatisticsProjection::new(store.clone(), "shared-material".into());
         let summaries = summary_snapshots(&[summary_row("account", "model", None)]);
         let projection = || PerformanceProjection {
             performance: Some(PerformanceMaterial {
@@ -719,7 +717,7 @@ mod tests {
         let feed = owner.subscribe_statistics();
         let first = feed.next().await?.expect("first publication");
         let scope = feed.open_scope(&first.owner_epoch, &first.feed_id, first.delivery_sequence)?;
-        feed.acknowledge(first.delivery_sequence)?;
+        let mut updates = owner.subscribe_state();
 
         let unchanged = owner.commit_projection(projection(), (false, false)).await;
         assert!(unchanged.is_none());
@@ -730,6 +728,18 @@ mod tests {
         owner.publish_changes(Some(pending.clone()));
         assert!(Arc::ptr_eq(&initial.summaries, &pending.summaries));
         assert!(Arc::ptr_eq(&initial.history, &pending.history));
+        tokio::time::timeout(std::time::Duration::from_secs(5), updates.changed()).await??;
+        assert_eq!(owner.snapshot().await.revision, pending.revision);
+        // The native signal does not ACK or retire the feed's pending version.
+        let still_pending =
+            feed.open_scope(&first.owner_epoch, &first.feed_id, first.delivery_sequence)?;
+        assert_eq!(still_pending.read_summaries(0, 128)?.items.len(), 1);
+        still_pending.close().await?;
+        feed.acknowledge(first.delivery_sequence)?;
+        assert!(
+            feed.open_scope(&first.owner_epoch, &first.feed_id, first.delivery_sequence)
+                .is_err()
+        );
         let next = feed.next().await?.expect("status publication");
         assert_eq!(next.summaries_revision, first.summaries_revision);
         assert_eq!(next.history_revision, first.history_revision);
@@ -776,28 +786,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forced_equal_read_does_not_emit_another_http_event() -> anyhow::Result<()> {
+    async fn forced_equal_read_does_not_wake_observers() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
         let writer = ThreadWriteBehindWriter::new(store.clone());
-        let events = ProductEventBus::new(store.clone(), writer.clone());
-        let mut receiver = events.subscribe_topic(&crate::StudioProductTopic::ModelPerformance);
-        let owner = GlobalStatisticsProjection::new(store.clone(), events, "http-no-change".into());
+        let owner = GlobalStatisticsProjection::new(store.clone(), "equal-refresh".into());
+        let mut updates = owner.subscribe_state();
         owner.initialize_projection().await;
-        let crate::StudioProductEventKind::ModelPerformanceStateChanged(initial) =
-            receiver.try_recv()?.kind
-        else {
-            panic!("expected global model-performance event");
-        };
-        assert!(Arc::ptr_eq(
-            &initial.summaries,
-            &owner.snapshot().await.summaries
-        ));
+        updates.changed().await?;
+        let initial = owner.snapshot().await;
         owner.initialize_projection().await; // still forces the real SQLite read
-        assert!(matches!(
-            receiver.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ));
+        assert!(!updates.has_changed()?);
         assert_eq!(owner.snapshot().await.revision, initial.revision);
         owner.close().await?;
         writer.shutdown().await?;
@@ -810,8 +809,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
         let writer = ThreadWriteBehindWriter::new(store.clone());
-        let events = ProductEventBus::new(store.clone(), writer.clone());
-        let owner = GlobalStatisticsProjection::new(store.clone(), events, "read-failure".into());
+        let owner = GlobalStatisticsProjection::new(store.clone(), "read-failure".into());
         // Use the production forced-read path without starting the background observer.
         owner.publish_locked_projection(true).await;
         let initial = owner.snapshot().await;

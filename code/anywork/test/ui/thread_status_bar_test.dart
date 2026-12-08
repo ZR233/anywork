@@ -1,3 +1,8 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
+import '../../../anywork_client/test/support/studio_observation_fixture.dart';
+import '../support/token_speed_observation.dart';
 import '../support/test_app_lifecycle.dart';
 
 import 'dart:async';
@@ -459,9 +464,11 @@ void main() {
   test('status projections isolate throughput from context, chrome, and unrelated facts', () async {
     final transport = _StatusTransport();
     final agentStatistics = FakeAgentStatisticsPort();
+    final tokenSpeed = TokenSpeedObservationFixture(fallback: transport);
     final graph = testAppGraph(
       statisticsFeed: const TestStatisticsFeedPort(),
       agentStatistics: agentStatistics,
+      observationTransport: tokenSpeed,
       transport: transport,
       clientId: 'status-throughput',
     );
@@ -541,23 +548,17 @@ void main() {
     );
     await container.pump();
     await Future<void>.delayed(Duration.zero);
-    // The Turn pair of the runtime is not a speed source: the readout waits
-    // for the member's statistics snapshot.
+    // Neither the runtime's Turn counters nor the full statistics feed
+    // is the source of the narrow throughput projection.
     expect(throughput.read()?.tokensPerSecond, isNull);
-    expect(agentStatistics.openCalls[agent], 1);
-    final feed = await agentStatistics.waitForFeed(agent);
-    void publishSpeed({
-      int revision = 1,
-      double? completed = 25,
-      bool active = false,
-      double? live,
-    }) => feed.emitSnapshot(
-      _agentSnapshot(
-        agent,
-        revision: revision,
-        tokensPerSecond: completed,
-        active: active,
-        liveTokensPerSecond: live,
+    expect(agentStatistics.openCalls, isEmpty);
+    expect(tokenSpeed.isOpen(agent), isTrue);
+    void publishSpeed(double value, TokenSpeedSource source) => tokenSpeed.emit(
+      agent,
+      TokenSpeedSnapshot(
+        tokensPerSecond: value,
+        source: source,
+        evidence: StatisticsEvidence.measured,
       ),
     );
 
@@ -566,7 +567,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     }
 
-    publishSpeed();
+    publishSpeed(25, TokenSpeedSource.lastCompleted);
     await settle();
     expect(throughput.read()?.tokensPerSecond, 25);
     expect(throughput.read()?.evidence, StatisticsEvidence.measured);
@@ -605,12 +606,12 @@ void main() {
       reason: 'runtime live usage is not a speed source',
     );
     expect(throughputNotifications, 0);
-    publishSpeed(revision: 2, active: true);
+    publishSpeed(25, TokenSpeedSource.lastCompleted);
     await settle();
     expect(
       throughput.read()?.tokensPerSecond,
       25,
-      reason: 'an attempt without a live rate keeps the last completed one',
+      reason: 'an equal rate at a later revision leaves the readout unchanged',
     );
     expect(throughputNotifications, 0);
     expect(contextNotifications, 0);
@@ -621,7 +622,7 @@ void main() {
       reason: 'FRB-style equal capability lists must not rebuild chrome',
     );
 
-    publishSpeed(revision: 3, active: true, live: 40);
+    publishSpeed(40, TokenSpeedSource.live);
     await settle();
     expect(throughput.read()?.tokensPerSecond, 40);
     expect(throughputNotifications, 1);
@@ -685,7 +686,7 @@ void main() {
     expect(contextNotifications, 0);
 
     expect(transport.feeds, hasLength(timelineConnections));
-    expect(agentStatistics.openCalls[agent], 1);
+    expect(agentStatistics.openCalls, isEmpty);
     expect(
       graph.client.conversations.existingSession('thread-main'),
       same(session),
@@ -698,7 +699,7 @@ void main() {
       (_, _) {},
     );
     expect(alt.read()?.tokensPerSecond, isNull);
-    expect(feed.requestCloseCalls, 0);
+    expect(tokenSpeed.isOpen(agent), isTrue);
     alt.close();
 
     throughput.close();
@@ -707,12 +708,12 @@ void main() {
     startedItems.close();
     await container.pump();
     expect(
-      feed.requestCloseCalls,
-      1,
-      reason: 'the last reader closes the feed',
+      tokenSpeed.isOpen(agent),
+      isFalse,
+      reason: 'the last reader closes the TokenSpeed observation',
     );
     expect(
-      graph.client.channels.activeTopicRefCountViews()['lsp'] ?? 0,
+      graph.client.observations.demandCount<LspStateSnapshot>(),
       0,
       reason: 'the thread status bar does not observe the global LSP catalog',
     );
@@ -949,55 +950,6 @@ void main() {
 /// The runtime's answer for one Native agent: [tokensPerSecond] is the last
 /// completed API attempt and, with [active], the running attempt carries
 /// [liveTokensPerSecond] once it has a live rate.
-AgentStatisticsSnapshot _agentSnapshot(
-  AgentKey agent, {
-  int revision = 1,
-  double? tokensPerSecond,
-  bool active = false,
-  double? liveTokensPerSecond,
-}) => AgentStatisticsSnapshot(
-  agent: agent,
-  ownerEpoch: 'owner-1',
-  revision: revision,
-  updatedAt: 1700000000,
-  active: !active
-      ? null
-      : ActiveStatistics(
-          instanceId: 'instance',
-          runId: 'run',
-          transportAttempt: 1,
-          phase: StatisticsPhase.running,
-          evidence: StatisticsEvidence.measured,
-          sourceSequence: 1,
-          elapsedMs: 600,
-          liveRate: liveTokensPerSecond == null
-              ? null
-              : LiveRate(
-                  tokensPerSecond: liveTokensPerSecond,
-                  intervalTokens: (liveTokensPerSecond * 0.6).round(),
-                  intervalMillis: 600,
-                  evidence: StatisticsEvidence.measured,
-                ),
-        ),
-  lastCompleted: tokensPerSecond == null
-      ? null
-      : CompletedStatistics(
-          recordId: 'record-$revision',
-          source: StatisticsSource.nativeApi,
-          unit: ObservationUnit.apiAttempt,
-          outcome: ObservationOutcome.succeeded,
-          completedAt: 1700000000,
-          tokensPerSecond: tokensPerSecond,
-          responseMillis: 1000,
-          usage: const UsageCounters(),
-          usageStatus: UsageReportStatus.reported,
-          evidence: StatisticsEvidence.measured,
-        ),
-  totals: const AgentUsageTotals(),
-  costs: CostSummary.empty,
-  health: const StatisticsHealth(),
-);
-
 Finder _tooltipWithMessage(String message) => find.byWidgetPredicate(
   (widget) => widget is Tooltip && widget.message == message,
   description: 'Tooltip(message: $message)',
@@ -1007,20 +959,24 @@ final class _StatusTransport extends RecordingDemoTransport {
   final compactStarted = Completer<void>();
   Completer<void>? compactGate;
   int compactCalls = 0;
-  StreamController<ProductTopicFrame>? _lspFrames;
+  StreamController<ObservationRawFrame>? _lspFrames;
+  String? _lspOwnerEpoch;
 
   @override
-  TestTopicFrames testProductTopicFrames(
-    ProductTopic topic,
-    TestTopicFrames upstream,
+  TestObservationFrames testObservationFrames(
+    ObservationRequest topic,
+    TestObservationFrames upstream,
   ) {
-    if (topic is! ThreadLspTopic) return upstream;
-    StreamSubscription<ProductTopicFrame>? subscription;
-    late final StreamController<ProductTopicFrame> controller;
-    controller = StreamController<ProductTopicFrame>(
+    if (topic is! ThreadLspRequest) return upstream;
+    StreamSubscription<ObservationRawFrame>? subscription;
+    late final StreamController<ObservationRawFrame> controller;
+    controller = StreamController<ObservationRawFrame>(
       onListen: () {
         subscription = upstream.frames.listen(
-          controller.add,
+          (frame) {
+            _lspOwnerEpoch = frame.stamp?.ownerEpoch;
+            controller.add(frame);
+          },
           onError: controller.addError,
           onDone: controller.close,
         );
@@ -1030,19 +986,16 @@ final class _StatusTransport extends RecordingDemoTransport {
       },
     );
     _lspFrames = controller;
-    return TestTopicFrames.controller(controller);
+    return TestObservationFrames.controller(controller);
   }
 
   void emitThreadLsp(ThreadLspStateSnapshot snapshot) {
     _lspFrames!.add(
-      ProductTopicDataFrame(
-        topic: ThreadLspTopic(threadId: snapshot.threadId),
-        event: ProductTopicEventEnvelope(
-          eventId: 'context-lsp-${snapshot.revision}',
-          sequence: BigInt.from(snapshot.revision),
-          createdAt: DateTime.utc(2026, 11, 3),
-          payload: ThreadLspStateChangedPayload(snapshot),
-        ),
+      observationSnapshot(
+        ThreadLspRequest(snapshot.threadId),
+        snapshot,
+        snapshot.revision,
+        _lspOwnerEpoch!,
       ),
     );
   }

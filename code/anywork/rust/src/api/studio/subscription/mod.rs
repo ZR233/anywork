@@ -1,14 +1,12 @@
-//! Studio 订阅由作用域保留原资源，取消回执等待真实 producer 和 sink 结束。
+//! Studio 订阅由作用域保留原资源，取消回执等待真实 sink 结束。
 
 pub(crate) mod close_failures;
 pub(crate) mod error;
 pub(crate) mod factory;
-pub(crate) mod product_topic;
 pub(crate) mod shutdown;
 pub(crate) mod startup;
 pub(crate) mod task;
 
-pub use product_topic::create_product_topic_subscription;
 pub use shutdown::subscribe_shutdown_progress;
 pub use startup::subscribe_startup_progress;
 
@@ -20,9 +18,7 @@ use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::api::studio::handlers::StartupFrame;
-use crate::api::studio::types::{
-    BridgeError, BridgeProductTopicStreamEnvelope, BridgeShutdownIssue,
-};
+use crate::api::studio::types::{BridgeError, BridgeShutdownIssue};
 use close_failures::CloseFailures;
 use pl_studio_runtime::StudioShutdownProgress;
 use task::OwnedTaskSlot;
@@ -37,27 +33,20 @@ pub struct BridgeEventSubscription {
 pub(crate) struct BridgeSubscriptionInner {
     kind: BridgeSubscriptionKind,
     cancel: CancellationToken,
-    producer_task: Mutex<OwnedTaskSlot>,
     sink_task: Mutex<OwnedTaskSlot>,
     receiver: Mutex<Option<BridgeSubscriptionReceiver>>,
 }
 
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) enum BridgeSubscriptionReceiver {
-    ProductTopic(mpsc::Receiver<BridgeProductTopicStreamEnvelope>),
     Shutdown(tokio::sync::broadcast::Receiver<StudioShutdownProgress>),
     Startup(tokio::sync::watch::Receiver<StartupFrame>),
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum BridgeSubscriptionKind {
-    ProductTopic {
-        topic: crate::api::studio::types::BridgeProductTopic,
-    },
     Shutdown,
-    Startup {
-        attempt: u64,
-    },
+    Startup { attempt: u64 },
 }
 
 impl BridgeSubscriptionInner {
@@ -80,9 +69,6 @@ impl ManagedResource for BridgeSubscriptionInner {
 
     fn request_close(&self) {
         match &self.kind {
-            BridgeSubscriptionKind::ProductTopic { topic } => {
-                tracing::trace!(?topic, "closing product topic")
-            }
             BridgeSubscriptionKind::Startup { attempt } => {
                 tracing::trace!(attempt, "closing startup progress")
             }
@@ -93,26 +79,13 @@ impl ManagedResource for BridgeSubscriptionInner {
 
     async fn close(&self) -> Result<(), BridgeError> {
         self.request_close();
-        let (producer, sink) = tokio::join!(
-            async {
-                self.producer_task
-                    .lock()
-                    .await
-                    .join("subscription producer task failed")
-                    .await
-            },
-            async {
-                self.sink_task
-                    .lock()
-                    .await
-                    .join("subscription sink task failed")
-                    .await
-            },
-        );
+        let sink = self
+            .sink_task
+            .lock()
+            .await
+            .join("subscription sink task failed")
+            .await;
         let mut failures = CloseFailures::default();
-        if let Err(error) = producer {
-            failures.record("producer", error);
-        }
         if let Err(error) = sink {
             failures.record("sink", error);
         }
@@ -254,7 +227,6 @@ mod tests {
                 Ok(BridgeSubscriptionInner {
                     kind: BridgeSubscriptionKind::Shutdown,
                     cancel,
-                    producer_task: Mutex::new(OwnedTaskSlot::default()),
                     sink_task: Mutex::new(OwnedTaskSlot::default()),
                     receiver: Mutex::new(None),
                 })

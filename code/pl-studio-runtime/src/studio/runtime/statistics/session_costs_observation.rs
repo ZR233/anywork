@@ -1,4 +1,4 @@
-//! Pulls one validated SessionCosts cut without changing the legacy topic or query.
+//! Pulls one validated SessionCosts cut from the directory and calls owners.
 
 use pl_observation::{ObservationGate, PullSignal, PullStep, SignalClosed};
 use pl_protocol::SessionId;
@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::StudioRuntime;
 use super::StatisticsService;
-use crate::studio::ProductEventBus;
-use crate::studio::product_event_bus::ThreadMetadataSignal;
+use crate::studio::StudioDirectoryState;
+use crate::studio::directory_state::ThreadMetadataSignal;
 use crate::studio::storage::calls::{SessionCostProgressView, SessionCostSignal};
 use crate::{StudioError, StudioErrorCode, StudioPurposeCostSnapshot, StudioResult};
 
@@ -36,7 +36,7 @@ pub enum SessionCostsFrame {
     Snapshot {
         owner_epoch: String,
         revision: u64,
-        value: SessionCostsSnapshot,
+        value: Box<SessionCostsSnapshot>,
     },
     /// The directory proved a tombstone for this key. There is no deletion revision.
     Deleted {
@@ -73,7 +73,7 @@ struct ReadState {
 }
 
 pub struct TypedSessionCostsObservation {
-    events: ProductEventBus,
+    events: StudioDirectoryState,
     statistics: StatisticsService,
     session_id: SessionId,
     owner_epoch: String,
@@ -90,7 +90,7 @@ impl StudioRuntime {
         session_id: SessionId,
         cancellation: CancellationToken,
     ) -> TypedSessionCostsObservation {
-        let events = self.agent_facility.product_events.clone();
+        let events = self.agent_facility.directory_state.clone();
         let calls = &self.statistics.inner.calls;
         let directory = events.subscribe_session_cost_directory(&session_id);
         let costs = calls.subscribe_session_costs(&session_id);
@@ -240,13 +240,7 @@ impl TypedSessionCostsObservation {
             .read_session_cost_rollup(Some(&directory.session_id))
             .await;
         #[cfg(test)]
-        {
-            let pause = self.statistics.inner.after_cost_sql.lock().unwrap().take();
-            if let Some(barrier) = pause {
-                barrier.wait().await;
-                barrier.wait().await;
-            }
-        }
+        self.statistics.wait_after_session_cost_sql().await;
         let writer_after = progress.progress_cut();
         let directory_after = self
             .events
@@ -310,7 +304,7 @@ impl TypedSessionCostsObservation {
         Ok(SessionCostsFrame::Snapshot {
             owner_epoch: self.owner_epoch.clone(),
             revision,
-            value: SessionCostsSnapshot {
+            value: Box::new(SessionCostsSnapshot {
                 session_id: directory.session_id.clone(),
                 root_agent_id: root.agent_id.clone(),
                 root_thread_id: root.thread_id.clone(),
@@ -319,7 +313,7 @@ impl TypedSessionCostsObservation {
                 global_writer_statistics_gap: writer_before.gap,
                 ledger_revision: material.scope_revision,
                 cost,
-            },
+            }),
         })
     }
 }
@@ -344,7 +338,6 @@ mod tests {
     use super::*;
     use crate::studio::runtime::thread_service::test_support::{configure, options};
     use crate::studio::storage::calls::{CallAgentKey, CallIdentity, native_call_fixture};
-    use crate::studio::store::directory::DirectoryDelta;
     use any_agent::thread::ApiCallEventSink as _;
     use anyhow::Context as _;
 
@@ -365,7 +358,7 @@ mod tests {
         let project = runtime.open_project(&workspace).await?;
         let a = runtime.create_thread(&project.id, "a").await?;
         let b = runtime.create_thread(&project.id, "b").await?;
-        let events = &runtime.agent_facility.product_events;
+        let events = &runtime.agent_facility.directory_state;
         let a_member = events.directory_member(&a.id)?.context("session A")?;
         let b_member = events.directory_member(&b.id)?.context("session B")?;
         let a_id = SessionId::new(a_member.session.session_id.as_str())?;
@@ -469,7 +462,7 @@ mod tests {
         std::fs::create_dir(&workspace)?;
         let project = runtime.open_project(&workspace).await?;
         let root = runtime.create_thread(&project.id, "root").await?;
-        let events = &runtime.agent_facility.product_events;
+        let events = &runtime.agent_facility.directory_state;
         let member = events.directory_member(&root.id)?.context("root member")?;
         let key = SessionId::new(member.session.session_id.as_str())?;
         let baseline =
@@ -575,14 +568,13 @@ mod tests {
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             barrier.wait().await;
-            let mutation = events
-                .commit_directory(DirectoryDelta {
-                    thread_deletions: vec![root.id.clone()],
-                    ..Default::default()
-                })
+            // Retire the actual Thread owner before committing the tombstone.
+            // A raw directory delete leaves the live owner orphaned at shutdown.
+            let mutation = runtime
+                .delete_thread("remove-cost-observation-root".into(), root.id.clone())
                 .await;
             barrier.wait().await;
-            mutation?;
+            mutation?.context("root deletion")?;
             terminal_ready.await?;
             assert_eq!(
                 deleting.next().await.unwrap_err().code,

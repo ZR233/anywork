@@ -1,3 +1,7 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
+import 'support/recovery_observation.dart';
 import 'support/timeline_transport.dart';
 import 'support/conversation_delivery.dart';
 import 'support/sdk_conversation_page_lifecycle.dart';
@@ -8,12 +12,11 @@ import 'dart:io';
 import 'package:anywork_client/src/drafts/data/attachment_drafts_impl.dart';
 import 'package:anywork_client/src/drafts/data/composer_draft_impl.dart';
 
-import 'support/product_topic_owner.dart';
+import 'support/studio_observation_fixture.dart';
 
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:test/test.dart';
 import 'package:anywork_client/accounts_ports.dart';
@@ -28,6 +31,8 @@ import 'package:anywork_client/drafts_ports.dart';
 /// route freezing, attachment ownership and operation observation are production.
 final class _DraftTransport extends AccountsTestTransport
     with DirectoryFeedFixture, MemorySessionDraftFixture {
+  final recovery = RecoveryObservationFixture();
+
   _DraftTransport() {
     seedThread(_row());
     addTearDown(() => frames.close());
@@ -51,10 +56,10 @@ final class _DraftTransport extends AccountsTestTransport
   Completer<StudioProject>? openRemoteProjectReply;
   Completer<void>? activateProjectEntered;
   Completer<void>? activateProjectGate;
-  final Map<ProductTopic, StreamController<ProductTopicFrame>>
-  _topicControllers = {};
+  final Map<String, StreamController<ObservationRawFrame>> _topicControllers =
+      {};
   final Completer<void> projectDirectoryTopicListening = Completer<void>();
-  int _topicEventSequence = 0;
+
   final Completer<
     ({
       StudioPromptInput input,
@@ -200,56 +205,35 @@ final class _DraftTransport extends AccountsTestTransport
   }
 
   @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
+  Future<ObservationSource> open(
+    ObservationRequest request, {
     required ClientResourceId resourceId,
   }) async {
-    final controller = StreamController<ProductTopicFrame>(
+    // The observation source closes this controller.
+    // ignore: close_sinks
+    final controller = StreamController<ObservationRawFrame>(
       sync: true,
       onListen: () {
-        if (topic is ProjectDirectoryTopic &&
+        if (request is ProjectDirectoryRequest &&
             !projectDirectoryTopicListening.isCompleted) {
           projectDirectoryTopicListening.complete();
         }
       },
     );
-    final ownerScope = lifecycleScope.child('topic-owner');
-    addTearDown(() async {
-      // A late source may never acquire a stream listener. Its controller's
-      // done Future is not the resource ACK; join the actual owner instead.
-      final report = await ownerScope.close(
-        budget: ClientCloseBudget(const Duration(seconds: 30)),
-      );
-      expect(report.complete, isTrue);
-    });
-    _topicControllers[topic] = controller;
-    return openTestProductTopic(ownerScope, resourceId, controller);
+    _topicControllers[request.exportId] = controller;
+    return TestObservationSource(resourceId, controller);
   }
 
   void emitProjectDirectory(ProjectDirectoryState directory) {
-    if (!_topicControllers.containsKey(const ProjectDirectoryTopic())) {
-      throw StateError('Project directory topic is not subscribed');
-    }
-    _topicControllers[const ProjectDirectoryTopic()]!.add(
-      ProductTopicDataFrame(
-        topic: const ProjectDirectoryTopic(),
-        event: ProductTopicEventEnvelope(
-          eventId: 'project-directory-${++_topicEventSequence}',
-          sequence: BigInt.from(_topicEventSequence),
-          createdAt: DateTime.utc(2026),
-          payload: ProjectDirectoryChangedPayload(directory),
-        ),
-      ),
-    );
+    // ignore: close_sinks
+    final sink = _topicControllers[ProjectDirectoryRequest.id]!;
+    sink.add(observationSnapshot(const ProjectDirectoryRequest(), directory));
   }
 
   @override
-  Future<RecoveryStateSnapshot> retryRecovery() async {
+  Future<void> retryRecovery() async {
     recoveryRetryCalls += 1;
-    return RecoveryStateSnapshot(
-      revision: recoveryRetryCalls + 1,
-      values: const [],
-    );
+    recovery.publishRetry();
   }
 
   @override
@@ -536,6 +520,11 @@ Future<AnyworkClient> _client(
   final client = AnyworkClient(
     transport: transport,
     scope: transport.lifecycleScope.child('client'),
+    observations: composeTestStudioObservations(
+      transport,
+      transport.lifecycleScope.child('observations'),
+      recovery: transport.recovery,
+    ),
     clientId: id,
     settingsWrites: coordinator,
     mutationBoard: board,
@@ -2343,7 +2332,7 @@ void main() {
       path: '/documents/anywork',
       kind: WorkspaceKind.standalone,
     );
-    client.channels.acquireTopic(const ProjectDirectoryTopic());
+    client.channels.observeProjectDirectory();
     await transport.projectDirectoryTopicListening.future;
 
     final preparing = client.directoryCommands.beginStandaloneThread();
@@ -2941,7 +2930,8 @@ void main() {
       ..seedThread(_row('child-thread', 'thread'));
     final session = client.conversations.session('thread');
     await session.deliverWorkspace(_workspace());
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 1,
         values: [
@@ -3020,7 +3010,8 @@ void main() {
 
     await client.directoryCommands.retryRecovery();
     expect(transport.recoveryRetryCalls, 1);
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 3,
         values: [
@@ -3110,7 +3101,8 @@ void main() {
           sources: [const AttachmentSource.localFile('/retry.bin')],
         );
         final attachedId = transport.storedDraft!.attachments.single.id;
-        client.recovery.apply(
+        await transport.recovery.publish(
+          client,
           RecoveryStateSnapshot(
             revision: 1,
             values: [
@@ -3152,7 +3144,10 @@ void main() {
           attachedId,
         );
 
-        client.recovery.apply(RecoveryStateSnapshot(revision: 2, values: []));
+        await transport.recovery.publish(
+          client,
+          RecoveryStateSnapshot(revision: 2, values: []),
+        );
         final retry = owner.retrySubmission(_project.id, failedInputId);
         final request = await transport.startEntered.future;
         expect(transport.startCalls, 1);
@@ -3192,7 +3187,8 @@ void main() {
       ..seedThread(_row('affected-thread'));
     final session = client.conversations.session('thread');
     await session.deliverWorkspace(_workspace());
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 1,
         values: [
@@ -3270,7 +3266,8 @@ void main() {
     );
     await client.drafts.startDraft.discard();
 
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 3,
         values: [
@@ -3352,7 +3349,8 @@ void main() {
     final client = await _client(transport);
     transport.seedThread(_row());
     await client.conversations.session('thread').deliverWorkspace(_workspace());
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 1,
         values: [
@@ -3385,7 +3383,8 @@ void main() {
       ),
     );
 
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 2,
         values: [
@@ -3417,7 +3416,8 @@ void main() {
         ),
       ),
     );
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 3,
         values: [
@@ -3634,7 +3634,8 @@ void main() {
     await client.conversations
         .session('thread')
         .deliverWorkspace(_workspace(storage: storage));
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 1,
         values: [

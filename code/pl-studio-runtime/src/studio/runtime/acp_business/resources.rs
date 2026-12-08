@@ -395,7 +395,7 @@ impl AcpResources {
     /// protocol driver and content observer never await directory publication.
     pub(super) async fn start_title_projection(
         self: &Arc<Self>,
-        events: crate::studio::ProductEventBus,
+        events: crate::studio::StudioDirectoryState,
         thread_id: String,
         reference: AcpSessionReference,
         mut changes: watch::Receiver<Option<SessionTitleUpdate>>,
@@ -938,13 +938,16 @@ impl AcpResources {
 
     pub(crate) async fn settle_association(
         &self,
-        events: &crate::studio::ProductEventBus,
+        events: &crate::studio::StudioDirectoryState,
     ) -> Result<()> {
         let _gate = self.association_gate.lock().await;
         self.publish_association(events).await
     }
 
-    async fn publish_association(&self, events: &crate::studio::ProductEventBus) -> Result<()> {
+    async fn publish_association(
+        &self,
+        events: &crate::studio::StudioDirectoryState,
+    ) -> Result<()> {
         let association = self.owned.lock().await.association.clone();
         if let Some(Association {
             mut session,

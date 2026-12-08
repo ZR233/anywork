@@ -13,7 +13,7 @@ final _sessionCostsDemandProvider = Provider.autoDispose
       final client = ref.watch(anyworkClientProvider);
       useClientResource(
         ref,
-        () => client.channels.acquireSessionCosts(sessionId),
+        () => client.channels.observeSessionCosts(sessionId),
         owner: 'costs:$sessionId',
       );
       // Acquiring the topic installs its mirror before the first read.

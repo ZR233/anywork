@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:developer' show log;
 
+import '../contracts/stamps.dart';
 import '../lifecycle/client_close_budget.dart';
 import '../lifecycle/client_resource.dart';
 import '../lifecycle/client_scope.dart';
@@ -18,47 +19,56 @@ import 'observation_transport.dart';
 /// Typed observation of owner-backed product data.
 ///
 /// The client exposes data-type generics only. It never exposes a channel, a
-/// descriptor, a per-type factory or a native handle: [T] selects the generated
+/// descriptor, a per-type factory or a native handle: [T] selects an explicit
 /// binding, and the binding validates the key and builds the single typed
 /// request handed to the transport.
 final class ObservationClient {
   /// Creates one client instance with its own shared registry.
   ///
-  /// [bindings] is the generated immutable `Type` → binding table of this SDK
-  /// build. Duplicate bindings for one nominal type are rejected by the
-  /// generator; the client performs no duplicate detection of its own.
+  /// The explicit [bindings] are checked and frozen before the scope is created.
   ObservationClient({
-    required Map<Type, ObservationBinding<Object>> bindings,
+    required Iterable<ObservationBinding<Object>> bindings,
     required ObservationTransport transport,
     required ClientScope scope,
     String owner = 'observation',
     int frameCapacity = 32,
     ReconnectBackoff backoff = const ReconnectBackoff(),
-  }) : _bindings = bindings,
-       _frameCapacity = frameCapacity,
+  }) : _bindings = _indexBindings(bindings),
+       _frameCapacity = _positiveCapacity(frameCapacity),
        _registry = ObservationRegistry(
          scope: scope,
          transport: transport,
          owner: owner,
          backoff: backoff,
-       ) {
-    if (frameCapacity <= 0) {
-      throw ArgumentError.value(
-        frameCapacity,
-        'frameCapacity',
-        'must be positive',
-      );
-    }
-    // The registry identifies a shared observation by its export id, so two
-    // bindings of one table may never declare the same id.
-    final exportIds = <String>{};
-    for (final binding in bindings.values) {
-      if (!exportIds.add(binding.exportId)) {
-        throw StateError(
-          'Duplicate observation export id: ${binding.exportId}',
+       );
+
+  static Map<Type, ObservationBinding<Object>> _indexBindings(
+    Iterable<ObservationBinding<Object>> bindings,
+  ) {
+    final types = <Type, ObservationBinding<Object>>{};
+    final ids = <String, ObservationBinding<Object>>{};
+    for (final binding in bindings) {
+      final type = binding.valueType;
+      final id = binding.exportId;
+      if (types[type] case final previous?) {
+        throw ArgumentError(
+          'Duplicate observation Type: $previous and $binding',
         );
       }
+      if (ids[id] case final previous?) {
+        throw ArgumentError(
+          'Duplicate observation export id: $previous and $binding',
+        );
+      }
+      types[type] = binding;
+      ids[id] = binding;
     }
+    return Map.unmodifiable(types);
+  }
+
+  static int _positiveCapacity(int capacity) {
+    if (capacity <= 0) throw ArgumentError.value(capacity, 'frameCapacity');
+    return capacity;
   }
 
   final Map<Type, ObservationBinding<Object>> _bindings;
@@ -86,10 +96,7 @@ final class ObservationClient {
       );
     }
     final normalized = _normalizeKey<T>(binding, key);
-    return ObservationLease<T>._(
-      _registry.acquireState(binding, normalized),
-      binding.exportId,
-    );
+    return ObservationLease<T>._(_registry.acquireState(binding, normalized));
   }
 
   /// Streams the values of a latest or broadcast export.
@@ -106,24 +113,62 @@ final class ObservationClient {
       );
     }
     final normalized = _normalizeKey<T>(binding, key);
-    return _ValueStream<T>(
+    return _ObservationStream<T>(
       registry: _registry,
       binding: binding,
       key: normalized,
       capacity: _frameCapacity,
+      project: _valueFrame<T>,
     );
   }
 
   /// Streams the typed frames of an export, including its version contract.
-  Stream<ObservationFrame<T>> frames<T extends Object>([Object? key]) {
+  Stream<ObservationFrame<T>> frames<T extends Object>([Object? key]) =>
+      _frames<T>(_bindingFor(T), key);
+
+  /// Continues a patch observation from a baseline obtained by its consumer.
+  ///
+  /// The cursor must match the open source at registration; otherwise the
+  /// stream follows normal snapshot/resync admission. No other observer or
+  /// source is restarted by this subscription.
+  Stream<ObservationFrame<T>> framesFrom<T extends Object>(
+    ResourceStamp baseline, [
+    Object? key,
+  ]) {
     final binding = _bindingFor(T);
-    final normalized = _normalizeKey<T>(binding, key);
-    return _FrameStream<T>(
-      registry: _registry,
-      binding: binding,
-      key: normalized,
-      capacity: _frameCapacity,
-    );
+    if (binding.delivery != ObservationDelivery.patch) {
+      throw ObservationDeliveryRejected(
+        exportId: binding.exportId,
+        delivery: binding.delivery,
+        entryPoint: 'framesFrom',
+      );
+    }
+    return _frames<T>(binding, key, resumeFrom: baseline);
+  }
+
+  Stream<ObservationFrame<T>> _frames<T extends Object>(
+    ObservationBinding<Object> binding,
+    Object? key, {
+    ResourceStamp? resumeFrom,
+  }) => _ObservationStream<ObservationFrame<T>>(
+    registry: _registry,
+    binding: binding,
+    key: _normalizeKey<T>(binding, key),
+    capacity: _frameCapacity,
+    project: _typedFrame<T>,
+    resumeFrom: resumeFrom,
+  );
+
+  /// Number of live demands for this exact export and scope.
+  int demandCount<T extends Object>([Object? key]) {
+    final binding = _bindingFor(T);
+    return _registry.demandCount(binding, _normalizeKey<T>(binding, key));
+  }
+
+  /// Restarts a demanded non-deleted source after joining its old handle.
+  void retry<T extends Object>([Object? key]) {
+    final binding = _bindingFor(T);
+    _registry.retry(binding, _normalizeKey<T>(binding, key));
   }
 
   /// Seals every observation of this client and reports unsettled cleanup.
@@ -151,7 +196,7 @@ final class ObservationClient {
       return binding.normalizeKey(key);
     } on ObservationKeyRejected {
       rethrow;
-    } catch (error) {
+    } on ArgumentError catch (error) {
       throw ObservationKeyRejected(
         exportId: binding.exportId,
         valueType: T,
@@ -166,18 +211,17 @@ final class ObservationClient {
 /// The lease exposes the shared mirror, not a private copy; releasing it
 /// withdraws only this demand.
 final class ObservationLease<T extends Object> implements ClientLease {
-  ObservationLease._(this._demand, this._exportId);
+  ObservationLease._(this._demand);
 
   final ObservationStateDemand _demand;
-  final String _exportId;
+  void Function()? _onRelease;
 
   /// The state of the same synchronous registration transaction.
-  ObservationState<T> get current =>
-      _typedState<T>(_demand.state.value, _exportId);
+  ObservationState<T> get current => _typedState<T>(_demand.state.value);
 
-  /// The shared latest mirror of this observation.
+  /// A revocable view of the shared mirror, scoped to this lease.
   ValueObservation<ObservationState<T>> get state =>
-      _TypedState<T>(_demand.state, _exportId);
+      _TypedState<T>(_demand.state);
 
   @override
   List<ClientResourceId> get retirementResourceIds =>
@@ -189,25 +233,38 @@ final class ObservationLease<T extends Object> implements ClientLease {
   /// the returned future joins the real close acknowledgement and never
   /// assumes that closing has already completed.
   @override
-  Future<void> release() => _demand.release();
+  Future<void> release() {
+    final release = _demand.release();
+    final detached = _onRelease;
+    _onRelease = null;
+    detached?.call();
+    return release;
+  }
+}
+
+/// Attaches an SDK read-model projection to the lifetime of its demand.
+void onObservationRelease(
+  ObservationLease<Object> lease,
+  void Function() detach,
+) {
+  lease._onRelease = detach;
 }
 
 final class _TypedState<T extends Object>
     implements ValueObservation<ObservationState<T>> {
-  _TypedState(this._source, this._exportId);
+  _TypedState(this._source);
 
   final ValueObservation<ObservationState<Object>> _source;
-  final String _exportId;
 
   @override
-  ObservationState<T> get value => _typedState<T>(_source.value, _exportId);
+  ObservationState<T> get value => _typedState<T>(_source.value);
 
   @override
   Observation watch(
     void Function(ObservationState<T>) listener, {
     bool fireImmediately = false,
   }) => _source.watch(
-    (state) => listener(_typedState<T>(state, _exportId)),
+    (state) => listener(_typedState<T>(state)),
     fireImmediately: fireImmediately,
   );
 
@@ -216,10 +273,10 @@ final class _TypedState<T extends Object>
     void Function(ObservationState<T>) listener,
   ) {
     final watch = _source.watchLatest(
-      (state) => listener(_typedState<T>(state, _exportId)),
+      (state) => listener(_typedState<T>(state)),
     );
     return LatestWatch<ObservationState<T>>(
-      value: _typedState<T>(watch.value, _exportId),
+      value: _typedState<T>(watch.value),
       observation: watch.observation,
     );
   }
@@ -228,267 +285,112 @@ final class _TypedState<T extends Object>
   Future<ObservationState<T>> waitFor(
     bool Function(ObservationState<T>) predicate,
   ) => _source
-      .waitFor((state) => predicate(_typedState<T>(state, _exportId)))
-      .then((state) => _typedState<T>(state, _exportId));
+      .waitFor((state) => predicate(_typedState<T>(state)))
+      .then((state) => _typedState<T>(state));
 }
 
-/// One demand's release, guarded so that every ending path releases once.
-final class _DemandRelease {
-  _DemandRelease(this._slot, this._demand);
+/// One bounded subscription path, independent of its public projection.
+final class _ObservationStream<S extends Object> extends Stream<S> {
+  const _ObservationStream({
+    required this.registry,
+    required this.binding,
+    required this.key,
+    required this.capacity,
+    required this.project,
+    this.resumeFrom,
+  });
 
-  final ObservationFrameSlot<Object> _slot;
-  final ObservationFrameDemand _demand;
-  Future<void>? _releasing;
-
-  /// Releases this demand exactly once, whatever ends the subscription.
-  ///
-  /// The returned future completes with the real cleanup failure of this
-  /// release and is never swallowed here.
-  Future<void> releaseOnce() {
-    final pending = _releasing;
-    if (pending != null) return pending;
-    final future = _release();
-    _releasing = future;
-    return future;
-  }
-
-  Future<void> _release() async {
-    _slot.cancel();
-    await _demand.release();
-  }
-}
-
-/// Records an automatic release failure without creating an unhandled error.
-///
-/// The owning scope keeps the original handle and failure for `retryCleanup`.
-Future<void> _recordReleaseFailure(Future<void> release) => release.then<void>(
-  (_) {},
-  onError: (Object error, StackTrace stack) {
-    log('observation_stream_release_failed error=$error', stackTrace: stack);
-  },
-);
-
-final class _FrameStream<T extends Object> extends Stream<ObservationFrame<T>> {
-  _FrameStream({
-    required ObservationRegistry registry,
-    required ObservationBinding<Object> binding,
-    required Object? key,
-    required int capacity,
-  }) : _registry = registry,
-       _binding = binding,
-       _key = key,
-       _capacity = capacity;
-
-  final ObservationRegistry _registry;
-  final ObservationBinding<Object> _binding;
-  final Object? _key;
-  final int _capacity;
+  final ObservationRegistry registry;
+  final ObservationBinding<Object> binding;
+  final Object? key;
+  final int capacity;
+  final ResourceStamp? resumeFrom;
+  final S? Function(ObservationFrame<Object>) project;
 
   @override
-  StreamSubscription<ObservationFrame<T>> listen(
-    void Function(ObservationFrame<T>)? onData, {
+  StreamSubscription<S> listen(
+    void Function(S)? onData, {
     Function? onError,
     void Function()? onDone,
     bool? cancelOnError,
   }) {
-    // The demand is registered synchronously, before any native read.
-    final demand = _registry.acquireFrames(_binding, _key, capacity: _capacity);
+    final demand = registry.acquireFrames(
+      binding,
+      key,
+      capacity: capacity,
+      resumeFrom: resumeFrom,
+    );
     final slot = demand.slot;
-    final release = _DemandRelease(slot, demand);
-    final controller = StreamController<ObservationFrame<T>>(sync: true);
+    final controller = StreamController<S>(sync: true);
+    Future<void>? retirement;
 
-    void finish() {
-      unawaited(controller.close());
-      unawaited(_recordReleaseFailure(release.releaseOnce()));
-    }
+    Future<void> release() => retirement ??= demand.release();
 
-    // A cancelled inner subscription, including the cancellation that
-    // `cancelOnError` performs, releases this demand exactly once.
-    // A cancelled inner subscription, including the cancellation that
-    // `cancelOnError` performs, releases this demand exactly once. The
-    // controller never waits for that release, so a cleanup failure cannot
-    // leave an automatic cancellation pending or unhandled; an explicit
-    // `cancel()` propagates the real result through its own future.
     controller.onCancel = () {
-      unawaited(_recordReleaseFailure(release.releaseOnce()));
-      return Future<void>.value();
+      // Implicit cancel must not leave an unhandled close failure. The scope
+      // retains the failed identity; explicit cancel joins the same Future.
+      unawaited(
+        release().then<void>(
+          (_) {},
+          onError: (Object error, StackTrace stack) {
+            log(
+              'observation_stream_release_failed error=$error',
+              stackTrace: stack,
+            );
+          },
+        ),
+      );
     };
 
-    slot.attach(
-      onFrame: (frame) {
-        try {
-          controller.add(_typedFrame<T>(frame, _binding.exportId));
-        } catch (error, stack) {
-          controller.addError(error, stack);
-          finish();
-          return;
-        }
-        if (frame is ObservationDeletedFrame<Object> ||
-            (frame is ObservationClosedFrame<Object> &&
-                frame.origin == ObservationCloseOrigin.local)) {
-          finish();
-        }
-      },
-      onError: (error, stack) {
-        controller.addError(error, stack);
-        // `cancelOnError` ends the subscription at this error.
-        if (cancelOnError ?? false) {
-          unawaited(_recordReleaseFailure(release.releaseOnce()));
-        }
-      },
-    );
-
-    late final StreamSubscription<ObservationFrame<T>> inner;
-    inner = controller.stream.listen(
+    final inner = controller.stream.listen(
       onData,
       onError: onError,
       onDone: onDone,
       cancelOnError: cancelOnError,
     );
-
-    return _SlotSubscription<ObservationFrame<T>>(
-      inner: inner,
-      slot: slot,
-      onCancel: () {
-        // The inner cancellation only stops delivery; its own future never
-        // decides this result and is handled here so it cannot surface as an
-        // unhandled error.
-        unawaited(
-          inner.cancel().then<void>(
-            (_) {},
-            onError: (Object _, StackTrace _) {},
-          ),
-        );
-        // An explicit cancel reports the real cleanup failure of this release.
-        return release.releaseOnce();
-      },
-    );
-  }
-}
-
-final class _ValueStream<T extends Object> extends Stream<T> {
-  _ValueStream({
-    required ObservationRegistry registry,
-    required ObservationBinding<Object> binding,
-    required Object? key,
-    required int capacity,
-  }) : _registry = registry,
-       _binding = binding,
-       _key = key,
-       _capacity = capacity;
-
-  final ObservationRegistry _registry;
-  final ObservationBinding<Object> _binding;
-  final Object? _key;
-  final int _capacity;
-
-  @override
-  StreamSubscription<T> listen(
-    void Function(T)? onData, {
-    Function? onError,
-    void Function()? onDone,
-    bool? cancelOnError,
-  }) {
-    final demand = _registry.acquireFrames(_binding, _key, capacity: _capacity);
-    final slot = demand.slot;
-    final release = _DemandRelease(slot, demand);
-    final controller = StreamController<T>(sync: true);
-
-    void finish() {
-      unawaited(controller.close());
-      unawaited(_recordReleaseFailure(release.releaseOnce()));
-    }
-
-    // A cancelled inner subscription, including the cancellation that
-    // `cancelOnError` performs, releases this demand exactly once. The
-    // controller never waits for that release, so a cleanup failure cannot
-    // leave an automatic cancellation pending or unhandled; an explicit
-    // `cancel()` propagates the real result through its own future.
-    controller.onCancel = () {
-      unawaited(_recordReleaseFailure(release.releaseOnce()));
-      return Future<void>.value();
-    };
-
-    slot.attach(
-      onFrame: (frame) {
-        try {
-          switch (frame) {
-            case ObservationSnapshotFrame<Object>(:final value):
-              controller.add(_typedValue<T>(value, _binding.exportId));
-              break;
-            case ObservationEventFrame<Object>(:final value):
-              controller.add(_typedValue<T>(value, _binding.exportId));
-              break;
-            case ObservationLaggedFrame<Object>(:final missed, :final origin):
-              controller.addError(
-                ObservationLagged(missed: missed, origin: origin),
-              );
-              if (cancelOnError ?? false) {
-                unawaited(_recordReleaseFailure(release.releaseOnce()));
-              }
-              break;
-            case ObservationResyncRequiredFrame<Object>():
-              controller.addError(const ObservationResyncRequired());
-              break;
-            case ObservationDeletedFrame<Object>(:final stamp):
-              controller.addError(ObservationDeleted(stamp: stamp));
-              finish();
-              break;
-            case ObservationClosedFrame<Object>(:final origin):
-              // A source that ends while demand persists reconnects; only an
-              // explicit local close ends this value stream.
-              if (origin == ObservationCloseOrigin.local) finish();
-              break;
-            case ObservationPatchFrame<Object>():
-              controller.addError(
-                ObservationProtocolMismatch(
-                  exportId: _binding.exportId,
-                  reason: 'a patch frame on a value stream',
-                ),
-              );
-              finish();
-              break;
+    scheduleMicrotask(() {
+      slot.attach(
+        onFrame: (frame) {
+          final S? value;
+          try {
+            value = project(frame);
+          } catch (error, stack) {
+            controller.addError(error, stack);
+            return;
           }
-        } catch (error, stack) {
-          controller.addError(error, stack);
-          finish();
-        }
-      },
-      onError: (error, stack) {
-        controller.addError(error, stack);
-        if (cancelOnError ?? false) {
-          unawaited(_recordReleaseFailure(release.releaseOnce()));
-        }
-      },
-    );
-
-    late final StreamSubscription<T> inner;
-    inner = controller.stream.listen(
-      onData,
-      onError: onError,
-      onDone: onDone,
-      cancelOnError: cancelOnError,
-    );
-
-    return _SlotSubscription<T>(
+          if (value != null) controller.add(value);
+        },
+        onError: controller.addError,
+        onDone: () => unawaited(controller.close()),
+      );
+    });
+    return _SlotSubscription(
       inner: inner,
       slot: slot,
       onCancel: () {
-        // The inner cancellation only stops delivery; its own future never
-        // decides this result and is handled here so it cannot surface as an
-        // unhandled error.
-        unawaited(
-          inner.cancel().then<void>(
-            (_) {},
-            onError: (Object _, StackTrace _) {},
-          ),
-        );
-        // An explicit cancel reports the real cleanup failure of this release.
-        return release.releaseOnce();
+        unawaited(inner.cancel());
+        return release();
       },
     );
   }
 }
+
+T? _valueFrame<T extends Object>(ObservationFrame<Object> frame) =>
+    switch (frame) {
+      ObservationSnapshotFrame<Object>(:final value) ||
+      ObservationEventFrame<Object>(:final value) => value as T,
+      ObservationLaggedFrame<Object>(:final missed, :final origin) =>
+        throw ObservationLagged(missed: missed, origin: origin),
+      ObservationResyncRequiredFrame<Object>() =>
+        throw const ObservationResyncRequired(),
+      ObservationDeletedFrame<Object>(:final stamp) => throw ObservationDeleted(
+        stamp: stamp,
+      ),
+      ObservationClosedFrame<Object>() => null,
+      ObservationPatchFrame<Object>() => throw StateError(
+        'Patch on value stream',
+      ),
+    };
 
 /// A subscription whose pause state drives the bounded slot.
 ///
@@ -565,51 +467,28 @@ final class _SlotSubscription<S> implements StreamSubscription<S> {
 
 ObservationState<T> _typedState<T extends Object>(
   ObservationState<Object> state,
-  String exportId,
-) {
-  final value = state.value;
-  if (value != null && value is! T) {
-    throw ObservationProtocolMismatch(
-      exportId: exportId,
-      reason: 'a state value of ${value.runtimeType}',
-    );
-  }
-  return ObservationState<T>(
-    phase: state.phase,
-    value: value as T?,
-    stamp: state.stamp,
-    error: state.error,
-  );
-}
-
-T _typedValue<T extends Object>(Object value, String exportId) {
-  if (value is! T) {
-    throw ObservationProtocolMismatch(
-      exportId: exportId,
-      reason: 'a frame value of ${value.runtimeType}',
-    );
-  }
-  return value;
-}
+) => ObservationState<T>(
+  phase: state.phase,
+  value: state.value as T?,
+  stamp: state.stamp,
+  terminalStamp: state.terminalStamp,
+  error: state.error,
+);
 
 ObservationFrame<T> _typedFrame<T extends Object>(
   ObservationFrame<Object> frame,
-  String exportId,
 ) {
   return switch (frame) {
     ObservationSnapshotFrame<Object>(:final stamp, :final value) =>
-      ObservationSnapshotFrame<T>(
-        stamp: stamp,
-        value: _typedValue<T>(value, exportId),
-      ),
+      ObservationSnapshotFrame<T>(stamp: stamp, value: value as T),
     ObservationEventFrame<Object>(:final value) => ObservationEventFrame<T>(
-      _typedValue<T>(value, exportId),
+      value as T,
     ),
     ObservationPatchFrame<Object>(:final expected, :final next, :final value) =>
       ObservationPatchFrame<T>(
         expected: expected,
         next: next,
-        value: _typedValue<T>(value, exportId),
+        value: value as T,
       ),
     ObservationLaggedFrame<Object>(:final missed, :final origin) =>
       ObservationLaggedFrame<T>(missed: missed, origin: origin),

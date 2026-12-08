@@ -195,13 +195,8 @@ void main() {
         'initial rows',
       );
       final channels = graph.client.channels;
-      const costTopic = 'sessionCosts:session-A';
-      expect(
-        channels.activeTopicRefCountViews().keys.where(
-          (key) => key.startsWith('sessionCosts:'),
-        ),
-        isEmpty,
-      );
+      final observations = graph.client.observations;
+      expect(observations.demandCount<SessionCostsStateView>('session-A'), 0);
       expect(transport.openedMetadataThreadIds.length, lessThan(20));
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       addTearDown(mouse.removePointer);
@@ -209,10 +204,10 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await pumpClientUntil(
         tester,
-        () => channels.activeTopicRefCountViews()[costTopic] == 1,
+        () => observations.demandCount<SessionCostsStateView>('session-A') == 1,
         'hover mounts exactly one cost demand',
       );
-      final sharedCosts = channels.acquireSessionCosts('session-A');
+      final sharedCosts = channels.observeSessionCosts('session-A');
       addTearDown(
         () => pumpClientFuture(
           tester,
@@ -220,12 +215,12 @@ void main() {
           'release shared cost demand on failure',
         ),
       );
-      expect(channels.activeTopicRefCountViews()[costTopic], 2);
+      expect(observations.demandCount<SessionCostsStateView>('session-A'), 2);
       await mouse.moveTo(const Offset(700, 500));
       await tester.pumpAndSettle();
       await pumpClientUntil(
         tester,
-        () => channels.activeTopicRefCountViews()[costTopic] == 1,
+        () => observations.demandCount<SessionCostsStateView>('session-A') == 1,
         'hover closes while the other consumer retains the topic',
       );
       await pumpClientFuture(
@@ -233,7 +228,7 @@ void main() {
         sharedCosts.release(),
         'release shared cost demand',
       );
-      expect(channels.activeTopicRefCountViews(), isNot(contains(costTopic)));
+      expect(observations.demandCount<SessionCostsStateView>('session-A'), 0);
       final search = find.byKey(const ValueKey('sidebar-search'));
       final openedBefore = transport.openedDirectoryQueries.length;
       await tester.enterText(search, 'Row');
@@ -579,18 +574,15 @@ void main() {
         workspacePath: '/${List.filled(48, '长工作目录').join('/')}',
       );
       final phases = <String, List<ClientResourcePhase>>{};
-      final topicResourceIds = <ClientResourceId>{};
+      String? sourceOwner;
       final transport = _Transport(
         lifecycleRoot: ClientScope(
           owner: 'hover-test',
           resourceTrace: (id, _, owner, ownership, phase) {
             phases.putIfAbsent(owner, () => []).add(phase);
-            if (owner == 'topic:sessionCosts:${row.sessionId}') {
-              topicResourceIds.add(id);
-            }
             if (ownership == ClientOwnership.owned &&
-                topicResourceIds.contains(id)) {
-              phases.putIfAbsent('owned cost source', () => []).add(phase);
+                owner.contains('studio.session_costs.v1')) {
+              sourceOwner = owner;
             }
           },
         ),
@@ -676,15 +668,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
       final sessionId = row.sessionId;
-      final costOwners = [
-        'costs:$sessionId',
-        'topic:sessionCosts:$sessionId',
-        'owned cost source',
-      ];
+      final costOwners = ['costs:$sessionId', sourceOwner!];
       expect(graph.client.selection.state.selectedThreadId, isNull);
       expect(
-        graph.client.channels
-            .activeTopicRefCountViews()['sessionCosts:session-A'],
+        graph.client.observations.demandCount<SessionCostsStateView>(sessionId),
         1,
       );
       publish(20, '1.235');
@@ -701,7 +688,6 @@ void main() {
           ClientResourcePhase.acquired,
         ]);
       }
-      expect(topicResourceIds, hasLength(1));
       final tooltipScroll = find.ancestor(
         of: find.text(r'$101.24'),
         matching: find.byType(Scrollable),
@@ -728,9 +714,10 @@ void main() {
       await pumpClientUntil(
         tester,
         () =>
-            !graph.client.channels.activeTopicRefCountViews().containsKey(
-              'sessionCosts:session-A',
-            ) &&
+            graph.client.observations.demandCount<SessionCostsStateView>(
+                  sessionId,
+                ) ==
+                0 &&
             costOwners.every(
               (owner) =>
                   phases[owner]?.last == ClientResourcePhase.releaseCompleted,

@@ -1,7 +1,9 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:anywork_client/studio_client.dart';
 
 import '../support/recording_demo_transport.dart';
 import '../support/test_app_lifecycle.dart';
@@ -14,13 +16,12 @@ void main() {
       final transport = _ScriptedTransport();
       final demand = transport.lifecycleRoot
           .child('sdk')
-          .open<ProductTopicObservation>(
+          .open<ObservationSource>(
             'product-demand',
-            (operation) => transport.openProductTopic(
-              const BotsTopic(),
+            (operation) => transport.open(
+              const BotsRequest(),
               resourceId: operation.resourceId,
             ),
-            ownership: ClientOwnership.proxy,
           );
       await demand.ready;
       expect(transport.controller.hasListener, isFalse);
@@ -116,12 +117,12 @@ void main() {
 }
 
 final class _ScriptedTransport extends TestDemoStudioTransport {
-  final controller = StreamController<ProductTopicFrame>();
+  final controller = StreamController<ObservationRawFrame>();
   @override
-  TestTopicFrames testProductTopicFrames(
-    ProductTopic topic,
-    TestTopicFrames upstream,
-  ) => TestTopicFrames.controller(controller);
+  TestObservationFrames testObservationFrames(
+    ObservationRequest topic,
+    TestObservationFrames upstream,
+  ) => TestObservationFrames.controller(controller);
 }
 
 final class _Resource implements ClientResource {

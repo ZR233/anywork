@@ -1,8 +1,8 @@
+import 'package:anywork/src/presentation/providers/typed_observation.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_status_bar_connector.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_external_history_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_status_bar_view_model.dart';
-import 'package:anywork/src/presentation/providers/agent_statistics_providers.dart';
 import 'package:anywork/src/shared/context_technical_summary.dart';
 import 'package:anywork/src/shared/studio_context_usage_ring.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -302,7 +302,7 @@ void main() {
         (_, _) => changes[3]++,
       ),
       container.listen(
-        agentTokenSpeedProvider('thread'),
+        observe<TokenSpeedSnapshot>(agent).select((state) => state.value),
         (_, _) => changes[4]++,
       ),
     ];
@@ -416,10 +416,26 @@ void main() {
         evidence: StatisticsEvidence.estimated,
       ),
     );
+    h.tokenSpeed.emit(
+      agent,
+      const TokenSpeedSnapshot(
+        tokensPerSecond: 40,
+        source: TokenSpeedSource.lastCompleted,
+        evidence: StatisticsEvidence.estimated,
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.text('≈ 40 词元/秒'), findsOneWidget);
     expectChanges([0, 0, 1, 0, 1]);
     // An equal rate at a newer revision does not rebuild the readout.
+    h.tokenSpeed.emit(
+      agent,
+      const TokenSpeedSnapshot(
+        tokensPerSecond: 40,
+        source: TokenSpeedSource.lastCompleted,
+        evidence: StatisticsEvidence.estimated,
+      ),
+    );
     feed.emitSnapshot(
       _agentSnapshot(
         agent,
@@ -492,6 +508,14 @@ void main() {
           tokensPerSecond: 60,
           context: _context(25, 100),
           cost: _cost('1'),
+        ),
+      );
+      h.tokenSpeed.emit(
+        agent,
+        const TokenSpeedSnapshot(
+          tokensPerSecond: 60,
+          source: TokenSpeedSource.lastCompleted,
+          evidence: StatisticsEvidence.measured,
         ),
       );
       await tester.pumpAndSettle();
@@ -1054,8 +1078,14 @@ void main() {
       // The completed prompt's text estimate is not a speed source.
       expect(find.text('80 词元/秒'), findsNothing);
       final agent = h.agentKeyOf('thread');
-      final feed = await h.agentStatistics.waitForFeed(agent);
-      feed.emitSnapshot(_agentSnapshot(agent, tokensPerSecond: 80));
+      h.tokenSpeed.emit(
+        agent,
+        const TokenSpeedSnapshot(
+          tokensPerSecond: 80,
+          source: TokenSpeedSource.lastCompleted,
+          evidence: StatisticsEvidence.measured,
+        ),
+      );
       await tester.pumpAndSettle();
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -1081,12 +1111,12 @@ void main() {
       await expectSpeedWithoutPopover('80 词元/秒');
       // A producing prompt replaces the last completed rate with its live
       // rate.
-      feed.emitSnapshot(
-        _agentSnapshot(
-          agent,
-          revision: 2,
-          tokensPerSecond: 80,
-          liveTokensPerSecond: 150,
+      h.tokenSpeed.emit(
+        agent,
+        const TokenSpeedSnapshot(
+          tokensPerSecond: 150,
+          source: TokenSpeedSource.live,
+          evidence: StatisticsEvidence.measured,
         ),
       );
       await tester.pumpAndSettle();

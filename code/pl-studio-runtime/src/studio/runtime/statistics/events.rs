@@ -1,17 +1,11 @@
 //! 统计 Owner 的公开观察导出：`TokenSpeed` 窄投影（#802 §6.2 / §8）。
 //!
-//! 本模块只提供 Owner 侧的真实能力：DTO、纯投影，以及一个可被后续唯一跨桥
-//! 观察句柄使用的 owner-backed latest 入口。`export_observation!` 声明、FRB
-//! 请求/值联合与 Dart 绑定尚未接入，这里不放置占位声明、假宏或生成物。
+//! 本模块提供 Owner 侧的 DTO、纯投影，以及供 FRB 观察句柄使用的最新值入口。
 //!
 //! 生命周期与单在途由共享的 [`ObservationGate`] 承担：先登记信号、读取前消费
 //! 当前唤醒、关闭先撤销准入并唤醒等待者，`close` 再 join 已接纳读取并 drop
 //! 自己的接收端；不取消业务 Owner。每次 `next` 都先经门控准入：并发调用返回
 //! `Busy`，不存在绕过单在途判定的 gate 外终态短路。
-//!
-//! 待声明宏接入后由生成器消费的稳定导出语义：
-//! `id = "statistics.token_speed.v1"`、`domain = statistics`、`key = AgentKey`、
-//! `delivery = Latest`、`expose = [frb]`。
 
 use std::sync::{Arc, Mutex, PoisonError};
 

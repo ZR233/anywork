@@ -1,11 +1,9 @@
 use super::super::StudioRuntime;
 use super::projection;
-use crate::StudioProductTopic;
 use crate::{
     AccountDomainFrame, AccountObservationTarget, ResourceStamp, StudioError, StudioErrorCode,
 };
 use anyhow::Result;
-use pl_bus::{Signal, Subscription};
 use pl_observation::{ObservationGate, PullSignal, PullStep, SignalClosed};
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -30,7 +28,6 @@ struct AccountMemory {
 }
 
 enum AccountSignal {
-    Topic(Subscription<(), Signal>),
     Watch(watch::Receiver<()>),
     Configuration(watch::Receiver<u64>),
 }
@@ -38,7 +35,6 @@ enum AccountSignal {
 impl AccountSignal {
     async fn changed(&mut self) -> Result<(), SignalClosed> {
         match self {
-            Self::Topic(signal) => PullSignal::changed(signal).await,
             Self::Watch(signal) => PullSignal::changed(signal).await,
             Self::Configuration(signal) => PullSignal::changed(signal).await,
         }
@@ -46,7 +42,6 @@ impl AccountSignal {
 
     fn mark_current(&mut self) {
         match self {
-            Self::Topic(signal) => PullSignal::mark_current(signal),
             Self::Watch(signal) => PullSignal::mark_current(signal),
             Self::Configuration(signal) => PullSignal::mark_current(signal),
         }
@@ -89,20 +84,14 @@ pub(super) fn open(
             pl_model::config::AccountId::new(account_id)?;
             AccountSignal::Configuration(runtime.config_runtime.subscribe_model_catalogs())
         }
-        AccountObservationTarget::AcpAuth
-        | AccountObservationTarget::AcpInstall
-        | AccountObservationTarget::AcpLocalDetection => {
-            let topic = match &target {
-                AccountObservationTarget::AcpAuth => StudioProductTopic::AcpAuth,
-                AccountObservationTarget::AcpInstall => StudioProductTopic::AcpInstall,
-                _ => StudioProductTopic::AcpLocalDetection,
-            };
-            AccountSignal::Topic(
-                runtime
-                    .agent_facility
-                    .product_events
-                    .subscribe_topic_signal(&topic)?,
-            )
+        AccountObservationTarget::AcpAuth => {
+            AccountSignal::Watch(runtime.acp_accounts.subscribe_state())
+        }
+        AccountObservationTarget::AcpInstall => {
+            AccountSignal::Watch(runtime.acp_install.subscribe_state())
+        }
+        AccountObservationTarget::AcpLocalDetection => {
+            AccountSignal::Watch(runtime.acp_detection.subscribe_state())
         }
     };
     let cancellation = if matches!(&signal, AccountSignal::Configuration(_)) {

@@ -6,50 +6,6 @@ use crate::{
     PersistenceStateSnapshot, SkillsStateSnapshot, StudioAgentDirectoryEntry, StudioLspHealth,
     StudioRecoveryIssue, StudioUpdateStateSnapshot, WorkspaceRecord,
 };
-use pl_studio_statistics::StudioModelPerformanceSnapshot;
-
-/// Studio 产品级事件信封。
-///
-/// `sequence` 只检测 transport lag；消费者判断新旧必须使用 payload 自带的领域 revision。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioProductEventEnvelope {
-    pub event_id: String,
-    pub sequence: u64,
-    pub created_at: i64,
-    pub kind: StudioProductEventKind,
-}
-
-/// Studio 全局产品事件。除 `ThreadDirectoryChanged` 携带增量 payload 外，
-/// 每个变体都携带可直接替换的完整领域 snapshot。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum StudioProductEventKind {
-    ProjectDirectoryChanged(StudioProjectDirectoryState),
-    ThreadDirectoryChanged(StudioThreadDirectoryDelta),
-    AgentDirectoryChanged(StudioAgentDirectoryState),
-    SessionAgentsChanged(StudioSessionAgentsState),
-    SettingsConfigStateChanged(Box<StudioSettingsConfigStateSnapshot>),
-    ModelCatalogStateChanged(Box<StudioModelCatalogStateSnapshot>),
-    RecoveryStateChanged(StudioRecoveryStateSnapshot),
-    McpCatalogChanged(crate::McpCatalogSnapshot),
-    ThreadMcpStateChanged(crate::ThreadMcpStateSnapshot),
-    ThreadLspStateChanged(crate::protocol::StudioThreadLspStateSnapshot),
-    LspStateChanged(StudioLspStateSnapshot),
-    SkillsStateChanged(StudioSkillsStateSnapshot),
-    ThreadModeCatalogChanged(ThreadModeCatalogSnapshot),
-    AcpAuthStateChanged(Box<crate::AcpAuthSnapshot>),
-    AcpInstallStateChanged(Box<crate::AcpInstallSnapshot>),
-    AcpLocalDetectionStateChanged(Box<crate::AcpLocalDetectionSnapshot>),
-    ModelPerformanceStateChanged(StudioModelPerformanceSnapshot),
-    SessionCostsChanged(StudioSessionCostsState),
-    UpdaterStateChanged(StudioUpdateStateSnapshot),
-    PersistenceStateChanged(PersistenceStateSnapshot),
-    PersistenceQueueStateChanged(StudioPersistenceQueueStateSnapshot),
-    AgentProfilesStateChanged(Box<StudioAgentProfilesStateSnapshot>),
-    BotsStateChanged(crate::BotsStateSnapshot),
-    ChildInteractionsChanged(StudioChildInteractionsState),
-}
 
 /// A member directory committed for one SessionId.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

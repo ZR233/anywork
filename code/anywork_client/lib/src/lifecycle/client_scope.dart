@@ -365,6 +365,7 @@ final class _ResourceEntry<R extends ClientResource> extends _Entry
   Completer<R>? _ready = Completer<R>();
   final Completer<void> _created = Completer<void>();
   Completer<void>? _consumerDone;
+  ({Object error, StackTrace stack})? _lateConsumerFailure;
   R? _resource;
   bool _readyHasResource = false;
   bool _workStarted = false;
@@ -440,7 +441,12 @@ final class _ResourceEntry<R extends ClientResource> extends _Entry
         },
         onError: (Object error, StackTrace stack) {
           completion.complete();
-          _businessFailure(error, stack);
+          if (closeRequested) {
+            // Diagnostic on this closing identity, not a new business failure.
+            _lateConsumerFailure = (error: error, stack: stack);
+          } else {
+            _businessFailure(error, stack);
+          }
           requestClose();
         },
       ),
@@ -521,6 +527,7 @@ final class _ResourceEntry<R extends ClientResource> extends _Entry
       _onFailure = null;
       _requestFailure = null;
       _requestFailureStack = null;
+      _lateConsumerFailure = null;
       scope._root.closed(this);
       succeed();
     } catch (error, stack) {
@@ -556,13 +563,16 @@ final class _ResourceEntry<R extends ClientResource> extends _Entry
         scopePath: scope._path,
         pending: true,
       ),
-    if (_consumerDone case final consumer? when !consumer.isCompleted)
+    if (_consumerDone case final consumer?
+        when !consumer.isCompleted || _lateConsumerFailure != null)
       ClientResourceStage(
         owner: owner,
         phase: ClientClosePhase.consumer,
         ownership: ownership,
         scopePath: scope._path,
-        pending: true,
+        pending: !consumer.isCompleted,
+        error: _lateConsumerFailure?.error,
+        stackTrace: _lateConsumerFailure?.stack,
       ),
     if (_requestFailure != null)
       ClientResourceStage(

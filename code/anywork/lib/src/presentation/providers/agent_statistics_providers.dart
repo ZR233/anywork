@@ -2,7 +2,6 @@ import 'package:anywork_client/statistics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/app_graph.dart';
-import '../../domain/models/studio_reactive_projections.dart';
 import 'thread_directory_store.dart';
 
 /// The per-agent statistics read model owned by the AppGraph. Conversation
@@ -41,34 +40,6 @@ final agentStatisticsStateProvider = Provider.autoDispose
       };
       ref.onDispose(() => demand.onPublish = null);
       return demand.state;
-    });
-
-/// Output speed of the current member from its Agent statistics snapshot:
-/// the live rate while an attempt is producing, otherwise the last completed
-/// observation. A member without a snapshot (connecting, not found or
-/// deleted) has no speed; the interface never derives one.
-final agentTokenSpeedProvider = Provider.autoDispose
-    .family<StudioThroughputProjection?, String>((ref, threadId) {
-      final snapshot = ref
-          .watch(agentStatisticsStateProvider(threadId))
-          ?.snapshot;
-      if (snapshot == null) return null;
-      final live = snapshot.active?.liveRate;
-      if (live != null) {
-        return StudioThroughputProjection(
-          threadId: threadId,
-          tokensPerSecond: live.tokensPerSecond,
-          evidence: live.evidence,
-        );
-      }
-      final completed = snapshot.lastCompleted;
-      final tokensPerSecond = completed?.tokensPerSecond;
-      if (completed == null || tokensPerSecond == null) return null;
-      return StudioThroughputProjection(
-        threadId: threadId,
-        tokensPerSecond: tokensPerSecond,
-        evidence: completed.evidence,
-      );
     });
 
 /// One observed feed per thread. A member switch rebuilds this demand for

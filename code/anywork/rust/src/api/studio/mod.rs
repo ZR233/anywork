@@ -4,6 +4,7 @@ mod bridge_runtime;
 mod convert;
 pub mod directory;
 pub mod handlers;
+pub mod observation;
 pub mod session_draft;
 pub mod statistics;
 pub mod subscription;
@@ -55,7 +56,6 @@ pub use self::handlers::{
     thread_mode_definition_schema, update_mcp_document, validate_thread_mode_definition,
 };
 pub use self::subscription::{
-    BridgeEventSubscription, create_product_topic_subscription, subscribe_shutdown_progress,
-    subscribe_startup_progress,
+    BridgeEventSubscription, subscribe_shutdown_progress, subscribe_startup_progress,
 };
 pub use self::types::*;

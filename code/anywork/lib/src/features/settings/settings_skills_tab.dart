@@ -1,3 +1,5 @@
+import '../../presentation/providers/skills_store.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -60,13 +62,10 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
     final visible = ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
     _syncVisibility(visible);
     final selection = ref.watch(settingsSkillsViewProvider);
-    watchSettingsScope(
-      ref,
-      visible: visible,
-      kind: BridgeSettingsScopeKind.skills,
-      workspaceId: selection.workspaceId,
-    );
     final workspaceId = selection.workspaceId;
+    if (visible && workspaceId != null) {
+      ref.watch(settingsSkillsDemand(workspaceId));
+    }
     final catalog = selection.catalog;
     final settings = selection.settings;
     final summaries = catalog?.summaries ?? const <SkillSummaryView>[];
@@ -116,7 +115,12 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
             ),
           ),
           if (visible && workspaceId != null)
-            SettingsTopicStatus(topic: SkillsTopic(workspaceId: workspaceId)),
+            SettingsObservationStatus<SkillsStateSnapshot>(
+              sync: ref.watch(
+                skillsStoreProvider(workspaceId).select((state) => state.sync),
+              ),
+              resourceKey: workspaceId,
+            ),
         ],
       ),
       toolbar: SettingsSearchField(

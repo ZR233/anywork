@@ -278,10 +278,8 @@ impl SkillCatalogRuntime {
             }
         }
         drop(states);
-        if let Some(events) = &self.events {
-            for workspace_id in changed {
-                events.notify_topic(&crate::StudioProductTopic::Skills { workspace_id });
-            }
+        for workspace_id in changed {
+            self.notify_state(&workspace_id);
         }
     }
 
@@ -319,11 +317,13 @@ impl SkillCatalogRuntime {
                 }
             }
         }
-        if let Some(events) = &self.events {
-            events.notify_topic(&crate::StudioProductTopic::Skills {
-                workspace_id: workspace_id.to_owned(),
-            });
-        }
+        self.notify_state(workspace_id);
+    }
+
+    fn notify_state(&self, workspace_id: &str) {
+        let _ = self
+            .updates
+            .notify(super::types::SKILLS.at(workspace_id.to_owned()));
     }
 }
 

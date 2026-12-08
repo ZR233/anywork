@@ -10,6 +10,7 @@ use tokio::sync::watch;
 
 use super::acp_accounts::AcpAccountRuntime;
 use super::settings_api::read_settings_config_state;
+use super::typed_observation::EitherSignal;
 use crate::config::ConfigRuntime;
 use crate::{ObservedResource, SettingsConfigSnapshot, StudioError, StudioErrorCode, StudioResult};
 
@@ -28,7 +29,7 @@ pub struct SettingsConfigObservation {
     config: ConfigRuntime,
     acp: AcpAccountRuntime,
     owner_epoch: String,
-    gate: ObservationGate<watch::Receiver<u64>, Option<u64>>,
+    gate: ObservationGate<EitherSignal<watch::Receiver<u64>, watch::Receiver<()>>, Option<u64>>,
 }
 
 impl SettingsConfigObservation {
@@ -40,7 +41,7 @@ impl SettingsConfigObservation {
         runtime_cancellation: CancellationToken,
     ) -> Self {
         // 先登记，首次 next 才 mark_current 并读取 Owner。
-        let signal = config.subscribe_settings();
+        let signal = EitherSignal(config.subscribe_settings(), acp.subscribe_state());
         Self {
             config,
             acp,
@@ -54,7 +55,7 @@ impl SettingsConfigObservation {
     ///
     /// `Ok(None)` 表示关闭或取消。并发调用返回可 downcast 的 `StudioError::Busy`；
     /// 查询错误保留既有配置查询的原始错误链，且下次 next 可直接重读。
-    /// 读取期间的新提交保留为未读，关闭后的值和错误由共享 gate 一致抑制。
+    /// 读取期间的新提交保留为未读；关闭抑制迟到的成功交付。
     pub async fn next(&self) -> Result<Option<SettingsConfigFrame>> {
         self.gate
             .next(

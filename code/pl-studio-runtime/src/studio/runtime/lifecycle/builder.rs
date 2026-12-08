@@ -3,7 +3,7 @@ use anyhow::Result;
 use crate::config::ConfigRuntime;
 use crate::studio::runtime_lock::RuntimeLockOwner;
 use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
-use crate::studio::{ProductEventBus, StudioRuntimeState, StudioStore};
+use crate::studio::{StudioDirectoryState, StudioRuntimeState, StudioStore};
 use pl_tool::mcp::McpConnector;
 
 use super::super::StudioRuntime;
@@ -43,20 +43,19 @@ impl StudioRuntime {
         super::super::composer::staging::reap_previous_uploads(&store).await?;
         let local_executor = pl_remote_helper::Executor::local()?;
         let owner_epoch = crate::studio::ids::new_id("runtime");
-        // 进程级共享 writer 先于所有 owner 构造：ProductEventBus 与
+        // 进程级共享 writer 先于所有 owner 构造：StudioDirectoryState 与
         // ThreadRepository 共用同一 write-behind 队列。
         let writer = ThreadWriteBehindWriter::new(store.clone());
-        let product_events = ProductEventBus::new(store.clone(), writer.clone());
+        let directory_state = StudioDirectoryState::new(store.clone(), writer.clone());
         let bots = crate::connectors::manager::ConnectorManager::new(
             store.paths().clone(),
             config_runtime.clone(),
-            product_events.clone(),
         )?;
 
         // 唯一的统计服务持有全局性能/费用投影；runtime 与 session 服务只保留同一投影的句柄，
         // 不存在第二个 owner 或第二套 cache。
         let statistics =
-            StatisticsService::new(store.clone(), product_events.clone(), owner_epoch.clone());
+            StatisticsService::new(store.clone(), directory_state.clone(), owner_epoch.clone());
         let mut ssh_manager = crate::worker_assets::ssh_manager(&helper_source);
         if let Some(config) = ssh_config {
             ssh_manager = ssh_manager.with_ssh_config(config);
@@ -71,40 +70,32 @@ impl StudioRuntime {
         let acp_accounts = super::super::acp_accounts::AcpAccountRuntime::new(
             store.clone(),
             config_runtime.clone(),
-            product_events.clone(),
+            directory_state.clone(),
             local_executor.clone(),
             host_mcp_source.clone(),
         );
         // 官方 server 准备 owner 只持有独立快照与操作槽位；构造期不读取 registry、不写文件。
-        let acp_install = super::super::acp_install::AcpInstallRuntime::new(
-            store.clone(),
-            product_events.clone(),
-            acp_accounts.clone(),
-        );
+        let acp_install =
+            super::super::acp_install::AcpInstallRuntime::new(store.clone(), acp_accounts.clone());
         let acp_detection = super::super::acp_detection::AcpLocalDetectionRuntime::new(
             store.clone(),
-            product_events.clone(),
             local_executor.clone(),
         );
         let updater = StudioUpdateRuntime::new()?;
-        let lsp_state = LspStateRuntime::new(product_events.clone());
+        let lsp_state = LspStateRuntime::new();
         // The configuration owner established and loaded the one canonical Mode manager.
         let thread_modes = config_runtime.thread_mode_manager();
         let mcp_connector = McpConnector::default().with_executor(local_executor.clone());
         let lsp = pl_lsp::runtime::LspRuntimeRegistry::new();
-        let skills = SkillCatalogRuntime::new(
-            product_events.clone(),
-            system_skills_dir,
-            local_executor.clone(),
-            skill_search,
-        );
+        let skills =
+            SkillCatalogRuntime::new(system_skills_dir, local_executor.clone(), skill_search);
         let recovery = crate::studio::StudioRecoveryRegistry::new();
         let thread_factory = crate::studio::thread_factory::StudioThreadFactory::new(
             crate::studio::thread_factory::StudioThreadServices {
                 store: store.clone(),
                 worktrees: worktrees.clone(),
                 recovery: recovery.clone(),
-                product_events: product_events.clone(),
+                directory_state: directory_state.clone(),
                 config_runtime: config_runtime.clone(),
                 mcp_connector,
                 lsp_runtime: lsp.clone(),
@@ -122,14 +113,14 @@ impl StudioRuntime {
             thread_factory.clone(),
             config_runtime.clone(),
             store.clone(),
-            product_events.clone(),
+            directory_state.clone(),
             acp_accounts.clone(),
             thread_modes.clone(),
         )
         .with_statistics(statistics.clone());
         let service_config = config_runtime.clone();
         let service_store = store.clone();
-        let service_events = product_events.clone();
+        let service_events = directory_state.clone();
         let service_factory = thread_factory.clone();
         sessions.push_assignment(crate::thread_assembler::SessionAssignment::services(
             service_config,
@@ -144,7 +135,7 @@ impl StudioRuntime {
             super::super::thread_observation::ObservationServices {
                 config: config_runtime.clone(),
                 store: store.clone(),
-                events: product_events.clone(),
+                events: directory_state.clone(),
                 sessions: sessions.downgrade(),
                 writer: persistence.clone(),
                 recovery: recovery.clone(),
@@ -178,7 +169,7 @@ impl StudioRuntime {
             agent_facility: StudioAgentFacility {
                 worktrees,
                 persistence: std::sync::Arc::new(tokio::sync::Mutex::new(Some(persistence))),
-                product_events: product_events.clone(),
+                directory_state: directory_state.clone(),
                 run_export,
             },
             runtime_state: StudioRuntimeState::new(),

@@ -4,20 +4,14 @@ import 'observation_binding.dart';
 import 'observation_client.dart';
 import 'observation_transport.dart';
 
-/// The generated `Type` → binding table of one SDK build.
-///
-/// The table is produced by the generator and stays immutable; the SDK
-/// performs no duplicate detection of its own.
-typedef ObservationBindingTable = Map<Type, ObservationBinding<Object>>;
-
 /// Builds the observation client of one composition root.
 ///
-/// This is the only integration boundary: a generated adapter implements
-/// [ObservationTransport] and injects the generated [ObservationBindingTable]
+/// An adapter implements
+/// [ObservationTransport] and supplies the explicit binding list
 /// here. Consumers of `observe`, `subscribe` and `frames` never see a binding,
 /// a request or a native handle.
 ObservationClient composeObservationClient({
-  required ObservationBindingTable bindings,
+  required Iterable<ObservationBinding<Object>> bindings,
   required ObservationTransport transport,
   required ClientScope scope,
   String owner = 'observation',

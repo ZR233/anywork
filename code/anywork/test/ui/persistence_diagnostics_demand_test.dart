@@ -1,3 +1,8 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
+import '../../../anywork_client/test/support/studio_observation_fixture.dart';
+
 import 'dart:async';
 
 import 'package:anywork/src/app/app_graph.dart';
@@ -87,7 +92,7 @@ void main() {
     );
     expect(
       transport.openedTopics,
-      isNot(contains(const AgentDirectoryTopic())),
+      isNot(contains(const AgentDirectoryRequest())),
     );
     expect(
       graph.client
@@ -104,7 +109,8 @@ void main() {
     );
     expect(
       transport.openedTopics.where(
-        (topic) => topic == const SessionAgentsTopic(sessionId: 'thread-main'),
+        (topic) =>
+            topic is SessionAgentsRequest && topic.sessionId == 'thread-main',
       ),
       hasLength(2),
     );
@@ -119,9 +125,10 @@ void main() {
       () =>
           graph.client.existingSessionAgents('thread-alt')?.values.length ==
               1 &&
-          graph.client.channels
-                  .activeTopicRefCountViews()['sessionAgents:thread-main'] ==
-              null,
+          graph.client.observations.demandCount<SessionAgentsState>(
+                'thread-main',
+              ) ==
+              0,
       'replace the session member demand',
     );
     final alternate = graph.client.existingSessionAgents('thread-alt');
@@ -133,7 +140,7 @@ void main() {
     expect(graph.client.existingSessionAgents('thread-alt'), same(alternate));
     expect(
       transport.openedTopics,
-      isNot(contains(const AgentDirectoryTopic())),
+      isNot(contains(const AgentDirectoryRequest())),
     );
     expect(alternateMembers.read()?.loaded, isTrue);
     graph.setHostVisible(false);
@@ -141,9 +148,10 @@ void main() {
       tester,
       () =>
           alternateMembers.read() == null &&
-          graph.client.channels
-                  .activeTopicRefCountViews()['sessionAgents:thread-alt'] ==
-              null,
+          graph.client.observations.demandCount<SessionAgentsState>(
+                'thread-alt',
+              ) ==
+              0,
       'hidden mounted member view does not recreate a mirror',
     );
     expect(graph.client.sessionAgentSource('thread-alt'), isNull);
@@ -192,9 +200,9 @@ void main() {
         ),
       ),
     );
-    int demand() =>
-        graph.client.channels.activeTopicRefCountViews()['mcpCatalog:host'] ??
-        0;
+    int demand() => graph.client.observations.demandCount<McpCatalogSnapshot>(
+      const HostMcpScope(),
+    );
     await tester.pumpAndSettle();
     expect(demand(), 0);
     container.read(settingsVisibleTabProvider.notifier).select(1);
@@ -279,7 +287,7 @@ void main() {
       findsNothing,
     );
     expect(
-      graph.client.channels.activeTopicRefCountViews()['persistenceQueue'] ?? 0,
+      graph.client.observations.demandCount<PersistenceQueueStateView>(),
       0,
     );
     transport.commitQueue(5);
@@ -298,44 +306,36 @@ void main() {
 }
 
 final class _PersistenceTransport extends RecordingDemoTransport {
-  StreamController<ProductTopicFrame>? _health;
-  StreamController<ProductTopicFrame>? _queue;
+  StreamController<ObservationRawFrame>? _health;
+  StreamController<ObservationRawFrame>? _queue;
   int _healthRevision = 1;
   int _queueRevision = 1;
   int _pending = 0;
   int queueReads = 0;
 
   @override
-  TestTopicFrames testProductTopicFrames(
-    ProductTopic topic,
-    TestTopicFrames upstream,
+  TestObservationFrames testObservationFrames(
+    ObservationRequest topic,
+    TestObservationFrames upstream,
   ) {
-    if (topic == const PersistenceTopic()) {
-      final stream = _health = StreamController<ProductTopicFrame>();
+    if (topic is PersistenceRequest) {
+      final stream = _health = StreamController<ObservationRawFrame>();
       stream.add(
-        const ProductTopicBaselineFrame(
-          topic: PersistenceTopic(),
-          revision: 1,
-          state: PersistenceBaseline(
-            PersistenceStateSnapshot(
-              revision: 1,
-              state: ReadyPersistenceState(pendingCommits: 0),
-            ),
+        observationSnapshot(
+          PersistenceRequest(),
+          PersistenceStateSnapshot(
+            revision: 1,
+            state: ReadyPersistenceState(pendingCommits: 0),
           ),
+          1,
         ),
       );
-      return TestTopicFrames.controller(stream);
+      return TestObservationFrames.controller(stream);
     }
-    if (topic == const PersistenceQueueTopic()) {
-      final stream = _queue = StreamController<ProductTopicFrame>();
-      stream.add(
-        ProductTopicBaselineFrame(
-          topic: topic,
-          revision: _queueRevision,
-          state: PersistenceQueueBaseline(_readQueue()),
-        ),
-      );
-      return TestTopicFrames.controller(stream);
+    if (topic is PersistenceQueueRequest) {
+      final stream = _queue = StreamController<ObservationRawFrame>();
+      stream.add(observationSnapshot(topic, _readQueue(), _queueRevision));
+      return TestObservationFrames.controller(stream);
     }
     return upstream;
   }
@@ -344,13 +344,11 @@ final class _PersistenceTransport extends RecordingDemoTransport {
     _health!.add(
       _frame(
         ++_healthRevision,
-        PersistenceStateChangedPayload(
-          PersistenceStateSnapshot(
-            revision: _healthRevision,
-            state: const ReadyPersistenceState(pendingCommits: 0),
-            historyFault: historyFault,
-            pressurePaused: pressurePaused,
-          ),
+        PersistenceStateSnapshot(
+          revision: _healthRevision,
+          state: const ReadyPersistenceState(pendingCommits: 0),
+          historyFault: historyFault,
+          pressurePaused: pressurePaused,
         ),
       ),
     );
@@ -361,9 +359,7 @@ final class _PersistenceTransport extends RecordingDemoTransport {
     _queueRevision++;
     final stream = _queue;
     if (stream == null || stream.isClosed) return;
-    stream.add(
-      _frame(_queueRevision, PersistenceQueueStateChangedPayload(_readQueue())),
-    );
+    stream.add(_frame(_queueRevision, _readQueue()));
   }
 
   PersistenceQueueStateView _readQueue() {
@@ -381,37 +377,41 @@ final class _PersistenceTransport extends RecordingDemoTransport {
     );
   }
 
-  ProductTopicDataFrame _frame(
-    int revision,
-    ProductTopicEventPayload payload,
-  ) => ProductTopicDataFrame(
-    topic: payload.topic,
-    event: ProductTopicEventEnvelope(
-      eventId: 'persistence-test-${payload.topic}-$revision',
-      sequence: BigInt.from(revision),
-      createdAt: DateTime.utc(2026),
-      payload: payload,
-    ),
-  );
+  ObservationRawFrame _frame(int revision, Object payload) =>
+      observationSnapshot(
+        payload is PersistenceStateSnapshot
+            ? const PersistenceRequest()
+            : const PersistenceQueueRequest(),
+        payload,
+        revision,
+      );
 }
 
 final class _SuspendedGlobalDirectoryTransport extends RecordingDemoTransport {
-  final globalDirectory = Completer<ProductTopicObservation>();
-  final openedTopics = <ProductTopic>[];
+  final globalDirectory = Completer<ObservationSource>();
+  final openedTopics = <ObservationRequest>[];
   var failFirstMembers = true;
 
   @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
+  Future<ObservationSource> open(
+    ObservationRequest topic, {
     required ClientResourceId resourceId,
   }) {
     openedTopics.add(topic);
-    if (topic is AgentDirectoryTopic) return globalDirectory.future;
-    if (topic == const SessionAgentsTopic(sessionId: 'thread-main') &&
+    if (topic is AgentDirectoryRequest) return globalDirectory.future;
+    if (topic is SessionAgentsRequest &&
+        topic.sessionId == 'thread-main' &&
         failFirstMembers) {
       failFirstMembers = false;
-      return Future.error(StateError('fixture member baseline unavailable'));
+      return Future.error(
+        const StudioFailure(
+          code: StudioFailureCode.unavailable,
+          message: 'fixture member baseline unavailable',
+          retryable: true,
+          correlationId: 'session-agents-test',
+        ),
+      );
     }
-    return super.openProductTopic(topic, resourceId: resourceId);
+    return super.open(topic, resourceId: resourceId);
   }
 }

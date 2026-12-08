@@ -1,11 +1,14 @@
+import 'package:anywork_client/observation_requests.dart';
+import 'package:anywork_client/observation_composition.dart';
+
+import 'support/recovery_observation.dart';
 import 'support/conversation_delivery.dart';
 import 'support/sdk_conversation_page_lifecycle.dart';
 
 import 'dart:async';
 
-import 'support/product_topic_owner.dart';
+import 'support/studio_observation_fixture.dart';
 
-import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/accounts.dart' show NativeAccountIdentity;
 import 'package:anywork_client/accounts_ports.dart'
     show SettingsWriteOwnerChanged;
@@ -103,6 +106,8 @@ final class _DeleteCall {
 /// Only the external owner response is controlled. Operation allocation,
 /// command lanes, reducers, observation barriers and overlays are production.
 final class _Transport extends AccountsTestTransport with DirectoryFeedFixture {
+  final recovery = RecoveryObservationFixture();
+
   _Transport() {
     directoryOwnerEpoch = _epoch;
     seedThread(_row());
@@ -140,11 +145,11 @@ final class _Transport extends AccountsTestTransport with DirectoryFeedFixture {
   final compactions = <Completer<void>>[];
   final Completer<void> compactEntered = Completer<void>();
   String expectedCompactionThreadId = 'thread';
-  final List<StreamController<ProductTopicFrame>> topicSinks = [];
-  final Map<ProductTopic, StreamController<ProductTopicFrame>>
-  topicSinksByTopic = {};
-  final Map<ProductTopic, List<_TopicBinding>> topicBindings = {};
-  final Map<(ProductTopic, int), Completer<_TopicBinding>> _topicOpening = {};
+  final List<StreamController<ObservationRawFrame>> topicSinks = [];
+  final Map<String, StreamController<ObservationRawFrame>> topicSinksByTopic =
+      {};
+  final Map<String, List<_TopicBinding>> topicBindings = {};
+  final Map<(String, int), Completer<_TopicBinding>> _topicOpening = {};
 
   @override
   Future<ThreadObservationHandle> openThreadObservation(
@@ -163,7 +168,11 @@ final class _Transport extends AccountsTestTransport with DirectoryFeedFixture {
     return restoreReply.future;
   }
 
-  Future<_TopicBinding> topicBinding(ProductTopic topic, int index) async {
+  Future<_TopicBinding> topicBinding(
+    ObservationRequest request,
+    int index,
+  ) async {
+    final topic = observationKey(request);
     final bindings = topicBindings[topic] ?? const <_TopicBinding>[];
     final binding = bindings.length > index
         ? bindings[index]
@@ -231,22 +240,19 @@ final class _Transport extends AccountsTestTransport with DirectoryFeedFixture {
   }
 
   @override
-  Future<ProductTopicObservation> openProductTopic(
-    ProductTopic topic, {
+  Future<ObservationSource> open(
+    ObservationRequest request, {
     required ClientResourceId resourceId,
   }) async {
+    final topic = observationKey(request);
     final listening = Completer<void>();
-    final sink = StreamController<ProductTopicFrame>(
+    final sink = StreamController<ObservationRawFrame>(
       sync: true,
       onListen: listening.complete,
     );
     topicSinks.add(sink);
     topicSinksByTopic[topic] = sink;
-    final observation = await openTestProductTopic(
-      lifecycleScope.child('topic-owner'),
-      resourceId,
-      sink,
-    );
+    final observation = TestObservationSource(resourceId, sink);
     final binding = _TopicBinding(sink, observation, listening.future);
     final bindings = topicBindings.putIfAbsent(topic, () => []);
     final index = bindings.length;
@@ -398,8 +404,8 @@ final class _Transport extends AccountsTestTransport with DirectoryFeedFixture {
 final class _TopicBinding {
   _TopicBinding(this.sink, this.observation, this.listening);
 
-  final StreamController<ProductTopicFrame> sink;
-  final TestProductTopicObservation observation;
+  final StreamController<ObservationRawFrame> sink;
+  final TestObservationSource observation;
   final Future<void> listening;
 }
 
@@ -705,25 +711,15 @@ ChildInteractionSummary _childSummary({
   ),
 );
 
-int _childTopicSequence = 0;
-
 /// 向当前 `ChildInteractions` 订阅投放一帧真实 topic 事实。
 void _emitChildTopicFrame(
   _Transport transport,
   String hostThreadId,
   ChildInteractionsStateView state,
 ) {
-  final topic = ChildInteractionsTopic(hostThreadId: hostThreadId);
-  transport.topicSinksByTopic[topic]?.add(
-    ProductTopicDataFrame(
-      topic: topic,
-      event: ProductTopicEventEnvelope(
-        eventId: 'child-evt-${++_childTopicSequence}',
-        sequence: BigInt.from(_childTopicSequence),
-        createdAt: DateTime.now(),
-        payload: ChildInteractionsChangedPayload(state),
-      ),
-    ),
+  final topic = ChildInteractionsRequest(hostThreadId);
+  transport.topicSinksByTopic[observationKey(topic)]?.add(
+    observationSnapshot(topic, state),
   );
 }
 
@@ -733,22 +729,20 @@ void _emitChildBaseline(
   required int revision,
   required List<ChildInteractionSummary> items,
 }) {
-  final topic = ChildInteractionsTopic(hostThreadId: hostThreadId);
-  transport.topicSinksByTopic[topic]?.add(
-    ProductTopicBaselineFrame(
-      topic: topic,
-      revision: revision,
-      state: ChildInteractionsBaseline(
-        ChildInteractionsStateView(
-          hostThreadId: hostThreadId,
-          state: ReadyObservedResource(
-            revision: revision,
-            updatedAt: DateTime.now().millisecondsSinceEpoch,
-            lastCheckedAt: null,
-            value: ChildInteractionsData(items: items),
-          ),
+  final topic = ChildInteractionsRequest(hostThreadId);
+  transport.topicSinksByTopic[observationKey(topic)]?.add(
+    observationSnapshot(
+      topic,
+      ChildInteractionsStateView(
+        hostThreadId: hostThreadId,
+        state: ReadyObservedResource(
+          revision: revision,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+          lastCheckedAt: null,
+          value: ChildInteractionsData(items: items),
         ),
       ),
+      revision,
     ),
   );
 }
@@ -865,7 +859,6 @@ StudioBootstrap _bootstrap(String epoch, SettingsStateSnapshot settings) =>
       threadDirectory: ThreadDirectoryPage(rows: [_row()], revision: 1),
       agentDirectory: AgentDirectoryState(revision: 1),
       settingsState: settings,
-      recoveryState: RecoveryStateSnapshot(revision: 1),
       mcpCatalog: const McpCatalogSnapshot(revision: 1),
       lspState: LspStateSnapshot(revision: 1),
       skillsByProject: const {},
@@ -884,7 +877,15 @@ Future<AnyworkClient> _client(
   void Function(AccountsTestRuntime)? onRuntime,
 }) async {
   transport.epoch = _epoch;
-  final runtime = AccountsTestRuntime(transport, clientId: 'client');
+  final runtime = AccountsTestRuntime(
+    transport,
+    clientId: 'client',
+    observations: composeTestStudioObservations(
+      transport,
+      transport.lifecycleScope.child('observations'),
+      recovery: transport.recovery,
+    ),
+  );
   runtime.seed(_settings(1));
   onRuntime?.call(runtime);
   final client = runtime.client;
@@ -900,10 +901,7 @@ Future<AnyworkClient> _client(
   client.conversations.setVisibleThread('thread');
   await scriptedConversationFeed('thread');
   await client.conversations.session('thread').deliverWorkspace(_workspace());
-  await transport.topicBinding(
-    const ChildInteractionsTopic(hostThreadId: 'thread'),
-    0,
-  );
+  await transport.topicBinding(const ChildInteractionsRequest('thread'), 0);
   addTearDown(runtime.close);
   client.conversations.setVisibleThread('thread');
   return client;
@@ -1834,7 +1832,8 @@ void main() {
         ),
       ),
     );
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(revision: 2, values: const [_threadAccessIssue]),
     );
     release.complete();
@@ -1846,7 +1845,8 @@ void main() {
       OperationPhase.rejected,
     );
 
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 3,
         values: const [
@@ -1925,7 +1925,8 @@ void main() {
         } else {
           await transport.refreshEntered.future;
         }
-        client.recovery.apply(
+        await transport.recovery.publish(
+          client,
           RecoveryStateSnapshot(
             revision: 2,
             values: const [_threadAccessIssue],
@@ -1977,7 +1978,8 @@ void main() {
       throwsA(same(lostReceipt)),
     );
     final call = await entered;
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(revision: 2, values: const [_threadAccessIssue]),
     );
     call.reply.completeError(lostReceipt);
@@ -2011,7 +2013,8 @@ void main() {
           threadId: scope == RecoveryIssueScope.thread ? 'thread' : null,
           detail: 'The archive target storage is inaccessible',
         );
-        client.recovery.apply(
+        await transport.recovery.publish(
+          client,
           RecoveryStateSnapshot(revision: 2, values: [issue]),
         );
         await expectLater(
@@ -2039,6 +2042,38 @@ void main() {
   test('archive accepts a blocked repository-recovery root and releases its session', () async {
     final transport = _Transport();
     final client = await _client(transport);
+    await transport.recovery.publish(
+      client,
+      RecoveryStateSnapshot(
+        revision: 1,
+        values: const [
+          StudioRecoveryIssue(
+            id: 'missing-worktree',
+            scope: RecoveryIssueScope.thread,
+            category: RecoveryIssueCategory.repository,
+            impact: RecoveryIssueImpact.executionBlocked,
+            availableActions: [RecoveryIssueAction.retry],
+            threadId: 'thread',
+            detail: 'worktree is missing',
+            worktree: WorktreeRecoveryPreview(
+              inspection: WorktreeInspection.missing,
+              ownerKind: WorktreeOwnerKind.session,
+              ownerThreadId: 'thread',
+              leaseRevision: 1,
+              state: 'active',
+              repositoryRoot: '/project',
+              path: '/project/.anywork/worktrees/thread/session',
+              branch: 'pure-session-thread',
+              baseCommit: 'base',
+              headCommit: null,
+              dirty: null,
+              changedFiles: null,
+              ignoredFiles: null,
+            ),
+          ),
+        ],
+      ),
+    );
     client.applyBootstrap(
       StudioBootstrap(
         ownerEpoch: _epoch,
@@ -2049,35 +2084,6 @@ void main() {
         threadDirectory: ThreadDirectoryPage(rows: [_row()], revision: 1),
         agentDirectory: AgentDirectoryState(revision: 1),
         settingsState: _settings(1),
-        recoveryState: RecoveryStateSnapshot(
-          revision: 1,
-          values: const [
-            StudioRecoveryIssue(
-              id: 'missing-worktree',
-              scope: RecoveryIssueScope.thread,
-              category: RecoveryIssueCategory.repository,
-              impact: RecoveryIssueImpact.executionBlocked,
-              availableActions: [RecoveryIssueAction.retry],
-              threadId: 'thread',
-              detail: 'worktree is missing',
-              worktree: WorktreeRecoveryPreview(
-                inspection: WorktreeInspection.missing,
-                ownerKind: WorktreeOwnerKind.session,
-                ownerThreadId: 'thread',
-                leaseRevision: 1,
-                state: 'active',
-                repositoryRoot: '/project',
-                path: '/project/.anywork/worktrees/thread/session',
-                branch: 'pure-session-thread',
-                baseCommit: 'base',
-                headCommit: null,
-                dirty: null,
-                changedFiles: null,
-                ignoredFiles: null,
-              ),
-            ),
-          ],
-        ),
         mcpCatalog: const McpCatalogSnapshot(revision: 1),
         lspState: LspStateSnapshot(revision: 1),
         skillsByProject: const {},
@@ -2354,7 +2360,8 @@ void main() {
         ..seedThread(_row(id: 'next-root'))
         ..expectedCompactionThreadId = 'next-root';
       final client = await _client(transport);
-      client.recovery.apply(
+      await transport.recovery.publish(
+        client,
         RecoveryStateSnapshot(
           revision: 2,
           values: const [
@@ -2733,7 +2740,8 @@ void main() {
         .deliverWorkspace(
           _workspace(activeTurn: _turn(), execution: _execution()),
         );
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 2,
         values: const [
@@ -3001,7 +3009,8 @@ void main() {
         detail:
             'Only Project preparation is blocked until a Thread issue arrives',
       );
-      client.recovery.apply(
+      await transport.recovery.publish(
+        client,
         RecoveryStateSnapshot(revision: 2, values: const [projectIssue]),
       );
       final compacting = client.threadCommands.compactThread('thread');
@@ -3017,7 +3026,8 @@ void main() {
         _resolution,
       );
       final operation = client.mutations.latest('interaction:thread')!;
-      client.recovery.apply(
+      await transport.recovery.publish(
+        client,
         RecoveryStateSnapshot(
           revision: 3,
           values: [
@@ -4437,7 +4447,8 @@ void main() {
     );
     await continuing;
     final operation = client.mutations.latest('continue:thread')!;
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 2,
         values: const [
@@ -4723,7 +4734,8 @@ void main() {
         transport.continuationReadReply = null;
 
         if (blocked == 'execution') {
-          client.recovery.apply(
+          await transport.recovery.publish(
+            client,
             RecoveryStateSnapshot(
               revision: 2,
               values: const [
@@ -4798,7 +4810,8 @@ void main() {
         );
 
         if (blocked == 'execution') {
-          client.recovery.apply(
+          await transport.recovery.publish(
+            client,
             RecoveryStateSnapshot(revision: 3, values: const []),
           );
         } else if (blocked == 'closed') {
@@ -4919,7 +4932,8 @@ void main() {
       await continuing;
       expect(transport.continueCalls, 1);
 
-      client.recovery.apply(
+      await transport.recovery.publish(
+        client,
         RecoveryStateSnapshot(
           revision: 2,
           values: const [
@@ -5131,7 +5145,8 @@ void main() {
     expect(identical(operation.state.value.error, storageFailure), isTrue);
     expect(transport.continueCalls, 1);
 
-    client.recovery.apply(
+    await transport.recovery.publish(
+      client,
       RecoveryStateSnapshot(
         revision: 2,
         values: const [
@@ -5315,7 +5330,7 @@ void main() {
       final client = await _client(transport);
       // The prepared root page owns the topic share; no read started it.
       expect(
-        client.channels.activeTopicRefCountViews()['childInteractions:thread'],
+        client.observations.demandCount<ChildInteractionsStateView>('thread'),
         1,
       );
       final store = client.existingChildInteractions('thread')!;
@@ -5357,9 +5372,7 @@ void main() {
       // last known facts, and returning re-arms the topic without a query.
       client.conversations.setVisibleThread(null);
       expect(
-        client.channels
-                .activeTopicRefCountViews()['childInteractions:thread'] ??
-            0,
+        client.observations.demandCount<ChildInteractionsStateView>('thread'),
         0,
         reason: 'Leaving the page withdraws its topic share immediately',
       );
@@ -5370,7 +5383,7 @@ void main() {
       final readsBeforeReturn = transport.childInteractionReads;
       client.conversations.setVisibleThread('thread');
       expect(
-        client.channels.activeTopicRefCountViews()['childInteractions:thread'],
+        client.observations.demandCount<ChildInteractionsStateView>('thread'),
         1,
       );
       expect(transport.childInteractionReads, readsBeforeReturn);
@@ -5410,7 +5423,7 @@ void main() {
       // owns the topic and the fact observation.
       client.conversations.setVisibleThread('other');
       expect(
-        client.channels.activeTopicRefCountViews()['childInteractions:thread'],
+        client.observations.demandCount<ChildInteractionsStateView>('thread'),
         1,
         reason: 'The in-flight decision keeps its own topic share',
       );
@@ -5429,9 +5442,7 @@ void main() {
       );
       expect(operation.state.value.observed, isTrue);
       expect(
-        client.channels
-                .activeTopicRefCountViews()['childInteractions:thread'] ??
-            0,
+        client.observations.demandCount<ChildInteractionsStateView>('thread'),
         0,
         reason: 'The settled decision releases its share',
       );
@@ -5465,9 +5476,7 @@ void main() {
       // Close releases the page topic share; the domain mirror keeps the last
       // known facts and the pending explicit query still owns its lane.
       expect(
-        client.channels
-                .activeTopicRefCountViews()['childInteractions:thread'] ??
-            0,
+        client.observations.demandCount<ChildInteractionsStateView>('thread'),
         0,
       );
       expect(store.state.canonical.value?.state.value?.items, [summary]);
@@ -5496,9 +5505,9 @@ void main() {
         final reenter = ordering == 'new intent during acceptance';
         final transport = _Transport();
         final client = await _client(transport);
-        const topic = ChildInteractionsTopic(hostThreadId: 'thread');
+        const topic = ChildInteractionsRequest('thread');
         final originalBinding = await transport.topicBinding(topic, 0);
-        final originalOwner = originalBinding.observation.source;
+        final originalOwner = originalBinding.observation;
         final summary = _childSummary(revision: 3);
         _emitChildBaseline(transport, 'thread', revision: 1, items: [summary]);
         expect(transport.childInteractionReads, 0);
@@ -5632,8 +5641,7 @@ void main() {
           framesFirst ? isEmpty : [summary],
         );
         expect(
-          client.channels
-              .activeTopicRefCountViews()['childInteractions:thread'],
+          client.observations.demandCount<ChildInteractionsStateView>('thread'),
           framesFirst ? 1 : greaterThan(1),
           reason:
               'Only unresolved business observations retain operation demand',
@@ -5667,10 +5675,10 @@ void main() {
           // still gated; event-loop timing must not hide an early reopen.
           await originalBinding.sink.done;
           expect(originalOwner.closeAcknowledged.isCompleted, isFalse);
-          expect(transport.topicBindings[topic], hasLength(1));
+          expect(transport.topicBindings[observationKey(topic)], hasLength(1));
           closeAck.complete();
           final reopened = await transport.topicBinding(topic, 1);
-          expect(transport.topicBindings[topic], hasLength(2));
+          expect(transport.topicBindings[observationKey(topic)], hasLength(2));
           expect(originalOwner.closeAcknowledged.isCompleted, isTrue);
           expect(originalOwner.closeCalls, 1);
           expect(originalOwner.retryCloseCalls, 0);
@@ -5685,9 +5693,9 @@ void main() {
         } else {
           expect(originalOwner.closeRequested.isCompleted, isFalse);
           expect(originalOwner.closeCalls, 0);
-          expect(transport.topicBindings[topic], hasLength(1));
+          expect(transport.topicBindings[observationKey(topic)], hasLength(1));
           expect(
-            transport.topicSinksByTopic[topic],
+            transport.topicSinksByTopic[observationKey(topic)],
             same(originalBinding.sink),
           );
         }

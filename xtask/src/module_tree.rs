@@ -1,11 +1,7 @@
 //! Shared Rust module-tree resolution rules for xtask source analysis.
 //!
-//! `runtime_source_baseline` (repository source metrics) and
-//! `flutter::observation_scan` (#802 §6 observation discovery) must agree on
-//! how `mod` declarations resolve to files and how `cfg` gates items; two
-//! private copies would become two sources of truth for the same rustc rules.
-//! The cfg gates, module edges and file resolution extracted from the baseline
-//! live here so both tools consume one implementation.
+//! `runtime_source_baseline` (repository source metrics) uses these rules to
+//! resolve `mod` declarations and `cfg` gates consistently with rustc.
 //!
 //! * cfg semantics: a predicate is evaluated in two independent views, a
 //!   production build and a `cfg(test)` build. `test`, `true` and `false` are
@@ -63,9 +59,6 @@ pub(crate) struct Gate([Truth; 2]);
 impl Gate {
     pub(crate) const ALWAYS: Self = Self([Truth::Yes; 2]);
     pub(crate) const TEST: Self = Self([Truth::No, Truth::Yes]);
-    /// Activity that cannot be decided in either view, used for cfg syntax
-    /// this evaluator does not understand.
-    pub(crate) const UNKNOWN: Self = Self([Truth::Maybe; 2]);
 
     pub(crate) fn and(self, other: Self) -> Self {
         Self([self.0[0].and(other.0[0]), self.0[1].and(other.0[1])])
@@ -85,12 +78,6 @@ impl Gate {
 
     pub(crate) fn test_sensitive(self) -> bool {
         self.0[0] != self.0[1]
-    }
-
-    /// The production view of the gate: `Yes` means active, `No` means the
-    /// item is compiled out, `Maybe` means activity cannot be decided.
-    pub(crate) fn production(self) -> Truth {
-        self.0[0]
     }
 
     /// Whether either view of the gate is undecided.
