@@ -206,6 +206,10 @@ async fn workspace_instructions(
         binding.workspace.root().display(), files.scratch().display(), files.artifacts().display(),
         files.commands().display(), files.uploads().display(), files.python_environment().display(),
     ));
+    text.push_str(&crate::repo_source_evidence::instruction(
+        binding.workspace.workspace().root(),
+        binding.workspace.workspace().project_root(),
+    ));
     let documents = pl_tool::workspace_file::load_workspace_instructions(
         &binding.execution.files(),
         config.project_doc_max_bytes,

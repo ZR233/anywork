@@ -50,6 +50,11 @@ pub(crate) fn execution_facts(domains: &ThreadExecutionDomains) -> Vec<RuntimeFa
     let mut files = String::from(
         "Execution-side session paths are absolute on the listed target. Read command captures on their original domain or through the original task receipt. Create uploads only when needed; create the Python environment with `uv venv <path>`, then install with `uv pip --python <path>`. Never install into global Python.\n",
     );
+    let workspace = domains.workspace().workspace();
+    platform.push_str(&crate::repo_source_evidence::instruction(
+        workspace.root(),
+        workspace.project_root(),
+    ));
     for summary in domains.summaries() {
         let domain = summary.id.as_str();
         let state = match &summary.status {
