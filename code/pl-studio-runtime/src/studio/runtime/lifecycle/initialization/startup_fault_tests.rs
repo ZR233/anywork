@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
 use super::StudioRuntime;
 use crate::studio::paths::StudioPaths;
@@ -275,7 +275,6 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
 async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
     use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
-    use anyhow::Context as _;
     use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Statement};
 
     let temp = tempfile::tempdir()?;
@@ -421,38 +420,52 @@ async fn seed(home: &Path) -> Result<StudioPaths> {
 }
 
 #[tokio::test]
-async fn catalog_after_636_stale_child_modes_start_without_reset() -> Result<()> {
-    let fixture = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/migration-636/catalog-v4.toml"
-    ));
+async fn catalog_v8_migration_and_retired_v5_backup_preserve_directory_data() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let home = temp.path().join("home");
+    let home = temp.path().join("supported-home");
     let paths = seed(&home).await?;
-    let mut legacy: toml::Table = toml::from_str(fixture)?;
-    legacy["schemaVersion"] = 5_i64.into();
-    for entry in legacy["entries"].as_array_mut().expect("synthetic entries") {
-        let table = entry.as_table_mut().expect("synthetic entry");
-        let workspace = table
-            .remove("projectId")
-            .expect("published project identity");
-        table.insert("workspaceId".into(), workspace);
-    }
-    tokio::fs::write(paths.catalog_file(), toml::to_string(&legacy)?).await?;
+    let store = crate::StudioStore::prepare_database(&paths.database()).await?;
+    store
+        .persist_directory_summaries(
+            &crate::studio::store::directory::DirectoryDelta::register_child_agent(
+                crate::studio::store::directory::RegisteredChildAgent {
+                    agent_id: "synthetic-child".into(),
+                    parent_agent_id: "cold".into(),
+                    session_id: "cold".into(),
+                    role: "worker".into(),
+                    title: "Child".into(),
+                    frozen_model: Some(crate::NewThreadModelRoute {
+                        account_id: "synthetic-account".into(),
+                        model_id: "synthetic-model".into(),
+                        effort: Some("high".into()),
+                    }),
+                },
+            ),
+        )
+        .await?;
+    store.close().await?;
+
+    // Start from a real current catalog, then encode the supported V8 source shape and a
+    // V8-only WaitingTool state. The 8 -> 9 migration must preserve identities and model data.
+    let current = std::fs::read_to_string(paths.catalog_file())?;
+    let mut v8: toml::Value = toml::from_str(&current)?;
+    v8["schemaVersion"] = 8.into();
+    let child = v8["agents"]
+        .as_array_mut()
+        .expect("catalog agents")
+        .iter_mut()
+        .find(|agent| agent["agentId"].as_str() == Some("synthetic-child"))
+        .expect("synthetic child");
+    child["backend"]["status"] = "waitingTool".into();
+    tokio::fs::write(paths.catalog_file(), toml::to_string(&v8)?).await?;
+
     let runtime = StudioRuntime::initialize(options(&home)).await?;
-    assert!(
-        runtime.startup_recovery.is_none(),
-        "valid old mode copies must not reset the product"
-    );
+    assert!(runtime.startup_recovery.is_none());
     let catalog = runtime.store.catalog();
     assert_eq!(catalog.sessions().len(), 1);
     assert_eq!(catalog.agents().len(), 2);
     let session = catalog.get_session("cold").expect("original root");
     assert_eq!(session.root_agent_id, "cold");
-    assert_eq!(
-        session.native_mode,
-        Some(crate::mode::ThreadModeId::new("mode.simple")?)
-    );
     let child = catalog
         .get_agent("synthetic-child")
         .expect("original child");
@@ -462,18 +475,55 @@ async fn catalog_after_636_stale_child_modes_start_without_reset() -> Result<()>
         child.frozen_model().expect("frozen model").model_id,
         "synthetic-model"
     );
-    assert!(
-        runtime.sessions.observed_threads().is_empty(),
-        "directory migration stays cold"
-    );
+    assert!(matches!(
+        child.backend,
+        crate::AgentBackend::Native {
+            status: crate::ThreadStatus::Running,
+            ..
+        }
+    ));
+    assert!(runtime.sessions.observed_threads().is_empty());
     runtime.shutdown_runtime().await?;
     let upgraded = tokio::fs::read(paths.catalog_file()).await?;
+    let upgraded_text = std::str::from_utf8(&upgraded)?;
+    let upgraded_doc: toml::Value = toml::from_str(upgraded_text)?;
+    assert_eq!(upgraded_doc["schemaVersion"].as_integer(), Some(9));
     let reopened = StudioRuntime::initialize(options(&home)).await?;
     assert!(reopened.startup_recovery.is_none());
     assert_eq!(reopened.store.catalog().agents().len(), 2);
     reopened.shutdown_runtime().await?;
     assert_eq!(tokio::fs::read(paths.catalog_file()).await?, upgraded);
     assert!(!home.join("startup-backups").exists());
+
+    // V5 is retired: interactive startup must archive its exact bytes, not import or overwrite it.
+    let retired_temp = tempfile::tempdir()?;
+    let retired_home = retired_temp.path().join("retired-home");
+    let retired_paths = seed(&retired_home).await?;
+    let fixture = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/migration-636/catalog-v4.toml"
+    ));
+    let mut legacy: toml::Table = toml::from_str(fixture)?;
+    legacy["schemaVersion"] = 5_i64.into();
+    for entry in legacy["entries"].as_array_mut().expect("synthetic entries") {
+        let table = entry.as_table_mut().expect("synthetic entry");
+        let workspace = table
+            .remove("projectId")
+            .expect("published project identity");
+        table.insert("workspaceId".into(), workspace);
+    }
+    let retired_original = toml::to_string(&legacy)?;
+    tokio::fs::write(retired_paths.catalog_file(), &retired_original).await?;
+    let archived = recover_defaults(
+        &retired_home,
+        &retired_paths.catalog_file(),
+        retired_original.as_bytes(),
+    )
+    .await?;
+    assert_eq!(
+        std::fs::read(archived.join("data/catalog.toml"))?,
+        retired_original.as_bytes()
+    );
     Ok(())
 }
 
@@ -703,7 +753,6 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
     use crate::studio::storage::calls::{
         CallsStore, PurposeUsageProjection, SessionUsageProjection,
     };
-    use anyhow::Context as _;
     let temp = tempfile::tempdir()?;
     let home = temp.path();
     let paths = seed(home).await?;
@@ -758,57 +807,25 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
         assert!(std::fs::symlink_metadata(path)?.file_type().is_file());
         assert_eq!(std::fs::read(path)?, document.encode()?.as_bytes());
     }
-    for (path, _) in &seeded_mcp {
-        std::fs::remove_file(path)?;
-    }
-    std::fs::remove_dir(&host_mcp)?;
-    assert!(!host_mcp.exists());
-    let migration_cwd = std::env::current_dir()?
-        .to_str()
-        .context("MCP migration fixture needs a UTF-8 cwd")?
-        .to_owned();
     let migrated_mcp = seeded_mcp
         .into_iter()
-        .map(|(path, document)| {
-            let cwd = (document.id == crate::config::mcp::ZHIPU_VISION_MCP_ID)
-                .then(|| migration_cwd.clone());
-            let expected =
-                crate::config::McpFileV1::new_builtin(document.id, true, cwd).encode()?;
-            Ok((path, expected))
-        })
+        .map(|(path, _)| Ok((path.clone(), std::fs::read(path)?)))
         .collect::<Result<Vec<_>>>()?;
     let mut config = crate::config::StudioConfig::default_config().expect("bundled defaults");
     config.instructions.user = "preserved user instructions".into();
     store.save(&config)?;
     let mut value: toml::Value =
         toml::from_str(&std::fs::read_to_string(home.join("config.toml"))?)?;
-    let routes = value
-        .as_table_mut()
-        .expect("config table")
-        .remove("mode_model_routes")
-        .expect("mode routes");
-    value["models"]["routes"]
-        .as_table_mut()
-        .expect("role routes")
-        .insert("planner".into(), routes["mode.auto"].clone());
-    // Schema 18 predates the explicit account authentication field.
-    for (_, account) in value["models"]["accounts"]
-        .as_table_mut()
-        .expect("account table")
-        .iter_mut()
-    {
-        account
-            .as_table_mut()
-            .expect("account")
-            .remove("authentication")
-            .expect("current account authentication");
-    }
-    value["schema_version"] = 18.into();
+    value["schema_version"] = 34.into();
     std::fs::write(home.join("config.toml"), toml::to_string(&value)?)?;
     let cold = cold_session(&paths)?.history_database();
     std::fs::write(&cold, b"intentionally invalid cold history")?;
     let runtime = StudioRuntime::initialize(options(home)).await?;
     assert!(runtime.startup_recovery.is_none());
+    assert_eq!(
+        runtime.config_runtime.read()?.config.schema_version,
+        crate::config::STUDIO_CONFIG_SCHEMA_VERSION
+    );
     assert_eq!(
         runtime.config_runtime.read()?.config.instructions.user,
         config.instructions.user
@@ -817,7 +834,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
     assert!(!home.join("startup-backups").exists());
     runtime.shutdown_runtime().await?;
     for (path, expected) in &migrated_mcp {
-        assert_eq!(std::fs::read(path)?, expected.as_bytes());
+        assert_eq!(std::fs::read(path)?, *expected);
     }
     for _ in 0..2 {
         let calls = CallsStore::open(&paths.calls_database()).await?;
@@ -841,9 +858,38 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
         assert!(reopened.startup_recovery.is_none());
         reopened.shutdown_runtime().await?;
         for (path, expected) in &migrated_mcp {
-            assert_eq!(std::fs::read(path)?, expected.as_bytes());
+            assert_eq!(std::fs::read(path)?, *expected);
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retired_configuration_schema_is_archived_without_import() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    let paths = seed(home).await?;
+    let mut config = crate::StudioConfig::default_config()?;
+    config.instructions.user = "retired schema must not be imported".into();
+    crate::config::ConfigStore::new(paths.config_paths()).save(&config)?;
+    let config_paths = paths.config_paths();
+    let path = config_paths.config_file();
+    let mut value: toml::Value = toml::from_str(&std::fs::read_to_string(path)?)?;
+    value["schema_version"] = 18.into();
+    let original = toml::to_string(&value)?;
+    std::fs::write(path, &original)?;
+
+    let archived = recover_defaults(home, path, original.as_bytes()).await?;
+    let reopened = crate::config::ConfigStore::new(paths.config_paths()).load()?;
+    assert_ne!(
+        reopened.instructions.user,
+        "retired schema must not be imported"
+    );
+    assert_eq!(
+        std::fs::read(archived.join("config.toml"))?,
+        original.as_bytes(),
+        "retired config must remain byte-for-byte in startup backup"
+    );
     Ok(())
 }
 
