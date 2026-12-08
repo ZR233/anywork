@@ -2466,8 +2466,13 @@ mod tests {
         use futures::FutureExt;
 
         let fixture = Fixture::new("replay").await?;
-        let root = fixture.home.path().join("business-target");
-        tokio::fs::create_dir(&root).await?;
+        let root = fixture
+            .home
+            .path()
+            .join(".anywork/worktrees/issue-824/workspace");
+        tokio::fs::create_dir_all(&root).await?;
+        let project_root = fixture.home.path().join("business-project");
+        tokio::fs::create_dir(&project_root).await?;
         let (client, server) = tokio::io::duplex(64 * 1024);
         let helper = tokio::spawn(pl_remote_helper::serve_connection(server));
         let executor = pl_remote_helper::Executor::remote(client).await?;
@@ -2522,7 +2527,7 @@ mod tests {
                 )?;
             let binding = PreparedAcpWorkspace {
                 workspace: ToolWorkspace::new(
-                    AgentWorkspace::local(&root).with_session_files(files),
+                    AgentWorkspace::worktree(&project_root, &root).with_session_files(files),
                 ),
                 identity: workspace_identity,
                 execution: execution.clone(),
@@ -2766,9 +2771,16 @@ LSP_FIXTURE_HOVER = '{label}'
                     )));
                     assert!(instructions.contains(&format!(
                         "Project ownership root: {}; it does not replace the current workspace root.",
+                        workspace.binding.workspace.workspace().project_root().display()
+                    )));
+                    assert!(instructions.contains("If the current workspace itself is in a managed worktree pool, it remains in scope; exclude only other checkouts."));
+                    assert!(!instructions.contains(&format!(
+                        "Project ownership root: {}; it does not replace",
                         workspace.root.display()
                     )));
-                    assert!(instructions.contains("exclude only other checkouts"));
+                    assert!(!instructions.contains(
+                        &workspace.binding.host_scratch.display().to_string()
+                    ));
 
                     let discovered = peer
                         .tool(

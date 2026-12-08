@@ -187,14 +187,18 @@ mod execution_fact_tests {
     fn execution_facts_keep_domain_layouts_and_semantics_across_executor_generations()
     -> anyhow::Result<()> {
         let project = tempfile::tempdir()?;
+        let project_root = project.path().join("repository");
+        std::fs::create_dir_all(&project_root)?;
+        let current_root = project_root.join(".anywork/worktrees/issue-824/workspace");
+        std::fs::create_dir_all(&current_root)?;
         let host = tempfile::tempdir()?;
         let facts = || -> anyhow::Result<Vec<RuntimeFact>> {
             let binding = WorkspaceExecutionBinding::new(
                 pl_remote_helper::Executor::local()?,
-                project.path().to_str().unwrap(),
+                current_root.to_str().unwrap(),
             )?;
             let domains = ThreadExecutionDomains::single(
-                ToolWorkspace::new(AgentWorkspace::local(project.path())),
+                ToolWorkspace::new(AgentWorkspace::worktree(&project_root, &current_root)),
                 ExecutionDomainLease::new(binding, "local", Some(SessionFiles::new("facts"))),
                 "Project",
                 Some("local".into()),
@@ -239,10 +243,24 @@ mod execution_fact_tests {
                 .join("\n")
         };
         let platform = text(&first[0]);
-        assert!(platform.contains("Search source in the current bound workspace root:"));
-        assert!(platform.contains("Project ownership root:"));
-        assert!(platform.contains("it does not replace the current workspace root"));
+        assert!(platform.contains(&format!(
+            "Search source in the current bound workspace root: {}.",
+            current_root.display()
+        )));
+        assert!(platform.contains(&format!(
+            "Project ownership root: {}; it does not replace the current workspace root.",
+            project_root.display()
+        )));
+        assert!(platform.contains("If the current workspace itself is in a managed worktree pool, it remains in scope; exclude only other checkouts."));
         assert!(platform.contains("Follow explicit commit, comparison-range, or file targets"));
+        assert!(!platform.contains(&format!(
+            "Search source in the current bound workspace root: {}.",
+            project_root.display()
+        )));
+        assert!(!platform.contains(&format!(
+            "Project ownership root: {}; it does not replace",
+            current_root.display()
+        )));
         assert!(platform.contains("- workspace: Project"));
         assert!(platform.contains("- host: Studio host"));
         assert!(platform.contains("exec=false"));
@@ -252,7 +270,7 @@ mod execution_fact_tests {
         );
         assert!(!files.contains(&format!("{}/.anywork", host.path().display()).replace('\\', "/")));
         assert!(files.contains(
-            &format!("{}/.anywork/sessions/", project.path().display()).replace('\\', "/")
+            &format!("{}/.anywork/sessions/", current_root.display()).replace('\\', "/")
         ));
         assert!(
             !host.path().join("temp").exists(),
