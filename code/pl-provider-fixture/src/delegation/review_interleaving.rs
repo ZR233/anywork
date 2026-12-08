@@ -315,11 +315,8 @@ pub(super) fn run(flow: &Flow<'_>, environment: &Environment, case: &str) -> Pro
         attempt.target == executor.agent_id && !attempt.parent.is_empty(),
         "interleaving identity changed",
     )?;
-    let initial_fact = flow.parent_report_fact(
-        "rf-held-initial-fact",
-        &executor.agent_id,
-        &initial.turn_id,
-    )?;
+    let initial_fact =
+        flow.parent_report_fact("rf-held-initial-fact", &executor.agent_id, &initial.turn_id)?;
     let review_report = feedback::review_report(flow, "rf-held-review", &reviewer, &executor)?;
     let review_fact = flow.parent_report_fact(
         "rf-held-review-fact",

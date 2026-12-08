@@ -1,9 +1,9 @@
 //! Saved agent identities, explicit cold activation and read-only history/Profile queries.
 pub(crate) mod query;
 use super::*;
+use crate::studio::thread_factory::is_workspace_preparation_failure;
 #[cfg(test)]
 use crate::{AgentSessionBodySlice, AgentSessionPage};
-use crate::studio::thread_factory::is_workspace_preparation_failure;
 #[cfg(test)]
 use any_agent::tool::ToolOutput;
 #[cfg(test)]
@@ -449,12 +449,7 @@ mod tests {
         owner: &SessionRuntime,
         id: &str,
     ) -> Result<
-        impl Tool<
-            Input = OpaquePayload,
-            Context = CallContext,
-            Output = ToolOutput,
-            Error = ToolError,
-        >,
+        impl Tool<Input = OpaquePayload, Context = CallContext, Output = ToolOutput, Error = ToolError>,
     > {
         let (identity, resources) = {
             let state = owner.0.state();
@@ -1098,7 +1093,14 @@ mod tests {
             serde_json::json!({"type":"turn_ended","data":{"outcome":"completed"}}).to_string();
 
         let batch = vec![
-            make_tool_event("evt-lead", "t-1", "call-lead", HistoryEventKind::ToolCalled, "lead", 100)?,
+            make_tool_event(
+                "evt-lead",
+                "t-1",
+                "call-lead",
+                HistoryEventKind::ToolCalled,
+                "lead",
+                100,
+            )?,
             make_text_event(
                 "evt-b1",
                 "t-1",
@@ -1106,7 +1108,14 @@ mod tests {
                 serde_json::Value::String("阶段一：开始检查".into()),
                 200,
             )?,
-            make_tool_event("evt-w1", "t-1", "call-1", HistoryEventKind::ToolCalled, "arg1", 300)?,
+            make_tool_event(
+                "evt-w1",
+                "t-1",
+                "call-1",
+                HistoryEventKind::ToolCalled,
+                "arg1",
+                300,
+            )?,
             make_tool_event(
                 "evt-w2",
                 "t-1",
@@ -1162,16 +1171,26 @@ mod tests {
         assert_eq!(page.items[0].channel, Some(crate::ThreadTextChannel::Final));
         assert_eq!(page.items[0].truncated, Some(true));
         assert_eq!(page.items[0].body_key.as_deref(), Some("text"));
-        assert!(page.items[0].text.as_deref().is_some_and(|t| t.starts_with("中文长报告")));
+        assert!(
+            page.items[0]
+                .text
+                .as_deref()
+                .is_some_and(|t| t.starts_with("中文长报告"))
+        );
         assert!(page.items[0].work_after.is_none());
 
         assert_eq!(page.items[1].event_id, "evt-b1");
         assert_eq!(page.items[1].text.as_deref(), Some("阶段一：开始检查"));
-        let work_after = page.items[1].work_after.clone().context("missing workAfter")?;
+        let work_after = page.items[1]
+            .work_after
+            .clone()
+            .context("missing workAfter")?;
         assert_eq!(work_after.count, 2);
         assert_eq!(work_after.after_seq, Some(page.items[1].seq));
         assert_eq!(work_after.before_seq, Some(page.items[0].seq));
-        let leading = page.work_before_oldest.context("missing workBeforeOldest")?;
+        let leading = page
+            .work_before_oldest
+            .context("missing workBeforeOldest")?;
         assert_eq!(leading.count, 1);
 
         // Expand workAfter interval in ascending order.
@@ -1213,7 +1232,12 @@ mod tests {
             serde_json::json!({"target": "child", "includeHidden": true}),
         )
         .await?;
-        assert!(with_hidden.items.iter().any(|item| item.event_id == "evt-hidden-turn"));
+        assert!(
+            with_hidden
+                .items
+                .iter()
+                .any(|item| item.event_id == "evt-hidden-turn")
+        );
 
         // Read >16 KiB externalized multi-byte UTF-8 body in chunks via eventId.
         let mut offset = 0u64;

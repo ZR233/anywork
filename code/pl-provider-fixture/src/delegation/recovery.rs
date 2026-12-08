@@ -276,11 +276,7 @@ fn resumed(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
     )?;
     let review_message = format!(
         "[[delegation:child:recovery-review-resumed]]\nFresh-context independent acceptance for executor {}. Approved scope: original synthetic delivery plus one new small post-restart revision, with no external data changes or route change. Original Turn {} delivered: {}. New Turn {} delivered: {}. The first reviewer is explicitly closed; independently review this evidence, do not reuse its context or conclusion.",
-        executor.agent_id,
-        delivery.turn_id,
-        delivery.message,
-        repaired.turn_id,
-        repaired.message,
+        executor.agent_id, delivery.turn_id, delivery.message, repaired.turn_id, repaired.message,
     );
     let reviewer = flow.spawn(
         "recovery-reviewer-resumed",

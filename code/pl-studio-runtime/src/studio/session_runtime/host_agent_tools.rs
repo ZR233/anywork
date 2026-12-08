@@ -162,12 +162,7 @@ pub(crate) fn register<S: AgentToolSink>(
 pub(crate) fn test_session_tool(
     host: Arc<StudioAgentHost>,
 ) -> Result<
-    impl Tool<
-        Input = OpaquePayload,
-        Context = CallContext,
-        Output = ToolOutput,
-        Error = ToolError,
-    >,
+    impl Tool<Input = OpaquePayload, Context = CallContext, Output = ToolOutput, Error = ToolError>,
 > {
     let definition = QueryKind::Session.definition()?;
     Ok(AgentQuery {
@@ -262,19 +257,22 @@ impl QueryKind {
         match self {
             Self::Session => {}
             Self::Profiles => {
-                definition = definition.with_output_schema(
-                    pl_agent_tool::typed::output_schema_for::<super::owner::Profiles<'static>>(),
-                )?;
+                definition =
+                    definition.with_output_schema(pl_agent_tool::typed::output_schema_for::<
+                        super::owner::Profiles<'static>,
+                    >())?;
             }
             Self::Models => {
-                definition = definition.with_output_schema(
-                    pl_agent_tool::typed::output_schema_for::<crate::DelegationModelList>(),
-                )?;
+                definition =
+                    definition.with_output_schema(pl_agent_tool::typed::output_schema_for::<
+                        crate::DelegationModelList,
+                    >())?;
             }
             Self::Model => {
-                definition = definition.with_output_schema(
-                    pl_agent_tool::typed::output_schema_for::<crate::DelegationModelDetails>(),
-                )?;
+                definition =
+                    definition.with_output_schema(pl_agent_tool::typed::output_schema_for::<
+                        crate::DelegationModelDetails,
+                    >())?;
             }
         }
         Ok(definition)
@@ -312,14 +310,14 @@ impl<C: AgentToolContext> Tool for AgentQuery<C> {
             QueryKind::Session => {
                 Box::pin(async move {
                     let request: SessionInput = decode_json(input).map_err(ToolError::new)?;
-                    let result = self
-                        .host
-                        .read_agent_session(call, request)
-                        .await
-                        .map_err(|error| match error.downcast::<ToolError>() {
-                            Ok(error) => error,
-                            Err(error) => ToolError::new(super::owner::ServiceError(error)),
-                        })?;
+                    let result =
+                        self.host
+                            .read_agent_session(call, request)
+                            .await
+                            .map_err(|error| match error.downcast::<ToolError>() {
+                                Ok(error) => error,
+                                Err(error) => ToolError::new(super::owner::ServiceError(error)),
+                            })?;
                     output(result)
                 })
                 .await

@@ -68,7 +68,8 @@ pub(super) fn full_git(
         .as_ref()
         .context("physical reviewer lacks typed conclusion")?;
     review.require_valid(report)?;
-    let fact = flow.parent_report_fact(&format!("{label}-fact"), &child.agent_id, &report.turn_id)?;
+    let fact =
+        flow.parent_report_fact(&format!("{label}-fact"), &child.agent_id, &report.turn_id)?;
     let fact_review = fact
         .review
         .as_ref()

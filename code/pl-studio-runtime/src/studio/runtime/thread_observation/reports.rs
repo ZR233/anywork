@@ -259,9 +259,7 @@ fn review_reason_label(reason: &ReviewConclusionReason) -> &'static str {
     }
 }
 
-fn permission_state_label(
-    state: any_agent::thread::permissions::PermissionState,
-) -> &'static str {
+fn permission_state_label(state: any_agent::thread::permissions::PermissionState) -> &'static str {
     use any_agent::thread::permissions::PermissionState;
     match state {
         PermissionState::Pending => "pending",
@@ -348,13 +346,20 @@ fn format_report_context(report: &TurnReport<'_>) -> String {
         if let Some(target) = review.target {
             let _ = write!(header, " target={}", target.agent_id);
         }
-        let _ = write!(header, " disposition={}", disposition_label(review.disposition));
+        let _ = write!(
+            header,
+            " disposition={}",
+            disposition_label(review.disposition)
+        );
         if let Some(reason) = &review.reason {
             let _ = write!(header, " reason={}", review_reason_label(reason));
         }
         header_lines.push(header);
         if let Some(version) = review.reviewed_version {
-            header_lines.push(format!("reviewedVersion={}", sanitize_header_value(version)));
+            header_lines.push(format!(
+                "reviewedVersion={}",
+                sanitize_header_value(version)
+            ));
         }
         append_alert_lines(&mut header_lines, report);
         format!(
@@ -572,7 +577,8 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_report_context_is_plain_text_with_raw_markdown_and_keeps_v3_payload() -> Result<()> {
+    fn ordinary_report_context_is_plain_text_with_raw_markdown_and_keeps_v3_payload() -> Result<()>
+    {
         let mut thread = Thread::placeholder("child-1");
         thread.id = "child-1".into();
         let turn = TurnRecord {
@@ -583,7 +589,8 @@ mod tests {
             elapsed_ms: Some(1200),
         };
         let snapshot = ThreadSnapshot::default();
-        let markdown = "# 分析结果\n\n- 关键文件：`src/lib.rs`\n- 结论：**完成**\n\n```rust\nfn ok() {}\n```";
+        let markdown =
+            "# 分析结果\n\n- 关键文件：`src/lib.rs`\n- 结论：**完成**\n\n```rust\nfn ok() {}\n```";
         let mut result = TurnResult::default();
         result.observe(&crate::ExecutionItem::new(
             "item-1".into(),
@@ -706,7 +713,11 @@ mod tests {
                 updated_at: 6,
             },
             crate::ExecutionShape::Tool(crate::ThreadToolItem::new(
-                crate::ThreadToolInvocation::new("call-7".into(), "exec_command".into(), "{}".into()),
+                crate::ThreadToolInvocation::new(
+                    "call-7".into(),
+                    "exec_command".into(),
+                    "{}".into(),
+                ),
                 crate::ThreadToolState::Failed(crate::FailedThreadTool::new(
                     6,
                     crate::ThreadToolFailure::new(
@@ -721,7 +732,10 @@ mod tests {
         let ContextContent::Text { text } = &msg.context[0] else {
             panic!("expected text context");
         };
-        assert!(!text.contains("TurnRecord"), "must not leak Rust Debug format: {text}");
+        assert!(
+            !text.contains("TurnRecord"),
+            "must not leak Rust Debug format: {text}"
+        );
         assert!(text.contains(
             "[child_report] childId=child-a1 turnId=turn-fail inputId=inp-3 status=failed(upstream timeout)"
         ));
@@ -811,7 +825,9 @@ mod tests {
             panic!("expected text context");
         };
         assert!(!text.contains("SECRET_FULL_FINDINGS_SHOULD_NOT_BE_IN_PARENT_CONTEXT"));
-        assert!(text.contains("[review_report] childId=rev-1 turnId=turn-9 target=exec-1 disposition=needsChanges"));
+        assert!(text.contains(
+            "[review_report] childId=rev-1 turnId=turn-9 target=exec-1 disposition=needsChanges"
+        ));
         assert!(text.contains("reviewedVersion=abc1234"));
         assert!(text.contains("发现 2 处边界问题"));
         assert!(text.contains("(full report: read_agent_session target=rev-1 turnId=turn-9)"));

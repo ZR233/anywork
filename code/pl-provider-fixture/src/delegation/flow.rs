@@ -789,12 +789,7 @@ impl<'a> Flow<'a> {
                 && check.input.receipt.sequence > check.previous_sequence,
             "continuation did not advance the real target's delivery sequence",
         )?;
-        let report = self.report(
-            label,
-            check.child,
-            check.output,
-            check.previous.ordinal,
-        )?;
+        let report = self.report(label, check.child, check.output, check.previous.ordinal)?;
         require(
             report.turn_id != check.previous.turn_id,
             "continuation reused the previous terminal Turn",

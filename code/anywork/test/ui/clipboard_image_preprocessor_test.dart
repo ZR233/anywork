@@ -187,9 +187,12 @@ void main() {
       });
       draftAttachments.add(processed);
     });
-    final submit = ClipboardImageWork.submitAfterPending('thread:image', () async {
-      submittedAttachments = List.of(draftAttachments);
-    });
+    final submit = ClipboardImageWork.submitAfterPending(
+      'thread:image',
+      () async {
+        submittedAttachments = List.of(draftAttachments);
+      },
+    );
 
     expect(submittedAttachments, isNull);
     await ClipboardImageWork.run('thread:busy', () async {
@@ -223,7 +226,9 @@ void main() {
 
     // The single app-wide slot is freed even after a competing request failed.
     expect(
-      await ClipboardImageWork.processImage(() async => Uint8List.fromList([2])),
+      await ClipboardImageWork.processImage(
+        () async => Uint8List.fromList([2]),
+      ),
       [2],
     );
 

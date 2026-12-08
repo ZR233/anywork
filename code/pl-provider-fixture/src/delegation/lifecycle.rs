@@ -84,11 +84,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     )?;
     let repair_review_message = format!(
         "[[delegation:child:review-pass]]\nFresh-context independent acceptance for executor {}. Approved scope: synthetic initial delivery, the reported finding, and its repair; no external data changes. Initial review Turn {} reported: {}. Repaired executor Turn {} delivered: {}. Verify the repair against that scope, not the previous reviewer's conclusion.",
-        executor.agent_id,
-        changes.turn_id,
-        changes.message,
-        repaired.turn_id,
-        repaired.message,
+        executor.agent_id, changes.turn_id, changes.message, repaired.turn_id, repaired.message,
     );
     let repair_reviewer = flow.spawn(
         "reviewer-repair",

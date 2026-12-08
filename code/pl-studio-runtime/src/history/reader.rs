@@ -1143,13 +1143,8 @@ impl HistoryReader {
                     let count =
                         db::count_work_in_range(&snapshot.tx, entry_seq, upper_excl, turn_filter)
                             .await?;
-                    let work_after = (count > 0).then(|| {
-                        (
-                            Some(entry_seq),
-                            next_bound_seq.or(filter.before_seq),
-                            count,
-                        )
-                    });
+                    let work_after = (count > 0)
+                        .then(|| (Some(entry_seq), next_bound_seq.or(filter.before_seq), count));
                     items.push(HistorySessionWindowItem {
                         record: public_event(row.record.clone())?,
                         work_after,

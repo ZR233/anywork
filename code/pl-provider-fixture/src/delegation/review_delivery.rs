@@ -173,11 +173,8 @@ pub(super) fn wait_exception(flow: &Flow<'_>, report: &Report, target: &Spawn) -
         .find(|notice| notice.payload.reviewer_id == report.child_id)
     {
         let exception = &notice.payload;
-        let fact = flow.parent_report_fact(
-            "rf-exception-fact",
-            &report.child_id,
-            &report.turn_id,
-        )?;
+        let fact =
+            flow.parent_report_fact("rf-exception-fact", &report.child_id, &report.turn_id)?;
         require(
             exception.turn_id == report.turn_id
                 && exception.input_id == report.input_id
