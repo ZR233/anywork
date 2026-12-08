@@ -741,22 +741,54 @@ mod tests {
     }
 
     async fn initialize_legacy_history(db: &DatabaseConnection, thread: &str) -> Result<()> {
-        db.execute_unprepared(include_str!("schema_v25.sql"))
-            .await?;
+        let ddl = include_str!("../schema.sql")
+            .replace("CHECK(schema_version = 29)", "CHECK(schema_version = 27)");
+        db.execute_unprepared(&ddl).await?;
         db.execute_unprepared(
-            "CREATE TABLE seaql_migrations(version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)",
+            "CREATE TABLE seaql_migrations(version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
+             CREATE TABLE history_bodies (
+                 body_id TEXT PRIMARY KEY NOT NULL,
+                 owner_event_id TEXT NOT NULL REFERENCES history_events(event_id) DEFERRABLE INITIALLY DEFERRED,
+                 ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                 body_key TEXT NOT NULL,
+                 role TEXT NOT NULL,
+                 byte_length INTEGER NOT NULL CHECK(byte_length >= 0),
+                 media_type TEXT,
+                 digest BLOB NOT NULL CHECK(length(digest) = 32),
+                 UNIQUE(owner_event_id, ordinal),
+                 UNIQUE(owner_event_id, body_key)
+             ) WITHOUT ROWID;
+             CREATE TABLE history_body_chunks (
+                 body_id TEXT NOT NULL REFERENCES history_bodies(body_id),
+                 chunk_no INTEGER NOT NULL CHECK(chunk_no >= 0),
+                 data BLOB NOT NULL CHECK(length(data) BETWEEN 1 AND 65536),
+                 PRIMARY KEY(body_id, chunk_no)
+             ) WITHOUT ROWID;
+             CREATE TRIGGER history_bodies_no_update BEFORE UPDATE ON history_bodies BEGIN
+                 SELECT RAISE(ABORT, 'history bodies are immutable');
+             END;
+             CREATE TRIGGER history_bodies_no_delete BEFORE DELETE ON history_bodies BEGIN
+                 SELECT RAISE(ABORT, 'history bodies are immutable');
+             END;
+             CREATE TRIGGER history_body_chunks_no_update BEFORE UPDATE ON history_body_chunks BEGIN
+                 SELECT RAISE(ABORT, 'history body chunks are immutable');
+             END;
+             CREATE TRIGGER history_body_chunks_no_delete BEFORE DELETE ON history_body_chunks BEGIN
+                 SELECT RAISE(ABORT, 'history body chunks are immutable');
+             END;",
         )
         .await?;
         db.execute_raw(statement(
             "INSERT INTO seaql_migrations(version, applied_at) VALUES(?, 1)",
-            vec![super::super::super::schema::MIGRATION_V25.into()],
+            vec![super::super::super::schema::MIGRATION_V27.into()],
         ))
         .await?;
         db.execute_raw(statement(
-            "INSERT INTO history_store_meta(singleton,schema_version,database_id,thread_id) VALUES(1,25,?,?)",
+            "INSERT INTO history_store_meta(singleton,schema_version,database_id,thread_id) VALUES(1,27,?,?)",
             vec![format!("fixture-{thread}").into(), thread.into()],
-        )).await?;
-        super::super::super::schema::run_upgrade_v25(db, thread, Box::new(|_| Ok(()))).await
+        ))
+        .await?;
+        Ok(())
     }
 
     async fn insert_chunked_turn(
@@ -802,12 +834,25 @@ mod tests {
     #[tokio::test]
     async fn schema26_backup_publish_failure_preserves_crashed_wal() -> Result<()> {
         use super::super::{
-            BACKUP_ROOT_SCHEMA27, SCHEMA27_BACKUP_NAME, UpgradeFiles,
-            migration_tests::move_with_target_conflict, upgrade_history,
+            BACKUP_ROOT_SCHEMA27, SCHEMA27_BACKUP_NAME, UpgradeFiles, upgrade_history,
             upgrade_history_with_files,
         };
         use crate::history::schema;
         use std::io;
+
+        fn move_with_target_conflict(
+            source: &std::path::Path,
+            target: &std::path::Path,
+            blocked_name: &str,
+        ) -> io::Result<()> {
+            if target.file_name().and_then(|n| n.to_str()) == Some(blocked_name) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("injected conflict for {blocked_name}"),
+                ));
+            }
+            pl_tool::workspace::move_owned_path(source, target)
+        }
 
         const THREAD: &str = "schema26-backup-crashed-wal";
         const CHILD_PATH: &str = "ANYWORK_TEST_SCHEMA26_BACKUP_CRASH_DB";
@@ -859,7 +904,6 @@ mod tests {
             move_owned_path: |source, target| {
                 move_with_target_conflict(source, target, SCHEMA27_BACKUP_NAME)
             },
-            ..UpgradeFiles::DISK
         };
         let error = upgrade_history_with_files(&path, THREAD, directory.path(), files)
             .await

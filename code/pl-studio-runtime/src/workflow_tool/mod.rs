@@ -7,7 +7,7 @@ mod output;
 mod preview;
 mod runtime;
 mod state;
-mod types;
+pub use pl_studio_protocol::workflow_types as types;
 
 pub use compiler::{
     CompiledWorkflowDefinition, MAX_WORKFLOW_DEFINITION_BYTES, MAX_WORKFLOW_STATES,

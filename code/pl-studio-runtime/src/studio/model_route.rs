@@ -12,7 +12,6 @@ pub(crate) const MODEL_ROUTE_FORMAT: &str = "pl.studio.model-route";
 pub(crate) const AGENT_PROFILE_EXTENSION: &str = "studio.agent-profile";
 pub(crate) const AGENT_PROFILE_FORMAT: &str = "pl.studio.agent-profile";
 const FORMAT_VERSION: u32 = 2;
-pub(crate) mod migration;
 
 /// Root Thread selection stored atomically with its model and effort. Global
 /// model routes and frozen Agent Profiles do not carry session speed.

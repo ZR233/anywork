@@ -59,9 +59,10 @@ mod user_input;
 #[cfg(test)]
 mod user_input_history;
 pub(in crate::studio) use turns::project_active_turn;
+pub(in crate::studio) use user_input::project_question_answers;
+#[cfg(test)]
 pub(in crate::studio) use user_input::{
-    attach as attach_tool_user_input, project_question_answers,
-    project_user_input as project_tool_user_input,
+    attach as attach_tool_user_input, project_user_input as project_tool_user_input,
 };
 
 /// The canonical terminal Turn transitioned by this reliable effect.

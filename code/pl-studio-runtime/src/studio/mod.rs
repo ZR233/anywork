@@ -11,8 +11,6 @@ mod instance;
 pub(crate) mod model_binding;
 pub(crate) mod model_route;
 pub(crate) mod paths;
-pub(crate) mod payload_alias;
-mod persistence;
 pub(crate) mod producer_migration;
 mod product_event_bus;
 mod records;
@@ -38,7 +36,7 @@ pub(crate) mod workspace_receipt;
 pub(crate) use ids::{content_owner_key, new_id, unix_seconds};
 pub use instance::{StudioInstance, StudioInstanceLease};
 pub(crate) use paths::StudioPaths;
-pub use persistence::*;
+pub use pl_studio_protocol::persistence_types::*;
 pub use product_event_bus::{
     ProductEventBus, ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError,
 };

@@ -7,8 +7,6 @@ use anyhow::Context as _;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParentNotificationWake {
     ActiveTurnOnly,
-    #[allow(dead_code)]
-    Resume,
 }
 
 impl SessionRuntime {
@@ -115,12 +113,9 @@ impl SessionRuntime {
                     native.ready && native.thread.snapshot().lifecycle == ThreadLifecycle::Open
                 })
             })
-            .and_then(|entry| {
-                let native = entry.native().ok()?;
-                Some((native.thread.clone(), native.execution))
-            })
+            .and_then(|entry| entry.native().ok().map(|native| native.thread.clone()))
         };
-        let Some((thread, execution)) = target else {
+        let Some(thread) = target else {
             return Ok(ParentMessageDelivery::Skipped(
                 ParentMessageSkip::TargetUnavailable,
             ));
@@ -144,9 +139,6 @@ impl SessionRuntime {
         };
         let message_id = message.id.clone();
         let result = match wake {
-            ParentNotificationWake::Resume => {
-                thread.send_message_and_resume(message, execution).await
-            }
             ParentNotificationWake::ActiveTurnOnly => {
                 thread.send_message_wake_if_active(message).await
             }

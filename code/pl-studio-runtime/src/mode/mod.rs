@@ -4,7 +4,7 @@ mod editor;
 mod manager;
 mod registration;
 mod snapshot;
-mod types;
+pub use pl_studio_protocol::mode_types as types;
 
 pub(crate) use crate::thread_mode_id::MODE_EXTENSION;
 pub use crate::thread_mode_id::ThreadModeId;

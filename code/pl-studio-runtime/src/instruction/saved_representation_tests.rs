@@ -251,7 +251,6 @@ fn assert_structure_rejected(
 #[test]
 fn current_instruction_identity_is_validated_against_verified_facts() -> Result<()> {
     let generic = VerifiedAgentIdentity::GenericRoot;
-    let bot = VerifiedAgentIdentity::BotRoot;
     let child = VerifiedAgentIdentity::child(&migration_child_profile())?;
     for (id, scope, revision, origin) in [
         (
@@ -281,30 +280,6 @@ fn current_instruction_identity_is_validated_against_verified_facts() -> Result<
             state.extensions["studio.instructions"], before,
             "已保存身份不重写"
         );
-    }
-    // 已核实 bot 渠道接受飞书内置身份（含旧内置版本）与飞书迁移身份。
-    for saved in [
-        agent_identity_with_binding(
-            "root:feishu",
-            AgentDefinitionScope::Root,
-            "0",
-            AgentDefinitionOrigin::Builtin,
-            crate::agent::definition::AgentUsageBinding::RootEntry(
-                crate::agent::definition::AgentRootEntry::Bot,
-            ),
-        ),
-        agent_identity_with_binding(
-            "root:feishu",
-            AgentDefinitionScope::Root,
-            "legacy",
-            AgentDefinitionOrigin::Migrated,
-            crate::agent::definition::AgentUsageBinding::RootEntry(
-                crate::agent::definition::AgentRootEntry::Bot,
-            ),
-        ),
-    ] {
-        let mut state = current_instruction_state(saved)?;
-        crate::instruction::migrate_saved_representation(&mut state, &bot)?;
     }
     let mut accepted = current_instruction_state(agent_identity(
         "reviewer",
@@ -381,17 +356,6 @@ fn current_instruction_identity_is_validated_against_verified_facts() -> Result<
         );
         assert_eq!(serde_json::to_vec(&state)?, before);
     }
-    // 已核实 bot 渠道与内置普通根身份矛盾，必须失败而不是沿用。
-    let mut contradicting = current_instruction_state(agent_identity_with_binding(
-        "root:main",
-        AgentDefinitionScope::Root,
-        "1",
-        AgentDefinitionOrigin::Builtin,
-        crate::agent::definition::AgentUsageBinding::RootEntry(
-            crate::agent::definition::AgentRootEntry::Studio,
-        ),
-    ))?;
-    assert!(crate::instruction::migrate_saved_representation(&mut contradicting, &bot).is_err());
     let mut future_root = current_instruction_state(agent_identity_with_binding(
         "root:future-product-agent",
         AgentDefinitionScope::Root,

@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn cold_native_activity(agent: &AgentDirectoryRecord) -> StudioAgentActivity {
-    let state = match agent.projected_backend().native_status() {
+    let state = match crate::studio::records::projected_backend(agent).native_status() {
         Some(ThreadStatus::Closed) => crate::AgentState::Closed(crate::ClosedAgentState::new()),
         Some(ThreadStatus::CloseFailed) => {
             crate::AgentState::CloseFailed(crate::CloseFailedAgentState::new())

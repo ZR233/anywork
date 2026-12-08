@@ -9,9 +9,7 @@ use crate::history::{HistoryLimits, HistoryStore};
 use crate::resource_store::FileResourceStore;
 use crate::studio::paths::StudioPaths;
 use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
-use crate::studio::storage::history_migration::{
-    HistoryPreparation, has_legacy_checkpoint, prepare_history,
-};
+use crate::studio::storage::history_migration::prepare_history;
 use crate::studio::storage::{calls::CallsStore, state::StateStore};
 
 pub(crate) mod acp_file_display;
@@ -110,7 +108,6 @@ impl StudioStore {
             session.root(),
             thread_id,
             &self.thread_persistence,
-            HistoryPreparation::IncludeLegacyCheckpoint(&self.calls),
         ))
         .await?;
         let opened = HistoryStore::open(&path, thread_id, HistoryLimits::default()).await?;
@@ -119,7 +116,7 @@ impl StudioStore {
             .install_shared_history(thread_id, &opened))
     }
 
-    /// Recovery only enters writer admission if there is a saved History or legacy checkpoint.
+    /// Recovery only enters writer admission if there is a saved History.
     pub(crate) async fn prepare_history_for_recovery(
         &self,
         workspace_id: &str,
@@ -128,9 +125,13 @@ impl StudioStore {
         // First-input preparation already owns validated Workspace/Thread paths.
         // Its directory entry is committed only after the open succeeds.
         let session = self.session_paths(workspace_id, thread_id)?;
-        if !tokio::fs::try_exists(session.history_database()).await?
-            && !has_legacy_checkpoint(session.root(), thread_id, &self.thread_persistence).await?
-        {
+        if !tokio::fs::try_exists(session.history_database()).await? {
+            if tokio::fs::try_exists(session.root().join("state.toml")).await? {
+                anyhow::bail!(
+                    "legacy TOML checkpoint in {} requires upgrading through an earlier release; original files preserved",
+                    session.root().display()
+                );
+            }
             return Ok(false);
         }
         // Writer admission revalidates the source under its own gate.
@@ -156,7 +157,6 @@ impl StudioStore {
             session.root(),
             thread_id,
             &self.thread_persistence,
-            HistoryPreparation::ExistingOnly,
         ))
         .await?;
         Ok(())

@@ -1,0 +1,40 @@
+//! Startup/import-only frozen formats and forward conversions. Current codecs live in `current_document`.
+mod billing;
+mod main;
+mod profile;
+pub mod wire;
+
+pub use main::load_main;
+pub use profile::load_profile;
+
+use anyhow::{Result, ensure};
+
+/// An alias pair is resolved during DTO decoding, before an infallible migration runs.
+fn identity<T: PartialEq>(old: Option<T>, new: Option<T>, field: &str) -> Result<T> {
+    match (old, new) {
+        (Some(old), Some(new)) => {
+            ensure!(old == new, "conflicting historical {field} identities");
+            Ok(new)
+        }
+        (Some(value), None) | (None, Some(value)) => Ok(value),
+        (None, None) => anyhow::bail!("missing {field} identity"),
+    }
+}
+
+pub fn migrate_cached_model(value: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    let legacy: wire::ModelInfo = serde_json::from_value(value)?;
+    let observation = legacy.observation.clone();
+    let binding = serde_json::to_value(&legacy.binding)?;
+    let mut next = serde_json::to_value(crate::config::document_wire::ModelDeclaration34::from(
+        legacy,
+    ))?;
+    next["extra"]["binding"] = binding;
+    billing::migrate_model_price(
+        next["extra"].as_object_mut().expect("model extra map"),
+        pl_model::model::TariffSourceKind::ProviderDiscovery,
+    )?;
+    if let Some(observation) = observation {
+        next["observation"] = serde_json::to_value(observation)?;
+    }
+    Ok(next)
+}

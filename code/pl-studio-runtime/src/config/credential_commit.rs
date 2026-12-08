@@ -1398,8 +1398,8 @@ mod tests {
         assert_eq!(current(&fixture).registration_id, "R0");
     }
 
-    #[tokio::test]
-    async fn legacy_prepared_transaction_recovers_after_layout_and_before_schema_migration() {
+    #[test]
+    fn prepared_transaction_recovers_before_schema_migration() {
         let fixture = fixture_with_owner_root(true);
         let (changes, next) = change(&fixture, "R1");
         let bytes = super::super::store::serialize_persisted_config(&next).unwrap();
@@ -1407,7 +1407,7 @@ mod tests {
         let old_version = |bytes: &[u8]| {
             let mut value: toml::Value =
                 toml::from_str(std::str::from_utf8(bytes).unwrap()).unwrap();
-            value["schema_version"] = 28.into();
+            value["schema_version"] = 34.into();
             toml::to_string(&value).unwrap().into_bytes()
         };
         let directory = fixture.a.transaction_dir(&journal);
@@ -1425,24 +1425,6 @@ mod tests {
             .write_account(ID, changes[0].new.as_deref(), true)
             .unwrap();
         atomic(fixture.a.paths().config_file(), &candidate).unwrap();
-        let home = fixture.a.paths().config_dir();
-        fs::create_dir_all(home.join("v2")).unwrap();
-        fs::rename(
-            fixture.a.transaction_root(),
-            home.join("v2/credential-transactions"),
-        )
-        .unwrap();
-        fs::remove_dir(home.join("data")).unwrap();
-        assert!(fixture.a.load_for_startup().is_err());
-        assert_eq!(
-            fs::read(fixture.a.paths().config_file()).unwrap(),
-            candidate
-        );
-        assert!(home.join("v2/credential-transactions").exists());
-        let paths = crate::studio::StudioPaths::from_home(home.to_owned());
-        crate::studio::startup::storage_layout::prepare(&paths)
-            .await
-            .unwrap();
         assert_eq!(
             fs::read(fixture.a.transaction_dir(&journal).join("original.toml")).unwrap(),
             original

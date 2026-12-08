@@ -3,17 +3,14 @@ use pl_tool::collaboration::control::{AgentCloseResult, AgentWorktreeCleanup};
 mod migration;
 use super::{
     StudioStore,
-    object::{
-        PersistedStudioObject, checked_bump_revision, decode_object, list_objects, load_object,
-        put_object,
-    },
+    object::{PersistedStudioObject, checked_bump_revision, list_objects, load_object, put_object},
 };
 use crate::studio::worktree::worktree_lease::{
     WorkspaceEndpoint, WorkspaceIdentity, WorktreeLease, WorktreeLeaseOwnerKind,
 };
 use anyhow::{Result, ensure};
 pub(super) use migration::upgrade_bindings;
-use sea_orm::{EntityTrait, TransactionTrait};
+use sea_orm::TransactionTrait;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -226,76 +223,6 @@ impl PersistedStudioObject for AgentCloseRecord {
         );
         Ok(())
     }
-}
-
-pub(in crate::studio) async fn migrate_bot_roots(
-    db: &sea_orm::DatabaseConnection,
-    mappings: &mut [crate::studio::startup::storage_layout::bot_roots::BotRootMove],
-) -> Result<()> {
-    use crate::studio::store::object::studio_object;
-    use sea_orm::{ActiveModelTrait, ActiveValue::Set, IntoActiveModel};
-    let tx = db.begin().await?;
-    for mapping in mappings {
-        let evidence = mapping.clone();
-        for (thread, proof) in &mapping.threads {
-            if !proof.proven_local_root || evidence.blocked.contains_key(thread) {
-                continue;
-            }
-            let Some(row) = studio_object::Entity::find_by_id((
-                AgentCloseRecord::OWNER_KIND.to_owned(),
-                thread.clone(),
-                AgentCloseRecord::OBJECT_KIND.to_owned(),
-            ))
-            .one(&tx)
-            .await?
-            else {
-                continue;
-            };
-            let mut record = decode_object::<AgentCloseRecord>(row.clone())?;
-            ensure!(
-                record.workspace_id == evidence.workspace_id,
-                "bot close Workspace ownership mismatch"
-            );
-            let relocation = (|| -> Result<()> {
-                if let Some(binding) = &mut record.worktree {
-                    ensure!(
-                        binding.identity.endpoint == WorkspaceEndpoint::Local
-                            && binding.lease.ssh_alias.is_none(),
-                        "bot close binding is not local; original facts preserved"
-                    );
-                    evidence.exact_path(&mut binding.identity.root)?;
-                    evidence.exact_path(&mut binding.lease.repository_root)?;
-                    evidence.exact_path(&mut binding.lease.path)?;
-                }
-                if let Some(grant) = &mut record.git {
-                    ensure!(
-                        grant.delivery.endpoint == WorkspaceEndpoint::Local,
-                        "bot close grant is not local; original facts preserved"
-                    );
-                    evidence.exact_path(&mut grant.delivery.root)?;
-                    // A worktree/common-dir grant cannot be safely inferred from a path prefix.
-                    ensure!(
-                        grant.expected_common_dir == evidence.old_root
-                            || grant.expected_common_dir == evidence.new_root,
-                        "bot close common-dir grant is not an exact managed root; original authorization preserved"
-                    );
-                    evidence.exact_path(&mut grant.expected_common_dir)?;
-                }
-                Ok(())
-            })();
-            if let Err(error) = relocation {
-                mapping.blocked.insert(thread.clone(), format!("bot close execution binding cannot be safely relocated; original authorization preserved: {error}"));
-                continue;
-            }
-            let payload = serde_json::to_string(&record)?;
-            let mut active = row.into_active_model();
-            active.payload_json = Set(payload.clone());
-            active.payload_hash = Set(any_agent::context::content_hash(payload.as_bytes()));
-            active.update(&tx).await?;
-        }
-    }
-    tx.commit().await?;
-    Ok(())
 }
 
 impl StudioStore {

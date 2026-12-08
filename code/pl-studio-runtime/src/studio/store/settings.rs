@@ -11,50 +11,15 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use version_migrate::{IntoDomain, Versioned};
 
 use crate::studio::ids::unix_seconds;
 use crate::studio::store::StudioStore;
-use crate::studio::toml_store::{self, RevisionedDocument, RevisionedTomlStore};
+use crate::studio::toml_store::{self, RevisionedTomlStore};
 use crate::toml_schema;
-
-mod history;
-mod migration;
-pub(in crate::studio) mod payload;
-
-const ENTITY: &str = "settings";
-const VERSION_KEY: &str = "schemaVersion";
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(in crate::studio) struct SettingEntry {
-    pub(in crate::studio) key: String,
-    pub(in crate::studio) value: String,
-    pub(in crate::studio) updated_at: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Versioned)]
-#[versioned(version = "2.0.0")]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SettingsDocument {
-    revision: u64,
-    entries: Vec<SettingEntry>,
-}
-
-impl IntoDomain<SettingsDocument> for SettingsDocument {
-    fn into_domain(self) -> SettingsDocument {
-        self
-    }
-}
-
-impl RevisionedDocument for SettingsDocument {
-    const KIND: &'static str = "Studio settings";
-    const VERSION_KEY: &'static str = VERSION_KEY;
-
-    fn revision_mut(&mut self) -> &mut u64 {
-        &mut self.revision
-    }
-}
+pub(in crate::studio) use pl_studio_migration::settings::payload;
+use pl_studio_migration::settings::{
+    self, ENTITY, SettingEntry, SettingsDocument, VERSION_KEY, migration,
+};
 
 #[derive(Clone)]
 pub(in crate::studio) struct SettingsStore {
@@ -136,7 +101,7 @@ impl SettingsStore {
 /// Loads the current document through the typed schema chain, validates business
 /// invariants, and persists exactly once when the source schema was older.
 async fn load_current(path: &Path, content: &str) -> Result<SettingsDocument> {
-    let target = toml_schema::integer_version(SettingsDocument::VERSION)?;
+    let target = settings::current_version()?;
     let table = toml_schema::parse(path, content, ENTITY, target)?;
     let loaded = if toml_schema::integer_header(&table, VERSION_KEY) == Some(target) {
         toml_schema::LoadedDocument {

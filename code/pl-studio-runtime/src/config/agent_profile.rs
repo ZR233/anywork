@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{PureError, Result};
 
+use super::current_document::ProfileDocumentExt as _;
 use super::fs_util::{DocumentReadError, read_regular_file};
 use super::{
     AccountId, AgentRoleId, ConfigPaths, ConfigRuntimeError, ModelRouteConfig, ReasoningEffort,
@@ -386,7 +387,7 @@ pub(super) fn save_profile(
         return Ok(None);
     }
     validate_user_profile(profile_id, profile, config, acp)?;
-    let content = super::current_document::ProfileDocument::from_current(profile)
+    let content = super::current_document::profile_from_current(profile)
         .and_then(|document| document.encode())
         .map_err(|error| {
             PureError::ConfigError(format!("failed to serialize Agent Profile: {error}"))

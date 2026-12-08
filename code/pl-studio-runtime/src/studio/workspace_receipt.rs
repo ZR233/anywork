@@ -6,8 +6,6 @@ use crate::studio::session_data_error::SessionDataError;
 use any_agent::context::OpaquePayload;
 use anyhow::{Result, ensure};
 
-pub(crate) mod migration;
-
 pub(crate) const EXTENSION: &str = "studio.workspace";
 const FORMAT: &str = "pl.studio.workspace";
 

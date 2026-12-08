@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-pub use crate::protocol::history::*;
+pub use pl_studio_protocol::history::*;
 
 pub(crate) fn milliseconds_from_seconds(seconds: i64) -> Result<i64> {
     seconds.checked_mul(1000).ok_or_else(|| {

@@ -6,6 +6,7 @@
 mod config;
 mod connect;
 mod credentials;
+mod feishu_turn;
 pub(super) mod files;
 mod host;
 #[cfg(test)]
@@ -25,7 +26,6 @@ mod test_support;
 mod workspace;
 
 pub(crate) use crate::connectors::platforms::feishu::protocol::error::FeishuError;
-pub(crate) use config::load_config;
 pub(crate) use config::validate_bot_id;
 pub(crate) use host::StudioBotSessionHost;
 pub(crate) use owner::ConnectorManager;

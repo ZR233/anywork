@@ -3,106 +3,15 @@
 //! 旧 `projects` 表属于旧会话版本，v2 不导入；普通目录读取只访问本文件。
 //! 写路径与 catalog 一样使用单锁读取-修改-原子替换，`revision` 单调递增并保证同内容幂等。
 
-mod schema;
-
-pub(in crate::studio) fn migrate_v2_content(
-    path: &std::path::Path,
-    content: &str,
-) -> Result<String> {
-    let loaded = schema::load_document(path, content)?;
-    crate::toml_schema::encode(&loaded.document, schema::SCHEMA_KEY)
-}
-
-pub(in crate::studio) async fn relocate_managed_v2_paths(
-    path: &std::path::Path,
-    mappings: &[crate::studio::startup::storage_layout::bot_roots::BotRootMove],
-) -> Result<()> {
-    let content = tokio::fs::read_to_string(path).await?;
-    let mut document = schema::load_document(path, &content)?.document;
-    for entry in &mut document.workspaces {
-        for mapping in mappings {
-            if entry.id == mapping.workspace_id
-                && entry.ssh_alias.is_none()
-                && crate::studio::startup::storage_layout::bot_roots::same_path(
-                    std::path::Path::new(&entry.path),
-                    std::path::Path::new(&mapping.old_root),
-                )
-                && mapping
-                    .threads
-                    .values()
-                    .any(|proof| proof.proven_local_root)
-            {
-                entry.path = mapping.new_root.clone();
-            }
-        }
-    }
-    // Physical representation maintenance does not advance the product revision.
-    crate::studio::store::session_layout::write_manifest(
-        path,
-        &crate::toml_schema::encode(&document, schema::SCHEMA_KEY)?,
-    )
-    .await
-}
-
-use crate::WorkspaceKind;
 use anyhow::{Result, bail, ensure};
 use std::path::PathBuf;
-use version_migrate::Versioned;
 
-use crate::studio::records::WorkspaceRecord;
+use crate::WorkspaceKind;
 use crate::studio::store::StudioStore;
 use crate::studio::store::directory::DirectoryDelta;
-use crate::studio::toml_store::{self, RevisionedDocument, RevisionedTomlStore};
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(in crate::studio) struct WorkspaceEntry {
-    pub(in crate::studio) id: String,
-    pub(in crate::studio) kind: WorkspaceKind,
-    pub(in crate::studio) name: String,
-    pub(in crate::studio) path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::studio) ssh_alias: Option<String>,
-    pub(in crate::studio) created_at: i64,
-    pub(in crate::studio) updated_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::studio) last_opened_at: Option<i64>,
-    #[serde(default)]
-    pub(in crate::studio) closed: bool,
-}
-
-impl WorkspaceEntry {
-    pub(in crate::studio) fn project(&self) -> WorkspaceRecord {
-        WorkspaceRecord::from_directory_projection(
-            self.id.clone(),
-            self.kind,
-            self.name.clone(),
-            self.path.clone(),
-            self.ssh_alias.clone(),
-            self.updated_at,
-        )
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WorkspacesDocument {
-    revision: u64,
-    workspaces: Vec<WorkspaceEntry>,
-}
-
-impl Versioned for WorkspacesDocument {
-    const VERSION: &'static str = <schema::WorkspacesV2 as Versioned>::VERSION;
-}
-
-impl RevisionedDocument for WorkspacesDocument {
-    const KIND: &'static str = "Studio workspaces";
-    const VERSION_KEY: &'static str = schema::SCHEMA_KEY;
-
-    fn revision_mut(&mut self) -> &mut u64 {
-        &mut self.revision
-    }
-}
+use crate::studio::toml_store::{self, RevisionedTomlStore};
+pub(in crate::studio) use pl_studio_migration::workspaces::WorkspaceEntry;
+use pl_studio_migration::workspaces::{WorkspacesDocument, schema};
 
 #[derive(Clone)]
 pub(in crate::studio) struct WorkspaceStore {

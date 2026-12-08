@@ -140,7 +140,7 @@ impl ConnectorManager {
         config: ConfigRuntime,
         events: ProductEventBus,
     ) -> Result<Self, FeishuError> {
-        let http = FeishuHttp::new(EndpointPolicy::for_studio(&paths)?)?;
+        let http = FeishuHttp::new(EndpointPolicy::for_studio(paths.home())?)?;
         Ok(Self {
             inner: Arc::new(ConnectorManagerInner {
                 paths,

@@ -1,6 +1,5 @@
 use super::super::config::{
-    BOT_CONFIG_SCHEMA_VERSION, assert_current_document, load_config, save_config,
-    save_recognized_config,
+    BOT_CONFIG_SCHEMA_VERSION, load_config, save_config, save_recognized_config,
 };
 use super::journal::{
     CredentialJournalPhase, JOURNAL_FILE, JOURNAL_SCHEMA, StoredCredentialJournal,
@@ -9,6 +8,7 @@ use super::legacy_migration::MIGRATION_INTENT_FILE;
 use super::*;
 use crate::config::{BotCredentialRefKind, BotProtectedPayload, BotSecretVersion};
 use crate::config::{FaultingBotCredentialStore, faulting_bot_capability};
+use pl_studio_migration::bot_config::assert_current_document;
 use std::cell::Cell;
 use std::sync::Arc;
 

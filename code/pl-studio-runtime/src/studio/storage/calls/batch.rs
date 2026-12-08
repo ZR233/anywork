@@ -272,33 +272,6 @@ pub(super) fn classify_failure(error: anyhow::Error) -> BatchFailure {
     }
 }
 
-/// 旧格式测试夹具复用历史日志写入。
-#[cfg(test)]
-pub(super) async fn apply_attempt(
-    db: &DatabaseTransaction,
-    log: &mut CallLog,
-    record: &PreparedRecord,
-) -> Result<()> {
-    let existing = db
-        .query_one_raw(statement(
-            "SELECT revision FROM call_log_index WHERE thread_id=? AND call_id=? AND kind=?",
-            vec![
-                record.thread_id.clone().into(),
-                record.call_id.clone().into(),
-                record.kind.clone().into(),
-            ],
-        ))
-        .await?;
-    if let Some(row) = existing {
-        let stored: i64 = row.try_get("", "revision")?;
-        if record.revision <= stored {
-            return Ok(());
-        }
-    }
-    let now = crate::studio::unix_seconds();
-    append_record(db, log, record, now).await
-}
-
 /// 幂等写入一次计费/性能事实；同一身份不同正文或不同归属明确失败。
 ///
 /// 账本行固定为 `kind='native'`；带身份的新写入先把归属写入账本、累计摘要、线程用量与样本，
@@ -425,26 +398,6 @@ async fn apply_billing(
     }
     changes.native_cost = Some(terminal);
     Ok(changes)
-}
-
-/// 追加一条记录到 JSONL 日志并在 SQLite 索引中登记位置；顺带回收被清理段的索引行。
-pub(super) async fn append_record(
-    db: &impl ConnectionTrait,
-    log: &mut CallLog,
-    record: &PreparedRecord,
-    now: i64,
-) -> Result<()> {
-    if now.saturating_sub(record.recorded_at) >= log::LOG_RETENTION_SECONDS {
-        return Ok(());
-    }
-    let outcome = log
-        .append(event::record_day(record.recorded_at), now, &record.line)
-        .await?;
-    prune_index(db, &outcome.removed).await?;
-    #[cfg(feature = "benchmarks")]
-    log.observation
-        .increment(observation::Metric::LogIndexWriteSql);
-    index_record(db, record, &record.hash, &outcome.record, record.truncated).await
 }
 
 pub(super) async fn index_record(

@@ -286,54 +286,67 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn v11_v12_and_v13_commit_v14_and_keep_the_original_backup() -> Result<()> {
-        for version in [11, 12, 13] {
+    async fn v13_commits_v14_and_pre_cutoff_rejects_without_modifying_file() -> Result<()> {
+        for version in [11, 12] {
             let directory = tempfile::tempdir()?;
             let path = directory.path().join("calls.sqlite");
             schema::seed_version_for_test(&path, version, "").await?;
-            let store = CallsStore::prepare(&path).await?;
-            let metadata = store
-                .writer
-                .db
-                .query_one_raw(statement(
-                    "SELECT schema_version FROM calls_meta WHERE id=1",
-                    vec![],
-                ))
-                .await?
-                .context("calls metadata")?;
-            assert_eq!(metadata.try_get::<i64>("", "schema_version")?, 14);
-            let backup = std::fs::read_dir(directory.path())?
-                .collect::<std::io::Result<Vec<_>>>()?
-                .into_iter()
-                .find(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with(&format!("calls.sqlite.v{version}."))
-                })
-                .context("pre-upgrade backup")?;
-            let options = crate::studio::paths::sqlite_file_options(
-                &backup.path(),
-                crate::studio::paths::SqliteFileMode::ReadOnly,
-                |options| options,
-            )
-            .await?;
-            let original = Database::connect(options).await?;
-            let metadata = original
-                .query_one_raw(statement(
-                    "SELECT schema_version FROM calls_meta WHERE id=1",
-                    vec![],
-                ))
-                .await?
-                .context("backup metadata")?;
-            assert_eq!(metadata.try_get::<i64>("", "schema_version")?, version);
-            original.close().await?;
-            let manager = sea_orm_migration::SchemaManager::new(&store.writer.db);
-            for table in TABLES {
-                assert!(manager.has_table(table).await?, "{table}");
-            }
-            store.close().await?;
+            let original = tokio::fs::read(&path).await?;
+            let error = CallsStore::prepare(&path)
+                .await
+                .err()
+                .context("pre-cutoff schema must fail closed")?;
+            assert!(
+                format!("{error:#}").contains("requires upgrading through an earlier release"),
+                "{error:#}"
+            );
+            assert_eq!(tokio::fs::read(&path).await?, original);
         }
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("calls.sqlite");
+        schema::seed_version_for_test(&path, 13, "").await?;
+        let store = CallsStore::prepare(&path).await?;
+        let metadata = store
+            .writer
+            .db
+            .query_one_raw(statement(
+                "SELECT schema_version FROM calls_meta WHERE id=1",
+                vec![],
+            ))
+            .await?
+            .context("calls metadata")?;
+        assert_eq!(metadata.try_get::<i64>("", "schema_version")?, 14);
+        let backup = std::fs::read_dir(directory.path())?
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("calls.sqlite.v13.")
+            })
+            .context("pre-upgrade backup")?;
+        let options = crate::studio::paths::sqlite_file_options(
+            &backup.path(),
+            crate::studio::paths::SqliteFileMode::ReadOnly,
+            |options| options,
+        )
+        .await?;
+        let original = Database::connect(options).await?;
+        let metadata = original
+            .query_one_raw(statement(
+                "SELECT schema_version FROM calls_meta WHERE id=1",
+                vec![],
+            ))
+            .await?
+            .context("backup metadata")?;
+        assert_eq!(metadata.try_get::<i64>("", "schema_version")?, 13);
+        original.close().await?;
+        let manager = sea_orm_migration::SchemaManager::new(&store.writer.db);
+        for table in TABLES {
+            assert!(manager.has_table(table).await?, "{table}");
+        }
+        store.close().await?;
         Ok(())
     }
 
