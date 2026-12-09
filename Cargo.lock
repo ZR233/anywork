@@ -4524,12 +4524,14 @@ dependencies = [
 name = "pl-studio-mcp"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "bytes",
  "futures",
  "h2",
  "http",
  "pl-agent-tool",
  "prost",
+ "reqwest",
  "rmcp",
  "serde",
  "serde_json",

@@ -60,6 +60,28 @@ pub(crate) struct ParkRegistration {
     pub(crate) delivery: Arc<dyn ContinuationDelivery>,
 }
 
+impl ParkRegistration {
+    pub(super) fn trace(&self, fact: &str, continuation: Option<RunId>) {
+        tracing::trace!(
+            target: "pl_studio_runtime::acp_host_call_evidence",
+            record_json = %serde_json::json!({
+                "kind": "acp_wait_fact",
+                "version": 1,
+                "fact": fact,
+                "parkId": self.park_id,
+                "generation": self.generation,
+                "origin": {"instance": self.origin.instance, "sequence": self.origin.sequence},
+                "targets": self.targets,
+                "continuation": continuation.map(|run| serde_json::json!({
+                    "instance": run.instance,
+                    "sequence": run.sequence,
+                })),
+            }),
+            "acp_wait_fact"
+        );
+    }
+}
+
 impl std::fmt::Debug for ParkRegistration {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ParkRegistration")
@@ -175,6 +197,12 @@ impl ContinuationOwner {
         // A terminal park is only a receipt for the old origin.  It must not
         // block an explicit park for a newer origin.  Replacing a live record
         // also invalidates any in-flight callback through its identity check.
+        if let Some(previous) = &inner.park
+            && !matches!(previous.state, ParkState::Done | ParkState::Revoked)
+        {
+            previous.registration.trace("parkRevoked", None);
+        }
+        registration.trace("parkRegistered", None);
         inner.park = Some(ParkRecord {
             registration: Arc::new(registration),
             state: ParkState::Registered,
@@ -203,6 +231,7 @@ impl ContinuationOwner {
             && !matches!(park.state, ParkState::Done | ParkState::Revoked)
         {
             park.state = ParkState::Revoked;
+            park.registration.trace("parkRevoked", None);
             bump(&mut inner, &self.changed);
         }
     }
@@ -226,6 +255,7 @@ impl ContinuationOwner {
             return false;
         }
         park.state = ParkState::Revoked;
+        park.registration.trace("parkRevoked", None);
         bump(&mut inner, &self.changed);
         true
     }
@@ -257,6 +287,7 @@ impl ContinuationOwner {
             });
             if snapshot.active_run.is_some_and(|run| run != origin) || newer_completion {
                 park.state = ParkState::Revoked;
+                park.registration.trace("parkRevoked", None);
                 bump(&mut inner, &self.changed);
             }
             return;
@@ -273,6 +304,14 @@ impl ContinuationOwner {
         };
         if park.state != next {
             park.state = next;
+            park.registration.trace(
+                if next == ParkState::Armed {
+                    "parkArmed"
+                } else {
+                    "parkRevoked"
+                },
+                None,
+            );
             bump(&mut inner, &self.changed);
         }
     }
@@ -288,6 +327,7 @@ impl ContinuationOwner {
                 return None;
             }
             park.state = ParkState::Claimed;
+            park.registration.trace("parkClaimed", None);
             park.registration.clone()
         };
         Some(registration)
@@ -337,6 +377,11 @@ impl ContinuationOwner {
         }
         park.state = state;
         park.last_error = error;
+        match state {
+            ParkState::Submitted => park.registration.trace("parkAdmissionUnknown", None),
+            ParkState::Revoked => park.registration.trace("parkRevoked", None),
+            _ => {}
+        }
     }
 
     pub(crate) fn is_claimed(&self, registration: &ParkRegistration) -> bool {

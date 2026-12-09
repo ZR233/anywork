@@ -22,6 +22,38 @@ import '../../conversation/timeline/connectors/timeline_media_connector.dart';
 import '../agent_info_views.dart';
 import '../view_models/agent_info_view_model.dart';
 
+typedef AgentInfoStopAction = Future<void> Function();
+
+AcpRunIdView? _normalCompletedRun(AcpCompletedRunView? completed) {
+  if (completed == null || completed.localStop != null) return null;
+  if (completed.result case AcpSuccessView<AcpPromptResponseView>(:final value)
+      when value.stopReason == AcpStopReasonView.endTurn) {
+    return completed.run;
+  }
+  return null;
+}
+
+AgentInfoStopAction? acpAgentInfoStopOperation({
+  required AcpAgentInfoSnapshot snapshot,
+  required AcpSessionTargetView target,
+  required AcpSessionTargetView observedTarget,
+  required AcpRunIdView? activeRun,
+  required AcpCompletedRunView? completedRun,
+  required Future<void> Function(AcpInterruptRequestView request) interrupt,
+}) {
+  if (activeRun != null) return null;
+  final run = _normalCompletedRun(completedRun);
+  final sequence = snapshot.latestTurnHostState?.runSequence;
+  if (target != observedTarget ||
+      snapshot.connectionStatus != 'parked' ||
+      run == null ||
+      sequence == null ||
+      BigInt.from(sequence) != run.sequence) {
+    return null;
+  }
+  return () => interrupt(AcpInterruptRequestView(target: target, run: run));
+}
+
 class NativeAgentInfoPanelConnector extends ConsumerWidget {
   const NativeAgentInfoPanelConnector({required this.threadId, super.key});
 
@@ -92,6 +124,14 @@ class AcpAgentInfoPanelConnector extends ConsumerWidget {
     return _AgentInfoQuery(
       request: (client, target, metadata),
       read: () => client.acpSessions.readAgentInfo(target),
+      stop: (snapshot) => acpAgentInfoStopOperation(
+        snapshot: snapshot,
+        target: target,
+        observedTarget: metadata.target ?? target,
+        activeRun: metadata.activeRun,
+        completedRun: metadata.completedRun,
+        interrupt: client.acpSessions.interrupt,
+      ),
       costDetails: _AgentCostDetails(threadId: threadId),
       present: (snapshot) => acpAgentInfoViewData(snapshot, context.l10n),
     );
@@ -103,6 +143,7 @@ class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
     required this.request,
     required this.read,
     required this.present,
+    this.stop,
     this.backgroundTasks = const [],
     this.runningChildThreads = const [],
     this.onSelectChildThread,
@@ -112,6 +153,7 @@ class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
   final Widget? costDetails;
   final Object request;
   final Future<T> Function() read;
+  final AgentInfoStopAction? Function(T snapshot)? stop;
   final AgentInfoViewData Function(T) present;
   final List<AgentBackgroundTaskViewData> backgroundTasks;
   final List<AgentRunningChildThreadViewData> runningChildThreads;
@@ -124,17 +166,44 @@ class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
 class _AgentInfoQueryState<T extends Object>
     extends ConsumerState<_AgentInfoQuery<T>> {
   Future<T>? _result;
+  bool _stopInProgress = false;
+  Object? _stopError;
 
   @override
   void didUpdateWidget(covariant _AgentInfoQuery<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.request != oldWidget.request) _result = null;
+    if (widget.request != oldWidget.request) {
+      _result = null;
+      _stopInProgress = false;
+      _stopError = null;
+    }
   }
 
   void _reload() {
     setState(() {
       _result = null;
     });
+  }
+
+  Future<void> _stop(AgentInfoStopAction operation) async {
+    if (_stopInProgress) return;
+    final request = widget.request;
+    setState(() => _stopInProgress = true);
+    try {
+      await operation();
+      if (mounted && widget.request == request) {
+        _stopError = null;
+        _reload();
+      }
+    } catch (error) {
+      if (mounted && widget.request == request) {
+        setState(() => _stopError = error);
+      }
+    } finally {
+      if (mounted && widget.request == request) {
+        setState(() => _stopInProgress = false);
+      }
+    }
   }
 
   @override
@@ -161,9 +230,14 @@ class _AgentInfoQueryState<T extends Object>
             onSelectChildThread: widget.onSelectChildThread,
           );
         }
+        final snapshot = result.requireData;
+        final stop = widget.stop?.call(snapshot);
         return AgentInfoPanelView(
-          data: widget.present(result.requireData),
+          data: widget.present(snapshot),
+          errorMessage: _stopError == null ? null : formatAcpError(_stopError!),
           costDetails: widget.costDetails,
+          onStop: stop == null ? null : () => unawaited(_stop(stop)),
+          stopInProgress: _stopInProgress,
           onRefresh: _reload,
           backgroundTasks: widget.backgroundTasks,
           runningChildThreads: widget.runningChildThreads,

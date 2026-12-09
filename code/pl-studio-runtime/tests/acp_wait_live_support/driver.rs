@@ -167,7 +167,6 @@ impl Driver {
             }
         };
         let trace_offset = self.evidence.len();
-        let peer_log_offset = self.peer_call_log_len();
         let outcome = self
             .run_session(scenario, &project, trace_offset, &mut record)
             .await;
@@ -187,9 +186,6 @@ impl Driver {
                 eprintln!("acp_wait_live trace: {brief}");
             }
         }
-        let trace = summarize(&captured);
-        self.apply_trace(&mut record, &trace);
-        self.apply_peer_log(&mut record, peer_log_offset);
         record.cleanup = self.cleanup(&project);
         Ok(record)
     }
@@ -273,6 +269,8 @@ impl Driver {
         };
         // The submitted user prompt is the first prompt of this run.
         record.prompt_count += 1;
+        let mut expected_runs = vec![run];
+        let mut completed_runs = Vec::new();
         let mut completions: Vec<String> = Vec::new();
         let mut current = String::new();
         let mut continuation_prompts = 0u32;
@@ -321,7 +319,7 @@ impl Driver {
                 _ => 0,
             };
             if count > 0 && targets.is_none() {
-                targets = facts::accepted(&evidence, &root, count);
+                targets = facts::accepted(&evidence, &root, open.target.instance, count);
             }
             if let Some(refs) = targets.as_ref() {
                 // The peer and the real root use the same release; neither can
@@ -394,6 +392,7 @@ impl Driver {
                 Ok(Some(AcpSessionEvent::HostPromptStarted { run })) => {
                     continuation_run = Some(serde_json::to_value(run)?);
                     // A host continuation is an extra prompt on top of the submitted one.
+                    expected_runs.push(run);
                     continuation_prompts += 1;
                     record.continuation_prompt_count += 1;
                     record.prompt_count += 1;
@@ -433,6 +432,7 @@ impl Driver {
                             break;
                         }
                     }
+                    completed_runs.push(completed.run);
                     completions.push(std::mem::take(&mut current));
                     if completions.len() == 1 {
                         files_after_first_completion = scenario
@@ -482,6 +482,15 @@ impl Driver {
         }
         let final_facts = self.evidence.since(trace_offset);
         record.completion_count = completions.len() as u32;
+        if self.config.backend == Backend::Live && expected_runs == completed_runs {
+            record.model_step_count = super::steps::measured_steps(
+                &self.runtime,
+                &open.target,
+                &expected_runs,
+                scenario_deadline.into(),
+            )
+            .await;
+        }
         let close = self.runtime.close_acp_session(open.target.clone()).await;
         if let Err(error) = close {
             bail!("close the ACP session failed: {error:?}");
@@ -496,8 +505,24 @@ impl Driver {
             stop_confirmed: cancelled,
             files_after_first_completion,
         };
-        // The served schema decides whether the park path exists at all.
-        record.capabilities = self.served_capabilities(trace_offset);
+        // Only this root instance and observed SDK runs may contribute calls.
+        let observed: Vec<_> = expected_runs
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?;
+        let scoped: Vec<_> = final_facts
+            .iter()
+            .filter(|value| {
+                value["callerAgentId"].as_str() == Some(root.as_str())
+                    && (value["kind"] == "acp_host_catalog"
+                        || (value["runtimeInstance"].as_u64() == Some(open.target.instance)
+                            && observed.contains(&value["run"])))
+            })
+            .cloned()
+            .collect();
+        let trace = summarize(&scoped);
+        self.apply_trace(record, &trace);
+        record.capabilities = trace.capabilities.clone();
         // Only booleans and sizes leave the session; the answers stay in memory.
         record.answer_bytes = Some(
             outcome
@@ -547,7 +572,7 @@ impl Driver {
                     return false;
                 }
                 if scenario.id == "L3" {
-                    return facts::all_wait_completed(&final_facts, &root, refs.len());
+                    return facts::all_wait_completed(&scoped, &root, refs.len());
                 }
                 let Some(key) = park_key.as_ref() else {
                     return false;

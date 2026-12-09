@@ -10,7 +10,11 @@ fn facts(records: &[Value]) -> impl Iterator<Item = &Value> {
 
 pub fn accepted(records: &[Value], caller: &str, expected: usize) -> Option<BTreeSet<String>> {
     let refs: BTreeSet<_> = facts(records)
-        .filter(|r| r["fact"] == "childAccepted" && r["callerAgentId"] == caller)
+        .filter(|r| {
+            r["fact"] == "childAccepted"
+                && r["callerAgentId"] == caller
+                && r["runtimeInstance"].as_u64() == Some(runtime_instance)
+        })
         .filter_map(|r| {
             r["runRef"]
                 .as_str()
@@ -99,7 +103,7 @@ pub fn reports(records: &[Value], refs: &BTreeSet<String>) -> bool {
         let Some(report) = record["reportRef"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
-        if record["status"] != "endTurn" {
+        if record["status"] != "succeeded" {
             continue;
         }
         let Some(run_refs) = record["runRefs"].as_array() else {
@@ -124,14 +128,14 @@ mod tests {
     fn exact_identity_and_missing_fields_fail_closed() {
         let origin = json!({"instance": 7, "sequence": 3});
         let records = vec![
-            json!({"kind":"acp_wait_fact","version":1,"fact":"childAccepted","callerAgentId":"root","runRef":"r1"}),
-            json!({"kind":"acp_wait_fact","version":1,"fact":"childAccepted","callerAgentId":"other","runRef":"r2"}),
+            json!({"kind":"acp_wait_fact","version":1,"fact":"childAccepted","callerAgentId":"root","runtimeInstance":5,"runRef":"r1"}),
+            json!({"kind":"acp_wait_fact","version":1,"fact":"childAccepted","callerAgentId":"other","runtimeInstance":5,"runRef":"r2"}),
             json!({"kind":"acp_wait_fact","version":1,"fact":"parkRegistered","origin":origin,"parkId":"p","generation":"g","targets":["run:r1"]}),
             json!({"kind":"acp_wait_fact","version":1,"fact":"parkArmed","origin":origin,"parkId":"p","generation":"g","targets":["run:r1"]}),
-            json!({"kind":"acp_wait_fact","version":1,"fact":"childReportPublished","runRefs":["r1"],"reportRef":"report1","status":"endTurn"}),
+            json!({"kind":"acp_wait_fact","version":1,"fact":"childReportPublished","runRefs":["r1"],"reportRef":"report1","status":"succeeded"}),
         ];
-        assert!(accepted(&records, "root", 2).is_none());
-        let refs = accepted(&records, "root", 1).unwrap();
+        assert!(accepted(&records, "root", 5, 2).is_none());
+        let refs = accepted(&records, "root", 5, 1).unwrap();
         let key = park_key(&records, &origin, &refs, "parkRegistered").unwrap();
         assert!(phase(&records, &origin, &refs, "parkArmed", &key));
         assert!(reports(&records, &refs));

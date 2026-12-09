@@ -3,6 +3,7 @@ pub mod config;
 pub mod driver;
 pub mod metrics;
 pub mod scenario;
+mod steps;
 pub mod trace;
 
 pub mod facts;

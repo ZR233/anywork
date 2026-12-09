@@ -214,6 +214,9 @@ where
                 },
             )
             .await;
+            if let (Some(park), Ok(run)) = (&park, &result) {
+                park.registration.trace("parkAdmitted", Some(*run));
+            }
             match result {
                 Err(error) if error.kind == AcpBusinessFailureKind::Busy => {
                     if let Some(park) = &park {
@@ -280,11 +283,14 @@ where
                     )
                     .await;
                     match result {
-                        Ok(_) => resources.continuation.finish(
-                            &registration,
-                            ParkSubmission::Accepted,
-                            None,
-                        ),
+                        Ok(run) => {
+                            registration.trace("parkAdmitted", Some(run));
+                            resources.continuation.finish(
+                                &registration,
+                                ParkSubmission::Accepted,
+                                None,
+                            );
+                        }
                         Err(error) if error.kind == AcpBusinessFailureKind::Busy => {
                             // Busy is a definite local rejection.  The next
                             // completion or readiness notification retries
