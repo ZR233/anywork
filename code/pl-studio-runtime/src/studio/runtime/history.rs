@@ -59,7 +59,7 @@ impl StudioRuntime {
 
 pub(crate) async fn history_turn(
     reader: &crate::history::HistoryReader,
-    resources: &crate::resource_store::FileResourceStore,
+    resources: &pl_studio_storage::resource_store::FileResourceStore,
     head: crate::history::HistoryTurnHead,
 ) -> Result<crate::Turn> {
     let detail_event_id = head.detail_event_id.clone().ok_or_else(|| {

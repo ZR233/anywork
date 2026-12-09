@@ -14,6 +14,7 @@ clap.workspace = true
 pl-model.workspace = true
 pl-studio-run-export.workspace = true
 pl-studio-runtime.workspace = true
+pl-studio-storage.workspace = true
 pl-studio-update.workspace = true
 pl-tool.workspace = true
 serde_json.workspace = true

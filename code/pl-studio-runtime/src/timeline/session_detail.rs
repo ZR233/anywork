@@ -8,8 +8,8 @@ use serde::Serialize;
 use crate::{InteractionRequest, TodoListSnapshot};
 
 use super::models::SessionMetaSnapshot;
-use crate::resource_store::RESOURCE_WINDOW_MAX_BYTES;
 pub use pl_studio_protocol::{SessionDetailKind, SessionDetailWindow};
+use pl_studio_storage::resource_store::RESOURCE_WINDOW_MAX_BYTES;
 
 #[derive(Serialize)]
 #[serde(untagged)]

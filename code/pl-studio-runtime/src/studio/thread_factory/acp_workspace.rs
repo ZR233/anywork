@@ -22,7 +22,7 @@ pub(in crate::studio) struct PreparedAcpWorkspace {
         std::sync::Arc<pl_tool::skill::FrozenSkillCatalog>,
         pl_tool::skill::SkillDiscoverySources,
     )>,
-    pub store: crate::resource_store::FileResourceStore,
+    pub store: pl_studio_storage::resource_store::FileResourceStore,
     pub host_scratch: PathBuf,
     pub transfer: Option<crate::studio::transfer::TransferBinding>,
 }

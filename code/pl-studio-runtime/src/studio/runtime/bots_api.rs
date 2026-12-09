@@ -17,7 +17,7 @@ impl StudioRuntime {
     pub(crate) fn connector_resources_at(
         &self,
         root: std::path::PathBuf,
-    ) -> crate::resource_store::FileResourceStore {
+    ) -> pl_studio_storage::resource_store::FileResourceStore {
         self.store.resources_at(root)
     }
 

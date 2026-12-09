@@ -152,7 +152,7 @@ impl StudioActivationFactory for CorruptCurrentAfterLoad {
 
 pub(crate) async fn history_parent_report(
     history: &crate::history::HistoryStore,
-    resources: &crate::resource_store::FileResourceStore,
+    resources: &pl_studio_storage::resource_store::FileResourceStore,
     thread: &str,
     terminal: u64,
 ) -> Result<Option<any_agent::thread::inbox::ThreadMessage>> {

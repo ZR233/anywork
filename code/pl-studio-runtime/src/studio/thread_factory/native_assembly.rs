@@ -9,15 +9,13 @@ use super::{
     errors::{resource_error, workspace_error},
     thread_tools::{PreparedThreadTools, ThreadToolAssembly},
 };
-use crate::{
-    resource_store::FileResourceStore,
-    thread_assembler::{StudioThreadSpec, ThreadAssemblyError},
-};
+use crate::thread_assembler::{StudioThreadSpec, ThreadAssemblyError};
 use any_agent::{
     context::{OpaquePayload, ResourceAccess},
     tool::opaque::Registration,
 };
 use pl_model::config::ResolvedModelRoute;
+use pl_studio_storage::resource_store::FileResourceStore;
 use pl_tool::workspace::ToolWorkspace;
 use std::collections::BTreeMap;
 

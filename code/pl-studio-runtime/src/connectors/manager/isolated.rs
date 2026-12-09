@@ -442,7 +442,7 @@ impl ConnectorManager {
         id: String,
         directory: std::path::PathBuf,
         statistics: crate::studio::runtime::StatisticsService,
-        resources: crate::resource_store::FileResourceStore,
+        resources: pl_studio_storage::resource_store::FileResourceStore,
         commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
     ) -> Result<(
         ComposedAgentSession,
@@ -485,10 +485,10 @@ mod tests {
         history::{
             HistoryDemand, HistoryEvent, HistoryEventKind, HistoryStore, HistoryTimelineRole,
         },
-        resource_store::FileResourceStore,
     };
     use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
     use anyhow::Result;
+    use pl_studio_storage::resource_store::FileResourceStore;
     use std::sync::Arc;
 
     #[tokio::test]

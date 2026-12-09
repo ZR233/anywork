@@ -5,8 +5,8 @@ use pl_tool::file_display::FileDisplayResult;
 use tokio_util::sync::CancellationToken;
 
 use crate::channel_output::{ChannelDeliveryResult, ChannelOutputBinding, FileDelivery};
-use crate::resource_store::FileResourceStore;
 use crate::studio::storage::thread_writer::FileDisplayFact;
+use pl_studio_storage::resource_store::FileResourceStore;
 
 pub(crate) async fn deliver(
     binding: &ChannelOutputBinding,

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{HistoryBusinessRowHead, HistoryError, HistoryEventMeta, HistoryEventRecord, Result};
-use crate::resource_store::ResourceReference;
+use pl_studio_storage::resource_store::ResourceReference;
 
 pub const EVENT_SCHEMA: &str = "anywork.event/3";
 

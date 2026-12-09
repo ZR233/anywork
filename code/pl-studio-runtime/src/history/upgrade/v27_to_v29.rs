@@ -21,10 +21,10 @@ use super::{
     publish_backup, quick_check, schema, schema26_manifest, stage_pending_report, statement,
     vacuum_backup_candidate,
 };
-use crate::{
-    history::{EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityKind, HistoryTimelineRole, db},
-    resource_store::{FileResourceStore, spill_oversized_json_leaves},
+use crate::history::{
+    EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityKind, HistoryTimelineRole, db,
 };
+use pl_studio_storage::resource_store::{FileResourceStore, spill_oversized_json_leaves};
 
 pub(super) const BACKUP_ROOT: &str = "migration-backups/history-27-to-28";
 const BACKUP_NAME: &str = "history.v27.sqlite";

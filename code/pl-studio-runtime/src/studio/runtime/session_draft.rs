@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::StudioRuntime;
 use super::composer::{source::sources, staging::MAX_COMPOSER_ATTACHMENTS};
-use crate::resource_store::FileResourceStore;
 use crate::studio::ids::new_root_identity;
 use crate::studio::paths::StudioPaths;
 use crate::{
@@ -16,6 +15,7 @@ use crate::{
 pub use pl_studio_protocol::{
     DraftAcpSelection, DraftAttachment, DraftBackend, SessionDraft, SessionDraftContent,
 };
+use pl_studio_storage::resource_store::FileResourceStore;
 
 mod migration;
 mod start;

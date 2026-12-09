@@ -15,11 +15,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use pl_studio_storage::resource_store::FileResourceStore;
+
 use crate::{
     AttachmentDomain, AttachmentLocationLifetime, AttachmentOriginKind, AttachmentRecord,
     AttachmentStorage, ComposerAttachmentSource, HostAttachmentAuthorization,
     LocationPreviewSnapshot, StudioAttachmentModality,
-    resource_store::FileResourceStore,
     studio::{
         new_id,
         store::attachment::{

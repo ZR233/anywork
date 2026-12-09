@@ -158,7 +158,7 @@ impl StudioActivationFactory for ReactivationFactory {
             initial_extensions: BTreeMap::new(),
             tools: Vec::new(),
             resources: any_agent::context::ResourceAccess::new(
-                crate::resource_store::FileResourceStore::new(
+                pl_studio_storage::resource_store::FileResourceStore::new(
                     self.0.session_resources_dir(&id).map_err(storage_error)?,
                 ),
             ),

@@ -709,7 +709,8 @@ fn history_audit(database: &Path) -> Result<HistoryAudit> {
         let mut content_manifests = Vec::with_capacity(content_inventory.len());
         let mut verified = std::collections::BTreeMap::new();
         for (event_id, pointer, value) in content_inventory {
-            let reference: pl_studio_runtime::ResourceReference = serde_json::from_str(&value)?;
+            let reference: pl_studio_storage::resource_store::ResourceReference =
+                serde_json::from_str(&value)?;
             let bytes = if let Some(bytes) = verified.get(reference.id()) {
                 *bytes
             } else {

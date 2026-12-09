@@ -238,7 +238,7 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
         tokio::fs::write(&catalog, metadata).await?;
         let key = preview
             .resource_id
-            .strip_prefix(pl_studio_runtime::resource_store::RESOURCE_ID_PREFIX)
+            .strip_prefix(pl_studio_storage::resource_store::RESOURCE_ID_PREFIX)
             .context("resource prefix")?;
         tokio::fs::write(
             session.join("resources").join(key),

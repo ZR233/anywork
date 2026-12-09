@@ -404,7 +404,7 @@ async fn insert_range(
 /// the original, even when the resource directory is unavailable.
 fn separate_payload(directory: &std::path::Path) -> Result<String> {
     let resources = directory.join("resources");
-    let store = crate::resource_store::FileResourceStore::new(resources.clone());
+    let store = pl_studio_storage::resource_store::FileResourceStore::new(resources.clone());
     let reference = store
         .store_bytes_if_non_empty(SENTINEL, "text/plain")?
         .context("scale fixture requires nonempty resource bytes")?;
@@ -416,9 +416,11 @@ fn separate_payload(directory: &std::path::Path) -> Result<String> {
 
 async fn assert_separate_payload(directory: &std::path::Path, payload: &str) -> Result<()> {
     let json: serde_json::Value = serde_json::from_str(payload)?;
-    let reference: crate::resource_store::ResourceReference =
+    let reference: pl_studio_storage::resource_store::ResourceReference =
         serde_json::from_value(json["text"].clone())?;
-    let store = crate::resource_store::FileResourceStore::new(directory.join("detached-resources"));
+    let store = pl_studio_storage::resource_store::FileResourceStore::new(
+        directory.join("detached-resources"),
+    );
     let body = store.read_range(&reference, 0, 4096).await?;
     assert_eq!(body.total_bytes, reference.byte_len());
     assert!(body.eof);

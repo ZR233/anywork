@@ -244,7 +244,7 @@ impl StudioStore {
         &self,
         thread_id: &str,
         resource_id: &str,
-    ) -> Result<Option<crate::resource_store::ResourceReference>> {
+    ) -> Result<Option<pl_studio_storage::resource_store::ResourceReference>> {
         Ok(self
             .list_thread_attachments(thread_id)
             .await?
@@ -389,7 +389,9 @@ impl StudioStore {
     ) -> Result<()> {
         let path = session
             .resources_dir()
-            .join(crate::resource_store::resource_key(resource_id)?);
+            .join(pl_studio_storage::resource_store::resource_key(
+                resource_id,
+            )?);
         super::session_layout::safe_path(&self.paths, &path).await
     }
 
@@ -594,7 +596,7 @@ fn encode_jpeg(rgb: &image::RgbImage, quality: u8) -> Result<Vec<u8>> {
 
 fn attachment_content_ref(
     record: &AttachmentRecord,
-) -> Option<crate::resource_store::ResourceReference> {
+) -> Option<pl_studio_storage::resource_store::ResourceReference> {
     let (id, bytes, media_type) = match &record.storage {
         AttachmentStorage::Snapshot {
             resource_id,
@@ -606,7 +608,8 @@ fn attachment_content_ref(
         } => (&preview.resource_id, preview.byte_size, &preview.media_type),
         AttachmentStorage::Location { preview: None, .. } => return None,
     };
-    crate::ResourceReference::new(id.clone(), bytes, media_type.clone()).ok()
+    pl_studio_storage::resource_store::ResourceReference::new(id.clone(), bytes, media_type.clone())
+        .ok()
 }
 
 pub(crate) fn thread_attachment(record: &AttachmentRecord) -> ThreadAttachment {

@@ -6,7 +6,6 @@ mod tests;
 
 use std::collections::HashMap;
 
-use crate::resource_store::FileResourceStore;
 use crate::{
     AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, InteractionContent, InteractionPurpose,
     InteractionRequest, InteractionResolution, InteractionStatus, ToolApprovalResolution,
@@ -21,6 +20,7 @@ use any_agent::tool::{
 use anyhow::{Context, Result, ensure};
 use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_model::completion::ToolCallPolicy;
+use pl_studio_storage::resource_store::FileResourceStore;
 use pl_tool::binding::prepare_registration;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

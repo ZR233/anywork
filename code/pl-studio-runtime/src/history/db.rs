@@ -153,8 +153,8 @@ pub(super) async fn tool_receipt_events(
 pub(super) async fn timeline_resource(
     db: &impl ConnectionTrait,
     id: &str,
-) -> Result<Option<crate::resource_store::ResourceReference>> {
-    if crate::resource_store::resource_key(id).is_err() {
+) -> Result<Option<pl_studio_storage::resource_store::ResourceReference>> {
+    if pl_studio_storage::resource_store::resource_key(id).is_err() {
         return Ok(None);
     }
     // Search newest-first for visible candidates without unboundedly loading payloads.
@@ -184,7 +184,7 @@ pub(super) async fn timeline_resource(
                 if found.is_none()
                     && value["resourceId"].as_str() == Some(id)
                     && let Ok(reference) =
-                        <crate::resource_store::ResourceReference as serde::Deserialize>::deserialize(value)
+                        <pl_studio_storage::resource_store::ResourceReference as serde::Deserialize>::deserialize(value)
                 {
                     reference.validate().map_err(anyhow::Error::from)?;
                     found = Some(reference);

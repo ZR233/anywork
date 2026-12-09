@@ -5,9 +5,10 @@ pub(super) mod source;
 pub(super) mod staging;
 #[cfg(test)]
 mod tests;
-use crate::{StudioRuntime, resource_store::RESOURCE_ID_PREFIX};
+use crate::StudioRuntime;
 use any_agent::context::ResourceReader;
 use anyhow::Result;
+use pl_studio_storage::resource_store::RESOURCE_ID_PREFIX;
 
 impl StudioRuntime {
     fn ensure_attachment_owner(&self, thread_id: &str) -> Result<()> {

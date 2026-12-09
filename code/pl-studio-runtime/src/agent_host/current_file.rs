@@ -17,8 +17,8 @@ use anyhow::{Context, Result, ensure};
 use futures::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
-use crate::resource_store::FileResourceStore;
 use crate::studio::storage::{saved_tools, tool_result_upgrade};
+use pl_studio_storage::resource_store::FileResourceStore;
 
 pub(crate) const CURRENT_FILE_NAME: &str = "current.json";
 
@@ -590,7 +590,7 @@ mod tests {
         let asset = directory.path().join("resources").join(
             reference
                 .id()
-                .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
+                .strip_prefix(pl_studio_storage::resource_store::RESOURCE_ID_PREFIX)
                 .unwrap(),
         );
         std::fs::write(&asset, b"short")?;

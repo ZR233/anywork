@@ -10,7 +10,8 @@ use super::{
     prepare_directory, publish_backup, quick_check, schema, schema26_manifest,
     stage_pending_report, statement, vacuum_backup_candidate,
 };
-use crate::{resource_migration, resource_store::FileResourceStore};
+use crate::resource_migration;
+use pl_studio_storage::resource_store::FileResourceStore;
 
 pub(super) const BACKUP_ROOT: &str = "migration-backups/history-28-to-29";
 const BACKUP_NAME: &str = "history.v28.sqlite";
@@ -173,9 +174,9 @@ fn rewrite_event(
     // Older imports used a generic kind for retained-resource ownership. Promote only
     // the storage-owned envelope; the runtime reader consumes the current kind.
     let imported_resource = kind == "legacy_observed"
-        && entity
-            .as_deref()
-            .is_some_and(|id| id.starts_with(crate::resource_store::RESOURCE_ID_PREFIX))
+        && entity.as_deref().is_some_and(|id| {
+            id.starts_with(pl_studio_storage::resource_store::RESOURCE_ID_PREFIX)
+        })
         && !value["resource"].is_null();
     if kind == "retained_resource_recorded" || imported_resource {
         let mut proof = read_json_body(store, &value["resource"])?;
@@ -214,7 +215,7 @@ fn rewrite_event(
     if schema == crate::history::EVENT_SCHEMA
         && value["type"] == "tool"
         && let Some(arguments) = value.get_mut("arguments")
-        && <crate::resource_store::ResourceReference as serde::Deserialize>::deserialize(
+        && <pl_studio_storage::resource_store::ResourceReference as serde::Deserialize>::deserialize(
             &*arguments,
         )
         .is_ok()
@@ -254,7 +255,8 @@ fn read_json_body(store: &FileResourceStore, value: &Value) -> Result<Value> {
     let mut value = value.clone();
     resource_migration::rewrite_tree(&mut value, store.root())?;
     let reference = serde_json::from_value(value)?;
-    let file = crate::resource_store::open_resource_file(store.root(), &reference)
+    let file = store
+        .open_resource_file(&reference)
         .map_err(anyhow::Error::from)?;
     Ok(serde_json::from_reader(std::io::BufReader::new(file))?)
 }
@@ -297,12 +299,12 @@ mod tests {
         let arguments_ref = retain_legacy(arguments_text.as_bytes(), "text/plain")?;
         let old_arguments_id = arguments_ref["resourceId"].as_str().unwrap();
         let old_arguments_key = old_arguments_id
-            .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
+            .strip_prefix(pl_studio_storage::resource_store::RESOURCE_ID_PREFIX)
             .unwrap();
         let material = retain_legacy(b"output", "text/plain")?;
         let id = material["resourceId"].as_str().unwrap();
         let key = id
-            .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
+            .strip_prefix(pl_studio_storage::resource_store::RESOURCE_ID_PREFIX)
             .unwrap();
         let legacy = json!({"id": id, "contentDigest": format!("sha256:{key}"), "byteLen": 6, "mediaType": "application/octet-stream"});
         let proof = retain_legacy(
@@ -368,7 +370,7 @@ mod tests {
                 let payload: Value = serde_json::from_str(&event.payload_json)?;
                 assert_eq!(payload["data"]["arguments"]["nested"], arguments_ref);
                 let id = payload["arguments"]["resourceId"].as_str().unwrap();
-                let key = crate::resource_store::resource_key(id)?;
+                let key = pl_studio_storage::resource_store::resource_key(id)?;
                 assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
                 assert!(history.timeline_resource(old_arguments_id).await?.is_none());
                 let reference = history

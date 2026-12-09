@@ -8,7 +8,7 @@ use crate::history::{
 };
 
 use super::models::{MemberHeadKind, WorkGroupMember, WorkMemberHead};
-use crate::resource_store::ResourceReference;
+use pl_studio_storage::resource_store::ResourceReference;
 use serde_json::Value;
 
 pub(crate) fn named_content<'a>(

@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::history::{HistoryEvent, HistoryEventKind, HistoryStore, HistoryTimelineRole};
-use crate::resource_store::FileResourceStore;
+use pl_studio_storage::resource_store::FileResourceStore;
 
 /// Observes `rx` until `cancel` fires, emitting `ConnectionDisconnected` and
 /// `ConnectionReconnected` boundary events after an initial `Ready` state has been seen.
@@ -216,7 +216,7 @@ mod tests {
             rx,
             "dev-box".into(),
             store.clone(),
-            crate::resource_store::FileResourceStore::new(dir.path().join("resources")),
+            pl_studio_storage::resource_store::FileResourceStore::new(dir.path().join("resources")),
             cancel.clone(),
         ));
 

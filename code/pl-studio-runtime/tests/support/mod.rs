@@ -552,7 +552,7 @@ pub async fn public_event_material(
         return Ok(Some(text.as_bytes().to_vec()));
     }
     use base64::Engine as _;
-    let reference: pl_studio_runtime::resource_store::ResourceReference =
+    let reference: pl_studio_storage::resource_store::ResourceReference =
         serde_json::from_value(field.clone())?;
     let mut bytes = Vec::new();
     loop {

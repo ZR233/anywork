@@ -1336,7 +1336,7 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
         channel.clone(),
         None,
         Some(IsolatedHistory {
-            resources: crate::resource_store::FileResourceStore::new(
+            resources: pl_studio_storage::resource_store::FileResourceStore::new(
                 directory.path().join("resources"),
             ),
             epoch: thread.runtime_epoch(),
@@ -1397,7 +1397,7 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
         channel.clone(),
         None,
         Some(IsolatedHistory {
-            resources: crate::resource_store::FileResourceStore::new(
+            resources: pl_studio_storage::resource_store::FileResourceStore::new(
                 directory.path().join("resources"),
             ),
             epoch: restored.runtime_epoch(),
@@ -1478,7 +1478,9 @@ async fn external_inbox_original_survives_ack_and_cold_window_release() -> Resul
     let owner = AgentHost::start_external(thread.into())?;
     let channel = ThreadStorageSink::attach_external(
         history.clone(),
-        crate::resource_store::FileResourceStore::new(directory.path().join("resources")),
+        pl_studio_storage::resource_store::FileResourceStore::new(
+            directory.path().join("resources"),
+        ),
         &owner,
     )
     .await?;

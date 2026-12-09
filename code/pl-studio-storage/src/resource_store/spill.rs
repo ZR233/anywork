@@ -2,8 +2,8 @@ use serde_json::Value;
 
 use super::{FileResourceStore, ResourceReference, ResourceStoreError};
 
-pub(crate) const LEAF_BYTES: usize = 32 * 1024;
-pub(crate) const EVENT_BYTES: usize = 64 * 1024;
+pub const LEAF_BYTES: usize = 32 * 1024;
+pub const EVENT_BYTES: usize = 64 * 1024;
 const MIN_SPILL_BYTES: usize = 512;
 
 /// Stores string leaves before introducing their references. The event's shape and object keys

@@ -610,7 +610,9 @@ mod tests {
             };
             let turn = crate::studio::runtime::history_turn(
                 &reader,
-                &crate::resource_store::FileResourceStore::new(directory.path().join("resources")),
+                &pl_studio_storage::resource_store::FileResourceStore::new(
+                    directory.path().join("resources"),
+                ),
                 head,
             )
             .await?;
@@ -658,8 +660,9 @@ mod tests {
             .read_event("chunked".into(), HistoryDemand::default())
             .await?;
         let manifest: serde_json::Value = serde_json::from_str(&chunked.payload_json)?;
-        let resources =
-            crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
+        let resources = pl_studio_storage::resource_store::FileResourceStore::new(
+            directory.path().join("resources"),
+        );
         let migrated = crate::studio::history_resources::read_material(
             &resources,
             &manifest["content"]["turn_detail"],
@@ -677,13 +680,13 @@ mod tests {
             chunked_failure["recovery"]["effectiveWaitMillis"].as_str(),
             Some("18446744073709551615")
         );
-        let reference: crate::resource_store::ResourceReference =
+        let reference: pl_studio_storage::resource_store::ResourceReference =
             serde_json::from_value(manifest["content"]["turn_detail"].clone())?;
         assert_eq!(reference.byte_len(), migrated.len() as u64);
-        assert!(crate::resource_store::resource_key(reference.id()).is_ok());
-        let original_reference: crate::resource_store::ResourceReference =
+        assert!(pl_studio_storage::resource_store::resource_key(reference.id()).is_ok());
+        let original_reference: pl_studio_storage::resource_store::ResourceReference =
             serde_json::from_value(manifest["content"]["turn_detail.original"].clone())?;
-        assert!(crate::resource_store::resource_key(original_reference.id()).is_ok());
+        assert!(pl_studio_storage::resource_store::resource_key(original_reference.id()).is_ok());
         assert_ne!(reference.id(), original_reference.id());
         assert_eq!(original_reference.byte_len(), original.len() as u64);
         assert_eq!(
@@ -950,7 +953,9 @@ mod tests {
         };
         let turn = crate::studio::runtime::history_turn(
             &reader,
-            &crate::resource_store::FileResourceStore::new(directory.path().join("resources")),
+            &pl_studio_storage::resource_store::FileResourceStore::new(
+                directory.path().join("resources"),
+            ),
             head.clone(),
         )
         .await?;
@@ -1206,8 +1211,9 @@ mod tests {
 
         let db = super::super::super::schema::connect(&history_path, false, false).await?;
         let usage: serde_json::Value = serde_json::from_str(&payload_json(&db, "usage-1").await?)?;
-        let resources =
-            crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
+        let resources = pl_studio_storage::resource_store::FileResourceStore::new(
+            directory.path().join("resources"),
+        );
         assert_eq!(
             crate::studio::history_resources::read_material(&resources, &usage["accounting"], None)
                 .await?,

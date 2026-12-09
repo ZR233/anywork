@@ -453,7 +453,7 @@ return {first, second}"#});
                         .get("content")
                         .and_then(serde_json::Value::as_object)
                         .context("named question content")?;
-                    let resources = pl_studio_runtime::resource_store::FileResourceStore::new(
+                    let resources = pl_studio_storage::resource_store::FileResourceStore::new(
                         saved.root.join("resources"),
                     );
                     for (key, value) in contents {
@@ -463,7 +463,7 @@ return {first, second}"#});
                         let text = if let Some(text) = value.as_str() {
                             text.to_owned()
                         } else {
-                            let reference: pl_studio_runtime::resource_store::ResourceReference =
+                            let reference: pl_studio_storage::resource_store::ResourceReference =
                                 serde_json::from_value(value.clone())?;
                             ensure!(
                                 reader.timeline_resource(reference.id()).await?

@@ -48,7 +48,7 @@ pub(super) struct Inner {
     pub(super) thread_id: String,
     pub(super) desktop: Option<DesktopHistory>,
     pub(super) history: HistoryStore,
-    pub(super) resources: crate::resource_store::FileResourceStore,
+    pub(super) resources: pl_studio_storage::resource_store::FileResourceStore,
     pub(super) retain_inbox_originals: bool,
     pub(super) channel: Arc<HistoryChannel>,
     pub(super) changed: Arc<tokio::sync::Notify>,
@@ -57,7 +57,7 @@ pub(super) struct Inner {
 }
 
 pub(super) struct IsolatedHistory {
-    pub(super) resources: crate::resource_store::FileResourceStore,
+    pub(super) resources: pl_studio_storage::resource_store::FileResourceStore,
     pub(super) epoch: any_agent::thread::current::RuntimeEpoch,
     pub(super) files: Option<tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>>,
     pub(super) completion: Option<Arc<ConnectorCompletion>>,
@@ -272,7 +272,7 @@ impl ThreadStorageSink {
     /// ACP retains its provider transcript independently. This writer only receives Core facts.
     pub(in crate::studio) async fn attach_external(
         history: HistoryStore,
-        resources: crate::resource_store::FileResourceStore,
+        resources: pl_studio_storage::resource_store::FileResourceStore,
         thread: &any_agent::thread::AgentHost,
     ) -> Result<Arc<HistoryChannel>> {
         let channel = Arc::new(HistoryChannel::new(Arc::new(AtomicU64::new(0))));
@@ -303,7 +303,7 @@ impl ThreadStorageSink {
 
     pub(crate) async fn attach_isolated(
         history: HistoryStore,
-        resources: crate::resource_store::FileResourceStore,
+        resources: pl_studio_storage::resource_store::FileResourceStore,
         thread: &any_agent::thread::AgentHost,
         budget: Arc<AtomicU64>,
         files: tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>,

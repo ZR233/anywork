@@ -6156,14 +6156,15 @@ pub(super) fn history_lock_watermark(database: &Path) -> Result<HistoryLockWater
 
 /// Read one named value from an original in the isolated history fixture.
 async fn history_material_bytes(
-    resources: &pl_studio_runtime::resource_store::FileResourceStore,
+    resources: &pl_studio_storage::resource_store::FileResourceStore,
     value: &serde_json::Value,
 ) -> Result<Vec<u8>> {
     use any_agent::context::ResourceReader as _;
     if let Some(text) = value.as_str() {
         return Ok(text.as_bytes().to_vec());
     }
-    let reference: pl_studio_runtime::ResourceReference = serde_json::from_value(value.clone())?;
+    let reference: pl_studio_storage::resource_store::ResourceReference =
+        serde_json::from_value(value.clone())?;
     Ok(resources
         .read(reference, Default::default())
         .await?
@@ -6172,12 +6173,12 @@ async fn history_material_bytes(
 
 fn history_fixture_resources(
     database: &Path,
-) -> pl_studio_runtime::resource_store::FileResourceStore {
-    pl_studio_runtime::resource_store::FileResourceStore::new(database.with_file_name("resources"))
+) -> pl_studio_storage::resource_store::FileResourceStore {
+    pl_studio_storage::resource_store::FileResourceStore::new(database.with_file_name("resources"))
 }
 
 async fn history_content_contains(
-    resources: &pl_studio_runtime::resource_store::FileResourceStore,
+    resources: &pl_studio_storage::resource_store::FileResourceStore,
     fields: &serde_json::Map<String, serde_json::Value>,
     keys: &[&str],
     needle: &str,

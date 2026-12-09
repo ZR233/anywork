@@ -6,11 +6,11 @@ use std::{
 };
 
 use crate::history::{HistoryLimits, HistoryStore};
-use crate::resource_store::FileResourceStore;
 use crate::studio::paths::StudioPaths;
 use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
 use crate::studio::storage::history_migration::prepare_history;
 use crate::studio::storage::{calls::CallsStore, state::StateStore};
+use pl_studio_storage::resource_store::FileResourceStore;
 
 pub(crate) mod acp_file_display;
 pub(crate) mod agent_close;

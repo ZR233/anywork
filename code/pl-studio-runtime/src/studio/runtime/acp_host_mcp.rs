@@ -2542,7 +2542,7 @@ mod tests {
                         "/bin/bash",
                     ),
                 }),
-                store: crate::resource_store::FileResourceStore::new(
+                store: pl_studio_storage::resource_store::FileResourceStore::new(
                     fixture
                         .runtime
                         .store

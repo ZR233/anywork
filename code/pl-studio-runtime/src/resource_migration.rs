@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::resource_store::RESOURCE_ID_PREFIX;
+use pl_studio_storage::resource_store::RESOURCE_ID_PREFIX;
 
 const LEGACY_SHA256_RESOURCE_NAMESPACE: Uuid =
     Uuid::from_u128(0xa143_8359_cdb1_48be_8e52_41a3_c872_0790);
@@ -28,7 +28,7 @@ pub(crate) fn materialize(root: &Path, key: &str, len: u64) -> Result<String> {
 
 pub(crate) fn publish(source: &Path, root: &Path, key: &str, len: u64) -> Result<()> {
     let destination = root.join(key);
-    crate::resource_store::ensure_no_links(&destination)?;
+    pl_studio_storage::resource_store::ensure_no_links(&destination)?;
     match std::fs::symlink_metadata(&destination) {
         Ok(metadata) => {
             ensure!(
@@ -37,18 +37,18 @@ pub(crate) fn publish(source: &Path, root: &Path, key: &str, len: u64) -> Result
             );
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            crate::resource_store::ensure_no_links(source)?;
+            pl_studio_storage::resource_store::ensure_no_links(source)?;
             let metadata = std::fs::symlink_metadata(source)
                 .with_context(|| format!("locate legacy resource {source:?}"))?;
             ensure!(
                 metadata.is_file() && metadata.len() == len,
                 "invalid legacy resource {source:?}"
             );
-            crate::resource_store::prepare_resource_directory(root)?;
+            pl_studio_storage::resource_store::prepare_resource_directory(root)?;
             match std::fs::hard_link(source, &destination) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    crate::resource_store::ensure_no_links(&destination)?;
+                    pl_studio_storage::resource_store::ensure_no_links(&destination)?;
                     let metadata = std::fs::symlink_metadata(&destination)?;
                     ensure!(
                         metadata.is_file() && metadata.len() == len,
@@ -64,7 +64,7 @@ pub(crate) fn publish(source: &Path, root: &Path, key: &str, len: u64) -> Result
         Err(error) => return Err(error.into()),
     }
     #[cfg(unix)]
-    crate::resource_store::sync_resource_directory(root)?;
+    pl_studio_storage::resource_store::sync_resource_directory(root)?;
     Ok(())
 }
 

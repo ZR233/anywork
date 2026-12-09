@@ -947,8 +947,9 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
-        let resources =
-            crate::resource_store::FileResourceStore::new(temp.path().join("resources"));
+        let resources = pl_studio_storage::resource_store::FileResourceStore::new(
+            temp.path().join("resources"),
+        );
         let artifact = serde_json::json!({
             "fileDisplay": {"caption": "Published files", "files": [{
                 "status":"failed", "filename":"missing.pdf", "message":"file missing"

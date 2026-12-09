@@ -20,10 +20,8 @@ use anyhow::Result;
 use pl_model::runtime::{attachment_content, decode_attachment};
 
 use super::{CurrentFile, VerifiedResources, verify_recovery_resources};
-use crate::{
-    agent_host::current_file::CURRENT_FILE_NAME,
-    resource_store::{FileResourceStore, RESOURCE_ID_PREFIX},
-};
+use crate::agent_host::current_file::CURRENT_FILE_NAME;
+use pl_studio_storage::resource_store::{FileResourceStore, RESOURCE_ID_PREFIX};
 
 const THREAD: &str = "attachment-current";
 const MATERIAL: &[u8] = b"complete retained attachment";
@@ -69,7 +67,7 @@ async fn upgrades_current_v3_resource_and_preserves_originals() -> Result<()> {
     let [ContextContent::Resource { reference }] = contents.as_slice() else {
         anyhow::bail!("expected the restored Current resource");
     };
-    let key = crate::resource_store::resource_key(reference.id())?;
+    let key = pl_studio_storage::resource_store::resource_key(reference.id())?;
     assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
     assert_eq!(
         FileResourceStore::new(resources)

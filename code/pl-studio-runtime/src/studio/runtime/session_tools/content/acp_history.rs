@@ -2,12 +2,12 @@
 //! not observer handles or a second copy of the transcript.
 
 use super::{ChatScope, ReadDemand, ReadInput, StudioRuntime, acp, decode, encode, output};
-use crate::resource_store::ResourceWindow;
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use pl_acp::session::{
     EntryKind, HistoryCut, HistoryEntry, HistoryHead, HistoryKind, schema::ContentBlock,
 };
+use pl_studio_storage::resource_store::ResourceWindow;
 use serde::{Deserialize, Serialize, ser::SerializeSeq};
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -161,7 +161,10 @@ pub(super) fn read(
         let window = entry_window(
             &entry,
             offset,
-            max_bytes.clamp(1, crate::resource_store::RESOURCE_WINDOW_MAX_BYTES),
+            max_bytes.clamp(
+                1,
+                pl_studio_storage::resource_store::RESOURCE_WINDOW_MAX_BYTES,
+            ),
         )?;
         let value = json!({
             "readScope": encode(&cut)?, "itemId": item,

@@ -1,5 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use pl_studio_runtime::resource_store::{FileResourceStore, spill_oversized_json_leaves};
+use pl_studio_storage::resource_store::{FileResourceStore, spill_oversized_json_leaves};
 use serde_json::json;
 
 #[tokio::test]

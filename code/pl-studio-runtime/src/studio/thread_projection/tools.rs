@@ -883,8 +883,9 @@ mod file_display_wire_tests {
     #[tokio::test]
     async fn file_display_delivers_small_receipts_with_the_timeline_row() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
-        let resources =
-            crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
+        let resources = pl_studio_storage::resource_store::FileResourceStore::new(
+            directory.path().join("resources"),
+        );
         for (message, inline) in [
             ("unavailable".to_owned(), true),
             ("长".repeat(32 * 1024), false),
