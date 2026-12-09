@@ -15,13 +15,12 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::StudioStore;
 use super::runtime::GlobalStatisticsProjection;
 use super::storage::calls::{
     CallAgentKey, CallIdentity, CallRetention, CallStatus, CallsStore, SessionCostRollup,
 };
 use super::storage::thread_writer::benchmark::WriterFixture;
-use super::storage::write_behind::ThreadWriteBehindWriter;
-use super::{StudioDirectoryState, StudioStore};
 use pl_studio_statistics::PerformanceSampleRow;
 
 mod storage_io;
@@ -212,10 +211,7 @@ struct PublicationFixture {
 impl PublicationFixture {
     async fn open(root: &Path) -> Result<Self> {
         let store = StudioStore::open(root.join("data/studio.sqlite")).await?;
-        let events =
-            StudioDirectoryState::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
-        let owner =
-            GlobalStatisticsProjection::new(store.clone(), events, "statistics-benchmark".into());
+        let owner = GlobalStatisticsProjection::new(store.clone(), "statistics-benchmark".into());
         Ok(Self { store, owner })
     }
 
