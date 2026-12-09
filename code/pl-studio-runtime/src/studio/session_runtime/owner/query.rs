@@ -601,7 +601,8 @@ mod report_tests {
         assert_eq!(utf8_slice(text, 4, 4).unwrap(), "🙂");
         assert_eq!(utf8_slice(text, 8, 1).unwrap(), "Z");
         assert!(utf8_slice(text, 2, 4).is_err());
-        assert!(utf8_slice(text, 9, 1).is_err());
+        assert_eq!(utf8_slice(text, 9, 1).unwrap(), "");
+        assert!(utf8_slice(text, 10, 1).is_err());
     }
 
     #[test]
