@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::agent::worktree::{WorktreeError, WorktreeHandle, WorktreeManager};
 use crate::studio::worktree::worktree_lease::{WorktreeLease, WorktreeLeaseState};
@@ -39,42 +39,66 @@ async fn background_git_output(
 impl StudioRuntime {
     /// Schedule only explicit Native source obligations, including sessions that are not resident.
     /// Opening these histories does not activate an execution, a model or a workspace.
-    pub(in crate::studio::runtime) async fn resume_native_terminal_deliveries(&self) -> Result<()> {
+    pub(in crate::studio::runtime) async fn resume_native_terminal_deliveries(
+        &self,
+        issues: &mut Vec<StudioRecoveryIssue>,
+    ) {
         let catalog = self.store.catalog();
         for entry in catalog.agents() {
             if matches!(entry.backend, crate::AgentBackend::Acp { .. }) {
                 continue;
             }
-            let Some(session_record) = catalog.get_session(&entry.session_id) else {
-                continue;
-            };
-            let child = crate::studio::records::thread_projection(&session_record, &entry, |id| {
-                catalog.get_agent(id).map(|agent| agent.thread_id)
-            })?;
-            let Some(parent) = child.parent_thread_id.as_deref() else {
-                continue;
-            };
-            if catalog
-                .agent_by_thread(parent)
-                .is_some_and(|parent| matches!(parent.backend, crate::AgentBackend::Acp { .. }))
-            {
-                continue;
+            let result = async {
+                let session_record = catalog
+                    .get_session(&entry.session_id)
+                    .context("Native terminal source has no session in catalog")?;
+                let child =
+                    crate::studio::records::thread_projection(&session_record, &entry, |id| {
+                        catalog.get_agent(id).map(|agent| agent.thread_id)
+                    })?;
+                let Some(parent) = child.parent_thread_id.as_deref() else {
+                    return Ok::<_, anyhow::Error>(());
+                };
+                if catalog
+                    .agent_by_thread(parent)
+                    .is_some_and(|parent| matches!(parent.backend, crate::AgentBackend::Acp { .. }))
+                {
+                    return Ok(());
+                }
+                if crate::studio::session_runtime::native_terminal::saved_obligations(
+                    &self.store,
+                    &child,
+                )
+                .await?
+                .is_empty()
+                {
+                    return Ok(());
+                }
+                let session = self
+                    .sessions
+                    .materialize(&crate::SessionId::new(entry.session_id.clone())?)?;
+                session.recover_saved_review_deliveries(&child).await?;
+                Ok(())
             }
-            if crate::studio::session_runtime::native_terminal::saved_obligations(
-                &self.store,
-                &child,
-            )
-            .await?
-            .is_empty()
-            {
-                continue;
+            .await;
+            if let Err(error) = result {
+                tracing::warn!(thread_id = entry.thread_id, error = %format!("{error:#}"),
+                    "Native terminal recovery remains pending");
+                issues.push(StudioRecoveryIssue {
+                    id: format!("native-terminal-delivery:{}", entry.thread_id),
+                    scope: StudioRecoveryIssueScope::Thread,
+                    category: StudioRecoveryIssueCategory::Storage,
+                    impact: StudioRecoveryImpact::Advisory,
+                    action: StudioRecoveryIssueAction::Retry,
+                    workspace_id: catalog
+                        .get_session(&entry.session_id)
+                        .map(|session| session.workspace_id),
+                    thread_id: Some(entry.thread_id),
+                    message: format!("Native terminal delivery recovery failed: {error:#}"),
+                    worktree: None,
+                });
             }
-            let session = self
-                .sessions
-                .materialize(&crate::SessionId::new(entry.session_id)?)?;
-            session.recover_saved_review_deliveries(&child).await?;
         }
-        Ok(())
     }
 
     /// Materialize sessions for any durable unfinished explicit-close jobs and resume them even

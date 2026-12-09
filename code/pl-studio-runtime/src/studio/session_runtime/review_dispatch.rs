@@ -394,6 +394,13 @@ impl SessionRuntime {
         services: &super::owner::StudioSessionOwner,
         terminal: &TerminalDelivery,
     ) -> Result<()> {
+        // This fixed source cut must be durable before any phase lookup or recipient admission.
+        // A cold record (None) was already read from History; never substitute a later live cut.
+        if let Some(channel) = &terminal.channel {
+            channel
+                .await_handoff_durable(&terminal.thread.id, terminal.sequence)
+                .await?;
+        }
         // A prior failed exception CAS may also have left a temporary source receiver to join.
         // A durable exception alone never discharges that retained physical cleanup obligation.
         self.finish_report_receiver(&terminal.thread.id).await?;

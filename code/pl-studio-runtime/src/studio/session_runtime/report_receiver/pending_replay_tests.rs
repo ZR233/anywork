@@ -3,6 +3,7 @@ use crate::studio::session_runtime::pending_delivery::{
     PENDING_NATIVE_DELIVERY_FORMAT, PENDING_NATIVE_DELIVERY_VERSION, PendingNativeDelivery,
 };
 use any_agent::thread::extensions::ExtensionMutation;
+use any_agent::thread::history_sink::HistorySink;
 
 fn report(evidence: &str) -> Result<any_agent::thread::inbox::ThreadMessage> {
     let child = Fixture::protocol("child", Some("parent"));
@@ -404,6 +405,35 @@ async fn terminal_obligation_keeps_typed_finish_and_authority_after_current_chan
     drop(state);
     drop(store);
     let store = StudioStore::open(path).await?;
+    let reader = store.open_history_reader(&child.id).await?;
+    let event = reader
+        .read_event(
+            format!("native_terminal_obligation:{}", original.id),
+            crate::history::HistoryDemand::default(),
+        )
+        .await?;
+    reader.close().await;
+    let envelope: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+    let resources =
+        crate::resource_store::FileResourceStore::new(store.session_resources_dir(&child.id)?);
+    let bytes = crate::studio::history_resources::read_material(
+        &resources,
+        &envelope["content"]["obligation"],
+        None,
+    )
+    .await?
+    .context("persisted obligation")?;
+    let obligation: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert!(
+        obligation.get("message").is_none(),
+        "obligation must not duplicate the full message"
+    );
+    assert_eq!(obligation["messageId"], original.id);
+    assert_eq!(
+        obligation["reportEventId"],
+        format!("parent_report:{}", original.id)
+    );
+    assert!(!std::str::from_utf8(&bytes)?.contains("frozen review report"));
     let obligations =
         crate::studio::session_runtime::native_terminal::saved_obligations(&store, &child).await?;
     assert_eq!(obligations.len(), 1);
@@ -414,5 +444,117 @@ async fn terminal_obligation_keeps_typed_finish_and_authority_after_current_chan
         frozen["authority"]["workspace"],
         serde_json::to_value(old_workspace)?
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_terminal_waits_for_exact_source_history_handoff_before_recipient_acceptance()
+-> Result<()> {
+    use crate::studio::session_runtime::{
+        agent_review::ReviewDeliverySource,
+        review_dispatch::{TerminalAuthority, TerminalDelivery},
+        wake_leases::NativeTerminalSettlement,
+    };
+    use sea_orm::{SqliteTransactionMode, TransactionOptions, TransactionTrait};
+    let temp = tempfile::tempdir()?;
+    let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
+    let parent = Fixture::protocol("parent", None);
+    let child = Fixture::protocol("child", Some("parent"));
+    save_cold_thread(&store, &parent).await?;
+    save_cold_thread(&store, &child).await?;
+    let original = report("writer fence exact original")?;
+    let (sink, write, prepared) =
+        crate::studio::storage::thread_writer::storage_fault_tests::stage_terminal_report(
+            &store,
+            &child,
+            original.clone(),
+            None,
+        )
+        .await?;
+    let channel = store.thread_persistence().history_channel(&child.id);
+    let authority = Arc::new(TerminalAuthority::capture(&write.state)?);
+    sink.admit(&child.id, write)?;
+    let database = store
+        .session_paths(&child.workspace_id, &child.id)?
+        .history_database();
+    let blocker = sea_orm::Database::connect(
+        crate::studio::paths::sqlite_file_options(
+            &database,
+            crate::studio::paths::SqliteFileMode::Create,
+            |options| options,
+        )
+        .await?,
+    )
+    .await?;
+    let transaction = blocker
+        .begin_with_options(TransactionOptions {
+            sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+            ..Default::default()
+        })
+        .await?;
+    // The reliable handoff is accepted, but its actual source SQLite transaction cannot commit.
+    channel.accept_prepared(None, prepared)?;
+    let resources = close_factory(&store)?;
+    let fixture = Fixture::new(store.clone())?;
+    resources.install(&fixture.owner)?;
+    fixture
+        .owner
+        .start_terminal_delivery(Arc::new(TerminalDelivery {
+            thread: child.clone(),
+            sequence: 1,
+            authority,
+            original: Arc::new(original.clone()),
+            finish: None,
+            source: ReviewDeliverySource::LiveTerminal,
+            revocation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            channel: Some(channel.clone()),
+            wake: true,
+            settlement: NativeTerminalSettlement::DrainExisting,
+            _material: None,
+        }))
+        .await?;
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(150),
+            fixture.owner.join_review_delivery(&child.id)
+        )
+        .await
+        .is_err(),
+        "undurable source handoff must keep terminal delivery pending"
+    );
+    assert!(
+        current_message_identity(&store, &parent.id, &original.id)
+            .await?
+            .is_none()
+    );
+    assert!(
+        !fixture
+            .owner
+            .native_terminal_parent_accepted(&child.id, &original)
+            .await?
+    );
+    transaction.commit().await?;
+    blocker.close().await?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        fixture.owner.join_review_delivery(&child.id),
+    )
+    .await??;
+    let identity = current_message_identity(&store, &parent.id, &original.id)
+        .await?
+        .context("report accepted after exact source fence")?;
+    assert_eq!(identity.sequence, 1);
+    assert_eq!(identity.digest, original.digest());
+    assert!(
+        fixture
+            .owner
+            .saved_native_terminal_obligations(&child)
+            .await?
+            .is_empty()
+    );
+    assert!(fixture.owner.close_session().await.is_empty());
+    fixture.stop_writers().await?;
+    channel.stop_and_join().await?;
+    resources.shutdown().await?;
     Ok(())
 }

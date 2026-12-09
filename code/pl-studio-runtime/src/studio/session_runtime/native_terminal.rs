@@ -21,11 +21,24 @@ const KIND: &str = "native_terminal_obligation";
 const SETTLED: &str = "native_terminal_settled:";
 const ACCEPTED: &str = "native_terminal_parent_accepted:";
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct FrozenNativeTerminal {
     version: u32,
     message: ThreadMessage,
+    digest: String,
+    authority: Arc<TerminalAuthority>,
+    finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
+}
+
+/// The original message exists only in parent_report:{message_id}. This persisted obligation
+/// retains identity and authority, not a second permanent copy of that report's payload/context.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativeTerminalObligation {
+    version: u32,
+    message_id: String,
+    report_event_id: String,
     digest: String,
     authority: Arc<TerminalAuthority>,
     finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
@@ -47,9 +60,10 @@ pub(crate) async fn obligation_event(
     let PendingNativeDeliverySource::Terminal { child_id, .. } = pending.source() else {
         anyhow::bail!("Native terminal obligation has no terminal source");
     };
-    let frozen = FrozenNativeTerminal {
+    let frozen = NativeTerminalObligation {
         version: 1,
-        message: original.clone(),
+        message_id: original.id.clone(),
+        report_event_id: format!("parent_report:{}", original.id),
         digest: original.digest(),
         authority: Arc::new(TerminalAuthority::capture(snapshot)?),
         finish,
@@ -79,6 +93,7 @@ async fn read_frozen(
     event: &HistoryEventRecord,
     resources: &FileResourceStore,
     child: &str,
+    store: &crate::studio::StudioStore,
 ) -> Result<FrozenNativeTerminal> {
     ensure!(
         event.kind.as_str() == KIND
@@ -93,19 +108,60 @@ async fn read_frozen(
     )
     .await?
     .context("Native terminal obligation has no frozen material")?;
-    let frozen: FrozenNativeTerminal = serde_json::from_slice(&bytes)?;
-    let pending = PendingNativeDelivery::from_terminal_message(frozen.message.clone(), false)?;
+    let frozen: NativeTerminalObligation = serde_json::from_slice(&bytes)?;
+    ensure!(
+        frozen.report_event_id == format!("parent_report:{}", frozen.message_id),
+        "Native terminal obligation original reference conflict"
+    );
+    let reader = store.open_history_reader(child).await?;
+    let original_event = reader
+        .read_event(frozen.report_event_id.clone(), HistoryDemand::default())
+        .await;
+    reader.close().await;
+    let original_event = original_event?;
+    ensure!(
+        original_event.kind == HistoryEventKind::ParentReportRecorded
+            && original_event.message_id.as_deref() == Some(frozen.message_id.as_str())
+            && original_event.source
+                == Some(crate::studio::history_delivery::source(
+                    child,
+                    "parent_report"
+                )),
+        "Native terminal original event identity conflict"
+    );
+    let original_payload: serde_json::Value = serde_json::from_str(&original_event.payload_json)?;
+    let original_bytes = crate::studio::history_resources::read_material(
+        resources,
+        &original_payload["deliveryRef"],
+        None,
+    )
+    .await?
+    .context("Native terminal original has no material")?;
+    let original: any_agent::context::OpaquePayload = serde_json::from_slice(&original_bytes)?;
+    ensure!(
+        original.format() == "pl.studio.parent-report" && original.version() == 1,
+        "Native terminal original payload format conflict"
+    );
+    let message: ThreadMessage = serde_json::from_str(original.content())?;
+    let pending = PendingNativeDelivery::from_terminal_message(message.clone(), false)?;
     ensure!(
         frozen.version == 1
             && payload["messageDigest"].as_str() == Some(frozen.digest.as_str())
-            && frozen.message.digest() == frozen.digest
-            && event.event_id == obligation_id(&frozen.message.id)
-            && event.message_id.as_deref() == Some(frozen.message.id.as_str())
+            && message.id == frozen.message_id
+            && message.digest() == frozen.digest
+            && event.event_id == obligation_id(&frozen.message_id)
+            && event.message_id.as_deref() == Some(frozen.message_id.as_str())
             && event.source == Some(crate::studio::history_delivery::source(child, KIND))
             && matches!(pending.source(), PendingNativeDeliverySource::Terminal {child_id, ..} if child_id == child),
         "Native terminal obligation identity conflict"
     );
-    Ok(frozen)
+    Ok(FrozenNativeTerminal {
+        version: frozen.version,
+        message,
+        digest: frozen.digest,
+        authority: frozen.authority,
+        finish: frozen.finish,
+    })
 }
 
 async fn event_optional(history: &HistoryStore, id: String) -> Result<Option<HistoryEventRecord>> {
@@ -146,7 +202,7 @@ pub(crate) async fn saved_obligations(
     let resources = FileResourceStore::new(store.session_resources_dir(&child.id)?);
     let mut frozen = Vec::new();
     for event in events? {
-        frozen.push(read_frozen(&event, &resources, &child.id).await?);
+        frozen.push(read_frozen(&event, &resources, &child.id, store).await?);
     }
     Ok(frozen)
 }
@@ -243,7 +299,7 @@ impl SessionRuntime {
             return Ok(false);
         };
         let resources = FileResourceStore::new(services.store.session_resources_dir(child)?);
-        let frozen = read_frozen(&event, &resources, child).await?;
+        let frozen = read_frozen(&event, &resources, child, &services.store).await?;
         ensure!(
             frozen.message == *original,
             "Native terminal phase conflicts with frozen original"
@@ -322,7 +378,7 @@ impl SessionRuntime {
         let history = services.store.history(child).await?;
         if let Some(event) = event_optional(&history, obligation_id(message_id)).await? {
             let resources = FileResourceStore::new(services.store.session_resources_dir(child)?);
-            let frozen = read_frozen(&event, &resources, child).await?;
+            let frozen = read_frozen(&event, &resources, child, &services.store).await?;
             self.settle_native_terminal(child, &frozen.message).await?;
         }
         Ok(())
@@ -358,7 +414,7 @@ impl SessionRuntime {
             if let Some(event) = event_optional(&history, obligation_id(&id)).await? {
                 let resources =
                     FileResourceStore::new(services.store.session_resources_dir(child_id)?);
-                let frozen = read_frozen(&event, &resources, child_id).await?;
+                let frozen = read_frozen(&event, &resources, child_id, &services.store).await?;
                 self.settle_native_terminal(child_id, &frozen.message)
                     .await?;
             }
