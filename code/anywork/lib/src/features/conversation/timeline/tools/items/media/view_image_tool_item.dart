@@ -46,6 +46,14 @@ class ViewImageToolItem extends StructuredTimelineToolAdapter {
   }
 
   @override
+  Widget? buildToolDataBody(
+    TimelineToolItemContext context, {
+    ToolAcceptanceProjection? acceptance,
+  }) => context.item.outcome == TimelineToolOutcome.succeeded
+      ? null
+      : super.buildToolDataBody(context, acceptance: acceptance);
+
+  @override
   List<String> get targetFields => const ['path'];
 
   @override

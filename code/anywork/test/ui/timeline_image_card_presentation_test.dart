@@ -75,7 +75,19 @@ WorkGroupToolCall _readImageMember({
     presentationContract: _viewImageContract,
     status: status,
     summary: 'Read chart.png',
-    payloadJson: item.raw!,
+    payloadJson: jsonEncode({
+      ...item.payload,
+      if (!failed)
+        'toolData': {
+          'resource': {
+            'resourceId': 'original-chart',
+            'bytes': _png.length,
+            'mediaType': 'image/png',
+          },
+          'modelWidth': 320,
+          'modelHeight': 180,
+        },
+    }),
   );
 }
 
@@ -178,6 +190,7 @@ void main() {
               retry.evaluate().isNotEmpty,
           'read-image thumbnail and authorized read failure',
         );
+        expect(find.text('此结果没有可展示的语义内容'), findsNothing);
         expect(find.byType(TimelineToolDetailPanel), findsNothing);
         expect(find.textContaining('/workspace/chart.png'), findsNothing);
         for (final name in ['front.png', 'side.png', 'back.png']) {
@@ -258,6 +271,43 @@ void main() {
       expect(find.text('Source file could not be opened'), findsOneWidget);
       expect(find.text('已超时'), findsOneWidget);
       expect(find.text('这张图片无法显示'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'historical read-image details hide successful raw stages but retain failure diagnostics',
+    (tester) async {
+      for (final failed in [false, true]) {
+        final member = _readImageMember(failed: failed);
+        await tester.pumpWidget(
+          imageApp(
+            HistoricalWorkMemberView(
+              key: ValueKey(failed),
+              head: WorkMemberHead(
+                reference: 'image:${member.status}',
+                id: member.id,
+                firstSeq: member.seq,
+                kind: ToolMemberHead(
+                  callId: member.callId,
+                  toolName: member.toolName,
+                  status: member.status,
+                  presentationContract: member.presentationContract,
+                ),
+              ),
+              read: (_, _, _) async =>
+                  WorkMemberDetail(member, next: 'earlier'),
+              initiallyExpanded: true,
+              isDisplayActive: () => true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('较早阶段的原始数据'), failed ? findsOneWidget : findsNothing);
+        expect(
+          find.text(failed ? 'Source file could not be opened' : '这张图片无法显示'),
+          findsOneWidget,
+        );
+      }
     },
   );
 
