@@ -37,6 +37,11 @@ impl SessionRuntime {
             .clone()
             .ok_or(ThreadAssemblyError::Closed)?;
         let parent_record = services.record(parent).await.map_err(failure)?;
+        let source_pending = !self
+            .saved_native_terminal_obligations(child)
+            .await
+            .map_err(failure)?
+            .is_empty();
         let had_pending = self
             .pending_native_deliveries(&parent_record)
             .await
@@ -79,7 +84,7 @@ impl SessionRuntime {
                 remaining.join(", ")
             )));
         }
-        Ok(if had_pending {
+        Ok(if had_pending || source_pending {
             ParentReportAcknowledgement::Proven
         } else {
             ParentReportAcknowledgement::Absent

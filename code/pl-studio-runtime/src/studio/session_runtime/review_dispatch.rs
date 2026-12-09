@@ -77,6 +77,8 @@ pub(crate) fn finish_material_bytes(finish: &SavedFinishTurn) -> u64 {
 /// Frozen authority, not a partial ThreadSnapshot masquerading as a complete core state. The
 /// workspace opaque record shares its original payload; the only Profile fact used by dispatch
 /// is its validated workspace mode. Context, inbox, inputs and unrelated extensions never enter.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TerminalAuthority {
     workspace: Option<any_agent::thread::extensions::ExtensionRecord>,
     profile_mode: Option<crate::AgentWorkspaceMode>,
@@ -398,6 +400,13 @@ impl SessionRuntime {
         services: &super::owner::StudioSessionOwner,
         terminal: &TerminalDelivery,
     ) -> Result<()> {
+        // This fixed source cut must be durable before any phase lookup or recipient admission.
+        // A cold record (None) was already read from History; never substitute a later live cut.
+        if let Some(channel) = &terminal.channel {
+            channel
+                .await_handoff_durable(&terminal.thread.id, terminal.sequence)
+                .await?;
+        }
         // A prior failed exception CAS may also have left a temporary source receiver to join.
         // A durable exception alone never discharges that retained physical cleanup obligation.
         self.finish_report_receiver(&terminal.thread.id).await?;
@@ -419,6 +428,27 @@ impl SessionRuntime {
             .as_deref()
             .context("terminal child has no parent")?;
         let report = original_report(&original)?;
+        if self
+            .native_terminal_is_settled(&terminal.thread.id, &original)
+            .await?
+        {
+            // The source's durable settlement wins even if Current cleanup was interrupted.
+            self.recover_review_feedback_settlements(&terminal.thread, services)
+                .await?;
+            if report
+                .as_ref()
+                .is_some_and(|report| report.review.is_some())
+            {
+                services
+                    .clear_pending_native_source(
+                        self,
+                        &terminal.thread.id,
+                        PendingNativeDelivery::review_decision(original)?,
+                    )
+                    .await?;
+            }
+            return Ok(());
+        }
         let is_failure = report.as_ref().is_some_and(|report| {
             !matches!(
                 report.turn.state,
@@ -427,12 +457,19 @@ impl SessionRuntime {
         });
         let wake = terminal.wake
             && self.should_wake_parent_for_child(parent, &terminal.thread.id, is_failure);
-        self.acknowledge_review_exception(parent, original.clone(), wake)
-            .await?;
+        if !self
+            .native_terminal_parent_accepted(&terminal.thread.id, &original)
+            .await?
+        {
+            self.acknowledge_review_exception(parent, original.clone(), wake)
+                .await?;
+        }
         // The report and its wake are handed over; only now does the ending Turn stop owing the
         // deliveries it covered. A later Turn's lease stays untouched.
         self.settle_native_child_wake_leases(&terminal.thread.id, terminal.settlement);
         let Some(report) = report.filter(|report| report.review.is_some()) else {
+            self.settle_native_terminal(&terminal.thread.id, &original)
+                .await?;
             return Ok(());
         };
         self.perform_review_delivery(ReviewDispatch {
@@ -447,11 +484,13 @@ impl SessionRuntime {
                 terminal.source
             },
             revocation: terminal.revocation.clone(),
-            original,
+            original: original.clone(),
         })
-        .await
+        .await?;
+        self.settle_native_terminal(&terminal.thread.id, &original)
+            .await
     }
-    /// Recovery starts only from explicit Current markers on the source and its Native parent.
+    /// Recover explicit source History obligations and Current markers, never ordinary reports.
     pub(crate) async fn recover_saved_review_deliveries(
         &self,
         reviewer: &crate::Thread,
@@ -465,13 +504,16 @@ impl SessionRuntime {
         self.recover_pending_native_deliveries(reviewer).await?;
         self.recover_review_feedback_settlements(reviewer, &services)
             .await?;
-        self.recover_review_decisions(reviewer, &services).await?;
         if let Some(parent) = reviewer.parent_thread_id.as_deref()
             && !self.parent_is_acp(parent)
         {
             let parent = services.record(parent).await?;
             self.recover_pending_native_deliveries(&parent).await?;
         }
+        // Recipient markers retain the original live wake policy. Settle those exact markers
+        // before a cold source can construct its storage-only, non-waking handoff.
+        self.recover_native_terminal_obligations(reviewer).await?;
+        self.recover_review_decisions(reviewer, &services).await?;
         Ok(())
     }
 
@@ -494,6 +536,8 @@ impl SessionRuntime {
             .filter(PendingNativeDelivery::is_review_decision)
             .collect::<Vec<_>>();
         for settlement in settlements {
+            self.settle_native_terminal_id(&reviewer.id, settlement.decision_message_id())
+                .await?;
             if let Some(decision) = decisions
                 .iter()
                 .find(|decision| decision.message().id == settlement.decision_message_id())
@@ -763,6 +807,7 @@ impl SessionRuntime {
                     let settled = ReviewFeedbackSettlement::saved_in(&current)?
                         .iter().any(|settlement| settlement.decision_message_id() == decision_message_id);
                     if settled {
+                        owner.settle_native_terminal(&reviewer.id, &request.original).await?;
                         owner.recover_review_feedback_settlements(&reviewer, &services).await?;
                         return Ok(());
                     }
@@ -915,6 +960,11 @@ impl SessionRuntime {
                             settlement.clone(),
                         )
                         .await?;
+                    // A durable source settlement owns receipt cleanup across restart. Mark the
+                    // terminal operation settled before deleting that last feedback proof.
+                    owner.settle_native_terminal(
+                        &reviewer.id, &request.original,
+                    ).await?;
                     let decision = review_decision
                         .as_ref()
                         .context("review feedback settlement has no source decision")?;

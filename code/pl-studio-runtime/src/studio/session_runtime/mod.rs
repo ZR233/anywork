@@ -22,6 +22,7 @@ pub(crate) mod close_storage;
 pub(crate) mod delegation_models;
 pub(crate) mod host_agent_tools;
 pub(crate) mod host_workspace_tools;
+pub(crate) mod native_terminal;
 pub(crate) mod owner;
 pub(crate) mod pending_delivery;
 pub(crate) mod report_receiver;
