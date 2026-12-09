@@ -33,6 +33,7 @@ Future<BridgeThreadObservation> openThreadObservation({
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeThreadObservation>>
 abstract class BridgeThreadObservation implements RustOpaqueInterface {
+  /// 取消或超时保留同一个已登记 owner，供显式重试。
   Future<void> close();
 
   Future<BridgeThreadMetadataFrame?> next();
@@ -42,6 +43,7 @@ abstract class BridgeThreadObservation implements RustOpaqueInterface {
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeThreadsObservation>>
 abstract class BridgeThreadsObservation implements RustOpaqueInterface {
+  /// 取消或超时保留同一个已登记 owner，供显式重试。
   Future<void> close();
 
   Future<BridgeThreadDirectoryFrame?> next();

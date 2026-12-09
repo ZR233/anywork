@@ -70745,6 +70745,7 @@ class BridgeThreadObservationImpl extends RustOpaque
         .rust_arc_decrement_strong_count_BridgeThreadObservationPtr,
   );
 
+  /// 取消或超时保留同一个已登记 owner，供显式重试。
   Future<void> close() => RustLib.instance.api
       .crateApiStudioDirectoryFeedBridgeThreadObservationClose(that: this);
 
@@ -70785,6 +70786,7 @@ class BridgeThreadsObservationImpl extends RustOpaque
         .rust_arc_decrement_strong_count_BridgeThreadsObservationPtr,
   );
 
+  /// 取消或超时保留同一个已登记 owner，供显式重试。
   Future<void> close() => RustLib.instance.api
       .crateApiStudioDirectoryFeedBridgeThreadsObservationClose(that: this);
 
