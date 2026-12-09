@@ -4555,7 +4555,6 @@ dependencies = [
  "pl-model-auth",
  "pl-protocol",
  "pl-studio-statistics",
- "pl-studio-storage",
  "pl-studio-update",
  "pl-tool",
  "pl-tool-plan",

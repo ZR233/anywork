@@ -257,6 +257,8 @@ impl DraftStart {
 
     fn retained_input(&self, draft: SessionDraft) -> crate::StudioPromptInput {
         let store = FileResourceStore::new(self.target.join("resources"));
+        // One shared path text for the whole batch; the consumer rebuilds its own handle.
+        let store_root = Arc::new(store.root().to_path_buf());
         crate::StudioPromptInput {
             input_id: self.request.operation_id.clone(),
             text: draft.content.text,
@@ -264,7 +266,7 @@ impl DraftStart {
                 .attachments
                 .into_iter()
                 .map(|attachment| ComposerAttachmentSource::Retained {
-                    store: store.clone(),
+                    store_root: store_root.clone(),
                     reference: attachment.resource,
                     filename: attachment.filename,
                 })

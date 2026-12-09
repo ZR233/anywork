@@ -679,6 +679,8 @@ impl StudioRuntime {
         // New arrivals carry their platform filename. Older selections resolve through the
         // same frozen-context capability and committed archive facts as show_files.
         let mut attachments = Vec::new();
+        // One shared path text for the whole batch; the consumer rebuilds its own handle.
+        let store_root = Arc::new(connector.resources.root().to_path_buf());
         for id in &args.attachment_ids {
             let (filename, reference) = if let Some(current) = connector.attachments.get(id) {
                 current.clone()
@@ -692,7 +694,7 @@ impl StudioRuntime {
                 (filename, resource)
             };
             attachments.push(crate::ComposerAttachmentSource::Retained {
-                store: connector.resources.clone(),
+                store_root: store_root.clone(),
                 reference,
                 filename,
             });
