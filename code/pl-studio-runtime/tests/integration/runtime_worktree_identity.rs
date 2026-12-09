@@ -1447,6 +1447,31 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
             first_child_turn.len() == 1,
             "child Round 1 did not complete as one scripted Turn: {first_child_turn:?}"
         );
+        // The child's History can commit before its terminal report reaches the parent.
+        // Admit the next user input only after the exact report is already in the inbox;
+        // otherwise it can arrive between the send command and its tool output.
+        let persistence = env
+            .runtime
+            .open_persistence_queue_observation(Default::default());
+        let report_source = format!("studio.child:{child_id}");
+        let first_turn_id = first_child_turn[0].id.as_str();
+        let report_saved = tokio::time::timeout(support::integration_test_deadline()?, async {
+            loop {
+                let saved = support::saved(&env.home, &root.thread.id).await?;
+                if saved.current.state.inbox.iter().any(|row| {
+                    row.sequence > saved.current.state.consumed_messages
+                        && row.message.source_id == report_source
+                        && serde_json::from_str::<serde_json::Value>(row.message.payload.content())
+                            .is_ok_and(|report| report["turnId"] == first_turn_id)
+                }) {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                ensure!(persistence.next().await?.is_some(), "persistence observation ended");
+            }
+        })
+        .await;
+        persistence.close().await?;
+        report_saved.context("first child report did not reach the saved parent inbox")??;
         ensure!(
             env.root_provider.recorded().len() == root_requests_before_child_completion,
             "child report restarted the ended parent before a user follow-up"
