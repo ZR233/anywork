@@ -77,13 +77,12 @@ category: guides
 
 - 模拟供应商只提供外部响应与阻塞边界，不能重写被测资格、选模或评价规则。
   `/models` 库存和配置回读不证明 child 实际路由；核对真实 completion 请求与 spawn 回执。
-- 从真实 child 报告取得 childId、最新 Turn 和未结束工作，从真实评价收据取得 revision；
-  Turn ID 仅在所属 Thread 内解释，跨 child 核对 `(childId, turnId)`，不要求裸 ID 全局唯一。
-  不把父 Turn、受理 ACK 或旧报告当作最终身份。
-  inputId 可空，messages 是终态身份命中的投影子集，不保证含所有已消费输入；不解析 opaque
-  Turn ID 猜消息身份。续跑验收结合真实 send 回执、新输入/输出、最新 committed Turn 和状态。
-  `list_agents.lastTurn` 是可空的轻量投影，不是完整终态历史索引；缺失时不能直接推断失败或
-  没有新 Turn，需要终态历史证据时按需消费现有公开会话读取接口，并保持有界与身份核对。
+- 用派发或续派回执的 `runRef` 对照自动报告的运行引用；Native 同一 Turn 可以关联多次
+  受理，ACP 使用自身运行身份。不要从 Turn ID 猜消息身份，不把受理或上一轮终态当作
+  本轮验收。工程验收另核真实版本、终态、待处理状态和验证证据。
+- 正常自动报告已带完整正文。需要独立查证时传 `target` 和 `reportRef` 给
+  `read_agent_session`；该读取不会重新投递。有权限但无法找到特定 ACP 完成时应明确
+  不可用，不读最近一份顶替。`list_agents.lastTurn` 是轻量投影，不能替代精确查证。
 - 供应商请求已到达的可控响应 gate 可验证“禁用不杀在途、下一 Turn 拒绝”。没有公开
   锁内停点时，不把 sleep、重复竞速或一次成功当作确定性线性化证明，不加生产测试捷径。
 - GUI 的真实 bridge、内容捕获、canonical 状态、截图和请求日志可提供不同观察证据。
