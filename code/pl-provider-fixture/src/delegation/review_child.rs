@@ -11,11 +11,9 @@ pub(super) const COMMENTARY_SENTINEL: &str = "RF_COMMENTARY_ONLY_a93f8712";
 const PREFIX: &str = "这是宿主绑定转交的 review 报告。审查者：";
 
 pub(super) fn body(case: &str) -> String {
-    // Only the normal UI journey crosses the existing 32 KiB text-preview
-    // boundary, so its real detail viewer can be exercised. This is bounded
-    // findings content, not a context-compaction workload.
-    let lines = if case == "normal" { 400 } else { 32 };
-    format!("# Controlled findings: {case}\n{BODY_SENTINEL}\n{}\nEnd of complete findings: {case}.\n", "A synthetic finding whose full body must reach only the bound executor and reviewer history.\n".repeat(lines))
+    // Normal verifies untruncated delivery above 64 KiB (and the distinct UI preview boundary).
+    let lines = if case == "normal" { 850 } else { 32 };
+    format!("# Controlled findings: {case}\n{BODY_SENTINEL}\n{}\nEnd of complete findings: {case}.\n", "一项合成审查发现；完整正文应一次送达父模型。 A synthetic finding with \"quotes\" and backslash: \\.\n".repeat(lines))
 }
 
 pub(super) fn commentary(case: &str) -> String {
@@ -257,7 +255,17 @@ pub(super) fn require_no_leak(request: &Request) -> Result<()> {
     for item in &request.input {
         let content = item.content.as_ref().map(Text::joined).unwrap_or_default();
         let output = item.output.as_ref().map(Text::joined).unwrap_or_default();
-        ensure_no_sentinel(&content)?;
+        let report = item.role.as_deref() == Some("user")
+            && content.trim_start().starts_with("[review_report] ");
+        require(
+            !content.contains(COMMENTARY_SENTINEL)
+                && if report {
+                    content.matches(BODY_SENTINEL).count() <= 1
+                } else {
+                    !content.contains(BODY_SENTINEL)
+                },
+            "findings duplicated/outside the review report, or process commentary entered the request",
+        )?;
         ensure_no_sentinel(&output)?;
         ensure_no_sentinel(item.wire_arguments().as_deref().unwrap_or_default())?;
     }
@@ -267,6 +275,6 @@ pub(super) fn require_no_leak(request: &Request) -> Result<()> {
 fn ensure_no_sentinel(text: &str) -> Result<()> {
     require(
         !text.contains(BODY_SENTINEL) && !text.contains(COMMENTARY_SENTINEL),
-        "full findings/commentary/finish arguments leaked into parent request before explicit full read",
+        "review findings or process commentary leaked outside the report before an explicit history read",
     )
 }

@@ -32,9 +32,8 @@ fixture 仅模拟 loopback 外部供应商及响应 gate。`verdict.json` 始终
 - 工作树 reviewer 用 `tools.submit_report` 提交实际 Git JSON 作为 `message`。结构化
   `approved` 仅表示物理观察完成、材料有效，不表示业务代码已被审。summary 明确该边界，
   reviewedVersion 取实际 HEAD、物理 assignment 路径身份及 status 的简短 hash。父先核
-  compact 的真实 reviewer/turn，再通过公开 `read_agent_session`（`turnId` / 分层参数）取原 Git JSON，
-  继续全部 HEAD、assignment、refs 和关闭后物理断言。评价仍为 `notRated`；普通 executor
-  保持完整普通交付，不恢复 reviewer 默认父全文。
+  对收到的真实 reviewer/turn 和完整 Git JSON，再通过公开 `read_agent_session`（`turnId` / 分层参数）核对原文，
+  继续全部 HEAD、assignment、refs 和关闭后物理断言。评价仍为 `notRated`。
 - 可变分支：只在 directory 阶段的一名已完成 child 上，经真实 exec 显式创建合成业务分支，
   由 reviewer 观察同一实际 assignment，再改名、detach 并重新附着于改名后的分支。
   默认 close 仍须成功且保留该业务 ref。原完成报告不改写，后续 checkout 观察单独记录；
@@ -141,10 +140,9 @@ home 导致工作区绝对路径失效。重开仍需原 fixture 端口；结束
   最后用 `tools.submit_report` 交结构化审查结论。各查询及报告与真实 Turn 身份关联，
   重开返修输入使用新的调用前缀。自动回送按实际输入和已有工具历史验证。
 
-既有 routing/lifecycle/window/recovery reviewer 均消费结构化 disposition、summary、实际读取的
-文件 hash、绑定目标和 `(agentId,turnId)`。旧短期望仅作为 summary；完整 findings 带独特正文
-sentinel 留在 reviewer 历史。普通执行者的完整报告保持原样。`lastTurn=null` 仍按下节查询
-真实最新完成历史，不因 compact 缺原全文或最后工具而跳过任何原判据。
+既有 routing/lifecycle/window/recovery reviewer 的默认投递包含结构化 disposition、实际读取的
+文件 hash、绑定目标、`(agentId,turnId)` 与完整 findings。独立 summary 仍可在审查事实中读取，
+不重复投递。`lastTurn=null` 仍按下节查询真实最新完成历史。
 
 有限 HTTP 消费方回放只能证明发送查询、typed 回执校验及脚本步数；不能以重放空回执
 代替真实 root 的揭示或 child 权限隔离，更不能补造成功目录/历史来宣称 GUI 主流程通过。
@@ -562,7 +560,7 @@ Simple 只避免无关 Plan 交互；这不能证明 Task 的提示词、模型�
 | root | 用户输入 marker | 必需 provider checkpoint |
 | --- | --- | --- |
 | 正常原 root | `[[delegation:review-feedback:normal]]` | `rf-normal-compact-complete` |
-| 同一正常 root，先记 compact 再主动读全文 | `[[delegation:review-feedback:normal-full]]` | `rf-full-history-complete` |
+| 同一正常 root，先验默认交付，再由历史核对全文 | `[[delegation:review-feedback:normal-full]]` | `rf-full-history-complete` |
 | 新 root / approved | `[[delegation:review-feedback:approved]]` | `rf-approved-complete` |
 | 新 root / inconclusive | `[[delegation:review-feedback:inconclusive]]` | `rf-inconclusive-complete` |
 | 新 root / 自然 final，无 review | `[[delegation:review-feedback:natural]]` | `rf-natural-complete` |
@@ -586,12 +584,11 @@ Simple 只避免无关 Plan 交互；这不能证明 Task 的提示词、模型�
    真正业务代码审查，也不以 marker 代替实际版本证据。
 2. 正常 reviewer 用 `tools.submit_report` 提交 `needsChanges`。完整 `message` 包含
    `RF_FULLBODY_ONLY_c4286037`，独立 native commentary 包含
-   `RF_COMMENTARY_ONLY_a93f8712`，summary 不含两者。只有正常 findings 跨过既有 32 KiB
-   UI 预览界限，以便真实打开全文详情；其他分支较短。这是有界审查材料，不造上下文压缩
-   负载，compact 一词只指父紧凑报告。
-3. 原紧凑终态报告只保存当时的结构化结论，不包含未来实际回送回执，也不能以原报告
+   `RF_COMMENTARY_ONLY_a93f8712`，summary 不含两者。正常 findings 超过 64 KiB，验证全文投递，也跨过既有的
+   32 KiB UI 预览界限，以便检验全文详情；其他分支较短。
+3. 原终态报告的审查字段只保存当时的结构化结论，不包含未来实际回送回执，也不能以原报告
    ACK 推断目标受理。仅 needsChanges 且冻结 toExecutor 授权时才允许向原 target 转交，
-   创建者仍收到紧凑结论；目标拒绝、适用性失败或发送未知另以持久化异常通知关联原身份，
+   创建者仍收到当时的审查结论和完整正文；目标拒绝、适用性失败或发送未知另以持久化异常通知关联原身份，
    不改写原报告字节。异常通知以 `reviewerId/turnId/inputId/terminalSequence/targetAgentId`
    精确绑定，含 `feedbackMessageId`、`observation` 与 `outcome{state,reason}`；关联 ID 不是
    受理回执，成功回送也不新增第二条成功报告。
@@ -600,11 +597,10 @@ Simple 只避免无关 Plan 交互；这不能证明 Task 的提示词、模型�
    正文/完整 wrapper 的 SHA-256 和它真正收到的绑定，不回抄 sentinel 给父。再核同 executor
    的新 committed Turn、冻结 route、公开最新完成历史与无 pending。fresh 新 reviewer
    独立提交 approved，核 executor 没有因此新增请求或 Turn。不得复用前 reviewer 上下文。
-4. 在父主动全文读取之前，每个实际父 provider 请求都检查上述 sentinel 没有经默认
-   message/commentary/finish 参数或最后工具注入。GUI compact 截图仅是辅助；不是零泄漏
-   的主证据。记录 `rf-normal-compact-complete` 后才提交 normal-full。它通过公开
-   `read_agent_session` 的真实 agent/turn、`descending`（及 `eventId` 完整读取）、每页50、最多4页找到精确
-   原文和 commentary；随后出现全文属于显式授权读取，不记为默认泄漏。
+4. 父模型收到完整正文一次、宿主审查结论和真实审查版本。实际请求不得把过程发言、
+   finish 参数或最后工具作为报告的一部分另行注入。 `rf-normal-compact-complete` 是原有
+   checkpoint 名称，仍先于 normal-full。后者通过公开 `read_agent_session` 按真实 agent/turn
+   分层读取历史原文和 commentary，默认报告不能替代该独立证据。
 5. 操作者打开已有 agent 菜单，核各实际 child 的冻结 route；再进入原 reviewer 只读历史，
    展开真实正文详情、复制后通过既有只读 clipboard 命令逐字核全文并留截图。无需也不要求
    target 上不存在的反馈输入历史卡片。返回原 root 后继续其余独立 roots。

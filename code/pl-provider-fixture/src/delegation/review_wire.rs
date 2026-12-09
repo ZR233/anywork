@@ -75,12 +75,12 @@ where
     Option::<T>::deserialize(deserializer)
 }
 
-/// Compact context representation parsed from `[review_report]` header + summary.
+/// Compact context representation parsed from `[review_report]` host-authored header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompactReview {
     pub target_agent_id: Option<String>,
     pub disposition: Disposition,
-    pub summary: String,
+    pub target_turn_id: Option<String>,
     pub reviewed_version: Option<String>,
     pub reason: Option<ConclusionReason>,
     pub full_report: Location,
@@ -110,18 +110,18 @@ impl CompactReview {
         require(
             self.full_report.agent_id == report.child_id
                 && self.full_report.turn_id == report.turn_id
-                && report.message == self.summary
-                && report.last_tool.is_none()
-                && !self.summary.trim().is_empty()
-                && self.summary.chars().count() <= 512
+                && !report.message.trim().is_empty()
                 && if self.reason.is_some() {
                     self.disposition == Disposition::Inconclusive
                 } else {
-                    self.reviewed_version.as_ref().is_some_and(|version| {
-                        !version.trim().is_empty() && version.chars().count() <= 2048
-                    })
+                    self.target_turn_id
+                        .as_ref()
+                        .is_some_and(|turn| !turn.is_empty())
+                        && self.reviewed_version.as_ref().is_some_and(|version| {
+                            !version.trim().is_empty() && version.chars().count() <= 2048
+                        })
                 },
-            "compact review lost its identity/summary/full-history location",
+            "compact review lost its identity/conclusion/full-history location",
         )
     }
 
@@ -138,8 +138,7 @@ impl CompactReview {
             .as_deref()
             .context("legacy review lost its frozen target")?;
         require(
-            self.summary == summary
-                && self.disposition == expected
+            self.disposition == expected
                 && self.reason.is_none()
                 && self
                     .reviewed_version
@@ -169,7 +168,7 @@ impl Review {
                         !version.trim().is_empty() && version.chars().count() <= 2048
                     })
                 },
-            "compact review lost its identity/summary/full-history location",
+            "compact review lost its identity/conclusion/full-history location",
         )
     }
 

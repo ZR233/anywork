@@ -426,18 +426,9 @@ pub(crate) struct Report {
     pub turn_id: String,
     pub input_id: Option<String>,
     pub message: String,
-    pub(super) messages_header: Vec<MessageHeaderIdentity>,
-    pub running_tasks: Vec<String>,
-    pub pending_interactions: Vec<String>,
-    pub has_pending_permissions: bool,
+    report_ref: String,
+    has_pending_work: bool,
     pub review: Option<super::review_wire::CompactReview>,
-    pub last_tool: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct MessageHeaderIdentity {
-    pub id: String,
-    pub consumed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -506,6 +497,7 @@ impl Report {
         ensure!(
             !self.child_id.trim().is_empty()
                 && !self.turn_id.trim().is_empty()
+                && !self.report_ref.is_empty()
                 && self.turn_id == self.turn.turn_id
                 && self.input_id == self.turn.input_id,
             "terminal report lacks committed child/Turn identity"
@@ -535,16 +527,8 @@ impl Report {
             "child stopped without completing: {outcome}"
         );
         ensure!(
-            self.running_tasks.is_empty()
-                && self.pending_interactions.is_empty()
-                && !self.has_pending_permissions,
-            "terminal report still has pending work/interaction/permission"
-        );
-        ensure!(
-            self.messages_header
-                .iter()
-                .all(|message| message.consumed && !message.id.trim().is_empty()),
-            "terminal report has an invalid or unconsumed projected message identity"
+            !self.has_pending_work,
+            "terminal report still has pending work/interaction/permission or unconsumed messages"
         );
         Ok(())
     }
@@ -565,219 +549,99 @@ fn parse_report_status(status: &str) -> Result<TurnState> {
     }
 }
 
-struct ParsedAlertLines {
-    reviewed_version: Option<String>,
-    messages: Vec<MessageHeaderIdentity>,
-    running_tasks: Vec<String>,
-    pending_interactions: Vec<String>,
-    has_pending_permissions: bool,
-    last_tool: Option<String>,
-}
-
-fn parse_alert_lines(lines: &[&str]) -> ParsedAlertLines {
-    let mut reviewed_version = None;
-    let mut messages = Vec::new();
-    let mut running_tasks = Vec::new();
-    let mut pending_interactions = Vec::new();
-    let mut has_pending_permissions = false;
-    let mut last_tool = None;
-    for line in lines {
-        if let Some(value) = line.strip_prefix("reviewedVersion=") {
-            reviewed_version = Some(value.to_owned());
-        } else if let Some(value) = line.strip_prefix("messages=") {
-            for item in value.split(',').filter(|part| !part.is_empty()) {
-                if let Some(id) = item.strip_suffix("(unconsumed)") {
-                    messages.push(MessageHeaderIdentity {
-                        id: id.to_owned(),
-                        consumed: false,
-                    });
-                } else {
-                    messages.push(MessageHeaderIdentity {
-                        id: item.to_owned(),
-                        consumed: true,
-                    });
-                }
-            }
-        } else if let Some(value) = line.strip_prefix("runningTasks=") {
-            running_tasks.extend(
-                value
-                    .split(',')
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_owned),
-            );
-        } else if let Some(value) = line.strip_prefix("pendingInteractions=") {
-            pending_interactions.extend(
-                value
-                    .split(',')
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_owned),
-            );
-        } else if let Some(value) = line.strip_prefix("permissions=") {
-            if value.split(',').any(|item| item.ends_with("(pending)")) {
-                has_pending_permissions = true;
-            }
-        } else if let Some(value) = line.strip_prefix("lastTool=") {
-            last_tool = Some(value.to_owned());
-        }
-    }
-    ParsedAlertLines {
-        reviewed_version,
-        messages,
-        running_tasks,
-        pending_interactions,
-        has_pending_permissions,
-        last_tool,
-    }
-}
-
 fn parse_report_context(ordinal: usize, raw: String) -> Result<Report> {
-    let trimmed = raw.trim_start();
-    let (header_block, body_block) = trimmed
+    let (header, body) = raw
+        .trim_start()
         .split_once("\n\n")
         .context("report plain-text block missing blank separator")?;
-    let mut header_lines = header_block.lines();
-    let first = header_lines.next().context("report header missing")?;
-    let rest_lines: Vec<&str> = header_lines.collect();
-    let ParsedAlertLines {
-        reviewed_version,
-        messages: messages_header,
-        running_tasks,
-        pending_interactions,
-        has_pending_permissions,
-        last_tool,
-    } = parse_alert_lines(&rest_lines);
-
-    if let Some(rest) = first.strip_prefix("[child_report] ") {
-        let (meta_part, status_raw) = rest
-            .split_once(" status=")
-            .context("[child_report] header missing status=")?;
-        let tokens: Vec<&str> = meta_part.split_whitespace().collect();
-        let child_id = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("childId="))
-            .context("[child_report] header missing childId=")?
-            .to_owned();
-        let turn_id = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("turnId="))
-            .context("[child_report] header missing turnId=")?
-            .to_owned();
-        let input_id = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("inputId="))
-            .map(str::to_owned);
-        let state = parse_report_status(status_raw.trim())?;
-        let message = body_block.to_owned();
-        return Ok(Report {
-            raw,
-            ordinal,
-            child_id,
-            turn: Turn {
-                input_id: input_id.clone(),
-                turn_id: turn_id.clone(),
-                state,
-            },
-            turn_id,
-            input_id,
-            message,
-            messages_header,
-            running_tasks,
-            pending_interactions,
-            has_pending_permissions,
-            review: None,
-            last_tool,
-        });
-    }
-
-    if let Some(rest) = first.strip_prefix("[review_report] ") {
-        let tokens: Vec<&str> = rest.split_whitespace().collect();
-        let child_id = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("childId="))
-            .context("[review_report] header missing childId=")?
-            .to_owned();
-        let turn_id = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("turnId="))
-            .context("[review_report] header missing turnId=")?
-            .to_owned();
-        let input_id = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("inputId="))
-            .map(str::to_owned);
-        let target_agent_id = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("target="))
-            .map(str::to_owned);
-        let disposition = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("disposition="))
-            .context("[review_report] header missing disposition=")
-            .and_then(super::review_wire::parse_disposition)?;
-        let reason = tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("reason="))
-            .map(super::review_wire::parse_reason)
-            .transpose()?;
-        let (summary, hint) = body_block
-            .rsplit_once("\n(full report: read_agent_session ")
-            .context("[review_report] body missing full-report locator")?;
-        let hint_body = hint
-            .strip_suffix(')')
-            .context("[review_report] malformed full-report locator")?;
-        let hint_tokens: Vec<&str> = hint_body.split_whitespace().collect();
-        let hint_agent = hint_tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("target="))
-            .context("[review_report] locator missing target=")?
-            .to_owned();
-        let hint_turn = hint_tokens
-            .iter()
-            .find_map(|token| token.strip_prefix("turnId="))
-            .context("[review_report] locator missing turnId=")?
-            .to_owned();
-        let state = if matches!(
-            reason,
-            Some(super::review_wire::ConclusionReason::AbnormalTerminal)
-        ) {
-            TurnState::Cancelled
+    let mut lines = header.lines();
+    let first = lines.next().context("report header missing")?;
+    let (kind_and_identity, status) = first
+        .split_once(" status=")
+        .context("missing report status")?;
+    let (kind, identity) = kind_and_identity
+        .split_once(' ')
+        .context("missing report identity")?;
+    let field = |key: &str| {
+        identity
+            .split_whitespace()
+            .find_map(|token| token.strip_prefix(key))
+    };
+    let child_id = field("childId=")
+        .context("missing report childId")?
+        .to_owned();
+    let turn_id = field("turnId=")
+        .context("missing report turnId")?
+        .to_owned();
+    let input_id = field("inputId=").map(str::to_owned);
+    let state = parse_report_status(status)?;
+    let mut report_ref = None;
+    let mut reviewed_version = None;
+    let mut history = None;
+    let mut has_pending_work = false;
+    for line in lines {
+        if let Some(value) = line.strip_prefix("reportRef=") {
+            report_ref = Some(value.to_owned());
+        } else if let Some(value) = line.strip_prefix("reviewedVersion=") {
+            reviewed_version = Some(value.to_owned());
+        } else if let Some(value) = line.strip_prefix("history: ") {
+            history = Some(value);
+        } else if let Some((key, value)) = line.split_once('=')
+            && [
+                "runningTasks",
+                "pendingInteractions",
+                "pendingPermissions",
+                "unconsumedMessages",
+            ]
+            .contains(&key)
+        {
+            ensure!(value.parse::<usize>()? > 0, "unexpected empty report alert");
+            has_pending_work = true;
         } else {
-            TurnState::Finished("completed".into())
-        };
-        let summary = summary.to_owned();
-        let review = super::review_wire::CompactReview {
-            target_agent_id,
-            disposition,
-            summary: summary.clone(),
-            reviewed_version,
-            reason,
-            full_report: super::review_wire::Location {
-                agent_id: hint_agent,
-                turn_id: hint_turn,
-            },
-        };
-        return Ok(Report {
-            raw,
-            ordinal,
-            child_id,
-            turn: Turn {
-                input_id: input_id.clone(),
-                turn_id: turn_id.clone(),
-                state,
-            },
-            turn_id,
-            input_id,
-            message: summary,
-            messages_header,
-            running_tasks,
-            pending_interactions,
-            has_pending_permissions,
-            review: Some(review),
-            last_tool,
-        });
+            anyhow::bail!("unexpected report metadata (possible process detail leak): {line}");
+        }
     }
-
-    anyhow::bail!("unexpected report context header: {first}")
+    let report_ref = report_ref.context("missing frozen report reference")?;
+    ensure!(
+        history == Some(format!("read_agent_session target={child_id} turnId={turn_id}").as_str()),
+        "report history locator does not refer to the producer Turn"
+    );
+    let review = match kind {
+        "[child_report]" => None,
+        "[review_report]" => Some(super::review_wire::CompactReview {
+            target_agent_id: field("target=").map(str::to_owned),
+            target_turn_id: field("targetTurnId=").map(str::to_owned),
+            disposition: super::review_wire::parse_disposition(
+                field("disposition=").context("missing review disposition")?,
+            )?,
+            reason: field("reason=")
+                .map(super::review_wire::parse_reason)
+                .transpose()?,
+            reviewed_version,
+            full_report: super::review_wire::Location {
+                agent_id: child_id.clone(),
+                turn_id: turn_id.clone(),
+            },
+        }),
+        other => anyhow::bail!("unexpected report context header: {other}"),
+    };
+    let message = body.to_owned();
+    Ok(Report {
+        raw,
+        ordinal,
+        child_id,
+        turn: Turn {
+            input_id: input_id.clone(),
+            turn_id: turn_id.clone(),
+            state,
+        },
+        turn_id,
+        input_id,
+        message,
+        report_ref,
+        has_pending_work,
+        review,
+    })
 }
 
 #[derive(Debug, Deserialize)]

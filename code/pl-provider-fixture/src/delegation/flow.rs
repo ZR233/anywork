@@ -559,14 +559,7 @@ impl<'a> Flow<'a> {
             .filter(|report| {
                 report.child_id == child.agent_id
                     && report.ordinal > after
-                    && if child.profile_id == "reviewer" {
-                        report
-                            .review
-                            .as_ref()
-                            .is_some_and(|review| review.summary == message)
-                    } else {
-                        report.message == message
-                    }
+                    && report.message == message
             })
             .collect();
         if let Some(report) = matches.into_iter().max_by_key(|report| report.ordinal) {
@@ -576,10 +569,6 @@ impl<'a> Flow<'a> {
                     .review
                     .as_ref()
                     .context("review report lacks typed conclusion")?;
-                require(
-                    report.last_tool.is_none(),
-                    "review compact report leaked last tool",
-                )?;
                 review.require_valid(&report)?;
             } else {
                 require(
@@ -599,7 +588,18 @@ impl<'a> Flow<'a> {
         summary: &str,
         after: usize,
     ) -> Progress<Report> {
-        let report = self.report(label, child, summary, after)?;
+        let case = match (summary, label) {
+            ("delegation independent review: changes requested", _) => "child_review",
+            ("delegation independent review: approved", _) => "child_review_pass",
+            ("delegation recovery independent review: approved", "recovery-review-initial") => {
+                super::recovery::CHILD_FINAL_NOTES[1]
+            }
+            ("delegation recovery independent review: approved", "recovery-review-resumed") => {
+                super::recovery::CHILD_FINAL_NOTES[3]
+            }
+            _ => return Err(anyhow::anyhow!("unknown scripted review").into()),
+        };
+        let report = self.report(label, child, &super::review_child::body(case), after)?;
         report
             .review
             .as_ref()

@@ -99,10 +99,24 @@ async fn native_inbox_report(
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_else(|| format!("{:?}", response.stop_reason));
-    let truncated_suffix = if completed.truncated {
-        " truncated=true"
+    let content_state = if completed.truncated {
+        "incomplete"
+    } else if completed.summary.is_empty() {
+        "empty"
     } else {
-        ""
+        "complete"
+    };
+    let body = if completed.truncated && completed.summary.is_empty() {
+        "（ACP 终态采集不完整；未能安全恢复全文）".to_owned()
+    } else if completed.truncated {
+        format!(
+            "{}\n\n（ACP 既有终态采集不完整；未能安全恢复全文）",
+            completed.summary
+        )
+    } else if completed.summary.is_empty() {
+        "（ACP 终态无文本内容）".to_owned()
+    } else {
+        completed.summary.clone()
     };
     let text = serde_json::to_string(&serde_json::json!({
         "agentId": child.agent_id, "backend": "acp", "generation": resources.generation,
@@ -112,8 +126,21 @@ async fn native_inbox_report(
         "summary": completed.summary, "truncated": completed.truncated,
     }))?;
     let context_text = format!(
-        "[child_report] childId={} backend=acp status={}{}\n\n{}",
-        child.agent_id, status_text, truncated_suffix, completed.summary
+        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{}\n\n{}",
+        child.agent_id,
+        completed.run.instance,
+        completed.run.sequence,
+        resources.generation,
+        completed.completion_sequence,
+        expected_id,
+        status_text,
+        content_state,
+        if completed.truncated {
+            " truncated=true"
+        } else {
+            ""
+        },
+        body
     );
     let expected = any_agent::thread::inbox::ThreadMessage {
         kind: any_agent::context::AgentMessageKind::Report,
@@ -1659,7 +1686,7 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
     };
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 
-    let report_body = serde_json::json!({
+    let report_payload = serde_json::json!({
         "agentId": "acp-worker-1",
         "backend": "acp",
         "generation": "gen-1",
@@ -1667,6 +1694,8 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
         "summary": "acp done",
     })
     .to_string();
+    let report_id = "studio.acp.12:acp-worker-1:gen-1:1";
+    let report_context = "[child_report] childId=acp-worker-1 backend=acp runInstance=7 runSequence=1 generation=gen-1 completionSequence=1 reportRef=studio.acp.12:acp-worker-1:gen-1:1 status=endTurn contentState=complete\n\nacp done";
 
     let fixture = Fixture::new("replay").await?;
     let provider = FixtureServer::start(vec![
@@ -1678,7 +1707,7 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
         ),
         Step::prompt(
             Protocol::ResponsesHttp,
-            report_body.clone(),
+            report_context,
             1,
             Reply::Sse(responses_text(
                 "all done",
@@ -1742,11 +1771,11 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
             .context("agent services")?;
         let message = any_agent::thread::inbox::ThreadMessage {
             kind: any_agent::context::AgentMessageKind::Report,
-            id: "studio.acp.12:acp-worker-1:gen-1:1".into(),
+            id: report_id.into(),
             source_id: "agent:acp-held-child".into(),
-            payload: OpaquePayload::text(report_body.clone()),
+            payload: OpaquePayload::text(report_payload),
             context: vec![ContextContent::Text {
-                text: report_body.clone().into(),
+                text: report_context.into(),
             }],
         };
         services
@@ -1799,6 +1828,17 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
     let closed = close_fixture(&fixture, result).await;
     let requests = provider.finish().await;
     closed?;
-    requests?;
+    let requests = requests?;
+    let observed_request = requests
+        .last()
+        .context("parent model's post-report request")?;
+    let observed_json = observed_request.body.to_string();
+    anyhow::ensure!(
+        observed_json.contains("runInstance=7 runSequence=1 generation=gen-1 completionSequence=1")
+            && observed_json.contains(report_id)
+            && observed_json.contains("contentState=complete")
+            && observed_json.contains("acp done"),
+        "Native model request did not contain ACP report identity and terminal text: {observed_json}"
+    );
     Ok(())
 }

@@ -78,7 +78,13 @@ pub(super) fn full_git(
     require(
         review.disposition == Disposition::Approved
             && review.reason.is_none()
-            && review.summary == SUMMARY
+            && fact_review.summary == SUMMARY
+            && review.target_turn_id.as_deref()
+                == fact_review
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.baseline.as_ref())
+                    .map(|baseline| baseline.turn_id.as_str())
             && fact_review
                 .target
                 .as_ref()
@@ -131,6 +137,10 @@ pub(super) fn full_git(
                     item.text
                         .context("physical review final text entry missing body")?
                 };
+                require(
+                    raw_text == report.message,
+                    "model report and retained findings differ",
+                )?;
                 let observed: Git = serde_json::from_str(&raw_text)
                     .context("explicit public full read did not contain actual Git JSON")?;
                 require(
