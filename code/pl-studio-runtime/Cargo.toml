@@ -51,7 +51,6 @@ pl-observation = { path = "../pl-observation" }
 anyhow = { workspace = true }
 sea-orm = { workspace = true }
 sea-orm-migration = { workspace = true }
-libsqlite3-sys = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 prost = { workspace = true }
@@ -70,7 +69,6 @@ base64 = { workspace = true }
 image = { workspace = true }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
-hmac = { workspace = true }
 ring = "0.17.14"
 hex = { workspace = true }
 semver = { workspace = true }

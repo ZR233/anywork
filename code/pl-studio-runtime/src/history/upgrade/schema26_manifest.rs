@@ -11,7 +11,7 @@ use sea_orm::{
     TransactionTrait,
 };
 
-use super::super::{HistoryError, Result, db::statement};
+use super::{HistoryError, Result, statement};
 
 pub(super) const LEGACY_USAGE_KEY: &str = "canonical_payload";
 pub(super) const ACCOUNTING_KEY: &str = "accounting";
@@ -420,7 +420,7 @@ mod tests {
 
     #[tokio::test]
     async fn product_conversation_open_prepares_history_from_6_52() -> anyhow::Result<()> {
-        use crate::history::schema;
+        use crate::history::upgrade::schema;
         use crate::runtime_test_support::Environment;
         use crate::studio::paths::StudioPaths;
 
@@ -518,7 +518,7 @@ mod tests {
     async fn schema26_migrates_legacy_provider_failure_turns() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite");
-        let schema = super::super::super::schema::connect(&path, false, true).await?;
+        let schema = super::super::schema::connect(&path, false, true).await?;
         let thread_id = "legacy-provider-failures";
         initialize_legacy_history(&schema, thread_id).await?;
         schema.execute_unprepared("PRAGMA user_version=1").await?;
@@ -581,8 +581,7 @@ mod tests {
         assert_eq!(report.status, super::super::UpgradeStatus::Upgraded);
         assert_eq!(report.imported_categories["turn_payloads_rewritten"], 3);
         let backup =
-            super::super::super::schema::connect(report.backup.as_ref().unwrap(), true, false)
-                .await?;
+            super::super::schema::connect(report.backup.as_ref().unwrap(), true, false).await?;
         assert_eq!(payload_json(&backup, "detail").await?, detail.to_string());
         assert_eq!(
             payload_json(&backup, "receipt").await?,
@@ -714,9 +713,9 @@ mod tests {
         );
         reader.close().await;
 
-        let db = super::super::super::schema::connect(&path, true, false).await?;
+        let db = super::super::schema::connect(&path, true, false).await?;
         assert_eq!(
-            super::super::super::schema::require_current(&db, thread_id)
+            super::super::schema::require_current(&db, thread_id)
                 .await?
                 .0,
             database
@@ -725,8 +724,7 @@ mod tests {
         assert!(!super::super::table_exists(&db, "history_body_chunks").await?);
         db.close().await?;
         let db =
-            super::super::super::schema::connect(report.backup.as_deref().unwrap(), true, false)
-                .await?;
+            super::super::schema::connect(report.backup.as_deref().unwrap(), true, false).await?;
         let original_chunks = db
             .query_all_raw(statement(
                 "SELECT data FROM history_body_chunks WHERE body_id='old-body' ORDER BY chunk_no",
@@ -744,7 +742,7 @@ mod tests {
     }
 
     async fn initialize_legacy_history(db: &DatabaseConnection, thread: &str) -> Result<()> {
-        let ddl = include_str!("../schema.sql")
+        let ddl = super::super::schema::CURRENT_SCHEMA_SQL
             .replace("CHECK(schema_version = 29)", "CHECK(schema_version = 27)");
         db.execute_unprepared(&ddl).await?;
         db.execute_unprepared(
@@ -783,7 +781,7 @@ mod tests {
         .await?;
         db.execute_raw(statement(
             "INSERT INTO seaql_migrations(version, applied_at) VALUES(?, 1)",
-            vec![super::super::super::schema::MIGRATION_V27.into()],
+            vec![super::super::schema::MIGRATION_V27.into()],
         ))
         .await?;
         db.execute_raw(statement(
@@ -840,7 +838,7 @@ mod tests {
             BACKUP_ROOT_SCHEMA27, SCHEMA27_BACKUP_NAME, UpgradeFiles, upgrade_history,
             upgrade_history_with_files,
         };
-        use crate::history::schema;
+        use crate::history::upgrade::schema;
         use std::io;
 
         fn move_with_target_conflict(
@@ -983,7 +981,7 @@ mod tests {
 
     async fn schema26_turn_migration_rejects_chunks(corruption: &str) -> Result<()> {
         use super::super::{BACKUP_ROOT_SCHEMA27, PENDING_REPORT_FILE, upgrade_history};
-        use crate::history::schema;
+        use crate::history::upgrade::schema;
 
         const THREAD: &str = "schema26-invalid-turn-chunks";
         let directory = tempfile::tempdir()?;
@@ -1044,7 +1042,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite");
         let thread_id = "maintenance-rollback";
-        let db = super::super::super::schema::connect(&path, false, true).await?;
+        let db = super::super::schema::connect(&path, false, true).await?;
         initialize_legacy_history(&db, thread_id).await?;
         db.execute_unprepared("PRAGMA user_version=1").await?;
         let database = database_id(&db).await?;
@@ -1063,7 +1061,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, HistoryError::Io(_)), "{error}");
-        let db = super::super::super::schema::connect(&path, true, false).await?;
+        let db = super::super::schema::connect(&path, true, false).await?;
         assert_eq!(payload_json(&db, "chunked").await?, original);
         assert_eq!(revision(&db).await?, 1);
         db.close().await?;
@@ -1082,10 +1080,10 @@ mod tests {
         let operation = std::fs::read_dir(backups)?.next().unwrap()?.path();
         assert!(!operation.join("upgrade-report.json").exists());
         let preserved = operation.join(super::super::SCHEMA27_BACKUP_NAME);
-        let backup = super::super::super::schema::connect(&preserved, true, false).await?;
+        let backup = super::super::schema::connect(&preserved, true, false).await?;
         assert_eq!(payload_json(&backup, "malformed").await?, malformed);
         backup.close().await?;
-        let db = super::super::super::schema::connect(&path, false, false).await?;
+        let db = super::super::schema::connect(&path, false, false).await?;
         assert_eq!(revision(&db).await?, 1);
         assert_eq!(payload_json(&db, "chunked").await?, original);
         assert_eq!(payload_json(&db, "malformed").await?, malformed);
@@ -1179,12 +1177,13 @@ mod tests {
     async fn schema26_manifest_repair_keeps_identity_and_append_only_trigger() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let history_path = directory.path().join("history.sqlite");
-        let db = super::super::super::schema::connect(&history_path, false, true).await?;
+        let db = super::super::schema::connect(&history_path, false, true).await?;
         initialize_legacy_history(&db, "thread-1").await?;
         db.execute_unprepared("PRAGMA user_version=0").await?;
         let database_id = database_id(&db).await?;
         seed_legacy_rows(&db, &database_id).await?;
-        let original_head = super::super::super::db::event_head(&db).await?;
+        let (_, original_head) =
+            super::super::schema::migration_identity_v27(&db, "thread-1").await?;
         let original_tool = payload_json(&db, "tool-1").await?;
         db.close().await?;
 
@@ -1196,7 +1195,7 @@ mod tests {
             super::super::upgrade_history(&history_path, "thread-1", directory.path()).await?;
         assert_eq!(report.status, super::super::UpgradeStatus::Upgraded);
         assert_eq!(report.database_id, database_id);
-        let backup = super::super::super::schema::connect(
+        let backup = super::super::schema::connect(
             report.backup.as_deref().expect("legacy History backup"),
             true,
             false,
@@ -1209,7 +1208,7 @@ mod tests {
                 .await?
         );
 
-        let db = super::super::super::schema::connect(&history_path, false, false).await?;
+        let db = super::super::schema::connect(&history_path, false, false).await?;
         let usage: serde_json::Value = serde_json::from_str(&payload_json(&db, "usage-1").await?)?;
         let resources = pl_studio_storage::resource_store::FileResourceStore::new(
             directory.path().join("resources"),
@@ -1243,7 +1242,7 @@ mod tests {
         assert_eq!(seq, 1);
         let identity = (database_id, original_head);
         assert_eq!(
-            super::super::super::schema::require_current(&db, "thread-1").await?,
+            super::super::schema::require_current(&db, "thread-1").await?,
             identity
         );
 
@@ -1266,9 +1265,9 @@ mod tests {
             super::super::upgrade_history(&history_path, "thread-1", directory.path()).await?;
         assert_eq!(second.status, super::super::UpgradeStatus::AlreadyCurrent);
         assert!(second.backup.is_none());
-        let db = super::super::super::schema::connect(&history_path, true, false).await?;
+        let db = super::super::schema::connect(&history_path, true, false).await?;
         assert_eq!(
-            super::super::super::schema::require_current(&db, "thread-1").await?,
+            super::super::schema::require_current(&db, "thread-1").await?,
             identity
         );
         assert_eq!(

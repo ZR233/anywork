@@ -153,8 +153,8 @@ pub(super) async fn tool_receipt_events(
 pub(super) async fn timeline_resource(
     db: &impl ConnectionTrait,
     id: &str,
-) -> Result<Option<pl_studio_storage::resource_store::ResourceReference>> {
-    if pl_studio_storage::resource_store::resource_key(id).is_err() {
+) -> Result<Option<crate::resource_store::ResourceReference>> {
+    if crate::resource_store::resource_key(id).is_err() {
         return Ok(None);
     }
     // Search newest-first for visible candidates without unboundedly loading payloads.
@@ -184,7 +184,7 @@ pub(super) async fn timeline_resource(
                 if found.is_none()
                     && value["resourceId"].as_str() == Some(id)
                     && let Ok(reference) =
-                        <pl_studio_storage::resource_store::ResourceReference as serde::Deserialize>::deserialize(value)
+                        <crate::resource_store::ResourceReference as serde::Deserialize>::deserialize(value)
                 {
                     reference.validate().map_err(anyhow::Error::from)?;
                     found = Some(reference);
@@ -360,10 +360,10 @@ fn work_member_id(prefix: &str) -> String {
     )
 }
 
-pub(super) struct WorkMemberAnchor {
+pub struct WorkMemberAnchor {
     pub id: String,
     pub seq: u64,
-    pub needs_prior: bool,
+    pub(super) needs_prior: bool,
 }
 
 pub(super) async fn work_member_anchor(
@@ -440,7 +440,7 @@ pub(super) async fn work_member_anchors(
 }
 
 #[derive(Debug)]
-pub(super) struct WorkRecord {
+pub struct WorkRecord {
     pub member_id: String,
     pub record: HistoryEventRecord,
     pub has_more: bool,
@@ -779,8 +779,8 @@ pub(super) fn event_filter(query: &HistoryEventsQuery) -> Result<(String, Vec<Va
             let mut clauses = vec!["query_class IS NOT NULL".to_owned()];
             let mut values = Vec::new();
             match &scope.query_class {
-                crate::ChatClassFilter::All {} => {}
-                crate::ChatClassFilter::Class { value: query_class } => {
+                pl_studio_protocol::ChatClassFilter::All {} => {}
+                pl_studio_protocol::ChatClassFilter::Class { value: query_class } => {
                     clauses.push("query_class=?".into());
                     values.push(query_class.clone().into());
                 }

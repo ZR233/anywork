@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::history::{
     HistoryCut, HistoryDemand, HistoryEventKind, HistoryEventRecord, HistoryReader,
-    HistoryTimelineEntry, HistoryTimelinePage, HistoryTimelineRole,
+    HistoryTimelineEntry, HistoryTimelinePage, HistoryTimelineRole, work_projection,
 };
 use crate::session::WeakSessionTable;
 use crate::studio::store::StudioStore;
@@ -126,9 +126,10 @@ impl TimelineDataLayer {
         cursor: Option<String>,
         limit: u32,
     ) -> Result<WorkGroupMemberPage> {
-        Ok(reader
-            .work_member_page(after_seq, before_seq, cursor, demand(limit))
-            .await?)
+        Ok(
+            work_projection::work_member_page(reader, after_seq, before_seq, cursor, demand(limit))
+                .await?,
+        )
     }
 
     pub async fn read_work_member_detail(
@@ -136,7 +137,7 @@ impl TimelineDataLayer {
         reference: WorkMemberRef,
         cursor: Option<String>,
     ) -> Result<WorkMemberDetail> {
-        Ok(reader.work_member_detail(reference, cursor).await?)
+        Ok(work_projection::work_member_detail(reader, reference, cursor).await?)
     }
 
     /// Resolves a thread's resource grant before opening its session-scoped file.
@@ -243,7 +244,7 @@ async fn materialize_page_items(
             .first()
             .map(|entry| entry.event.seq)
             .or(next_page_boundary_seq);
-        let work = reader.work_summary(page.cut.clone(), None, before).await?;
+        let work = work_projection::work_summary(reader, page.cut.clone(), None, before).await?;
         if before.is_none() && is_latest_page {
             trailing_work = work;
         } else if let Some(before) = before
@@ -269,7 +270,8 @@ async fn materialize_page_items(
                 .get(idx + 1)
                 .map(|next| next.event.seq)
                 .or(next_page_boundary_seq);
-            let work = reader.work_summary(page.cut.clone(), after, before).await?;
+            let work =
+                work_projection::work_summary(reader, page.cut.clone(), after, before).await?;
             if let Some(before) = before {
                 if let Some(group) = work.seal(after, Some(before), false) {
                     items.push(group);

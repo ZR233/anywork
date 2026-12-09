@@ -1,13 +1,11 @@
 //! Frozen body types and SQL used exclusively by pre-28 migration stages.
 
+use super::{number, statement};
 use sea_orm::{ConnectionTrait, QueryResult};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::history::{
-    HistoryError, Result,
-    db::{number, statement},
-};
+use crate::history::{HistoryError, Result};
 
 pub(in crate::history) const BODY_CHUNK_BYTES: usize = 64 * 1024;
 pub(in crate::history) const INLINE_BODY_MAX_BYTES: usize = 16 * 1024;

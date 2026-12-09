@@ -1,3 +1,4 @@
+use crate::history::work_projection::{work_member_detail, work_member_page, work_summary};
 use any_agent::thread::{CoreEvent, CoreLiveEvent};
 use anyhow::{Context, Result};
 use tokio::time::Duration;
@@ -64,9 +65,7 @@ async fn member_detail(
     reader: &crate::history::HistoryReader,
     head: &WorkMemberHead,
 ) -> Result<WorkGroupMember> {
-    let detail = reader
-        .work_member_detail(head.reference.clone(), None)
-        .await?;
+    let detail = work_member_detail(reader, head.reference.clone(), None).await?;
     let member = detail.member.context("initial member card")?;
     assert_eq!(member.id(), head.id);
     Ok(*member)
@@ -2689,9 +2688,7 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
             .collect::<Vec<_>>(),
     );
     assert!(
-        reopened
-            .reader()
-            .work_member_detail(members[0].reference.clone(), None)
+        work_member_detail(&reopened.reader(), members[0].reference.clone(), None)
             .await
             .is_err()
     );
@@ -2847,9 +2844,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
         max_rows: 5,
         max_bytes: 1024 * 1024,
     };
-    let first = reader
-        .work_member_page(Some(boundary), None, None, demand)
-        .await?;
+    let first = work_member_page(&reader, Some(boundary), None, None, demand).await?;
     assert!(
         first.next.is_some(),
         "remaining heads must have a continuation"
@@ -2860,9 +2855,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             .iter()
             .zip(["large-call", "large-middle", "aggregate", "cross"])
     {
-        let detail = reader
-            .work_member_detail(member.reference.clone(), None)
-            .await?;
+        let detail = work_member_detail(&reader, member.reference.clone(), None).await?;
         let WorkGroupMember::ToolCall {
             call_id,
             status,
@@ -2899,9 +2892,8 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             let mut event_ids = Vec::new();
             let mut counts = (0, 0);
             while let Some(cursor) = next {
-                let page = reader
-                    .work_member_detail(member.reference.clone(), Some(cursor))
-                    .await?;
+                let page =
+                    work_member_detail(&reader, member.reference.clone(), Some(cursor)).await?;
                 assert!(page.member.is_none() && page.start.is_none() && page.latest.is_none());
                 assert!(!page.stages.is_empty());
                 for stage in page.stages {
@@ -2957,9 +2949,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
         .collect::<Vec<_>>();
     let mut cursor = first.next;
     while cursor.is_some() {
-        let page = reader
-            .work_member_page(Some(boundary), None, cursor, demand)
-            .await?;
+        let page = work_member_page(&reader, Some(boundary), None, cursor, demand).await?;
         assert!(serde_json::to_vec(&page)?.len() <= demand.max_bytes as usize);
         ids.extend(page.members.iter().map(|item| item.id().to_owned()));
         cursor = page.next;
@@ -3022,9 +3012,7 @@ async fn oversized_file_change_preserves_known_detail_and_original_body() -> Res
         anyhow::bail!("file change head missing");
     };
     assert!(matches!(&head.kind, MemberHeadKind::FileChange { preview } if preview == path));
-    let detail = reader
-        .work_member_detail(head.reference.clone(), None)
-        .await?;
+    let detail = work_member_detail(&reader, head.reference.clone(), None).await?;
     let WorkGroupMember::FileChange { summary, .. } =
         detail.member.as_deref().context("initial member card")?
     else {
@@ -3108,9 +3096,7 @@ async fn oversized_member_details_keep_named_resources_and_do_not_block_later_he
     for id in ["large-single", "large-multi", "after"] {
         let page =
             super::TimelineDataLayer::load_work_group_members(&reader, None, None, next, 1).await?;
-        let detail = reader
-            .work_member_detail(page.members[0].reference.clone(), None)
-            .await?;
+        let detail = work_member_detail(&reader, page.members[0].reference.clone(), None).await?;
         assert!(matches!(detail.member.as_deref(),
             Some(WorkGroupMember::ToolCall { call_id, status, presentation_contract, .. })
             if call_id == id && status == "succeeded" && presentation_contract.as_deref() == Some("shell@1")));
@@ -3220,7 +3206,7 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
         invalid.payload_json = payload.to_string();
         updates.push(invalid);
     }
-    let mut bad_manifest = valid;
+    let mut bad_manifest = valid.clone();
     bad_manifest.event_id = "bad-manifest".into();
     let mut payload = serde_json::to_value(&envelope)?;
     payload["bodies"] = "invalid".into();
@@ -3282,11 +3268,51 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
         );
     }
     assert_eq!(store.reader().head().await?, seq);
-    let through = crate::history::insert_damaged_stage_fixture(&path, &updates).await?;
+    let seeds = updates
+        .iter()
+        .map(|update| {
+            let mut seed = valid.clone();
+            seed.event_id.clone_from(&update.event_id);
+            seed
+        })
+        .collect::<Vec<_>>();
+    let through = *store
+        .accept_batch(&seeds)
+        .await?
+        .last()
+        .context("corruption fixture")?;
+    {
+        use pl_studio_storage::sqlite_file::{SqliteFileMode, sqlite_file_options};
+        use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Statement, TransactionTrait};
+
+        let db = Database::connect(
+            sqlite_file_options(&path, SqliteFileMode::ReadWrite, |options| options).await?,
+        )
+        .await?;
+        let tx = db.begin().await?;
+        let trigger: String = tx
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "SELECT sql FROM sqlite_schema WHERE name='history_events_no_update'",
+            ))
+            .await?
+            .context("append-only trigger")?
+            .try_get("", "sql")?;
+        tx.execute_unprepared("DROP TRIGGER history_events_no_update")
+            .await?;
+        for update in updates {
+            let affected = tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Sqlite,
+                "UPDATE history_events SET payload_json=?,call_id=?,entity_id=? WHERE event_id=?",
+                vec![update.payload_json.into(), update.call_id.into(), update.entity_id.into(), update.event_id.into()])).await?;
+            assert_eq!(affected.rows_affected(), 1);
+        }
+        tx.execute_unprepared(&trigger).await?;
+        tx.commit().await?;
+        db.close().await?;
+    }
     let reader = store.reader();
     let cut = reader.capture().await?;
-    let cold = reader
-        .work_summary(cut, None, None)
+    let cold = work_summary(&reader, cut, None, None)
         .await?
         .seal(None, Some(through + 1), false);
     let mut committed = super::decoder::WorkGroupSummary::default();
@@ -3308,15 +3334,11 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
         WorkMemberHead { id, kind: MemberHeadKind::ToolCall { status, .. }, .. },
         WorkMemberHead { id: orphan_id, kind: MemberHeadKind::Fallback { .. }, .. },
     ] if id == "call:indexed" && status == "failed" && orphan_id == "invalid-original"));
-    let card = reader
-        .work_member_detail(page.members[0].reference.clone(), None)
-        .await?;
+    let card = work_member_detail(&reader, page.members[0].reference.clone(), None).await?;
     assert!(matches!(card.member.as_deref(),
         Some(WorkGroupMember::ToolCall { status, .. }) if status == "failed"
     ));
-    let stages = reader
-        .work_member_detail(page.members[0].reference.clone(), card.next)
-        .await?;
+    let stages = work_member_detail(&reader, page.members[0].reference.clone(), card.next).await?;
     assert!(
         stages.member.is_none()
             && stages

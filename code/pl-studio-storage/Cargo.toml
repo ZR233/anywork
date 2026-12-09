@@ -9,6 +9,13 @@ publish = false
 doctest = false
 
 [dependencies]
+pl-studio-protocol = { workspace = true }
+anyhow = { workspace = true }
+hmac = { workspace = true }
+sea-orm = { workspace = true }
+sea-orm-migration = { workspace = true }
+sha2 = { workspace = true }
+tracing = { workspace = true }
 any-agent = { workspace = true }
 pl-tool = { workspace = true }
 pl-remote-helper = { workspace = true }
@@ -22,4 +29,4 @@ tokio-util = { workspace = true }
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
-anyhow = { workspace = true }
+libsqlite3-sys = { workspace = true }

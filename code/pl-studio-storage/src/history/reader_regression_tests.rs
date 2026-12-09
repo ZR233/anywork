@@ -91,9 +91,8 @@ async fn maximum_history_body_window_reads_the_full_64k_original() -> Result<()>
         crate::history::HistoryTimelineRole::Hidden,
         1,
     );
-    let resources = pl_studio_storage::resource_store::FileResourceStore::new(
-        directory.path().join("resources"),
-    );
+    let resources =
+        crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
     let reference = resources
         .store_bytes_if_non_empty(&payload, "application/octet-stream")?
         .context("canonical resource")?;
@@ -117,7 +116,7 @@ async fn maximum_history_body_window_reads_the_full_64k_original() -> Result<()>
         .await?;
     use base64::Engine as _;
     let payload_json: serde_json::Value = serde_json::from_str(&original.payload_json)?;
-    let reference: pl_studio_storage::resource_store::ResourceReference =
+    let reference: crate::resource_store::ResourceReference =
         serde_json::from_value(payload_json["canonicalPayload"].clone())?;
     assert!(reader.timeline_resource(reference.id()).await?.is_none());
     let window = resources.read_range(&reference, 0, 64 * 1024).await?;
@@ -129,20 +128,4 @@ async fn maximum_history_body_window_reads_the_full_64k_original() -> Result<()>
     reader.close().await;
     store.close().await?;
     Ok(())
-}
-
-/// Writes records representing physical corruption after application validation.
-pub(crate) async fn insert_damaged_stage_fixture(
-    path: &std::path::Path,
-    events: &[super::HistoryEvent],
-) -> super::Result<u64> {
-    let db = super::schema::connect(path, false, false).await?;
-    let mut latest = 0;
-    for event in events {
-        latest = super::db::insert_event(&db, event)
-            .await?
-            .expect("unique fixture event");
-    }
-    db.close().await?;
-    Ok(latest)
 }

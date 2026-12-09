@@ -154,12 +154,10 @@ pub(super) fn validate_common(event: &HistoryEvent) -> Result<usize> {
 
 fn validate_resource_ref(value: &Value) -> Result<()> {
     let reference =
-        <pl_studio_storage::resource_store::ResourceReference as serde::Deserialize>::deserialize(
-            value,
-        )
-        .map_err(|error| {
-            HistoryError::InvalidEvent(format!("invalid resource reference: {error}"))
-        })?;
+        <crate::resource_store::ResourceReference as serde::Deserialize>::deserialize(value)
+            .map_err(|error| {
+                HistoryError::InvalidEvent(format!("invalid resource reference: {error}"))
+            })?;
     reference
         .validate()
         .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
@@ -167,7 +165,7 @@ fn validate_resource_ref(value: &Value) -> Result<()> {
 }
 
 fn validate_resource_id(id: &str) -> Result<()> {
-    pl_studio_storage::resource_store::resource_key(id).map_err(|error| {
+    crate::resource_store::resource_key(id).map_err(|error| {
         HistoryError::InvalidEvent(format!("invalid resource reference: {error}"))
     })?;
     Ok(())

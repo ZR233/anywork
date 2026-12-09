@@ -21,9 +21,8 @@ use super::{
     publish_backup, quick_check, schema, schema26_manifest, stage_pending_report, statement,
     vacuum_backup_candidate,
 };
-use crate::history::{
-    EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityKind, HistoryTimelineRole, db,
-};
+use crate::history::{EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityKind, HistoryTimelineRole};
+use pl_studio_storage::history::maintenance::read_legacy_event;
 use pl_studio_storage::resource_store::{FileResourceStore, spill_oversized_json_leaves};
 
 pub(super) const BACKUP_ROOT: &str = "migration-backups/history-27-to-28";
@@ -206,10 +205,9 @@ async fn migrate_events(
         for row in rows {
             after = row.try_get("", "seq")?;
             let event_id: String = row.try_get("", "event_id")?;
-            let event = db::event(db, &event_id)
+            let event = read_legacy_event(db, &event_id)
                 .await?
-                .ok_or_else(|| integrity("Schema 27 event disappeared"))?
-                .record;
+                .ok_or_else(|| integrity("Schema 27 event disappeared"))?;
             let (document, fields) =
                 load_event(db, database_id, &event).await.map_err(|error| {
                     HistoryError::Storage(
