@@ -396,7 +396,22 @@ def dispatch_children(host, scenario, children):
         note('child dispatch response shape ' + json.dumps(value_shape(structured), sort_keys=True))
         note('child dispatch output shape ' + json.dumps(value_shape(output), sort_keys=True))
         raise AssertionError('child dispatch did not return accepted distinct run references')
-    return refs
+    return receipts
+
+
+def read_child_marker(host, agent_id, ref, request_id):
+    source = ('local r=tools.read_agent_session{target=%s,reportRef=%s};'
+              'return {reportRef=r.reportRef,status=r.status,content=r.content,nextOffset=r.nextOffset}' %
+              (json.dumps(agent_id), json.dumps(ref)))
+    _, response = host.run_code(source, request_id, 'auto')
+    output = original_output(response)
+    report = json.loads(output) if isinstance(output, str) else output
+    if not isinstance(report, dict) or report.get('reportRef') != ref or report.get('status') != 'available' or report.get('nextOffset') is not None:
+        raise AssertionError('exact frozen child report unavailable or incomplete')
+    match = re.fullmatch(r'ACPLIVE-CHILD-DONE run_ref=child marker=([^\\s]+)', report.get('content') or '')
+    if not match:
+        raise AssertionError('frozen child report has unexpected content')
+    return match.group(1)
 
 
 def scenario_l1(host, directory, capabilities):
@@ -433,13 +448,13 @@ def scenario_l2(host, directory, capabilities, marker, file_name, sleep_ms):
 
 
 def scenario_l3(host, directory, capabilities, program_only=False):
-    markers = [marker_for(directory, index) for index in range(1, 6)]
     if not program_only and capabilities['runMode'] and capabilities['waitUntil'] and capabilities['waitRunRefs']:
         children = [
             (index, child_prompt('L3', index, 10_000 * index))
-            for index, marker in enumerate(markers, 1)
+            for index in range(1, 6)
         ]
-        run_refs = dispatch_children(host, 'l3', children)
+        receipts = dispatch_children(host, 'l3', children)
+        run_refs = [receipt['runRef'] for receipt in receipts]
         (pathlib.Path(directory) / 'dispatch-barrier.json').write_text(
             json.dumps(run_refs))
         wait_for_release(directory, 'release-dispatch')
@@ -450,16 +465,22 @@ def scenario_l3(host, directory, capabilities, program_only=False):
         settled_by_ref = {
             target.get('runRef'): target for target in response.get('settledTargets', [])
         }
-        for index, marker in enumerate(markers, 1):
-            if not report_ref(settled_by_ref.get(run_refs[index - 1])):
+        markers = []
+        for index, receipt in enumerate(receipts, 1):
+            target = settled_by_ref[receipt['runRef']]
+            ref = target.get('reportRef')
+            if not isinstance(ref, str) or not ref:
                 return 'ACPLIVE-L3-ERROR child report reference missing', run_refs
+            marker = read_child_marker(host, receipt['agentId'], ref, 'acp-live-l3-report-%d' % index)
             path = pathlib.Path(directory) / ('child-%d.txt' % index)
             if path.read_text() != marker:
                 return 'ACPLIVE-L3-ERROR child artifact mismatch', run_refs
+            markers.append(marker)
         return 'ACPLIVE-L3-DONE wait_mode=all run_refs=%s children=%s' % (
             ','.join(run_refs), ','.join(markers)), run_refs
 
     # The pre-P0-2 five Program case remains a separate protocol baseline.
+    markers = [marker_for(directory, index) for index in range(1, 6)]
     task_ids = []
     for index in range(1, 6):
         duration = scaled_ms(10_000 * index)
@@ -494,8 +515,9 @@ def scenario_l4(host, directory, capabilities):
     if not (capabilities['runMode'] and capabilities['waitPark']):
         return 'ACPLIVE-L4-UNSUPPORTED reason=the served wait schema has no park mode', None
     duration = scaled_ms(75_000)
-    run_ref = dispatch_children(
+    receipt = dispatch_children(
         host, 'l4', [(1, child_prompt('L4', 1, 75_000))])[0]
+    run_ref = receipt['runRef']
     (pathlib.Path(directory) / 'dispatch-barrier.json').write_text(json.dumps([run_ref]))
     wait_for_release(directory, 'release-dispatch')
     response = host.wait(mode='park', until='all', run_refs=[run_ref])
@@ -507,7 +529,7 @@ def scenario_l4(host, directory, capabilities):
         note('park rejected by fixture host: %s' % str(diagnostic.get('message') or structured.get('reason'))[:320])
         return 'ACPLIVE-L4-ERROR park was not registered', None
     (pathlib.Path(directory) / 'park-registered').write_text(run_ref)
-    return 'ACPLIVE-L4-PARKED run_ref=%s' % run_ref, run_ref
+    return 'ACPLIVE-L4-PARKED run_ref=%s' % run_ref, receipt
 
 
 def scenario_hard_timeout(host):
@@ -602,19 +624,22 @@ def run_scenario(host, prompt, directory, state):
 
 
 def run_continuation(host, directory, state):
-    """A host continuation arrives while a wait is parked."""
-    task_id = state.get('parked')
-    if not task_id:
+    """Read the exact frozen child report selected by the parked run."""
+    receipt = state.get('parked')
+    if not receipt:
         return 'ACPLIVE-ERROR continuation without a parked wait'
-    page = host.wait(until='all', run_refs=[task_id])
-    if not report_ref(page):
-        return 'ACPLIVE-L4-ERROR the parked task did not finish'
-    marker = marker_for(directory, 1)
-    if marker not in json.dumps(page):
-        return 'ACPLIVE-L4-ERROR the parked task marker did not match'
+    run_ref = receipt['runRef']
+    result = body(host.wait(until='all', run_refs=[run_ref]))
+    targets = result.get('settledTargets') or []
+    if result.get('reason') != 'conditionMet' or len(targets) != 1 or targets[0].get('runRef') != run_ref:
+        return 'ACPLIVE-L4-ERROR the parked child did not settle'
+    ref = targets[0].get('reportRef')
+    if not isinstance(ref, str) or not ref:
+        return 'ACPLIVE-L4-ERROR the parked report is missing'
+    marker = read_child_marker(host, receipt['agentId'], ref, 'acp-live-l4-report')
     write_artifact(directory, 'summary.txt', marker)
     state['parked'] = None
-    return 'ACPLIVE-L4-CONTINUED marker=%s' % L4_MARKER
+    return 'ACPLIVE-L4-CONTINUED marker=%s' % marker
 
 
 def self_check():

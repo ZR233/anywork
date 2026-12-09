@@ -93,3 +93,13 @@ cursor ACK 数、等待策略（`all` / `park` / `plain`）、运行模式（`au
   生产事实尚未提供时，L3/L4/L4-CANCEL 无法完成验收。
 - `fixture` 使用真实子成员与确定性 ACP peer；不代表真实模型的工具遵循。
 - Host MCP 证据汇总仍由现有 reducer 负责，不能把本地 fixture 标记当作生产证据。
+
+### 证据与预算边界
+
+- `allWaitSettled` 是 opt-in 宿主事实，仅投影实际 `conditionMet` 的成功子运行与冻结报告身份；
+  L3 的 fixture/live 均将它与受理、报告发布一一核对，不从 peer 日志推断。
+- V3 无运行时身份时，仅对该场景新捕获的同一 caller 使用 V3 fallback；V4 按根实例和实际 SDK run 过滤。
+- `L4-HARD-TIMEOUT` 的 `client_timeout_count` 来自独立 fixture 客户端对实际观察超时的记录，不代表供应商超时。
+- account 总预算从 driver 启动前开始，截断每轮场景和 park 阶段；不足完整取消观察窗不记通过。
+  超时后的资源收束仍需执行，故清理本身可延续至预算之后。
+- fixture 根从精确 `read_agent_session(target, reportRef)` 的冻结报告提取子 marker；只有 child 读取 seed。

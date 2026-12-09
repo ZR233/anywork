@@ -52,6 +52,8 @@ async fn acp_wait_live_scenarios() {
     };
     let report_config = config.clone();
     let repeats = config.repeats;
+    let started = Instant::now();
+    let account_deadline = started + config.budget;
     let driver = match Driver::start(config).await {
         Ok(Startup::Ready(driver)) => driver,
         Ok(Startup::Skipped(reason)) => {
@@ -81,7 +83,6 @@ async fn acp_wait_live_scenarios() {
             Ok(report) => report,
             Err(error) => panic!("create the live report: {error}"),
         };
-    let started = Instant::now();
     let mut records: Vec<RunRecord> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     for scenario in &scenarios {
@@ -100,18 +101,21 @@ async fn acp_wait_live_scenarios() {
                 records.push(skipped);
                 continue;
             }
-            let record = driver.run_once(scenario, repeat).await.unwrap_or_else(|_| {
-                let mut failed = RunRecord::new(
-                    &driver.config.variant,
-                    driver.config.backend.label(),
-                    scenario.id,
-                    repeat,
-                );
-                failed.assertion = "fail".to_string();
-                failed.assertion_detail = "harness.error".to_string();
-                failed.exit_reason = "harness error".to_string();
-                failed
-            });
+            let record = driver
+                .run_once(scenario, repeat, account_deadline)
+                .await
+                .unwrap_or_else(|_| {
+                    let mut failed = RunRecord::new(
+                        &driver.config.variant,
+                        driver.config.backend.label(),
+                        scenario.id,
+                        repeat,
+                    );
+                    failed.assertion = "fail".to_string();
+                    failed.assertion_detail = "harness.error".to_string();
+                    failed.exit_reason = "harness error".to_string();
+                    failed
+                });
             eprintln!(
                 "acp_wait_live {}#{} [{}] -> {} ({})",
                 record.scenario,
