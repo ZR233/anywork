@@ -1,11 +1,106 @@
 use super::*;
 
+use std::future::Future;
+use std::task::{Context, Poll, Wake, Waker};
+
 #[derive(Clone, Copy, Debug)]
 enum HotMutation {
     Runtime,
     UserMessage,
     Delta,
     Observed,
+}
+
+/// 测试私有唤醒探针：记录一次目录窗口唤醒**送达瞬间**的 index 锁状态。
+///
+/// `pl_bus::notify` 在调用线程内同步抵达 `watch::Sender::send_replace`，
+/// Tokio 在 `notify_rx.notify_waiters()` 中直接调用已登记的 waker；因此回调
+/// 与发布者同线程、同临界区运行。回调只做一次非阻塞 `try_lock` 并把结果记入
+/// 预分配原子量：不读总线、不重入 owner、不阻塞、不跨 await 持锁。
+struct DispatchProbe {
+    index: std::sync::Arc<std::sync::Mutex<ThreadDirectoryIndex>>,
+    wakes: std::sync::atomic::AtomicUsize,
+    /// 唤醒送达时 owner 仍持有 index 锁。
+    held: std::sync::atomic::AtomicUsize,
+    /// 唤醒送达时 index 锁已空闲（发布被移出临界区的症状）。
+    free: std::sync::atomic::AtomicUsize,
+    /// 唤醒送达时 index 锁已中毒。
+    poisoned: std::sync::atomic::AtomicUsize,
+}
+
+impl DispatchProbe {
+    fn new(index: std::sync::Arc<std::sync::Mutex<ThreadDirectoryIndex>>) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            index,
+            wakes: std::sync::atomic::AtomicUsize::new(0),
+            held: std::sync::atomic::AtomicUsize::new(0),
+            free: std::sync::atomic::AtomicUsize::new(0),
+            poisoned: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn reset(&self) {
+        use std::sync::atomic::Ordering::Release;
+        for counter in [&self.wakes, &self.held, &self.free, &self.poisoned] {
+            counter.store(0, Release);
+        }
+    }
+
+    fn record(&self) {
+        use std::sync::atomic::Ordering::AcqRel;
+        self.wakes.fetch_add(1, AcqRel);
+        match self.index.try_lock() {
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.held.fetch_add(1, AcqRel);
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                self.poisoned.fetch_add(1, AcqRel);
+            }
+            Ok(_guard) => {
+                self.free.fetch_add(1, AcqRel);
+            }
+        }
+    }
+
+    /// 每次唤醒都必须在 owner 仍持有 index 锁时送达。
+    fn assert_dispatched_under_index(&self, mutation: HotMutation) -> Result<()> {
+        use std::sync::atomic::Ordering::Acquire;
+        let (wakes, held, free, poisoned) = (
+            self.wakes.load(Acquire),
+            self.held.load(Acquire),
+            self.free.load(Acquire),
+            self.poisoned.load(Acquire),
+        );
+        anyhow::ensure!(
+            wakes > 0,
+            "{mutation:?} did not deliver a directory window wake to the standby registration"
+        );
+        anyhow::ensure!(
+            held == wakes && free == 0 && poisoned == 0,
+            "{mutation:?} dispatched a directory window wake outside the index lock \
+             (wakes={wakes}, held={held}, free={free}, poisoned={poisoned})"
+        );
+        Ok(())
+    }
+}
+
+impl Wake for DispatchProbe {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.record();
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        self.record();
+    }
+}
+
+fn poll_with_probe<F: Future>(
+    future: std::pin::Pin<&mut F>,
+    probe: &std::sync::Arc<DispatchProbe>,
+) -> Poll<F::Output> {
+    let waker = Waker::from(probe.clone());
+    let mut context = Context::from_waker(&waker);
+    future.poll(&mut context)
 }
 
 async fn assert_serial_publication(mutation: HotMutation) -> Result<()> {
@@ -22,13 +117,16 @@ async fn assert_serial_publication(mutation: HotMutation) -> Result<()> {
     let mut agents = events.subscribe_agent_directory();
     let worker_events = events.clone();
     let runtime = tokio::runtime::Handle::current();
-    let (held_index, first_frame) = tokio::task::spawn_blocking(move || -> Result<_> {
-        // Hold the window notification after revision advance. A second writer must not publish
-        // ahead of the first while the owner still holds its index lock.
-        let notification_window = worker_events.subscribe_thread_window();
-        let notification = notification_window.borrow();
-        let mut window = worker_events.subscribe_thread_window();
+    let first_frame = tokio::task::spawn_blocking(move || -> Result<_> {
         std::thread::scope(|scope| -> Result<_> {
+            let probe = DispatchProbe::new(worker_events.thread_index.clone());
+            let mut standby = worker_events.subscribe_thread_window();
+            // 先登记待命订阅：此后才有写线程，注册期间没有并发干扰。
+            let mut first_wait = Box::pin(standby.changed());
+            anyhow::ensure!(
+                poll_with_probe(first_wait.as_mut(), &probe).is_pending(),
+                "standby window registration must be pending before the first writer runs"
+            );
             let first_writer = scope.spawn(|| -> Result<()> {
                 let _runtime = runtime.enter();
                 match mutation {
@@ -59,44 +157,52 @@ async fn assert_serial_publication(mutation: HotMutation) -> Result<()> {
                 }
                 Ok(())
             });
-            let reached = crate::studio::directory_state::snapshots_tests::reaches_dispatch(|| {
-                worker_events.revision(&worker_events.revisions.thread).0 > baseline_revision
-            });
-            let held_index = reached && worker_events.thread_index.try_lock().is_err();
-            let (attempted, attempted_rx) = std::sync::mpsc::sync_channel(0);
-            let (start_second, start_second_rx) = std::sync::mpsc::sync_channel(0);
-            let runtime = &runtime;
-            let worker_events = &worker_events;
-            let second_writer = scope.spawn(move || {
-                let _runtime = runtime.enter();
-                attempted.send(()).unwrap();
-                start_second_rx.recv().unwrap();
-                worker_events.record_user_message("second", 20);
-            });
-            attempted_rx.recv().unwrap();
-            drop(notification);
+            // 回调在 writer 返回之前已经运行：发布与修订推进同属一个临界区。
             first_writer.join().unwrap().unwrap();
+            probe.assert_dispatched_under_index(mutation)?;
+            drop(first_wait);
+            let mut first_delivered = Box::pin(standby.changed());
             anyhow::ensure!(
-                window.has_changed()?,
+                matches!(
+                    poll_with_probe(first_delivered.as_mut(), &probe),
+                    Poll::Ready(Ok(()))
+                ),
                 "first directory window wake was lost"
             );
-            let _ = window.borrow_and_update();
+            drop(first_delivered);
             let first_frame = query(&worker_events, &ThreadDirectoryQuery::default(), None, 10)?;
             anyhow::ensure!(
                 first_frame.stamp.revision == baseline_revision + 1,
                 "first query did not observe exactly the first serialized publication"
             );
-            start_second.send(()).unwrap();
-            second_writer.join().unwrap();
+
+            probe.reset();
+            let mut second_wait = Box::pin(standby.changed());
             anyhow::ensure!(
-                window.has_changed()?,
+                poll_with_probe(second_wait.as_mut(), &probe).is_pending(),
+                "second standby registration must be pending before the second writer runs"
+            );
+            let runtime = &runtime;
+            let worker_events = &worker_events;
+            let second_writer = scope.spawn(move || {
+                let _runtime = runtime.enter();
+                worker_events.record_user_message("second", 20);
+            });
+            second_writer.join().unwrap();
+            probe.assert_dispatched_under_index(mutation)?;
+            drop(second_wait);
+            let mut second_delivered = Box::pin(standby.changed());
+            anyhow::ensure!(
+                matches!(
+                    poll_with_probe(second_delivered.as_mut(), &probe),
+                    Poll::Ready(Ok(()))
+                ),
                 "second directory window wake was lost"
             );
-            Ok((held_index, first_frame))
+            Ok(first_frame)
         })
     })
     .await??;
-    assert!(held_index, "{mutation:?} released index before dispatch");
     assert_eq!(
         futures::poll!(Box::pin(agents.changed())).is_ready(),
         !matches!(mutation, HotMutation::UserMessage),

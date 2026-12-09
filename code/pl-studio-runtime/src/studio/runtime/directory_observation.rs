@@ -7,7 +7,6 @@ use crate::{
     ThreadDirectoryWindow, ThreadMetadataFrame,
 };
 use anyhow::Result;
-use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::StudioRuntime;
@@ -26,7 +25,7 @@ struct ThreadsInner {
     epoch: String,
     query: ThreadDirectoryQuery,
     window: ThreadDirectoryWindow,
-    next: ObservationGate<watch::Receiver<()>, Option<DirectorySelection>>,
+    next: ObservationGate<Subscription<(), Signal>, Option<DirectorySelection>>,
 }
 
 type DirectorySelection = (Vec<String>, Vec<String>, Option<String>);
@@ -363,7 +362,7 @@ mod tests {
     -> Result<()> {
         let (_temp, events) = fixture().await?;
         let observation = observe(&events, 2)?;
-        assert_eq!(events.thread_window_observer_count(), 1);
+        assert!(events.has_thread_window_subscribers());
         // 首个 next 消费初始基线读取；此后的 next 必须等待新唤醒。
         let baseline = observation.next().await?.expect("initial baseline");
         assert!(baseline.thread_ids.is_empty());
@@ -378,7 +377,7 @@ mod tests {
         let mut waiting = Box::pin(observation.next());
         assert!(futures::poll!(waiting.as_mut()).is_pending());
         drop(waiting);
-        assert_eq!(events.thread_window_observer_count(), 1);
+        assert!(events.has_thread_window_subscribers());
         events
             .apply_thread_delta(vec![row("after-cancel", 2)], vec![])
             .await?;
@@ -388,7 +387,7 @@ mod tests {
             .expect("retained demand after cancelled next");
         assert_eq!(frame.thread_ids, ["after-cancel", "during-read"]);
         observation.close().await?;
-        assert_eq!(events.thread_window_observer_count(), 0);
+        assert!(!events.has_thread_window_subscribers());
         // 关闭释放登记：关闭期间提交的唤醒不会被后来的登记重放，观察方必须重新读基线。
         events
             .apply_thread_delta(vec![row("after-close", 3)], vec![])
@@ -486,7 +485,7 @@ mod tests {
         observation.request_close();
         assert!(waiting.await?.is_none());
         observation.close().await?;
-        assert_eq!(events.thread_window_observer_count(), 0);
+        assert!(!events.has_thread_window_subscribers());
         assert!(observation.next().await?.is_none());
 
         let missing = observe_metadata(&events, "missing")?;
@@ -545,7 +544,7 @@ mod tests {
         assert!(metadata.next().await?.is_none());
         window.close().await?;
         metadata.close().await?;
-        assert_eq!(events.thread_window_observer_count(), 0);
+        assert!(!events.has_thread_window_subscribers());
         Ok(())
     }
 

@@ -108,7 +108,9 @@ impl StudioDirectoryState {
                 is_public_project(self.store.paths(), project)
             }) {
                 self.bump(&self.revisions.thread);
-                self.thread_window_updates.send_replace(());
+                let _ = self
+                    .directory_updates
+                    .notify(super::thread_directory::THREAD_WINDOW.at(()));
             }
         }
         self.apply_project_snapshot_delta(upserted, removed)

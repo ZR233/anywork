@@ -129,7 +129,7 @@ async fn off_window_metadata_and_project_changes_recompute_membership_order_and_
         limit: 12,
     };
     let mut directory_signal = events.subscribe_thread_window();
-    directory_signal.borrow_and_update();
+    directory_signal.mark_current();
     assert!(
         events
             .read_threads_window(&grouped, &window, "owner-test")?

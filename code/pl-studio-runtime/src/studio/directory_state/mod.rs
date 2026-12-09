@@ -42,7 +42,6 @@ pub struct StudioDirectoryState {
     revisions: Arc<ProductStateRevisions>,
     project_updates: Arc<tokio::sync::watch::Sender<()>>,
     directory_updates: pl_bus::Bus,
-    thread_window_updates: Arc<tokio::sync::watch::Sender<()>>,
     project_snapshot: Arc<std::sync::Mutex<Vec<crate::WorkspaceRecord>>>,
     /// 唯一当前目录摘要；锁顺序为 index → child projection / writer。
     /// 不跨 I/O 或 await；持久化批次不反写已提交的较新摘要。
@@ -230,7 +229,6 @@ impl StudioDirectoryState {
             revisions: Arc::new(ProductStateRevisions::default()),
             project_updates: Arc::new(tokio::sync::watch::Sender::new(())),
             directory_updates,
-            thread_window_updates: Arc::new(tokio::sync::watch::Sender::new(())),
             project_snapshot: Arc::new(std::sync::Mutex::new(projects)),
             thread_index: Arc::new(std::sync::Mutex::new(thread_index)),
             directory_commands: Arc::new(Mutex::new(())),
