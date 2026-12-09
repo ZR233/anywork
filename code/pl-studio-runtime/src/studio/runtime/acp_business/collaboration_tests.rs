@@ -1990,6 +1990,78 @@ async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_remov
 }
 
 #[tokio::test]
+async fn acp_worktree_close_reports_missing_checkout_without_removing_registration() -> Result<()> {
+    use pl_tool::collaboration::{control::AgentWorktreeCleanup, thread::AgentCloseOptions};
+    use std::path::{Path, PathBuf};
+
+    let fixture = Fixture::new("replay").await?;
+    let runtime = &fixture.runtime;
+    let result = std::panic::AssertUnwindSafe(async {
+        let root = Path::new(&fixture.workspace.path);
+        init_close_test_repo(root)?;
+        save_profile_for_workspace(&fixture, crate::AgentWorkspaceMode::Worktree)?;
+        let (owner, caller, root_host) = Box::pin(host(&fixture, false)).await?;
+        let (child, _, _) =
+            Box::pin(spawn_child(&fixture, &owner, &caller, &root_host, false)).await?;
+        let identity = runtime
+            .store
+            .workspace_identity(child.thread_id.as_str())
+            .await?
+            .context("child worktree binding")?;
+        let path = PathBuf::from(&identity.root);
+        let registrations = || git(root, &["worktree", "list", "--porcelain"]);
+        let before = registrations()?;
+        assert!(
+            before
+                .lines()
+                .any(|line| line == format!("worktree {}", identity.root))
+        );
+        std::fs::remove_dir_all(&path)?;
+
+        let close = |id| {
+            root_host.close(
+                call(&root_host, &caller, id),
+                child.agent_id.as_str(),
+                AgentCloseOptions::skip_evaluation(false),
+            )
+        };
+        let closed = close("close-with-missing-checkout").await?;
+        assert!(closed.error.is_none(), "{closed:?}");
+        let [agent] = closed.agents.as_slice() else {
+            anyhow::bail!("expected one closed child: {closed:?}");
+        };
+        assert!(agent.execution_closed);
+        assert_eq!(
+            agent.worktree_cleanup,
+            AgentWorktreeCleanup::NotPresent {
+                path: identity.root.clone(),
+                registration_present: true,
+            }
+        );
+        assert!(!path.exists());
+        // Git may add a "prunable" annotation, but the exact worktree registration is untouched.
+        assert!(
+            registrations()?
+                .lines()
+                .any(|line| line == format!("worktree {}", identity.root))
+        );
+
+        std::fs::create_dir(&path)?;
+        std::fs::write(path.join("replacement.txt"), "keep this directory")?;
+        let retry = close("retry-after-path-reappeared").await?;
+        assert!(retry.error.is_some(), "{retry:?}");
+        assert_eq!(
+            std::fs::read_to_string(path.join("replacement.txt"))?,
+            "keep this directory"
+        );
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    close_fixture(&fixture, result).await
+}
+
+#[tokio::test]
 async fn acp_worktree_force_close_waits_for_publication_and_external_borrower() -> Result<()> {
     use pl_tool::collaboration::{control::AgentWorktreeCleanup, thread::AgentCloseOptions};
     use std::{

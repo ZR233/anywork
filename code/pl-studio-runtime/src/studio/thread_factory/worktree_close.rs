@@ -254,8 +254,11 @@ impl StudioThreadFactory {
         let manager = self.close_worktree_manager(binding).await?;
         let common = close_repository(&manager, binding).await?;
         let (site, _) = manager.child_cleanup_site(&child_handle(binding)).await?;
-        let site =
-            site.context("owned child checkout is missing; Git identity cannot be confirmed")?;
+        let Some(site) = site else {
+            // There is no checkout to deliver or delete. Cleanup rechecks the
+            // location and reports any remaining Git registration after execution closes.
+            return Ok(());
+        };
         self.checked_child_retirement(
             &manager,
             binding,
