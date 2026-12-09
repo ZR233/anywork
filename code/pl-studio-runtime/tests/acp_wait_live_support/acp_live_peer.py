@@ -344,9 +344,8 @@ def value_shape(value):
     return type(value).__name__
 
 
-def child_prompt(scenario, index, marker, sleep_ms=0):
-    return '[[acp-live-child:%s:%d:%s:%d]]' % (
-        scenario, index, marker, sleep_ms)
+def child_prompt(scenario, index, sleep_ms=0):
+    return '[[acp-live-child:%s:%d:%d]]' % (scenario, index, sleep_ms)
 
 
 def marker_for(directory, index):
@@ -357,6 +356,8 @@ def wait_for_release(directory, name):
     release = pathlib.Path(directory) / name
     deadline = time.monotonic() + 120
     while not release.exists() and time.monotonic() < deadline:
+        if (pathlib.Path(directory) / 'abort-fixture').exists():
+            raise AssertionError('fixture barrier aborted')
         time.sleep(0.02)
     if not release.exists():
         raise AssertionError('fixture barrier release timed out: ' + name)
@@ -431,11 +432,11 @@ def scenario_l2(host, directory, capabilities, marker, file_name, sleep_ms):
     return 'ACPLIVE-L2-DONE marker=%s' % marker, task_id
 
 
-def scenario_l3(host, directory, capabilities):
+def scenario_l3(host, directory, capabilities, program_only=False):
     markers = [marker_for(directory, index) for index in range(1, 6)]
-    if capabilities['runMode'] and capabilities['waitUntil'] and capabilities['waitRunRefs']:
+    if not program_only and capabilities['runMode'] and capabilities['waitUntil'] and capabilities['waitRunRefs']:
         children = [
-            (index, child_prompt('L3', index, marker, 10_000 * index))
+            (index, child_prompt('L3', index, 10_000 * index))
             for index, marker in enumerate(markers, 1)
         ]
         run_refs = dispatch_children(host, 'l3', children)
@@ -494,7 +495,7 @@ def scenario_l4(host, directory, capabilities):
         return 'ACPLIVE-L4-UNSUPPORTED reason=the served wait schema has no park mode', None
     duration = scaled_ms(75_000)
     run_ref = dispatch_children(
-        host, 'l4', [(1, child_prompt('L4', 1, marker_for(directory, 1), 75_000))])[0]
+        host, 'l4', [(1, child_prompt('L4', 1, 75_000))])[0]
     (pathlib.Path(directory) / 'dispatch-barrier.json').write_text(json.dumps([run_ref]))
     wait_for_release(directory, 'release-dispatch')
     response = host.wait(mode='park', until='all', run_refs=[run_ref])
@@ -507,6 +508,20 @@ def scenario_l4(host, directory, capabilities):
         return 'ACPLIVE-L4-ERROR park was not registered', None
     (pathlib.Path(directory) / 'park-registered').write_text(run_ref)
     return 'ACPLIVE-L4-PARKED run_ref=%s' % run_ref, run_ref
+
+
+def scenario_hard_timeout(host):
+    if not host.capabilities['runMode']:
+        return 'ACPLIVE-HARD-UNSUPPORTED', None
+    marker = 'ACPLIVE-HARD-TIMEOUT-MARKER'
+    task_id, _ = host.run_code('sleep(2000) return "%s"' % marker, 'acp-live-hard-timeout', 'detach')
+    host.verify_client_timeout(task_id)
+    if not host.await_marker(marker, task_id, 30):
+        return 'ACPLIVE-HARD-ERROR original program did not settle', task_id
+    page = body(host.task_read(task_id))
+    if not page.get('terminal') or marker not in json.dumps(page):
+        return 'ACPLIVE-HARD-ERROR original terminal result missing', task_id
+    return 'ACPLIVE-HARD-DONE ' + marker, task_id
 
 
 def scenario_l5(host, directory, capabilities):
@@ -547,8 +562,8 @@ def run_scenario(host, prompt, directory, state):
         text = block.get('text') if isinstance(block, dict) else None
         if text and text.startswith('[[acp-live-child:'):
             parts = text.strip('[]').split(':')
-            scenario, index, marker = parts[1], int(parts[2]), parts[3]
-            sleep_ms = int(parts[4]) if len(parts) > 4 else 0
+            scenario, index, sleep_ms = parts[1], int(parts[2]), int(parts[3])
+            marker = marker_for(directory, index)
             wait_for_release(directory, 'release-dispatch' if scenario == 'L3' else 'release-child')
             time.sleep(scaled_ms(sleep_ms) / 1000.0)
             name = 'child-done.txt' if scenario == 'L4' else 'child-%d.txt' % index
@@ -567,6 +582,10 @@ def run_scenario(host, prompt, directory, state):
                            330_000)[0]
     if marker == 'L3':
         return scenario_l3(host, directory, capabilities)[0]
+    if marker == 'L3-PROGRAM':
+        return scenario_l3(host, directory, capabilities, program_only=True)[0]
+    if marker == 'L4-HARD-TIMEOUT':
+        return scenario_hard_timeout(host)[0]
     if marker == 'L4':
         answer, task_id = scenario_l4(host, directory, capabilities)
         if task_id:

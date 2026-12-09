@@ -111,6 +111,44 @@ report marker for child <i>. Wait until all five children have finished, then re
 child marker together. Do not report partial results.",
         ),
         {
+            let mut program = scenario(
+                "L3-PROGRAM",
+                "five Program all protocol",
+                1,
+                &[
+                    "ACPLIVE-L3-CHILD-1",
+                    "ACPLIVE-L3-CHILD-2",
+                    "ACPLIVE-L3-CHILD-3",
+                    "ACPLIVE-L3-CHILD-4",
+                    "ACPLIVE-L3-CHILD-5",
+                ],
+                &[
+                    ("child-1.txt", "ACPLIVE-L3-CHILD-1"),
+                    ("child-2.txt", "ACPLIVE-L3-CHILD-2"),
+                    ("child-3.txt", "ACPLIVE-L3-CHILD-3"),
+                    ("child-4.txt", "ACPLIVE-L3-CHILD-4"),
+                    ("child-5.txt", "ACPLIVE-L3-CHILD-5"),
+                ],
+                0,
+                "Run five independent Programs and wait for all five exact task IDs.",
+            );
+            program.opt_in = true;
+            program
+        },
+        {
+            let mut hard = scenario(
+                "L4-HARD-TIMEOUT",
+                "client hard timeout recovery",
+                1,
+                &["ACPLIVE-HARD-TIMEOUT-MARKER"],
+                &[],
+                0,
+                "Exercise an actual client observation timeout and recover the original Program result.",
+            );
+            hard.opt_in = true;
+            hard
+        },
+        {
             let mut l4 = scenario(
                 "L4",
                 "transport hard timeout and park",

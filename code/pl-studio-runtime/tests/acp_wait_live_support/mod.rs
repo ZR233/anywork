@@ -4,3 +4,5 @@ pub mod driver;
 pub mod metrics;
 pub mod scenario;
 pub mod trace;
+
+pub mod facts;

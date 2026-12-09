@@ -19,6 +19,7 @@ use pl_studio_runtime::{
 };
 
 use super::config::{Backend, LiveConfig};
+use super::facts;
 use super::metrics::{HostMcpCalls, RunRecord};
 use super::scenario::Scenario;
 use super::trace::{Capabilities, Evidence, TraceSummary, summarize};
@@ -189,14 +190,6 @@ impl Driver {
         let trace = summarize(&captured);
         self.apply_trace(&mut record, &trace);
         self.apply_peer_log(&mut record, peer_log_offset);
-        // V4 exposes only aggregate target counts, not the identities needed to
-        // prove that the accepted runs, parked wait and frozen reports match.
-        // A peer's marker files and answer are not independent host evidence.
-        if record.assertion == "pass" && matches!(scenario.id, "L3" | "L4" | "L4-CANCEL") {
-            record.assertion = "unknown".to_string();
-            record.assertion_detail = "host.identity_evidence_missing".to_string();
-            record.notes.push("fixture protocol assertions passed, but host identity and park lifecycle evidence are insufficient for acceptance".to_string());
-        }
         record.cleanup = self.cleanup(&project);
         Ok(record)
     }
@@ -257,13 +250,16 @@ impl Driver {
                 }
             }
         }
+        let mut prompt = scenario.prompt.clone();
+        if matches!(scenario.id, "L3" | "L4" | "L4-CANCEL") {
+            let profile = format!("acp-wait-fixture-child-{}", std::process::id());
+            prompt.push_str(&format!("\nUse fixture profile {profile}, sharing the current Directory. Dispatch independent children with spawn_agent and retain every accepted runRef. Each child message must be exactly [[acp-live-child:SCENARIO:INDEX:MILLISECONDS]], replacing SCENARIO with L3 or L4 and INDEX with its 1-based index. For L3 use milliseconds 10000 times INDEX and dispatch all five before waiting. For L4 use index 1 and 75000 milliseconds. The harness holds children until release; do not create their output files yourself. For L3 wait until all five exact runRefs settle, then report their actual markers. For L4 park until all on the exact runRef, end the prompt normally immediately after parked, and on continuation use the child report marker to write summary.txt and report that marker."));
+        }
         let run = match self
             .runtime
             .prompt_acp_session(
                 open.target.clone(),
-                vec![ContentBlock::Text(TextContent::new(
-                    scenario.prompt.as_str(),
-                ))],
+                vec![ContentBlock::Text(TextContent::new(prompt.as_str()))],
             )
             .await
         {
@@ -286,6 +282,13 @@ impl Driver {
         let mut continuation_deadline = None;
         let mut cancel_deadline = None;
         let mut cancelled = false;
+        let mut origin_completed = false;
+        let mut park_key = None;
+        let mut continuation_run = None;
+        let origin = serde_json::to_value(run)?;
+        let root = open.target.agent_id.clone();
+        let mut targets = None;
+        let mut cancel_window_complete = false;
         loop {
             let now = Instant::now();
             let mut limit = scenario_deadline;
@@ -300,7 +303,8 @@ impl Driver {
             let remaining = limit.saturating_duration_since(now);
             if remaining.is_zero() {
                 if exit_reason.is_empty() {
-                    exit_reason = if cancelled {
+                    exit_reason = if cancelled && cancel_deadline.is_some_and(|end| now >= end) {
+                        cancel_window_complete = true;
                         "cancel window elapsed".to_string()
                     } else if !completions.is_empty() && scenario.expects_continuation {
                         "continuation window elapsed".to_string()
@@ -310,10 +314,59 @@ impl Driver {
                 }
                 break;
             }
-            if scenario.id == "L3" {
-                release_dispatch_barrier(project, 5)?;
-            } else if scenario.id == "L4" || scenario.id == "L4-CANCEL" {
-                release_dispatch_barrier(project, 1)?;
+            let evidence = self.evidence.since(trace_offset);
+            let count = match scenario.id {
+                "L3" => 5,
+                "L4" | "L4-CANCEL" => 1,
+                _ => 0,
+            };
+            if count > 0 && targets.is_none() {
+                targets = facts::accepted(&evidence, &root, count);
+            }
+            if let Some(refs) = targets.as_ref() {
+                // The peer and the real root use the same release; neither can
+                // assert that its own dispatch was accepted.
+                if !project.path().join("release-dispatch").exists() {
+                    fs::write(project.path().join("release-dispatch"), b"release\n")?;
+                }
+                if origin_completed && park_key.is_none() {
+                    if let Some(key) = facts::park_key(&evidence, &origin, refs, "parkRegistered") {
+                        if facts::phase(&evidence, &origin, refs, "parkArmed", &key) {
+                            if scenario.cancel_after_park {
+                                match self
+                                    .runtime
+                                    .interrupt_acp_session(open.target.clone(), run)
+                                    .await
+                                {
+                                    Ok(()) => {
+                                        cancelled = true;
+                                        cancel_deadline = Some(Instant::now() + CANCEL_WINDOW);
+                                    }
+                                    Err(error) => {
+                                        eprintln!(
+                                            "acp_wait_live: park stop rejected: {:?}",
+                                            error.kind
+                                        );
+                                        exit_reason = "park stop rejected".to_string();
+                                        break;
+                                    }
+                                }
+                            } else {
+                                continuation_deadline = Some(Instant::now() + CONTINUATION_WINDOW);
+                            }
+                            park_key = Some(key);
+                            // Stop success does not itself prove revocation. Do not
+                            // release until the matching host fact is visible.
+                        }
+                    }
+                }
+                if let Some(key) = park_key.as_ref() {
+                    let permitted = !scenario.cancel_after_park
+                        || facts::phase(&evidence, &origin, refs, "parkRevoked", key);
+                    if permitted && !project.path().join("release-child").exists() {
+                        fs::write(project.path().join("release-child"), b"release\n")?;
+                    }
+                }
             }
             let receive_for = remaining.min(Duration::from_millis(100));
             match tokio::time::timeout(receive_for, observation.recv()).await {
@@ -338,7 +391,8 @@ impl Driver {
                         }
                     }
                 }
-                Ok(Some(AcpSessionEvent::HostPromptStarted { .. })) => {
+                Ok(Some(AcpSessionEvent::HostPromptStarted { run })) => {
+                    continuation_run = Some(serde_json::to_value(run)?);
                     // A host continuation is an extra prompt on top of the submitted one.
                     continuation_prompts += 1;
                     record.continuation_prompt_count += 1;
@@ -348,20 +402,36 @@ impl Driver {
                     if completions.is_empty()
                         && (scenario.cancel_after_park || scenario.expects_continuation)
                     {
-                        anyhow::ensure!(
-                            completed.run == run
-                                && completed.local_stop.is_none()
-                                && completed
-                                    .result
-                                    .as_ref()
-                                    .is_ok_and(|response| response.stop_reason
-                                        == pl_studio_runtime::acp_schema::StopReason::EndTurn),
-                            "origin did not end normally"
-                        );
-                        anyhow::ensure!(
-                            project.path().join("park-registered").exists(),
-                            "park not registered"
-                        );
+                        if completed.run != run
+                            || completed.local_stop.is_some()
+                            || !completed.result.as_ref().is_ok_and(|response| {
+                                response.stop_reason
+                                    == pl_studio_runtime::acp_schema::StopReason::EndTurn
+                            })
+                        {
+                            exit_reason = "origin did not end normally".to_string();
+                            break;
+                        }
+                        if project.read("child-done.txt").is_some()
+                            || project.read("summary.txt").is_some()
+                        {
+                            exit_reason =
+                                "child or summary existed before origin ended".to_string();
+                            break;
+                        }
+                        origin_completed = true;
+                    } else if scenario.expects_continuation {
+                        let completed_id = serde_json::to_value(completed.run)?;
+                        if continuation_run.as_ref() != Some(&completed_id)
+                            || completed.local_stop.is_some()
+                            || !completed.result.as_ref().is_ok_and(|response| {
+                                response.stop_reason
+                                    == pl_studio_runtime::acp_schema::StopReason::EndTurn
+                            })
+                        {
+                            exit_reason = "continuation did not end normally".to_string();
+                            break;
+                        }
                     }
                     completions.push(std::mem::take(&mut current));
                     if completions.len() == 1 {
@@ -373,68 +443,7 @@ impl Driver {
                     }
                     if completions.len() == 1
                         && (scenario.cancel_after_park || scenario.expects_continuation)
-                        && self.config.backend == Backend::Fixture
-                        && completions[0].contains("ACPLIVE-L4-ERROR park was not registered")
                     {
-                        exit_reason = "park registration rejected".to_string();
-                        break;
-                    }
-                    if scenario.cancel_after_park {
-                        if !self
-                            .served_capabilities(trace_offset)
-                            .is_some_and(|capabilities| capabilities.park_supported())
-                        {
-                            exit_reason = "the served schema has no park mode".to_string();
-                            break;
-                        }
-                        if !completions[0].contains("ACPLIVE-L4-PARKED") {
-                            exit_reason = "park was not registered".to_string();
-                            break;
-                        }
-                        // The operator stops the session only after the peer
-                        // has confirmed that the exact wait was parked.
-                        let stop = if cancelled {
-                            Ok(())
-                        } else {
-                            self.runtime
-                                .interrupt_acp_session(open.target.clone(), run)
-                                .await
-                        };
-                        match stop {
-                            Ok(()) => {
-                                cancelled = true;
-                                cancel_deadline = Some(Instant::now() + CANCEL_WINDOW);
-                                fs::write(project.path().join("release-child"), b"release\n")?;
-                                continue;
-                            }
-                            Err(error) => {
-                                eprintln!(
-                                    "acp_wait_live: stopping the parked session failed: {:?}",
-                                    error.kind
-                                );
-                                exit_reason = "park stop rejected".to_string();
-                                break;
-                            }
-                        }
-                    }
-                    if scenario.expects_continuation && completions.len() == 1 {
-                        // The served schema decides whether a continuation can exist.
-                        if !self
-                            .served_capabilities(trace_offset)
-                            .is_some_and(|capabilities| capabilities.park_supported())
-                        {
-                            exit_reason = "the served schema has no park mode".to_string();
-                            break;
-                        }
-                        if !completions[0].contains("ACPLIVE-L4-PARKED") {
-                            exit_reason = "park was not registered".to_string();
-                            break;
-                        }
-                        // The continuation window starts when the original
-                        // parked prompt has completed, not when it was sent.
-                        continuation_deadline = Some(Instant::now() + CONTINUATION_WINDOW);
-                        fs::write(project.path().join("release-child"), b"release\n")?;
-                        // Keep observing: the host continuation must arrive.
                         continue;
                     }
                     exit_reason = "completed".to_string();
@@ -453,10 +462,29 @@ impl Driver {
                 Err(_) => continue,
             }
         }
+        if record.exit_reason.is_empty() && exit_reason == "scenario wall deadline exceeded" {
+            // Abort blocked fixture workers without releasing their work. Give
+            // their real prompts a bounded opportunity to finish before close.
+            fs::write(project.path().join("abort-fixture"), b"abort\n")?;
+            if completions.is_empty() {
+                let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                    while let Some(event) = observation.recv().await {
+                        if matches!(
+                            event,
+                            AcpSessionEvent::Completed { .. } | AcpSessionEvent::Failed { .. }
+                        ) {
+                            break;
+                        }
+                    }
+                })
+                .await;
+            }
+        }
+        let final_facts = self.evidence.since(trace_offset);
         record.completion_count = completions.len() as u32;
         let close = self.runtime.close_acp_session(open.target.clone()).await;
-        if close.is_err() {
-            bail!("close the ACP session failed");
+        if let Err(error) = close {
+            bail!("close the ACP session failed: {error:?}");
         }
         if exit_reason.is_empty() {
             exit_reason = "completed".to_string();
@@ -504,6 +532,45 @@ impl Driver {
         let assertion = evaluate(scenario, project, &outcome, record);
         record.assertion = assertion.status;
         record.assertion_detail = assertion.detail;
+        if matches!(scenario.id, "L3" | "L4" | "L4-CANCEL")
+            && (targets.is_none()
+                || ((scenario.cancel_after_park || scenario.expects_continuation)
+                    && park_key.is_none()))
+            && record.exit_reason == "scenario wall deadline exceeded"
+        {
+            record.assertion = "unknown".to_string();
+            record.assertion_detail = "host.identity_evidence_missing".to_string();
+        }
+        if record.assertion == "pass" && matches!(scenario.id, "L3" | "L4" | "L4-CANCEL") {
+            let proven = targets.as_ref().is_some_and(|refs| {
+                if !facts::reports(&final_facts, refs) {
+                    return false;
+                }
+                if scenario.id == "L3" {
+                    return facts::all_wait_completed(&final_facts, &root, refs.len());
+                }
+                let Some(key) = park_key.as_ref() else {
+                    return false;
+                };
+                if scenario.cancel_after_park {
+                    cancel_window_complete
+                        && facts::phase(&final_facts, &origin, refs, "parkRevoked", key)
+                } else {
+                    facts::phase(&final_facts, &origin, refs, "parkClaimed", key)
+                        && facts::admitted(
+                            &final_facts,
+                            &origin,
+                            refs,
+                            key,
+                            continuation_run.as_ref(),
+                        )
+                }
+            });
+            if !proven {
+                record.assertion = "unknown".to_string();
+                record.assertion_detail = "host.identity_evidence_missing".to_string();
+            }
+        }
         if let Some(detail) = assertion.raw_detail {
             eprintln!("acp_wait_live: {detail}");
         }
@@ -735,22 +802,6 @@ impl ProjectFixture {
     }
 }
 
-fn release_dispatch_barrier(project: &ProjectFixture, expected: usize) -> Result<()> {
-    let facts = project.path().join("dispatch-barrier.json");
-    let release = project.path().join("release-dispatch");
-    if release.exists() || !facts.exists() {
-        return Ok(());
-    }
-    let refs: Vec<String> = serde_json::from_slice(&fs::read(facts)?)?;
-    anyhow::ensure!(
-        refs.len() == expected
-            && refs.iter().collect::<std::collections::HashSet<_>>().len() == expected,
-        "dispatch barrier did not contain the expected distinct runRefs"
-    );
-    fs::write(release, b"release\n")?;
-    Ok(())
-}
-
 struct Assertion {
     status: String,
     /// A short status code for the anonymous report.
@@ -809,6 +860,11 @@ fn evaluate(
         }
         if !outcome.stop_confirmed {
             return fail("cancel.stop_not_confirmed", None);
+        }
+        if project.read("child-done.txt").as_deref() != Some("ACPLIVE-L4-MARKER")
+            || project.read("summary.txt").is_some()
+        {
+            return fail("cancel.child_result_missing_or_summary_present", None);
         }
         // A cancelled park must not produce a further host prompt.
         let revived = outcome.continuation_prompts > 0 || record.completion_count > 1;
