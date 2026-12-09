@@ -22,14 +22,14 @@ use crate::protocol::{
 };
 use crate::studio::StudioPaths;
 use crate::studio::StudioRuntime;
-use crate::studio::runtime::latest_observation::LatestObservation;
+use crate::studio::runtime::{ConnectorTurnResources, latest_observation::LatestObservation};
 use crate::studio::unix_seconds;
 use crate::{
     BotCredentialAvailability, BotCredentialOperation, BotPairingRequest, BotPlatform, BotSnapshot,
     BotsStateSnapshot,
 };
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -54,11 +54,17 @@ pub(crate) struct ConnectorManagerInner {
     pub(super) bots: Mutex<BotRegistry>,
     publication: BotPublication,
     pub(super) registration: BotRegistrationOwner,
-    pub(super) host: std::sync::Mutex<Option<std::sync::Weak<StudioRuntime>>>,
+    host: std::sync::Mutex<Option<ConnectorHostBindings>>,
     publication_stop: CancellationToken,
     pub(super) lanes: crate::connectors::session::ConversationLanes,
     pub(super) occupancy: OccupancyTasks,
     pub(super) sealed: AtomicU64,
+}
+
+struct ConnectorHostBindings {
+    // Still required by SessionTool until its canonical command owners can be injected.
+    session_tools: Weak<StudioRuntime>,
+    turn_resources: Weak<ConnectorTurnResources>,
 }
 
 struct BotPublication {
@@ -177,12 +183,19 @@ impl ConnectorManager {
         })
     }
 
-    pub fn attach_host(&self, runtime: std::sync::Weak<StudioRuntime>) {
+    pub(crate) fn attach_host(
+        &self,
+        session_tools: Weak<StudioRuntime>,
+        turn_resources: Weak<ConnectorTurnResources>,
+    ) {
         *self
             .inner
             .host
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(runtime);
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ConnectorHostBindings {
+            session_tools,
+            turn_resources,
+        });
     }
 
     pub(crate) fn clear_host(&self) {
@@ -675,6 +688,15 @@ impl ConnectorManager {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .and_then(std::sync::Weak::upgrade)
+            .and_then(|bindings| bindings.session_tools.upgrade())
+    }
+
+    pub(super) fn turn_resources(&self) -> Option<Arc<ConnectorTurnResources>> {
+        self.inner
+            .host
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|bindings| bindings.turn_resources.upgrade())
     }
 }

@@ -147,6 +147,21 @@ impl StudioRuntime {
         let observations = std::sync::Arc::new(
             super::super::observation_lifecycle::RuntimeObservationOwner::new(),
         );
+        let workspace_recovery = std::sync::Arc::new(super::WorkspaceRecovery {
+            store: store.clone(),
+            worktrees: worktrees.clone(),
+            directory: directory_state.clone(),
+            sessions: sessions.clone(),
+            recovery: recovery.clone(),
+            ssh_manager: ssh_manager.clone(),
+        });
+        // Scheduling and explicit activation share the same workspace Recovery publisher.
+        sessions.install_workspace_recovery(workspace_recovery.scheduled_publisher())?;
+        let connector_turn_resources = std::sync::Arc::new(super::super::ConnectorTurnResources {
+            store: store.clone(),
+            skills: skills.clone(),
+            statistics: statistics.clone(),
+        });
         let mut runtime = Self {
             owner_epoch,
             startup_recovery: None,
@@ -172,6 +187,7 @@ impl StudioRuntime {
             },
             runtime_state: StudioRuntimeState::new(),
             recovery,
+            workspace_recovery,
             recovery_task: Default::default(),
             skills,
             thread_modes,
@@ -194,30 +210,15 @@ impl StudioRuntime {
             shutdown_run: Default::default(),
             early_exit_issues: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             title_tasks: Default::default(),
+            connector_turn_resources,
             bot_host: None,
         };
         let keep = std::sync::Arc::new(runtime.clone());
-        runtime.bots.attach_host(std::sync::Arc::downgrade(&keep));
-        runtime.bot_host = Some(keep);
-        // Scheduling and explicit activation share the same workspace Recovery publisher.
-        let recovering = std::sync::Arc::downgrade(
-            runtime
-                .bot_host
-                .as_ref()
-                .expect("runtime host installed above"),
+        runtime.bots.attach_host(
+            std::sync::Arc::downgrade(&keep),
+            std::sync::Arc::downgrade(&runtime.connector_turn_resources),
         );
-        runtime
-            .sessions
-            .install_workspace_recovery(std::sync::Arc::new(move |thread, error| {
-                let recovering = recovering.clone();
-                Box::pin(async move {
-                    if let Some(recovering) = recovering.upgrade() {
-                        recovering
-                            .publish_session_workspace_issue(thread, error)
-                            .await;
-                    }
-                })
-            }))?;
+        runtime.bot_host = Some(keep);
         // Fallible assembly precedes account activation, so a failed startup cannot leave
         // eagerly started ACP processes behind. Installation and the first canonical
         // observation still share the Settings command boundary.

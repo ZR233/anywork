@@ -105,7 +105,8 @@ impl StudioRuntime {
                 if record.workspace_mode == crate::ThreadWorkspaceMode::Worktree
                     && is_workspace_preparation_failure(&failure)
                 {
-                    self.publish_session_workspace_issue(&crate::Thread::from(record), &failure)
+                    self.workspace_recovery
+                        .publish_session_workspace_issue(&crate::Thread::from(record), &failure)
                         .await;
                 }
                 return Err(failure);
@@ -161,7 +162,11 @@ mod future_sizes {
                 &'static StudioRuntime,
                 &'static crate::Thread,
                 &'static anyhow::Error,
-            )| { runtime.publish_session_workspace_issue(thread, error) },
+            )| {
+                runtime
+                    .workspace_recovery
+                    .publish_session_workspace_issue(thread, error)
+            },
         );
         check(
             "workspace preflight",

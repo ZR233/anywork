@@ -67,8 +67,8 @@ fn new_instance_id() -> String {
 }
 
 impl super::StudioRuntime {
-    /// 唯一统计服务的句柄；独立宿主与 connector 据此绑定成员执行，不再直接拿 `CallsStore`
-    /// 作为统计入口。
+    /// Test fixtures use the canonical statistics owner.
+    #[cfg(test)]
     pub(crate) fn statistics(&self) -> &StatisticsService {
         &self.statistics
     }

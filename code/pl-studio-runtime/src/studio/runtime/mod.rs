@@ -35,6 +35,7 @@ pub(in crate::studio) mod composer;
 mod task_registry;
 
 mod bots_api;
+pub(crate) use bots_api::ConnectorTurnResources;
 pub(crate) mod chat_item;
 mod chatgpt_auth;
 mod command_receipts;
@@ -249,6 +250,7 @@ pub struct StudioRuntime {
     shutdown_progress: ShutdownProgressBus,
     runtime_state: StudioRuntimeState,
     recovery: crate::studio::StudioRecoveryRegistry,
+    workspace_recovery: std::sync::Arc<lifecycle::WorkspaceRecovery>,
     recovery_task: background_task::BackgroundTaskSlot,
     skills: SkillCatalogRuntime,
     thread_modes: crate::mode::ThreadModeManager,
@@ -282,7 +284,9 @@ pub struct StudioRuntime {
     /// 播种为成功前置条件，不吞、不伪成功。std `Mutex`，只在无 await 的短临界区内持有。
     early_exit_issues: std::sync::Arc<std::sync::Mutex<Vec<crate::StudioShutdownIssue>>>,
     title_tasks: ThreadTitleTasks,
-    /// 仅用于把 Weak 宿主租约交给 bots；bots 不持有 StudioRuntime 强引用。
+    // The manager holds a weak lease to the resources for its isolated native turn.
+    connector_turn_resources: std::sync::Arc<ConnectorTurnResources>,
+    // Only the cross-session tool command path still uses a weak Runtime.
     bot_host: Option<std::sync::Arc<StudioRuntime>>,
 }
 
@@ -319,18 +323,6 @@ impl StudioRuntime {
     /// Refreshes committed performance materials and opens the native statistics feed.
     pub async fn open_statistics_feed(&self) -> pl_studio_statistics::StatisticsFeed {
         self.statistics.subscribe_global().await
-    }
-
-    /// Upgrades a connector-owned Current through the shared explicit maintenance boundary.
-    pub(crate) async fn prepare_connector_current(
-        &self,
-        thread_id: &str,
-        directory: std::path::PathBuf,
-    ) -> Result<()> {
-        self.store
-            .thread_persistence()
-            .upgrade_current_for_recovery(thread_id, directory)
-            .await
     }
 
     /// 打开 `statistics.token_speed.v1` 的 owner-backed latest 观察（key = `AgentKey`）。

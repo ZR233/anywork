@@ -17,7 +17,7 @@ use crate::{
         },
         types::{ChatKind, InboundAttachment, InboundDecision},
     },
-    studio::{delegation::validate_credential, new_id},
+    studio::{delegation::validate_credential, new_id, runtime::ConnectorTurnResources},
     thread_assembler::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools},
 };
 
@@ -230,8 +230,8 @@ impl ConnectorManager {
         for disk in [paths.scratch(), paths.artifacts(), paths.uploads()] {
             tokio::fs::create_dir_all(workspace.join(disk)).await?;
         }
-        let host = self.studio_host().context("connector host is closed")?;
-        let resources = host.connector_resources_at(directory.join("resources"));
+        let turn_resources = self.turn_resources().context("connector host is closed")?;
+        let resources = turn_resources.resources_at(directory.join("resources"));
         let mut content = Vec::with_capacity(1 + 2 * inbound.attachments.len());
         if !inbound.text.is_empty() {
             content.push(ContextContent::Text {
@@ -333,8 +333,8 @@ impl ConnectorManager {
             &resources,
         )?;
         if capabilities.skills && config.skills.enabled {
-            let catalog = host
-                .connector_skills(&workspace, &config.skills, cancel.clone())
+            let catalog = turn_resources
+                .freeze_skills(&workspace, &config.skills, cancel.clone())
                 .await?;
             tools = tools
                 .with_skills(catalog.discovery_sources())?
@@ -395,18 +395,16 @@ impl ConnectorManager {
             )?,
         );
         // 独立宿主经唯一统计服务绑定身份；不再把裸 CallsStore 当统计入口。
-        let statistics = host.statistics().clone();
         let (agent, files) = self
             .open_connector_session(
-                host.as_ref(),
+                &turn_resources,
                 id.clone(),
                 directory.clone(),
-                statistics,
                 resources.clone(),
                 commands.clone(),
             )
             .await?;
-        drop(host);
+        drop(turn_resources);
         if lane.resident.is_none() {
             lane.resident = Some(ResidentSession { agent, files });
         }
@@ -438,10 +436,9 @@ impl ConnectorManager {
 
     async fn open_connector_session(
         &self,
-        host: &crate::studio::StudioRuntime,
+        turn_resources: &ConnectorTurnResources,
         id: String,
         directory: std::path::PathBuf,
-        statistics: crate::studio::runtime::StatisticsService,
         resources: crate::resource_store::FileResourceStore,
         commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
     ) -> Result<(
@@ -450,14 +447,15 @@ impl ConnectorManager {
             crate::studio::storage::thread_writer::FileDisplayFact,
         >,
     )> {
-        host.prepare_connector_current(&id, directory.clone())
+        turn_resources
+            .prepare_current(&id, directory.clone())
             .await?;
         let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
         let agent = ComposedAgentSession::open(
             id,
             directory,
             self.inner.lanes.history_budget.clone(),
-            &statistics,
+            turn_resources.statistics(),
             resources,
             file_tx,
             commands,
@@ -485,10 +483,9 @@ mod tests {
         history::{
             HistoryDemand, HistoryEvent, HistoryEventKind, HistoryStore, HistoryTimelineRole,
         },
-        resource_store::FileResourceStore,
     };
     use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
-    use anyhow::Result;
+    use anyhow::{Context, Result};
     use std::sync::Arc;
 
     #[tokio::test]
@@ -520,14 +517,17 @@ mod tests {
         let legacy = serde_json::to_vec(&legacy)?;
         tokio::fs::write(directory.join(CURRENT_FILE_NAME), &legacy).await?;
 
+        let turn_resources = fixture
+            .bots
+            .turn_resources()
+            .context("missing Bot turn resources")?;
         let (session, files) = fixture
             .bots
             .open_connector_session(
-                fixture.host.runtime.as_ref(),
+                &turn_resources,
                 id.into(),
                 directory.clone(),
-                fixture.host.runtime.statistics().clone(),
-                FileResourceStore::new(directory.join("resources")),
+                turn_resources.resources_at(directory.join("resources")),
                 Arc::new(pl_tool::command::CommandProcessManager::unbound()),
             )
             .await?;
@@ -561,6 +561,10 @@ mod tests {
         reader.close().await;
 
         fixture.shutdown().await?;
+        assert!(
+            fixture.bots.turn_resources().is_none(),
+            "new Bot turn resources must not be available after shutdown"
+        );
         Ok(())
     }
 }
