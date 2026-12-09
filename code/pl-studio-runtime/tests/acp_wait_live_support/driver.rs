@@ -5,6 +5,7 @@
 //! session events and closes the session again. It never reads credentials and
 //! never logs tokens, raw tool responses or private session libraries.
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -18,7 +19,8 @@ use pl_studio_runtime::{
 };
 
 use super::config::{Backend, LiveConfig};
-use super::metrics::{HostMcpCalls, RunRecord};
+use super::facts;
+use super::metrics::RunRecord;
 use super::scenario::Scenario;
 use super::trace::{Capabilities, Evidence, TraceSummary, summarize};
 
@@ -57,13 +59,17 @@ struct SessionOutcome {
 
 impl Driver {
     pub async fn start(config: LiveConfig) -> Result<Startup> {
+        let mut config = config;
+        if config.backend == Backend::Fixture {
+            config.account_id = format!("{}-{}", config.account_id, std::process::id());
+        }
         std::fs::create_dir_all(&config.artifacts).with_context(|| {
             format!("create artifacts directory {}", config.artifacts.display())
         })?;
-        let peer_root = match config.backend {
-            Backend::Fixture => Some(prepare_peer(&config)?),
-            Backend::Live => None,
-        };
+        // The child profile is deliberately fixture-backed for both roots.  A
+        // live root therefore exercises the real account only at the root;
+        // child work remains deterministic and cannot use an operator account.
+        let peer_root = Some(prepare_peer(&config)?);
         let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
             studio_home: Some(config.studio_home.clone()),
             host: StudioHostKind::Test,
@@ -74,7 +80,13 @@ impl Driver {
         .context("initialize the isolated Studio runtime")?;
         let account_revision = match config.backend {
             Backend::Fixture => {
-                register_fixture_account(&runtime, &config, peer_root.as_ref()).await?
+                register_fixture_account(
+                    &runtime,
+                    peer_root.as_ref(),
+                    &config.account_id,
+                    "acp-live-fixture-account",
+                )
+                .await?
             }
             Backend::Live => match live_account_revision(&runtime, &config)? {
                 Some(revision) => revision,
@@ -88,6 +100,28 @@ impl Driver {
                 }
             },
         };
+        register_fixture_account(
+            &runtime,
+            peer_root.as_ref(),
+            &format!("{}-child", config.account_id),
+            "acp-live-fixture-child-account",
+        )
+        .await?;
+        runtime.save_user_agent_profile(
+            "acp-live-fixture-child-profile".into(),
+            None,
+            &format!("acp-wait-fixture-child-{}", std::process::id()),
+            &pl_studio_runtime::config::UserAgentProfile {
+                enabled: true,
+                display_name: "ACP wait fixture child".into(),
+                description: "Deterministic child used only by acp_wait_live".into(),
+                when_to_use: "ACP wait live child scenarios".into(),
+                binding: pl_studio_runtime::AgentBinding::Acp(pl_studio_runtime::AcpAgentConfig {
+                    account_id: format!("{}-child", config.account_id),
+                }),
+                workspace_mode: pl_studio_runtime::AgentWorkspaceMode::Directory,
+            },
+        )?;
         Ok(Startup::Ready(Box::new(Self {
             config,
             runtime,
@@ -133,7 +167,6 @@ impl Driver {
             }
         };
         let trace_offset = self.evidence.len();
-        let peer_log_offset = self.peer_call_log_len();
         let outcome = self
             .run_session(scenario, &project, trace_offset, &mut record)
             .await;
@@ -153,9 +186,6 @@ impl Driver {
                 eprintln!("acp_wait_live trace: {brief}");
             }
         }
-        let trace = summarize(&captured);
-        self.apply_trace(&mut record, &trace);
-        self.apply_peer_log(&mut record, peer_log_offset);
         record.cleanup = self.cleanup(&project);
         Ok(record)
     }
@@ -216,13 +246,16 @@ impl Driver {
                 }
             }
         }
+        let mut prompt = scenario.prompt.clone();
+        if matches!(scenario.id, "L3" | "L4" | "L4-CANCEL") {
+            let profile = format!("acp-wait-fixture-child-{}", std::process::id());
+            prompt.push_str(&format!("\nUse fixture profile {profile}, sharing the current Directory. Dispatch independent children with spawn_agent and retain every accepted runRef. Each child message must be exactly [[acp-live-child:SCENARIO:INDEX:MILLISECONDS]], replacing SCENARIO with L3 or L4 and INDEX with its 1-based index. For L3 use milliseconds 10000 times INDEX and dispatch all five before waiting. For L4 use index 1 and 75000 milliseconds. The harness holds children until release; do not create their output files yourself. For L3 wait until all five exact runRefs settle, then report their actual markers. For L4 park until all on the exact runRef, end the prompt normally immediately after parked, and on continuation use the child report marker to write summary.txt and report that marker."));
+        }
         let run = match self
             .runtime
             .prompt_acp_session(
                 open.target.clone(),
-                vec![ContentBlock::Text(TextContent::new(
-                    scenario.prompt.as_str(),
-                ))],
+                vec![ContentBlock::Text(TextContent::new(prompt.as_str()))],
             )
             .await
         {
@@ -243,23 +276,33 @@ impl Driver {
         let mut continuation_prompts = 0u32;
         let mut exit_reason = String::new();
         let mut files_after_first_completion: Vec<Option<String>> = Vec::new();
-        let deadline = Instant::now() + self.config.scenario_deadline;
-        let continuation_deadline = Instant::now() + CONTINUATION_WINDOW;
-        let cancel_deadline = Instant::now() + CANCEL_WINDOW;
+        let scenario_deadline = Instant::now() + self.config.scenario_deadline;
+        let mut continuation_deadline = None;
+        let mut cancel_deadline = None;
         let mut cancelled = false;
+        let mut origin_completed = false;
+        let mut park_key = None;
+        let mut continuation_run = None;
+        let origin = serde_json::to_value(run)?;
+        let root = open.target.agent_id.clone();
+        let mut targets = None;
+        let mut cancel_window_complete = false;
         loop {
             let now = Instant::now();
-            let mut limit = deadline;
+            let mut limit = scenario_deadline;
             if !completions.is_empty() && scenario.expects_continuation {
-                limit = limit.min(continuation_deadline);
+                if let Some(continuation_deadline) = continuation_deadline {
+                    limit = limit.min(continuation_deadline);
+                }
             }
-            if cancelled {
+            if let Some(cancel_deadline) = cancel_deadline {
                 limit = limit.min(cancel_deadline);
             }
             let remaining = limit.saturating_duration_since(now);
             if remaining.is_zero() {
                 if exit_reason.is_empty() {
-                    exit_reason = if cancelled {
+                    exit_reason = if cancelled && cancel_deadline.is_some_and(|end| now >= end) {
+                        cancel_window_complete = true;
                         "cancel window elapsed".to_string()
                     } else if !completions.is_empty() && scenario.expects_continuation {
                         "continuation window elapsed".to_string()
@@ -269,7 +312,62 @@ impl Driver {
                 }
                 break;
             }
-            match tokio::time::timeout(remaining, observation.recv()).await {
+            let evidence = self.evidence.since(trace_offset);
+            let count = match scenario.id {
+                "L3" => 5,
+                "L4" | "L4-CANCEL" => 1,
+                _ => 0,
+            };
+            if count > 0 && targets.is_none() {
+                targets = facts::accepted(&evidence, &root, open.target.instance, count);
+            }
+            if let Some(refs) = targets.as_ref() {
+                // The peer and the real root use the same release; neither can
+                // assert that its own dispatch was accepted.
+                if !project.path().join("release-dispatch").exists() {
+                    fs::write(project.path().join("release-dispatch"), b"release\n")?;
+                }
+                if origin_completed && park_key.is_none() {
+                    if let Some(key) = facts::park_key(&evidence, &origin, refs, "parkRegistered") {
+                        if facts::phase(&evidence, &origin, refs, "parkArmed", &key) {
+                            if scenario.cancel_after_park {
+                                match self
+                                    .runtime
+                                    .interrupt_acp_session(open.target.clone(), run)
+                                    .await
+                                {
+                                    Ok(()) => {
+                                        cancelled = true;
+                                        cancel_deadline = Some(Instant::now() + CANCEL_WINDOW);
+                                    }
+                                    Err(error) => {
+                                        eprintln!(
+                                            "acp_wait_live: park stop rejected: {:?}",
+                                            error.kind
+                                        );
+                                        exit_reason = "park stop rejected".to_string();
+                                        break;
+                                    }
+                                }
+                            } else {
+                                continuation_deadline = Some(Instant::now() + CONTINUATION_WINDOW);
+                            }
+                            park_key = Some(key);
+                            // Stop success does not itself prove revocation. Do not
+                            // release until the matching host fact is visible.
+                        }
+                    }
+                }
+                if let Some(key) = park_key.as_ref() {
+                    let permitted = !scenario.cancel_after_park
+                        || facts::phase(&evidence, &origin, refs, "parkRevoked", key);
+                    if permitted && !project.path().join("release-child").exists() {
+                        fs::write(project.path().join("release-child"), b"release\n")?;
+                    }
+                }
+            }
+            let receive_for = remaining.min(Duration::from_millis(100));
+            match tokio::time::timeout(receive_for, observation.recv()).await {
                 Ok(Some(AcpSessionEvent::Update { update, .. })) => {
                     if let SessionUpdate::AgentMessageChunk(chunk) = update.update
                         && let ContentBlock::Text(text) = chunk.content
@@ -292,6 +390,7 @@ impl Driver {
                     }
                 }
                 Ok(Some(AcpSessionEvent::HostPromptStarted { run })) => {
+                    continuation_run = Some(serde_json::to_value(run)?);
                     // A host continuation is an extra prompt on top of the submitted one.
                     expected_runs.push(run);
                     continuation_prompts += 1;
@@ -299,6 +398,40 @@ impl Driver {
                     record.prompt_count += 1;
                 }
                 Ok(Some(AcpSessionEvent::Completed { completed })) => {
+                    if completions.is_empty()
+                        && (scenario.cancel_after_park || scenario.expects_continuation)
+                    {
+                        if completed.run != run
+                            || completed.local_stop.is_some()
+                            || !completed.result.as_ref().is_ok_and(|response| {
+                                response.stop_reason
+                                    == pl_studio_runtime::acp_schema::StopReason::EndTurn
+                            })
+                        {
+                            exit_reason = "origin did not end normally".to_string();
+                            break;
+                        }
+                        if project.read("child-done.txt").is_some()
+                            || project.read("summary.txt").is_some()
+                        {
+                            exit_reason =
+                                "child or summary existed before origin ended".to_string();
+                            break;
+                        }
+                        origin_completed = true;
+                    } else if scenario.expects_continuation {
+                        let completed_id = serde_json::to_value(completed.run)?;
+                        if continuation_run.as_ref() != Some(&completed_id)
+                            || completed.local_stop.is_some()
+                            || !completed.result.as_ref().is_ok_and(|response| {
+                                response.stop_reason
+                                    == pl_studio_runtime::acp_schema::StopReason::EndTurn
+                            })
+                        {
+                            exit_reason = "continuation did not end normally".to_string();
+                            break;
+                        }
+                    }
                     completed_runs.push(completed.run);
                     completions.push(std::mem::take(&mut current));
                     if completions.len() == 1 {
@@ -310,50 +443,7 @@ impl Driver {
                     }
                     if completions.len() == 1
                         && (scenario.cancel_after_park || scenario.expects_continuation)
-                        && self.config.backend == Backend::Fixture
-                        && completions[0].contains("ACPLIVE-L4-ERROR park was not registered")
                     {
-                        exit_reason = "park registration rejected".to_string();
-                        break;
-                    }
-                    if scenario.cancel_after_park {
-                        if !self
-                            .served_capabilities(trace_offset)
-                            .is_some_and(|capabilities| capabilities.park_supported())
-                        {
-                            exit_reason = "the served schema has no park mode".to_string();
-                            break;
-                        }
-                        // The operator stops the session while the wait is parked.
-                        let stop = self
-                            .runtime
-                            .interrupt_acp_session(open.target.clone(), run)
-                            .await;
-                        match stop {
-                            Ok(()) => {
-                                cancelled = true;
-                                continue;
-                            }
-                            Err(error) => {
-                                eprintln!(
-                                    "acp_wait_live: stopping the parked session failed: {:?}",
-                                    error.kind
-                                );
-                                exit_reason = "park stop rejected".to_string();
-                                break;
-                            }
-                        }
-                    }
-                    if scenario.expects_continuation && completions.len() == 1 {
-                        // The served schema decides whether a continuation can exist.
-                        if !self
-                            .served_capabilities(trace_offset)
-                            .is_some_and(|capabilities| capabilities.park_supported())
-                        {
-                            exit_reason = "the served schema has no park mode".to_string();
-                            break;
-                        }
-                        // Keep observing: the host continuation must arrive.
                         continue;
                     }
                     exit_reason = "completed".to_string();
@@ -369,25 +459,41 @@ impl Driver {
                     exit_reason = "the observation stream ended".to_string();
                     break;
                 }
-                Err(_) => {
-                    exit_reason = "observation timeout".to_string();
-                    break;
-                }
+                Err(_) => continue,
             }
         }
+        if record.exit_reason.is_empty() && exit_reason == "scenario wall deadline exceeded" {
+            // Abort blocked fixture workers without releasing their work. Give
+            // their real prompts a bounded opportunity to finish before close.
+            fs::write(project.path().join("abort-fixture"), b"abort\n")?;
+            if completions.is_empty() {
+                let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                    while let Some(event) = observation.recv().await {
+                        if matches!(
+                            event,
+                            AcpSessionEvent::Completed { .. } | AcpSessionEvent::Failed { .. }
+                        ) {
+                            break;
+                        }
+                    }
+                })
+                .await;
+            }
+        }
+        let final_facts = self.evidence.since(trace_offset);
         record.completion_count = completions.len() as u32;
         if self.config.backend == Backend::Live && expected_runs == completed_runs {
             record.model_step_count = super::steps::measured_steps(
                 &self.runtime,
                 &open.target,
                 &expected_runs,
-                deadline.into(),
+                scenario_deadline.into(),
             )
             .await;
         }
         let close = self.runtime.close_acp_session(open.target.clone()).await;
-        if close.is_err() {
-            bail!("close the ACP session failed");
+        if let Err(error) = close {
+            bail!("close the ACP session failed: {error:?}");
         }
         if exit_reason.is_empty() {
             exit_reason = "completed".to_string();
@@ -399,8 +505,24 @@ impl Driver {
             stop_confirmed: cancelled,
             files_after_first_completion,
         };
-        // The served schema decides whether the park path exists at all.
-        record.capabilities = self.served_capabilities(trace_offset);
+        // Only this root instance and observed SDK runs may contribute calls.
+        let observed: Vec<_> = expected_runs
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?;
+        let scoped: Vec<_> = final_facts
+            .iter()
+            .filter(|value| {
+                value["callerAgentId"].as_str() == Some(root.as_str())
+                    && (value["kind"] == "acp_host_catalog"
+                        || (value["runtimeInstance"].as_u64() == Some(open.target.instance)
+                            && observed.contains(&value["run"])))
+            })
+            .cloned()
+            .collect();
+        let trace = summarize(&scoped);
+        self.apply_trace(record, &trace);
+        record.capabilities = trace.capabilities.clone();
         // Only booleans and sizes leave the session; the answers stay in memory.
         record.answer_bytes = Some(
             outcome
@@ -435,15 +557,51 @@ impl Driver {
         let assertion = evaluate(scenario, project, &outcome, record);
         record.assertion = assertion.status;
         record.assertion_detail = assertion.detail;
+        if matches!(scenario.id, "L3" | "L4" | "L4-CANCEL")
+            && (targets.is_none()
+                || ((scenario.cancel_after_park || scenario.expects_continuation)
+                    && park_key.is_none()))
+            && record.exit_reason == "scenario wall deadline exceeded"
+        {
+            record.assertion = "unknown".to_string();
+            record.assertion_detail = "host.identity_evidence_missing".to_string();
+        }
+        if record.assertion == "pass" && matches!(scenario.id, "L3" | "L4" | "L4-CANCEL") {
+            let proven = targets.as_ref().is_some_and(|refs| {
+                if !facts::reports(&final_facts, refs) {
+                    return false;
+                }
+                if scenario.id == "L3" {
+                    return facts::all_wait_completed(&scoped, &root, refs.len())
+                        && (self.config.backend == Backend::Fixture
+                            || facts::all_wait_exact(&scoped, &root, refs));
+                }
+                let Some(key) = park_key.as_ref() else {
+                    return false;
+                };
+                if scenario.cancel_after_park {
+                    cancel_window_complete
+                        && facts::phase(&final_facts, &origin, refs, "parkRevoked", key)
+                } else {
+                    facts::phase(&final_facts, &origin, refs, "parkClaimed", key)
+                        && facts::admitted(
+                            &final_facts,
+                            &origin,
+                            refs,
+                            key,
+                            continuation_run.as_ref(),
+                        )
+                }
+            });
+            if !proven {
+                record.assertion = "unknown".to_string();
+                record.assertion_detail = "host.identity_evidence_missing".to_string();
+            }
+        }
         if let Some(detail) = assertion.raw_detail {
             eprintln!("acp_wait_live: {detail}");
         }
         Ok(())
-    }
-
-    /// The schemas the product served during this run, read from its own trace.
-    fn served_capabilities(&self, offset: usize) -> Option<Capabilities> {
-        summarize(&self.evidence.since(offset)).capabilities
     }
 
     /// Reads the product's own evidence trace and fills the grouped metrics.
@@ -456,6 +614,15 @@ impl Driver {
         }
         record.trace_source = Some("host_evidence_trace".to_string());
         record.trace_calls = trace.calls.clone();
+        record.host_mcp_calls = trace.calls.clone();
+        record.started_count = trace.started_count;
+        record.terminal_unique_count = trace.terminal_unique_count;
+        record.all_count = trace.all_count;
+        record.parked_count = trace.parked_count;
+        record.task_target_count = trace.task_target_count;
+        record.run_target_count = trace.run_target_count;
+        record.settled_target_count = trace.settled_target_count;
+        record.task_tick_count = trace.task_tick_count;
         record.host_mcp_schema_version = trace.version;
         record.capabilities = trace.capabilities.clone();
         if trace.empty_waits.is_some() {
@@ -473,116 +640,6 @@ those metrics stay unknown unless the client side log is available"
                     .to_string(),
             );
         }
-    }
-
-    /// Reads the client side call log of the deterministic peer.
-    fn apply_peer_log(&self, record: &mut RunRecord, offset: usize) {
-        let Some(root) = self.peer_root.as_ref() else {
-            return;
-        };
-        let Ok(content) = std::fs::read_to_string(root.join("mcp-calls.jsonl")) else {
-            return;
-        };
-        let mut calls = HostMcpCalls {
-            run_code: Some(0),
-            wait: Some(0),
-            task: Some(0),
-            discover: Some(0),
-        };
-        let mut empty_waits = 0u64;
-        let mut client_timeouts = 0u64;
-        let mut deadlines = 0u64;
-        let mut waits_with_cursor = 0u64;
-        let mut wait_mode: Option<&str> = None;
-        let mut run_code_mode: Option<&str> = None;
-        let mut dispatches = 0u64;
-        let mut terminals = 0u64;
-        let mut auto_result_inline: Option<bool> = None;
-        for line in content.lines().skip(offset) {
-            let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            let tool = row["tool"].as_str().unwrap_or_default();
-            match tool {
-                "anywork_run_code" => {
-                    calls.run_code = Some(calls.run_code.unwrap_or(0) + 1);
-                    dispatches += 1;
-                    if let Some(inline) = row["autoResultInline"].as_bool() {
-                        auto_result_inline = Some(inline);
-                    }
-                    match row["mode"].as_str() {
-                        Some("auto") => run_code_mode = Some("auto"),
-                        Some("detach") if run_code_mode.is_none() => run_code_mode = Some("detach"),
-                        Some("default") if run_code_mode.is_none() => {
-                            run_code_mode = Some("default")
-                        }
-                        _ => {}
-                    }
-                }
-                "anywork_wait" => {
-                    calls.wait = Some(calls.wait.unwrap_or(0) + 1);
-                    if row["hasCursor"].as_bool() == Some(true) {
-                        waits_with_cursor += 1;
-                    }
-                    if row["eventCount"].as_u64() == Some(0) {
-                        empty_waits += 1;
-                    }
-                    if row["clientTimeout"].as_bool() == Some(true) {
-                        client_timeouts += 1;
-                    }
-                    if row["timedOut"].as_bool() == Some(true)
-                        || row["reason"].as_str() == Some("observationDeadline")
-                    {
-                        deadlines += 1;
-                    }
-                    match row["strategy"].as_str() {
-                        Some("all") => wait_mode = Some("all"),
-                        Some("park") => wait_mode = Some("park"),
-                        Some("plain") if wait_mode.is_none() => wait_mode = Some("plain"),
-                        _ => {}
-                    }
-                }
-                "anywork_task" => {
-                    calls.task = Some(calls.task.unwrap_or(0) + 1);
-                }
-                "anywork_discover_tools" => {
-                    calls.discover = Some(calls.discover.unwrap_or(0) + 1);
-                }
-                _ => {}
-            }
-            if row["reason"].as_str() == Some("conditionMet")
-                || row["reason"].as_str() == Some("actionableEvent")
-            {
-                terminals += 1;
-            }
-        }
-        record.host_mcp_calls = calls;
-        record.client_timeout_count = Some(client_timeouts);
-        if record.empty_wait_count.is_none() {
-            record.empty_wait_count = Some(empty_waits);
-        }
-        if record.observation_deadline_count.is_none() {
-            record.observation_deadline_count = Some(deadlines);
-        }
-        if record.waits_with_cursor.is_none() {
-            record.waits_with_cursor = Some(waits_with_cursor);
-        }
-        record.wait_mode = wait_mode.map(str::to_string);
-        record.auto_result_inline = auto_result_inline;
-        record.run_code_mode = run_code_mode.map(str::to_string);
-        record.dispatch_unique_count = Some(dispatches);
-        record.terminal_unique_count = Some(terminals);
-    }
-
-    fn peer_call_log_len(&self) -> usize {
-        self.peer_root
-            .as_ref()
-            .map(|root| {
-                std::fs::read_to_string(root.join("mcp-calls.jsonl"))
-                    .map(|content| content.lines().count())
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0)
     }
 
     /// Removes the synthetic project and reports whether the fixture peer is gone.
@@ -624,6 +681,19 @@ impl ProjectFixture {
         let project = directory.join("project");
         std::fs::create_dir_all(&project)?;
         std::fs::write(project.join("seed.txt"), "7\n")?;
+        let marker_values = if scenario.id == "L4-CANCEL" {
+            vec!["ACPLIVE-L4-MARKER"]
+        } else {
+            scenario.markers.to_vec()
+        };
+        for (index, marker) in marker_values.iter().enumerate() {
+            let name = if scenario.id == "L4" || scenario.id == "L4-CANCEL" {
+                "marker-1".to_string()
+            } else {
+                format!("marker-{}", index + 1)
+            };
+            fs::write(project.join(format!(".acp-live-{name}")), marker)?;
+        }
         git(&project, &["init", "--quiet"])?;
         git(&project, &["add", "seed.txt"])?;
         git(
@@ -711,6 +781,11 @@ fn evaluate(
         }
         if !outcome.stop_confirmed {
             return fail("cancel.stop_not_confirmed", None);
+        }
+        if project.read("child-done.txt").as_deref() != Some("ACPLIVE-L4-MARKER")
+            || project.read("summary.txt").is_some()
+        {
+            return fail("cancel.child_result_missing_or_summary_present", None);
         }
         // A cancelled park must not produce a further host prompt.
         let revived = outcome.continuation_prompts > 0 || record.completion_count > 1;
@@ -862,6 +937,10 @@ fn prepare_peer(config: &LiveConfig) -> Result<PathBuf> {
     std::fs::create_dir_all(&root)?;
     std::fs::write(root.join("peer.py"), PEER)?;
     std::fs::write(root.join("scale"), format!("{}", config.fixture_scale))?;
+    std::fs::write(
+        root.join("child-profile"),
+        format!("acp-wait-fixture-child-{}", std::process::id()),
+    )?;
     let isolated = root.join("home");
     std::fs::create_dir_all(isolated.join("config"))?;
     std::fs::create_dir_all(isolated.join("data"))?;
@@ -872,20 +951,21 @@ fn prepare_peer(config: &LiveConfig) -> Result<PathBuf> {
 
 async fn register_fixture_account(
     runtime: &StudioRuntime,
-    config: &LiveConfig,
     peer_root: Option<&PathBuf>,
+    account_id: &str,
+    operation_id: &str,
 ) -> Result<u64> {
     let peer_root = peer_root.context("the fixture peer root is missing")?;
     let program = peer_root.join("peer.py");
     let isolated = peer_root.join("home");
     runtime
         .save_acp_account(UpdateAcpAccountRequest {
-            operation_id: "acp-live-fixture-account".to_string(),
+            operation_id: operation_id.to_string(),
             expected_document_revision: None,
             account: AcpAccountUpdate {
                 billing_policy: None,
-                account_id: config.account_id.clone(),
-                name: "ACP live fixture".to_string(),
+                account_id: account_id.to_string(),
+                name: format!("ACP live fixture ({account_id})"),
                 enabled: true,
                 command: Some("/usr/bin/python3".to_string()),
                 args: Some(vec![program.to_string_lossy().into_owned()]),
@@ -917,7 +997,7 @@ async fn register_fixture_account(
             },
         })
         .map_err(|error| anyhow::anyhow!("save the fixture ACP account: {error:?}"))?;
-    account_revision(runtime, &config.account_id)?
+    account_revision(runtime, account_id)?
         .context("the saved fixture ACP account is missing from the public settings")
 }
 

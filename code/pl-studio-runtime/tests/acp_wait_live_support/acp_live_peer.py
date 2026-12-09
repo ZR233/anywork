@@ -13,8 +13,10 @@ facts reach its call log.
 import json
 import os
 import pathlib
+import re
 import sys
 import time
+import threading
 import urllib.error
 import urllib.request
 
@@ -23,6 +25,7 @@ SCALE = float((ROOT / 'scale').read_text().strip()) if (ROOT / 'scale').exists()
 CALLS = ROOT / 'mcp-calls.jsonl'
 SERVERS = {}
 SESSIONS = {}
+EMIT_LOCK = threading.Lock()
 
 L1_PREFIX = 'ACPLIVE-L1-RESULT-'
 L2_MARKER = 'ACPLIVE-L2-MARKER'
@@ -38,9 +41,14 @@ def note(message):
         log.write(message + '\n')
 
 
+def child_profile():
+    return (ROOT / 'child-profile').read_text().strip()
+
+
 def emit(value):
-    sys.stdout.write(json.dumps(value) + '\n')
-    sys.stdout.flush()
+    with EMIT_LOCK:
+        sys.stdout.write(json.dumps(value) + '\n')
+        sys.stdout.flush()
 
 
 def log_call(tool, arguments, is_error, extra):
@@ -184,12 +192,14 @@ class Host:
             self.cursor = structured['cursor']
         return structured.get('id'), response
 
-    def wait(self, until=None, task_ids=None, mode=None, timeout_ms=None):
+    def wait(self, until=None, task_ids=None, run_refs=None, mode=None, timeout_ms=None):
         arguments = {}
         if until:
             arguments['until'] = until
         if task_ids:
             arguments['taskIds'] = task_ids
+        if run_refs:
+            arguments['runRefs'] = run_refs
         if mode:
             arguments['mode'] = mode
         if timeout_ms:
@@ -249,6 +259,146 @@ def original_output(response):
     return ((body(response).get('result') or {}).get('data') or {}).get('output')
 
 
+def receipt_ref(value):
+    """Find the opaque accepted run reference without accepting a local task id."""
+    if isinstance(value, str):
+        try:
+            return receipt_ref(json.loads(value))
+        except (TypeError, ValueError):
+            match = re.search(r'run[_]?Ref["\']?\s*[:=]\s*["\']?([^"\'\s,}]+)', value)
+            return match.group(1) if match else None
+    if isinstance(value, dict):
+        for key in ('runRef', 'run_ref'):
+            if isinstance(value.get(key), str) and value[key]:
+                return value[key]
+        for child in value.values():
+            found = receipt_ref(child)
+            if found:
+                return found
+    if isinstance(value, list):
+        for child in value:
+            found = receipt_ref(child)
+            if found:
+                return found
+    return None
+
+
+def all_receipt_refs(value):
+    if isinstance(value, str):
+        try:
+            return all_receipt_refs(json.loads(value))
+        except (TypeError, ValueError):
+            refs = re.findall(
+                r'run[_]?Ref[^A-Za-z0-9]+([A-Za-z0-9_.:-]+)', value,
+                flags=re.IGNORECASE)
+            if refs:
+                return refs
+            return re.findall(
+                r'run.{0,12}ref.{0,12}([A-Za-z0-9][A-Za-z0-9_.:-]{5,})',
+                value, flags=re.IGNORECASE)
+    if isinstance(value, dict):
+        refs = []
+        for child in value.values():
+            refs.extend(all_receipt_refs(child))
+        return refs
+    if isinstance(value, list):
+        refs = []
+        for child in value:
+            refs.extend(all_receipt_refs(child))
+        return refs
+    return []
+
+
+def report_ref(value):
+    if isinstance(value, str):
+        try:
+            return report_ref(json.loads(value))
+        except (TypeError, ValueError):
+            match = re.search(r'report[_]?Ref[^A-Za-z0-9]+([A-Za-z0-9_.:-]+)', value)
+            return match.group(1) if match else None
+    if isinstance(value, dict):
+        for key in ('reportRef', 'report_ref'):
+            if isinstance(value.get(key), str) and value[key]:
+                return value[key]
+        for child in value.values():
+            found = report_ref(child)
+            if found:
+                return found
+    if isinstance(value, list):
+        for child in value:
+            found = report_ref(child)
+            if found:
+                return found
+    return None
+
+
+def value_shape(value):
+    if isinstance(value, dict):
+        return {key: value_shape(child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [value_shape(child) for child in value[:8]]
+    if isinstance(value, str):
+        return '<string>'
+    if value is None or isinstance(value, (bool, int, float)):
+        return type(value).__name__
+    return type(value).__name__
+
+
+def child_prompt(scenario, index, sleep_ms=0):
+    return '[[acp-live-child:%s:%d:%d]]' % (scenario, index, sleep_ms)
+
+
+def marker_for(directory, index):
+    return (pathlib.Path(directory) / ('.acp-live-marker-%d' % index)).read_text().strip()
+
+
+def wait_for_release(directory, name):
+    release = pathlib.Path(directory) / name
+    deadline = time.monotonic() + 120
+    while not release.exists() and time.monotonic() < deadline:
+        if (pathlib.Path(directory) / 'abort-fixture').exists():
+            raise AssertionError('fixture barrier aborted')
+        time.sleep(0.02)
+    if not release.exists():
+        raise AssertionError('fixture barrier release timed out: ' + name)
+
+
+def dispatch_children(host, scenario, children):
+    """Dispatch all children in one real Program, then expose only receipts."""
+    calls = [
+        "local r%d=tools.spawn_agent{profileId='%s',taskSummary='%s',message='%s'}" %
+        (index, child_profile(), 'acp-live-%s-%d' % (scenario, index), message)
+        for index, message in children
+    ]
+    source = ';'.join(calls) + ';return {' + ','.join(
+        '{agentId=r%d.agentId,runRef=r%d.runRef,messageAccepted=r%d.messageAccepted}' %
+        (index, index, index) for index, _ in children) + '}'
+    # The batch itself must complete inline so its result contains the five
+    # accepted child receipts.  The children are still independent runs; only
+    # the outer Lua dispatcher is not detached.
+    _, response = host.run_code(source, 'acp-live-%s-dispatch' % scenario,
+                                'auto' if host.capabilities['runMode'] else None)
+    structured = body(response)
+    output = original_output(response)
+    try:
+        receipts = json.loads(output) if isinstance(output, str) else output
+        if not isinstance(receipts, list) or len(receipts) != len(children):
+            raise ValueError('unexpected receipt list')
+        if any(not isinstance(item, dict) or item.get('messageAccepted') is not True
+               or not isinstance(item.get('agentId'), str) or not item['agentId']
+               or not isinstance(item.get('runRef'), str) or not item['runRef']
+               for item in receipts):
+            raise ValueError('spawn was not accepted or is missing identity')
+        refs = [item['runRef'] for item in receipts]
+        if len(set(refs)) != len(children):
+            raise ValueError('duplicate run references')
+    except (ValueError, TypeError):
+        note('child dispatch response shape ' + json.dumps(value_shape(structured), sort_keys=True))
+        note('child dispatch output shape ' + json.dumps(value_shape(output), sort_keys=True))
+        raise AssertionError('child dispatch did not return accepted distinct run references')
+    return refs
+
+
 def scenario_l1(host, directory, capabilities):
     seed = int((pathlib.Path(directory) / 'seed.txt').read_text().strip())
     source = 'return "%s" .. tostring(%s * 6)' % (L1_PREFIX, seed)
@@ -282,8 +432,34 @@ def scenario_l2(host, directory, capabilities, marker, file_name, sleep_ms):
     return 'ACPLIVE-L2-DONE marker=%s' % marker, task_id
 
 
-def scenario_l3(host, directory, capabilities):
-    markers = ['%s-CHILD-%d' % (L3_PREFIX, index) for index in range(1, 6)]
+def scenario_l3(host, directory, capabilities, program_only=False):
+    markers = [marker_for(directory, index) for index in range(1, 6)]
+    if not program_only and capabilities['runMode'] and capabilities['waitUntil'] and capabilities['waitRunRefs']:
+        children = [
+            (index, child_prompt('L3', index, 10_000 * index))
+            for index, marker in enumerate(markers, 1)
+        ]
+        run_refs = dispatch_children(host, 'l3', children)
+        (pathlib.Path(directory) / 'dispatch-barrier.json').write_text(
+            json.dumps(run_refs))
+        wait_for_release(directory, 'release-dispatch')
+        response = body(host.wait(until='all', run_refs=run_refs))
+        settled = {target.get('runRef') for target in response.get('settledTargets', [])}
+        if response.get('reason') != 'conditionMet' or settled != set(run_refs):
+            return 'ACPLIVE-L3-ERROR child run barrier did not settle', run_refs
+        settled_by_ref = {
+            target.get('runRef'): target for target in response.get('settledTargets', [])
+        }
+        for index, marker in enumerate(markers, 1):
+            if not report_ref(settled_by_ref.get(run_refs[index - 1])):
+                return 'ACPLIVE-L3-ERROR child report reference missing', run_refs
+            path = pathlib.Path(directory) / ('child-%d.txt' % index)
+            if path.read_text() != marker:
+                return 'ACPLIVE-L3-ERROR child artifact mismatch', run_refs
+        return 'ACPLIVE-L3-DONE wait_mode=all run_refs=%s children=%s' % (
+            ','.join(run_refs), ','.join(markers)), run_refs
+
+    # The pre-P0-2 five Program case remains a separate protocol baseline.
     task_ids = []
     for index in range(1, 6):
         duration = scaled_ms(10_000 * index)
@@ -318,11 +494,11 @@ def scenario_l4(host, directory, capabilities):
     if not (capabilities['runMode'] and capabilities['waitPark']):
         return 'ACPLIVE-L4-UNSUPPORTED reason=the served wait schema has no park mode', None
     duration = scaled_ms(75_000)
-    source = 'sleep(%d) return "%s"' % (duration, L4_MARKER)
-    task_id, _ = host.run_code(source, 'acp-live-l4', 'detach')
-    assert task_id is not None, "detach did not acknowledge the Program"
-    host.verify_client_timeout(task_id)
-    response = host.wait(mode='park', until='all', task_ids=[task_id])
+    run_ref = dispatch_children(
+        host, 'l4', [(1, child_prompt('L4', 1, 75_000))])[0]
+    (pathlib.Path(directory) / 'dispatch-barrier.json').write_text(json.dumps([run_ref]))
+    wait_for_release(directory, 'release-dispatch')
+    response = host.wait(mode='park', until='all', run_refs=[run_ref])
     structured = (response or {}).get('result', {}).get('structuredContent') or {}
     if structured.get('reason') != 'parked':
         result = (response or {}).get('result') or {}
@@ -330,7 +506,22 @@ def scenario_l4(host, directory, capabilities):
         # This consumer is deterministic and runs only against a synthetic test workspace.
         note('park rejected by fixture host: %s' % str(diagnostic.get('message') or structured.get('reason'))[:320])
         return 'ACPLIVE-L4-ERROR park was not registered', None
-    return 'ACPLIVE-L4-PARKED', task_id
+    (pathlib.Path(directory) / 'park-registered').write_text(run_ref)
+    return 'ACPLIVE-L4-PARKED run_ref=%s' % run_ref, run_ref
+
+
+def scenario_hard_timeout(host):
+    if not host.capabilities['runMode']:
+        return 'ACPLIVE-HARD-UNSUPPORTED', None
+    marker = 'ACPLIVE-HARD-TIMEOUT-MARKER'
+    task_id, _ = host.run_code('sleep(2000) return "%s"' % marker, 'acp-live-hard-timeout', 'detach')
+    host.verify_client_timeout(task_id)
+    if not host.await_marker(marker, task_id, 30):
+        return 'ACPLIVE-HARD-ERROR original program did not settle', task_id
+    page = body(host.task_read(task_id))
+    if not page.get('terminal') or marker not in json.dumps(page):
+        return 'ACPLIVE-HARD-ERROR original terminal result missing', task_id
+    return 'ACPLIVE-HARD-DONE ' + marker, task_id
 
 
 def scenario_l5(host, directory, capabilities):
@@ -367,6 +558,17 @@ def extract_marker(prompt):
 
 
 def run_scenario(host, prompt, directory, state):
+    for block in prompt:
+        text = block.get('text') if isinstance(block, dict) else None
+        if text and text.startswith('[[acp-live-child:'):
+            parts = text.strip('[]').split(':')
+            scenario, index, sleep_ms = parts[1], int(parts[2]), int(parts[3])
+            marker = marker_for(directory, index)
+            wait_for_release(directory, 'release-dispatch' if scenario == 'L3' else 'release-child')
+            time.sleep(scaled_ms(sleep_ms) / 1000.0)
+            name = 'child-done.txt' if scenario == 'L4' else 'child-%d.txt' % index
+            write_artifact(directory, name, marker)
+            return 'ACPLIVE-CHILD-DONE run_ref=child marker=%s' % marker
     marker = extract_marker(prompt)
     if not marker:
         return 'ACPLIVE-ERROR missing scenario marker'
@@ -380,6 +582,10 @@ def run_scenario(host, prompt, directory, state):
                            330_000)[0]
     if marker == 'L3':
         return scenario_l3(host, directory, capabilities)[0]
+    if marker == 'L3-PROGRAM':
+        return scenario_l3(host, directory, capabilities, program_only=True)[0]
+    if marker == 'L4-HARD-TIMEOUT':
+        return scenario_hard_timeout(host)[0]
     if marker == 'L4':
         answer, task_id = scenario_l4(host, directory, capabilities)
         if task_id:
@@ -400,10 +606,13 @@ def run_continuation(host, directory, state):
     task_id = state.get('parked')
     if not task_id:
         return 'ACPLIVE-ERROR continuation without a parked wait'
-    page = host.task_read(task_id)
-    if L4_MARKER not in json.dumps(page):
+    page = host.wait(until='all', run_refs=[task_id])
+    if not report_ref(page):
         return 'ACPLIVE-L4-ERROR the parked task did not finish'
-    write_artifact(directory, 'marker.txt', L4_MARKER)
+    marker = marker_for(directory, 1)
+    if marker not in json.dumps(page):
+        return 'ACPLIVE-L4-ERROR the parked task marker did not match'
+    write_artifact(directory, 'summary.txt', marker)
     state['parked'] = None
     return 'ACPLIVE-L4-CONTINUED marker=%s' % L4_MARKER
 
@@ -420,10 +629,38 @@ def self_check():
         {'name': 'anywork_wait',
          'inputSchema': {'properties': {'cursor': {}, 'until': {'enum': ['any', 'all']},
                                         'mode': {'enum': ['observe', 'park']},
-                                        'taskIds': {}}}},
+                                        'taskIds': {}, 'runRefs': {}}}},
     ])
     print(json.dumps({'v3': v3, 'v4': v4}, sort_keys=True))
     return 0 if not v3['runMode'] and not v3['waitPark'] and v4['runMode'] and v4['waitPark'] else 1
+
+
+def handle_prompt(message, request_id):
+    params = message.get('params') or {}
+    session_id = params.get('sessionId')
+    server = SERVERS.get(session_id)
+    state = SESSIONS.setdefault(session_id, {'cwd': os.getcwd()})
+    if not server:
+        emit({'jsonrpc': '2.0', 'id': request_id, 'error': {
+            'code': -32602, 'message': 'unknown session'}})
+        return
+    try:
+        host = Host(server)
+        if state.get('parked'):
+            text = run_continuation(host, state['cwd'], state)
+        else:
+            text = run_scenario(host, params.get('prompt') or [], state['cwd'], state)
+    except Exception as error:  # noqa: BLE001 - reported to the harness as a failure
+        import traceback
+        note('scenario failed: ' + traceback.format_exc())
+        text = 'ACPLIVE-ERROR %s' % type(error).__name__
+    (ROOT / 'last-answer.txt').write_text(text)
+    note('answer ' + text[:120])
+    emit({'jsonrpc': '2.0', 'method': 'session/update', 'params': {
+        'sessionId': session_id,
+        'update': {'sessionUpdate': 'agent_message_chunk',
+                   'content': {'type': 'text', 'text': text}}}})
+    emit({'jsonrpc': '2.0', 'id': request_id, 'result': {'stopReason': 'end_turn'}})
 
 
 def main():
@@ -471,31 +708,7 @@ def main():
             SESSIONS[session_id] = {'cwd': params.get('cwd') or os.getcwd()}
             emit({'jsonrpc': '2.0', 'id': request_id, 'result': {'sessionId': session_id}})
         elif method == 'session/prompt':
-            params = message.get('params') or {}
-            session_id = params.get('sessionId')
-            server = SERVERS.get(session_id)
-            state = SESSIONS.setdefault(session_id, {'cwd': os.getcwd()})
-            if not server:
-                emit({'jsonrpc': '2.0', 'id': request_id, 'error': {
-                    'code': -32602, 'message': 'unknown session'}})
-                continue
-            try:
-                host = Host(server)
-                if state.get('parked'):
-                    text = run_continuation(host, state['cwd'], state)
-                else:
-                    text = run_scenario(host, params.get('prompt') or [], state['cwd'], state)
-            except Exception as error:  # noqa: BLE001 - reported to the harness as a failure
-                import traceback
-                note('scenario failed: ' + traceback.format_exc())
-                text = 'ACPLIVE-ERROR %s' % type(error).__name__
-            (ROOT / 'last-answer.txt').write_text(text)
-            note('answer ' + text[:120])
-            emit({'jsonrpc': '2.0', 'method': 'session/update', 'params': {
-                'sessionId': session_id,
-                'update': {'sessionUpdate': 'agent_message_chunk',
-                           'content': {'type': 'text', 'text': text}}}})
-            emit({'jsonrpc': '2.0', 'id': request_id, 'result': {'stopReason': 'end_turn'}})
+            threading.Thread(target=handle_prompt, args=(message, request_id), daemon=True).start()
         elif method == 'session/cancel':
             emit({'jsonrpc': '2.0', 'id': request_id, 'result': {}})
         elif method == 'session/close':

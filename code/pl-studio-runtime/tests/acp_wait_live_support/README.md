@@ -64,8 +64,10 @@ L3 串行等待，L4 与 L4-CANCEL 为 `unsupported`。候选 schema 合入后�
 | `L2` | 中长任务（75s） | `marker.txt` 内容严格等于 `ACPLIVE-L2-MARKER` |
 | `L2-PROBE` | 330s 探针（需显式点名） | `probe-marker.txt` 内容严格等于 `ACPLIVE-L2-PROBE-MARKER` |
 | `L3` | 五个并行子运行 | 五个 `child-<i>.txt` 内容严格相等，答复报告全部标记 |
-| `L4` | 传输硬超时与显式 park | 必须出现真实 `HostPromptStarted` 与第二次完成；标记文件在续跑前不存在、续跑后严格相等；初答复不得含标记 |
+| `L4` | 显式 park（不模拟客户端硬超时） | 必须出现真实 `HostPromptStarted` 与第二次完成；标记文件在续跑前不存在、续跑后严格相等；初答复不得含标记 |
 | `L4-CANCEL` | 取消 park 后不得复活 | 取消后窗口内没有新的 host prompt，也没有第二次完成 |
+| `L3-PROGRAM` | 五个 Program 的 all 协议（需显式点名） | 与真实子运行场景分开，验证五个 task ID 和原始结果 |
+| `L4-HARD-TIMEOUT` | 客户端真实观察超时（需显式点名） | 客户端提前断开后用原 Program ID 读到终态 |
 | `L5` | 子成员失败提前获知 | `failure.txt` 内容严格等于 `ACPLIVE-L5-FAILURE` |
 
 文件匹配是严格相等，不是包含匹配。
@@ -86,11 +88,8 @@ cursor ACK 数、等待策略（`all` / `park` / `plain`）、运行模式（`au
 
 ## 已知边界
 
-- Host MCP evidence 当前为 v3：能给出分组调用数、空 wait、观察超时与 cursor ACK，
-  但**不含** `run_code` 的 `mode` 与 `wait` 的 `until`/`mode`。真实后端的
-  “等待策略 / 运行模式 / L3 是否选择 all” 因此为 `unknown`，并在报告 notes 中
-  写明原因；这些事实要等运行时迁移到 v4 evidence 后才能从 trace 读出。
-- `fixture` 后端的子运行产物由确定性 peer 直接写入，它验证的是报告格式、断言、
-  清理与协议选择链，不是真实模型行为；真实行为必须用授权账号跑 `live` 后端。
-- `fixture` 后端不改现行协议 fixture（`tests/support/acp_business_peer.py`）的契约，
-  它的 peer 是本目录独立的 `acp_live_peer.py`。
+- 本 harness 对 `acp_wait_fact` v1 仅做有限身份判定：根据根 agent 的真实受理事实放行屏障，
+  并检查报告、park 与续跑身份；缺失或不匹配保持 `unknown`，不会视为通过。
+  生产事实尚未提供时，L3/L4/L4-CANCEL 无法完成验收。
+- `fixture` 使用真实子成员与确定性 ACP peer；不代表真实模型的工具遵循。
+- Host MCP 证据汇总仍由现有 reducer 负责，不能把本地 fixture 标记当作生产证据。

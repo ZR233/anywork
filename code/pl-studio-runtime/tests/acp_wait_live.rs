@@ -61,7 +61,8 @@ async fn acp_wait_live_scenarios() {
             report_skip(&report_config, "backend.unavailable");
             return;
         }
-        Err(_) => {
+        Err(error) => {
+            eprintln!("acp_wait_live: startup error: {error:#}");
             report_skip(&report_config, "harness.startup_failed");
             return;
         }
@@ -155,7 +156,7 @@ by the deterministic peer and the counts measure protocol traffic, not model ste
     driver.shutdown().await;
     let failures = records
         .iter()
-        .filter(|record| record.assertion == "fail")
+        .filter(|record| matches!(record.assertion.as_str(), "fail" | "unknown"))
         .map(|record| {
             format!(
                 "{}#{}: {} ({})",
