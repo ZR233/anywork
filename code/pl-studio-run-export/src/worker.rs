@@ -1,5 +1,6 @@
 //! Ordered export of registered members and reconciliation of terminal cuts.
 use anyhow::{Context, Result, ensure};
+use pl_studio_protocol::time::format_utc_rfc3339;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -15,11 +16,13 @@ use super::queue::{
 use super::reader::export_history_originals_window;
 use super::types::{
     CompletionCursorV4, EVENTS_SCHEMA_VERSION, EventBodyV4, EventSourceV4, EventV4,
-    ExecutionErrorV4, SealedMemberCutV4, TraceSummaryV4, format_utc_rfc3339,
+    ExecutionErrorV4, SealedMemberCutV4, TraceSummaryV4,
 };
 use super::usage::{ThreadUsageInput, UsageAccumulator};
-use crate::history::{HistoryCut, HistoryReader};
-use crate::studio::storage::calls::{CallsStore, fold_receipt};
+use pl_studio_protocol::history::HistoryCut;
+use pl_studio_protocol::run_capture::{
+    CapturedHistory, RunHistorySource, RunLedgerSource, RunResourceSource,
+};
 
 /// Shared immutable member final cut passed cleanly when `ProjectionWorker` retires.
 #[derive(Clone)]
@@ -48,7 +51,7 @@ pub struct MemberSnapshot {
     pub role: Option<String>,
     pub workspace_id: String,
     pub initial_effect_seq: u64,
-    pub history: HistoryReader,
+    pub history: Arc<dyn RunHistorySource>,
     pub initial_history_seq: u64,
     pub latest_usage: any_agent::thread::UsageSummary,
     pub latest_effect_seq: u64,
@@ -64,8 +67,8 @@ struct WriterMemberState {
     role: Option<String>,
     workspace_id: String,
     initial_effect_seq: u64,
-    history: HistoryReader,
-    resources: crate::resource_store::FileResourceStore,
+    history: Arc<dyn RunHistorySource>,
+    resources: Arc<dyn RunResourceSource>,
     exported_history_seq: u64,
     last_history_cut: HistoryCut,
     admitted_effects: BTreeMap<u64, String>,
@@ -159,7 +162,7 @@ impl WriterWorker {
                     reply,
                 } => {
                     let outcome = self
-                        .handle_finalize(calls.as_ref(), agent_ok, flush_ok, pending_after)
+                        .handle_finalize(calls.as_deref(), agent_ok, flush_ok, pending_after)
                         .await;
                     let _ = reply.send(outcome);
                     break;
@@ -338,7 +341,7 @@ impl WriterWorker {
             .await?;
         }
 
-        // Stream the fixed original-event cut through the independent HistoryReader while live.
+        // Stream the fixed original-event cut through the independent Arc<dyn RunHistorySource> while live.
         self.export_history_for_member(&thread_id, history_cut, history_seq)
             .await?;
         Ok(())
@@ -390,9 +393,12 @@ impl WriterWorker {
                 }
             };
             let page = export_history_originals_window(
-                &history,
-                &resources,
-                through,
+                history.as_ref(),
+                resources.as_ref(),
+                &CapturedHistory {
+                    cut: cut.clone(),
+                    sequence: through,
+                },
                 pivot,
                 &mut self.blob_sink,
             )
@@ -469,7 +475,7 @@ impl WriterWorker {
 
     async fn export_ledger_member(
         &mut self,
-        calls: &CallsStore,
+        calls: &dyn RunLedgerSource,
         thread_id: &str,
         summary: &mut any_agent::thread::UsageSummary,
         trace_failure: &mut Option<ExecutionErrorV4>,
@@ -477,14 +483,13 @@ impl WriterWorker {
         let mut after = None;
         loop {
             let entries = calls
-                .list_run_ledger(thread_id, &self.run_id, after.as_ref())
+                .read_page(thread_id, &self.run_id, after.as_ref(), summary)
                 .await?;
             if entries.is_empty() {
                 return Ok(());
             }
             for entry in entries {
-                let status = fold_receipt(summary, thread_id, &entry.receipt);
-                let record = entry.receipt.billing;
+                let record = entry.billing;
                 self.usage.record(&record);
                 after = Some(entry.position);
                 if trace_failure.is_none()
@@ -492,11 +497,11 @@ impl WriterWorker {
                         .write_event(
                             Some(thread_id.to_owned()),
                             EventSourceV4 {
-                                turn_id: entry.receipt.turn_id,
+                                turn_id: entry.turn_id,
                                 ..Default::default()
                             },
                             EventBodyV4::InferenceFinished {
-                                status: status.as_str().to_owned(),
+                                status: entry.status.to_owned(),
                                 auxiliary: matches!(
                                     record.purpose.as_deref(),
                                     Some("title" | "review" | "compaction")
@@ -517,7 +522,7 @@ impl WriterWorker {
 
     async fn handle_finalize(
         &mut self,
-        calls: Option<&CallsStore>,
+        calls: Option<&dyn RunLedgerSource>,
         agent_ok: bool,
         flush_ok: bool,
         pending_after: Option<usize>,
@@ -616,7 +621,7 @@ impl WriterWorker {
                 .all(|snap| snap.spawn_aborted.is_some() || snap.final_cut.is_some());
 
         let mut ledger_error = match calls {
-            Some(calls) if calls.statistics_gap() => {
+            Some(calls) if calls.has_statistics_gap() => {
                 Some("call ledger has a statistics gap".to_owned())
             }
             Some(_) => None,

@@ -44,7 +44,7 @@ impl ApiCallEventSink for NativeCallSink {
     }
 }
 
-pub(crate) struct RunLedgerEntry {
+struct RunLedgerEntry {
     pub(crate) position: (i64, String),
     pub(crate) receipt: pl_model::runtime::ModelSubAttemptReceipt,
 }
@@ -85,7 +85,7 @@ impl CallsStore {
         read_thread_usage(&self.reads, thread_id).await
     }
 
-    pub(crate) async fn list_run_ledger(
+    async fn list_run_ledger(
         &self,
         thread_id: &str,
         run_id: &str,
@@ -195,7 +195,7 @@ pub(super) async fn add_thread_usage(
         .transpose()
 }
 
-pub(crate) fn fold_receipt(
+fn fold_receipt(
     summary: &mut any_agent::thread::UsageSummary,
     thread_id: &str,
     receipt: &pl_model::runtime::ModelSubAttemptReceipt,
@@ -288,5 +288,46 @@ impl NativeCall {
             self.identity.clone(),
         );
         Ok((prepared, receipt))
+    }
+}
+
+impl pl_studio_protocol::run_capture::RunLedgerSource for CallsStore {
+    fn has_statistics_gap(&self) -> bool {
+        self.statistics_gap()
+    }
+
+    fn read_page<'a>(
+        &'a self,
+        thread_id: &'a str,
+        run_id: &'a str,
+        after: Option<&'a pl_studio_protocol::run_capture::LedgerPosition>,
+        summary: &'a mut any_agent::thread::UsageSummary,
+    ) -> pl_studio_protocol::run_capture::CaptureFuture<
+        'a,
+        Result<Vec<pl_studio_protocol::run_capture::LedgerFact>>,
+    > {
+        use pl_studio_protocol::run_capture::{LedgerFact, LedgerPosition};
+        Box::pin(async move {
+            let after = after.map(|pos| (pos.recorded_at, pos.inference_id.clone()));
+            let entries = self
+                .list_run_ledger(thread_id, run_id, after.as_ref())
+                .await?;
+            Ok(entries
+                .into_iter()
+                .map(|entry| {
+                    let status = fold_receipt(summary, thread_id, &entry.receipt).as_str();
+                    let (recorded_at, inference_id) = entry.position;
+                    LedgerFact {
+                        position: LedgerPosition {
+                            recorded_at,
+                            inference_id,
+                        },
+                        turn_id: entry.receipt.turn_id,
+                        billing: entry.receipt.billing,
+                        status,
+                    }
+                })
+                .collect())
+        })
     }
 }

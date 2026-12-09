@@ -8,7 +8,7 @@ from anywork_harbor.artifacts import sha256
 
 
 def write_archive(root: Path, destination: Path):
-    golden = root / "code/pl-studio-runtime/tests/fixtures/run-export/v4"
+    golden = root / "code/pl-studio-run-export/tests/fixtures/run-export/v4"
     destination.mkdir()
     (destination / "contents").mkdir()
     manifest = json.loads((golden / "run.json").read_text())

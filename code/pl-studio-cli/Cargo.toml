@@ -12,6 +12,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 pl-model.workspace = true
+pl-studio-run-export.workspace = true
 pl-studio-runtime.workspace = true
 pl-studio-update.workspace = true
 pl-tool.workspace = true

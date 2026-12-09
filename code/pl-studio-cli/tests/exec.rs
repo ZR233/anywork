@@ -119,7 +119,7 @@ async fn direct_connection_ignores_missing_and_broken_user_configuration_and_exp
             let config =
                 ConfigStore::new(ConfigPaths::from_config_dir(&replacement.home)).load()?;
             ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
-            let result: pl_studio_runtime::ResultV4 =
+            let result: pl_studio_run_export::ResultV4 =
                 serde_json::from_slice(&std::fs::read(export.join("result.json"))?)?;
             let id = result.root_thread_id.context("exported root Thread")?;
             let runtime = pl_studio_runtime::StudioRuntime::initialize(
@@ -701,15 +701,15 @@ async fn production_cli_preserves_blocked_budget_and_model_failure_exits() -> Re
         );
         assert!(result.stdout.is_empty());
         if expected == 3 {
-            let result: pl_studio_runtime::ResultV4 =
+            let result: pl_studio_run_export::ResultV4 =
                 serde_json::from_slice(&std::fs::read(blocked_export.join("result.json"))?)?;
             assert_eq!(
                 result.outcome,
-                pl_studio_runtime::ResultOutcome::BlockedOnInput
+                pl_studio_run_export::ResultOutcome::BlockedOnInput
             );
             assert_eq!(
                 result.execution_outcome,
-                Some(pl_studio_runtime::ExecutionOutcome::BlockedOnInput)
+                Some(pl_studio_run_export::ExecutionOutcome::BlockedOnInput)
             );
             assert_eq!(result.exit_code, 3);
             assert!(result.error.is_none());
@@ -1153,9 +1153,12 @@ async fn native_signals_cancel_the_same_runtime_and_release_its_lock() -> Result
 
 #[tokio::test]
 async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Result<()> {
+    use pl_studio_run_export::{
+        EventBodyV4, EventV4, ExecutionOutcome, ExportedBlobV4, ExportedContentV4, ResultOutcome,
+        ResultV4, RunManifestV4,
+    };
     use pl_studio_runtime::{
-        ChatTerminalOutcome, EventBodyV4, EventV4, ExecutionOutcome, ExportedBlobV4,
-        ExportedContentV4, HistoryEntityState, ResultOutcome, ResultV4, RunManifestV4,
+        ChatTerminalOutcome, HistoryEntityState,
         history::{HISTORY_PROTOCOL_VERSION, HistoryDemand},
     };
 
@@ -1179,7 +1182,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             "contents manifest length mismatch"
         );
         ensure!(
-            pl_studio_runtime::export_sha256_hex(&bytes) == manifest.sha256,
+            pl_studio_run_export::sha256_hex(&bytes) == manifest.sha256,
             "contents manifest hash mismatch"
         );
         String::from_utf8(bytes)?
@@ -1459,7 +1462,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
 
     let run_bytes = std::fs::read(export_dir.join("run.json"))?;
     let manifest: RunManifestV4 = serde_json::from_slice(&run_bytes)?;
-    let manifest_sha = pl_studio_runtime::export_sha256_hex(&run_bytes);
+    let manifest_sha = pl_studio_run_export::sha256_hex(&run_bytes);
     let manifest_text = String::from_utf8(run_bytes)?;
     assert!(!manifest_text.contains("synthetic-secret-should-not-leak"));
     assert!(
@@ -1472,7 +1475,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     assert_eq!(manifest.schema_version, 4);
 
     let events_bytes = std::fs::read(export_dir.join("events.jsonl"))?;
-    let events_sha = pl_studio_runtime::export_sha256_hex(&events_bytes);
+    let events_sha = pl_studio_run_export::sha256_hex(&events_bytes);
     let events_text = String::from_utf8(events_bytes)?;
     let events: Vec<EventV4> = events_text
         .lines()
@@ -1623,17 +1626,11 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                         tool.name == "spawn_agent" && tool.call_id == spawn_call;
                 }
                 assert_eq!(p_bytes.len() as u64, payload.byte_length);
-                assert_eq!(
-                    pl_studio_runtime::export_sha256_hex(&p_bytes),
-                    payload.sha256
-                );
+                assert_eq!(pl_studio_run_export::sha256_hex(&p_bytes), payload.sha256);
                 for content in contents {
                     let c_bytes = std::fs::read(export_dir.join(&content.path))?;
                     assert_eq!(c_bytes.len() as u64, content.byte_length);
-                    assert_eq!(
-                        pl_studio_runtime::export_sha256_hex(&c_bytes),
-                        content.sha256
-                    );
+                    assert_eq!(pl_studio_run_export::sha256_hex(&c_bytes), content.sha256);
 
                     if !is_child_input
                         && atom.entity_kind == pl_studio_runtime::ChatAtomKind::Text
@@ -1773,7 +1770,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
 
 #[tokio::test]
 async fn export_keeps_exit_zero_when_provider_omits_usage_or_pricing() -> Result<()> {
-    use pl_studio_runtime::{ExecutionOutcome, ResultOutcome, ResultV4};
+    use pl_studio_run_export::{ExecutionOutcome, ResultOutcome, ResultV4};
 
     let no_usage_sse = Reply::Sse(vec![
         serde_json::json!({"type":"response.created","response":{"id":"no-usage","model":MODEL}}),
@@ -1887,7 +1884,7 @@ async fn export_preflight_rejects_bad_output_dir_without_modifying_files() -> Re
 #[cfg(unix)]
 #[tokio::test]
 async fn export_records_startup_failure_and_sigterm_partial_run() -> Result<()> {
-    use pl_studio_runtime::{ResultOutcome, ResultV4};
+    use pl_studio_run_export::{ResultOutcome, ResultV4};
 
     // 1. Corrupt config.toml triggers StartupFailed(2) while still writing run.json + result.json.
     let server = FixtureServer::start(Vec::new()).await?;

@@ -322,24 +322,25 @@ impl LiveOwner {
             );
         }
         if let (Some(exporter), Some(pending)) = (&services.run_export, &self.retained.pending)
-            && (pending.mode == HandoffMode::Live
-                || exporter.should_admit_behind_effect(&self.thread.id, pending.prepared.sequence))
+            && exporter.should_admit_effect(&self.thread.id, pending.prepared.sequence)
         {
             let owner_id = self
                 .retained
                 .projection
                 .owner_id()
                 .unwrap_or(&self.thread.id);
-            Box::pin(exporter.admit_live_handoff(
-                &self.thread.id,
-                pending.prepared.sequence,
-                &pending.prepared.history_events,
-                &snapshot.usage_summary,
-                owner_id,
-                snapshot.commit_sequence,
-                &self.history_reader,
-            ))
-            .await;
+            let lifecycle = crate::history::capture_lifecycle(&pending.prepared.history_events);
+            exporter
+                .admit_live_handoff(pl_studio_protocol::run_capture::LiveEffect {
+                    thread_id: &self.thread.id,
+                    sequence: pending.prepared.sequence,
+                    lifecycle,
+                    usage: &snapshot.usage_summary,
+                    current_owner_id: owner_id,
+                    current_revision: snapshot.commit_sequence,
+                    history: std::sync::Arc::new(self.history_reader.clone()),
+                })
+                .await;
         }
         self.complete_handoff();
         Ok(())

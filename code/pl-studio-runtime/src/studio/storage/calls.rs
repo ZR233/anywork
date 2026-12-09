@@ -50,7 +50,7 @@ mod event;
 mod identity;
 mod log;
 mod native;
-pub(crate) use native::{NativeCallSink, fold_receipt};
+pub(crate) use native::NativeCallSink;
 #[cfg(feature = "benchmarks")]
 pub(crate) mod observation;
 mod performance;

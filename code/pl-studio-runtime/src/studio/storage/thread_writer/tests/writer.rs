@@ -4,6 +4,7 @@ use super::storage_fault_tests::{
 use super::*;
 use crate::history::{HistoryDemand, HistoryEventsQuery, HistoryLimits};
 use any_agent::thread::{ToolDeliveryTarget, history_sink::HistorySink};
+use pl_studio_protocol::run_capture::RunLedgerSource;
 use sea_orm::{ConnectionTrait, Database};
 
 #[tokio::test]
@@ -1222,9 +1223,11 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     projector.await?;
     calls.stop_best_effort();
     calls.join_stopped_writer().await?;
-    let ledger = calls.list_run_ledger(id, run_id, None).await?;
+    let ledger = calls
+        .read_page(id, run_id, None, &mut Default::default())
+        .await?;
     assert_eq!(ledger.len(), 1);
-    let receipt = &ledger[0].receipt;
+    let receipt = &ledger[0];
     assert_eq!(receipt.turn_id, None);
     assert_eq!(receipt.billing.purpose.as_deref(), Some("compaction"));
     assert_eq!(calls.thread_usage(id).await?.totals.total_tokens, 18);

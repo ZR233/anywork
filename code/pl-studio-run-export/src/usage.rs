@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::InferenceBillingRecord;
 use any_agent::model::ModelUsage;
 use any_agent::thread::{UsagePricingSummary, UsageSummary};
 use any_agent::usage::{UsageAnalysis, UsageField, analyze_usage};
+use pl_model::completion::InferenceBillingRecord;
 
 use super::types::{
     ModelUsageExportV4, ThreadUsageExportV4, UsageCoverage, UsageExportV4, UsageKnownTotalsV4,

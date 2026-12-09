@@ -282,6 +282,7 @@ pub(super) async fn run(
                         Ok(()) => {
                             if let (Some(exporter), Some(live)) =
                                 (&worker.services.run_export, &worker.live)
+                                && exporter.is_member(&worker.id)
                             {
                                 let status_value =
                                     crate::studio::thread_projection::status(&current);
@@ -309,12 +310,15 @@ pub(super) async fn run(
                                         }
                                     };
                                 exporter.record_thread_final_cut(
-                                    crate::studio::runtime::run_export::RetiredThreadCut {
+                                    pl_studio_protocol::run_capture::RetiredThreadCut {
                                         thread_id: worker.id.clone(),
                                         through_effect_seq: current.commit_sequence,
-                                        history: live.history_reader.clone(),
-                                        history_cut,
-                                        history_seq,
+                                        history: std::sync::Arc::new(live.history_reader.clone()),
+                                        position:
+                                            pl_studio_protocol::run_capture::CapturedHistory {
+                                                cut: history_cut,
+                                                sequence: history_seq,
+                                            },
                                         summary: current.usage_summary.clone(),
                                         status,
                                         aborted,

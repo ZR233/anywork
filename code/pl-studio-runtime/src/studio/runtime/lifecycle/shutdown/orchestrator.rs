@@ -209,7 +209,7 @@ impl StudioRuntime {
         // 失败而漏掉独立取消（准入封闭与取消不依赖 runtime 快照）。
         self.shutdown_latch.arm();
         if let Some(exporter) = &self.agent_facility.run_export {
-            exporter.arm_shutdown_deadline(budget.deadline().map(tokio::time::Instant::from_std));
+            exporter.arm_shutdown_deadline(budget.deadline());
         }
 
         if let Some(current) = current.as_ref()
@@ -728,13 +728,15 @@ impl StudioRuntime {
                 // 观测真实剩余待保存事实；有界只读，未知即 Unknown，绝不用 0 冒充。
                 let pending_after = runtime.observe_pending(budget).await;
                 if let Some(exporter) = &runtime.agent_facility.run_export {
-                    let _report = exporter
+                    exporter
                         .finalize_during_shutdown(
-                            runtime.store.calls().clone(),
-                            budget.deadline().map(tokio::time::Instant::from_std),
-                            agent_ok,
-                            flush_ok,
-                            pending_after,
+                            std::sync::Arc::new(runtime.store.calls().clone()),
+                            pl_studio_protocol::run_capture::RunDrain {
+                                deadline: budget.deadline(),
+                                producers_stopped: agent_ok,
+                                persistence_flushed: flush_ok,
+                                pending_after,
+                            },
                         )
                         .await;
                 }

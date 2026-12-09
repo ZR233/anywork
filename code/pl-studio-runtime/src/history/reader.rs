@@ -1313,12 +1313,16 @@ impl HistoryReader {
 
     /// RunExport needs the stored original, including the private tool receipt.
     /// This does not confer any public History or timeline resource grant.
-    pub(crate) async fn export_originals_window(
+    pub(super) async fn export_originals_window(
         &self,
-        through: u64,
+        position: &pl_studio_protocol::run_capture::CapturedHistory,
         pivot: u64,
         demand: HistoryDemand,
     ) -> Result<(u64, Vec<HistoryEventRecord>, bool)> {
+        let through = self.inner.codec.through(&position.cut)?;
+        if through != position.sequence || pivot > through {
+            return Err(HistoryError::InvalidCursor);
+        }
         self.read_events_window(
             HistoryEventsQuery::Originals {
                 scope: crate::ChatScope {

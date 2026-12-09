@@ -18,7 +18,7 @@ impl Default for InteractionCalls {
     fn default() -> Self {
         Self {
             workflow: None,
-            opened_at: super::super::format_export_utc_rfc3339(SystemTime::now()),
+            opened_at: pl_studio_protocol::time::format_utc_rfc3339(SystemTime::now()),
         }
     }
 }

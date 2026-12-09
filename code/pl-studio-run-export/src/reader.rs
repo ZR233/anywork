@@ -1,31 +1,19 @@
 //! Streams canonical History originals and their referenced content from the same session owner.
 
-use crate::ChatContentRole;
-use crate::resource_store::{FileResourceStore, ResourceReference};
-use anyhow::{Context, Result, ensure};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
-use tokio::io::AsyncReadExt as _;
-
-use crate::history::{
-    HistoryDemand, HistoryEventMeta, HistoryEventRecord, HistoryReader, decode_event_envelope,
+use any_agent::context::ResourceReference;
+use anyhow::{Result, ensure};
+use pl_studio_protocol::history::HistoryEventMeta;
+use pl_studio_protocol::prelude::ChatContentRole;
+use pl_studio_protocol::run_capture::{
+    CanonicalOriginal, CapturedHistory, OriginalResource, RunHistorySource, RunResourceSource,
 };
+use sha2::{Digest, Sha256};
 
 use super::blob_sink::{BlobChunkWriter, ContentBlobSink};
 use super::types::{
     CONTENT_EXPORT_CHUNK_BYTES, ChatItemHeaderExportV4, EventSourceV4, ExportedBlobV4,
     ExportedContentV4, ExportedHistoryEventHeaderV4,
 };
-
-const EXPORT_PAGE_ROWS: u32 = 128;
-const EXPORT_PAGE_BYTES: u32 = 1024 * 1024;
-
-fn demand() -> HistoryDemand {
-    HistoryDemand {
-        max_rows: EXPORT_PAGE_ROWS,
-        max_bytes: EXPORT_PAGE_BYTES,
-    }
-}
 
 /// One typed canonical completion ready for `EventBodyV4::Completion`.
 pub struct ExportedCompletionRecord {
@@ -50,42 +38,36 @@ pub struct HistoryExportPage {
 /// The caller retains `(through, pivot)` while `has_more`. The indexed window is ascending, so every
 /// returned page preserves History order without rescanning older rows.
 pub async fn export_history_originals_window<S: ContentBlobSink>(
-    history: &HistoryReader,
-    resources: &FileResourceStore,
-    through: u64,
+    history: &dyn RunHistorySource,
+    resources: &dyn RunResourceSource,
+    position: &CapturedHistory,
     pivot: u64,
     sink: &mut S,
 ) -> Result<HistoryExportPage> {
-    let (through, entries, has_more) = history
-        .export_originals_window(through, pivot, demand())
-        .await?;
-    let next_pivot = entries.last().map(|detail| detail.seq).unwrap_or(pivot);
-    let mut records = Vec::with_capacity(entries.len());
-    for detail in entries {
+    let page = history.originals(position, pivot).await?;
+    let next_pivot = page.records.last().map_or(pivot, |detail| detail.event.seq);
+    let mut records = Vec::with_capacity(page.records.len());
+    for detail in page.records {
         records.push(export_single_original(resources, detail, sink).await?);
     }
     Ok(HistoryExportPage {
-        through,
+        through: position.sequence,
         next_pivot,
-        has_more,
+        has_more: page.has_more,
         records,
     })
 }
 
 async fn export_single_original<S: ContentBlobSink>(
-    resources: &FileResourceStore,
-    detail: HistoryEventRecord,
+    resources: &dyn RunResourceSource,
+    original: CanonicalOriginal,
     sink: &mut S,
 ) -> Result<ExportedCompletionRecord> {
-    ensure!(
-        detail.original.is_some(),
-        "History event {} is not a canonical original",
-        detail.event_id
-    );
-    let envelope = decode_event_envelope(&detail)
-        .with_context(|| format!("decode EventPayloadEnvelope for {}", detail.event_id))?;
-    let atom = envelope.meta.clone();
-
+    let CanonicalOriginal {
+        event: detail,
+        meta: atom,
+        resources: entries,
+    } = original;
     let payload = write_static_blob(
         sink,
         detail.payload_json.as_bytes(),
@@ -94,12 +76,7 @@ async fn export_single_original<S: ContentBlobSink>(
     )
     .await?;
 
-    let contents_manifest = stream_resource_manifest(
-        resources,
-        &serde_json::from_str(&detail.payload_json)?,
-        sink,
-    )
-    .await?;
+    let contents_manifest = stream_resource_manifest(resources, entries, sink).await?;
 
     let header = ChatItemHeaderExportV4::from_history(&detail);
     let header_payload_fingerprint =
@@ -123,19 +100,16 @@ async fn export_single_original<S: ContentBlobSink>(
 }
 
 async fn stream_resource_manifest<S: ContentBlobSink>(
-    resources: &FileResourceStore,
-    payload: &Value,
+    resources: &dyn RunResourceSource,
+    entries: Vec<OriginalResource>,
     sink: &mut S,
 ) -> Result<ExportedBlobV4> {
     let mut writer = sink.begin_blob().await?;
-    let mut entries = Vec::new();
-    crate::history::event::visit_product_resource_slots(payload, true, |pointer, value| {
-        let reference = <ResourceReference as serde::Deserialize>::deserialize(value)?;
-        reference.validate().map_err(anyhow::Error::from)?;
-        entries.push((pointer.to_owned(), reference));
-        Ok(())
-    })?;
-    for (json_pointer, reference) in entries {
+    for OriginalResource {
+        json_pointer,
+        reference,
+    } in entries
+    {
         let blob = export_resource(resources, &reference, sink).await?;
         let role = content_role_from_pointer(&json_pointer);
         let line = serde_json::to_vec(&ExportedContentV4 {
@@ -197,29 +171,24 @@ fn original_fingerprint(
 
 /// Verifies the file by reference before streaming the opened handle to the export sink.
 async fn export_resource<S: ContentBlobSink>(
-    resources: &FileResourceStore,
+    resources: &dyn RunResourceSource,
     reference: &ResourceReference,
     sink: &mut S,
 ) -> Result<ExportedBlobV4> {
-    let file = resources
-        .open_file(
-            reference.clone(),
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await?;
-    let mut file = tokio::fs::File::from_std(file).take(reference.byte_len());
+    let mut file = resources.open(reference.clone()).await?;
+    let mut remaining = reference.byte_len();
     let mut writer = sink.begin_blob().await?;
     let mut utf8 = Utf8StreamValidator::default();
     let mut buffer = vec![0; CONTENT_EXPORT_CHUNK_BYTES as usize];
-    loop {
-        let count = file.read(&mut buffer).await?;
-        if count == 0 {
-            break;
-        }
+    while remaining > 0 {
+        let limit = remaining.min(buffer.len() as u64) as usize;
+        let count = file.read(&mut buffer[..limit]).await?;
+        ensure!(count > 0, "resource was truncated during export");
+        ensure!(count <= limit, "resource exceeded export window");
+        remaining -= count as u64;
         utf8.push(&buffer[..count]);
         writer.write_chunk(&buffer[..count]).await?;
     }
-    ensure!(file.limit() == 0, "resource was truncated during export");
     let blob = writer
         .finish(
             Some(reference.media_type().to_owned()),
