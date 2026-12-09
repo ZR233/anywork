@@ -6,6 +6,8 @@
 
 pub(super) mod legacy_bodies;
 mod provider_failure;
+#[cfg(test)]
+pub(crate) use schema26_manifest::tests::seed_schema27_run;
 pub(super) mod schema26_manifest;
 
 mod v27_to_v29;
@@ -135,6 +137,25 @@ pub(crate) async fn requires_history_upgrade(
         history_maintenance(path, thread_id, session_dir).await?,
         HistoryMaintenance::Upgrade
     ))
+}
+
+/// Maintains saved History before an isolated owner opens it. A missing or
+/// uninitialized database remains the writer's responsibility.
+pub(crate) async fn prepare_isolated_history(
+    path: &Path,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<()> {
+    if !preserved_file_exists(path)? {
+        return Ok(());
+    }
+    let read = schema::connect(path, true, false).await?;
+    let empty = schema::is_empty(&read).await?;
+    read.close().await?;
+    if !empty {
+        upgrade_history(path, thread_id, session_dir).await?;
+    }
+    Ok(())
 }
 
 pub async fn upgrade_history(
@@ -672,6 +693,20 @@ fn sync_parent(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn isolated_admission_leaves_uninitialized_history_to_the_writer() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite");
+        File::create(&path)?;
+
+        prepare_isolated_history(&path, "isolated", directory.path()).await?;
+        let store =
+            crate::history::HistoryStore::open(&path, "isolated", Default::default()).await?;
+        assert_eq!(store.durable_head(), 0);
+        store.close().await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn current_history_read_coexists_with_its_live_history_writer() -> Result<()> {
