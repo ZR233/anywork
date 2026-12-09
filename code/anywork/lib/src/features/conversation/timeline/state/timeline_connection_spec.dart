@@ -39,7 +39,6 @@ final class TimelineConnectionSpec {
     required this.pills,
     required this.details,
     required this.traceSteps,
-    this.reasonSummary,
     this.rawDiagnostic,
   });
 
@@ -47,7 +46,6 @@ final class TimelineConnectionSpec {
   final TimelineConnectionOutcome outcome;
   final bool isPairedIncident;
   final String title;
-  final String? reasonSummary;
   final List<String> pills;
   final List<TimelineConnectionKv> details;
   final List<TimelineConnectionTraceStep> traceSteps;
@@ -196,15 +194,6 @@ final class TimelineConnectionSpec {
       TimelineConnectionScope.ssh => l10n.timelineConnectionScopeSsh,
       TimelineConnectionScope.generic => l10n.timelineConnectionScopeGeneric,
     };
-    final statusLabel = switch (outcome) {
-      TimelineConnectionOutcome.recovered =>
-        l10n.timelineConnectionStatusRecovered,
-      TimelineConnectionOutcome.reconnecting =>
-        l10n.timelineConnectionStatusRetrying,
-      TimelineConnectionOutcome.disconnected =>
-        l10n.timelineConnectionStatusFailed,
-    };
-
     final details = <TimelineConnectionKv>[
       TimelineConnectionKv(
         label: l10n.timelineConnectionFieldScope,
@@ -223,11 +212,6 @@ final class TimelineConnectionSpec {
               ? l10n.timelineConnectionAttemptSummary(attempt, maxAttempts)
               : l10n.timelineConnectionAttemptSingle(attempt),
         ),
-      if (durationLabel != null)
-        TimelineConnectionKv(
-          label: l10n.timelineConnectionFieldDuration,
-          value: durationLabel,
-        ),
       if (target != null)
         TimelineConnectionKv(
           label: l10n.timelineConnectionFieldTarget,
@@ -240,10 +224,11 @@ final class TimelineConnectionSpec {
           value: code,
           monospace: true,
         ),
-      TimelineConnectionKv(
-        label: l10n.timelineConnectionFieldStatus,
-        value: statusLabel,
-      ),
+      if (rawEvents.length < 2 && reasonSummary != null)
+        TimelineConnectionKv(
+          label: l10n.timelineConnectionFieldStatus,
+          value: reasonSummary,
+        ),
     ];
 
     final traceSteps = rawEvents.length > 1
@@ -257,7 +242,6 @@ final class TimelineConnectionSpec {
       outcome: outcome,
       isPairedIncident: isPairedIncident,
       title: title,
-      reasonSummary: reasonSummary,
       pills: pills,
       details: details,
       traceSteps: traceSteps,
