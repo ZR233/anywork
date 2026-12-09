@@ -396,20 +396,20 @@ impl ConnectorManager {
         );
         // 独立宿主经唯一统计服务绑定身份；不再把裸 CallsStore 当统计入口。
         let statistics = host.statistics().clone();
-        let (agent, files) = self
-            .open_connector_session(
-                host.as_ref(),
-                id.clone(),
-                directory.clone(),
-                statistics,
-                resources.clone(),
-                commands.clone(),
-            )
-            .await?;
-        drop(host);
         if lane.resident.is_none() {
+            let (agent, files) = self
+                .open_connector_session(
+                    host.as_ref(),
+                    id,
+                    directory,
+                    statistics,
+                    resources.clone(),
+                    commands,
+                )
+                .await?;
             lane.resident = Some(ResidentSession { agent, files });
         }
+        drop(host);
         let resident = lane
             .resident
             .as_mut()
@@ -452,6 +452,13 @@ impl ConnectorManager {
     )> {
         host.prepare_connector_current(&id, directory.clone())
             .await?;
+        // The lane owns cold admission; finish History maintenance before opening its writer.
+        crate::history::upgrade::prepare_isolated_history(
+            &directory.join("history.sqlite"),
+            &id,
+            &directory,
+        )
+        .await?;
         let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
         let agent = ComposedAgentSession::open(
             id,
@@ -482,9 +489,7 @@ mod tests {
     use super::super::test_support::Fixture;
     use crate::{
         agent_host::current_file::{CURRENT_FILE_NAME, CurrentFile},
-        history::{
-            HistoryDemand, HistoryEvent, HistoryEventKind, HistoryStore, HistoryTimelineRole,
-        },
+        history::{HistoryDemand, HistoryEventKind, HistoryStore, upgrade::seed_schema27_run},
         resource_store::FileResourceStore,
     };
     use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
@@ -492,23 +497,15 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test]
-    async fn connector_admission_upgrades_legacy_current_before_strict_open() -> Result<()> {
+    async fn connector_admission_upgrades_legacy_current_and_history_before_strict_open()
+    -> Result<()> {
         let fixture = Fixture::new().await?;
         let id = "connector-session-migration";
         let temp = tempfile::tempdir()?;
         let directory = temp.path().to_path_buf();
 
         let history_path = directory.join("history.sqlite");
-        let history = HistoryStore::open(&history_path, id, Default::default()).await?;
-        history
-            .accept_batch(&[HistoryEvent::new(
-                "saved-run",
-                HistoryEventKind::RunStarted,
-                HistoryTimelineRole::Hidden,
-                1,
-            )])
-            .await?;
-        history.close().await?;
+        seed_schema27_run(&history_path, id).await?;
 
         let file = CurrentFile::new(directory.clone(), id.into());
         let mut current = ThreadCurrent::new(id.into(), RuntimeEpoch::new());
@@ -520,7 +517,7 @@ mod tests {
         let legacy = serde_json::to_vec(&legacy)?;
         tokio::fs::write(directory.join(CURRENT_FILE_NAME), &legacy).await?;
 
-        let (session, files) = fixture
+        let (mut session, files) = fixture
             .bots
             .open_connector_session(
                 fixture.host.runtime.as_ref(),
@@ -548,7 +545,7 @@ mod tests {
             .await?,
             legacy
         );
-        drop(session);
+        session.close().await?;
 
         let reader = HistoryStore::open_reader(&history_path, id, Default::default()).await?;
         assert_eq!(

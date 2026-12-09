@@ -397,7 +397,7 @@ async fn stored_bodies(db: &impl ConnectionTrait, event_id: &str) -> Result<Vec<
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::history::{HistoryBusinessRowHead, HistoryDemand, HistoryLimits, HistoryStore};
     use crate::{ProviderFailureKind, TurnState};
@@ -736,6 +736,19 @@ mod tests {
             original_bytes.extend(chunk.try_get::<Vec<u8>>("", "data")?);
         }
         assert_eq!(original_bytes, original.as_bytes());
+        db.close().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn seed_schema27_run(path: &std::path::Path, thread: &str) -> Result<()> {
+        let db = super::super::super::schema::connect(path, false, true).await?;
+        initialize_legacy_history(&db, thread).await?;
+        db.execute_unprepared(
+            "PRAGMA user_version=3;
+             INSERT INTO history_events(seq,event_id,kind,timeline_role,recorded_at,payload_schema,payload_json)
+             VALUES(1,'saved-run','run_started',0,1,'anywork.business/1','{}');",
+        )
+        .await?;
         db.close().await?;
         Ok(())
     }

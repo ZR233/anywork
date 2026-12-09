@@ -148,6 +148,16 @@ pub(super) async fn connect(
     Ok(Database::connect(options).await?)
 }
 
+pub(super) async fn is_empty(db: &impl ConnectionTrait) -> Result<bool> {
+    Ok(db
+        .query_one_raw(statement(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1",
+            vec![],
+        ))
+        .await?
+        .is_none())
+}
+
 pub(super) async fn initialize(db: &DatabaseConnection, thread_id: &str) -> Result<()> {
     let migrator = Migrator {
         thread_id: thread_id.into(),
