@@ -1,8 +1,9 @@
-import '../../presentation/providers/skills_store.dart';
+import '../../presentation/providers/typed_observation.dart';
 
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:anywork_client/studio_client.dart' show DomainSyncStatus;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../presentation/providers/client_provider.dart';
@@ -26,7 +27,6 @@ class SkillsTab extends ConsumerStatefulWidget {
 
 class _SkillsTabState extends ConsumerState<SkillsTab> {
   String _query = '';
-  bool _visibleCache = false;
   bool _discovering = false;
   String? _discoverError;
   String? _saveError;
@@ -42,31 +42,19 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
     super.dispose();
   }
 
-  /// 变为可见时补一次显式读取；隐藏时停止显示观察（保留筛选/草稿 UI 状态）。
-  void _syncVisibility(bool visible) {
-    if (visible == _visibleCache) return;
-    _visibleCache = visible;
-    if (visible) unawaited(_refreshSkillsState());
-  }
-
   String? _currentProjectId() =>
       ref.read(settingsSkillsViewProvider).workspaceId;
-
-  int _currentCatalogRevision() {
-    return ref.read(settingsSkillsViewProvider).catalogRevision;
-  }
 
   @override
   Widget build(BuildContext context) {
     // 只在 Skills tab 可见时观察当前 project 的 Skills topic；隐藏页不做显示观察。
     final visible = ref.watch(settingsVisibleTabProvider) == widget.tabIndex;
-    _syncVisibility(visible);
     final selection = ref.watch(settingsSkillsViewProvider);
     final workspaceId = selection.workspaceId;
-    if (visible && workspaceId != null) {
-      ref.watch(settingsSkillsDemand(workspaceId));
-    }
-    final catalog = selection.catalog;
+    final observation = visible && workspaceId != null
+        ? ref.watch(observe<SkillsStateSnapshot>(workspaceId))
+        : null;
+    final catalog = observation?.value;
     final settings = selection.settings;
     final summaries = catalog?.summaries ?? const <SkillSummaryView>[];
     final catalogRevision = catalog?.catalogRevision ?? 0;
@@ -78,7 +66,7 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
       _searchTimer?.cancel();
       _searchRequest += 1;
       _searchMatches = null;
-      if (_query.isNotEmpty) _scheduleSearch(_query);
+      if (visible && _query.isNotEmpty) _scheduleSearch(_query);
     }
     final fallbackNames = <String>{
       ...selection.activeSkills,
@@ -114,11 +102,9 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
                   : _discoverSkills,
             ),
           ),
-          if (visible && workspaceId != null)
+          if (observation != null)
             SettingsObservationStatus<SkillsStateSnapshot>(
-              sync: ref.watch(
-                skillsStoreProvider(workspaceId).select((state) => state.sync),
-              ),
+              sync: DomainSyncStatus.fromObservation(observation),
               resourceKey: workspaceId,
             ),
         ],
@@ -258,8 +244,15 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
       if (!mounted || request != _searchRequest || result == null) {
         return;
       }
-      if (result.workspaceId != _currentProjectId() ||
-          result.catalogRevision != _currentCatalogRevision()) {
+      final workspaceId = _currentProjectId();
+      if (workspaceId == null ||
+          workspaceId != result.workspaceId ||
+          ref.read(settingsVisibleTabProvider) != widget.tabIndex ||
+          result.catalogRevision !=
+              ref
+                  .read(observe<SkillsStateSnapshot>(workspaceId))
+                  .value
+                  ?.catalogRevision) {
         return;
       }
       setState(() => _searchMatches = result.matches);
@@ -282,19 +275,6 @@ class _SkillsTabState extends ConsumerState<SkillsTab> {
     } catch (error) {
       if (mounted) {
         setState(() => _saveError = error.toString());
-      }
-    }
-  }
-
-  Future<void> _refreshSkillsState() async {
-    try {
-      await ref
-          .read(anyworkClientProvider)
-          .directoryCommands
-          .refreshSkillsState();
-    } catch (error) {
-      if (mounted) {
-        setState(() => _discoverError = error.toString());
       }
     }
   }

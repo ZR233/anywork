@@ -186,15 +186,6 @@ class _ApplicationRecoveryBannerState
   }
 }
 
-final _persistenceQueueDemand = Provider.autoDispose((ref) {
-  final client = ref.watch(anyworkClientProvider);
-  return useClientResource(
-    ref,
-    client.channels.observePersistenceQueue,
-    owner: 'persistence-queue-diagnostics',
-  );
-});
-
 /// 保存横条读取轻量状态；只有展开的明细才观察完整队列。
 class _PersistenceStatusPanel extends ConsumerStatefulWidget {
   const _PersistenceStatusPanel();
@@ -307,16 +298,17 @@ class _PersistenceStatusPanelState
             if (expanded)
               Consumer(
                 builder: (context, ref, child) {
-                  ref.watch(_persistenceQueueDemand);
-                  final persistence = ref.watch(persistenceStoreProvider);
-                  final queue = persistence.queue;
+                  final observation = ref.watch(
+                    observe<PersistenceQueueStateView>(),
+                  );
+                  final queue = observation.value;
                   return _diagnostics(
                     context,
                     selectedStorage,
                     primaryThreadId: block?.threadId,
                     queue: queue?.queue,
                     updatedAt: queue?.updatedAt,
-                    connection: persistence.queueSync,
+                    connection: DomainSyncStatus.fromObservation(observation),
                   );
                 },
               ),
@@ -328,7 +320,7 @@ class _PersistenceStatusPanelState
 
   /// 折叠在「展开诊断」之后的明细：水位序号、逐 Thread 原始 id、字节数、原始错误。
   ///
-  /// 只消费 canonical persistence queue 事件缓存；没有基线或传输失败时保留已有内容并显示
+  /// 只消费 persistence queue 最新快照；没有基线或传输失败时保留已有内容并显示
   /// 局部状态与显式重试，不编造零值、不清空已渲染的明细。逐 Thread 的动作**不**为主流程
   /// 已经给过动作的那个会话重复按钮。年龄以事件通知时间基线本地推算，不请求接口。
   Widget _diagnostics(

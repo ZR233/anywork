@@ -108,16 +108,25 @@ struct LatestCut<T> {
 impl<T: Clone + Send + 'static> LatestObservation<T> {
     pub async fn next(&self) -> StudioResult<Option<LatestObservationFrame<T>>> {
         self.gate
-            .next_async(
+            .next_async_with_terminal(
                 busy(),
                 |last| (self.read)(last.revision),
                 |last, value| {
                     let Some(value) = value else {
-                        return PullStep::WaitAgain;
+                        return Ok(PullStep::WaitAgain);
                     };
                     let revision = (self.stamp)(&value);
-                    if last.revision == Some(revision) {
-                        return PullStep::WaitAgain;
+                    if let Some(previous) = last.revision {
+                        if revision < previous {
+                            return Err(StudioError::new(
+                                StudioErrorCode::Protocol,
+                                format!("Owner observation revision regressed from {previous} to {revision}"),
+                                false,
+                            ));
+                        }
+                        if revision == previous {
+                            return Ok(PullStep::WaitAgain);
+                        }
                     }
                     last.revision = Some(revision);
                     if let Some(same_material) = self.material {
@@ -126,18 +135,19 @@ impl<T: Clone + Send + 'static> LatestObservation<T> {
                             .as_ref()
                             .is_some_and(|old| same_material(old, &value))
                         {
-                            return PullStep::WaitAgain;
+                            return Ok(PullStep::WaitAgain);
                         }
                         last.material = Some(Box::new(value.clone()));
                     }
-                    PullStep::Deliver(LatestObservationFrame {
+                    Ok(PullStep::Deliver(LatestObservationFrame {
                         stamp: ObservationStamp {
                             owner_epoch: self.owner_epoch.clone(),
                             revision,
                         },
                         value,
-                    })
+                    }))
                 },
+                |_| false,
             )
             .await
     }
@@ -232,6 +242,54 @@ mod tests {
         reader.close().await?;
         assert_eq!(owner.receiver_count(), 0);
         assert!(reader.next().await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_a_regression_without_replacing_the_accepted_cut() -> StudioResult<()> {
+        let owner = Arc::new(watch::Sender::new(10));
+        let open = |epoch| {
+            let owner = owner.clone();
+            LatestObservation::open(
+                owner.subscribe(),
+                epoch,
+                Default::default(),
+                Default::default(),
+                move |last| {
+                    let revision = *owner.borrow();
+                    // Real producers can use the accepted revision to skip materialization.
+                    ready(Ok((last != Some(revision)).then_some(revision)))
+                },
+                |value| *value,
+            )
+        };
+        let reader = open("original");
+        assert_eq!(reader.next().await?.unwrap().stamp.revision, 10);
+
+        owner.send_replace(7);
+        assert_eq!(
+            reader.next().await.unwrap_err().code,
+            StudioErrorCode::Protocol
+        );
+
+        // This is the original revision, not a new cut after the error.
+        owner.send_replace(10);
+        let mut next = Box::pin(reader.next());
+        assert!(futures::poll!(&mut next).is_pending());
+        owner.send_replace(15);
+        assert_eq!(next.await?.unwrap().stamp.revision, 15);
+        reader.close().await?;
+
+        owner.send_replace(0);
+        let replacement = open("replacement");
+        assert_eq!(
+            replacement.next().await?.unwrap().stamp,
+            ObservationStamp {
+                owner_epoch: "replacement".into(),
+                revision: 0,
+            }
+        );
+        replacement.close().await?;
         Ok(())
     }
 

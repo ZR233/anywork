@@ -399,21 +399,10 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
     });
   }
 
-  Future<void> refreshSkillsState() => _lane.run(() async {
-    final workspaceId = _client.selection.state.selectedProjectId;
-    if (workspaceId == null) return;
-    final snapshot = await _api.readSkillsState(workspaceId);
-    if (_client.isClosed) return;
-    _client.skills(workspaceId).apply(snapshot);
-  });
-
   Future<List<String>> discoverSkills() => _lane.run(() async {
     final workspaceId = _client.selection.state.selectedProjectId;
     if (workspaceId == null) return const [];
     final snapshot = await _api.discoverSkills(workspaceId);
-    if (!_client.isClosed) {
-      _client.skills(workspaceId).apply(snapshot);
-    }
     return snapshot.skills;
   });
 
@@ -426,11 +415,11 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
 
   Future<McpCatalogSnapshot> readMcpCatalog([
     McpScope scope = const McpScope.host(),
-  ]) => _applyMcpCatalog(scope, () => _api.readMcpCatalog(scope));
+  ]) => _lane.run(() => _api.readMcpCatalog(scope));
 
   Future<McpCatalogSnapshot> reloadMcpCatalog([
     McpScope scope = const McpScope.host(),
-  ]) => _applyMcpCatalog(scope, () => _api.reloadMcpCatalog(scope));
+  ]) => _lane.run(() => _api.reloadMcpCatalog(scope));
 
   Future<McpDocumentContent> readMcpDocument(McpDocumentRef document) =>
       _lane.run(() => _api.readMcpDocument(document));
@@ -445,9 +434,6 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
       id: id,
       rawToml: rawToml,
     );
-    if (!_client.isClosed) {
-      _client.mcpCatalog(receipt.snapshot.scope).apply(receipt.snapshot);
-    }
     return receipt;
   });
 
@@ -461,9 +447,6 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
       expectedRevision: expectedRevision,
       rawToml: rawToml,
     );
-    if (!_client.isClosed) {
-      _client.mcpCatalog(receipt.snapshot.scope).apply(receipt.snapshot);
-    }
     return receipt;
   });
 
@@ -475,9 +458,6 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
       document: document,
       expectedRevision: expectedRevision,
     );
-    if (!_client.isClosed) {
-      _client.mcpCatalog(receipt.snapshot.scope).apply(receipt.snapshot);
-    }
     return receipt;
   });
 
@@ -489,17 +469,14 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
     () => _api.reconnectThreadMcp(threadId: threadId, serverId: serverId),
   );
 
-  Future<void> refreshLspState() => _applyLsp(_api.readLspState);
-
   Future<ThreadLspStateSnapshot> readThreadLspState(String threadId) =>
-      _applyThreadLsp(threadId, () => _api.readThreadLspState(threadId));
+      _lane.run(() => _api.readThreadLspState(threadId));
 
   Future<ThreadLspStateSnapshot> resetThreadLspServer({
     required String threadId,
     required String bindingId,
     required String serverId,
-  }) => _applyThreadLsp(
-    threadId,
+  }) => _lane.run(
     () => _api.resetThreadLspServer(
       threadId: threadId,
       bindingId: bindingId,
@@ -510,19 +487,19 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
   Future<void> probeLspServer() => _lane.run(() async {
     final workspaceId = _client.selection.state.selectedProjectId;
     if (workspaceId == null) return;
-    await _applyLsp(() => _api.probeLspServer(workspaceId));
+    await _api.probeLspServer(workspaceId);
   });
 
   Future<void> resetLspServer(String serverId) => _lane.run(() async {
     final workspaceId = _client.selection.state.selectedProjectId;
     if (workspaceId == null) return;
-    await _applyLsp(() => _api.resetLspServer(workspaceId, serverId));
+    await _api.resetLspServer(workspaceId, serverId);
   });
 
   Future<void> resetLspWorkspace() => _lane.run(() async {
     final workspaceId = _client.selection.state.selectedProjectId;
     if (workspaceId == null) return;
-    await _applyLsp(() => _api.resetLspWorkspace(workspaceId));
+    await _api.resetLspWorkspace(workspaceId);
   });
 
   Future<void> retryRecovery() => _lane.run(() async {
@@ -564,17 +541,6 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
     return _api.resumeThreadHistory(threadId, faultGeneration);
   });
 
-  Future<McpCatalogSnapshot> _applyMcpCatalog(
-    McpScope scope,
-    Future<McpCatalogSnapshot> Function() command,
-  ) => _lane.run(() async {
-    final snapshot = await command();
-    if (!_client.isClosed) {
-      _client.mcpCatalog(scope).apply(snapshot);
-    }
-    return snapshot;
-  });
-
   Future<ThreadMcpStateSnapshot> _applyThreadMcp(
     String threadId,
     Future<ThreadMcpStateSnapshot> Function() command,
@@ -587,24 +553,6 @@ class DirectoryCommands extends ReadModel<DirectoryCommandState> {
     }
     return snapshot;
   });
-
-  Future<ThreadLspStateSnapshot> _applyThreadLsp(
-    String threadId,
-    Future<ThreadLspStateSnapshot> Function() command,
-  ) => _lane.run(() async {
-    final snapshot = await command();
-    if (!_client.isClosed) {
-      _client.threadLsp(threadId).apply(snapshot);
-    }
-    return snapshot;
-  });
-
-  Future<void> _applyLsp(Future<LspStateSnapshot> Function() command) =>
-      _lane.run(() async {
-        final snapshot = await command();
-        if (_client.isClosed) return;
-        _client.lsp.apply(snapshot);
-      });
 
   bool _ownsNavigation(int intent) =>
       !_client.isClosed && _client.selection.isCurrentNavigation(intent);
