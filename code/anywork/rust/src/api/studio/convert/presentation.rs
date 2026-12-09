@@ -244,10 +244,6 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             reason,
             reason_ref,
             duration_ms,
-            incident_resolved,
-            disconnected_at_ms,
-            disconnect_attempt,
-            reconnected_at_ms,
             occurred_at_ms,
         } => BridgeTimelineItem::ConnectionNotice {
             id,
@@ -267,10 +263,6 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             reason,
             reason_ref: reason_ref.map(resource_content_ref),
             duration_ms,
-            incident_resolved,
-            disconnected_at_ms,
-            disconnect_attempt,
-            reconnected_at_ms,
             occurred_at_ms,
         },
         protocol::TimelineItem::TurnOutcome {

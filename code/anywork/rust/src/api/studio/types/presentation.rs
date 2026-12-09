@@ -177,10 +177,6 @@ pub enum BridgeTimelineItem {
         reason: Option<String>,
         reason_ref: Option<BridgeResourceContentRef>,
         duration_ms: Option<u64>,
-        incident_resolved: bool,
-        disconnected_at_ms: Option<i64>,
-        disconnect_attempt: Option<u32>,
-        reconnected_at_ms: Option<i64>,
         occurred_at_ms: Option<i64>,
     },
     TurnOutcome {

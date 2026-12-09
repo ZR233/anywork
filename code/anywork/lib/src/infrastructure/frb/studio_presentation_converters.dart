@@ -213,10 +213,6 @@ TimelineItem _timelineItemFromFrb(
         row.durationMs,
         'connection duration',
       ),
-      incidentResolved: row.incidentResolved,
-      disconnectedAtMs: _timelineMillisFromFrb(row.disconnectedAtMs),
-      disconnectAttempt: row.disconnectAttempt,
-      reconnectedAtMs: _timelineMillisFromFrb(row.reconnectedAtMs),
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_TurnOutcome row =>

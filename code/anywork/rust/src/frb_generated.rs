@@ -24309,12 +24309,8 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeTimelineItem {
                     crate::api::studio::types::presentation::BridgeResourceContentRef,
                 >>::sse_decode(deserializer);
                 let mut var_durationMs = <Option<u64>>::sse_decode(deserializer);
-                let mut var_incidentResolved = <bool>::sse_decode(deserializer);
-                let mut var_disconnectedAtMs = <Option<i64>>::sse_decode(deserializer);
-                let mut var_disconnectAttempt = <Option<u32>>::sse_decode(deserializer);
-                let mut var_reconnectedAtMs = <Option<i64>>::sse_decode(deserializer);
                 let mut var_occurredAtMs = <Option<i64>>::sse_decode(deserializer);
-                return crate::api::studio::types::presentation::BridgeTimelineItem::ConnectionNotice{id: var_id, seq: var_seq, turn_id: var_turnId, entity_id: var_entityId, scope: var_scope, state: var_state, transport: var_transport, fallback_transport: var_fallbackTransport, target: var_target, code: var_code, attempt: var_attempt, max_attempts: var_maxAttempts, recoverable: var_recoverable, reason_kind: var_reasonKind, reason: var_reason, reason_ref: var_reasonRef, duration_ms: var_durationMs, incident_resolved: var_incidentResolved, disconnected_at_ms: var_disconnectedAtMs, disconnect_attempt: var_disconnectAttempt, reconnected_at_ms: var_reconnectedAtMs, occurred_at_ms: var_occurredAtMs};
+                return crate::api::studio::types::presentation::BridgeTimelineItem::ConnectionNotice{id: var_id, seq: var_seq, turn_id: var_turnId, entity_id: var_entityId, scope: var_scope, state: var_state, transport: var_transport, fallback_transport: var_fallbackTransport, target: var_target, code: var_code, attempt: var_attempt, max_attempts: var_maxAttempts, recoverable: var_recoverable, reason_kind: var_reasonKind, reason: var_reason, reason_ref: var_reasonRef, duration_ms: var_durationMs, occurred_at_ms: var_occurredAtMs};
             }
             6 => {
                 let mut var_id = <String>::sse_decode(deserializer);
@@ -49723,10 +49719,6 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
                 reason,
                 reason_ref,
                 duration_ms,
-                incident_resolved,
-                disconnected_at_ms,
-                disconnect_attempt,
-                reconnected_at_ms,
                 occurred_at_ms,
             } => [
                 5.into_dart(),
@@ -49747,10 +49739,6 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
                 reason.into_into_dart().into_dart(),
                 reason_ref.into_into_dart().into_dart(),
                 duration_ms.into_into_dart().into_dart(),
-                incident_resolved.into_into_dart().into_dart(),
-                disconnected_at_ms.into_into_dart().into_dart(),
-                disconnect_attempt.into_into_dart().into_dart(),
-                reconnected_at_ms.into_into_dart().into_dart(),
                 occurred_at_ms.into_into_dart().into_dart(),
             ]
             .into_dart(),
@@ -64917,10 +64905,6 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 reason,
                 reason_ref,
                 duration_ms,
-                incident_resolved,
-                disconnected_at_ms,
-                disconnect_attempt,
-                reconnected_at_ms,
                 occurred_at_ms,
             } => {
                 <i32>::sse_encode(5, serializer);
@@ -64941,10 +64925,6 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 <Option<String>>::sse_encode(reason, serializer);
                 <Option<crate::api::studio::types::presentation::BridgeResourceContentRef>>::sse_encode(reason_ref, serializer);
                 <Option<u64>>::sse_encode(duration_ms, serializer);
-                <bool>::sse_encode(incident_resolved, serializer);
-                <Option<i64>>::sse_encode(disconnected_at_ms, serializer);
-                <Option<u32>>::sse_encode(disconnect_attempt, serializer);
-                <Option<i64>>::sse_encode(reconnected_at_ms, serializer);
                 <Option<i64>>::sse_encode(occurred_at_ms, serializer);
             }
             crate::api::studio::types::presentation::BridgeTimelineItem::TurnOutcome {

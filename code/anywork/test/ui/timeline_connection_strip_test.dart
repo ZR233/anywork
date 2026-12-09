@@ -1,5 +1,6 @@
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
+import 'package:anywork/src/features/conversation/timeline/state/timeline_connection_pairing.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_feed_projection.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
@@ -242,9 +243,23 @@ void main() {
   );
 
   testWidgets(
-    'projects Rust-paired TimelineConnectionNotice through timelineFeedMessage into TimelineConnectionStrip',
+    'folds adjacent same-incident connection facts into one recovered strip',
     (tester) async {
-      const notice = TimelineConnectionNotice(
+      const disconnected = TimelineConnectionNotice(
+        id: 'msg:41',
+        seq: 41,
+        entityId: 'conn:model:run1:att1:1',
+        scope: 'model',
+        state: 'disconnected',
+        transport: 'ws',
+        attempt: 1,
+        maxAttempts: 5,
+        recoverable: true,
+        reasonKind: 'connectionLimitReached',
+        reason: 'Responses websocket connection limit reached',
+        occurredAtMs: 1_700_000_000_000,
+      );
+      const reconnected = TimelineConnectionNotice(
         id: 'msg:42',
         seq: 42,
         entityId: 'conn:model:run1:att1:1',
@@ -255,16 +270,15 @@ void main() {
         attempt: 2,
         maxAttempts: 5,
         recoverable: true,
-        reasonKind: 'connectionLimitReached',
-        reason: 'Responses websocket connection limit reached',
         durationMs: 2400,
-        incidentResolved: true,
-        disconnectedAtMs: 1_700_000_000_000,
-        disconnectAttempt: 1,
-        reconnectedAtMs: 1_700_000_002_400,
         occurredAtMs: 1_700_000_002_400,
       );
-      final presentation = chatItemPresentationOf(timelineFeedMessage(notice))!;
+      final incident = pairTimelineConnection(disconnected, reconnected);
+      expect(incident, isNotNull);
+      final message = timelineFeedMessage(disconnected, incident: incident);
+      expect(message.id, 'msg:41');
+      expect(timelineConnectionIncidentOf(message), incident);
+      final presentation = chatItemPresentationOf(message)!;
       await tester.pumpWidget(_host(ChatItemView(item: presentation)));
 
       expect(find.text('模型连接已中断并恢复'), findsOneWidget);
@@ -274,12 +288,65 @@ void main() {
       expect(find.text('2.4 秒'), findsOneWidget);
 
       await tester.tap(
-        find.byKey(const ValueKey('connection-strip-toggle-msg:42')),
+        find.byKey(const ValueKey('connection-strip-toggle-msg:41')),
       );
       await tester.pump();
       expect(find.text('过程记录'), findsOneWidget);
       expect(find.text('模型连接已断开'), findsOneWidget);
       expect(find.text('模型连接已恢复'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'keeps unpaired and mismatched connection facts on their own rows',
+    (tester) async {
+      const disconnected = TimelineConnectionNotice(
+        id: 'msg:41',
+        seq: 41,
+        entityId: 'conn:ssh:obs:1',
+        scope: 'ssh',
+        state: 'disconnected',
+        transport: 'ssh',
+        attempt: 1,
+        maxAttempts: 5,
+        recoverable: true,
+        reasonKind: 'sshDisconnected',
+        occurredAtMs: 1_700_000_000_000,
+      );
+      const otherEntity = TimelineConnectionNotice(
+        id: 'msg:42',
+        seq: 42,
+        entityId: 'conn:ssh:obs:2',
+        scope: 'ssh',
+        state: 'reconnected',
+        transport: 'ssh',
+        attempt: 1,
+        maxAttempts: 5,
+        recoverable: true,
+        occurredAtMs: 1_700_000_002_400,
+      );
+      expect(pairTimelineConnection(disconnected, otherEntity), isNull);
+      expect(pairTimelineConnection(otherEntity, disconnected), isNull);
+      expect(
+        timelineConnectionIncidentOf(timelineFeedMessage(disconnected)),
+        isNull,
+      );
+      await tester.pumpWidget(
+        _host(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final notice in [disconnected, otherEntity])
+                ChatItemView(
+                  item: chatItemPresentationOf(timelineFeedMessage(notice))!,
+                ),
+            ],
+          ),
+        ),
+      );
+      expect(find.text('SSH 连接已断开'), findsOneWidget);
+      expect(find.text('SSH 连接已恢复'), findsOneWidget);
+      expect(find.text('过程记录'), findsNothing);
     },
   );
 }

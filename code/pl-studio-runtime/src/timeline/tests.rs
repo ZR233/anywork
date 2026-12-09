@@ -3494,9 +3494,9 @@ async fn work_member_pages_scale_without_a_group_cache() -> Result<()> {
 }
 
 #[tokio::test]
-async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_live() -> Result<()> {
+async fn timeline_delivers_connection_boundaries_as_separate_ordered_facts() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let path = temp.path().join("connection-pairing.sqlite");
+    let path = temp.path().join("connection-facts.sqlite");
     let store = HistoryStore::open(&path, "thread", HistoryLimits::default()).await?;
 
     let make_conn = |event_id: &str,
@@ -3515,13 +3515,13 @@ async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_li
         Ok(ev)
     };
 
-    // Incident 1: adjacent same entity_id disconnect -> reconnect (cold-load paired).
+    // Incident 1: adjacent same entity_id disconnect -> reconnect.
     let d1 = make_conn(
         "conn-d1",
         "conn:model:run1:att1:1",
         HistoryEventKind::ConnectionDisconnected,
         1_000,
-        serde_json::json!({
+        json!({
             "state": "disconnected",
             "scope": "model",
             "transport": "ws",
@@ -3537,7 +3537,7 @@ async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_li
         "conn:model:run1:att1:1",
         HistoryEventKind::ConnectionReconnected,
         3_200,
-        serde_json::json!({
+        json!({
             "state": "reconnected",
             "scope": "model",
             "transport": "ws",
@@ -3548,13 +3548,13 @@ async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_li
             "durationMs": 2_200
         }),
     )?;
-    // Incident 2: unclosed disconnect left open at end of cold load, closed live afterwards.
+    // Incident 2: an open disconnect at the end of the cold page.
     let d2 = make_conn(
         "conn-d2",
         "conn:ssh:obs:1",
         HistoryEventKind::ConnectionDisconnected,
         5_000,
-        serde_json::json!({
+        json!({
             "state": "disconnected",
             "scope": "ssh",
             "transport": "ssh",
@@ -3563,7 +3563,7 @@ async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_li
             "reasonKind": "sshDisconnected"
         }),
     )?;
-    store.accept_batch(&[d1, r1, d2]).await?;
+    let seqs = store.accept_batch(&[d1, r1, d2]).await?;
 
     let reader = store.reader();
     let mut layer = super::TimelineDataLayer::new();
@@ -3571,34 +3571,59 @@ async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_li
     let TimelinePatch::Reset { items, .. } = initial else {
         panic!("expected Reset patch");
     };
-    assert_eq!(items.len(), 2, "paired incident 1 + open disconnect 2");
+    assert_eq!(
+        items.len(),
+        3,
+        "both boundaries of incident 1 stay separate"
+    );
+    assert_eq!(
+        items.iter().map(TimelineItem::seq).collect::<Vec<_>>(),
+        seqs,
+        "boundaries keep their committed order"
+    );
+    assert_eq!(
+        items.iter().map(TimelineItem::id).collect::<Vec<_>>(),
+        seqs.iter()
+            .map(|seq| format!("msg:{seq}"))
+            .collect::<Vec<_>>(),
+        "every boundary keeps its own stable message id"
+    );
     assert!(matches!(
         &items[0],
         TimelineItem::ConnectionNotice {
-            incident_resolved: true,
+            entity_id: Some(eid),
             state,
-            fallback_transport: Some(fb),
-            attempt: 2,
-            disconnect_attempt: Some(1),
+            attempt: 1,
             reason_kind: Some(rk),
             reason: Some(reason),
-            duration_ms: Some(2_200),
-            disconnected_at_ms: Some(1_000),
-            reconnected_at_ms: Some(3_200),
+            duration_ms: None,
+            occurred_at_ms: Some(1_000),
             ..
-        } if state == "reconnected"
-            && fb == "http"
+        } if eid == "conn:model:run1:att1:1"
+            && state == "disconnected"
             && rk == "connectionLimitReached"
             && reason == "limit reached"
     ));
+    assert!(matches!(
+        &items[1],
+        TimelineItem::ConnectionNotice {
+            entity_id: Some(eid),
+            state,
+            fallback_transport: Some(fb),
+            attempt: 2,
+            duration_ms: Some(2_200),
+            occurred_at_ms: Some(3_200),
+            ..
+        } if eid == "conn:model:run1:att1:1" && state == "reconnected" && fb == "http"
+    ));
 
-    // Live adjacent matching reconnect emits TimelinePatch::Update on the open disconnect row.
+    // A live adjacent matching reconnect stays its own appended fact.
     let mut r2 = make_conn(
         "conn-r2",
         "conn:ssh:obs:1",
         HistoryEventKind::ConnectionReconnected,
         6_500,
-        serde_json::json!({
+        json!({
             "state": "reconnected",
             "scope": "ssh",
             "transport": "ssh",
@@ -3606,35 +3631,36 @@ async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_li
             "durationMs": 1_500
         }),
     )?;
-    let r2_seq = store.accept_batch(&[r2.clone()]).await?[0];
-    r2.seq = r2_seq;
+    r2.seq = store.accept_batch(&[r2.clone()]).await?[0];
     let out = layer.on_history_record(&r2.to_record(), None, None);
     assert_eq!(out.len(), 1);
+    let expected_id = format!("msg:{}", r2.seq);
     assert!(matches!(
         &out[0],
-        super::models::ConversationEvent::Timeline(TimelinePatch::Update {
-            item: TimelineItem::ConnectionNotice {
-                id,
-                incident_resolved: true,
-                state,
-                target: Some(target),
-                reason_kind: Some(rk),
-                duration_ms: Some(1_500),
-                ..
-            }
-        }) if id == items[1].id()
-            && state == "reconnected"
-            && target == "dev-box"
-            && rk == "sshDisconnected"
+        ConversationEvent::Timeline(TimelinePatch::Append { items })
+            if matches!(
+                items.as_slice(),
+                [TimelineItem::ConnectionNotice {
+                    id,
+                    entity_id: Some(eid),
+                    state,
+                    target: Some(target),
+                    duration_ms: Some(1_500),
+                    ..
+                }] if id == &expected_id
+                    && eid == "conn:ssh:obs:1"
+                    && state == "reconnected"
+                    && target == "dev-box"
+            )
     ));
 
-    // Different entity_id does not pair even if adjacent.
+    // A different entity_id stays separate even when adjacent.
     let mut d3 = make_conn(
         "conn-d3",
         "conn:model:run1:att2:1",
         HistoryEventKind::ConnectionDisconnected,
         7_000,
-        serde_json::json!({
+        json!({
             "state": "disconnected",
             "scope": "model",
             "transport": "ws",
@@ -3646,7 +3672,7 @@ async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_li
         "conn:model:run1:att2:2",
         HistoryEventKind::ConnectionReconnected,
         8_000,
-        serde_json::json!({
+        json!({
             "state": "reconnected",
             "scope": "model",
             "transport": "ws"
@@ -3659,15 +3685,19 @@ async fn timeline_pairs_adjacent_same_entity_connection_incidents_and_updates_li
     let ev_r3 = layer.on_history_record(&r3_other.to_record(), None, None);
     assert!(matches!(
         ev_d3.as_slice(),
-        [super::models::ConversationEvent::Timeline(
-            TimelinePatch::Append { .. }
-        )]
+        [ConversationEvent::Timeline(TimelinePatch::Append { items })]
+            if matches!(
+                items.as_slice(),
+                [TimelineItem::ConnectionNotice { state, .. }] if state == "disconnected"
+            )
     ));
     assert!(matches!(
         ev_r3.as_slice(),
-        [super::models::ConversationEvent::Timeline(
-            TimelinePatch::Append { .. }
-        )]
+        [ConversationEvent::Timeline(TimelinePatch::Append { items })]
+            if matches!(
+                items.as_slice(),
+                [TimelineItem::ConnectionNotice { state, .. }] if state == "reconnected"
+            )
     ));
 
     reader.close().await;

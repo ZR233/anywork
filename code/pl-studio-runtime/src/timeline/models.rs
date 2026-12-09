@@ -217,14 +217,6 @@ pub enum TimelineItem {
         reason_ref: Option<ResourceReference>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
-        #[serde(default)]
-        incident_resolved: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        disconnected_at_ms: Option<i64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        disconnect_attempt: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reconnected_at_ms: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },

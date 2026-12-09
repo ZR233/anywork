@@ -444,10 +444,6 @@ final class TimelineConnectionNotice extends TimelineItem {
     this.reason,
     this.reasonRef,
     this.durationMs,
-    this.incidentResolved = false,
-    this.disconnectedAtMs,
-    this.disconnectAttempt,
-    this.reconnectedAtMs,
     this.occurredAtMs,
   });
   final int seq;
@@ -466,10 +462,6 @@ final class TimelineConnectionNotice extends TimelineItem {
   final String? reason;
   final ResourceContentRef? reasonRef;
   final int? durationMs;
-  final bool incidentResolved;
-  final int? disconnectedAtMs;
-  final int? disconnectAttempt;
-  final int? reconnectedAtMs;
   final int? occurredAtMs;
   @override
   bool operator ==(Object other) =>
@@ -492,10 +484,6 @@ final class TimelineConnectionNotice extends TimelineItem {
           reason == other.reason &&
           reasonRef == other.reasonRef &&
           durationMs == other.durationMs &&
-          incidentResolved == other.incidentResolved &&
-          disconnectedAtMs == other.disconnectedAtMs &&
-          disconnectAttempt == other.disconnectAttempt &&
-          reconnectedAtMs == other.reconnectedAtMs &&
           occurredAtMs == other.occurredAtMs;
   @override
   int get hashCode => Object.hashAll([
@@ -517,10 +505,6 @@ final class TimelineConnectionNotice extends TimelineItem {
     reason,
     reasonRef,
     durationMs,
-    incidentResolved,
-    disconnectedAtMs,
-    disconnectAttempt,
-    reconnectedAtMs,
     occurredAtMs,
   ]);
 }

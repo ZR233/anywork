@@ -534,10 +534,6 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
     String? reason,
     BridgeResourceContentRef? reasonRef,
     BigInt? durationMs,
-    required bool incidentResolved,
-    PlatformInt64? disconnectedAtMs,
-    int? disconnectAttempt,
-    PlatformInt64? reconnectedAtMs,
     PlatformInt64? occurredAtMs,
   }) = BridgeTimelineItem_ConnectionNotice;
   const factory BridgeTimelineItem.turnOutcome({

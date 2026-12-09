@@ -35,7 +35,6 @@ pub struct TimelineDataLayer {
     cut: Option<HistoryCut>,
     cut_seq: u64,
     last_boundary_seq: Option<u64>,
-    last_emitted_connection: Option<TimelineItem>,
     pending_work: WorkGroupSummary,
     revision: u64,
 }
@@ -53,7 +52,6 @@ impl TimelineDataLayer {
             cut: None,
             cut_seq: 0,
             last_boundary_seq: None,
-            last_emitted_connection: None,
             pending_work: WorkGroupSummary::default(),
             revision: 0,
         }
@@ -87,7 +85,6 @@ impl TimelineDataLayer {
         self.cut = Some(page.cut.clone());
         self.cut_seq = through;
         self.last_boundary_seq = last_boundary;
-        self.last_emitted_connection = items.last().and_then(trackable_disconnect);
         self.pending_work = trailing_work;
         self.revision += 1;
 
@@ -187,21 +184,9 @@ impl TimelineDataLayer {
             HistoryTimelineRole::Boundary => {
                 let mut appended = Vec::new();
                 if let Some(group) = self.seal_pending(record.seq) {
-                    self.last_emitted_connection = None;
                     appended.push(group);
                 }
                 let item = decode_boundary_item(record);
-                if appended.is_empty()
-                    && let Some(mut prev) = self.last_emitted_connection.take()
-                    && super::decoder::try_pair_connection_notice(&mut prev, &item)
-                {
-                    self.last_boundary_seq = Some(record.seq);
-                    out.push(ConversationEvent::Timeline(TimelinePatch::Update {
-                        item: prev,
-                    }));
-                    return out;
-                }
-                self.last_emitted_connection = trackable_disconnect(&item);
                 let item_id = item.id().to_owned();
                 appended.push(item);
                 self.last_boundary_seq = Some(record.seq);
@@ -255,15 +240,7 @@ async fn materialize_page_items(
     }
 
     for (idx, entry) in entries.iter().enumerate() {
-        let item = decode_boundary_item(&entry.event);
-        if items
-            .last_mut()
-            .is_some_and(|prev| super::decoder::try_pair_connection_notice(prev, &item))
-        {
-            // Paired adjacent incident collapses into the existing disconnect row.
-        } else {
-            items.push(item);
-        }
+        items.push(decode_boundary_item(&entry.event));
         if entry.has_folded_after {
             let after = Some(entry.event.seq);
             let before = entries
@@ -287,18 +264,6 @@ async fn materialize_page_items(
         entries.last().map(|entry| entry.event.seq),
         trailing_work,
     ))
-}
-
-fn trackable_disconnect(item: &TimelineItem) -> Option<TimelineItem> {
-    match item {
-        TimelineItem::ConnectionNotice {
-            state,
-            entity_id: Some(eid),
-            incident_resolved: false,
-            ..
-        } if state == "disconnected" && !eid.is_empty() => Some(item.clone()),
-        _ => None,
-    }
 }
 
 pub(crate) fn resource_read_error(_: impl std::fmt::Display) -> StudioError {

@@ -23047,11 +23047,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             raw[16],
           ),
           durationMs: dco_decode_opt_box_autoadd_u_64(raw[17]),
-          incidentResolved: dco_decode_bool(raw[18]),
-          disconnectedAtMs: dco_decode_opt_box_autoadd_i_64(raw[19]),
-          disconnectAttempt: dco_decode_opt_box_autoadd_u_32(raw[20]),
-          reconnectedAtMs: dco_decode_opt_box_autoadd_i_64(raw[21]),
-          occurredAtMs: dco_decode_opt_box_autoadd_i_64(raw[22]),
+          occurredAtMs: dco_decode_opt_box_autoadd_i_64(raw[18]),
         );
       case 6:
         return BridgeTimelineItem_TurnOutcome(
@@ -43885,14 +43881,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
               deserializer,
             );
         var var_durationMs = sse_decode_opt_box_autoadd_u_64(deserializer);
-        var var_incidentResolved = sse_decode_bool(deserializer);
-        var var_disconnectedAtMs = sse_decode_opt_box_autoadd_i_64(
-          deserializer,
-        );
-        var var_disconnectAttempt = sse_decode_opt_box_autoadd_u_32(
-          deserializer,
-        );
-        var var_reconnectedAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
         var var_occurredAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
         return BridgeTimelineItem_ConnectionNotice(
           id: var_id,
@@ -43912,10 +43900,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           reason: var_reason,
           reasonRef: var_reasonRef,
           durationMs: var_durationMs,
-          incidentResolved: var_incidentResolved,
-          disconnectedAtMs: var_disconnectedAtMs,
-          disconnectAttempt: var_disconnectAttempt,
-          reconnectedAtMs: var_reconnectedAtMs,
           occurredAtMs: var_occurredAtMs,
         );
       case 6:
@@ -64214,10 +64198,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         reason: final reason,
         reasonRef: final reasonRef,
         durationMs: final durationMs,
-        incidentResolved: final incidentResolved,
-        disconnectedAtMs: final disconnectedAtMs,
-        disconnectAttempt: final disconnectAttempt,
-        reconnectedAtMs: final reconnectedAtMs,
         occurredAtMs: final occurredAtMs,
       ):
         sse_encode_i_32(5, serializer);
@@ -64241,10 +64221,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           serializer,
         );
         sse_encode_opt_box_autoadd_u_64(durationMs, serializer);
-        sse_encode_bool(incidentResolved, serializer);
-        sse_encode_opt_box_autoadd_i_64(disconnectedAtMs, serializer);
-        sse_encode_opt_box_autoadd_u_32(disconnectAttempt, serializer);
-        sse_encode_opt_box_autoadd_i_64(reconnectedAtMs, serializer);
         sse_encode_opt_box_autoadd_i_64(occurredAtMs, serializer);
       case BridgeTimelineItem_TurnOutcome(
         id: final id,
