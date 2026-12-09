@@ -14,7 +14,7 @@ use tokio::sync::watch;
 
 use crate::AcpBusinessFailure;
 
-pub(super) type ContinuationFuture<T> =
+pub(crate) type ContinuationFuture<T> =
     Pin<Box<dyn Future<Output = Result<T, AcpBusinessFailure>> + Send>>;
 
 /// The shared Owner's synchronous view of an ACP observation condition.
@@ -88,6 +88,14 @@ pub(crate) enum ParkRegistrationKind {
     Existing,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParkRegistrationReceipt {
+    pub(crate) kind: ParkRegistrationKind,
+    /// The owner-selected identity.  The caller's requested parkId is not
+    /// authoritative when an equivalent park is already registered.
+    pub(crate) park_id: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // Kept for the stale-origin adapter result.
 pub(crate) enum ParkRevokeReason {
@@ -142,21 +150,12 @@ impl ContinuationOwner {
         self.changed.subscribe()
     }
 
-    pub(crate) fn readiness_changes(&self) -> Option<watch::Receiver<u64>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .park
-            .as_ref()
-            .map(|park| park.registration.readiness.changes())
-    }
-
     pub(crate) fn register(
         &self,
         registration: ParkRegistration,
         expected_generation: &str,
         expected_instance: u64,
-    ) -> Result<ParkRegistrationKind> {
+    ) -> Result<ParkRegistrationReceipt> {
         validate_registration(&registration, expected_generation, expected_instance)?;
         let mut inner = self
             .inner
@@ -164,17 +163,35 @@ impl ContinuationOwner {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = &inner.park {
             if equivalent(&existing.registration, &registration) {
-                return Ok(ParkRegistrationKind::Existing);
+                return Ok(ParkRegistrationReceipt {
+                    kind: ParkRegistrationKind::Existing,
+                    park_id: existing.registration.park_id.clone(),
+                });
             }
-            bail!("an ACP park is already registered for this instance");
+            if existing.registration.origin == registration.origin {
+                bail!("an ACP park cannot be re-registered for the same origin");
+            }
         }
+        // A terminal park is only a receipt for the old origin.  It must not
+        // block an explicit park for a newer origin.  Replacing a live record
+        // also invalidates any in-flight callback through its identity check.
         inner.park = Some(ParkRecord {
             registration: Arc::new(registration),
             state: ParkState::Registered,
             last_error: None,
         });
         bump(&mut inner, &self.changed);
-        Ok(ParkRegistrationKind::Registered)
+        let park_id = inner
+            .park
+            .as_ref()
+            .expect("park installed")
+            .registration
+            .park_id
+            .clone();
+        Ok(ParkRegistrationReceipt {
+            kind: ParkRegistrationKind::Registered,
+            park_id,
+        })
     }
 
     pub(crate) fn revoke(&self, _reason: ParkRevokeReason) {
@@ -221,7 +238,12 @@ impl ContinuationOwner {
             }
             return;
         };
-        let next = if completed.local_stop.is_some() || completed.result.is_err() {
+        let next = if completed.local_stop.is_some()
+            || !completed
+                .result
+                .as_ref()
+                .is_ok_and(|response| response.stop_reason == schema::StopReason::EndTurn)
+        {
             ParkState::Revoked
         } else {
             ParkState::Armed
@@ -245,22 +267,26 @@ impl ContinuationOwner {
             park.state = ParkState::Claimed;
             park.registration.clone()
         };
-        bump(&mut inner, &self.changed);
         Some(registration)
     }
 
-    pub(crate) fn restore_busy(&self, park_id: &str) {
-        self.set_state(park_id, ParkState::Armed, None);
+    pub(crate) fn restore_busy(&self, registration: &ParkRegistration) {
+        self.set_state(registration, ParkState::Armed, None);
     }
 
-    pub(crate) fn finish(&self, park_id: &str, submission: ParkSubmission, error: Option<String>) {
+    pub(crate) fn finish(
+        &self,
+        registration: &ParkRegistration,
+        submission: ParkSubmission,
+        error: Option<String>,
+    ) {
         let state = match submission {
             ParkSubmission::Accepted => ParkState::Done,
             ParkSubmission::Busy => ParkState::Armed,
             ParkSubmission::Unknown => ParkState::Submitted,
             ParkSubmission::Stale => ParkState::Revoked,
         };
-        self.set_state(park_id, state, error);
+        self.set_state(registration, state, error);
     }
 
     pub(crate) fn state(&self) -> Option<(String, ParkState)> {
@@ -272,7 +298,7 @@ impl ContinuationOwner {
             .map(|park| (park.registration.park_id.clone(), park.state))
     }
 
-    fn set_state(&self, park_id: &str, state: ParkState, error: Option<String>) {
+    fn set_state(&self, registration: &ParkRegistration, state: ParkState, error: Option<String>) {
         let mut inner = self
             .inner
             .lock()
@@ -280,12 +306,24 @@ impl ContinuationOwner {
         let Some(park) = &mut inner.park else {
             return;
         };
-        if park.registration.park_id != park_id {
+        if !equivalent(&park.registration, registration) {
+            return;
+        }
+        if park.state != ParkState::Claimed {
             return;
         }
         park.state = state;
         park.last_error = error;
-        bump(&mut inner, &self.changed);
+    }
+
+    pub(crate) fn is_claimed(&self, registration: &ParkRegistration) -> bool {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.park.as_ref().is_some_and(|park| {
+            park.state == ParkState::Claimed && equivalent(&park.registration, registration)
+        })
     }
 }
 
@@ -321,8 +359,7 @@ fn validate_registration(
 }
 
 fn equivalent(left: &ParkRegistration, right: &ParkRegistration) -> bool {
-    left.park_id == right.park_id
-        && left.condition == right.condition
+    left.condition == right.condition
         && left.targets == right.targets
         && left.origin == right.origin
         && left.generation == right.generation
@@ -411,12 +448,11 @@ mod tests {
             instance: 7,
             sequence: 3,
         };
-        assert_eq!(
-            owner
-                .register(registration(origin), "generation-1", 7)
-                .unwrap(),
-            ParkRegistrationKind::Registered
-        );
+        let registration = registration(origin);
+        let receipt = owner
+            .register(registration.clone(), "generation-1", 7)
+            .unwrap();
+        assert_eq!(receipt.kind, ParkRegistrationKind::Registered);
         let mut changes = owner.changes();
         owner.reconcile(&snapshot(origin, true));
         assert!(changes.has_changed().unwrap());
@@ -424,10 +460,16 @@ mod tests {
         owner.reconcile(&snapshot(origin, true));
         assert!(!changes.has_changed().unwrap());
         assert!(owner.candidate().is_some());
-        owner.finish("park-1", ParkSubmission::Busy, None);
+        assert!(!changes.has_changed().unwrap());
+        owner.finish(&registration, ParkSubmission::Busy, None);
         assert_eq!(owner.state().unwrap().1, ParkState::Armed);
+        assert!(!changes.has_changed().unwrap());
         assert!(owner.candidate().is_some());
-        owner.finish("park-1", ParkSubmission::Unknown, Some("uncertain".into()));
+        owner.finish(
+            &registration,
+            ParkSubmission::Unknown,
+            Some("uncertain".into()),
+        );
         assert_eq!(owner.state().unwrap().1, ParkState::Submitted);
         assert!(owner.candidate().is_none());
     }
@@ -439,8 +481,9 @@ mod tests {
             instance: 7,
             sequence: 3,
         };
+        let registration = registration(origin);
         owner
-            .register(registration(origin), "generation-1", 7)
+            .register(registration.clone(), "generation-1", 7)
             .unwrap();
         owner.reconcile(&snapshot(origin, false));
         assert_eq!(owner.state().unwrap().1, ParkState::Revoked);
@@ -448,7 +491,7 @@ mod tests {
 
         let owner = ContinuationOwner::default();
         owner
-            .register(registration(origin), "generation-1", 7)
+            .register(registration.clone(), "generation-1", 7)
             .unwrap();
         let mut newer = snapshot(origin, true);
         newer.last_completed = None;
@@ -461,6 +504,35 @@ mod tests {
     }
 
     #[test]
+    fn only_end_turn_arms_and_revocation_wins_over_late_submission() {
+        let origin = RunId {
+            instance: 7,
+            sequence: 3,
+        };
+        let registration = registration(origin);
+        let owner = ContinuationOwner::default();
+        owner
+            .register(registration.clone(), "generation-1", 7)
+            .unwrap();
+        let mut refusal = snapshot(origin, true);
+        refusal.last_completed.as_mut().unwrap().result =
+            Ok(schema::PromptResponse::new(schema::StopReason::Refusal));
+        owner.reconcile(&refusal);
+        assert_eq!(owner.state().unwrap().1, ParkState::Revoked);
+        assert!(owner.candidate().is_none());
+
+        let owner = ContinuationOwner::default();
+        owner
+            .register(registration.clone(), "generation-1", 7)
+            .unwrap();
+        owner.reconcile(&snapshot(origin, true));
+        assert!(owner.candidate().is_some());
+        owner.revoke(ParkRevokeReason::Stop);
+        owner.finish(&registration, ParkSubmission::Accepted, None);
+        assert_eq!(owner.state().unwrap().1, ParkState::Revoked);
+    }
+
+    #[test]
     fn equivalent_registration_is_idempotent_but_different_condition_is_rejected() {
         let owner = ContinuationOwner::default();
         let origin = RunId {
@@ -468,16 +540,27 @@ mod tests {
             sequence: 3,
         };
         let first = registration(origin);
-        assert_eq!(
-            owner.register(first.clone(), "generation-1", 7).unwrap(),
-            ParkRegistrationKind::Registered
-        );
-        assert_eq!(
-            owner.register(first, "generation-1", 7).unwrap(),
-            ParkRegistrationKind::Existing
-        );
+        let receipt = owner.register(first.clone(), "generation-1", 7).unwrap();
+        assert_eq!(receipt.kind, ParkRegistrationKind::Registered);
+        let mut equivalent_request = first.clone();
+        equivalent_request.park_id = "new-request-id".into();
+        let receipt = owner
+            .register(equivalent_request, "generation-1", 7)
+            .unwrap();
+        assert_eq!(receipt.kind, ParkRegistrationKind::Existing);
+        assert_eq!(receipt.park_id, "park-1");
         let mut different = registration(origin);
         different.condition = "any".into();
         assert!(owner.register(different, "generation-1", 7).is_err());
+        owner.finish(&first, ParkSubmission::Unknown, Some("uncertain".into()));
+        let new_origin = RunId {
+            instance: 7,
+            sequence: 4,
+        };
+        let mut next = registration(new_origin);
+        next.park_id = "new-origin-id".into();
+        let receipt = owner.register(next, "generation-1", 7).unwrap();
+        assert_eq!(receipt.kind, ParkRegistrationKind::Registered);
+        assert_eq!(receipt.park_id, "new-origin-id");
     }
 }

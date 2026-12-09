@@ -33,8 +33,8 @@ use crate::{
     AcpHostMcpSummary, AcpLatestTurnHostState, AcpSessionReference, studio::records::AcpPeerTitle,
 };
 use close::{CloseMachine, CloseStatus};
-pub(in crate::studio::runtime) use continuation::{
-    ParkRegistration, ParkRegistrationKind, ParkRevokeReason, ParkState,
+pub(crate) use continuation::{
+    ParkRegistration, ParkRegistrationReceipt, ParkRevokeReason, ParkState,
 };
 pub(in crate::studio::runtime) use permission_decisions::PermissionDecision;
 use permission_decisions::{PermissionDecisions, TerminalPermission};
@@ -246,6 +246,10 @@ pub(crate) struct AcpResources {
     /// It is deliberately not persisted and is driven by the interaction
     /// wakeup worker below.
     pub(super) continuation: continuation::ContinuationOwner,
+    /// Serializes ACP prompt admission with park claims and user
+    /// prompt/replacement/Stop invalidation.  It is held only for the SDK
+    /// admission call, never while waiting for readiness or delivery.
+    pub(super) prompt_admission: Mutex<()>,
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) retirement_pause: crate::studio::io_pause::IoPause,
     #[cfg(all(test, target_os = "linux"))]
@@ -325,6 +329,7 @@ impl AcpResources {
             composer_publication: Mutex::new(()),
             composer_receipts: Default::default(),
             continuation: Default::default(),
+            prompt_admission: Mutex::new(()),
             #[cfg(all(test, target_os = "linux"))]
             retirement_pause: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
@@ -404,7 +409,8 @@ impl AcpResources {
     pub(in crate::studio::runtime) async fn register_park(
         &self,
         registration: ParkRegistration,
-    ) -> Result<ParkRegistrationKind> {
+    ) -> Result<ParkRegistrationReceipt> {
+        let _admission = self.prompt_admission.lock().await;
         self.ensure_input_ready()
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         let snapshot = self.session()?.snapshot().await?;
@@ -423,10 +429,6 @@ impl AcpResources {
     #[allow(dead_code)]
     pub(in crate::studio::runtime) fn park_state(&self) -> Option<(String, ParkState)> {
         self.continuation.state()
-    }
-
-    pub(super) fn park_readiness_changes(&self) -> Option<watch::Receiver<u64>> {
-        self.continuation.readiness_changes()
     }
 
     pub(super) fn continuation_changes(&self) -> watch::Receiver<u64> {
@@ -845,6 +847,8 @@ impl AcpResources {
         run: pl_acp::session::RunId,
     ) -> Result<(), pl_acp::session::Error> {
         use pl_acp::session::Error;
+        let _admission = self.prompt_admission.lock().await;
+        self.continuation.revoke(ParkRevokeReason::Stop);
         self.session()
             .map_err(|_| Error::NotReady)?
             .interrupt_with_cleanup(
@@ -879,8 +883,8 @@ impl AcpResources {
     }
 
     fn cancel_admission(&self) {
-        self.continuation.revoke(ParkRevokeReason::Close);
         self.cancellation.cancel();
+        self.continuation.revoke(ParkRevokeReason::Close);
         self.permission_decisions.clear();
         if let Some(owner) = self.program_owner.get() {
             owner.request_shutdown();
