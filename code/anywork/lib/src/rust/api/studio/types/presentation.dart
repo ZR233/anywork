@@ -588,8 +588,6 @@ sealed class BridgeTimelinePatch with _$BridgeTimelinePatch {
   const factory BridgeTimelinePatch.append({
     required List<BridgeTimelineItem> items,
   }) = BridgeTimelinePatch_Append;
-  const factory BridgeTimelinePatch.update({required BridgeTimelineItem item}) =
-      BridgeTimelinePatch_Update;
   const factory BridgeTimelinePatch.remove({required String itemId}) =
       BridgeTimelinePatch_Remove;
 }

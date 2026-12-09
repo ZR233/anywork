@@ -9706,15 +9706,6 @@ impl SseDecode for Box<crate::api::studio::types::response::BridgeSettingsConfig
     }
 }
 
-impl SseDecode for Box<crate::api::studio::types::presentation::BridgeTimelineItem> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        return Box::new(
-            <crate::api::studio::types::presentation::BridgeTimelineItem>::sse_decode(deserializer),
-        );
-    }
-}
-
 impl SseDecode for Box<crate::api::studio::types::presentation::BridgeToolExecutionMetadata> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -24412,15 +24403,6 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeTimelinePatch 
                 };
             }
             3 => {
-                let mut var_item =
-                    <Box<crate::api::studio::types::presentation::BridgeTimelineItem>>::sse_decode(
-                        deserializer,
-                    );
-                return crate::api::studio::types::presentation::BridgeTimelinePatch::Update {
-                    item: var_item,
-                };
-            }
-            4 => {
                 let mut var_itemId = <String>::sse_decode(deserializer);
                 return crate::api::studio::types::presentation::BridgeTimelinePatch::Remove {
                     item_id: var_itemId,
@@ -49859,11 +49841,8 @@ impl flutter_rust_bridge::IntoDart
             crate::api::studio::types::presentation::BridgeTimelinePatch::Append { items } => {
                 [2.into_dart(), items.into_into_dart().into_dart()].into_dart()
             }
-            crate::api::studio::types::presentation::BridgeTimelinePatch::Update { item } => {
-                [3.into_dart(), item.into_into_dart().into_dart()].into_dart()
-            }
             crate::api::studio::types::presentation::BridgeTimelinePatch::Remove { item_id } => {
-                [4.into_dart(), item_id.into_into_dart().into_dart()].into_dart()
+                [3.into_dart(), item_id.into_into_dart().into_dart()].into_dart()
             }
             _ => {
                 unimplemented!("");
@@ -53663,15 +53642,6 @@ impl SseEncode for Box<crate::api::studio::types::response::BridgeSettingsConfig
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <crate::api::studio::types::response::BridgeSettingsConfigStateSnapshot>::sse_encode(
-            *self, serializer,
-        );
-    }
-}
-
-impl SseEncode for Box<crate::api::studio::types::presentation::BridgeTimelineItem> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <crate::api::studio::types::presentation::BridgeTimelineItem>::sse_encode(
             *self, serializer,
         );
     }
@@ -65034,14 +65004,8 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelinePatch 
                     items, serializer,
                 );
             }
-            crate::api::studio::types::presentation::BridgeTimelinePatch::Update { item } => {
-                <i32>::sse_encode(3, serializer);
-                <Box<crate::api::studio::types::presentation::BridgeTimelineItem>>::sse_encode(
-                    item, serializer,
-                );
-            }
             crate::api::studio::types::presentation::BridgeTimelinePatch::Remove { item_id } => {
-                <i32>::sse_encode(4, serializer);
+                <i32>::sse_encode(3, serializer);
                 <String>::sse_encode(item_id, serializer);
             }
             _ => {

@@ -579,9 +579,6 @@ pub(crate) fn timeline_patch(value: protocol::TimelinePatch) -> Result<BridgeTim
                 .map(timeline_item)
                 .collect::<Result<_>>()?,
         },
-        protocol::TimelinePatch::Update { item } => BridgeTimelinePatch::Update {
-            item: Box::new(timeline_item(item)?),
-        },
         protocol::TimelinePatch::Remove { item_id } => BridgeTimelinePatch::Remove { item_id },
     })
 }

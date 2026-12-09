@@ -1211,16 +1211,6 @@ final class TimelineAppend extends TimelinePatch {
   int get hashCode => Object.hashAll([TimelineAppend, Object.hashAll(items)]);
 }
 
-final class TimelineUpdate extends TimelinePatch {
-  const TimelineUpdate({required this.item});
-  final TimelineItem item;
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) || other is TimelineUpdate && item == other.item;
-  @override
-  int get hashCode => Object.hashAll([TimelineUpdate, item]);
-}
-
 final class TimelineRemove extends TimelinePatch {
   const TimelineRemove({required this.itemId});
   final String itemId;

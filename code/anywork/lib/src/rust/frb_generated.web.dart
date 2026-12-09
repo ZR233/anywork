@@ -1859,9 +1859,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_bridge_settings_config_state_snapshot(dynamic raw);
 
   @protected
-  BridgeTimelineItem dco_decode_box_bridge_timeline_item(dynamic raw);
-
-  @protected
   BridgeToolExecutionMetadata dco_decode_box_bridge_tool_execution_metadata(
     dynamic raw,
   );
@@ -7860,11 +7857,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeSettingsConfigStateSnapshot
   sse_decode_box_bridge_settings_config_state_snapshot(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeTimelineItem sse_decode_box_bridge_timeline_item(
     SseDeserializer deserializer,
   );
 
@@ -15210,12 +15202,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_bridge_settings_config_state_snapshot(
     BridgeSettingsConfigStateSnapshot self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_bridge_timeline_item(
-    BridgeTimelineItem self,
     SseSerializer serializer,
   );
 

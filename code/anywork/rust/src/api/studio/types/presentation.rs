@@ -371,9 +371,6 @@ pub enum BridgeTimelinePatch {
     Append {
         items: Vec<BridgeTimelineItem>,
     },
-    Update {
-        item: Box<BridgeTimelineItem>,
-    },
     Remove {
         item_id: String,
     },

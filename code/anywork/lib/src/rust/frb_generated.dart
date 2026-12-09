@@ -13245,12 +13245,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  BridgeTimelineItem dco_decode_box_bridge_timeline_item(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return dco_decode_bridge_timeline_item(raw);
-  }
-
-  @protected
   BridgeToolExecutionMetadata dco_decode_box_bridge_tool_execution_metadata(
     dynamic raw,
   ) {
@@ -23113,10 +23107,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           items: dco_decode_list_bridge_timeline_item(raw[1]),
         );
       case 3:
-        return BridgeTimelinePatch_Update(
-          item: dco_decode_box_bridge_timeline_item(raw[1]),
-        );
-      case 4:
         return BridgeTimelinePatch_Remove(itemId: dco_decode_String(raw[1]));
       default:
         throw Exception("unreachable");
@@ -31176,14 +31166,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_bridge_settings_config_state_snapshot(deserializer));
-  }
-
-  @protected
-  BridgeTimelineItem sse_decode_box_bridge_timeline_item(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return (sse_decode_bridge_timeline_item(deserializer));
   }
 
   @protected
@@ -44005,9 +43987,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_items = sse_decode_list_bridge_timeline_item(deserializer);
         return BridgeTimelinePatch_Append(items: var_items);
       case 3:
-        var var_item = sse_decode_box_bridge_timeline_item(deserializer);
-        return BridgeTimelinePatch_Update(item: var_item);
-      case 4:
         var var_itemId = sse_decode_String(deserializer);
         return BridgeTimelinePatch_Remove(itemId: var_itemId);
       default:
@@ -54339,15 +54318,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_box_bridge_timeline_item(
-    BridgeTimelineItem self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_bridge_timeline_item(self, serializer);
-  }
-
-  @protected
   void sse_encode_box_bridge_tool_execution_metadata(
     BridgeToolExecutionMetadata self,
     SseSerializer serializer,
@@ -64319,11 +64289,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case BridgeTimelinePatch_Append(items: final items):
         sse_encode_i_32(2, serializer);
         sse_encode_list_bridge_timeline_item(items, serializer);
-      case BridgeTimelinePatch_Update(item: final item):
-        sse_encode_i_32(3, serializer);
-        sse_encode_box_bridge_timeline_item(item, serializer);
       case BridgeTimelinePatch_Remove(itemId: final itemId):
-        sse_encode_i_32(4, serializer);
+        sse_encode_i_32(3, serializer);
         sse_encode_String(itemId, serializer);
     }
   }

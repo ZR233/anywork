@@ -218,7 +218,7 @@ void main() {
   });
 
   testWidgets(
-    'an older page folds onto the loaded head row it is adjacent to',
+    'a cold page seam keeps both connection facts on their own rows',
     (tester) async {
       final (:graph, :feed) = await _openTimeline(
         tester,
@@ -260,16 +260,20 @@ void main() {
         graph.timeline.loadOlder(_threadId, generation: lease.generation),
         'load older',
       );
-      expect(_ids(lease), ['msg:1', 'msg:2', 'msg:4']);
       expect(lease.appliedPrepends, 1);
       expect(
         lease.appliedSets,
         appliedSets,
         reason: 'pairing never reloads the window',
       );
-      final folded = lease.controller.messages[1];
-      expect(timelineConnectionIncidentOf(folded), isNotNull);
-      expect(chatItemPresentationOf(folded)!.data['incidentResolved'], isTrue);
+      expect(
+        _ids(lease),
+        ['msg:1', 'msg:2', 'msg:3', 'msg:4'],
+        reason: 'the seam pair keeps both rows and their stable ids',
+      );
+      for (final message in lease.controller.messages) {
+        expect(timelineConnectionIncidentOf(message), isNull);
+      }
     },
   );
 
@@ -327,5 +331,136 @@ void main() {
       timelineConnectionIncidentOf(lease.controller.messages[1]),
       isNotNull,
     );
+  });
+
+  testWidgets('a paused append folds onto the tail when it is flushed', (
+    tester,
+  ) async {
+    final (:graph, :feed) = await _openTimeline(
+      tester,
+      'timeline-connection-paused',
+    );
+    final lease = graph.timeline.lease(_threadId)!;
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineReset(
+        items: [_notice(seq: 2, state: 'disconnected')],
+        hasMoreOlder: false,
+        revision: 10,
+      ),
+      () => lease.controller.messages.length == 1,
+      'reset applied',
+    );
+    await pumpClientFuture(
+      tester,
+      graph.timeline.enterHistory(_threadId),
+      'enter history',
+    );
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineAppend(
+        items: [
+          _notice(seq: 3, state: 'reconnected', durationMs: 2200),
+        ],
+      ),
+      () => lease.hasNewOutput,
+      'append paused',
+    );
+    expect(_ids(lease), ['msg:2']);
+    expect(lease.appliedAppends, 0, reason: 'a paused append is not applied');
+
+    final live = await pumpClientFuture(
+      tester,
+      graph.timeline.returnToLive(_threadId),
+      'return to live',
+    );
+    expect(live, isTrue);
+    expect(_ids(lease), ['msg:2']);
+    expect(lease.appliedAppends, 1);
+    expect(
+      timelineConnectionIncidentOf(lease.controller.messages.single),
+      isNotNull,
+      reason: 'the flushed recovery is adjacent to the displayed tail',
+    );
+  });
+
+  testWidgets('an overflowed pause rebuilds from a reset instead of folding', (
+    tester,
+  ) async {
+    final (:graph, :feed) = await _openTimeline(
+      tester,
+      'timeline-connection-overflow',
+    );
+    final lease = graph.timeline.lease(_threadId)!;
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineReset(
+        items: [_notice(seq: 2, state: 'disconnected')],
+        hasMoreOlder: false,
+        revision: 10,
+      ),
+      () => lease.controller.messages.length == 1,
+      'reset applied',
+    );
+    await pumpClientFuture(
+      tester,
+      graph.timeline.enterHistory(_threadId),
+      'enter history',
+    );
+    // More than the bounded pause buffer: the buffered facts are dropped.
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineAppend(
+        items: [
+          for (var seq = 3; seq <= 70; seq++)
+            feedAssistant('msg:$seq', seq, 'filler $seq'),
+        ],
+      ),
+      () => lease.hasNewOutput,
+      'append overflowed',
+    );
+    await _apply(
+      tester,
+      graph,
+      feed,
+      TimelineAppend(
+        items: [
+          _notice(seq: 200, state: 'reconnected', durationMs: 2200),
+        ],
+      ),
+      () => true,
+      'recovery dropped',
+    );
+    expect(_ids(lease), ['msg:2']);
+    expect(lease.appliedAppends, 0);
+    expect(
+      timelineConnectionIncidentOf(lease.controller.messages.single),
+      isNull,
+      reason: 'a dropped recovery never folds onto the stale tail',
+    );
+
+    feed.onReset = (limit) async => TimelineReset(
+      items: [feedAssistant('msg:300', 300, 'rebuilt')],
+      hasMoreOlder: false,
+      revision: 20,
+    );
+    final live = await pumpClientFuture(
+      tester,
+      graph.timeline.returnToLive(_threadId),
+      'return to live',
+    );
+    expect(live, isTrue);
+    expect(_ids(lease), ['msg:300']);
+    for (final message in lease.controller.messages) {
+      expect(timelineConnectionIncidentOf(message), isNull);
+    }
   });
 }

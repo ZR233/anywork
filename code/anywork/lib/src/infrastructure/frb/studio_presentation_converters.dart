@@ -451,9 +451,6 @@ TimelinePatch _timelinePatchFromFrb(
   frb_presentation.BridgeTimelinePatch_Append(:final items) => TimelineAppend(
     items: items.map(_timelineItemFromFrb),
   ),
-  frb_presentation.BridgeTimelinePatch_Update(:final item) => TimelineUpdate(
-    item: _timelineItemFromFrb(item),
-  ),
   frb_presentation.BridgeTimelinePatch_Remove(:final itemId) => TimelineRemove(
     itemId: itemId,
   ),

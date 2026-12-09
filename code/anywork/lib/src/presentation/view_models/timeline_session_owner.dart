@@ -263,11 +263,7 @@ final class TimelineDisplayLease implements TimelineUiControllers {
         if (items.isEmpty) return;
         final rows = _foldWithin(items);
         final folded = <Message>[];
-        if (prepend) {
-          await _foldAcrossPrepend(rows, folded);
-        } else {
-          await _foldAcrossAppend(rows, folded);
-        }
+        if (!prepend) await _foldAcrossAppend(rows, folded);
         final messages = [
           for (final row in rows) _project(row.item, incident: row.incident),
         ];
@@ -335,30 +331,6 @@ final class TimelineDisplayLease implements TimelineUiControllers {
     folded.add(message);
   }
 
-  /// Collapses an older page onto the displayed head when the page tail and
-  /// the loaded head are adjacent. The page cursor excludes the loaded head
-  /// boundary, so an intervening row would have arrived inside this page.
-  Future<void> _foldAcrossPrepend(
-    List<_DisplayRow> rows,
-    List<Message> folded,
-  ) async {
-    final head = _controller.messages.firstOrNull;
-    if (head == null || rows.isEmpty) return;
-    final last = rows.last;
-    if (last.incident != null) return;
-    if (timelineConnectionIncidentOf(head) != null) return;
-    final incident = pairTimelineConnection(
-      last.item,
-      timelineFeedItemOf(head),
-    );
-    if (incident == null) return;
-    rows.removeLast();
-    await _controller.removeMessage(head, animated: false);
-    final message = _project(incident.disconnected, incident: incident);
-    await _controller.insertAllMessages([message], index: 0, animated: false);
-    folded.add(message);
-  }
-
   void _recordApplied(String placement, int count) {
     developer.Timeline.instantSync(
       'conversation.applied',
@@ -370,22 +342,6 @@ final class TimelineDisplayLease implements TimelineUiControllers {
       },
     );
   }
-
-  Future<void> _update(TimelineItem item) => _mutate(() async {
-    if (_pausedItems.containsKey(item.id)) {
-      _pausedItems[item.id] = item;
-      return;
-    }
-    final previous = _message(item.id);
-    if (previous == null || timelineFeedItemOf(previous) == item) return;
-    final incident = timelineConnectionIncidentOf(previous);
-    final message = _project(
-      item,
-      incident: incident?.disconnected == item ? incident : null,
-    );
-    await _controller.updateMessage(previous, message);
-    if (canRead) _bindExpansion(message);
-  });
 
   Future<void> _remove(String id) => _mutate(() async {
     if (_pausedItems.remove(id) != null) {
@@ -729,8 +685,6 @@ final class TimelineSessionOwner {
           } else {
             await display._insert(items);
           }
-        case TimelineUpdate(:final item):
-          await display._update(item);
         case TimelineRemove(:final itemId):
           await display._remove(itemId);
       }

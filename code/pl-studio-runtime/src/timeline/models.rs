@@ -430,9 +430,6 @@ pub enum TimelinePatch {
     Append {
         items: Vec<TimelineItem>,
     },
-    Update {
-        item: TimelineItem,
-    },
     Remove {
         item_id: TimelineItemId,
     },
