@@ -56,9 +56,14 @@ pub async fn inspect_history(
 ) -> Result<HistoryMaintenance> {
     if !path.try_exists()? {
         if has_pending_history_report(session_dir)? {
-            return Err(HistoryError::Integrity(
-                "history database is missing with an unfinished migration report; use an official build with History migration enabled to inspect saved session maintenance; original files preserved".into(),
-            ));
+            let action = if cfg!(feature = "history-migration") {
+                "inspect the preserved backup and migration report before retrying session maintenance"
+            } else {
+                "use an official build with History migration enabled to inspect saved session maintenance"
+            };
+            return Err(HistoryError::Integrity(format!(
+                "history database is missing with an unfinished migration report; {action}; original files preserved"
+            )));
         }
         return Ok(HistoryMaintenance::Missing);
     }
