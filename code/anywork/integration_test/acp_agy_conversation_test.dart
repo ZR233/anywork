@@ -256,31 +256,36 @@ void main() {
       if (remote != null) {
         // Isolated Studio configuration only, through the ordinary public
         // command also used by Settings. Never touch the operator's profiles.
-        await graph.client.settingsCommands.saveUserAgentProfile(
-          const AgentProfileDraft(
-            definition: AgentDefinitionView(
-              definitionId: childProfileId,
-              displayName: 'AGY acceptance child',
-              description: 'Synthetic remote ACP collaboration acceptance',
-              whenToUse: 'Only for the disposable live acceptance workspace',
-              source: '',
-              revision: '',
-              contentHash: '',
+        final profiles = graph.client.observe<AgentProfilesStateView>();
+        try {
+          await graph.client.settingsCommands.saveUserAgentProfile(
+            const AgentProfileDraft(
+              definition: AgentDefinitionView(
+                definitionId: childProfileId,
+                displayName: 'AGY acceptance child',
+                description: 'Synthetic remote ACP collaboration acceptance',
+                whenToUse: 'Only for the disposable live acceptance workspace',
+                source: '',
+                revision: '',
+                contentHash: '',
+              ),
+              binding: AcpAgentBindingView(accountId: serviceId),
             ),
-            binding: AcpAgentBindingView(accountId: serviceId),
-          ),
-        );
-        await scene.until(
-          () =>
-              graph.client.settings.state.agentProfiles?.data.profiles.any(
-                (profile) =>
-                    profile.id == childProfileId &&
-                    profile.enabled &&
-                    profile.binding is AcpAgentBindingView,
-              ) ==
-              true,
-          'isolated ACP child Profile is canonical before root creation',
-        );
+          );
+          await scene.until(
+            () =>
+                profiles.current.value?.data.profiles.any(
+                  (profile) =>
+                      profile.id == childProfileId &&
+                      profile.enabled &&
+                      profile.binding is AcpAgentBindingView,
+                ) ==
+                true,
+            'isolated ACP child Profile is canonical before root creation',
+          );
+        } finally {
+          await profiles.release();
+        }
       }
       final authDemand = graph.acp.observeAuth();
       addTearDown(authDemand.release);

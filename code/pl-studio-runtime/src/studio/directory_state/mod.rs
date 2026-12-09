@@ -11,7 +11,6 @@ mod snapshots_tests;
 mod thread_directory;
 
 use crate::studio::runtime::latest_observation::LatestObservation;
-use crate::studio::runtime::latest_observation::validate_scope;
 use pl_lifecycle::CancellationToken;
 use std::collections::BTreeMap;
 use std::sync::{
@@ -112,8 +111,9 @@ impl StudioDirectoryState {
         cancellation: CancellationToken,
         runtime_cancellation: CancellationToken,
     ) -> crate::StudioResult<LatestObservation<crate::StudioSessionAgentsState>> {
-        validate_scope(&session_id, "session_id")?;
-        let signal = self.subscribe_session_agents(session_id.clone());
+        let session_id = pl_protocol::SessionId::new(session_id)
+            .map_err(|_| crate::StudioError::invalid_argument("session_id is required"))?;
+        let signal = self.subscribe_session_agents(&session_id);
         let owner = self.clone();
         Ok(LatestObservation::open(
             signal,

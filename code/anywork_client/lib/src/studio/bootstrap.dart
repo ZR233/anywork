@@ -22,14 +22,9 @@ class StudioBootstrap {
     required this.threadDirectory,
     this.agentDirectory,
     required this.settingsState,
-    this.mcpCatalog,
-    this.lspState,
-    this.skillsByProject = const {},
     this.threadModeCatalog,
     this.updaterState,
     required this.persistenceState,
-    this.persistenceQueueState,
-    this.agentProfilesState,
     this.selectedProjectId,
     this.selectedThreadId,
   });
@@ -38,14 +33,9 @@ class StudioBootstrap {
   final ThreadDirectoryPage threadDirectory;
   final AgentDirectoryState? agentDirectory;
   final SettingsStateSnapshot settingsState;
-  final McpCatalogSnapshot? mcpCatalog;
-  final LspStateSnapshot? lspState;
-  final Map<String, SkillsStateSnapshot> skillsByProject;
   final ThreadModeCatalogView? threadModeCatalog;
   final UpdaterStateSnapshot? updaterState;
   final PersistenceStateSnapshot persistenceState;
-  final PersistenceQueueStateView? persistenceQueueState;
-  final AgentProfilesStateView? agentProfilesState;
   final String? selectedProjectId;
   final String? selectedThreadId;
 }
