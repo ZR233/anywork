@@ -1163,12 +1163,13 @@ impl AgentControlHost for StudioAgentHost {
             resources
                 .ensure_input_ready()
                 .map_err(ControlError::service)?;
-            let current = session.snapshot().await.map_err(ControlError::service)?;
             let content = vec![crate::acp_schema::ContentBlock::Text(
                 pl_acp::session::schema::TextContent::new(message.message),
             )];
             let lease = owner.acquire_child_wake_lease(caller, &message.target);
             let admission = crate::studio::runtime::acp_business::AcpUnsentPrompt::new();
+            let _prompt_admission = resources.begin_collaboration_prompt().await;
+            let current = session.snapshot().await.map_err(ControlError::service)?;
             let send_result = match current.active_run {
                 Some(run) => {
                     session

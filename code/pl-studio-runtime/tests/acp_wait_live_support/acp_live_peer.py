@@ -325,7 +325,11 @@ def scenario_l4(host, directory, capabilities):
     response = host.wait(mode='park', until='all', task_ids=[task_id])
     structured = (response or {}).get('result', {}).get('structuredContent') or {}
     if structured.get('reason') != 'parked':
-        return 'ACPLIVE-L4-UNSUPPORTED reason=%s' % (structured.get('reason') or 'unknown'), task_id
+        result = (response or {}).get('result') or {}
+        diagnostic = result.get('_meta', {}).get('io.anywork/error') or {}
+        # This consumer is deterministic and runs only against a synthetic test workspace.
+        note('park rejected by fixture host: %s' % str(diagnostic.get('message') or structured.get('reason'))[:320])
+        return 'ACPLIVE-L4-ERROR park was not registered', None
     return 'ACPLIVE-L4-PARKED', task_id
 
 

@@ -300,6 +300,14 @@ impl Driver {
                             .map(|(name, _)| project.read(name))
                             .collect();
                     }
+                    if completions.len() == 1
+                        && (scenario.cancel_after_park || scenario.expects_continuation)
+                        && self.config.backend == Backend::Fixture
+                        && completions[0].contains("ACPLIVE-L4-ERROR park was not registered")
+                    {
+                        exit_reason = "park registration rejected".to_string();
+                        break;
+                    }
                     if scenario.cancel_after_park {
                         if !self
                             .served_capabilities(trace_offset)

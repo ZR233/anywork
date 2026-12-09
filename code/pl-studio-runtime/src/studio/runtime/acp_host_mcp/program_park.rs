@@ -35,12 +35,13 @@ pub(super) async fn register(
     mut query: ObserveRequest,
     observer: CancellationToken,
 ) -> Result<Response, ToolError> {
+    let inspected_deadline = query.deadline;
     let resources = host.acp_host_resources().map_err(ToolError::new)?;
     let origin = acp_run_for_call(host, query.deadline, &observer)
         .await?
         .ok_or_else(|| ToolError::new(ParkError::NoActivePrompt))?;
     let inspected = owner
-        .observe_once(query.clone(), ObservationQuery::Batch, observer)
+        .observe_once(query.clone(), ObservationQuery::Batch, observer.clone())
         .await
         .map_err(observation_error)?;
     if let Some(reason) = observed_reason(&inspected) {
@@ -70,18 +71,27 @@ pub(super) async fn register(
         query,
         cancellation: resources.cancellation.clone(),
     });
-    let registered = resources
-        .register_park(ParkRegistration {
-            park_id: uuid::Uuid::new_v4().to_string(),
-            condition: condition.to_owned(),
-            targets,
-            origin,
-            generation: resources.generation.clone(),
-            readiness: read.clone(),
-            delivery: read,
-        })
-        .await
-        .map_err(|error| ToolError::new(ParkError::Registration(error)))?;
+    let deadline = inspected_deadline;
+    let registration = ParkRegistration {
+        park_id: uuid::Uuid::new_v4().to_string(),
+        condition: condition.to_owned(),
+        targets,
+        origin,
+        generation: resources.generation.clone(),
+        readiness: read.clone(),
+        delivery: read,
+    };
+    let registered = tokio::select! {
+        biased;
+        () = observer.cancelled() => return Err(observation_error(ThreadError::Cancelled)),
+        () = async {
+            match deadline {
+                Some(end) => tokio::time::sleep_until(end).await,
+                None => std::future::pending().await,
+            }
+        } => return Err(observation_error(ThreadError::EventObservationTimeout)),
+        result = resources.register_park(registration) => result.map_err(|error| ToolError::new(ParkError::Registration(error)))?,
+    };
     let mut reply = response(inspected, Reason::Parked);
     reply.park = Some(Park {
         park_id: registered.park_id,

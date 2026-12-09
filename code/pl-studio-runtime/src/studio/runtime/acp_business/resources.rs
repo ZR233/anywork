@@ -472,12 +472,22 @@ impl AcpResources {
             snapshot.ready && !snapshot.closing,
             "ACP session is not ready for a park"
         );
-        ensure!(
-            snapshot.active_run == Some(registration.origin),
-            "ACP park origin is no longer the active prompt"
-        );
+        let active = snapshot
+            .active_run
+            .filter(|run| *run == registration.origin)
+            .context("ACP park origin is no longer the active prompt")?;
+        // Studio's instance identity and the ACP SDK's RunId have different allocators.
+        // The resource generation fences Studio ownership; the validated snapshot fences SDK identity.
         self.continuation
-            .register(registration, &self.generation, self.instance)
+            .register(registration, &self.generation, active.instance)
+    }
+
+    /// Collaboration input participates in the same prompt-admission gate as user
+    /// input and host continuations. The caller already qualified the direct child.
+    pub(crate) async fn begin_collaboration_prompt(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        let guard = self.prompt_admission.lock().await;
+        self.continuation.revoke(ParkRevokeReason::UserInput);
+        guard
     }
 
     pub(in crate::studio::runtime) fn park_state(&self) -> Option<(String, ParkState)> {

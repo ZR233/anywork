@@ -1449,7 +1449,13 @@ pub(super) async fn submit_acp_prompt(
                 expected_active_run,
             ),
             AcpPrompt::InteractionWakeup(content) => {
+                let _publication = resources
+                    .try_hold_prompt_publication()
+                    .map_err(projection::failure)?;
                 let _admission = resources.prompt_admission.lock().await;
+                resources
+                    .ensure_input_ready()
+                    .map_err(projection::failure)?;
                 return session
                     .submit_host_prompt(vec![*content], &resources.cancellation)
                     .await
@@ -1459,7 +1465,13 @@ pub(super) async fn submit_acp_prompt(
                 content,
                 registration,
             } => {
+                let _publication = resources
+                    .try_hold_prompt_publication()
+                    .map_err(projection::failure)?;
                 let _admission = resources.prompt_admission.lock().await;
+                resources
+                    .ensure_input_ready()
+                    .map_err(projection::failure)?;
                 if !resources.continuation.is_claimed(&registration) {
                     return Err(projection::failure(sdk::Error::Stale));
                 }
