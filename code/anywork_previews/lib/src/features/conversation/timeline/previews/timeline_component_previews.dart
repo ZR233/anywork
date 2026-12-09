@@ -82,6 +82,7 @@ Widget _timelinePreviewHost(
 Widget _chatItem(
   ChatItemPresentation item, {
   String? resourceErrorAttachmentId,
+  VoidCallback? onResourceRetry,
   bool initiallyExpanded = false,
 }) => ChatItemView(
   key: ValueKey(item.id),
@@ -93,6 +94,7 @@ Widget _chatItem(
     item.attachments,
     isTool: item.type == 'tool',
     resourceErrorAttachmentId: resourceErrorAttachmentId,
+    onResourceRetry: onResourceRetry,
   ),
 );
 
@@ -275,6 +277,7 @@ Widget _previewAttachments(
   List<ThreadAttachmentView> values, {
   bool isTool = false,
   String? resourceErrorAttachmentId,
+  VoidCallback? onResourceRetry,
 }) => TimelineAttachmentsView(
   attachments: values,
   imageBuilder: (attachment) => TimelineImageView(
@@ -287,6 +290,9 @@ Widget _previewAttachments(
         ? null
         : TimelinePreviewFixtures.imageBytes,
     error: attachment.id == resourceErrorAttachmentId ? '合成读取失败' : null,
+    onRetry: attachment.id == resourceErrorAttachmentId
+        ? onResourceRetry
+        : null,
   ),
 );
 
@@ -736,7 +742,7 @@ class _OverlapCurrentPreview extends StatelessWidget {
 }
 
 @Preview(
-  name: '工作组 / 同成员三图与文字、工具失败、媒体错误',
+  name: '工作组 / 读取图片与异常状态',
   group: 'Timeline · 原子工作组',
   size: Size(760, 620),
 )
@@ -744,7 +750,7 @@ Widget timelineAtomicMediaPreview() =>
     _timelinePreviewHost(const _MediaGroupPreview());
 
 @Preview(
-  name: '工作组 / 图文与两类错误 390 / 160%',
+  name: '工作组 / 读取图片 390 / 160%',
   group: 'Timeline · 原子工作组',
   size: Size(390, 640),
 )
@@ -761,6 +767,8 @@ class _MediaGroupPreviewState extends State<_MediaGroupPreview> {
   final unit = TimelinePreviewFixtures.runUnit(
     TimelinePreviewFixtures.mediaGroup,
   );
+  bool _resourceFailed = true;
+
   @override
   void dispose() {
     unit.expansion.dispose();
@@ -780,7 +788,13 @@ class _MediaGroupPreviewState extends State<_MediaGroupPreview> {
           ),
           _chatItem(
             timelineFeedMember(TimelinePreviewFixtures.resourceErrorTool),
-            resourceErrorAttachmentId: 'preview-resource-error-image',
+            resourceErrorAttachmentId: _resourceFailed
+                ? 'preview-resource-error-image'
+                : null,
+            onResourceRetry: () => setState(() => _resourceFailed = false),
+          ),
+          _chatItem(
+            timelineFeedMember(TimelinePreviewFixtures.missingImageTool),
           ),
         ],
       ),
