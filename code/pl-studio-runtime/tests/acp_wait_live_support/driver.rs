@@ -31,6 +31,7 @@ pub const PEER: &str = include_str!("acp_live_peer.py");
 const CONTINUATION_WINDOW: Duration = Duration::from_secs(180);
 /// How long the harness watches a cancelled session for an unwanted revival.
 const CANCEL_WINDOW: Duration = Duration::from_secs(30);
+const CHILD_PROFILE: &str = "acp-live-fixture-child-profile";
 
 /// A missing account or a missing client is a skip with a reason, never a pass.
 pub enum Startup {
@@ -108,9 +109,9 @@ impl Driver {
         )
         .await?;
         runtime.save_user_agent_profile(
-            "acp-live-fixture-child-profile".into(),
+            "acp-live-install-fixture-child-profile".into(),
             None,
-            &format!("acp-wait-fixture-child-{}", std::process::id()),
+            CHILD_PROFILE,
             &pl_studio_runtime::config::UserAgentProfile {
                 enabled: true,
                 display_name: "ACP wait fixture child".into(),
@@ -148,6 +149,7 @@ impl Driver {
         record.candidate_sha = self.candidate_sha.clone();
         record.baseline_sha = self.config.baseline_sha.clone();
         record.model_configured = self.config.model_configured.clone();
+        record.backend_version = self.config.backend_version.clone();
         if scenario.opt_in {
             record
                 .notes
@@ -286,8 +288,7 @@ impl Driver {
         }
         let mut prompt = scenario.prompt.clone();
         if matches!(scenario.id, "L3" | "L4" | "L4-CANCEL") {
-            let profile = format!("acp-wait-fixture-child-{}", std::process::id());
-            prompt.push_str(&format!("\nUse fixture profile {profile}, sharing the current Directory. Dispatch independent children with spawn_agent and retain every accepted runRef. Each child message must be exactly [[acp-live-child:SCENARIO:INDEX:MILLISECONDS]], replacing SCENARIO with L3 or L4 and INDEX with its 1-based index. For L3 use milliseconds 10000 times INDEX and dispatch all five before waiting. For L4 use index 1 and 75000 milliseconds. The harness holds children until release; do not create their output files yourself. For L3 wait until all five exact runRefs settle, then report their actual markers. For L4 park until all on the exact runRef, end the prompt normally immediately after parked, and on continuation use the child report marker to write summary.txt and report that marker."));
+            prompt.push_str(&format!("\nUse fixture profile {CHILD_PROFILE}, sharing the current Directory. Dispatch independent children with spawn_agent and retain every accepted runRef. Each child message must be exactly [[acp-live-child:SCENARIO:INDEX:MILLISECONDS]], replacing SCENARIO with L3 or L4 and INDEX with its 1-based index. For L3 use milliseconds 10000 times INDEX and dispatch all five before waiting. For L4 use index 1 and 75000 milliseconds. The harness holds children until release; do not create their output files yourself. For L3 wait until all five exact runRefs settle, then report their actual markers. For L4 park until all on the exact runRef, end the prompt normally immediately after parked, and on continuation use the child report marker to write summary.txt and report that marker."));
         }
         let run = match tokio::time::timeout_at(
             scenario_deadline.into(),
@@ -1106,10 +1107,7 @@ fn prepare_peer(config: &LiveConfig) -> Result<PathBuf> {
     std::fs::create_dir_all(&root)?;
     std::fs::write(root.join("peer.py"), PEER)?;
     std::fs::write(root.join("scale"), format!("{}", config.fixture_scale))?;
-    std::fs::write(
-        root.join("child-profile"),
-        format!("acp-wait-fixture-child-{}", std::process::id()),
-    )?;
+    std::fs::write(root.join("child-profile"), CHILD_PROFILE)?;
     let isolated = root.join("home");
     std::fs::create_dir_all(isolated.join("config"))?;
     std::fs::create_dir_all(isolated.join("data"))?;

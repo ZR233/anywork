@@ -38,6 +38,7 @@ cargo test --locked -p pl-studio-runtime --test acp_wait_live -- --ignored --noc
 | `ANYWORK_ACP_LIVE_FIXTURE_SCALE` | `1.0` | 仅 fixture 后端：缩放合成等待时长 |
 | `ANYWORK_ACP_LIVE_BASELINE_SHA` | 无 | 基线提交号，写入报告 |
 | `ANYWORK_ACP_LIVE_MODEL` | 无 | 配置的模型名，与实际值分开记录 |
+| `ANYWORK_ACP_LIVE_BACKEND_VERSION` | 无 | 操作者从实际客户端核对的版本（只记录，不改变行为） |
 | `ANYWORK_ACP_LIVE_DEBUG` | 无 | 打印观察到的 trace 记录与事件 |
 
 ## 版本适配按 schema，不按标签
@@ -103,3 +104,6 @@ cursor ACK 数、等待策略（`all` / `park` / `plain`）、运行模式（`au
 - account 总预算从 driver 启动前开始，截断每轮场景和 park 阶段；不足完整取消观察窗不记通过。
   超时后的资源收束仍需执行，故清理本身可延续至预算之后。
 - fixture 根从精确 `read_agent_session(target, reportRef)` 的冻结报告提取子 marker；只有 child 读取 seed。
+
+基线与候选使用同名 `acp-live-fixture-child-profile`，场景根提示不拼接进程号。
+对照验收应分别使用两套隔离 Studio home，且明确记录实际客户端版本。

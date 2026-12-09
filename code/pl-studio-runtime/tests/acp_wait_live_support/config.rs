@@ -36,6 +36,7 @@ pub struct LiveConfig {
     /// Scales the synthetic fixture waits. `1.0` keeps the issue's real durations.
     pub fixture_scale: f64,
     pub model_configured: Option<String>,
+    pub backend_version: Option<String>,
     pub baseline_sha: Option<String>,
 }
 
@@ -90,6 +91,7 @@ impl LiveConfig {
             scenarios: Vec::new(),
             fixture_scale: 1.0,
             model_configured: None,
+            backend_version: None,
             baseline_sha: None,
         }
     }
@@ -160,6 +162,7 @@ impl LiveConfig {
             scenarios,
             fixture_scale,
             model_configured: var("ANYWORK_ACP_LIVE_MODEL"),
+            backend_version: var("ANYWORK_ACP_LIVE_BACKEND_VERSION"),
             baseline_sha: var("ANYWORK_ACP_LIVE_BASELINE_SHA"),
         })
     }
