@@ -123,7 +123,7 @@ pub(crate) enum SessionQueryResult {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionReport {
     pub(crate) report_ref: String,
-    pub(crate) status: ReportStatus,
+    pub(super) status: ReportStatus,
     pub(crate) summary: Option<String>,
     pub(crate) offset: u64,
     pub(crate) total_bytes: u64,
@@ -544,7 +544,7 @@ async fn read_native_report(
     );
     let event_id = format!("parent_report:{report_ref}");
     let reader = store.open_history_reader(thread_id).await?;
-    let event = match reader
+    let event = reader
         .read_event(
             event_id.clone(),
             crate::history::HistoryDemand {
@@ -552,17 +552,14 @@ async fn read_native_report(
                 max_bytes: 64 * 1024,
             },
         )
-        .await
-    {
+        .await;
+    reader.close().await;
+    let event = match event {
         Ok(event) => event,
         Err(crate::history::HistoryError::NotFound(_)) => {
-            reader.close().await;
             return Ok(unavailable_report(report_ref, offset));
         }
-        Err(error) => {
-            reader.close().await;
-            return Err(error.into());
-        }
+        Err(error) => return Err(error.into()),
     };
     anyhow::ensure!(
         event.event_id == event_id
@@ -585,7 +582,6 @@ async fn read_native_report(
         crate::studio::history_resources::read_material(&resources, &payload["deliveryRef"], None)
             .await?
             .context("frozen report payload is missing")?;
-    reader.close().await;
     let opaque: any_agent::context::OpaquePayload = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(
         opaque.format() == "pl.studio.parent-report" && opaque.version() == 1,
@@ -593,8 +589,10 @@ async fn read_native_report(
     );
     let message: any_agent::thread::inbox::ThreadMessage = serde_json::from_str(opaque.content())?;
     anyhow::ensure!(
-        message.id == report_ref,
-        "frozen message identity differs from reportRef"
+        message.id == report_ref
+            && message.source_id == format!("studio.child:{thread_id}")
+            && message.kind == any_agent::context::AgentMessageKind::Report,
+        "frozen report message identity or source does not match reportRef"
     );
     let context = message
         .context
