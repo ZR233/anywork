@@ -775,6 +775,96 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn delivery_wait_uses_only_owner_facts_not_time_or_snapshot_updates() {
+        use super::super::observe::{
+            JoinCondition, Observation, ObservationReason, ObserveRequest,
+        };
+        use super::super::subscription::OwnerPublication;
+        use std::time::Duration;
+
+        for (milestones, updates) in [(&[60, 120][..], 0), (&[60, 240, 600][..], 10_000)] {
+            let mut owner = AgentHost::start_external("silent-observation".into()).unwrap();
+            let snapshot = Arc::new(owner.snapshot());
+            let (snapshots, receiver) = tokio::sync::watch::channel(OwnerPublication {
+                snapshot: snapshot.clone(),
+                binding: None,
+            });
+            let (frontier, deliveries) = tokio::sync::watch::channel(0);
+            let (mailbox, mut commands) = tokio::sync::mpsc::channel(8);
+            owner.snapshots = receiver;
+            owner.delivery = deliveries;
+            owner.user_commands = mailbox;
+            let expected =
+                serde_json::json!({"type":"task_completed","id":"fixture","status":"succeeded"});
+            let answer = |finished| Observation {
+                batch: EventBatch {
+                    events: if finished {
+                        vec![expected.clone()]
+                    } else {
+                        vec![]
+                    },
+                    timed_out: false,
+                    cursor: "confirmed".into(),
+                    has_more: false,
+                },
+                settled: vec![],
+                satisfied: finished,
+                reason: if finished {
+                    ObservationReason::Condition
+                } else {
+                    ObservationReason::Pending
+                },
+                targets: vec![],
+            };
+            let observed = tokio::spawn(async move {
+                owner
+                    .observe_join(
+                        ObserveRequest::new(JoinCondition::Any),
+                        CancellationToken::new(),
+                    )
+                    .await
+            });
+            let Some(UserCommand::InspectObservation(_, _, _, reply)) = commands.recv().await
+            else {
+                panic!("expected initial owner read");
+            };
+            reply.send(Ok(answer(false))).unwrap();
+
+            for _ in 0..updates {
+                snapshots.send_replace(OwnerPublication {
+                    snapshot: snapshot.clone(),
+                    binding: None,
+                });
+                tokio::task::yield_now().await;
+                assert!(
+                    commands.try_recv().is_err(),
+                    "snapshot caused a new owner read"
+                );
+            }
+            for step in milestones {
+                tokio::time::advance(Duration::from_secs(*step)).await;
+                tokio::task::yield_now().await;
+                assert!(commands.try_recv().is_err(), "time caused a new owner read");
+                assert!(
+                    !observed.is_finished(),
+                    "time ended a wait with no deadline"
+                );
+            }
+
+            frontier.send_replace(1);
+            let last = tokio::time::timeout(Duration::from_secs(1), commands.recv())
+                .await
+                .unwrap();
+            let Some(UserCommand::InspectObservation(_, _, _, reply)) = last else {
+                panic!("expected final owner read after delivery");
+            };
+            reply.send(Ok(answer(true))).unwrap();
+            assert_eq!(observed.await.unwrap().unwrap().batch.events, [expected]);
+            assert!(commands.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn event_deadline_returns_the_last_confirmed_empty_page() {
         let mut owner = AgentHost::start_external("confirmed-deadline".into()).unwrap();
         let (_snapshot_owner, snapshots) =
