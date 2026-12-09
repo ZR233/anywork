@@ -443,16 +443,25 @@ fn trace_run(value: Option<&Value>) -> Option<TraceRun> {
     })
 }
 
-/// Reduce only one caller and, when supplied, one exact SDK run. A missing run
-/// remains an explicit unknown scope rather than being guessed from PID or agent id.
+/// Reduce one caller and, when available, one exact ACP runtime/run identity.
+///
+/// `runtime_instance=None` is intentionally a low-confidence compatibility
+/// fallback: callers must provide a fresh root trace slice (their own offset)
+/// and a caller identity. Only legacy V3 records with no runtime instance are
+/// retained in that mode; no PID or agent id is promoted to an instance.
 pub fn summarize_for(
     records: &[Value],
     caller_agent_id: &str,
+    runtime_instance: Option<u64>,
     run: Option<TraceRun>,
 ) -> TraceSummary {
     let filtered: Vec<_> = records
         .iter()
         .filter(|record| record["callerAgentId"].as_str() == Some(caller_agent_id))
+        .filter(|record| match runtime_instance {
+            Some(expected) => record["runtimeInstance"].as_u64() == Some(expected),
+            None => record["runtimeInstance"].is_null() && record["version"].as_u64() == Some(3),
+        })
         .filter(|record| {
             run.as_ref()
                 .is_none_or(|expected| trace_run(record.get("run")).as_ref() == Some(expected))
@@ -622,6 +631,7 @@ fn scope_filters_interleaved_callers_and_exact_run_without_pid_guessing() {
     let summary = summarize_for(
         &records,
         "root",
+        Some(5),
         Some(TraceRun {
             instance: 3,
             sequence: 1,
@@ -629,6 +639,15 @@ fn scope_filters_interleaved_callers_and_exact_run_without_pid_guessing() {
     );
     assert_eq!(summary.started_count, Some(1));
     assert_eq!(summary.calls.wait, Some(1));
-    let unknown = summarize_for(&records, "root", None);
+    let unknown = summarize_for(&records, "root", Some(5), None);
     assert_eq!(unknown.started_count, Some(2));
+
+    let legacy_v3 = serde_json::json!({
+        "kind":"acp_host_call_result", "version":3, "pid":99,
+        "callerAgentId":"root", "hostCallId":"legacy",
+        "toolId":"anywork_wait", "arguments":{"hasCursor":false},
+        "data":{"timedOut":false,"eventCount":0}, "content":[], "isError":false
+    });
+    let fallback = summarize_for(&[legacy_v3], "root", None, None);
+    assert_eq!(fallback.calls.wait, Some(1));
 }

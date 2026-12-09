@@ -128,11 +128,11 @@ impl LifecycleGuard {
 impl Drop for LifecycleGuard {
     fn drop(&mut self) {
         if !self.terminal {
-            let outcome = self
-                .cancellation
-                .is_cancelled()
-                .then_some("cancelled")
-                .unwrap_or("unknown");
+            let outcome = if self.cancellation.is_cancelled() {
+                "cancelled"
+            } else {
+                "unknown"
+            };
             self.finish(outcome);
         }
     }

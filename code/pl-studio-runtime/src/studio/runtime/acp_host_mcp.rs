@@ -1725,10 +1725,11 @@ impl HostTools for Handler {
         // retire only its own context, not cancel the IPC stream before its reply.
         let cancellation = cancellation.child_token();
         let _cancel_on_drop = cancellation.clone().drop_guard();
+        let evidence_cancellation = cancellation.clone();
         let context = AgentCallContext {
             caller: self.caller.clone(),
             call_id: crate::studio::ids::new_id("acp-call"),
-            cancellation: cancellation.clone(),
+            cancellation,
         };
         // The raw arguments move into dispatch. Only allowlisted facts reach the trace.
         let mut evidence = tracing::enabled!(
@@ -1748,7 +1749,7 @@ impl HostTools for Handler {
                 runtime_instance,
                 std::process::id(),
                 request.tool_id.clone(),
-                cancellation.clone(),
+                evidence_cancellation.clone(),
             );
             (
                 evidence::arguments(&request.tool_id, &arguments, continued),
@@ -1831,14 +1832,11 @@ impl HostTools for Handler {
                     "kind": "acp_host_call_result",
                     "version": evidence::VERSION,
                     "pid": std::process::id(),
-                    "callerAgentId": self.caller.as_str(),
                     "hostCallId": host_call_id,
                     "correlation": guard.correlation(),
-                    "callerAgentId": self.caller.as_str(),
                     "origin": serde_json::Value::Null,
                     "runtimeInstance": guard.runtime_instance(),
                     "run": serde_json::Value::Null,
-                    "pid": std::process::id(),
                     "toolId": request.tool_id,
                     "arguments": arguments,
                     "data": data,
