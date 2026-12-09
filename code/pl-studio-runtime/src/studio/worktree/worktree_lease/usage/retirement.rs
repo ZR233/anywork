@@ -23,8 +23,8 @@ impl WorktreeLeaseOwner {
         );
         if let Some(seal) = state.workspace.seals.get(owner) {
             ensure!(
-                seal.identity == identity,
-                "retirement workspace identity changed"
+                seal.identity == identity && seal.durable,
+                "workspace has another provisional retirement or its identity changed"
             );
             return Ok(WorkspaceCloseSeal {
                 owner: self.clone(),

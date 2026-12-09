@@ -322,10 +322,11 @@ impl SessionRuntime {
         let mut state = self.0.state();
         for (_, id) in targets {
             if let Some(entry) = state.members.entries.get(id)
-                && entry
-                    .native()?
-                    .workspace_disposition
-                    .is_some_and(|current| current != disposition)
+                && entry.native().is_ok_and(|native| {
+                    native
+                        .workspace_disposition
+                        .is_some_and(|current| current != disposition)
+                })
             {
                 return Err(ThreadAssemblyError::CloseDisposition(id.clone()));
             }
@@ -336,12 +337,12 @@ impl SessionRuntime {
                 // Standalone assemblers have no Studio persistence contract. Studio seals only
                 // admission here: publishing Cleanup before a successful flush would let ordinary
                 // shutdown consume an uncommitted request after the owned close fails.
-                if standalone {
-                    if entry.native()?.workspace_disposition != Some(disposition) {
-                        entry.native_mut()?.published_resources_closed = false;
+                if standalone && let Ok(native) = entry.native_mut() {
+                    if native.workspace_disposition != Some(disposition) {
+                        native.published_resources_closed = false;
                     }
-                    entry.native_mut()?.workspace_disposition = Some(disposition);
-                    entry.native_mut()?.ready = false;
+                    native.workspace_disposition = Some(disposition);
+                    native.ready = false;
                 }
             }
         }

@@ -178,7 +178,7 @@ impl std::fmt::Debug for WorkspaceUsageLease {
     }
 }
 
-/// No implicit unseal on Drop: the managed job must adjudicate the product write outcome first.
+/// A provisional seal releases on Drop. The intent owner promotes it once the save\n/// commits or is uncertain, when releasing it is no longer safe.
 pub(in crate::studio) struct WorkspaceCloseSeal {
     owner: WorktreeLeaseOwner,
     id: String,
@@ -222,6 +222,21 @@ impl Drop for WorkspaceRemovalPermit {
     }
 }
 impl WorkspaceCloseSeal {
+    /// Owners with an already admitted use of this exact checkout. A provisional
+    /// seal blocks new assignments; selected borrowers still need an idle proof.
+    pub(in crate::studio) fn borrowers(&self) -> Result<BTreeSet<String>> {
+        let state = lock_state(&self.owner.state);
+        let seal = state
+            .workspace
+            .seals
+            .get(&self.id)
+            .filter(|seal| seal.serial == self.serial)
+            .context("retirement admission seal disappeared")?;
+        Ok(state
+            .workspace
+            .blockers(&seal.identity, &BTreeSet::from([self.id.clone()])))
+    }
+
     pub(in crate::studio) fn durable(&self) -> Result<()> {
         let mut state = lock_state(&self.owner.state);
         let seal = state
@@ -439,5 +454,19 @@ impl WorktreeLeaseOwner {
         };
         drop(removed);
         Ok(())
+    }
+}
+
+impl Drop for WorkspaceCloseSeal {
+    fn drop(&mut self) {
+        let mut state = lock_state(&self.owner.state);
+        if state
+            .workspace
+            .seals
+            .get(&self.id)
+            .is_some_and(|seal| seal.serial == self.serial && !seal.durable)
+        {
+            state.workspace.seals.remove(&self.id);
+        }
     }
 }

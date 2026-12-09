@@ -534,7 +534,7 @@ impl AcpResources {
             // The successful-open tail can still publish its remote identity and the
             // measurement worker can still settle its pre-cancellation queue.
             let _opening = self.open_publication.lock().await;
-            let _composer = self.composer_publication.lock().await;
+            let _publication = self.prompt_publication.lock().await;
             let _association = self.association_gate.lock().await;
             let mut owned = self.owned.lock().await;
             (
