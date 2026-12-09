@@ -255,7 +255,7 @@ void main() {
           ),
         ),
       );
-      expect(find.text('已读取图片'), findsOneWidget);
+      expect(find.text('已读取 1 张图片'), findsOneWidget);
       expect(find.textContaining('chart.png'), findsNothing);
       expect(find.text('这张图片无法显示'), findsOneWidget);
       expect(find.byType(TimelineImageConnector), findsNothing);
@@ -297,11 +297,17 @@ void main() {
               ),
               read: (_, _, _) async =>
                   WorkMemberDetail(member, next: 'earlier'),
-              initiallyExpanded: true,
+              initiallyExpanded: failed,
               isDisplayActive: () => true,
             ),
           ),
         );
+        if (!failed) {
+          final title = find.text('已读取 1 张图片');
+          expect(title, findsOneWidget);
+          expect(find.text('这张图片无法显示'), findsNothing);
+          await tester.tap(title);
+        }
         await tester.pumpAndSettle();
         expect(find.text('较早阶段的原始数据'), failed ? findsOneWidget : findsNothing);
         expect(

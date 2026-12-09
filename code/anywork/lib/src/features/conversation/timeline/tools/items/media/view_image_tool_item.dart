@@ -72,24 +72,11 @@ class ViewImageToolItem extends StructuredTimelineToolAdapter {
       StudioDriverKeys.viewImageTool(context.item.toolCallId);
 
   @override
-  String rowLabel(
-    AppLocalizations l10n,
-    TimelineToolPresentation item,
-    String? target, {
-    ToolAcceptanceProjection? acceptance,
-  }) {
-    if (item.outcome == TimelineToolOutcome.succeeded) {
-      final imageCount = item.attachments
-          .where(
-            (attachment) => attachment.modality == AttachmentModalityView.image,
-          )
-          .length;
-      return imageCount == 0
-          ? l10n.timelineViewImageRead
-          : l10n.timelineImagesViewed(imageCount);
-    }
-    return super.rowLabel(l10n, item, target, acceptance: acceptance);
-  }
+  String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) =>
+      switch (item.statusString) {
+        'succeeded' || 'completed' => null,
+        _ => super.rowTarget(l10n, item),
+      };
 
   @override
   String? verb(AppLocalizations l10n, TimelineToolPresentation item) =>
@@ -97,13 +84,14 @@ class ViewImageToolItem extends StructuredTimelineToolAdapter {
         item.statusString,
         running: l10n.timelineViewImageReading,
         failed: l10n.timelineViewImageFailed,
-        succeeded: l10n.timelineViewImageRead,
+        succeeded: statusTitle(l10n, item),
       );
 
   @override
   String statusTitle(AppLocalizations l10n, TimelineToolPresentation item) =>
       switch (item.statusString) {
-        'succeeded' => l10n.timelineViewImageRead,
+        'succeeded' ||
+        'completed' => l10n.timelineImagesViewed(_imageCount(item)),
         'failed' || 'denied' => l10n.timelineViewImageFailed,
         'cancelled' || 'interrupted' => l10n.timelineViewImageStopped,
         'queued' ||
@@ -119,6 +107,17 @@ class ViewImageToolItem extends StructuredTimelineToolAdapter {
                   item.statusString,
                 ),
       };
+
+  int _imageCount(TimelineToolPresentation item) {
+    final count = item.attachments
+        .where(
+          (attachment) => attachment.modality == AttachmentModalityView.image,
+        )
+        .length;
+    // A successful view_image reads one source image even when a compact
+    // history head or an unavailable preview has no attachment list.
+    return count == 0 ? 1 : count;
+  }
 
   @override
   List<ToolDetailValue> input(AppLocalizations l10n, String text) => toolField(
