@@ -1848,7 +1848,7 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
             }],
         };
         services
-            .deliver_parent_report(&owner, caller.thread_id.as_str(), message, true)
+            .deliver_parent_report(&owner, caller.thread_id.as_str(), message.clone(), true)
             .await?;
         // Settle only after the report and its wake were handed over.
         owner.settle_native_child_wake_leases(
@@ -1861,6 +1861,16 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
             .context("turn completion")?;
         assert_eq!(completion.outcome, TurnOutcome::Completed);
         assert_eq!(completion.model_steps, 2);
+
+        let accepted_through = thread.snapshot().inbox_sequence;
+        services
+            .deliver_parent_report(&owner, caller.thread_id.as_str(), message, true)
+            .await?;
+        assert_eq!(thread.snapshot().inbox_sequence, accepted_through);
+        assert!(
+            thread.snapshot().execution.is_none(),
+            "duplicate report must not wake the parent"
+        );
 
         // Also verify ParentWakeGate All + failure break + ActiveTurnOnly on idle thread.
         owner.arm_parent_wake_gate_all(
@@ -1898,13 +1908,19 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
     let requests = provider.finish().await;
     closed?;
     let requests = requests?;
+    assert_eq!(
+        requests.len(),
+        2,
+        "one request to park, one request to resume"
+    );
+    assert!(!requests[0].body.to_string().contains(report_id));
     let observed_request = requests
         .last()
         .context("parent model's post-report request")?;
     let observed_json = observed_request.body.to_string();
     anyhow::ensure!(
         observed_json.contains("runInstance=7 runSequence=1 generation=gen-1 completionSequence=1")
-            && observed_json.contains(report_id)
+            && observed_json.matches(report_id).count() == 1
             && observed_json.contains("contentState=complete")
             && observed_json.contains("acp done"),
         "Native model request did not contain ACP report identity and terminal text: {observed_json}"
