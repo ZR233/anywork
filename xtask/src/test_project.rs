@@ -279,7 +279,7 @@ fn desktop_env_ready(id: &str) -> bool {
         .all(env_present),
         "chatgpt_real_login" => env_present("ANYWORK_CHATGPT_ACCEPTANCE"),
         "acp_agy_conversation" => std::env::var("ANYWORK_AGY_LIVE").is_ok_and(|value| value == "1"),
-        "acp_wait_park" => env_present("ANYWORK_ACP_DESKTOP_SANDBOX"),
+        "acp_wait_park" | "acp_wait_l3" => env_present("ANYWORK_ACP_DESKTOP_SANDBOX"),
         "session_draft_native_live" => {
             std::env::var("ANYWORK_DRAFT_NATIVE_LIVE").is_ok_and(|value| value == "1")
         }
@@ -298,6 +298,7 @@ fn desktop_opt_in(id: &str) -> bool {
             | "chatgpt_real_login"
             | "acp_agy_conversation"
             | "acp_wait_park"
+            | "acp_wait_l3"
             | "session_draft_native_live"
             | "native_observation_lifecycle"
     )
