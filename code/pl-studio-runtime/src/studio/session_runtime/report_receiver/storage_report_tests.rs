@@ -11,6 +11,9 @@ use crate::thread_assembler::close_storage::{
 };
 use crate::thread_assembler::observation::ParentReportAcknowledgement;
 
+#[path = "pending_replay_tests.rs"]
+mod pending_replay_tests;
+
 #[derive(Debug)]
 struct PausedAttachment {
     epoch: any_agent::thread::current::RuntimeEpoch,
