@@ -9,6 +9,7 @@ import '../widgets/timeline_resource_reader.dart';
 import '../state/tool_presentation.dart';
 import '../state/timeline_feed_projection.dart';
 import '../state/timeline_resource_handoff.dart';
+import '../tools/items/media/view_image_tool_item.dart';
 import '../tools/tool_item_view.dart';
 import '../widgets/content_layout_witness.dart';
 import '../widgets/timeline_activity_row.dart';
@@ -332,6 +333,10 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
                 if (member is WorkGroupAgent || member is WorkGroupSkill)
                   ...currentLeaves,
               };
+              final compactImageResult =
+                  member is WorkGroupToolCall &&
+                  member.presentationContract == ViewImageToolItem.contractId &&
+                  normalizeWorkGroupToolStatus(member.status) == 'succeeded';
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -374,7 +379,8 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
                       resource: leaf.resource,
                       isDisplayActive: isCurrent,
                     ),
-                  if (page.next case final stagesStart?)
+                  if (page.next case final stagesStart?
+                      when !compactImageResult)
                     WorkMemberStagePager<WorkMemberDetail>(
                       key: ValueKey(stagesStart),
                       label: l10n.timelineMemberEarlierStages,

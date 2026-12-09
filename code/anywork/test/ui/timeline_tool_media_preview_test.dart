@@ -36,12 +36,13 @@ void main() {
     }
   });
 
-  testWidgets('view_image 预览仍渲染普通图片附件', (tester) async {
+  testWidgets('view_image 单图标题显示张数，展开显示缩略图', (tester) async {
     await tester.pumpWidget(viewImageToolDetailPreview());
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.byType(Image), findsOneWidget);
-    expect(find.textContaining('chart.png'), findsOneWidget);
+    expect(find.text('已读取 1 张图片'), findsOneWidget);
+    expect(find.textContaining('chart.png'), findsNothing);
     expect(
       find.textContaining('/workspace/sample-project/assets/'),
       findsNothing,
