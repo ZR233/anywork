@@ -232,39 +232,40 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          settingsScopedMcpViewProvider(scope).overrideWithValue(
-            const SettingsMcpView(
-              scope: scope,
-              revision: 0,
-              sync: DomainSyncStatus.ready,
-              catalog: McpCatalogSnapshot(
-                diagnostics: [
-                  McpDocumentDiagnostic(
-                    document: McpDocumentRef(
-                      scope: scope,
-                      relativePath: 'mcp/invalid.toml',
-                    ),
-                    code: 'invalid-toml',
-                    message: 'Invalid table',
+          settingsScopedMcpViewProvider((scope: scope, visible: false))
+              .overrideWithValue(
+                const SettingsMcpView(
+                  scope: scope,
+                  revision: 0,
+                  sync: DomainSyncStatus.ready,
+                  catalog: McpCatalogSnapshot(
+                    diagnostics: [
+                      McpDocumentDiagnostic(
+                        document: McpDocumentRef(
+                          scope: scope,
+                          relativePath: 'mcp/invalid.toml',
+                        ),
+                        code: 'invalid-toml',
+                        message: 'Invalid table',
+                      ),
+                    ],
+                    entries: [
+                      McpCatalogEntry(
+                        id: 'broken',
+                        configStatus: McpConfigStatusKind.missingPrereq,
+                        effectiveSource: McpEffectiveSource.hostServer,
+                        message: serverError,
+                      ),
+                      McpCatalogEntry(
+                        id: 'disabled',
+                        configStatus: McpConfigStatusKind.disabled,
+                        effectiveSource: McpEffectiveSource.hostServer,
+                        message: info,
+                      ),
+                    ],
                   ),
-                ],
-                entries: [
-                  McpCatalogEntry(
-                    id: 'broken',
-                    configStatus: McpConfigStatusKind.missingPrereq,
-                    effectiveSource: McpEffectiveSource.hostServer,
-                    message: serverError,
-                  ),
-                  McpCatalogEntry(
-                    id: 'disabled',
-                    configStatus: McpConfigStatusKind.disabled,
-                    effectiveSource: McpEffectiveSource.hostServer,
-                    message: info,
-                  ),
-                ],
+                ),
               ),
-            ),
-          ),
         ],
         child: _app(const McpTab(tabIndex: 4)),
       ),
@@ -319,7 +320,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          settingsLspViewProvider.overrideWithValue(
+          settingsLspViewProvider(false).overrideWithValue(
             SettingsLspView(
               workspaceId: null,
               runtimeRevision: 0,

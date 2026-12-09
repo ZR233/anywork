@@ -30,7 +30,7 @@ class SettingsVisibleTabNotifier extends Notifier<int> {
 
 /// 单个设置页局部 topic 的传输连接提示。
 ///
-/// 业务内容始终来自 store 的 last-known 值。connecting / ready / idle 不占布局；
+/// 业务内容始终保留最近一次有效值。connecting / ready / idle 不占布局；
 /// failed 给出 retry，重连中保留原来的警告行。
 class SettingsObservationStatus<T extends Object> extends ConsumerWidget {
   const SettingsObservationStatus({
@@ -92,41 +92,7 @@ class SettingsObservationStatus<T extends Object> extends ConsumerWidget {
 }
 
 /// The settings pane leases its resource only while it is visible.
-final settingsProfilesDemand = Provider.autoDispose<void>((ref) {
-  final client = ref.watch(anyworkClientProvider);
-  useClientResource(
-    ref,
-    client.channels.observeAgentProfiles,
-    owner: 'settings-profiles',
-  );
-});
-final settingsLspDemand = Provider.autoDispose<void>((ref) {
-  final client = ref.watch(anyworkClientProvider);
-  useClientResource(ref, client.channels.observeLsp, owner: 'settings-lsp');
-});
 final settingsBotsDemand = Provider.autoDispose<void>((ref) {
   final client = ref.watch(anyworkClientProvider);
   useClientResource(ref, client.channels.observeBots, owner: 'settings-bots');
-});
-final settingsMcpDemand = Provider.autoDispose.family<void, McpScope>((
-  ref,
-  scope,
-) {
-  final client = ref.watch(anyworkClientProvider);
-  useClientResource(
-    ref,
-    () => client.channels.observeMcpCatalog(scope),
-    owner: 'settings-mcp',
-  );
-});
-final settingsSkillsDemand = Provider.autoDispose.family<void, String>((
-  ref,
-  key,
-) {
-  final client = ref.watch(anyworkClientProvider);
-  useClientResource(
-    ref,
-    () => client.channels.observeSkills(key),
-    owner: 'settings-skills',
-  );
 });

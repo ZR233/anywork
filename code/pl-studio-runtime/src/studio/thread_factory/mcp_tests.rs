@@ -385,7 +385,6 @@ async fn published_frames_are_monotonic_across_close_and_reopen() -> Result<()> 
 
     let first = index_owner(&index, "reopen-frames");
     index.register(&first);
-    first.publish_initial();
     let opened = first.read_snapshot();
     assert!(
         opened.active,
@@ -397,6 +396,9 @@ async fn published_frames_are_monotonic_across_close_and_reopen() -> Result<()> 
         "the first frame is newer than the baseline read before registration"
     );
 
+    // Construct the replacement before the previous owner advances. Its construction-time
+    // revision cannot become visible after the previous owner publishes later frames.
+    let reopened = index_owner(&index, "reopen-frames");
     first.publish_shutting_down();
     assert!(
         first.read_snapshot().generation > opened.generation,
@@ -417,10 +419,10 @@ async fn published_frames_are_monotonic_across_close_and_reopen() -> Result<()> 
     );
     drop(first);
 
-    let reopened = index_owner(&index, "reopen-frames");
     index.register(&reopened);
-    reopened.publish_initial();
-    let reopened_snapshot = reopened.read_snapshot();
+    let (current, watermark) = index.owner_or_watermark("reopen-frames");
+    let reopened_snapshot = current.expect("replacement is visible").read_snapshot();
+    assert_eq!(reopened_snapshot.generation, watermark);
     assert!(reopened_snapshot.active);
     assert!(
         reopened_snapshot.generation > closed.generation,
@@ -436,16 +438,14 @@ async fn published_frames_are_monotonic_across_close_and_reopen() -> Result<()> 
 async fn a_catalog_announced_after_subscribing_wakes_the_first_wait() -> Result<()> {
     let index = crate::studio::thread_factory::mcp_index::ThreadMcpIndex::default();
     let owner = index_owner(&index, "catalog-window");
-    index.register(&owner);
-
-    // `HostMcp::launch` subscribes here, before it builds the initial catalog from the lease.
+    // A baseline read must not mark a catalog change as seen.
     let mut changes = owner.catalog_changes();
     assert!(
         !changes.has_changed()?,
         "a fresh subscription has seen the current value"
     );
 
-    owner.publish_initial();
+    index.register(&owner);
     let observed = *changes.borrow();
     assert!(
         changes.has_changed()?,

@@ -346,6 +346,15 @@ final class _ObservationEntry {
           stamp.ownerEpoch,
           stamp.revision,
         );
+        if (stamp == source.position) return;
+        if (stamp == _state.value.stamp) {
+          // A replacement source may confirm the last accepted cut. Restore
+          // readiness without publishing another material snapshot.
+          source.position = stamp;
+          _startStabilityWindow();
+          _publish(ObservationPhase.ready);
+          return;
+        }
         final value = _binding.decode(_request, payload);
         if (source.position == null) _startStabilityWindow();
         source.position = stamp;
@@ -549,9 +558,13 @@ final class _ObservationEntry {
   void _attachProjection(
     void Function(ObservationState<Object>) Function() create,
     void Function() retire,
+    void Function() checkOpen,
   ) {
     final existing = _projection;
     if (existing != null) {
+      if (!existing.installed) {
+        throw StateError('Observation projection installation is in progress');
+      }
       if (existing.demands++ == 0) {
         if (existing.refresh case final refresh?) scheduleMicrotask(refresh);
       }
@@ -559,15 +572,24 @@ final class _ObservationEntry {
     }
 
     final projection = _projection = _Projection(retire);
-    final update = create();
-    if (_registry._disposed) return;
-    void deliver(ObservationState<Object> state) {
-      if (projection.demands != 0) update(state);
-    }
+    try {
+      final update = create();
+      checkOpen();
+      void deliver(ObservationState<Object> state) {
+        if (projection.demands != 0) update(state);
+      }
 
-    projection.refresh = () => deliver(_state.value);
-    projection.watch = _state.watch(deliver);
-    scheduleMicrotask(projection.refresh!);
+      projection.refresh = () => deliver(_state.value);
+      projection.watch = _state.watch(deliver);
+      projection.installed = true;
+      projection.demands = 1;
+      scheduleMicrotask(projection.refresh!);
+    } catch (_) {
+      // prepare may already have created a mirror. Keep the slot reserved
+      // through deferred retirement so the rollback cannot retire a successor.
+      _scheduleProjectionRetirement(projection);
+      rethrow;
+    }
   }
 
   void _releaseProjection() {
@@ -613,7 +635,8 @@ final class _Projection {
   _Projection(this.retire);
 
   final void Function() retire;
-  int demands = 1;
+  bool installed = false;
+  int demands = 0;
   Observation? watch;
   void Function()? refresh;
 }
@@ -628,6 +651,7 @@ final class _StateDemand
   Future<void>? _releasing;
   bool _released = false;
   bool _projects = false;
+  bool _attachingProjection = false;
   _Source? _retired;
   List<ClientResourceId> _retirementResourceIds = const [];
 
@@ -773,8 +797,16 @@ final class _StateDemand
     void Function() retire,
   ) {
     _checkOpen();
-    _projects = true;
-    _entry._attachProjection(create, retire);
+    if (_projects || _attachingProjection) {
+      throw StateError('Lease already attached or attaching a projection');
+    }
+    _attachingProjection = true;
+    try {
+      _entry._attachProjection(create, retire, _checkOpen);
+      _projects = true;
+    } finally {
+      _attachingProjection = false;
+    }
   }
 
   void _seal() {

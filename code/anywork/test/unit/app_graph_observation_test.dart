@@ -1,4 +1,5 @@
-import 'package:anywork_client/models.dart' show SessionCostsStateView;
+import 'package:anywork_client/models.dart'
+    show SessionCostsStateView, SkillsStateSnapshot;
 
 import '../support/test_app_lifecycle.dart';
 import '../support/chat_fixtures.dart';
@@ -10,7 +11,6 @@ import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/presentation/providers/thread_session_store.dart';
 import 'package:anywork/src/presentation/providers/composer_draft_controller.dart';
 import 'package:anywork/src/presentation/providers/start_session_controller.dart';
-import 'package:anywork/src/presentation/providers/skills_store.dart';
 import 'package:anywork_client/studio_client.dart'
     show CloseReport, DomainSyncPhase, FailedComposerThreadState;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -87,26 +87,19 @@ void main() {
       composerDraftControllerProvider('unselected-thread'),
       (_, _) {},
     );
-    final skills = container.listen(
-      skillsStoreProvider('unselected-project'),
-      (_, _) {},
-    );
     try {
       expect(client.conversations.existingSession('unselected-thread'), isNull);
       expect(client.drafts.existingComposer('unselected-thread'), isNull);
-      expect(client.existingSkills('unselected-project'), isNull);
       expect(client.existingSessionCosts('unselected-thread'), isNull);
       expect(session.read().hasSnapshot, isFalse);
       expect(session.read().sync.phase, DomainSyncPhase.idle);
       expect(composer.read(), isA<FailedComposerThreadState>());
-      expect(skills.read().loaded, isFalse);
-      // 未加载会话只观察 visibleThreadId；其他三个缺失 owner 各观察 selection 与 failure。
+      // 未加载会话只观察 visibleThreadId；其他缺失 owner 各观察 selection 与 failure。
       expect(client.observations.entryCount, 0);
       expect(transport.feeds, isEmpty);
     } finally {
       session.close();
       composer.close();
-      skills.close();
       container.dispose();
     }
   });
@@ -141,8 +134,8 @@ void main() {
         'thread-main',
       )!;
       expect(
-        graph.client.existingSkills(workspaceId),
-        isNull,
+        graph.client.observations.demandCount<SkillsStateSnapshot>(workspaceId),
+        0,
         reason: 'selecting a workspace does not subscribe to its skills',
       );
       expect(

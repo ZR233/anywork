@@ -205,19 +205,20 @@ impl ThreadMcpIndex {
         (owner, watermark)
     }
 
-    /// Publishes `owner` as the Thread's current incarnation before it may publish a frame.
+    /// Binds and publishes the physical owner as one index cut.
     ///
-    /// The owner becomes visible before it is bound, and both happen under the index lock: an
-    /// incarnation can only publish a revision after [`ThreadMcpObservation::bind`], so every
-    /// frame of this owner is newer than a cold baseline that saw no owner for the Thread.
+    /// Releasing the index before committing the first frame would expose the new owner's
+    /// construction-time revision alongside the previous incarnation's newer watermark.
     pub(crate) fn register(&self, owner: &Arc<ThreadMcpOwner>) {
         let mut state = self.lock();
+        let observation = state.observation(&owner.thread_id, &self.updates);
+        observation.bind(owner);
+        // Lock order is index -> owner publication -> observation; publication never calls
+        // the index. Subscribers woken here cannot resolve the entry until its cut is visible.
+        owner.publish_initial();
         state
             .owners
             .insert(owner.thread_id.clone(), Arc::downgrade(owner));
-        let observation = state.observation(&owner.thread_id, &self.updates);
-        // Lock order is index -> observation; `ThreadMcpObservation` never reaches back here.
-        observation.bind(owner);
     }
 
     pub(crate) fn current(&self, thread_id: &str) -> Option<Arc<ThreadMcpOwner>> {
@@ -291,25 +292,12 @@ mod tests {
         let (current, watermark) = index.owner_or_watermark("thread");
         let current = current.expect("a registered owner is visible to a baseline read");
         assert!(Arc::ptr_eq(&current, &first));
-        assert_eq!(watermark, 0, "registering does not publish a revision");
-
-        // An owner that has not published yet is still the authoritative active fact; the frame
-        // it publishes first is covered by the owner's own publication tests.
-        assert!(current.is_current_incarnation());
-        assert_eq!(
-            index.observation("thread").watermark(),
-            0,
-            "a registered owner that has not published leaves the baseline untouched"
-        );
-
-        let first_frame = index
-            .observation("thread")
-            .issue(first.incarnation())
-            .expect("the bound incarnation may publish");
-        assert_eq!(
-            first_frame,
-            watermark + 1,
-            "a first frame must never share the revision of the preceding cold baseline"
+        let first_frame = current.read_snapshot();
+        assert!(first_frame.active);
+        assert_eq!(first_frame.generation, watermark);
+        assert!(
+            watermark > 0,
+            "the first active cut must follow the cold baseline"
         );
     }
 
@@ -343,7 +331,7 @@ mod tests {
                 .is_some_and(|current| Arc::ptr_eq(&current, &second))
         );
         assert!(second.is_current_incarnation());
-        assert_eq!(observation.watermark(), first_frame + 1);
+        assert_eq!(observation.watermark(), first_frame + 2);
     }
 
     /// Removing the current owner leaves the Thread cold, but the revision lineage survives so a
@@ -445,35 +433,22 @@ mod tests {
                     barrier.wait().await;
                     let owner = make_owner(&index, "thread");
                     index.register(&owner);
-                    index
-                        .observation("thread")
-                        .issue(owner.incarnation())
-                        .map(|revision| (revision, owner))
+                    (owner.read_snapshot().generation, owner)
                 }
             });
             barrier.wait().await;
             let (current, watermark) = index.owner_or_watermark("thread");
             let published = publisher.await.expect("publisher task");
 
-            match (current, published) {
-                (None, Some((revision, _))) => assert!(
+            let (revision, _owner) = published;
+            if let Some(owner) = current {
+                assert!(owner.is_current_incarnation(), "round {round}");
+                assert_eq!(revision, watermark, "round {round}");
+            } else {
+                assert!(
                     revision > watermark,
                     "round {round}: frame {revision} must be newer than baseline {watermark}"
-                ),
-                (None, None) => {}
-                (Some(owner), published) => {
-                    assert!(
-                        owner.is_current_incarnation(),
-                        "round {round}: the visible owner is the current incarnation"
-                    );
-                    if let Some((revision, _)) = published {
-                        // A live owner observed after register + issue legitimately shares the watermark revision.
-                        assert!(
-                            revision >= watermark,
-                            "round {round}: published frame {revision} must not lag live watermark {watermark}"
-                        );
-                    }
-                }
+                );
             }
         }
     }
@@ -521,8 +496,8 @@ mod tests {
         assert!(current.is_none(), "every round removed its own owner");
         assert_eq!(
             watermark,
-            issued.load(Ordering::Relaxed),
-            "each successful issue owns exactly one revision"
+            (WORKERS * ROUNDS) as u64 + issued.load(Ordering::Relaxed),
+            "each registration and successful follow-up issue owns exactly one revision"
         );
         assert!(index.owners().is_empty());
     }
