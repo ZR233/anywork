@@ -164,12 +164,21 @@ impl Visit for RecordVisitor {
 }
 
 /// A normalized, body-free lifecycle fact. New lifecycle records use an
-/// opaque correlation; legacy V3/V4 result records remain valid inputs.
+/// opaque correlation; legacy V3/V4 result records remain valid inputs. PID is
+/// never projected as a runtime or SDK run instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceRun {
+    pub instance: u64,
+    pub sequence: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedCall {
     pub correlation: Option<String>,
+    pub caller_agent_id: Option<String>,
     pub origin: Option<String>,
-    pub instance: Option<u64>,
+    pub runtime_instance: Option<u64>,
+    pub run: Option<TraceRun>,
     pub tool: String,
     pub started: bool,
     pub terminal: Option<String>,
@@ -185,19 +194,24 @@ impl Reducer {
     fn push(&mut self, record: &Value) {
         match record["kind"].as_str() {
             Some("acp_host_call_start") => {
+                self.summary.version = record["version"].as_u64().map(|v| v as u32);
                 let Some(correlation) = record["correlation"].as_str() else {
                     return;
                 };
                 self.calls.push(NormalizedCall {
                     correlation: Some(correlation.to_owned()),
+                    caller_agent_id: record["callerAgentId"].as_str().map(str::to_owned),
                     origin: record["origin"].as_str().map(str::to_owned),
-                    instance: record["instance"].as_u64(),
+                    runtime_instance: record["runtimeInstance"].as_u64(),
+                    run: trace_run(record.get("run")),
+
                     tool: normalize_tool(record["toolId"].as_str().unwrap_or_default()).to_owned(),
                     started: true,
                     terminal: None,
                 });
             }
             Some("acp_host_call_terminal") => {
+                self.summary.version = record["version"].as_u64().map(|v| v as u32);
                 let Some(correlation) = record["correlation"].as_str() else {
                     return;
                 };
@@ -214,8 +228,10 @@ impl Reducer {
                 } else {
                     self.calls.push(NormalizedCall {
                         correlation: Some(correlation.to_owned()),
+                        caller_agent_id: record["callerAgentId"].as_str().map(str::to_owned),
                         origin: record["origin"].as_str().map(str::to_owned),
-                        instance: record["instance"].as_u64(),
+                        runtime_instance: record["runtimeInstance"].as_u64(),
+                        run: trace_run(record.get("run")),
                         tool: normalize_tool(record["toolId"].as_str().unwrap_or_default())
                             .to_owned(),
                         started: false,
@@ -236,37 +252,83 @@ impl Reducer {
         let tool = normalize_tool(record["toolId"].as_str().unwrap_or_default()).to_owned();
         let arguments = &record["arguments"];
         let data = record.get("data");
-        self.calls.push(NormalizedCall {
-            correlation: None,
-            origin: record["callerAgentId"].as_str().map(str::to_owned),
-            instance: record["pid"].as_u64(),
-            tool: tool.clone(),
-            started: false,
-            terminal: Some(
-                if record["isError"].as_bool().unwrap_or(false) {
-                    "protocol_error"
-                } else {
-                    "result"
+        let is_legacy = record["correlation"].as_str().is_none();
+        let correlation = record["correlation"].as_str();
+        if let Some(correlation) = correlation {
+            if let Some(call) = self
+                .calls
+                .iter_mut()
+                .find(|call| call.correlation.as_deref() == Some(correlation))
+            {
+                if call.terminal.is_none() {
+                    call.terminal = Some(
+                        if record["isError"].as_bool().unwrap_or(false) {
+                            "protocol_error"
+                        } else {
+                            "result"
+                        }
+                        .into(),
+                    );
                 }
-                .into(),
-            ),
-        });
+            } else {
+                self.calls.push(NormalizedCall {
+                    correlation: Some(correlation.to_owned()),
+                    caller_agent_id: record["callerAgentId"].as_str().map(str::to_owned),
+                    origin: record["origin"].as_str().map(str::to_owned),
+                    runtime_instance: record["runtimeInstance"].as_u64(),
+                    run: trace_run(record.get("run")),
+                    tool: tool.clone(),
+                    started: false,
+                    terminal: Some(
+                        if record["isError"].as_bool().unwrap_or(false) {
+                            "protocol_error"
+                        } else {
+                            "result"
+                        }
+                        .into(),
+                    ),
+                });
+            }
+        } else {
+            self.calls.push(NormalizedCall {
+                correlation: record["correlation"].as_str().map(str::to_owned),
+                caller_agent_id: record["callerAgentId"].as_str().map(str::to_owned),
+                origin: record["origin"].as_str().map(str::to_owned),
+                runtime_instance: record["runtimeInstance"].as_u64(),
+                run: trace_run(record.get("run")),
+                tool: tool.clone(),
+                started: false,
+                terminal: Some(
+                    if record["isError"].as_bool().unwrap_or(false) {
+                        "protocol_error"
+                    } else {
+                        "result"
+                    }
+                    .into(),
+                ),
+            });
+        }
         match tool.as_str() {
             "run_code" => {
-                self.summary.calls.run_code = Some(self.summary.calls.run_code.unwrap_or(0) + 1);
-                if arguments["hasClientRequestId"].as_bool().is_some_and(|v| v) {
+                if is_legacy {
+                    self.summary.calls.run_code =
+                        Some(self.summary.calls.run_code.unwrap_or(0) + 1);
+                }
+                if is_legacy && arguments["hasClientRequestId"].as_bool().is_some_and(|v| v) {
                     self.summary.run_code_with_request_id =
                         Some(self.summary.run_code_with_request_id.unwrap_or(0) + 1);
-                } else if arguments.get("hasClientRequestId").is_some() {
+                } else if is_legacy && arguments.get("hasClientRequestId").is_some() {
                     self.summary.run_code_with_request_id.get_or_insert(0);
                 }
             }
             "wait" => {
-                self.summary.calls.wait = Some(self.summary.calls.wait.unwrap_or(0) + 1);
-                if arguments["hasCursor"].as_bool().is_some_and(|v| v) {
+                if is_legacy {
+                    self.summary.calls.wait = Some(self.summary.calls.wait.unwrap_or(0) + 1);
+                }
+                if is_legacy && arguments["hasCursor"].as_bool().is_some_and(|v| v) {
                     self.summary.waits_with_cursor =
                         Some(self.summary.waits_with_cursor.unwrap_or(0) + 1);
-                } else if arguments.get("hasCursor").is_some() {
+                } else if is_legacy && arguments.get("hasCursor").is_some() {
                     self.summary.waits_with_cursor.get_or_insert(0);
                 }
                 let known_data = data.is_some_and(|v| v.is_object());
@@ -321,8 +383,10 @@ impl Reducer {
                     );
                 }
             }
-            "task" => self.summary.calls.task = Some(self.summary.calls.task.unwrap_or(0) + 1),
-            "discover_tools" => {
+            "task" if is_legacy => {
+                self.summary.calls.task = Some(self.summary.calls.task.unwrap_or(0) + 1)
+            }
+            "discover_tools" if is_legacy => {
                 self.summary.calls.discover = Some(self.summary.calls.discover.unwrap_or(0) + 1)
             }
             _ => {}
@@ -369,6 +433,33 @@ pub fn summarize(records: &[Value]) -> TraceSummary {
         reducer.push(record);
     }
     reducer.finish()
+}
+
+fn trace_run(value: Option<&Value>) -> Option<TraceRun> {
+    let value = value?.as_object()?;
+    Some(TraceRun {
+        instance: value.get("instance")?.as_u64()?,
+        sequence: value.get("sequence")?.as_u64()?,
+    })
+}
+
+/// Reduce only one caller and, when supplied, one exact SDK run. A missing run
+/// remains an explicit unknown scope rather than being guessed from PID or agent id.
+pub fn summarize_for(
+    records: &[Value],
+    caller_agent_id: &str,
+    run: Option<TraceRun>,
+) -> TraceSummary {
+    let filtered: Vec<_> = records
+        .iter()
+        .filter(|record| record["callerAgentId"].as_str() == Some(caller_agent_id))
+        .filter(|record| {
+            run.as_ref()
+                .is_none_or(|expected| trace_run(record.get("run")).as_ref() == Some(expected))
+        })
+        .cloned()
+        .collect();
+    summarize(&filtered)
 }
 
 /// The Host MCP tools carry the `anywork_` prefix in the served catalog and in
@@ -484,4 +575,60 @@ mod tests {
         assert_eq!(summary.observation_deadlines, Some(1));
         assert_eq!(summary.empty_waits, None);
     }
+}
+#[test]
+fn result_joins_lifecycle_and_does_not_double_count() {
+    let base = serde_json::json!({
+        "version": 4, "correlation": "opaque", "callerAgentId": "root",
+        "origin": null, "runtimeInstance": 9, "run": null, "pid": 777,
+        "toolId": "anywork_wait"
+    });
+    let mut start = base.clone();
+    start["kind"] = serde_json::json!("acp_host_call_start");
+    let mut terminal = base.clone();
+    terminal["kind"] = serde_json::json!("acp_host_call_terminal");
+    terminal["outcome"] = serde_json::json!("result");
+    let mut result = base;
+    result["kind"] = serde_json::json!("acp_host_call_result");
+    result["arguments"] = serde_json::json!({"hasCursor": false});
+    result["data"] = serde_json::json!({"reason":"idle","eventCount":0});
+    result["content"] = serde_json::json!([]);
+    result["isError"] = serde_json::json!(false);
+    let summary = summarize(&[start, terminal, result]);
+    assert_eq!(summary.calls.wait, Some(1));
+    assert_eq!(summary.started_count, Some(1));
+    assert_eq!(summary.terminal_unique_count, Some(1));
+    assert_eq!(summary.empty_waits, Some(1));
+}
+
+#[test]
+fn scope_filters_interleaved_callers_and_exact_run_without_pid_guessing() {
+    let record = |caller: &str, run: Option<(u64, u64)>| {
+        let mut value = serde_json::json!({
+            "kind":"acp_host_call_start", "version":4, "correlation":format!("{caller}-c"),
+            "callerAgentId":caller, "origin":null, "runtimeInstance":5,
+            "run":null, "pid":99, "toolId":"anywork_wait"
+        });
+        if let Some((instance, sequence)) = run {
+            value["run"] = serde_json::json!({"instance":instance,"sequence":sequence});
+        }
+        value
+    };
+    let records = vec![
+        record("root", Some((3, 1))),
+        record("child", Some((3, 1))),
+        record("root", Some((3, 2))),
+    ];
+    let summary = summarize_for(
+        &records,
+        "root",
+        Some(TraceRun {
+            instance: 3,
+            sequence: 1,
+        }),
+    );
+    assert_eq!(summary.started_count, Some(1));
+    assert_eq!(summary.calls.wait, Some(1));
+    let unknown = summarize_for(&records, "root", None);
+    assert_eq!(unknown.started_count, Some(2));
 }
