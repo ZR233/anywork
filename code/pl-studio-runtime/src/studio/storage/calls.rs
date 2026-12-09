@@ -35,7 +35,7 @@ use any_agent::model::ModelUsage;
 use any_agent::thread::{AttemptOutcome, ThreadEffectBatch, journal::AttemptUpdate};
 use anyhow::{Context, Result, bail, ensure};
 use pl_bus::{Signal, Subscription};
-use pl_studio_statistics::{Evidence, ObservationUnit, Source};
+use pl_studio_statistics::{PerformanceSampleRow, PerformanceSummaryRow, Source};
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 use sea_orm::{
     ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, DatabaseTransaction,
@@ -159,55 +159,6 @@ pub(crate) struct SessionCostRollup {
 pub(crate) struct PurposeCostRollup {
     pub(crate) purpose: Option<String>,
     pub(crate) costs: pl_studio_statistics::CostSummary,
-}
-
-/// 一条成功调用；未测得的时延不能伪装成零时延。
-#[derive(Debug, Clone)]
-pub(crate) struct PerformanceSampleRow {
-    pub(crate) thread_id: String,
-    pub(crate) call_id: String,
-    pub(crate) purpose: Option<String>,
-    pub(crate) completed_at: i64,
-    pub(crate) account_id: String,
-    pub(crate) account_display_name: String,
-    pub(crate) model_id: Option<String>,
-    pub(crate) sent_model: String,
-    pub(crate) reported_model: Option<String>,
-    pub(crate) effort: Option<String>,
-    pub(crate) requested_service_tier: Option<String>,
-    pub(crate) completion_tokens: Option<u64>,
-    pub(crate) usage_status: any_agent::usage::UsageStatus,
-    pub(crate) first_output_source: crate::FirstOutputSource,
-    pub(crate) ttft_millis: Option<u64>,
-    pub(crate) decode_millis: Option<u64>,
-    pub(crate) response_millis: Option<u64>,
-    pub(crate) has_throughput_sample: bool,
-    /// 归属 Agent；无法归属的旧记录为 `None`。
-    pub(crate) session_id: Option<String>,
-    pub(crate) agent_id: Option<String>,
-    pub(crate) source: Source,
-    pub(crate) evidence: Evidence,
-    pub(crate) unit: Option<ObservationUnit>,
-    /// 一个 ACP prompt 内已验证的内部模型调用数。
-    pub(crate) call_count: Option<u64>,
-    pub(crate) usage: Option<pl_studio_statistics::UsageCounters>,
-}
-
-/// 按账号、模型、推理强度及请求档位聚合；AGY 展示模型使用实测报告的模型名。
-#[derive(Debug, Clone)]
-pub(crate) struct PerformanceSummaryRow {
-    pub(crate) account_id: String,
-    pub(crate) account_display_name: String,
-    pub(crate) model_id: String,
-    pub(crate) effort: Option<String>,
-    pub(crate) requested_service_tier: Option<String>,
-    pub(crate) sample_count: u64,
-    pub(crate) completion_tokens: u64,
-    /// 只有真正测得首字的样本才累加，因此它同时是平均首字的独立分母。
-    pub(crate) total_ttft_millis: u64,
-    pub(crate) ttft_sample_count: u64,
-    /// 含首字等待的总响应耗时；输出吞吐的分母。
-    pub(crate) total_response_millis: u64,
 }
 
 /// Absolute process-local material versions. A watch receiver may skip intermediate versions;

@@ -341,9 +341,11 @@ pub(super) async fn read_history(
                 effort: row.try_get("", "effort")?,
                 requested_service_tier,
                 completion_tokens: optional("output_tokens")?,
-                usage_status: serde_json::from_value(serde_json::Value::String(
-                    row.try_get("", "usage_status")?,
-                ))?,
+                usage_status: crate::studio::thread_projection::usage_status(
+                    serde_json::from_value(serde_json::Value::String(
+                        row.try_get("", "usage_status")?,
+                    ))?,
+                ),
                 first_output_source: serde_json::from_value(serde_json::Value::String(
                     row.try_get("", "first_output_source")?,
                 ))?,

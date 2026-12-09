@@ -5,6 +5,7 @@ use super::*;
 use crate::{InferenceAccounting, InferenceTiming, UsageReport};
 use any_agent::thread::ApiCallEventSink;
 use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
+use pl_studio_statistics::{Evidence, ObservationUnit};
 
 async fn raw_database(path: &Path) -> Result<DatabaseConnection> {
     Ok(Database::connect(
