@@ -42,9 +42,15 @@ pub(crate) fn body_policy(
         body.entry("reasoning_effort")
             .or_insert_with(|| Value::from("max"));
     }
-    if body.get("tool_choice").and_then(Value::as_str) == Some("auto") {
+    let tool_choice = body.get("tool_choice").and_then(Value::as_str);
+    let disable_tools = input.request.tool_choice == "none" || tool_choice == Some("none");
+    if matches!(tool_choice, Some("auto" | "none")) {
         // MiniMax documents function tools, but not the separate selection control.
         body.remove("tool_choice");
+    }
+    if disable_tools {
+        // Omit available tools, not the tool calls and results recorded in messages.
+        body.remove("tools");
     }
     if [
         "tool_choice",
