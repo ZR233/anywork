@@ -851,6 +851,12 @@ final class AgyHostEvidenceLog {
     );
     final match = header.firstMatch(line);
     if (match == null) {
+      // Lifecycle evidence is an independent opt-in projection. The legacy
+      // reader deliberately ignores it and continues consuming V3/V4 results.
+      if (line.contains('$_target: host_mcp_call_start') ||
+          line.contains('$_target: host_mcp_call_terminal')) {
+        return null;
+      }
       if (line.contains('$_target: $_message')) {
         throw StateError('Unsupported directed Host log header');
       }

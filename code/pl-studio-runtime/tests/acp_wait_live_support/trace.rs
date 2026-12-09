@@ -49,6 +49,14 @@ pub struct TraceSummary {
     pub observation_deadlines: Option<u64>,
     pub waits_with_cursor: Option<u64>,
     pub run_code_with_request_id: Option<u64>,
+    pub started_count: Option<u64>,
+    pub terminal_unique_count: Option<u64>,
+    pub all_count: Option<u64>,
+    pub parked_count: Option<u64>,
+    pub task_target_count: Option<u64>,
+    pub run_target_count: Option<u64>,
+    pub settled_target_count: Option<u64>,
+    pub task_tick_count: Option<u64>,
     pub capabilities: Option<Capabilities>,
 }
 
@@ -155,87 +163,212 @@ impl Visit for RecordVisitor {
     }
 }
 
-/// Reads the grouped facts out of the captured records.
-pub fn summarize(records: &[Value]) -> TraceSummary {
-    let mut summary = TraceSummary {
-        calls: HostMcpCalls::default(),
-        ..TraceSummary::default()
-    };
-    let mut call_records = 0u64;
-    let mut empty_waits = 0u64;
-    let mut deadlines = 0u64;
-    let mut waits_with_cursor = 0u64;
-    let mut run_code_with_request_id = 0u64;
-    let mut empty_waits_known = false;
-    let mut deadlines_known = false;
-    let mut cursor_known = false;
-    let mut request_id_known = false;
-    for record in records {
+/// A normalized, body-free lifecycle fact. New lifecycle records use an
+/// opaque correlation; legacy V3/V4 result records remain valid inputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NormalizedCall {
+    pub correlation: Option<String>,
+    pub origin: Option<String>,
+    pub instance: Option<u64>,
+    pub tool: String,
+    pub started: bool,
+    pub terminal: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct Reducer {
+    calls: Vec<NormalizedCall>,
+    summary: TraceSummary,
+}
+
+impl Reducer {
+    fn push(&mut self, record: &Value) {
         match record["kind"].as_str() {
-            Some("acp_host_call_result") => {
-                summary.version = record["version"].as_u64().map(|value| value as u32);
-                call_records += 1;
-                let tool = normalize_tool(record["toolId"].as_str().unwrap_or_default());
-                let arguments = &record["arguments"];
-                let data = record.get("data");
-                match tool {
-                    "run_code" => {
-                        summary.calls.run_code = Some(summary.calls.run_code.unwrap_or(0) + 1);
-                        if let Some(has_id) = arguments["hasClientRequestId"].as_bool() {
-                            request_id_known = true;
-                            if has_id {
-                                run_code_with_request_id += 1;
-                            }
-                        }
+            Some("acp_host_call_start") => {
+                let Some(correlation) = record["correlation"].as_str() else {
+                    return;
+                };
+                self.calls.push(NormalizedCall {
+                    correlation: Some(correlation.to_owned()),
+                    origin: record["origin"].as_str().map(str::to_owned),
+                    instance: record["instance"].as_u64(),
+                    tool: normalize_tool(record["toolId"].as_str().unwrap_or_default()).to_owned(),
+                    started: true,
+                    terminal: None,
+                });
+            }
+            Some("acp_host_call_terminal") => {
+                let Some(correlation) = record["correlation"].as_str() else {
+                    return;
+                };
+                if let Some(call) = self
+                    .calls
+                    .iter_mut()
+                    .find(|call| call.correlation.as_deref() == Some(correlation))
+                {
+                    // A duplicate terminal is not a second call and cannot replace
+                    // the first terminal fact.
+                    if call.terminal.is_none() {
+                        call.terminal = record["outcome"].as_str().map(str::to_owned);
                     }
-                    "wait" => {
-                        summary.calls.wait = Some(summary.calls.wait.unwrap_or(0) + 1);
-                        if let Some(has_cursor) = arguments["hasCursor"].as_bool() {
-                            cursor_known = true;
-                            if has_cursor {
-                                waits_with_cursor += 1;
-                            }
-                        }
-                        if let Some(events) = data.and_then(|data| data["eventCount"].as_u64()) {
-                            empty_waits_known = true;
-                            if events == 0 {
-                                empty_waits += 1;
-                            }
-                        }
-                        if let Some(timed_out) = data.and_then(|data| data["timedOut"].as_bool()) {
-                            deadlines_known = true;
-                            if timed_out {
-                                deadlines += 1;
-                            }
-                        }
-                    }
-                    "task" => {
-                        summary.calls.task = Some(summary.calls.task.unwrap_or(0) + 1);
-                    }
-                    "discover_tools" => {
-                        summary.calls.discover = Some(summary.calls.discover.unwrap_or(0) + 1);
-                    }
-                    _ => {}
+                } else {
+                    self.calls.push(NormalizedCall {
+                        correlation: Some(correlation.to_owned()),
+                        origin: record["origin"].as_str().map(str::to_owned),
+                        instance: record["instance"].as_u64(),
+                        tool: normalize_tool(record["toolId"].as_str().unwrap_or_default())
+                            .to_owned(),
+                        started: false,
+                        terminal: record["outcome"].as_str().map(str::to_owned),
+                    });
                 }
             }
+            Some("acp_host_call_result") => self.push_legacy(record),
             Some("acp_host_catalog") => {
-                summary.capabilities = Some(catalog_capabilities(record));
+                self.summary.capabilities = Some(catalog_capabilities(record))
             }
             _ => {}
         }
     }
-    if call_records > 0 {
-        // The trace records every Host MCP call, so a missing tool means zero calls.
-        summary.calls.run_code = Some(summary.calls.run_code.unwrap_or(0));
-        summary.calls.wait = Some(summary.calls.wait.unwrap_or(0));
-        summary.calls.task = Some(summary.calls.task.unwrap_or(0));
-        summary.calls.discover = Some(summary.calls.discover.unwrap_or(0));
+
+    fn push_legacy(&mut self, record: &Value) {
+        self.summary.version = record["version"].as_u64().map(|v| v as u32);
+        let tool = normalize_tool(record["toolId"].as_str().unwrap_or_default()).to_owned();
+        let arguments = &record["arguments"];
+        let data = record.get("data");
+        self.calls.push(NormalizedCall {
+            correlation: None,
+            origin: record["callerAgentId"].as_str().map(str::to_owned),
+            instance: record["pid"].as_u64(),
+            tool: tool.clone(),
+            started: false,
+            terminal: Some(
+                if record["isError"].as_bool().unwrap_or(false) {
+                    "protocol_error"
+                } else {
+                    "result"
+                }
+                .into(),
+            ),
+        });
+        match tool.as_str() {
+            "run_code" => {
+                self.summary.calls.run_code = Some(self.summary.calls.run_code.unwrap_or(0) + 1);
+                if arguments["hasClientRequestId"].as_bool().is_some_and(|v| v) {
+                    self.summary.run_code_with_request_id =
+                        Some(self.summary.run_code_with_request_id.unwrap_or(0) + 1);
+                } else if arguments.get("hasClientRequestId").is_some() {
+                    self.summary.run_code_with_request_id.get_or_insert(0);
+                }
+            }
+            "wait" => {
+                self.summary.calls.wait = Some(self.summary.calls.wait.unwrap_or(0) + 1);
+                if arguments["hasCursor"].as_bool().is_some_and(|v| v) {
+                    self.summary.waits_with_cursor =
+                        Some(self.summary.waits_with_cursor.unwrap_or(0) + 1);
+                } else if arguments.get("hasCursor").is_some() {
+                    self.summary.waits_with_cursor.get_or_insert(0);
+                }
+                let known_data = data.is_some_and(|v| v.is_object());
+                if let Some(reason) = data.and_then(|v| v["reason"].as_str()) {
+                    if reason == "observationDeadline" {
+                        self.summary.observation_deadlines =
+                            Some(self.summary.observation_deadlines.unwrap_or(0) + 1);
+                    }
+                    if reason == "idle" && data.and_then(|v| v["eventCount"].as_u64()) == Some(0) {
+                        self.summary.empty_waits = Some(self.summary.empty_waits.unwrap_or(0) + 1);
+                    }
+                    if reason == "parked" {
+                        self.summary.parked_count =
+                            Some(self.summary.parked_count.unwrap_or(0) + 1);
+                    }
+                    if reason == "conditionMet" && arguments["until"].as_str() == Some("all") {
+                        self.summary.all_count = Some(self.summary.all_count.unwrap_or(0) + 1);
+                    }
+                } else if known_data {
+                    if record["version"].as_u64() == Some(3) {
+                        if data.and_then(|v| v["timedOut"].as_bool()) == Some(true) {
+                            self.summary.observation_deadlines =
+                                Some(self.summary.observation_deadlines.unwrap_or(0) + 1);
+                        } else if data.and_then(|v| v["eventCount"].as_u64()) == Some(0) {
+                            self.summary.empty_waits =
+                                Some(self.summary.empty_waits.unwrap_or(0) + 1);
+                        }
+                    } else {
+                        self.summary.empty_waits.get_or_insert(0);
+                        self.summary.observation_deadlines.get_or_insert(0);
+                    }
+                }
+                if let Some(n) = arguments["taskTargetCount"].as_u64() {
+                    self.summary.task_target_count =
+                        Some(self.summary.task_target_count.unwrap_or(0) + n);
+                }
+                if let Some(n) = arguments["runTargetCount"].as_u64() {
+                    self.summary.run_target_count =
+                        Some(self.summary.run_target_count.unwrap_or(0) + n);
+                }
+                if let Some(n) = data.and_then(|v| v["settledTargetCount"].as_u64()) {
+                    self.summary.settled_target_count =
+                        Some(self.summary.settled_target_count.unwrap_or(0) + n);
+                }
+                if let Some(events) = data.and_then(|v| v["programEvents"].as_array()) {
+                    self.summary.task_tick_count = Some(
+                        self.summary.task_tick_count.unwrap_or(0)
+                            + events
+                                .iter()
+                                .filter(|e| e["type"].as_str() == Some("task_tick"))
+                                .count() as u64,
+                    );
+                }
+            }
+            "task" => self.summary.calls.task = Some(self.summary.calls.task.unwrap_or(0) + 1),
+            "discover_tools" => {
+                self.summary.calls.discover = Some(self.summary.calls.discover.unwrap_or(0) + 1)
+            }
+            _ => {}
+        }
     }
-    summary.empty_waits = empty_waits_known.then_some(empty_waits);
-    summary.observation_deadlines = deadlines_known.then_some(deadlines);
-    summary.waits_with_cursor = cursor_known.then_some(waits_with_cursor);
-    summary.run_code_with_request_id = request_id_known.then_some(run_code_with_request_id);
-    summary
+
+    fn finish(mut self) -> TraceSummary {
+        let legacy = self
+            .calls
+            .iter()
+            .filter(|c| c.correlation.is_none())
+            .count() as u64;
+        let started = self.calls.iter().filter(|c| c.started).count() as u64;
+        let terminals = self.calls.iter().filter(|c| c.terminal.is_some()).count() as u64;
+        for call in self.calls.iter().filter(|call| call.correlation.is_some()) {
+            let slot = match call.tool.as_str() {
+                "run_code" => &mut self.summary.calls.run_code,
+                "wait" => &mut self.summary.calls.wait,
+                "task" => &mut self.summary.calls.task,
+                "discover_tools" => &mut self.summary.calls.discover,
+                _ => continue,
+            };
+            *slot = Some(slot.unwrap_or(0) + 1);
+        }
+        if started > 0 {
+            self.summary.started_count = Some(started);
+        }
+        if terminals > 0 {
+            self.summary.terminal_unique_count = Some(terminals);
+        }
+        if self.summary.calls.is_empty() && legacy == 0 && started > 0 {
+            self.summary.calls.run_code = None;
+        }
+        self.summary
+    }
+}
+
+/// Normalize V3/V4 result records and the opt-in lifecycle records into one
+/// reducer output. Missing evidence stays `None`; no counter is inferred from
+/// an absent field.
+pub fn summarize(records: &[Value]) -> TraceSummary {
+    let mut reducer = Reducer::default();
+    for record in records {
+        reducer.push(record);
+    }
+    reducer.finish()
 }
 
 /// The Host MCP tools carry the `anywork_` prefix in the served catalog and in
@@ -311,4 +444,44 @@ fn schema_has_park(schema: &Value) -> bool {
                     .any(|branch| has_park(schema, &branch["properties"]["mode"]))
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn lifecycle_reducer_keeps_unknown_and_deduplicates_terminal() {
+        let records = vec![
+            json!({"kind":"acp_host_call_start","version":4,"correlation":"opaque-1","origin":"root","instance":7,"toolId":"anywork_wait"}),
+            json!({"kind":"acp_host_call_terminal","version":4,"correlation":"opaque-1","origin":"root","instance":7,"toolId":"anywork_wait","outcome":"cancelled"}),
+            json!({"kind":"acp_host_call_terminal","version":4,"correlation":"opaque-1","origin":"root","instance":7,"toolId":"anywork_wait","outcome":"result"}),
+        ];
+        let summary = summarize(&records);
+        assert_eq!(summary.started_count, Some(1));
+        assert_eq!(summary.terminal_unique_count, Some(1));
+        assert_eq!(summary.observation_deadlines, None);
+    }
+
+    #[test]
+    fn v4_reason_not_empty_batch_is_not_timeout() {
+        let records = vec![
+            json!({"kind":"acp_host_call_result","version":4,"pid":7,"callerAgentId":"root","hostCallId":"h","toolId":"anywork_wait","arguments":{"mode":"park","until":"all","taskTargetCount":1,"runTargetCount":0,"hasCursor":false},"data":{"reason":"parked","eventCount":0,"settledTargetCount":0},"content":[],"isError":false}),
+        ];
+        let summary = summarize(&records);
+        assert_eq!(summary.empty_waits, None);
+        assert_eq!(summary.observation_deadlines, None);
+        assert_eq!(summary.parked_count, Some(1));
+    }
+
+    #[test]
+    fn v3_timed_out_is_counted_for_compatibility() {
+        let records = vec![
+            json!({"kind":"acp_host_call_result","version":3,"pid":7,"callerAgentId":"root","hostCallId":"h","toolId":"anywork_wait","arguments":{"hasCursor":false},"data":{"timedOut":true,"eventCount":0},"content":[],"isError":false}),
+        ];
+        let summary = summarize(&records);
+        assert_eq!(summary.observation_deadlines, Some(1));
+        assert_eq!(summary.empty_waits, None);
+    }
 }

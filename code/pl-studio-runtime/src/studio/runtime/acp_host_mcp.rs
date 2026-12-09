@@ -1736,9 +1736,21 @@ impl HostTools for Handler {
             tracing::Level::TRACE
         )
         .then(|| {
+            let correlation = crate::studio::ids::new_id("mcp-evidence");
+            tracing::trace!(
+                target: "pl_studio_runtime::acp_host_call_evidence",
+                record_json = %evidence::start(
+                    &correlation,
+                    self.caller.as_str(),
+                    std::process::id(),
+                    &request.tool_id,
+                ),
+                "host_mcp_call_start"
+            );
             (
                 evidence::arguments(&request.tool_id, &arguments, continued),
                 context.call_id.clone(),
+                correlation,
             )
         });
         // Keep the dispatch union's large retirement/cold-activation states on the heap at
@@ -1753,7 +1765,33 @@ impl HostTools for Handler {
         let outcome = tokio::select! {
             result = invoke => result,
             () = self.domain_closed.cancelled() => Err(HostError::Closed),
-        }?;
+        };
+        if let Some((_, _, correlation)) = evidence.as_ref() {
+            let outcome_kind = match &outcome {
+                Ok(HostCallOutcome::Direct(result)) if result.is_error => "protocol_error",
+                Ok(HostCallOutcome::Direct(_)) => "result",
+                Ok(HostCallOutcome::Accepted(call)) => match &call.state {
+                    HostCallState::Cancelled { .. } => "cancelled",
+                    HostCallState::Failed(_) | HostCallState::ExecutionFailed { .. } => {
+                        "protocol_error"
+                    }
+                    _ => "result",
+                },
+                Err(_) => "unknown",
+            };
+            tracing::trace!(
+                target: "pl_studio_runtime::acp_host_call_evidence",
+                record_json = %evidence::terminal(
+                    correlation,
+                    self.caller.as_str(),
+                    std::process::id(),
+                    &request.tool_id,
+                    outcome_kind,
+                ),
+                "host_mcp_call_terminal"
+            );
+        }
+        let outcome = outcome?;
         let (evidence_result, pending_task) = match &outcome {
             HostCallOutcome::Direct(result) => (Some(result), None),
             HostCallOutcome::Accepted(call) => match &call.state {
@@ -1766,7 +1804,7 @@ impl HostTools for Handler {
                 HostCallState::Failed(_) => (None, None),
             },
         };
-        if let Some((arguments, host_call_id)) = evidence
+        if let Some((arguments, host_call_id, _correlation)) = evidence
             && (evidence_result.is_some() || pending_task.is_some())
         {
             let content_summary: Vec<_> = evidence_result

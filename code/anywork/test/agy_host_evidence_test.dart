@@ -175,6 +175,43 @@ void main() {
       throwsStateError,
     );
   });
+  test('legacy reader ignores independent lifecycle evidence', () {
+    final start = jsonEncode({
+      'kind': 'acp_host_call_start',
+      'version': 4,
+      'correlation': 'opaque-correlation',
+      'origin': root,
+      'instance': gui,
+      'toolId': 'anywork_wait',
+    });
+    final terminal = jsonEncode({
+      'kind': 'acp_host_call_terminal',
+      'version': 4,
+      'correlation': 'opaque-correlation',
+      'origin': root,
+      'instance': gui,
+      'toolId': 'anywork_wait',
+      'outcome': 'result',
+    });
+    expect(
+      AgyHostEvidenceLog.parseLine(
+        'TRACE pl_studio_runtime::acp_host_call_evidence: host_mcp_call_start record_json=$start',
+        gui,
+        'studio.log',
+        1,
+      ),
+      isNull,
+    );
+    expect(
+      AgyHostEvidenceLog.parseLine(
+        'TRACE pl_studio_runtime::acp_host_call_evidence: host_mcp_call_terminal record_json=$terminal',
+        gui,
+        'studio.log',
+        2,
+      ),
+      isNull,
+    );
+  });
   test('exact logger header and schema only; trusted top caller cannot be forged by args', () {
     final data = rec('h1', 'anywork_list_tool_tasks', {}, []);
     final parsed = AgyHostEvidenceLog.parseLine(

@@ -4,6 +4,37 @@ use serde_json::{Value, json};
 
 pub(super) const VERSION: u32 = 4;
 
+/// The production trace keeps lifecycle records separate from the legacy V4
+/// result projection so old readers can continue to consume it unchanged.
+pub(super) fn start(correlation: &str, origin: &str, instance: u32, tool: &str) -> Value {
+    json!({
+        "kind": "acp_host_call_start",
+        "version": VERSION,
+        "correlation": correlation,
+        "origin": origin,
+        "instance": instance,
+        "toolId": tool,
+    })
+}
+
+pub(super) fn terminal(
+    correlation: &str,
+    origin: &str,
+    instance: u32,
+    tool: &str,
+    outcome: &str,
+) -> Value {
+    json!({
+        "kind": "acp_host_call_terminal",
+        "version": VERSION,
+        "correlation": correlation,
+        "origin": origin,
+        "instance": instance,
+        "toolId": tool,
+        "outcome": outcome,
+    })
+}
+
 pub(super) fn arguments(tool: &str, input: &Value, continued: bool) -> Value {
     if continued {
         return json!({});
