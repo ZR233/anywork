@@ -112,8 +112,9 @@ impl StudioDirectoryState {
         cancellation: CancellationToken,
         runtime_cancellation: CancellationToken,
     ) -> crate::StudioResult<LatestObservation<crate::StudioSessionAgentsState>> {
-        validate_scope(&session_id, "session_id")?;
-        let signal = self.subscribe_session_agents(session_id.clone());
+        let session_id = pl_protocol::SessionId::new(session_id)
+            .map_err(|_| crate::StudioError::invalid_argument("session_id is required"))?;
+        let signal = self.subscribe_session_agents(&session_id);
         let owner = self.clone();
         Ok(LatestObservation::open(
             signal,
