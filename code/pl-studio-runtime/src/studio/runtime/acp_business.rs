@@ -5,7 +5,7 @@ mod api;
 mod agent_info;
 mod observation;
 mod projection;
-mod resources;
+pub(in crate::studio::runtime) mod resources;
 #[cfg(all(test, target_os = "linux"))]
 mod title_tests;
 mod workflow_plan;
