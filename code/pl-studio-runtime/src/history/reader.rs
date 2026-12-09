@@ -1275,6 +1275,61 @@ impl HistoryReader {
         .await
     }
 
+    /// Product presentation only: the original retry row remains a History fact and
+    /// retains its grouping boundary. Require an earlier, confirmed model reconnect
+    /// from the same run, turn, attempt and retry; a failure category alone is not proof.
+    pub(crate) async fn covers_model_recovery(&self, record: &HistoryEventRecord) -> Result<bool> {
+        use any_agent::model::ModelRecoveryPhase;
+
+        if record.kind != HistoryEventKind::TextCompleted || record.payload_schema != EVENT_SCHEMA {
+            return Ok(false);
+        }
+        let (Some(run), Some(turn), Some(entity)) =
+            (&record.run_id, &record.turn_id, &record.entity_id)
+        else {
+            return Ok(false);
+        };
+        let Some(notice) = decode_event_envelope(record)
+            .ok()
+            .and_then(|envelope| envelope.meta.model_recovery)
+        else {
+            return Ok(false);
+        };
+        if notice.failure_kind != Some(pl_protocol::ProviderFailureKind::Transport)
+            || !matches!(
+                notice.phase,
+                ModelRecoveryPhase::Recovered | ModelRecoveryPhase::Retrying
+            )
+        {
+            return Ok(false);
+        }
+        // Model recovery text has a canonical response identity even when the
+        // original text row has no attempt_id column. Don't guess from its neighbors.
+        let Some(attempt) = crate::studio::thread_projection::order::recovery_attempt_id(
+            entity,
+            notice.retry_count,
+        ) else {
+            return Ok(false);
+        };
+        if record.attempt_id.as_deref().is_some_and(|id| id != attempt) {
+            return Ok(false);
+        }
+        let (run, turn, attempt) = (run.clone(), turn.clone(), attempt.to_owned());
+        let before = record.seq;
+        self.run(move |reader| async move {
+            db::has_model_reconnect(
+                &reader.store.reader,
+                &run,
+                &turn,
+                &attempt,
+                before,
+                notice.retry_count,
+            )
+            .await
+        })
+        .await
+    }
+
     pub(crate) async fn committed_events_after(
         &self,
         after: u64,

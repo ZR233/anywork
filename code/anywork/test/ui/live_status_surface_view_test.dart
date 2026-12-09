@@ -475,11 +475,11 @@ void main() {
     );
     await tester.pumpWidget(_host(_project(retry('first failure'))));
     expect(find.text('思考中'), findsNothing);
-    expect(find.text('第 2/5 次重连'), findsOneWidget);
+    expect(find.text('第 2/5 次重连'), findsNothing);
     final element = tester.element(row);
     expect(
       tester.widget<TimelineActivityRow>(row).semanticsLabel,
-      contains('first failure'),
+      isNot(contains('first failure')),
     );
     expect(find.byType(Tooltip), findsNothing);
 
@@ -487,7 +487,7 @@ void main() {
     expect(tester.element(row), same(element));
     expect(
       tester.widget<TimelineActivityRow>(row).semanticsLabel,
-      contains('second failure'),
+      isNot(contains('second failure')),
     );
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
 
@@ -621,9 +621,9 @@ void main() {
       );
 
       expect(find.text('模型连接中断，正在重连'), findsOneWidget);
-      expect(find.text('第 1/5 次重连'), findsOneWidget);
-      expect(find.text('WS → HTTP'), findsOneWidget);
-      expect(find.text('· WebSocket 连接已达时长上限'), findsOneWidget);
+      expect(find.text('第 1/5 次重连'), findsNothing);
+      expect(find.text('WS → HTTP'), findsNothing);
+      expect(find.text('· WebSocket 连接已达时长上限'), findsNothing);
       expect(find.text('2 秒'), findsOneWidget);
       expect(
         find.textContaining('Responses websocket connection limit reached'),
