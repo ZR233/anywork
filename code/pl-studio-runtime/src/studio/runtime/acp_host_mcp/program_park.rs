@@ -14,7 +14,7 @@ use any_agent::{
         AgentHost, ThreadError,
         observe::{JoinCondition, ObservationQuery, ObserveRequest, ObserveTarget},
     },
-    tool::opaque::ToolError,
+    tool::{ToolOutput, opaque::ToolError},
 };
 use std::{future::Future, pin::Pin};
 use tokio::sync::watch;
@@ -89,8 +89,15 @@ pub(super) async fn register(
                 Some(end) => tokio::time::sleep_until(end).await,
                 None => std::future::pending().await,
             }
-        } => return Err(observation_error(ThreadError::EventObservationTimeout)),
-        result = resources.register_park(registration) => result.map_err(|error| ToolError::new(ParkError::Registration(error)))?,
+        } => return Ok(response(inspected, Reason::ObservationDeadline)),
+        result = resources.register_park(registration) => result.map_err(|error| {
+            // The core check already accepted the previous ACK. Preserve that
+            // confirmed waterline even when concurrent input prevents parking.
+            ToolError::new(ParkError::Registration(error)).with_output(ToolOutput::json(json!({
+                "cursor": &inspected.batch.cursor,
+                "parkRegistered": false,
+            })))
+        })?,
     };
     let mut reply = response(inspected, Reason::Parked);
     reply.park = Some(Park {

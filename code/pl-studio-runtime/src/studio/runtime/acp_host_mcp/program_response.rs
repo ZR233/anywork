@@ -34,6 +34,8 @@ pub(super) struct Response {
     pub(super) has_more: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) settled_targets: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) target_states: Vec<Value>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub(super) program: Option<Program>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -63,6 +65,7 @@ impl Response {
             cursor,
             has_more: false,
             settled_targets: Vec::new(),
+            target_states: Vec::new(),
             program: Some(Program {
                 id,
                 status,

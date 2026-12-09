@@ -287,12 +287,26 @@ pub(super) fn response(observation: Observation, reason: Reason) -> Response {
             }),
         })
         .collect();
+    let target_states = observation
+        .targets
+        .into_iter()
+        .map(|state| {
+            let mut status = match state.target {
+                ObserveTarget::Task(id) => json!({"taskId": id}),
+                ObserveTarget::WakeKey(key) => json!({"runRef": key}),
+            };
+            status["status"] = json!(state.status);
+            status["settled"] = json!(state.settled);
+            status
+        })
+        .collect();
     Response {
         reason,
         events: observation.batch.events,
         cursor: observation.batch.cursor,
         has_more: observation.batch.has_more,
         settled_targets,
+        target_states,
         program: None,
         park: None,
     }
@@ -427,6 +441,8 @@ impl Tool for ProgramControl {
                     .or_else(|| task_status(&self.owner, &receipt.id))
                     .unwrap_or(receipt.status);
                 let mut response = response(observed, reason);
+                response.target_states.clear();
+                response.settled_targets.clear();
                 let (result, media) = if ready {
                     let result = program_response::original_program_result(
                         &self.owner,

@@ -258,22 +258,31 @@ impl Owner {
             // A task settles on the owner's own committed delivery, so the host cannot report it.
             return Err(ThreadError::InvalidIdentity);
         }
-        // The settlements are recorded before the report is admitted, so a report the owner
-        // cannot keep is refused instead of being published without its settlement.
-        for settlement in settlements {
-            self.record_wake_settlement(settlement)?;
-        }
         let previous = self.accepted_message_receipt(&message)?;
+        if let Some(sequence) = previous {
+            // The same body was already published. It settles nothing twice, marks nothing
+            // again and moves no frontier, so a repeated report is a no-op receipt.
+            return Ok(sequence);
+        }
+        let wake_update = (!settlements.is_empty())
+            .then(|| self.prepare_wake_settlements(settlements))
+            .transpose()?;
         let mut candidate = self.state.clone();
-        let sequence = match previous {
-            Some(sequence) => sequence,
-            None => inbox::admit_message(&mut candidate, message)?,
-        };
-        self.state = candidate;
+        let sequence = inbox::admit_message(&mut candidate, message)?;
+        let original = std::mem::replace(&mut self.state, candidate);
+        // Publish only this mutation's effect. Repairs to old output are not
+        // part of this transaction and cannot retroactively fail its receipt.
+        if let Err(error) = self.publish_primary() {
+            self.state = original;
+            return Err(error);
+        }
+        if let Some((keys, order)) = wake_update {
+            self.wake_keys = keys;
+            self.wake_key_order = order;
+        }
         if actionable {
             self.remember_actionable(sequence);
         }
-        self.publish()?;
         self.publish_snapshot();
         // A reliable Inbox fact is published, so the delivery frontier moves.
         self.bump_delivery();
@@ -370,31 +379,57 @@ impl Owner {
         }
     }
 
-    /// Records one precise settlement of a wake key.
-    ///
-    /// A report may arrive before the host bound its key. The settlement is recorded either way,
-    /// but an unbound key stays unauthorized: only the host's own binding makes it observable.
-    pub(super) fn record_wake_settlement(
-        &mut self,
-        settled: SettledTarget,
-    ) -> Result<(), ThreadError> {
-        let ObserveTarget::WakeKey(key) = settled.target.clone() else {
-            return Err(ThreadError::InvalidIdentity);
-        };
-        if !self.wake_keys.contains_key(&key) && !self.evict_wake_key() {
-            return Err(ThreadError::WakeKeyCapacity);
+    /// Stages the bounded key changes without exposing a partial settlement.
+    fn prepare_wake_settlements(
+        &self,
+        settlements: Vec<SettledTarget>,
+    ) -> Result<(std::collections::BTreeMap<String, WakeKeyState>, u64), ThreadError> {
+        let mut protecting = std::collections::BTreeSet::new();
+        for settlement in &settlements {
+            let ObserveTarget::WakeKey(key) = &settlement.target else {
+                return Err(ThreadError::InvalidIdentity);
+            };
+            if !settlement.target.is_valid()
+                || !settlement.status.is_terminal()
+                || settlement
+                    .reference
+                    .as_ref()
+                    .is_some_and(|value| value.len() > 512)
+                || !protecting.insert(key.clone())
+            {
+                return Err(ThreadError::InvalidIdentity);
+            }
         }
-        let order = self.next_wake_key_order();
-        let state = self.wake_keys.entry(key).or_insert_with(|| WakeKeyState {
-            bound: false,
-            settled: None,
-            order,
-        });
-        if state.settled.is_none() {
-            state.settled = Some((settled.status, settled.reference));
-            self.bump_delivery();
+        let mut keys = self.wake_keys.clone();
+        let mut order = self.wake_key_order;
+        for settlement in settlements {
+            let ObserveTarget::WakeKey(key) = settlement.target else {
+                unreachable!("targets were checked before staging");
+            };
+            if !keys.contains_key(&key) && keys.len() == MAX_WAKE_KEYS {
+                let evicted = keys
+                    .iter()
+                    .filter(|(key, state)| {
+                        !protecting.contains(*key) && (!state.bound || state.settled.is_some())
+                    })
+                    .min_by_key(|(_, state)| state.order)
+                    .map(|(key, _)| key.clone())
+                    .ok_or(ThreadError::WakeKeyCapacity)?;
+                keys.remove(&evicted);
+            }
+            let state = keys.entry(key).or_insert_with(|| {
+                order = order.saturating_add(1);
+                WakeKeyState {
+                    bound: false,
+                    settled: None,
+                    order,
+                }
+            });
+            if state.settled.is_none() {
+                state.settled = Some((settlement.status, settlement.reference));
+            }
         }
-        Ok(())
+        Ok((keys, order))
     }
 
     /// Settles one bound wake key with the host's precise fact.
@@ -522,23 +557,10 @@ impl Owner {
         &self,
         request: &ObserveRequest,
     ) -> Result<(Vec<SettledTarget>, Vec<TargetState>), ThreadError> {
-        if request.targets.is_empty() {
-            if request.condition == JoinCondition::All {
-                return Err(ThreadError::InvalidJoinCondition);
-            }
-            return Ok((Vec::new(), Vec::new()));
-        }
+        self.validate_observation_targets(request)?;
         let mut settled = Vec::new();
         let mut states = Vec::new();
         for target in &request.targets {
-            if !target.is_valid() {
-                return Err(ThreadError::InvalidIdentity);
-            }
-            if !self.knows_target(target) {
-                return Err(ThreadError::UnknownObservationTarget {
-                    target: target.identity(),
-                });
-            }
             let entry = self.settled_target(target);
             states.push(TargetState {
                 target: target.clone(),
@@ -550,6 +572,27 @@ impl Owner {
             }
         }
         Ok((settled, states))
+    }
+
+    /// Checks that every requested target is one this owner can observe.
+    fn validate_observation_targets(&self, request: &ObserveRequest) -> Result<(), ThreadError> {
+        if request.targets.is_empty() {
+            if request.condition == JoinCondition::All {
+                return Err(ThreadError::InvalidJoinCondition);
+            }
+            return Ok(());
+        }
+        for target in &request.targets {
+            if !target.is_valid() {
+                return Err(ThreadError::InvalidIdentity);
+            }
+            if !self.knows_target(target) {
+                return Err(ThreadError::UnknownObservationTarget {
+                    target: target.identity(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Whether one pending Inbox record must break a join that waits for specific targets.
@@ -644,10 +687,13 @@ impl Owner {
         if cancellation.is_cancelled() {
             return Err(ThreadError::Cancelled);
         }
-        // The original tick facts are published before the owner selects an Inbox prefix.
+        // The request is judged before anything moves: an illegal target or cursor never
+        // publishes a pending tick, never consumes an offered batch and never acknowledges
+        // anything.
+        self.validate_observation_targets(request)?;
+        self.validate_observation_cursor(request.cursor.as_deref())?;
+        // Only now may the owner publish the facts it already holds.
         self.prepare_inbox_delivery()?;
-        // The request is judged before the acknowledgement, so a target the owner cannot prove
-        // never consumes an offered batch that another caller is still waiting for.
         let (settled, targets) = self.condition_status(request)?;
         let confirmed = self.acknowledge_observation_cursor(request.cursor.as_deref())?;
         let satisfied = match request.condition {
@@ -917,10 +963,11 @@ impl AgentHost {
     /// The shared observation loop: one owner round, then a wait for the next delivery fact.
     async fn observation_loop(
         &self,
-        request: ObserveRequest,
+        mut request: ObserveRequest,
         observer: CancellationToken,
     ) -> Result<Observation, ThreadError> {
         let mut updates = self.delivery.clone();
+        let mut confirmed = None;
         loop {
             // Subscribe before the check: a fact published between the check and the wait still
             // moves the version, so the observation never loses a wakeup.
@@ -931,44 +978,47 @@ impl AgentHost {
                     ObservationQuery::Batch,
                     observer.child_token(),
                 )
-                .await?;
-            if observation.reason != ObservationReason::Pending {
-                return Ok(observation);
+                .await;
+            match observation {
+                Err(ThreadError::EventObservationTimeout)
+                | Ok(Observation {
+                    reason: ObservationReason::Deadline,
+                    ..
+                }) if confirmed.is_some() => {
+                    return Ok(as_deadline(confirmed.expect("confirmed owner cut")));
+                }
+                Ok(observation) if observation.reason == ObservationReason::Pending => {
+                    confirmed = Some(observation);
+                    // This call's ACK has already linearized. A future check observes the
+                    // shared frontier without resubmitting an older ACK.
+                    request.cursor = None;
+                }
+                result => return result,
             }
-            // The owner's answer carries its confirmed watermark, so this observation knows one
-            // before it can report a deadline.
-            let confirmed = observation.batch.cursor.clone();
-            let deadline = request.deadline;
             tokio::select! {
                 biased;
-                _ = observer.cancelled() => return Err(ThreadError::Cancelled),
+                () = observer.cancelled() => return Err(ThreadError::Cancelled),
                 changed = updates.changed() => {
                     if changed.is_err() {
                         return Err(ThreadError::Closed);
                     }
                 }
-                _ = async {
-                    match deadline {
+                () = async {
+                    match request.deadline {
                         Some(deadline) => tokio::time::sleep_until(deadline).await,
                         None => std::future::pending().await,
                     }
-                } => {
-                    return Ok(Observation {
-                            batch: external::EventBatch {
-                                events: Vec::new(),
-                                timed_out: true,
-                                cursor: confirmed,
-                                has_more: false,
-                            },
-                            settled: Vec::new(),
-                            satisfied: false,
-                            reason: ObservationReason::Deadline,
-                            targets: Vec::new(),
-                        });
-                }
+                } => return Ok(as_deadline(confirmed.expect("confirmed owner cut"))),
             }
         }
     }
+}
+
+fn as_deadline(mut observation: Observation) -> Observation {
+    // Preserve the last authoritative cut, not a guessed cursor or status.
+    observation.reason = ObservationReason::Deadline;
+    observation.batch.timed_out = true;
+    observation
 }
 
 #[cfg(test)]
@@ -1249,6 +1299,11 @@ mod tests {
             host.initial_observation(&illegal).await,
             Err(ThreadError::UnknownObservationTarget { .. })
         ));
+        let before = host.subscribe_delivery().version();
+        let invalid_cursor =
+            ObserveRequest::new(JoinCondition::Any).with_cursor(Some("not-a-real-cursor".into()));
+        assert!(host.initial_observation(&invalid_cursor).await.is_err());
+        assert_eq!(host.subscribe_delivery().version(), before);
         let replay = host
             .initial_observation(&ObserveRequest::new(JoinCondition::Any))
             .await
@@ -1311,17 +1366,67 @@ mod tests {
             status: task::TaskStatus::Succeeded,
             reference: None,
         };
-        // A report for a key the host never bound cannot grow the registry without bound.
+        // Even if an early settlement is valid, overflow later in the same
+        // report cannot leave that earlier target settled or wake observers.
+        let before = host.subscribe_delivery().version();
+        let existing = ObserveTarget::WakeKey("key-1".into());
+        let valid = SettledTarget {
+            target: existing.clone(),
+            status: task::TaskStatus::Succeeded,
+            reference: None,
+        };
         assert!(matches!(
-            host.publish_external_report(message("overflow"), vec![settlement()], false)
+            host.publish_external_report(message("overflow"), vec![valid, settlement()], true)
                 .await,
             Err(ThreadError::WakeKeyCapacity)
         ));
+        assert_eq!(host.subscribe_delivery().version(), before);
+        let check = host
+            .check_condition(&ObserveRequest::new(JoinCondition::All).with_targets(vec![existing]))
+            .await
+            .unwrap();
+        assert_eq!(check.reason, ObservationReason::Pending);
         // Releasing a key the host no longer observes makes room again.
         host.release_wake_key("key-0".into()).await.unwrap();
         host.publish_external_report(message("overflow"), vec![settlement()], false)
             .await
             .unwrap();
+        host.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_or_replayed_report_cannot_smuggle_a_new_settlement() {
+        let host = host();
+        host.bind_wake_key("waiting".into()).await.unwrap();
+        let original = message("identity");
+        host.publish_external_report(original.clone(), Vec::new(), false)
+            .await
+            .unwrap();
+        let before = host.subscribe_delivery().version();
+        let settlement = SettledTarget {
+            target: ObserveTarget::WakeKey("waiting".into()),
+            status: task::TaskStatus::Succeeded,
+            reference: Some("identity".into()),
+        };
+        let mut conflict = original.clone();
+        conflict.payload = OpaquePayload::text("other body");
+        assert!(
+            host.publish_external_report(conflict, vec![settlement.clone()], true)
+                .await
+                .is_err()
+        );
+        host.publish_external_report(original, vec![settlement], true)
+            .await
+            .unwrap();
+        let check = host
+            .check_condition(
+                &ObserveRequest::new(JoinCondition::All)
+                    .with_targets(vec![ObserveTarget::WakeKey("waiting".into())]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(check.reason, ObservationReason::Pending);
+        assert_eq!(host.subscribe_delivery().version(), before);
         host.close().await.unwrap();
     }
 

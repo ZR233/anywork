@@ -341,9 +341,21 @@ async fn an_observation_deadline_and_a_cancellation_leave_the_program_running() 
 
     // The observation deadline ends the observation, not the accepted Program.
     let expired = owner
-        .observe_next_event(None, deadline(50), CancellationToken::new())
+        .observe_join(
+            ObserveRequest::new(JoinCondition::Any)
+                .with_targets(vec![ObserveTarget::Task(receipt.id.clone())])
+                .with_deadline(Some(deadline(50))),
+            CancellationToken::new(),
+        )
         .await?;
-    assert!(expired.timed_out && expired.events.is_empty());
+    assert_eq!(expired.reason, ObservationReason::Deadline);
+    assert!(expired.batch.timed_out && expired.batch.events.is_empty());
+    assert_eq!(expired.targets.len(), 1);
+    assert_eq!(
+        expired.targets[0].target,
+        ObserveTarget::Task(receipt.id.clone())
+    );
+    assert_eq!(expired.targets[0].status, Some(TaskStatus::Running));
     // A cancelled observation leaves the accepted Program running too.
     let stopped = CancellationToken::new();
     stopped.cancel();
