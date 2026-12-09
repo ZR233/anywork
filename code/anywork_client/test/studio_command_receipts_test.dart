@@ -859,9 +859,6 @@ StudioBootstrap _bootstrap(String epoch, SettingsStateSnapshot settings) =>
       threadDirectory: ThreadDirectoryPage(rows: [_row()], revision: 1),
       agentDirectory: AgentDirectoryState(revision: 1),
       settingsState: settings,
-      mcpCatalog: const McpCatalogSnapshot(revision: 1),
-      lspState: LspStateSnapshot(revision: 1),
-      skillsByProject: const {},
       threadModeCatalog: const ThreadModeCatalogView(),
       updaterState: UpdaterStateSnapshot(
         activity: DisabledUpdaterActivity(
@@ -2087,9 +2084,6 @@ void main() {
         threadDirectory: ThreadDirectoryPage(rows: [_row()], revision: 1),
         agentDirectory: AgentDirectoryState(revision: 1),
         settingsState: _settings(1),
-        mcpCatalog: const McpCatalogSnapshot(revision: 1),
-        lspState: LspStateSnapshot(revision: 1),
-        skillsByProject: const {},
         threadModeCatalog: const ThreadModeCatalogView(),
         updaterState: UpdaterStateSnapshot(
           activity: DisabledUpdaterActivity(

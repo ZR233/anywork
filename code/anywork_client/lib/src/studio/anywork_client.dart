@@ -27,12 +27,10 @@ import 'stores/settings_store.dart';
 import 'stores/selection_store.dart';
 import 'stores/thread_directory_store.dart';
 import 'stores/mcp_store.dart';
-import 'stores/lsp_store.dart';
 import '../modes/domain/mode_catalog_store.dart';
 import '../../observations.dart'
     show ObservationClient, ObservationLease, ObservationPhase, ResourceStamp;
 import 'stores/session_costs_store.dart';
-import 'stores/skills_store.dart';
 import 'stores/updater_store.dart';
 import 'stores/persistence_store.dart';
 import 'stores/bots_store.dart';
@@ -72,7 +70,7 @@ class AnyworkClient {
       onCleanupFailure: resourceFailure.publish,
     );
     modeEditor = ModeEditorOwner(this);
-    channels = StudioChannels(this);
+    channels = StudioChannels(this, _releaseLease);
     directoryCommands = DirectoryCommands(this);
     settingsCommands = SettingsCommands(this);
     botsCommands = BotsCommands(this);
@@ -463,8 +461,6 @@ class AnyworkClient {
   final settings = SettingsStore();
   final selection = SelectionStore();
   late final ThreadDirectoryStore threadDirectory;
-  final mcp = McpStore();
-  final lsp = LspStore();
   final modeCatalog = ModeCatalogStore();
   final ObservationClient? _observations;
   ObservationLease<RecoveryStateSnapshot>? _recoveryDemand;
@@ -498,10 +494,7 @@ class AnyworkClient {
   final bots = BotsStore();
   final botsSends = BotsSendStore();
   final bootstrapState = LatestValue(const StudioBootstrapState());
-  final Map<McpScope, McpStore> _mcpCatalogs = {};
   final Map<String, ThreadMcpStore> _threadMcp = {};
-  final Map<String, ThreadLspStore> _threadLsp = {};
-  final Map<String, SkillsStore> _skills = {};
   final Map<String, SessionCostsStore> _sessionCosts = {};
   final Map<String, ChildInteractionStore> _childInteractions = {};
   final Map<String, UnresolvedResource> _unresolved = {};
@@ -594,40 +587,19 @@ class AnyworkClient {
     source.close();
   }
 
-  McpStore? existingMcpCatalog(McpScope scope) =>
-      scope is HostMcpScope ? mcp : _mcpCatalogs[scope];
   ThreadMcpStore? existingThreadMcp(String threadId) => _threadMcp[threadId];
-  ThreadLspStore? existingThreadLsp(String threadId) => _threadLsp[threadId];
-  SkillsStore? existingSkills(String workspaceId) => _skills[workspaceId];
   SessionCostsStore? existingSessionCosts(String sessionId) =>
       _sessionCosts[sessionId];
   ChildInteractionStore? existingChildInteractions(String hostThreadId) =>
       _childInteractions[hostThreadId];
-  Iterable<McpStore> get ownedMcpCatalogs =>
-      List.unmodifiable(_mcpCatalogs.values);
   Iterable<ThreadMcpStore> get ownedThreadMcp =>
       List.unmodifiable(_threadMcp.values);
-  Iterable<ThreadLspStore> get ownedThreadLsp =>
-      List.unmodifiable(_threadLsp.values);
-  Iterable<SkillsStore> get ownedSkills => List.unmodifiable(_skills.values);
   Iterable<ChildInteractionStore> get ownedChildInteractions =>
       List.unmodifiable(_childInteractions.values);
 
-  McpStore mcpCatalog(McpScope scope) => scope is HostMcpScope
-      ? mcp
-      : _mcpCatalogs.putIfAbsent(scope, () => _mirror(() => McpStore(scope)));
   ThreadMcpStore threadMcp(String threadId) => _threadMcp.putIfAbsent(
     threadId,
     () => _mirror(() => ThreadMcpStore(threadId)),
-  );
-  ThreadLspStore threadLsp(String threadId) => _threadLsp.putIfAbsent(
-    threadId,
-    () => _mirror(() => ThreadLspStore(threadId)),
-  );
-
-  SkillsStore skills(String workspaceId) => _skills.putIfAbsent(
-    workspaceId,
-    () => _mirror(() => SkillsStore(workspaceId)),
   );
   SessionCostsStore sessionCosts(String sessionId) => _sessionCosts.putIfAbsent(
     sessionId,
@@ -1040,19 +1012,10 @@ class AnyworkClient {
       scope: SettingsMergeScope.configOnly,
       owner: owner,
     );
-    final profiles = snapshot.agentProfilesState;
-    if (profiles != null) settings.applyAgentProfiles(profiles);
     _retainRecovery();
-    if (snapshot.mcpCatalog case final state?) mcp.apply(state);
-    if (snapshot.lspState case final state?) lsp.apply(state);
     if (snapshot.threadModeCatalog case final state?) modeCatalog.apply(state);
     if (snapshot.updaterState case final state?) updater.apply(state);
     persistence.applyState(snapshot.persistenceState);
-    final queue = snapshot.persistenceQueueState;
-    if (queue != null) persistence.applyQueue(queue);
-    for (final entry in snapshot.skillsByProject.entries) {
-      skills(entry.key).apply(entry.value);
-    }
     if (selection.state.selectedProjectId == null &&
         selection.state.selectedThreadId == null) {
       selection.restoreStartup(

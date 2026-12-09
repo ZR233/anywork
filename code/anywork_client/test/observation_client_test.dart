@@ -6,6 +6,8 @@ import 'package:anywork_client/models.dart'
 import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/observation_composition.dart';
 import 'package:anywork_client/observations.dart';
+import 'package:anywork_client/src/observation/observation_client.dart'
+    show attachObservationProjection;
 import 'package:test/test.dart';
 
 import 'support/observation_test_runtime.dart';
@@ -67,6 +69,106 @@ void main() {
       }
     },
   );
+
+  test('projection installs once per lease and retires independently of raw demand', () async {
+    final c = client();
+    final raw = c.observe<Speed>(Agent.a);
+    final projected = c.observe<Speed>(Agent.a);
+    final sibling = c.observe<Speed>(Agent.a);
+    final source = await transport.opening(0);
+    final seen = <double>[];
+    var retires = 0;
+    final failure = StateError('prepare failed');
+
+    void attach() => attachObservationProjection<Speed>(projected, () {
+      expect(attach, throwsStateError);
+      expect(
+        () => attachObservationProjection<Speed>(sibling, () => (_) {}, () {}),
+        throwsStateError,
+      );
+      throw failure;
+    }, () => retires++);
+
+    expect(attach, throwsA(same(failure)));
+    expect(
+      retires,
+      0,
+      reason: 'rollback must not synchronously mutate a mirror',
+    );
+    await pump();
+    expect(retires, 1);
+    attachObservationProjection<Speed>(
+      projected,
+      () => (state) {
+        if (state.value case final value?) seen.add(value);
+      },
+      () => retires++,
+    );
+    expect(attach, throwsStateError);
+    source.send(snapshot(1, 4.0));
+    await raw.state.waitFor((s) => s.stamp == stamp(1));
+    expect(seen, [4]);
+    await projected.release();
+    expect(retires, 2, reason: 'failed and duplicate attach added no demand');
+    source.send(snapshot(2, 5.0));
+    expect((await raw.state.waitFor((s) => s.stamp == stamp(2))).value, 5);
+    expect(seen, [4]);
+    expect(source.closeRequested, isFalse);
+    await sibling.release();
+    await raw.release();
+    expect(source.closes, [source.resourceId]);
+  });
+
+  test(
+    'release during create rolls back and preserves original close failure',
+    () async {
+      final c = client();
+      final lease = c.observe<Speed>(Agent.a);
+      final source = await transport.opening(0);
+      final problem = source.closeFailure = StateError('close failed');
+      late Future<void> release;
+      var retires = 0;
+      expect(
+        () => attachObservationProjection<Speed>(lease, () {
+          release = lease.release();
+          return (_) => fail('reentrantly released projection delivered state');
+        }, () => retires++),
+        throwsA(isA<ClientResourceClosed>()),
+      );
+      await expectLater(release, throwsA(same(problem)));
+      expect(retires, 1);
+      expect(lease.retirementResourceIds, [source.resourceId]);
+      expect((await c.close(budget: budget())).complete, isFalse);
+      expect((await c.retryCleanup(budget: budget())).complete, isTrue);
+      expect(source.closes, [source.resourceId, source.resourceId]);
+      expect(counts(c), (0, 0));
+    },
+  );
+
+  test('equal cuts do not replace payload or redeliver on the same or a replacement source', () async {
+    final c = client();
+    final lease = c.observe<Speed>(Agent.a);
+    final output = Recorder(c.subscribe<Speed>(Agent.a));
+    final first = await transport.opening(0);
+    first.send(snapshot(1, 10.0));
+    await lease.state.waitFor((s) => s.stamp == stamp(1));
+    first.send(snapshot(1, 11.0));
+    await pump();
+    expect(output.values, [10]);
+    expect(lease.current.value, 10);
+
+    c.retry<Speed>(Agent.a);
+    final second = await transport.opening(1);
+    second.send(snapshot(1, 12.0));
+    await lease.state.waitFor((s) => s.phase == ObservationPhase.ready);
+    expect(lease.current.value, 10);
+    expect(output.values, [10]);
+    second.send(snapshot(4, 40.0));
+    await lease.state.waitFor((s) => s.stamp == stamp(4));
+    expect(output.values, [10, 40]);
+    await output.subscription.cancel();
+    await lease.release();
+  });
 
   test('wrong, missing and extra keys and unbound types never open', () async {
     final c = client();

@@ -290,12 +290,12 @@ void main() {
       findsOneWidget,
     );
     expect(transport.queueReads, 1);
-    expect(graph.client.persistence.state.queue?.queue.pendingOperations, 3);
+    expect(find.textContaining('排队：3 项操作'), findsOneWidget);
 
     transport.commitQueue(4);
     await tester.pumpAndSettle();
     expect(transport.queueReads, 2);
-    expect(graph.client.persistence.state.queue?.queue.pendingOperations, 4);
+    expect(find.textContaining('排队：4 项操作'), findsOneWidget);
 
     await tester.tap(toggle);
     await tester.pumpAndSettle();

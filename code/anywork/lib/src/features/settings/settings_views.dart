@@ -1,11 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../presentation/providers/lsp_store.dart';
-import '../../presentation/providers/mcp_store.dart';
+import '../../presentation/providers/typed_observation.dart';
 import '../../presentation/providers/selection_store.dart';
 import '../../presentation/providers/settings_store.dart';
-import '../../presentation/providers/skills_store.dart';
 import '../../presentation/providers/bots_store.dart';
 import '../../presentation/providers/project_store.dart';
 import '../../presentation/providers/thread_session_store.dart';
@@ -154,66 +152,6 @@ final settingsGeneralViewProvider = Provider.autoDispose<SettingsGeneralView>((
   );
 }, name: 'settingsGeneralViewProvider');
 
-class SettingsAgentsView {
-  const SettingsAgentsView({
-    required this.profiles,
-    required this.profilesLoaded,
-    required this.profilesRevision,
-    required this.profilesSync,
-    required this.roles,
-    required this.settingsRevision,
-  });
-
-  final AgentProfilesStateView? profiles;
-  final bool profilesLoaded;
-  final int profilesRevision;
-  final DomainSyncStatus profilesSync;
-  final List<RoleSettingsView> roles;
-  final int settingsRevision;
-
-  bool get profilesFailed => profilesSync.phase == DomainSyncPhase.failed;
-
-  bool get profilesLoading => !profilesLoaded && !profilesFailed;
-
-  String? get profilesErrorMessage =>
-      profilesFailed ? profilesSync.errorMessage : null;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is SettingsAgentsView &&
-          profilesLoaded == other.profilesLoaded &&
-          profilesRevision == other.profilesRevision &&
-          profilesSync == other.profilesSync &&
-          settingsRevision == other.settingsRevision &&
-          identical(profiles, other.profiles) &&
-          identical(roles, other.roles);
-
-  @override
-  int get hashCode => Object.hash(
-    profilesLoaded,
-    profilesRevision,
-    profilesSync,
-    settingsRevision,
-    identityHashCode(profiles),
-    identityHashCode(roles),
-  );
-}
-
-final settingsAgentsViewProvider = Provider.autoDispose<SettingsAgentsView>((
-  ref,
-) {
-  final settings = ref.watch(settingsStoreProvider);
-  return SettingsAgentsView(
-    profiles: settings.agentProfiles,
-    profilesLoaded: settings.agentProfilesLoaded,
-    profilesRevision: settings.agentProfilesRevision,
-    profilesSync: settings.agentProfilesSync,
-    roles: settings.canonical?.roles ?? const <RoleSettingsView>[],
-    settingsRevision: settings.settingsRevision,
-  );
-}, name: 'settingsAgentsViewProvider');
-
 class SettingsMcpView {
   const SettingsMcpView({
     required this.scope,
@@ -247,24 +185,18 @@ class SettingsMcpView {
       Object.hash(scope, revision, sync, identityHashCode(catalog));
 }
 
-final settingsMcpViewProvider = Provider.autoDispose<SettingsMcpView>((ref) {
-  final catalog = ref.watch(mcpStoreProvider);
-  return SettingsMcpView(
-    scope: const HostMcpScope(),
-    catalog: catalog.value,
-    revision: catalog.revision,
-    sync: catalog.sync,
-  );
-}, name: 'settingsMcpViewProvider');
-
 final settingsScopedMcpViewProvider = Provider.autoDispose
-    .family<SettingsMcpView, McpScope>((ref, scope) {
-      final catalog = ref.watch(mcpCatalogByScopeProvider(scope));
+    .family<SettingsMcpView, ({McpScope scope, bool visible})>((ref, target) {
+      final observation = target.visible
+          ? ref.watch(observe<McpCatalogSnapshot>(target.scope))
+          : null;
       return SettingsMcpView(
-        scope: scope,
-        catalog: catalog.value,
-        revision: catalog.revision,
-        sync: catalog.sync,
+        scope: target.scope,
+        catalog: observation?.value,
+        revision: observation?.value?.revision ?? 0,
+        sync: observation == null
+            ? const DomainSyncStatus()
+            : DomainSyncStatus.fromObservation(observation),
       );
     }, name: 'settingsScopedMcpViewProvider');
 
@@ -302,43 +234,38 @@ class SettingsLspView {
   );
 }
 
-final settingsLspViewProvider = Provider.autoDispose<SettingsLspView>((ref) {
-  final workspaceId = ref.watch(
-    selectionStoreProvider.select(
-      (state) => _nonBlank(state.selectedProjectId),
-    ),
-  );
-  final runtime = ref.watch(lspStoreProvider);
-  return SettingsLspView(
-    workspaceId: workspaceId,
-    runtime: runtime.value,
-    runtimeRevision: runtime.revision,
-    sync: runtime.sync,
-  );
-}, name: 'settingsLspViewProvider');
+final settingsLspViewProvider = Provider.autoDispose
+    .family<SettingsLspView, bool>((ref, visible) {
+      final workspaceId = ref.watch(
+        selectionStoreProvider.select(
+          (state) => _nonBlank(state.selectedProjectId),
+        ),
+      );
+      final runtime = visible ? ref.watch(observe<LspStateSnapshot>()) : null;
+      return SettingsLspView(
+        workspaceId: workspaceId,
+        runtime: runtime?.value,
+        runtimeRevision: runtime?.value?.revision ?? 0,
+        sync: runtime == null
+            ? const DomainSyncStatus()
+            : DomainSyncStatus.fromObservation(runtime),
+      );
+    }, name: 'settingsLspViewProvider');
 
 class SettingsSkillsView {
   const SettingsSkillsView({
     required this.workspaceId,
     required this.settings,
-    required this.catalog,
     required this.activeSkills,
     required this.settingsRevision,
-    required this.catalogRevision,
-    required this.catalogStoreRevision,
     required this.threadRevision,
-    required this.sync,
   });
 
   final String? workspaceId;
   final SkillsSettingsView? settings;
-  final SkillsStateSnapshot? catalog;
   final List<String> activeSkills;
   final int settingsRevision;
-  final int catalogRevision;
-  final int catalogStoreRevision;
   final int threadRevision;
-  final DomainSyncStatus sync;
 
   @override
   bool operator ==(Object other) =>
@@ -346,24 +273,16 @@ class SettingsSkillsView {
       other is SettingsSkillsView &&
           workspaceId == other.workspaceId &&
           settingsRevision == other.settingsRevision &&
-          catalogRevision == other.catalogRevision &&
-          catalogStoreRevision == other.catalogStoreRevision &&
           threadRevision == other.threadRevision &&
-          sync == other.sync &&
           identical(settings, other.settings) &&
-          identical(catalog, other.catalog) &&
           listEquals(activeSkills, other.activeSkills);
 
   @override
   int get hashCode => Object.hash(
     workspaceId,
     settingsRevision,
-    catalogRevision,
-    catalogStoreRevision,
     threadRevision,
-    sync,
     identityHashCode(settings),
-    identityHashCode(catalog),
     Object.hashAll(activeSkills),
   );
 }
@@ -382,20 +301,13 @@ final settingsSkillsViewProvider = Provider.autoDispose<SettingsSkillsView>((
           (skills: state.canonical?.skills, revision: state.settingsRevision),
     ),
   );
-  final catalog = workspaceId == null
-      ? null
-      : ref.watch(skillsStoreProvider(workspaceId));
   final session = _watchSelectedSession(ref);
   return SettingsSkillsView(
     workspaceId: workspaceId,
     settings: settings.skills,
-    catalog: catalog?.value,
     activeSkills: session?.activeSkills ?? const <String>[],
     settingsRevision: settings.revision,
-    catalogRevision: catalog?.value?.catalogRevision ?? 0,
-    catalogStoreRevision: catalog?.revision ?? 0,
     threadRevision: session?.revision ?? 0,
-    sync: catalog?.sync ?? const DomainSyncStatus(),
   );
 }, name: 'settingsSkillsViewProvider');
 

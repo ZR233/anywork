@@ -540,19 +540,17 @@ void main() {
   );
 
   test(
-    'scoped topic demand installs mirrors before the first native callback',
+    'scoped costs install a shared mirror; Skills are delivered directly',
     () async {
       const sessionId = 'session';
       final transport = _TopicTransport();
       final client = _client(transport, 'scoped');
-      expect(client.existingSkills('project'), isNull);
       expect(client.existingSessionCosts(sessionId), isNull);
-      final skillsLease = client.channels.observeSkills('project');
+      final skillsLease = client.observe<SkillsStateSnapshot>('project');
       final summary = client.channels.observeSessionCosts(sessionId);
       final details = client.channels.observeSessionCosts(sessionId);
-      final skills = client.existingSkills('project')!;
       final costs = client.existingSessionCosts(sessionId)!;
-      expect(skills.state.loaded, isFalse);
+      expect(skillsLease.current.value, isNull);
       expect(costs.state.loaded, isFalse);
       final skillSource = await transport.opened(0);
       final costSource = await transport.opened(1);
@@ -577,9 +575,8 @@ void main() {
           3,
         ),
       );
-      expect(client.existingSkills('project'), same(skills));
       expect(client.existingSessionCosts(sessionId), same(costs));
-      expect(skills.state.value?.skills, ['skill']);
+      expect(skillsLease.current.value?.skills, ['skill']);
       expect(costs.state.revision, 3);
       await skillsLease.release();
       await summary.release();
@@ -605,8 +602,8 @@ void main() {
   test('thread LSP late reset receipt cannot replace a newer empty binding snapshot', () async {
     final transport = _TopicTransport();
     final client = _client(transport, 'thread-lsp');
-    final leaseA = client.channels.observeThreadLsp('thread-a');
-    final leaseB = client.channels.observeThreadLsp('thread-b');
+    final leaseA = client.observe<ThreadLspStateSnapshot>('thread-a');
+    final leaseB = client.observe<ThreadLspStateSnapshot>('thread-b');
     final sourceA = await transport.opened(0);
     final sourceB = await transport.opened(1);
     final initialA = ThreadLspStateSnapshot(
@@ -634,12 +631,10 @@ void main() {
     );
     await sourceA.emit(_threadLspBaseline(initialA));
     await sourceB.emit(_threadLspBaseline(initialB));
-    final storeA = client.existingThreadLsp('thread-a')!;
-    final storeB = client.existingThreadLsp('thread-b')!;
-    expect(storeA.state.value, same(initialA));
-    expect(storeB.state.value, same(initialB));
-    expect(storeA.state.value!.servers.single.id, 'same-server');
-    expect(storeB.state.value!.servers.single.id, 'same-server');
+    expect(leaseA.current.value, same(initialA));
+    expect(leaseB.current.value, same(initialB));
+    expect(leaseA.current.value!.servers.single.id, 'same-server');
+    expect(leaseB.current.value!.servers.single.id, 'same-server');
 
     final resetResult = Completer<ThreadLspStateSnapshot>();
     transport.threadLspResetResult = resetResult;
@@ -660,9 +655,9 @@ void main() {
       servers: [],
     );
     await sourceA.emit(_threadLspEvent(retiredA));
-    expect(storeA.state.revision, 12);
-    expect(storeA.state.value, same(retiredA));
-    expect(storeB.state.value, same(initialB));
+    expect(leaseA.current.stamp?.revision, 12);
+    expect(leaseA.current.value, same(retiredA));
+    expect(leaseB.current.value, same(initialB));
 
     final lateSuccess = ThreadLspStateSnapshot(
       threadId: 'thread-a',
@@ -672,11 +667,11 @@ void main() {
     );
     resetResult.complete(lateSuccess);
     expect(await reset, same(lateSuccess));
-    expect(storeA.state.revision, 12);
-    expect(storeA.state.value, same(retiredA));
-    expect(storeA.state.value!.servers, isEmpty);
-    expect(storeB.state.revision, 4);
-    expect(storeB.state.value, same(initialB));
+    expect(leaseA.current.stamp?.revision, 12);
+    expect(leaseA.current.value, same(retiredA));
+    expect(leaseA.current.value!.servers, isEmpty);
+    expect(leaseB.current.stamp?.revision, 4);
+    expect(leaseB.current.value, same(initialB));
 
     await leaseA.release();
     await leaseB.release();
@@ -922,46 +917,26 @@ void main() {
     expect(source.cancelCalls, 1);
   });
 
-  test('closing the queue display idles only its projection while raw observation continues', () async {
-    final transport = _BootstrapTopicTransport();
-    final client = _client(transport, 'queue-display');
-    await client.bootstrap();
-    final store = client.persistence;
-    expect(store.state.queueSync.phase, DomainSyncPhase.idle);
-    expect(
-      transport.sources.map((it) => StudioObservation.of(it.topic)),
-      isNot(contains(StudioObservation.persistenceQueue)),
-    );
-
-    final raw = client.observe<PersistenceQueueStateView>();
-    final source = await transport.opened(5);
-    final lease = client.channels.observePersistenceQueue();
-    expect(
-      StudioObservation.of(source.topic),
-      StudioObservation.persistenceQueue,
-    );
-    Future<void> send(int revision) => source.emit(
-      observationSnapshot(
-        source.topic,
-        PersistenceQueueStateView(
-          revision: revision,
-          queue: const PersistenceQueueSnapshot.empty(),
-        ),
-        revision,
-      ),
-    );
-    await send(1);
-    expect(store.state.queueRevision, 1);
-    expect(store.state.queueSync.phase, DomainSyncPhase.ready);
-
+  test('reentrant channel attachment withdraws the rejected lease', () async {
+    final transport = _TopicTransport();
+    final client = _client(transport, 'reentrant-session-projection');
+    const sessionId = 'session';
+    final watch = client.sessionAgentRegistrations.watch((_) {
+      if (client.sessionAgentSource(sessionId) != null) {
+        expect(
+          () => client.channels.observeSessionAgents(sessionId),
+          throwsStateError,
+        );
+      }
+    });
+    final lease = client.channels.observeSessionAgents(sessionId);
+    final source = await transport.opened(0);
+    expect(client.observations.demandCount<SessionAgentsState>(sessionId), 1);
     await lease.release();
-    expect(store.state.queueSync.phase, DomainSyncPhase.idle);
-    await send(2);
-    expect(raw.current.value?.revision, 2);
-    expect(store.state.queueRevision, 1);
-    expect(source.cancelCalls, 0);
-    await raw.release();
     expect(source.cancelCalls, 1);
+    expect(client.sessionAgentSource(sessionId), isNull);
+    watch.cancel();
+    expect((await client.close(budget: _budget())).complete, isTrue);
   });
 
   test(
