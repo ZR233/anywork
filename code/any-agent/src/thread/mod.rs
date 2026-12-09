@@ -35,6 +35,11 @@ mod loop_events;
 pub use loop_events::{LoopEventBatch, LoopEventSubscription};
 mod observation;
 pub use observation::{AgentCommittedEvent, AgentSnapshot, CommittedEvents, EventReadError};
+pub mod observe;
+pub use observe::{
+    DeliverySubscription, JoinCondition, Observation, ObservationQuery, ObservationReason,
+    ObserveRequest, ObserveTarget, SettledTarget, TargetState,
+};
 mod owned_resource;
 mod owner;
 pub use owned_resource::ThreadResource;

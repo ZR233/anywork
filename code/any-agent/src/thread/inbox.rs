@@ -231,6 +231,8 @@ impl Owner {
         self.state = candidate;
         self.publish()?;
         self.publish_snapshot();
+        // A reliable Inbox fact is published, so the delivery frontier moves.
+        self.bump_delivery();
         Ok(sequence)
     }
 
@@ -340,6 +342,8 @@ impl Owner {
         self.request_message_wakeup(sequence, wake);
         self.publish()?;
         self.publish_snapshot();
+        // A reliable Inbox fact is published, so the delivery frontier moves.
+        self.bump_delivery();
         Ok(sequence)
     }
 

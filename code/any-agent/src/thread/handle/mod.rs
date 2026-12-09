@@ -21,6 +21,8 @@ pub struct AgentHost {
     domain_events: Arc<super::loop_events::LoopEventBus>,
     interrupt: cancellation::InterruptHandle,
     pub(in crate::thread) snapshots: watch::Receiver<super::subscription::OwnerPublication>,
+    /// Notification-only frontier of the facts another observer can see.
+    pub(in crate::thread) delivery: watch::Receiver<u64>,
     authorization_dirty: Arc<std::sync::atomic::AtomicBool>,
     effect_window: Arc<EffectWindow>,
     wake_registry: Arc<super::wake::WakeRegistry>,

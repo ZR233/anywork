@@ -6,6 +6,7 @@ use super::*;
 pub(in crate::thread) enum UserCommand {
     SubmitExternal(
         external::ExternalProgram,
+        Option<String>,
         CancellationToken,
         oneshot::Sender<Result<external::Admission, ThreadError>>,
     ),
@@ -13,9 +14,30 @@ pub(in crate::thread) enum UserCommand {
         crate::control::discover_tools::DiscoveryInput,
         oneshot::Sender<Result<crate::tool::ToolOutput, ThreadError>>,
     ),
-    ReadExternalEvents(
-        external::EventObservation,
-        oneshot::Sender<Result<external::EventBatch, ThreadError>>,
+    /// Acknowledges the carried cursor, judges the join condition and reports the owner's facts.
+    InspectObservation(
+        super::super::observe::ObserveRequest,
+        super::super::observe::ObservationQuery,
+        CancellationToken,
+        oneshot::Sender<Result<super::super::observe::Observation, ThreadError>>,
+    ),
+    /// Publishes one host report and the precise settlements it carries in the same cut.
+    PublishExternalReport(
+        super::super::inbox::ThreadMessage,
+        Vec<super::super::observe::SettledTarget>,
+        bool,
+        oneshot::Sender<Result<u64, ThreadError>>,
+    ),
+    /// Binds one opaque wake key to this owner.
+    BindWakeKey(String, oneshot::Sender<Result<(), ThreadError>>),
+    /// Releases one wake key the host no longer observes.
+    ReleaseWakeKey(String, oneshot::Sender<Result<(), ThreadError>>),
+    /// Settles one bound wake key with the host's precise fact.
+    SettleWakeKey(
+        String,
+        task::TaskStatus,
+        Option<String>,
+        oneshot::Sender<Result<(), ThreadError>>,
     ),
     ExternalEventOriginal(
         u64,
@@ -117,13 +139,25 @@ impl UserCommand {
 
     pub(in crate::thread) fn reject_with(self, error: ThreadError) {
         match self {
-            Self::SubmitExternal(_, _, reply) => {
+            Self::SubmitExternal(_, _, _, reply) => {
                 let _ = reply.send(Err(error));
             }
             Self::DiscoverExternal(_, reply) => {
                 let _ = reply.send(Err(error));
             }
-            Self::ReadExternalEvents(_, reply) => {
+            Self::InspectObservation(_, _, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::PublishExternalReport(_, _, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::BindWakeKey(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::ReleaseWakeKey(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::SettleWakeKey(_, _, _, reply) => {
                 let _ = reply.send(Err(error));
             }
             Self::ExternalEventOriginal(_, reply) => {

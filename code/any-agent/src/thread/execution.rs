@@ -712,6 +712,9 @@ impl Owner {
         purpose: owner::ClosePurpose,
         reply: Option<oneshot::Sender<Result<(), ThreadError>>>,
     ) {
+        // The owner is closing, so the delivery frontier moves and every waiting observer
+        // learns that no further fact can arrive.
+        self.bump_delivery();
         match &mut self.lifecycle {
             LifecycleControl::Closed => {
                 if self.primary.is_none()
