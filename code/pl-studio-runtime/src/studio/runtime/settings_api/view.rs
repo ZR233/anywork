@@ -387,7 +387,7 @@ pub(crate) fn account_settings(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "config-document-migration"))]
 mod billing_catalog_tests {
     use super::*;
     use crate::config::{ConfigPaths, ConfigStore, StudioConfig};

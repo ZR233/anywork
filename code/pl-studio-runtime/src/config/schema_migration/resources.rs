@@ -614,7 +614,18 @@ workspace_mode = "directory"
         assert_eq!(journal.resources[0].target_version, 3);
         assert_eq!(journal.unchanged_main_hash, Some(digest(&main_before)));
         assert_eq!(fs::read(paths.config_file()).unwrap(), main_before);
-        let recovered = resume(paths, &credentials, &journal_bytes).unwrap();
+        let error = store.load().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("pending configuration migration journal")
+        );
+        assert!(matches!(
+            crate::config::AgentProfileCatalog::load_validated(paths),
+            Err(crate::config::ConfigRuntimeError::MaintenanceRequired(_))
+        ));
+        assert_eq!(fs::read(&journal_path).unwrap(), journal_bytes);
+        let recovered = store.load_for_startup().unwrap();
         assert_eq!(recovered.schema_version, STUDIO_CONFIG_SCHEMA_VERSION);
         assert_eq!(fs::read(&profile_path).unwrap(), candidate);
         assert_eq!(fs::read(paths.config_file()).unwrap(), main_before);

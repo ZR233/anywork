@@ -29,8 +29,8 @@ use pl_model::model::{
     ModelMediaInputProfile, ModelModality, ModelTransportProfile,
 };
 use pl_studio_runtime::config::{
-    ConfigPaths, ConfigRuntime, ConfigStore, McpFileV1, McpServerTransport, StudioConfig,
-    StudioMcpServerEntry, canonical_mcp_filename,
+    ConfigPaths, ConfigStore, McpFileV1, McpServerTransport, StudioConfig, StudioMcpServerEntry,
+    canonical_mcp_filename,
 };
 use pl_studio_runtime::mode::ThreadModeId;
 use sea_orm::sqlx::{
@@ -2572,11 +2572,17 @@ fn copy_closed_home(source: &Path, target: &Path) -> Result<()> {
 }
 
 fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
-    // Run the normal protected startup migration on the isolated copy. ConfigStore::new uses an
-    // in-memory credential store, so this does not hydrate or rewrite system credentials.
+    // The copy has its own instance lock and in-memory credentials. Do not start
+    // any services from the copied configuration before disabling its definitions.
+    let lease =
+        pl_studio_runtime::StudioInstance::prepare(pl_studio_runtime::StudioRuntimeOptions {
+            studio_home: Some(home.to_owned()),
+            host: pl_studio_runtime::StudioHostKind::Test,
+            ..pl_studio_runtime::StudioRuntimeOptions::desktop()
+        })?
+        .try_acquire()?;
     {
-        let runtime =
-            ConfigRuntime::initialize(ConfigStore::new(ConfigPaths::from_config_dir(home)))?;
+        let runtime = lease.prepare_fixture_configuration()?;
         // Disable copied executable definitions through their owner. Never launch
         // a source account, and keep its isolated document rather than deleting it.
         let definitions = runtime.read()?.acp.definitions;
@@ -2585,10 +2591,9 @@ fn write_copy_fixture_config(home: &Path, ready: &FixtureReady) -> Result<()> {
             definition.enabled = false;
             runtime.save_acp_definition(&definition, Some(entry.document_revision))?;
         }
-        drop(runtime);
     }
-    // Read the migrated desired document strictly; never substitute effective runtime config.
-    let mut config: StudioConfig = toml::from_str(&fs::read_to_string(home.join("config.toml"))?)?;
+    // Re-read the desired document with the current codec, not the effective snapshot.
+    let mut config = ConfigStore::new(ConfigPaths::from_config_dir(home)).load()?;
     for account in config.models.accounts.values_mut() {
         let models = account
             .effective_models(None)?

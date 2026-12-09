@@ -1,9 +1,9 @@
 //! Startup/import-only frozen formats and forward conversions. Current codecs live in `current_document`.
+pub(super) use pl_studio_migration::config::document_migration::migrate_cached_model;
 #[cfg(test)]
 pub(super) use pl_studio_migration::config::document_migration::wire;
-pub(super) use pl_studio_migration::config::document_migration::{
-    load_main, load_profile, migrate_cached_model,
-};
+#[cfg(feature = "config-document-migration")]
+pub(super) use pl_studio_migration::config::document_migration::{load_main, load_profile};
 
 #[cfg(test)]
 pub(super) fn historical_model(model: &pl_model::model::ModelDefinition) -> wire::ModelInfo {
@@ -24,7 +24,7 @@ pub(super) fn historical_model(model: &pl_model::model::ModelDefinition) -> wire
     })).unwrap()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "config-document-migration"))]
 mod tests {
     use std::path::Path;
 

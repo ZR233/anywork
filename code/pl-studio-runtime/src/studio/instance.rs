@@ -60,6 +60,25 @@ impl StudioInstance {
     }
 }
 
+impl StudioInstanceLease {
+    /// Prepare configuration on an isolated acceptance fixture without opening its
+    /// databases or accessing system credentials. The fixture caller owns this lease
+    /// throughout preparation, just as desktop startup does.
+    pub fn prepare_fixture_configuration(
+        &self,
+    ) -> Result<crate::config::ConfigRuntime, crate::ConfigRuntimeError> {
+        if self.resolved.host != crate::StudioHostKind::Test {
+            return Err(crate::PureError::ConfigError(
+                "isolated fixture configuration requires a test host lease".into(),
+            )
+            .into());
+        }
+        let store =
+            crate::config::ConfigStore::new(self.resolved.paths.config_paths()).require_existing();
+        crate::config::ConfigRuntime::initialize_for_startup(store, false)
+    }
+}
+
 fn identity_error(error: std::io::Error) -> StudioError {
     tracing::error!(error = %error, "failed to identify Studio home directory");
     StudioError::storage()

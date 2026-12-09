@@ -8,7 +8,9 @@ license.workspace = true
 doctest = false
 
 [features]
-default = []
+default = ["config-document-migration"]
+# Gates startup maintenance of config.toml and Agent Profile TOML, not other storage domains.
+config-document-migration = ["pl-studio-migration/config-document-migration"]
 live-tests = []
 benchmarks = ["dep:criterion"]
 
@@ -25,7 +27,8 @@ pl-model-openai = { workspace = true }
 pl-model-auth = { workspace = true }
 pl-acp-install = { workspace = true }
 pl-studio-connectors = { workspace = true }
-pl-studio-migration = { workspace = true }
+pl-studio-config = { workspace = true }
+pl-studio-migration = { workspace = true, default-features = false }
 pl-studio-protocol = { workspace = true }
 pl-studio-update = { workspace = true }
 pl-studio-statistics = { workspace = true }

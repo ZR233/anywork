@@ -275,9 +275,7 @@ impl std::fmt::Debug for SelectedBotCredential {
     }
 }
 
-pub(crate) use pl_studio_migration::config::bot_credentials::{
-    BotCredentialRef, BotCredentialRefKind,
-};
+pub(crate) use pl_studio_config::bot_credentials::{BotCredentialRef, BotCredentialRefKind};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

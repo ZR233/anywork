@@ -39,6 +39,13 @@ impl StudioStartupError {
         let kind = if source.chain().any(|cause| {
             matches!(
                 cause.downcast_ref::<crate::ConfigRuntimeError>(),
+                Some(crate::ConfigRuntimeError::MaintenanceRequired(_))
+            )
+        }) {
+            StudioStartupErrorKind::RecoveryRequired
+        } else if source.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<crate::ConfigRuntimeError>(),
                 Some(crate::ConfigRuntimeError::RequiredConfiguration { .. })
             )
         }) {

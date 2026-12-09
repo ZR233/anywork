@@ -1,17 +1,21 @@
 //! Historical price decoding. The original document is still owned by the config journal.
 
+#[cfg(feature = "config-document-migration")]
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
 use pl_model::model::{ModelPricing, TariffSource, TariffSourceKind, parse_decimal};
+#[cfg(feature = "config-document-migration")]
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+#[cfg(feature = "config-document-migration")]
 #[derive(Deserialize)]
 struct MainPrices {
     models: Accounts,
 }
 
+#[cfg(feature = "config-document-migration")]
 #[derive(Deserialize)]
 struct Accounts {
     #[serde(default)]
@@ -20,11 +24,13 @@ struct Accounts {
     accounts: BTreeMap<String, Account>,
 }
 
+#[cfg(feature = "config-document-migration")]
 #[derive(Deserialize)]
 struct Account {
     catalog: Catalog,
 }
 
+#[cfg(feature = "config-document-migration")]
 #[derive(Deserialize)]
 struct Catalog {
     #[serde(default)]
@@ -33,19 +39,23 @@ struct Catalog {
     models: Vec<Model>,
 }
 
+#[cfg(feature = "config-document-migration")]
 #[derive(Deserialize)]
 struct Model {
     pricing: Option<RateSpans>,
     extra: Option<Extra>,
 }
 
+#[cfg(feature = "config-document-migration")]
 #[derive(Deserialize)]
 struct Extra {
     pricing: Option<RateSpans>,
 }
 
+#[cfg(feature = "config-document-migration")]
 type SpannedFields = BTreeMap<String, toml::Spanned<toml::Value>>;
 
+#[cfg(feature = "config-document-migration")]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RateSpans {
@@ -63,6 +73,7 @@ const TIER_RATES: &[&str] = &[
 
 /// Change only historical rate values, using the TOML parser's spans rather than float values.
 /// All structure, duplicate keys and non-billing fields are still checked by the regular loader.
+#[cfg(feature = "config-document-migration")]
 pub(crate) fn exact_price_tokens(content: &str) -> Result<String> {
     let document: MainPrices = toml::from_str(content).map_err(|mut error: toml::de::Error| {
         error.set_input(None);
@@ -111,6 +122,7 @@ pub(crate) fn exact_price_tokens(content: &str) -> Result<String> {
     Ok(adapted)
 }
 
+#[cfg(feature = "config-document-migration")]
 fn rate_edit(
     content: &str,
     value: &toml::Spanned<toml::Value>,
@@ -257,7 +269,7 @@ fn normalize_json_rate(value: Option<&mut Value>) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "config-document-migration"))]
 mod tests {
     use super::*;
 

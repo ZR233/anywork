@@ -12,7 +12,6 @@ mod credential;
 pub(crate) mod credential_commit;
 mod current_document;
 mod document_migration;
-mod document_wire;
 mod fs_util;
 pub mod mcp;
 pub mod mcp_document;
@@ -22,6 +21,7 @@ pub(crate) use fs_util::read_optional_file;
 pub(crate) mod model_catalog;
 mod profiles_resource;
 mod runtime;
+#[cfg(feature = "config-document-migration")]
 mod schema_migration;
 mod store;
 
@@ -39,13 +39,14 @@ use pl_model::completion::OpenAiCompactionMode;
 use pl_model::config::{AccountConfig, AgentModelConfig};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "config-document-migration")]
+pub(crate) use agent_profile::validate_user_agent_profile_id;
 pub use agent_profile::{
     AgentProfileCatalog, AgentProfileDiagnostic, UserAgentProfile, is_system_profile_id,
     resolve_profile_route, save_user_agent_profile, system_profile_ids,
 };
 pub(crate) use agent_profile::{
     effective_system_profile_route, system_agent_profile, system_agent_profiles,
-    validate_user_agent_profile_id,
 };
 pub use mcp::{build_builtin_effective_config, builtin_mcp_server_ids, is_builtin_mcp_server_id};
 pub use mcp_document::{
@@ -90,9 +91,7 @@ pub use runtime::{
 };
 pub use store::{ConfigPaths, ConfigStore};
 
-pub use pl_studio_migration::config::{
-    DEFAULT_PROJECT_DOC_MAX_BYTES, STUDIO_CONFIG_SCHEMA_VERSION,
-};
+pub use pl_studio_config::{DEFAULT_PROJECT_DOC_MAX_BYTES, STUDIO_CONFIG_SCHEMA_VERSION};
 pub const STUDIO_CONFIG_DIR_NAME: &str = ".anywork";
 pub const STUDIO_CONFIG_FILE_NAME: &str = "config.toml";
 

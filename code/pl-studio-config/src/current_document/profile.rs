@@ -1,5 +1,5 @@
 use super::VERSION_KEY;
-use crate::config::document_wire::{
+use crate::document_wire::{
     AgentWorkspaceMode, ProfileNativeWire, ProfileRouteWire, default_true as enabled,
 };
 use crate::toml_schema;
@@ -10,6 +10,8 @@ use std::path::Path;
 use version_migrate::{IntoDomain, Versioned};
 
 const ENTITY: &str = "agent-profile";
+/// First formal version still supported by official startup maintenance.
+pub const FIRST_MAINTAINED_SCHEMA: u32 = 1;
 
 /// Current Profile wire; ACP references only the stable user definition id.
 #[derive(Debug, Clone, Serialize, Deserialize, Versioned)]
@@ -92,6 +94,22 @@ pub fn profile_schema_version() -> Result<u32> {
 }
 
 pub fn decode_profile(path: &Path, content: &str) -> Result<ProfileDocument> {
-    profile_schema_version()?;
-    toml_schema::decode_current(path, content, ENTITY, VERSION_KEY)
+    let target = profile_schema_version()?;
+    let table = toml_schema::parse(path, content, ENTITY, target)?;
+    let source = toml_schema::integer_header(&table, VERSION_KEY);
+    // Missing headers alone do not identify a legacy Profile. The unversioned
+    // import had root instructions; the current format places them in the binding.
+    let unversioned = !table.contains_key(VERSION_KEY) && table.contains_key("system_instructions");
+    if unversioned
+        || source.is_some_and(|version| (FIRST_MAINTAINED_SCHEMA..target).contains(&version))
+    {
+        return Err(super::LegacyDocument {
+            path: path.to_owned(),
+            entity: ENTITY,
+            source_version: source,
+            target_version: target,
+        }
+        .into());
+    }
+    toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)
 }

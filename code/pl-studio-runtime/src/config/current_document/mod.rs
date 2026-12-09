@@ -1,9 +1,17 @@
 //! Current-only persisted codecs. Startup/import migrations converge here, never the reverse.
 
 use anyhow::{Result, ensure};
-pub(super) use pl_studio_migration::config::current_document::{
+pub(super) use pl_studio_config::current_document::{
     MainDocument, ProfileDocument, VERSION_KEY, decode_main, decode_profile, into_current,
 };
+
+pub(super) fn read_error(error: anyhow::Error) -> super::ConfigRuntimeError {
+    if error.is::<pl_studio_config::current_document::LegacyDocument>() {
+        super::ConfigRuntimeError::MaintenanceRequired(error)
+    } else {
+        super::ConfigRuntimeError::Migration(error)
+    }
+}
 
 pub(in crate::config) trait MainDocumentExt {
     fn into_config(self) -> Result<crate::config::StudioConfig>;
