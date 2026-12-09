@@ -5,7 +5,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{ConfigRuntime, ConfigStore};
 use crate::studio::runtime_lock::{RuntimeLock, RuntimeLockOwner};
 use crate::studio::runtime_options::ResolvedRuntimeOptions;
-use crate::studio::startup::{StartupBackup, input_error};
+use crate::studio::startup::{PendingStartupRecovery, StartupBackup, input_error};
 use crate::{StudioStartupError, StudioStartupErrorKind, StudioStartupStage, StudioStore};
 
 use super::super::StudioRuntime;
@@ -131,6 +131,8 @@ impl StudioRuntime {
             }
         };
         let home = resolved.paths.home().to_owned();
+        // StartupBackup operates on the whole home, including configuration. A build
+        // without configuration maintenance must neither resume nor begin that reset.
         let interactive_recovery = resolved.startup_policy
             == crate::StudioStartupPolicy::InteractiveRecovery
             && cfg!(feature = "config-document-migration");
@@ -155,9 +157,7 @@ impl StudioRuntime {
                     return Err(StudioStartupError::new(
                         "inspect_recovery",
                         StudioStartupErrorKind::RecoveryRequired,
-                        anyhow::anyhow!(
-                            "recoveryRequired: unfinished startup recovery; use an official build with interactive recovery to continue; original materials preserved"
-                        ),
+                        PendingStartupRecovery,
                     ));
                 }
                 Ok(None)

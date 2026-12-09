@@ -806,28 +806,32 @@ mod tests {
         assert_eq!(store.load()?, config);
         let path = store.paths().config_file();
         let mut document = read_table(path);
-        for (version, requires_maintenance) in [(34, true), (35, true), (37, false)] {
+        for (version, requires_maintenance) in [(33, false), (34, true), (35, true), (37, false)] {
             document["schema_version"] = version.into();
             write_table(path, &document);
             let original = fs::read(path)?;
-            let result = store.load_current_for_initialization();
+            let error = store.load_current_for_initialization().unwrap_err();
+            let mapped = crate::studio_error_from_anyhow(error.into());
+            let direct = store.load_or_default().unwrap_err().to_string();
             if requires_maintenance {
-                assert!(matches!(
-                    result,
-                    Err(super::super::ConfigRuntimeError::MaintenanceRequired(_))
-                ));
-                assert!(
-                    store
-                        .load_or_default()
-                        .unwrap_err()
-                        .to_string()
-                        .contains("official build")
-                );
+                if cfg!(feature = "config-document-migration") {
+                    assert!(
+                        direct.contains("restart Studio") && !direct.contains("full build"),
+                        "{direct}"
+                    );
+                    assert!(
+                        mapped.message.contains("重启 Studio")
+                            && !mapped.message.contains("完整构建"),
+                        "{mapped}"
+                    );
+                } else {
+                    assert!(direct.contains("use a full build"), "{direct}");
+                    assert!(mapped.message.contains("完整构建"), "{mapped}");
+                }
             } else {
-                assert!(matches!(
-                    result,
-                    Err(super::super::ConfigRuntimeError::Migration(_))
-                ));
+                assert!(direct.contains("TOML schema operation failed"), "{direct}");
+                assert!(mapped.message.contains("配置迁移失败"), "{mapped}");
+                assert!(!direct.contains("needs startup maintenance"), "{direct}");
             }
             assert_eq!(fs::read(path)?, original);
             assert!(migrated_backups(path).is_empty());

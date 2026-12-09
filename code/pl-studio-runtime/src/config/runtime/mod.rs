@@ -315,8 +315,17 @@ pub enum ConfigRuntimeError {
         "bundled Agent product resources are invalid; startup must stop without data recovery: {0:#}"
     )]
     BundledAgentCatalog(#[source] anyhow::Error),
-    #[error(
-        "configuration needs startup maintenance by a migration-enabled official build; original files preserved: {0}"
+    #[cfg_attr(
+        feature = "config-document-migration",
+        error(
+            "configuration needs startup maintenance; restart Studio to perform it; original files preserved: {0}"
+        )
+    )]
+    #[cfg_attr(
+        not(feature = "config-document-migration"),
+        error(
+            "configuration needs startup maintenance; use a full build with configuration migration enabled; original files preserved: {0}"
+        )
     )]
     MaintenanceRequired(#[source] anyhow::Error),
     #[error("configuration migration failed: {0}")]
@@ -363,8 +372,9 @@ impl From<ConfigRuntimeError> for PureError {
 }
 
 impl ConfigRuntime {
-    /// 从磁盘加载并校验初始 desired config。
-    pub fn initialize(store: ConfigStore) -> ConfigRuntimeResult<Self> {
+    /// Test fixture entry: read current configuration documents without startup schema maintenance.
+    #[cfg(test)]
+    pub(crate) fn initialize_current_for_test(store: ConfigStore) -> ConfigRuntimeResult<Self> {
         Self::initialize_with_native_check(
             store,
             NativeProfileCheck::OnScan,
@@ -1396,7 +1406,10 @@ mod tests {
             std::fs::write(directory.path().join(folder).join(file), "broken resource")?;
         }
         let config = StudioConfig::default_config()?;
-        let runtime = ConfigRuntime::initialize(ConfigStore::transient(paths.clone(), config))?;
+        let runtime = ConfigRuntime::initialize_current_for_test(ConfigStore::transient(
+            paths.clone(),
+            config,
+        ))?;
         assert!(!runtime.uses_user_configuration());
         assert!(runtime.read_acp_definitions().definitions.is_empty());
         let profiles = runtime.agent_profiles_snapshot()?;
@@ -1427,7 +1440,8 @@ mod tests {
     fn runtime() -> (tempfile::TempDir, ConfigRuntime) {
         let directory = tempfile::tempdir().expect("isolated config directory");
         let store = ConfigStore::new(ConfigPaths::from_config_dir(directory.path()));
-        let runtime = ConfigRuntime::initialize(store).expect("default config initializes");
+        let runtime =
+            ConfigRuntime::initialize_current_for_test(store).expect("default config initializes");
         (directory, runtime)
     }
 
@@ -1477,7 +1491,7 @@ mod tests {
             })
         };
         save("native-configured")?;
-        let desktop = ConfigRuntime::initialize(ConfigStore::new(paths.clone()))?;
+        let desktop = ConfigRuntime::initialize_current_for_test(ConfigStore::new(paths.clone()))?;
         assert!(has_diagnostic(
             &desktop.agent_profiles_snapshot()?,
             "native-configured"

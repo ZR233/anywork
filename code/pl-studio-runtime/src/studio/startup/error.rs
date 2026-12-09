@@ -11,6 +11,22 @@ pub enum StudioStartupErrorKind {
     Internal,
 }
 
+/// The home has a pending recovery, but this startup cannot resume it.
+#[derive(Debug, thiserror::Error)]
+#[cfg_attr(
+    feature = "config-document-migration",
+    error(
+        "unfinished startup recovery; use a host that supports interactive startup recovery; original materials preserved"
+    )
+)]
+#[cfg_attr(
+    not(feature = "config-document-migration"),
+    error(
+        "unfinished startup recovery; use a full build on a host that supports interactive startup recovery; original materials preserved"
+    )
+)]
+pub(crate) struct PendingStartupRecovery;
+
 /// A startup step failed before the runtime was published. Its source retains the original cause.
 #[derive(Debug, thiserror::Error)]
 #[error("Studio startup step {step} failed ({kind:?})")]

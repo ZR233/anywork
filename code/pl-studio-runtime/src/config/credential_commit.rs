@@ -1470,11 +1470,7 @@ mod tests {
             original
         );
         let error = fixture.a.load().unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("migration-enabled official build")
-        );
+        assert!(error.to_string().contains("restart Studio to perform it"));
         assert_eq!(
             fs::read(fixture.a.paths().config_file()).unwrap(),
             candidate

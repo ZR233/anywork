@@ -1122,7 +1122,8 @@ mod migration_tests {
         config.models.accounts.insert(id.clone(), account);
         ConfigStore::new(paths.clone()).save(&config).unwrap();
 
-        let runtime = ConfigRuntime::initialize(ConfigStore::new(paths.clone())).unwrap();
+        let runtime =
+            ConfigRuntime::initialize_current_for_test(ConfigStore::new(paths.clone())).unwrap();
         let status = runtime
             .read_catalog()
             .unwrap()

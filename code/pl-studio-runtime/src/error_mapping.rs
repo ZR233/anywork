@@ -172,6 +172,23 @@ fn startup_error(startup: &crate::StudioStartupError, error: &anyhow::Error) -> 
             serde_json::json!({"startupStep": startup.step, "startupKind": "RecoveryRequired"}),
         );
     }
+    if error
+        .chain()
+        .any(|cause| cause.is::<crate::studio::startup::PendingStartupRecovery>())
+    {
+        return StudioError::new(
+            StudioErrorCode::Unavailable,
+            if cfg!(feature = "config-document-migration") {
+                "上次启动恢复尚未完成。请使用支持交互恢复的宿主继续，原始材料已保留。"
+            } else {
+                "上次启动恢复尚未完成。请换用完整构建，并在支持交互恢复的宿主中继续，原始材料已保留。"
+            },
+            false,
+        )
+        .with_details(
+            serde_json::json!({"startupStep": startup.step, "startupKind": "RecoveryRequired"}),
+        );
+    }
     if let Some(ConfigRuntimeError::ModeDefinitions(cause)) = config_error {
         return StudioError::new(
             StudioErrorCode::InvalidArgument,
@@ -313,7 +330,11 @@ fn config_runtime_error(error: &ConfigRuntimeError) -> StudioError {
         ),
         ConfigRuntimeError::MaintenanceRequired(_) => StudioError::new(
             StudioErrorCode::InvalidArgument,
-            "配置需要启动维护。请使用支持配置迁移的正式构建，原文件已保留。",
+            if cfg!(feature = "config-document-migration") {
+                "配置需要启动维护。请重启 Studio 以完成维护，原文件已保留。"
+            } else {
+                "配置需要启动维护。请换用支持配置迁移的完整构建，原文件已保留。"
+            },
             false,
         ),
         ConfigRuntimeError::Migration(_) => StudioError::new(
