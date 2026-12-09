@@ -7,21 +7,28 @@ use crate::{
 };
 use anyhow::Result;
 
-use super::StudioRuntime;
+use super::{SkillCatalogRuntime, StatisticsService, StudioRuntime};
 
 fn bot_err(error: crate::connectors::manager::FeishuError) -> anyhow::Error {
     anyhow::Error::from(error.studio_error())
 }
 
-impl StudioRuntime {
-    pub(crate) fn connector_resources_at(
+/// Only the existing resource, skill, and statistics owners needed to open a Bot turn.
+pub(crate) struct ConnectorTurnResources {
+    pub(super) store: crate::studio::StudioStore,
+    pub(super) skills: SkillCatalogRuntime,
+    pub(super) statistics: StatisticsService,
+}
+
+impl ConnectorTurnResources {
+    pub(crate) fn resources_at(
         &self,
         root: std::path::PathBuf,
     ) -> crate::resource_store::FileResourceStore {
         self.store.resources_at(root)
     }
 
-    pub(crate) async fn connector_skills(
+    pub(crate) async fn freeze_skills(
         &self,
         root: &std::path::Path,
         config: &pl_tool::skill::SkillsConfig,
@@ -32,6 +39,24 @@ impl StudioRuntime {
             .await
     }
 
+    /// Use the same maintenance admission as other Current readers; strict open is unchanged.
+    pub(crate) async fn prepare_current(
+        &self,
+        thread_id: &str,
+        directory: std::path::PathBuf,
+    ) -> Result<()> {
+        self.store
+            .thread_persistence()
+            .upgrade_current_for_recovery(thread_id, directory)
+            .await
+    }
+
+    pub(crate) fn statistics(&self) -> &StatisticsService {
+        &self.statistics
+    }
+}
+
+impl StudioRuntime {
     pub async fn read_bots(&self) -> Result<BotsStateSnapshot> {
         Ok(self.bots.snapshot().await)
     }
