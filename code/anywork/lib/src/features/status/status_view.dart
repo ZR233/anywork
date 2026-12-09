@@ -1,6 +1,7 @@
 import '../../presentation/providers/typed_observation.dart';
 
-import 'package:anywork_client/observations.dart' show ObservationPhase;
+import 'package:anywork_client/observations.dart'
+    show ObservationPhase, ObservationState;
 import 'package:anywork_client/statistics.dart'
     show TokenSpeedSnapshot, StatisticsEvidence;
 
@@ -8,7 +9,6 @@ import 'dart:async';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../app/app_graph.dart';
 import '../../presentation/providers/agent_statistics_providers.dart';
 import '../../presentation/providers/client_provider.dart';
 import '../../presentation/providers/account_domains.dart';
@@ -43,15 +43,9 @@ class StartedItemsViewModel extends _$StartedItemsViewModel {
   final _errors = <String, String>{};
   void Function()? _closeRetention;
   bool _refreshScheduled = false;
-  final _displayObservations = <void Function()>{};
 
   @override
   FutureOr<StartedItemsState> build(String threadId) {
-    ref.onDispose(() {
-      for (final release in _displayObservations.toList()) {
-        release();
-      }
-    });
     // Listen without invalidating this command owner. A canonical provider may
     // rebuild while an operation is pending and the menu has no listeners.
     ref.listen(threadSessionStoreProvider(threadId), (previous, next) {
@@ -74,49 +68,6 @@ class StartedItemsViewModel extends _$StartedItemsViewModel {
     });
     ref.listen(threadMcpProvider(threadId), (_, _) => _scheduleRefresh());
     return _project();
-  }
-
-  /// Visibility borrows this VM's observation without extending the business
-  /// lease. Source updates do not rebuild the owner of admitted commands.
-  void Function() observeServices() {
-    final client = ref.read(anyworkClientProvider);
-    final scope = ref
-        .read(appGraphProvider)
-        .uiResources
-        .child('thread-lsp-popover');
-    try {
-      scope.acquireLease(
-        'thread-lsp-popover',
-        () => client.channels.observeThreadLsp(threadId),
-      );
-    } catch (_) {
-      scope.requestClose();
-      rethrow;
-    }
-    final retention = ref.keepAlive();
-    Observation? observation;
-    var released = false;
-    void release() {
-      if (released) return;
-      released = true;
-      observation?.cancel();
-      _displayObservations.remove(release);
-      scope.requestClose();
-      retention.close();
-    }
-
-    _displayObservations.add(release);
-    try {
-      observation = client
-          .existingThreadLsp(threadId)!
-          .source
-          .watch((_) => _scheduleRefresh());
-      _scheduleRefresh();
-      return release;
-    } catch (_) {
-      release();
-      rethrow;
-    }
   }
 
   void _scheduleRefresh() {
@@ -142,23 +93,8 @@ class StartedItemsViewModel extends _$StartedItemsViewModel {
   StartedItemsState _project() {
     final runtime = ref.read(threadSessionStoreProvider(threadId)).runtime;
     final skills = runtime?.activeSkills;
+    final lspNames = runtime?.activeLspServers ?? const <String>[];
     final mcp = ref.read(threadMcpProvider(threadId));
-    final lspState = ref
-        .read(anyworkClientProvider)
-        .existingThreadLsp(threadId)
-        ?.state;
-    final lspSnapshot = lspState?.value;
-    final bindingId = lspSnapshot?.bindingId;
-    final lspErrors = <String, String>{
-      for (final entry in _errors.entries)
-        if (entry.key.startsWith('lsp:$bindingId:'))
-          'lsp:${entry.key.substring('lsp:$bindingId:'.length)}': entry.value,
-    };
-    final lspPending = <String>{
-      for (final key in _pending)
-        if (key.startsWith('lsp:$bindingId:'))
-          'lsp:${key.substring('lsp:$bindingId:'.length)}',
-    };
     final mcpServices = <StartedService>[
       for (final server in mcp.value?.servers ?? const <ThreadMcpServerState>[])
         // 与 ACP 菜单共用同一行映射，来源、执行位置与工具数不再被丢弃。
@@ -179,43 +115,57 @@ class StartedItemsViewModel extends _$StartedItemsViewModel {
         );
       }
     }
-    final lspServices = <StartedService>[
-      for (final server in lspSnapshot?.servers ?? const <LspServerStateView>[])
-        _lspService(server),
-    ];
-    final lspNames = lspSnapshot == null
-        ? runtime?.activeLspServers ?? const <String>[]
-        : const <String>[];
-    final knownLsp = {for (final service in lspServices) service.id};
-    for (final name in lspNames) {
-      if (knownLsp.add(name)) {
-        lspServices.add(
+    return StartedItemsState(
+      skills: skills ?? const [],
+      skillsTotal: skills?.length ?? 0,
+      mcpStateTotal: mcpNames.length,
+      mcp: mcpServices,
+      mcpSync: mcp.sync,
+      lspSync: const DomainSyncStatus(),
+      lspStateTotal: lspNames.length,
+      lsp: [
+        for (final name in lspNames.toSet())
           StartedService(
             id: name,
             name: name,
             status: StartedServiceStatus.ready,
           ),
-        );
-      }
-    }
-    return StartedItemsState(
-      skills: skills ?? const [],
-      skillsTotal: skills?.length ?? 0,
-      mcpStateTotal: mcpNames.length,
-      lspStateTotal: lspNames.length,
-      mcp: mcpServices,
-      lsp: lspServices,
-      mcpSync: mcp.sync,
-      lspSync: lspState?.sync ?? const DomainSyncStatus(),
-      pending: Set.unmodifiable({
-        ..._pending.where((key) => !key.startsWith('lsp:')),
-        ...lspPending,
-      }),
-      errors: Map.unmodifiable({
-        for (final entry in _errors.entries)
-          if (!entry.key.startsWith('lsp:')) entry.key: entry.value,
-        ...lspErrors,
-      }),
+      ],
+      // The connector selects the current binding from this command state.
+      pending: Set.unmodifiable(_pending),
+      errors: Map.unmodifiable(_errors),
+    );
+  }
+
+  /// Pure presentation of the current popover snapshot and admitted commands.
+  StartedItemsState withLsp(
+    StartedItemsState state,
+    ObservationState<ThreadLspStateSnapshot>? observation,
+  ) {
+    final snapshot = observation?.value;
+    final prefix = 'lsp:${snapshot?.bindingId}:';
+    return state.copyWith(
+      lspStateTotal: snapshot == null ? state.lspStateTotal : 0,
+      lsp: snapshot == null
+          ? state.lsp
+          : snapshot.servers.map(_lspService).toList(),
+      lspSync: observation == null
+          ? const DomainSyncStatus()
+          : DomainSyncStatus.fromObservation(observation),
+      pending: {
+        for (final key in state.pending)
+          if (!key.startsWith('lsp:'))
+            key
+          else if (key.startsWith(prefix))
+            'lsp:${key.substring(prefix.length)}',
+      },
+      errors: {
+        for (final entry in state.errors.entries)
+          if (!entry.key.startsWith('lsp:'))
+            entry.key: entry.value
+          else if (entry.key.startsWith(prefix))
+            'lsp:${entry.key.substring(prefix.length)}': entry.value,
+      },
     );
   }
 
@@ -227,13 +177,8 @@ class StartedItemsViewModel extends _$StartedItemsViewModel {
             .reconnectThreadMcp(threadId: threadId, serverId: serverId);
       });
 
-  Future<void> reconnectLsp(String serverId) {
+  Future<void> reconnectLsp(String bindingId, String serverId) {
     final client = ref.read(anyworkClientProvider);
-    final snapshot = client.existingThreadLsp(threadId)?.state.value;
-    final bindingId = snapshot?.bindingId;
-    if (bindingId == null) {
-      return Future.error(StateError('No active LSP binding'));
-    }
     return _run('lsp:$bindingId:$serverId', () async {
       await client.directoryCommands.resetThreadLspServer(
         threadId: threadId,

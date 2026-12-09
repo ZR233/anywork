@@ -1,3 +1,4 @@
+import 'package:anywork/src/presentation/providers/typed_observation.dart';
 import 'package:anywork_client/observation_requests.dart';
 import 'package:anywork_client/observation_composition.dart';
 
@@ -14,6 +15,7 @@ import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/status/context_usage_readout.dart';
 import 'package:anywork/src/features/status/status_bar_item.dart';
+import 'package:anywork/src/features/status/started_items_panel.dart';
 import 'package:anywork/src/features/status/status_view.dart';
 import 'package:anywork/src/features/status/thread_status_bar.dart';
 import 'package:anywork/src/domain/models/studio_reactive_projections.dart';
@@ -356,7 +358,9 @@ void main() {
       );
       await tester.tap(find.byKey(StudioDriverKeys.statusStartedItems));
       await tester.pumpAndSettle();
-      final lsp = graph.client.existingThreadLsp('thread-main')!.state.value!;
+      final lsp = container
+          .read(observe<ThreadLspStateSnapshot>('thread-main'))
+          .value!;
       transport.emitThreadLsp(
         ThreadLspStateSnapshot(
           threadId: 'thread-main',
@@ -380,10 +384,9 @@ void main() {
       await pumpClientUntil(
         tester,
         () =>
-            container
-                .read(provider)
-                .asData
-                ?.value
+            tester
+                .widget<StartedItemsPanel>(find.byType(StartedItemsPanel))
+                .state
                 .lsp
                 .firstOrNull
                 ?.percentage ==

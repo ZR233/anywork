@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:developer' show log;
 
+import '../contracts/stamps.dart';
 import '../lifecycle/client_close_budget.dart';
 import '../lifecycle/client_resource.dart';
 import '../lifecycle/client_scope.dart';
@@ -197,6 +198,7 @@ final class _LatestStream<T extends Object> extends Stream<T> {
     ({T? value, Object? error, StackTrace? stack})? pending;
     ({Object? error, StackTrace? stack})? terminal;
     var draining = false;
+    ResourceStamp? seen;
 
     void drain() {
       if (draining || controller.isPaused || !controller.hasListener) return;
@@ -243,8 +245,10 @@ final class _LatestStream<T extends Object> extends Stream<T> {
         );
       } else if (state.error case final error?) {
         pending = (value: null, error: error, stack: stack);
-      } else if (state.value case final value?
-          when initial || state.phase == ObservationPhase.ready) {
+      } else if ((state.value, state.stamp) case (final value?, final stamp?)
+          when stamp != seen &&
+              (initial || state.phase == ObservationPhase.ready)) {
+        seen = stamp;
         pending = (value: value, error: null, stack: null);
       }
       if (!initial) drain();

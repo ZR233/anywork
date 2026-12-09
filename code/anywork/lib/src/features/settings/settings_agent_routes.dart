@@ -12,7 +12,8 @@ import '../../l10n/studio_l10n.dart';
 import '../../shared/model_route_selector.dart';
 import '../../shared/studio_driver_keys.dart';
 import 'settings_common.dart';
-import 'settings_views.dart';
+import 'settings_views.dart' show settingsRoleCommandPendingProvider;
+import '../../presentation/providers/settings_store.dart';
 
 /// Observes Client facts and dispatches role intents for one stable role.
 class AgentRouteConnector extends ConsumerWidget {
@@ -22,11 +23,13 @@ class AgentRouteConnector extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final settings = ref.watch(settingsAgentsViewProvider);
+    final roles = ref.watch(
+      settingsStoreProvider.select((state) => state.canonical?.roles),
+    );
     final accounts = ref.watch(modelSelectionAccountsProvider);
     final route = ModelRouteQueries.roleRoute(
       accounts: accounts,
-      roles: settings.roles,
+      roles: roles ?? const <RoleSettingsView>[],
       role: role,
     );
     final options = buildModelSelectionOptions(accounts, type: ModelType.text);

@@ -4,7 +4,10 @@ import 'dart:math' as math;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:anywork_client/models.dart' show ThreadLspStateSnapshot;
+
 import '../../app/theme/studio_tokens.dart';
+import '../../presentation/providers/typed_observation.dart' as typed;
 import '../../l10n/studio_l10n.dart';
 import '../../shared/studio_driver_keys.dart';
 import '../../shared/widgets/studio_menu_button.dart';
@@ -78,7 +81,7 @@ class StartedItemsMenu extends StatelessWidget {
   );
 }
 
-class StartedItemsConnector extends ConsumerStatefulWidget {
+class StartedItemsConnector extends ConsumerWidget {
   const StartedItemsConnector({
     required this.threadId,
     required this.observe,
@@ -88,52 +91,21 @@ class StartedItemsConnector extends ConsumerStatefulWidget {
   final bool observe;
 
   @override
-  ConsumerState<StartedItemsConnector> createState() =>
-      _StartedItemsConnectorState();
-}
-
-class _StartedItemsConnectorState extends ConsumerState<StartedItemsConnector> {
-  void Function()? _releaseLspObservation;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.observe) _attachLspObservation(widget.threadId);
-  }
-
-  @override
-  void didUpdateWidget(covariant StartedItemsConnector oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.threadId != widget.threadId ||
-        oldWidget.observe != widget.observe) {
-      _releaseLspObservation?.call();
-      _releaseLspObservation = null;
-      if (widget.observe) _attachLspObservation(widget.threadId);
-    }
-  }
-
-  void _attachLspObservation(String threadId) {
-    _releaseLspObservation = ref
-        .read(startedItemsViewModelProvider(threadId).notifier)
-        .observeServices();
-  }
-
-  @override
-  void dispose() {
-    _releaseLspObservation?.call();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final threadId = widget.threadId;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final lsp = observe
+        ? ref.watch(typed.observe<ThreadLspStateSnapshot>(threadId))
+        : null;
     final state = ref.watch(startedItemsViewModelProvider(threadId));
     final commands = ref.read(startedItemsViewModelProvider(threadId).notifier);
     return state.when(
       data: (value) => StartedItemsPanel(
-        state: value,
+        state: commands.withLsp(value, lsp),
         onReconnectMcp: (id) => unawaited(commands.reconnectMcp(id)),
-        onReconnectLsp: (id) => unawaited(commands.reconnectLsp(id)),
+        onReconnectLsp: (id) {
+          if (lsp?.value?.bindingId case final bindingId?) {
+            unawaited(commands.reconnectLsp(bindingId, id));
+          }
+        },
       ),
       loading: () => StartedEmptyRow(label: context.l10n.settingsStateChecking),
       error: (error, stack) => Tooltip(

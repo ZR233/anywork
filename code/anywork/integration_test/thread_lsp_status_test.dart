@@ -166,17 +166,16 @@ void main() {
         inputId: 'lsp-b',
         route: route,
       );
-      lspA = graph.client.channels.observeThreadLsp(threadA.id);
-      lspB = graph.client.channels.observeThreadLsp(threadB.id);
-      final storeA = graph.client.existingThreadLsp(threadA.id)!;
-      final storeB = graph.client.existingThreadLsp(threadB.id)!;
-      final stateA = await storeA.source
+      expect(threadA.id, isNot(threadB.id));
+      lspA = graph.client.observe<ThreadLspStateSnapshot>(threadA.id);
+      lspB = graph.client.observe<ThreadLspStateSnapshot>(threadB.id);
+      final stateA = await lspA.state
           .waitFor(
             (state) =>
                 state.value?.servers.singleOrNull?.state is LspAvailableState,
           )
           .timeout(const Duration(seconds: 30));
-      final stateB = await storeB.source
+      final stateB = await lspB.state
           .waitFor(
             (state) =>
                 state.value?.servers.singleOrNull?.state is LspUnavailableState,
@@ -184,6 +183,8 @@ void main() {
           .timeout(const Duration(seconds: 30));
       final snapshotA = stateA.value!;
       final snapshotB = stateB.value!;
+      expect(snapshotA.threadId, threadA.id);
+      expect(snapshotB.threadId, threadB.id);
       final serverA = snapshotA.servers.single;
       final serverB = snapshotB.servers.single;
       expect(serverA.id, serverB.id);
@@ -206,14 +207,15 @@ void main() {
         bindingId: snapshotB.bindingId!,
         serverId: serverB.id,
       );
-      final recovered = await storeB.source
+      final recovered = await lspB.state
           .waitFor(
             (state) =>
                 state.value?.servers.singleOrNull?.state is LspAvailableState,
           )
           .timeout(const Duration(seconds: 30));
+      expect(recovered.value!.threadId, threadB.id);
       expect(recovered.value!.bindingId, snapshotB.bindingId);
-      expect(_snapshotJson(storeA.state.value!), _snapshotJson(snapshotA));
+      expect(_snapshotJson(lspA.current.value!), _snapshotJson(snapshotA));
       expect(await _readCoord(coordinateA), processA);
       _recordOwnedProcesses(
         evidence,
