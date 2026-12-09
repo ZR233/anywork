@@ -7,10 +7,10 @@
 ```text
 pl-studio-bridge / pl-studio-cli → pl-studio-runtime
 pl-studio-runtime → pl-studio-protocol / pl-acp-install / pl-studio-config / pl-studio-connectors / pl-studio-migration
-pl-studio-migration → pl-studio-config / pl-studio-connectors / pl-studio-protocol / pl-model / pl-tool
+pl-studio-migration → pl-studio-config / pl-studio-connectors / pl-studio-protocol / pl-studio-storage / any-agent / pl-model / pl-tool / sea-orm
 pl-studio-config → pl-studio-protocol / pl-model
 pl-studio-runtime / pl-studio-bridge / pl-studio-cli / pl-studio-acceptance → pl-studio-storage
-pl-studio-storage → any-agent / pl-tool / pl-remote-helper
+pl-studio-storage → pl-studio-protocol / any-agent / pl-tool / pl-remote-helper / sea-orm / sea-orm-migration
 pl-studio-cli → pl-studio-run-export → pl-studio-protocol
 pl-studio-run-export → any-agent / pl-model / pl-studio-update / pl-tool
 pl-studio-connectors → pl-studio-protocol / any-agent / pl-model
@@ -95,8 +95,9 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 | `pl-studio-protocol` | Studio 传输无关产品协议与纯状态 DTO（`SessionDirectoryRow`、`AgentDefinitionSnapshot`、`AgentBinding`、`StudioError`、`ThreadModeId`、Workflow/Plan/RuntimeSnapshot/Skills/Updater/Workspaces DTO 等）；不依赖运行时存储、数据库或网络连接器，均不反向依赖 `pl-studio-runtime` |
 | `pl-acp-install` | 受管 Antigravity/ACP 服务端发现、准入锁、安装校验与离线准备实现，通过 `AcpInstallHost` 特征与宿主解耦，不反向依赖 `pl-studio-runtime` |
 | `pl-studio-connectors` | 渠道输出契约（`ChannelOutputBinding`）、平台适配器端口（`PlatformConnector`/`InboundHost`/`PlatformConversation`）、发送限流原语及飞书协议与长连接驱动，不持有 `ConnectorManager` 或数据库，不反向依赖 `pl-studio-runtime` |
-| `pl-studio-migration` | 现役 TOML 文档与冻结历史格式的唯一 `version-migrate` 迁移边界（主配置 v34→v36、Profile v1→v3、Catalog v8→v9、Workspaces v1→v2、Settings v1→v2、SessionLayout、AttachmentCatalog、BotConfig 及共享 `toml_schema`/`toml_store`），不含业务运行时所有权，不反向依赖 `pl-studio-runtime` |
-| `pl-studio-runtime` | Studio 运行时编排核心：配置存储与凭据、SQLite（`history.sqlite` / `calls.sqlite` / `studio.sqlite`）持久化、产品事件总线与目录投影、统计服务、项目/预设/模式运行时状态机、连接器管理器与原生统一会话装配（见 [14](./14-runtime-host.md)）。公共签名引用的下层类型（含 `pl-studio-protocol` 与 `pl-acp-install`/`pl-studio-connectors`/`pl-studio-migration` 契约）按需由本 crate 重导出，供上层适配器直接使用。 |
+| `pl-studio-storage` | 现行 History 的追加、确认、固定切点读取与写入租约，及会话资源的原件存储；不依赖 Runtime 或 Session |
+| `pl-studio-migration` | 冻结旧格式的显式维护边界：History 27/28 → 29 的只读准入、转换、备份与续接；配置、目录与资源相关 TOML 文档的版本转换。History 维护使用 Storage 的现行 schema 和独占写租约，不反向依赖 `pl-studio-runtime` |
+| `pl-studio-runtime` | Studio 运行时编排核心：配置存储与凭据、History 维护准入与恢复编排、调用统计与产品库持久化（`calls.sqlite` / `studio.sqlite`）、产品事件总线与目录投影、统计服务、项目/预设/模式运行时状态机、连接器管理器与原生统一会话装配（见 [14](./14-runtime-host.md)）。公共签名引用的下层类型（含 `pl-studio-protocol` 与 `pl-acp-install`/`pl-studio-connectors`/`pl-studio-migration` 契约）按需由本 crate 重导出，供上层适配器直接使用。 |
 | `pl-studio-bridge` | Studio 运行时的 FRB 桌面桥接适配 |
 | `pl-studio-cli` | `anywk` 非交互式生产宿主；命令参数、输入预检、原生任务终态观察与退出编排，不拥有第二套智能体循环，见 [29](./29-cli-harbor.md) |
 | `pl-xtask` | 轻量工程命令编排（含 `test-project` 桌面/原生套件）；仅在执行验收命令时按需通过子进程调用独立验收工具，自身不链接 Studio 运行时、模型层或数据库 |

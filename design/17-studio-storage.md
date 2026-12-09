@@ -59,6 +59,8 @@ Native 历史当前为 schema 29，Current JSON schema 为 4；`calls.sqlite` �
 
 旧格式识别、解码与转换只在 `pl-studio-migration` 的显式维护准入中执行；当前格式读取不执行升级。正式构建保留现行升级下限、原件备份、确认、版本拒绝与中断恢复。current-only 构建遇到待迁移数据时明确要求使用含迁移能力的正式构建维护，不能将旧数据当空数据启动。
 
+History 的现行 schema 29 与读写归 `pl-studio-storage`，旧 27/28 的转换、备份和报告续接归 `pl-studio-migration`；显式维护与现行 writer 使用同一物理租约，Runtime 在获得维护资格后组织交接。正式构建默认启用 `history-migration`；关闭时仍会只读识别需要维护的版本和报告，在退役 writer 或写入之前拒绝，并要求换含迁移功能的正式构建。缺库但留有未完成报告属于异常，不按空历史初始化。`history-migration` 与 `config-document-migration` 是独立开关，禁用这两个开关也不代表其他数据域不含旧格式。
+
 ## 17.1 数据布局
 
 目录的会话/成员记录在同一 `CatalogStore` 原子 delta 中校验并提交，不能先保存会话再单独保存主成员。
