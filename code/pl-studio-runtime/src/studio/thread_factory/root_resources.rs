@@ -345,13 +345,7 @@ impl StudioThreadFactory {
                     workspace_id: thread.workspace_id.clone(),
                     spawn_tool_call_id: None,
                     initial_effect_seq: saved.commit_sequence,
-                    history: std::sync::Arc::new(export_history),
-                    resources: std::sync::Arc::new(
-                        self.services
-                            .store
-                            .session_resources(id)
-                            .map_err(|error| resource_error("open export resources", error))?,
-                    ),
+                    history: export_history,
                 },
                 prepared.catalog.as_deref(),
             )

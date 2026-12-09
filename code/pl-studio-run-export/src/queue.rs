@@ -1,11 +1,12 @@
 //! Bounded admission, backpressure and producer cancellation for one run.
+use super::reader::HistoryReadCut;
 use super::types::{
     BuildInfoV4, ExecutionErrorV4, ExecutionLifecycleExportV4, MAX_QUEUED_BATCHES,
     MAX_QUEUED_METADATA_BYTES, TraceSummaryV4,
 };
 use anyhow::Result;
 use pl_studio_protocol::history::HistoryCut;
-use pl_studio_protocol::run_capture::{RunHistorySource, RunLedgerSource, RunResourceSource};
+use pl_studio_protocol::run_capture::RunLedgerSource;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
@@ -28,8 +29,6 @@ pub enum ExportCommand {
         initial_effect_seq: u64,
         initial_history_cut: HistoryCut,
         initial_history_seq: u64,
-        history: Arc<dyn RunHistorySource>,
-        resources: Arc<dyn RunResourceSource>,
     },
     SkillsDiscovered {
         thread_id: String,
@@ -49,9 +48,7 @@ pub(crate) struct LiveHandoff {
     pub(super) thread_id: String,
     pub(super) effect_seq: u64,
     pub(super) lifecycle: Arc<[ExecutionLifecycleExportV4]>,
-    pub(super) history: Arc<dyn RunHistorySource>,
-    pub(super) history_cut: HistoryCut,
-    pub(super) history_seq: u64,
+    pub(super) history: HistoryReadCut,
     pub(super) current_owner_id: String,
     pub(super) current_revision: u64,
 }

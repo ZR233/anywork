@@ -560,32 +560,6 @@ pub(crate) fn open_resource_file(
     Ok(input)
 }
 
-impl pl_studio_protocol::run_capture::RunResourceSource for FileResourceStore {
-    fn open(
-        &self,
-        reference: ResourceReference,
-    ) -> pl_studio_protocol::run_capture::CaptureFuture<
-        '_,
-        anyhow::Result<Box<dyn pl_studio_protocol::run_capture::OriginalBytes>>,
-    > {
-        Box::pin(async move {
-            let file = self.open_file(reference, CancellationToken::new()).await?;
-            Ok(Box::new(OriginalFile(tokio::fs::File::from_std(file))) as Box<_>)
-        })
-    }
-}
-
-struct OriginalFile(tokio::fs::File);
-
-impl pl_studio_protocol::run_capture::OriginalBytes for OriginalFile {
-    fn read<'a>(
-        &'a mut self,
-        buffer: &'a mut [u8],
-    ) -> pl_studio_protocol::run_capture::CaptureFuture<'a, anyhow::Result<usize>> {
-        Box::pin(async move { Ok(tokio::io::AsyncReadExt::read(&mut self.0, buffer).await?) })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

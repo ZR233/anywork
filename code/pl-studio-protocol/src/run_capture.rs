@@ -17,7 +17,7 @@ use crate::history::{HistoryCut, HistoryEventKind, HistoryEventMeta, HistoryEven
 pub type CaptureFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Position in a particular enrolled member's History. `cut` is opaque and
-/// must be passed back to that member's source together with its sequence.
+/// must be passed back to the same reader instance together with its sequence.
 #[derive(Debug, Clone)]
 pub struct CapturedHistory {
     pub cut: HistoryCut,
@@ -34,7 +34,7 @@ pub struct CanonicalOriginal {
 #[derive(Clone)]
 pub struct OriginalResource {
     pub json_pointer: String,
-    pub reference: ResourceReference,
+    pub content: Arc<dyn CanonicalResource>,
 }
 
 pub struct OriginalsPage {
@@ -55,12 +55,11 @@ pub trait RunHistorySource: Send + Sync {
     ) -> CaptureFuture<'a, Result<OriginalsPage>>;
 }
 
-/// Opens a validated resource associated with a canonical original in this member.
-pub trait RunResourceSource: Send + Sync {
-    fn open(
-        &self,
-        reference: ResourceReference,
-    ) -> CaptureFuture<'_, Result<Box<dyn OriginalBytes>>>;
+/// Read capability issued for one validated slot of a canonical original in a
+/// fixed History window. No caller-supplied resource identity is accepted.
+pub trait CanonicalResource: Send + Sync {
+    fn reference(&self) -> &ResourceReference;
+    fn open(&self) -> CaptureFuture<'_, Result<Box<dyn OriginalBytes>>>;
 }
 
 /// Caller supplies a bounded buffer; `0` means EOF. Dropping this lease stops reading.
@@ -106,7 +105,6 @@ pub struct NewMemberRegistration {
     pub spawn_tool_call_id: Option<String>,
     pub initial_effect_seq: u64,
     pub history: Arc<dyn RunHistorySource>,
-    pub resources: Arc<dyn RunResourceSource>,
 }
 
 pub struct LifecycleFact {

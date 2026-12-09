@@ -1,11 +1,10 @@
 //! Streams canonical History originals and their referenced content from the same session owner.
 
-use any_agent::context::ResourceReference;
 use anyhow::{Result, ensure};
 use pl_studio_protocol::history::HistoryEventMeta;
 use pl_studio_protocol::prelude::ChatContentRole;
 use pl_studio_protocol::run_capture::{
-    CanonicalOriginal, CapturedHistory, OriginalResource, RunHistorySource, RunResourceSource,
+    CanonicalOriginal, CanonicalResource, CapturedHistory, OriginalResource, RunHistorySource,
 };
 use sha2::{Digest, Sha256};
 
@@ -14,6 +13,13 @@ use super::types::{
     CONTENT_EXPORT_CHUNK_BYTES, ChatItemHeaderExportV4, EventSourceV4, ExportedBlobV4,
     ExportedContentV4, ExportedHistoryEventHeaderV4,
 };
+
+/// Opaque History cut and the only reader that can redeem it.
+#[derive(Clone)]
+pub(super) struct HistoryReadCut {
+    pub(super) reader: std::sync::Arc<dyn RunHistorySource>,
+    pub(super) position: CapturedHistory,
+}
 
 /// One typed canonical completion ready for `EventBodyV4::Completion`.
 pub struct ExportedCompletionRecord {
@@ -27,7 +33,6 @@ pub struct ExportedCompletionRecord {
 
 /// One bounded ascending original-event window through a captured History position.
 pub struct HistoryExportPage {
-    pub through: u64,
     pub next_pivot: u64,
     pub has_more: bool,
     pub records: Vec<ExportedCompletionRecord>,
@@ -39,7 +44,6 @@ pub struct HistoryExportPage {
 /// returned page preserves History order without rescanning older rows.
 pub async fn export_history_originals_window<S: ContentBlobSink>(
     history: &dyn RunHistorySource,
-    resources: &dyn RunResourceSource,
     position: &CapturedHistory,
     pivot: u64,
     sink: &mut S,
@@ -48,10 +52,9 @@ pub async fn export_history_originals_window<S: ContentBlobSink>(
     let next_pivot = page.records.last().map_or(pivot, |detail| detail.event.seq);
     let mut records = Vec::with_capacity(page.records.len());
     for detail in page.records {
-        records.push(export_single_original(resources, detail, sink).await?);
+        records.push(export_single_original(detail, sink).await?);
     }
     Ok(HistoryExportPage {
-        through: position.sequence,
         next_pivot,
         has_more: page.has_more,
         records,
@@ -59,7 +62,6 @@ pub async fn export_history_originals_window<S: ContentBlobSink>(
 }
 
 async fn export_single_original<S: ContentBlobSink>(
-    resources: &dyn RunResourceSource,
     original: CanonicalOriginal,
     sink: &mut S,
 ) -> Result<ExportedCompletionRecord> {
@@ -76,7 +78,7 @@ async fn export_single_original<S: ContentBlobSink>(
     )
     .await?;
 
-    let contents_manifest = stream_resource_manifest(resources, entries, sink).await?;
+    let contents_manifest = stream_resource_manifest(entries, sink).await?;
 
     let header = ChatItemHeaderExportV4::from_history(&detail);
     let header_payload_fingerprint =
@@ -100,21 +102,20 @@ async fn export_single_original<S: ContentBlobSink>(
 }
 
 async fn stream_resource_manifest<S: ContentBlobSink>(
-    resources: &dyn RunResourceSource,
     entries: Vec<OriginalResource>,
     sink: &mut S,
 ) -> Result<ExportedBlobV4> {
     let mut writer = sink.begin_blob().await?;
     for OriginalResource {
         json_pointer,
-        reference,
+        content,
     } in entries
     {
-        let blob = export_resource(resources, &reference, sink).await?;
+        let blob = export_resource(content.as_ref(), sink).await?;
         let role = content_role_from_pointer(&json_pointer);
         let line = serde_json::to_vec(&ExportedContentV4 {
             json_pointer,
-            resource_ref: reference,
+            resource_ref: content.reference().clone(),
             role,
             path: blob.path,
             byte_length: blob.byte_length,
@@ -171,11 +172,11 @@ fn original_fingerprint(
 
 /// Verifies the file by reference before streaming the opened handle to the export sink.
 async fn export_resource<S: ContentBlobSink>(
-    resources: &dyn RunResourceSource,
-    reference: &ResourceReference,
+    content: &dyn CanonicalResource,
     sink: &mut S,
 ) -> Result<ExportedBlobV4> {
-    let mut file = resources.open(reference.clone()).await?;
+    let reference = content.reference();
+    let mut file = content.open().await?;
     let mut remaining = reference.byte_len();
     let mut writer = sink.begin_blob().await?;
     let mut utf8 = Utf8StreamValidator::default();

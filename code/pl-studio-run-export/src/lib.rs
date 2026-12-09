@@ -27,6 +27,7 @@ pub use manifest::{
     write_run_manifest,
 };
 use queue::{BoundedExportQueue, ExportCommand, FinalizeWriterOutcome};
+use reader::HistoryReadCut;
 pub use types::{
     BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
     EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
@@ -297,15 +298,19 @@ impl RunCapture for RunExportCoordinator {
                         role: reg.role.clone(),
                         workspace_id: reg.workspace_id.clone(),
                         initial_effect_seq: reg.initial_effect_seq,
-                        history: reg.history.clone(),
                         initial_history_seq,
                         latest_usage: UsageSummary {
                             applied_sequence: reg.initial_effect_seq,
                             ..UsageSummary::default()
                         },
                         latest_effect_seq: reg.initial_effect_seq,
-                        latest_history_cut: initial_history_cut.clone(),
-                        latest_history_seq: initial_history_seq,
+                        latest_history: HistoryReadCut {
+                            reader: reg.history,
+                            position: CapturedHistory {
+                                cut: initial_history_cut.clone(),
+                                sequence: initial_history_seq,
+                            },
+                        },
                         final_cut: None,
                         spawn_aborted: None,
                     },
@@ -323,8 +328,6 @@ impl RunCapture for RunExportCoordinator {
                 initial_effect_seq: reg.initial_effect_seq,
                 initial_history_cut: initial_history_cut.clone(),
                 initial_history_seq,
-                history: reg.history,
-                resources: reg.resources,
             };
             let metadata_bytes = match &cmd {
                 ExportCommand::AgentRegistered {
@@ -491,10 +494,7 @@ impl RunCapture for RunExportCoordinator {
                 }
             }
 
-            let CapturedHistory {
-                cut: history_cut,
-                sequence: history_seq,
-            } = match history.capture().await {
+            let position = match history.capture().await {
                 Ok(position) => position,
                 Err(error) => {
                     self.queue.fail_permanently(ExecutionErrorV4::export(
@@ -505,6 +505,10 @@ impl RunCapture for RunExportCoordinator {
                 ));
                     return;
                 }
+            };
+            let history = HistoryReadCut {
+                reader: history,
+                position,
             };
             let current_owner_id = current_owner_id.to_owned();
             {
@@ -522,16 +526,14 @@ impl RunCapture for RunExportCoordinator {
 
             let metadata_bytes = std::mem::size_of::<ExportCommand>()
                 .saturating_add(thread_id.len())
-                .saturating_add(history_cut.token.len())
+                .saturating_add(history.position.cut.token.len())
                 .saturating_add(current_owner_id.len())
                 .saturating_add(lifecycle_bytes);
             let cmd = ExportCommand::LiveHandoff(Box::new(queue::LiveHandoff {
                 thread_id: thread_id.to_string(),
                 effect_seq,
                 lifecycle,
-                history,
-                history_cut: history_cut.clone(),
-                history_seq,
+                history: history.clone(),
                 current_owner_id,
                 current_revision,
             }));
@@ -551,9 +553,9 @@ impl RunCapture for RunExportCoordinator {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .members
                     .get_mut(thread_id)
+                    && history.position.sequence >= member.latest_history.position.sequence
                 {
-                    member.latest_history_cut = history_cut;
-                    member.latest_history_seq = member.latest_history_seq.max(history_seq);
+                    member.latest_history = history;
                 }
             }
         })
@@ -574,16 +576,15 @@ impl RunCapture for RunExportCoordinator {
         }
         let final_cut = MemberFinalCut {
             through_effect_seq: cut.through_effect_seq,
-            history_cut: cut.position.cut,
-            history_seq: cut.position.sequence,
+            history: HistoryReadCut {
+                reader: cut.history,
+                position: cut.position,
+            },
             summary: cut.summary,
             status: cut.status,
             aborted: cut.aborted,
             error: cut.error,
         };
-        member.history = cut.history;
-        member.latest_history_cut = final_cut.history_cut.clone();
-        member.latest_history_seq = final_cut.history_seq;
         member.final_cut = Some(final_cut);
     }
 

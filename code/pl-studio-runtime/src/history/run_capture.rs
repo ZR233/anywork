@@ -1,25 +1,42 @@
 //! Canonical History access specifically leased to the reliable run capture port.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, ensure};
 use pl_studio_protocol::run_capture::{
-    CanonicalOriginal, CaptureFuture, CapturedHistory, LifecycleFact, OriginalResource,
-    OriginalsPage, RunHistorySource,
+    CanonicalOriginal, CanonicalResource, CaptureFuture, CapturedHistory, LifecycleFact,
+    OriginalBytes, OriginalResource, OriginalsPage, RunHistorySource,
 };
+use tokio::io::AsyncReadExt as _;
+use tokio_util::sync::CancellationToken;
 
 use super::event::{EVENT_SCHEMA, EventPayloadEnvelope, visit_product_resource_slots};
 use super::{HistoryDemand, HistoryEvent, HistoryReader, decode_event_envelope};
-use crate::resource_store::ResourceReference;
+use crate::resource_store::{FileResourceStore, ResourceReference};
 
-impl RunHistorySource for HistoryReader {
+/// The member's History reader and resource owner stay together. The resource
+/// owner is never exposed through the capture port.
+pub(crate) struct RunHistoryLease {
+    reader: HistoryReader,
+    resources: FileResourceStore,
+}
+
+impl RunHistoryLease {
+    pub(crate) fn new(reader: HistoryReader, resources: FileResourceStore) -> Self {
+        Self { reader, resources }
+    }
+}
+
+impl RunHistorySource for RunHistoryLease {
     fn capture(&self) -> CaptureFuture<'_, Result<CapturedHistory>> {
         Box::pin(async move {
-            let (cut, sequence) = self.capture_position().await?;
+            let (cut, sequence) = self.reader.capture_position().await?;
             Ok(CapturedHistory { cut, sequence })
         })
     }
 
     fn head(&self) -> CaptureFuture<'_, Result<u64>> {
-        Box::pin(async move { Ok(self.head().await?) })
+        Box::pin(async move { Ok(self.reader.head().await?) })
     }
 
     fn originals<'a>(
@@ -29,6 +46,7 @@ impl RunHistorySource for HistoryReader {
     ) -> CaptureFuture<'a, Result<OriginalsPage>> {
         Box::pin(async move {
             let (_, entries, has_more) = self
+                .reader
                 .export_originals_window(
                     position,
                     pivot,
@@ -59,7 +77,10 @@ impl RunHistorySource for HistoryReader {
                             reference.validate().map_err(anyhow::Error::from)?;
                             resources.push(OriginalResource {
                                 json_pointer: pointer.into(),
-                                reference,
+                                content: Arc::new(ResourceSlot {
+                                    store: self.resources.clone(),
+                                    reference,
+                                }),
                             });
                             Ok(())
                         },
@@ -73,6 +94,37 @@ impl RunHistorySource for HistoryReader {
                 .collect::<Result<_>>()?;
             Ok(OriginalsPage { records, has_more })
         })
+    }
+}
+
+// Constructed only by the canonical slot visitor after the reader validates the
+// cut and reads the original. Keeping the reference private prevents rebinding
+// the capability to an unrelated resource, even in the same session.
+struct ResourceSlot {
+    store: FileResourceStore,
+    reference: ResourceReference,
+}
+
+impl CanonicalResource for ResourceSlot {
+    fn reference(&self) -> &ResourceReference {
+        &self.reference
+    }
+
+    fn open(&self) -> CaptureFuture<'_, Result<Box<dyn OriginalBytes>>> {
+        Box::pin(async move {
+            let cancel = CancellationToken::new();
+            let _cancel_on_drop = cancel.clone().drop_guard();
+            let file = self.store.open_file(self.reference.clone(), cancel).await?;
+            Ok(Box::new(OriginalFile(tokio::fs::File::from_std(file))) as Box<_>)
+        })
+    }
+}
+
+struct OriginalFile(tokio::fs::File);
+
+impl OriginalBytes for OriginalFile {
+    fn read<'a>(&'a mut self, buffer: &'a mut [u8]) -> CaptureFuture<'a, Result<usize>> {
+        Box::pin(async move { Ok(self.0.read(buffer).await?) })
     }
 }
 
@@ -104,10 +156,9 @@ mod tests {
     use crate::{
         ChatAtomKind, ChatClassFilter, ChatDeliveryKind, ChatTerminalOutcome, ThreadTextChannel,
     };
-    use pl_studio_protocol::run_capture::RunResourceSource;
 
     #[tokio::test]
-    async fn capture_retains_a_fixed_original_cut_and_validates_resource_bytes() -> Result<()> {
+    async fn capture_only_grants_resources_in_canonical_slots_at_the_fixed_cut() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let store = HistoryStore::open(
             temp.path().join("history.sqlite"),
@@ -120,7 +171,16 @@ mod tests {
         let reference = resources
             .store_bytes_if_non_empty(&bytes, "text/plain")?
             .context("fixture resource")?;
-        let make_event = |seq| -> Result<HistoryEvent> {
+        let unrelated = resources
+            .store_bytes_if_non_empty(b"unrelated material in the same session", "text/plain")?
+            .context("separate resource exists")?;
+        // The ordinary storage owner can open both; the export lease must not
+        // grant this file just because it exists or its reference occurs in opaque data.
+        let unrelated_file = resources
+            .open_file(unrelated.clone(), CancellationToken::new())
+            .await?;
+        assert_eq!(unrelated_file.metadata()?.len(), unrelated.byte_len());
+        let make_event = |seq, slot: &ResourceReference| -> Result<HistoryEvent> {
             let entity = format!("entity-{seq}");
             let mut event = HistoryEvent::new(
                 format!("event-{seq}"),
@@ -158,35 +218,43 @@ mod tests {
                         tool: None,
                     },
                     head: None,
-                    data: serde_json::json!({"channel": "final"}),
+                    data: serde_json::json!({"channel": "final", "opaqueResource": unrelated}),
                     source_order: None,
                     turn_id: None,
                     captured_at: None,
                     receipt_ref: None,
                     fields: serde_json::Map::from_iter([(
                         "text".into(),
-                        serde_json::to_value(&reference)?,
+                        serde_json::to_value(slot)?,
                     )]),
                 },
             )?;
             Ok(event)
         };
 
-        store.accept_batch(&[make_event(1)?]).await?;
+        store.accept_batch(&[make_event(1, &reference)?]).await?;
         let reader = store.reader();
-        let cut = RunHistorySource::capture(&reader).await?;
-        store.accept_batch(&[make_event(2)?]).await?;
-        assert_eq!(reader.head().await?, 2);
-        let page = reader.originals(&cut, 0).await?;
+        let capture = RunHistoryLease::new(reader.clone(), resources.clone());
+        let cut = capture.capture().await?;
+        store.accept_batch(&[make_event(2, &unrelated)?]).await?;
+        assert_eq!(capture.head().await?, 2);
+        let page = capture.originals(&cut, 0).await?;
         assert!(!page.has_more);
         assert_eq!(page.records.len(), 1);
         let original = &page.records[0];
         assert_eq!(original.event.event_id, "event-1");
         assert_eq!(original.resources.len(), 1);
         assert_eq!(original.resources[0].json_pointer, "/text");
-        let mut lease = resources
-            .open(original.resources[0].reference.clone())
-            .await?;
+        assert!(
+            original
+                .resources
+                .iter()
+                .all(|slot| slot.content.reference() != &unrelated),
+            "opaque data and later originals must not grant this existing file through the cut"
+        );
+        let content = &original.resources[0].content;
+        assert_eq!(content.reference(), &reference);
+        let mut lease = content.open().await?;
         let mut buffer = vec![0; 64 * 1024];
         let mut read = Vec::new();
         loop {
@@ -202,13 +270,21 @@ mod tests {
             cut: cut.cut,
             sequence: 2,
         };
-        assert!(reader.originals(&mismatched, 0).await.is_err());
+        assert!(capture.originals(&mismatched, 0).await.is_err());
         let wrong_length = ResourceReference::new(
             reference.id().into(),
             reference.byte_len() + 1,
             reference.media_type().into(),
         )?;
-        assert!(resources.open(wrong_length).await.is_err());
+        store.accept_batch(&[make_event(3, &wrong_length)?]).await?;
+        let new_cut = capture.capture().await?;
+        let wrong = capture.originals(&new_cut, 2).await?;
+        assert_eq!(
+            wrong.records[0].resources[0].content.reference(),
+            &wrong_length
+        );
+        assert!(wrong.records[0].resources[0].content.open().await.is_err());
+        drop(unrelated_file);
         reader.close().await;
         store.close().await?;
         Ok(())

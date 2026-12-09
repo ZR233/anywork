@@ -21,9 +21,9 @@ use pl_studio_protocol::prelude::{
     ThreadTextChannel,
 };
 use pl_studio_protocol::run_capture::{
-    CanonicalOriginal, CaptureFuture, CapturedHistory, LedgerFact, LedgerPosition, OriginalBytes,
-    OriginalResource, OriginalsPage, RunDrain, RunHistorySource, RunLedgerSource,
-    RunResourceSource,
+    CanonicalOriginal, CanonicalResource, CaptureFuture, CapturedHistory, LedgerFact,
+    LedgerPosition, OriginalBytes, OriginalResource, OriginalsPage, RunDrain, RunHistorySource,
+    RunLedgerSource,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -43,12 +43,34 @@ const EVENT_SCHEMA: &str = "anywork.event/3";
 
 /// Canonical input at the port boundary. Storage behavior is covered separately
 /// by the real History owner and the CLI against SQLite.
-#[derive(Default)]
-struct FixtureHistory(Mutex<Vec<CanonicalOriginal>>);
+struct FixtureHistory {
+    signer: uuid::Uuid,
+    rows: Arc<Mutex<Vec<CanonicalOriginal>>>,
+}
+
+impl Default for FixtureHistory {
+    fn default() -> Self {
+        Self {
+            signer: uuid::Uuid::new_v4(),
+            rows: Default::default(),
+        }
+    }
+}
 
 impl FixtureHistory {
     fn append(&self, entries: Vec<CanonicalOriginal>) {
-        self.0.lock().unwrap().extend(entries);
+        self.rows.lock().unwrap().extend(entries);
+    }
+
+    fn another_reader(&self) -> Self {
+        Self {
+            signer: uuid::Uuid::new_v4(),
+            rows: self.rows.clone(),
+        }
+    }
+
+    fn token(&self, sequence: u64) -> String {
+        format!("{}:{sequence}", self.signer)
     }
 }
 
@@ -58,14 +80,21 @@ impl RunHistorySource for FixtureHistory {
             let sequence = self.head().await?;
             Ok(CapturedHistory {
                 cut: HistoryCut {
-                    token: format!("fixture:{sequence}"),
+                    token: self.token(sequence),
                 },
                 sequence,
             })
         })
     }
     fn head(&self) -> CaptureFuture<'_, Result<u64>> {
-        Box::pin(async { Ok(self.0.lock().unwrap().last().map_or(0, |row| row.event.seq)) })
+        Box::pin(async {
+            Ok(self
+                .rows
+                .lock()
+                .unwrap()
+                .last()
+                .map_or(0, |row| row.event.seq))
+        })
     }
     fn originals<'a>(
         &'a self,
@@ -73,7 +102,11 @@ impl RunHistorySource for FixtureHistory {
         pivot: u64,
     ) -> CaptureFuture<'a, Result<OriginalsPage>> {
         Box::pin(async move {
-            let entries = self.0.lock().unwrap();
+            ensure!(
+                position.cut.token == self.token(position.sequence),
+                "cut belongs to a different reader or sequence"
+            );
+            let entries = self.rows.lock().unwrap();
             let mut rows = entries
                 .iter()
                 .filter(|row| (pivot + 1..=position.sequence).contains(&row.event.seq));
@@ -86,36 +119,32 @@ impl RunHistorySource for FixtureHistory {
     }
 }
 
-#[derive(Default)]
-struct FixtureResources(Mutex<Vec<(ResourceReference, Arc<[u8]>)>>);
+struct FixtureResource {
+    reference: ResourceReference,
+    bytes: Arc<[u8]>,
+}
 
-impl FixtureResources {
-    fn add(&self, bytes: &[u8]) -> Result<ResourceReference> {
-        let reference = ResourceReference::new(
-            format!("res-{}", uuid::Uuid::new_v4()),
-            bytes.len() as u64,
-            "text/plain".into(),
-        )?;
-        self.0
-            .lock()
-            .unwrap()
-            .push((reference.clone(), Arc::from(bytes)));
-        Ok(reference)
+impl FixtureResource {
+    fn new(bytes: &[u8]) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            reference: ResourceReference::new(
+                format!("res-{}", uuid::Uuid::new_v4()),
+                bytes.len() as u64,
+                "text/plain".into(),
+            )?,
+            bytes: Arc::from(bytes),
+        }))
     }
 }
 
-impl RunResourceSource for FixtureResources {
-    fn open(
-        &self,
-        reference: ResourceReference,
-    ) -> CaptureFuture<'_, Result<Box<dyn OriginalBytes>>> {
+impl CanonicalResource for FixtureResource {
+    fn reference(&self) -> &ResourceReference {
+        &self.reference
+    }
+
+    fn open(&self) -> CaptureFuture<'_, Result<Box<dyn OriginalBytes>>> {
         Box::pin(async move {
-            let files = self.0.lock().unwrap();
-            let (_, bytes) = files
-                .iter()
-                .find(|(key, _)| *key == reference)
-                .context("fixture has no such resource")?;
-            Ok(Box::new(FixtureBytes(std::io::Cursor::new(bytes.clone()))) as Box<_>)
+            Ok(Box::new(FixtureBytes(std::io::Cursor::new(self.bytes.clone()))) as Box<_>)
         })
     }
 }
@@ -348,10 +377,10 @@ fn event_v4_writer_reader_is_independent_of_object_field_order() -> Result<()> {
 async fn history_export_streams_body_directories_larger_than_one_page() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let reader = FixtureHistory::default();
-    let resources = FixtureResources::default();
     let mut event = text_original(1, ThreadTextChannel::Final, "manifest original")?;
     let mut document: serde_json::Value = serde_json::from_str(&event.event.payload_json)?;
-    let reference = resources.add(b"x")?;
+    let content = FixtureResource::new(b"x")?;
+    let reference = content.reference();
     document["content"] = serde_json::to_value(
         (0..260)
             .map(|i| (format!("part.outputText.{i}"), &reference))
@@ -361,14 +390,13 @@ async fn history_export_streams_body_directories_larger_than_one_page() -> Resul
     event.resources = (0..260)
         .map(|i| OriginalResource {
             json_pointer: format!("/content/part.outputText.{i}"),
-            reference: reference.clone(),
+            content: content.clone(),
         })
         .collect();
     reader.append(vec![event]);
     let position = reader.capture().await?;
     let mut sink = FsContentBlobSink::new(temp.path().join("manifest-export"));
-    let page =
-        export_history_originals_window(&reader, &resources, &position, 0, &mut sink).await?;
+    let page = export_history_originals_window(&reader, &position, 0, &mut sink).await?;
     assert_eq!(page.records.len(), 1);
     assert!(!page.has_more);
     let manifest = read_contents_manifest(
@@ -379,7 +407,7 @@ async fn history_export_streams_body_directories_larger_than_one_page() -> Resul
     assert!(
         manifest
             .iter()
-            .all(|entry| entry.resource_ref == reference && entry.byte_length == 1)
+            .all(|entry| &entry.resource_ref == reference && entry.byte_length == 1)
     );
     assert!(!manifest.iter().any(|entry| entry.json_pointer == "/text"));
     assert!(
@@ -527,7 +555,6 @@ async fn export_reads_all_ledger_pages_and_preserves_retry_outcomes() -> Result<
             spawn_tool_call_id: None,
             initial_effect_seq: 0,
             history: history.clone(),
-            resources: Arc::new(FixtureResources::default()),
         })
         .await;
     coordinator.record_thread_final_cut(RetiredThreadCut {
@@ -838,7 +865,6 @@ async fn producer_timeout_reclaims_writer_and_retained_history() -> Result<()> {
             spawn_tool_call_id: None,
             initial_effect_seq: 0,
             history,
-            resources: Arc::new(FixtureResources::default()),
         })
         .await;
     assert!(retained.upgrade().is_some());
@@ -950,7 +976,7 @@ http_headers = { "Authorization" = "Bearer secret", "X-Custom" = "val" }
 }
 
 #[tokio::test]
-async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -> Result<()> {
+async fn retired_child_backfills_with_the_final_reader_and_frozen_cut() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let studio_home = dir.path().join("home");
     std::fs::create_dir_all(&studio_home)?;
@@ -959,7 +985,6 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
 
     let child_thread_id = "closed-child-thread";
     let history_reader = Arc::new(FixtureHistory::default());
-    let resources = Arc::new(FixtureResources::default());
     let exporter = RunExporter::start(export_options(
         &workspace,
         studio_home,
@@ -980,7 +1005,6 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
             spawn_tool_call_id: Some("spawn".into()),
             initial_effect_seq: 0,
             history: history_reader.clone(),
-            resources: resources.clone(),
         })
         .await;
     let huge_text = "中".repeat(320 * 1024);
@@ -993,19 +1017,20 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
         };
         let mut event = text_original(idx, ThreadTextChannel::ParentAgent, &content)?;
         if idx == 257 {
-            let reference = resources.add(content.as_bytes())?;
+            let content = FixtureResource::new(content.as_bytes())?;
             let mut document: serde_json::Value = serde_json::from_str(&event.event.payload_json)?;
-            document["text"] = serde_json::to_value(&reference)?;
+            document["text"] = serde_json::to_value(content.reference())?;
             event.event.payload_json = serde_json::to_string(&document)?;
             event.resources.push(OriginalResource {
                 json_pointer: "/text".into(),
-                reference,
+                content,
             });
         }
         events.push(event);
     }
     let expected_receipt = br#"{"body":"private original tool result"}"#;
-    let receipt = resources.add(expected_receipt)?;
+    let receipt_content = FixtureResource::new(expected_receipt)?;
+    let receipt = receipt_content.reference().clone();
     let mut tool = text_original(258, ThreadTextChannel::Final, "public tool result")?;
     tool.event.kind = HistoryEventKind::ToolCompleted;
     tool.event.timeline_role = HistoryTimelineRole::Work;
@@ -1023,17 +1048,29 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
     }))?;
     tool.resources.push(OriginalResource {
         json_pointer: "/receiptRef".into(),
-        reference: receipt.clone(),
+        content: receipt_content,
     });
     let tool_event_id = tool.event.event_id.clone();
     let expected_payload = tool.event.payload_json.clone();
     events.push(tool);
     history_reader.append(events);
-    let position = history_reader.capture().await?;
+    let final_reader = Arc::new(history_reader.another_reader());
+    let position = final_reader.capture().await?;
+    assert!(
+        history_reader.originals(&position, 0).await.is_err(),
+        "the registration reader must reject a terminal reader's cut"
+    );
+    final_reader.append(vec![text_original(
+        259,
+        ThreadTextChannel::Final,
+        "after final cut",
+    )?]);
+    assert_eq!(final_reader.head().await?, 259);
+    let final_token = position.cut.clone();
     coord.record_thread_final_cut(RetiredThreadCut {
         thread_id: child_thread_id.into(),
         through_effect_seq: 0,
-        history: history_reader,
+        history: final_reader,
         position,
         summary: UsageSummary::default(),
         status: Some("closed".into()),
@@ -1059,6 +1096,18 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
+    let Some(EventBodyV4::RunSealed { members, .. }) = exported.last().map(|event| &event.body)
+    else {
+        anyhow::bail!("archive did not end with RunSealed");
+    };
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].history_cut.cut, final_token);
+    assert_eq!(members[0].history_cut.history_seq, 258);
+    assert!(
+        exported
+            .iter()
+            .all(|event| event.source.history_event_seq.is_none_or(|seq| seq <= 258))
+    );
     let completions = exported
         .iter()
         .filter_map(|event| match &event.body {

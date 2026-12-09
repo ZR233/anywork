@@ -386,13 +386,7 @@ impl StudioThreadFactory {
                     workspace_id: persisted_thread.workspace_id.clone(),
                     spawn_tool_call_id: Some(request.call_id.clone()),
                     initial_effect_seq: 0,
-                    history: std::sync::Arc::new(export_history),
-                    resources: std::sync::Arc::new(
-                        self.services
-                            .store
-                            .session_resources(&request.id)
-                            .map_err(|error| resource_error("open export resources", error))?,
-                    ),
+                    history: export_history,
                 },
                 prepared_tools.catalog.as_deref(),
             )

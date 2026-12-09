@@ -28,7 +28,7 @@ pub(crate) use event::{BusinessFactEnvelope, public_event};
 pub use event::{EVENT_SCHEMA, EventDisplayHead, EventPayloadEnvelope, decode_event_envelope};
 pub use reader::HistoryReader;
 pub(crate) use reader::HistorySessionWindowFilter;
-pub(crate) use run_capture::capture_lifecycle;
+pub(crate) use run_capture::{RunHistoryLease, capture_lifecycle};
 pub use store::{HistoryStore, HistoryStoreShare};
 pub(crate) use types::milliseconds_from_seconds;
 pub use types::*;

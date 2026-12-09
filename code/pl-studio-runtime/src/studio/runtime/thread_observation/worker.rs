@@ -282,7 +282,7 @@ pub(super) async fn run(
                         Ok(()) => {
                             if let (Some(exporter), Some(live)) =
                                 (&worker.services.run_export, &worker.live)
-                                && exporter.is_member(&worker.id)
+                                && let Some(history) = &live.export_history
                             {
                                 let status_value =
                                     crate::studio::thread_projection::status(&current);
@@ -298,27 +298,22 @@ pub(super) async fn run(
                                     } => (true, None),
                                     _ => (false, None),
                                 };
-                                let (history_cut, history_seq) =
-                                    match live.history_reader.capture_position().await {
-                                        Ok(position) => position,
-                                        Err(error) => {
-                                            worker.state.progress.send_modify(|progress| {
-                                                progress.error = Some(Arc::new(error.into()));
-                                                progress.finished = true;
-                                            });
-                                            return;
-                                        }
-                                    };
+                                let position = match history.capture().await {
+                                    Ok(position) => position,
+                                    Err(error) => {
+                                        worker.state.progress.send_modify(|progress| {
+                                            progress.error = Some(Arc::new(error));
+                                            progress.finished = true;
+                                        });
+                                        return;
+                                    }
+                                };
                                 exporter.record_thread_final_cut(
                                     pl_studio_protocol::run_capture::RetiredThreadCut {
                                         thread_id: worker.id.clone(),
                                         through_effect_seq: current.commit_sequence,
-                                        history: std::sync::Arc::new(live.history_reader.clone()),
-                                        position:
-                                            pl_studio_protocol::run_capture::CapturedHistory {
-                                                cut: history_cut,
-                                                sequence: history_seq,
-                                            },
+                                        history: history.clone(),
+                                        position,
                                         summary: current.usage_summary.clone(),
                                         status,
                                         aborted,

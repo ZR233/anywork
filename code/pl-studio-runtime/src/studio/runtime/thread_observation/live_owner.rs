@@ -51,7 +51,7 @@ impl Drop for ProjectionLease {
 }
 
 pub(super) struct LiveOwner {
-    pub(super) history_reader: crate::history::HistoryReader,
+    pub(super) export_history: Option<Arc<dyn pl_studio_protocol::run_capture::RunHistorySource>>,
     pub(super) native_directory: Option<crate::studio::directory_state::NativeAgentObservation>,
     terminal_transfer: Arc<
         std::sync::Mutex<Option<Arc<crate::thread_assembler::review_dispatch::TerminalDelivery>>>,
@@ -142,8 +142,21 @@ impl LiveOwner {
             Arc::ptr_eq(&channel, &binding.channel),
             "observer has a stale History channel"
         );
+        let export_history: Option<Arc<dyn pl_studio_protocol::run_capture::RunHistorySource>> =
+            if projector
+                .run_export
+                .as_ref()
+                .is_some_and(|port| port.is_member(&id))
+            {
+                let resources = projector.store.session_resources(&id)?;
+                Some(Arc::new(crate::history::RunHistoryLease::new(
+                    history.reader(),
+                    resources,
+                )))
+            } else {
+                None
+            };
         conversation.attach_execution(&binding)?;
-        let history_reader = history.reader();
         let runtime_epoch = handle.runtime_epoch();
         let bus = MetaEventBus::open(history.clone(), runtime_epoch);
         let prepared = async {
@@ -178,7 +191,7 @@ impl LiveOwner {
                 .await?;
             let retained = ProjectionLease::claim(conversation.clone())?;
             let owner = Self {
-                history_reader,
+                export_history,
                 native_directory: state.native_directory.clone(),
                 terminal_transfer: state.terminal_transfer.clone(),
                 terminal_revocation: state.reconciliation_through.clone(),
@@ -321,8 +334,11 @@ impl LiveOwner {
                 crate::history::milliseconds_from_seconds(pending.prepared.committed_at)?,
             );
         }
-        if let (Some(exporter), Some(pending)) = (&services.run_export, &self.retained.pending)
-            && exporter.should_admit_effect(&self.thread.id, pending.prepared.sequence)
+        if let (Some(exporter), Some(history), Some(pending)) = (
+            &services.run_export,
+            &self.export_history,
+            &self.retained.pending,
+        ) && exporter.should_admit_effect(&self.thread.id, pending.prepared.sequence)
         {
             let owner_id = self
                 .retained
@@ -338,7 +354,7 @@ impl LiveOwner {
                     usage: &snapshot.usage_summary,
                     current_owner_id: owner_id,
                     current_revision: snapshot.commit_sequence,
-                    history: std::sync::Arc::new(self.history_reader.clone()),
+                    history: history.clone(),
                 })
                 .await;
         }

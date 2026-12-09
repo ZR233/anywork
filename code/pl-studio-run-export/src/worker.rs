@@ -13,23 +13,20 @@ use super::blob_sink::{FsContentBlobSink, hash_file};
 use super::queue::{
     BoundedExportQueue, EVENTS_REL_PATH, ExportCommand, FinalizeWriterOutcome, LiveHandoff,
 };
-use super::reader::export_history_originals_window;
+use super::reader::{HistoryReadCut, export_history_originals_window};
 use super::types::{
     CompletionCursorV4, EVENTS_SCHEMA_VERSION, EventBodyV4, EventSourceV4, EventV4,
     ExecutionErrorV4, SealedMemberCutV4, TraceSummaryV4,
 };
 use super::usage::{ThreadUsageInput, UsageAccumulator};
 use pl_studio_protocol::history::HistoryCut;
-use pl_studio_protocol::run_capture::{
-    CapturedHistory, RunHistorySource, RunLedgerSource, RunResourceSource,
-};
+use pl_studio_protocol::run_capture::RunLedgerSource;
 
 /// Shared immutable member final cut passed cleanly when `ProjectionWorker` retires.
 #[derive(Clone)]
 pub struct MemberFinalCut {
     pub through_effect_seq: u64,
-    pub history_cut: HistoryCut,
-    pub history_seq: u64,
+    pub(super) history: HistoryReadCut,
     pub summary: any_agent::thread::UsageSummary,
     pub status: Option<String>,
     pub aborted: bool,
@@ -51,12 +48,10 @@ pub struct MemberSnapshot {
     pub role: Option<String>,
     pub workspace_id: String,
     pub initial_effect_seq: u64,
-    pub history: Arc<dyn RunHistorySource>,
     pub initial_history_seq: u64,
     pub latest_usage: any_agent::thread::UsageSummary,
     pub latest_effect_seq: u64,
-    pub latest_history_cut: HistoryCut,
-    pub latest_history_seq: u64,
+    pub(super) latest_history: HistoryReadCut,
     pub final_cut: Option<MemberFinalCut>,
     pub spawn_aborted: Option<String>,
 }
@@ -67,15 +62,10 @@ struct WriterMemberState {
     role: Option<String>,
     workspace_id: String,
     initial_effect_seq: u64,
-    history: Arc<dyn RunHistorySource>,
-    resources: Arc<dyn RunResourceSource>,
     exported_history_seq: u64,
     last_history_cut: HistoryCut,
     admitted_effects: BTreeMap<u64, String>,
     completions_by_seq: BTreeMap<u64, (String, String)>,
-    scan_cut: Option<HistoryCut>,
-    scan_through: Option<u64>,
-    scan_pivot: u64,
 }
 
 struct WriterExitGuard {
@@ -209,8 +199,6 @@ impl WriterWorker {
                 initial_effect_seq,
                 initial_history_cut,
                 initial_history_seq,
-                history,
-                resources,
             } => {
                 if let Some(existing) = self.members.get(&thread_id) {
                     ensure!(
@@ -231,15 +219,10 @@ impl WriterWorker {
                         role: role.clone(),
                         workspace_id: workspace_id.clone(),
                         initial_effect_seq,
-                        history,
-                        resources,
                         exported_history_seq: initial_history_seq,
                         last_history_cut: initial_history_cut.clone(),
                         admitted_effects: BTreeMap::new(),
                         completions_by_seq: BTreeMap::new(),
-                        scan_cut: None,
-                        scan_through: None,
-                        scan_pivot: initial_history_seq,
                     },
                 );
                 self.write_event(
@@ -296,8 +279,6 @@ impl WriterWorker {
             effect_seq,
             lifecycle,
             history,
-            history_cut,
-            history_seq,
             current_owner_id,
             current_revision,
         } = handoff;
@@ -322,7 +303,6 @@ impl WriterWorker {
             previous.checked_add(1) == Some(effect_seq),
             "lifecycle effect gap for thread {thread_id}: after {previous}, got {effect_seq}"
         );
-        member.history = history;
 
         member.admitted_effects.insert(effect_seq, effect_fp);
         if !lifecycle.is_empty() {
@@ -341,80 +321,33 @@ impl WriterWorker {
             .await?;
         }
 
-        // Stream the fixed original-event cut through the independent Arc<dyn RunHistorySource> while live.
-        self.export_history_for_member(&thread_id, history_cut, history_seq)
-            .await?;
+        self.export_history_for_member(&thread_id, &history).await?;
         Ok(())
     }
 
     async fn export_history_for_member(
         &mut self,
         thread_id: &str,
-        requested_cut: HistoryCut,
-        requested_seq: u64,
+        cut: &HistoryReadCut,
     ) -> Result<()> {
-        let (
-            history,
-            resources,
-            mut after_seq,
-            mut active_cut,
-            mut active_through,
-            mut active_pivot,
-        ) = {
-            let member = self
-                .members
-                .get(thread_id)
-                .with_context(|| format!("missing member {thread_id}"))?;
-            (
-                member.history.clone(),
-                member.resources.clone(),
-                member.exported_history_seq,
-                member.scan_cut.clone(),
-                member.scan_through,
-                member.scan_pivot,
-            )
-        };
-        let mut pending = (requested_seq > after_seq && active_through != Some(requested_seq))
-            .then_some((requested_cut.clone(), requested_seq));
+        let mut pivot = self
+            .members
+            .get(thread_id)
+            .with_context(|| format!("missing member {thread_id}"))?
+            .exported_history_seq;
+        if pivot >= cut.position.sequence {
+            return Ok(());
+        }
+        // The writer exhausts a window before handling the next command; any
+        // failed page is terminal. Keep the issuing reader for the entire scan.
         loop {
-            let (cut, through, pivot) = match active_through.take() {
-                Some(through) => (
-                    active_cut
-                        .take()
-                        .context("active History scan lost its cut")?,
-                    through,
-                    active_pivot,
-                ),
-                None => {
-                    let Some((cut, through)) = pending.take() else {
-                        break;
-                    };
-                    (cut, through, after_seq)
-                }
-            };
             let page = export_history_originals_window(
-                history.as_ref(),
-                resources.as_ref(),
-                &CapturedHistory {
-                    cut: cut.clone(),
-                    sequence: through,
-                },
+                cut.reader.as_ref(),
+                &cut.position,
                 pivot,
                 &mut self.blob_sink,
             )
             .await?;
-            active_cut = page.has_more.then(|| cut.clone());
-            active_through = page.has_more.then_some(page.through);
-            active_pivot = page.next_pivot;
-            {
-                let member = self
-                    .members
-                    .get_mut(thread_id)
-                    .with_context(|| format!("missing member {thread_id}"))?;
-                member.scan_cut = active_cut.clone();
-                member.scan_through = active_through;
-                member.scan_pivot = active_pivot;
-            }
             for record in page.records {
                 let sequence = record
                     .source
@@ -454,23 +387,21 @@ impl WriterWorker {
                 .await?;
             }
             if !page.has_more {
-                after_seq = after_seq.max(page.through);
                 let member = self
                     .members
                     .get_mut(thread_id)
                     .with_context(|| format!("missing member {thread_id}"))?;
-                member.exported_history_seq = after_seq;
-                member.last_history_cut = cut;
-                member.scan_cut = None;
-                member.scan_through = None;
-                member.scan_pivot = after_seq;
-                if pending.is_some() && requested_seq <= after_seq {
-                    pending = None;
-                }
+                member.exported_history_seq = cut.position.sequence;
+                member.last_history_cut = cut.position.cut.clone();
+                return Ok(());
             }
+            ensure!(
+                page.next_pivot > pivot,
+                "History original page did not advance"
+            );
+            pivot = page.next_pivot;
             tokio::task::yield_now().await;
         }
-        Ok(())
     }
 
     async fn export_ledger_member(
@@ -575,13 +506,9 @@ impl WriterWorker {
                         break;
                     }
                 }
-                let expected_seq = final_cut
-                    .map(|cut| cut.history_seq)
-                    .unwrap_or(snap.latest_history_seq);
-                let cut = final_cut
-                    .map(|cut| cut.history_cut.clone())
-                    .unwrap_or_else(|| snap.latest_history_cut.clone());
-                let actual_head = match snap.history.head().await {
+                let history = final_cut.map_or(&snap.latest_history, |cut| &cut.history);
+                let expected_seq = history.position.sequence;
+                let actual_head = match history.reader.head().await {
                     Ok(head) => head,
                     Err(error) => {
                         fatal = Some(ExecutionErrorV4::export(
@@ -600,10 +527,7 @@ impl WriterWorker {
                     ));
                     break;
                 }
-                if let Err(error) = self
-                    .export_history_for_member(thread_id, cut, expected_seq)
-                    .await
-                {
+                if let Err(error) = self.export_history_for_member(thread_id, history).await {
                     fatal = Some(ExecutionErrorV4::export(
                         "historyBackfillFailed",
                         error.to_string(),
@@ -676,8 +600,8 @@ impl WriterWorker {
                 .final_cut
                 .as_ref()
                 .map(|cut| CompletionCursorV4 {
-                    cut: cut.history_cut.clone(),
-                    history_seq: cut.history_seq,
+                    cut: cut.history.position.cut.clone(),
+                    history_seq: cut.history.position.sequence,
                 })
                 .or_else(|| {
                     self.members
@@ -688,8 +612,8 @@ impl WriterWorker {
                         })
                 })
                 .unwrap_or_else(|| CompletionCursorV4 {
-                    cut: snap.latest_history_cut.clone(),
-                    history_seq: snap.latest_history_seq,
+                    cut: snap.latest_history.position.cut.clone(),
+                    history_seq: snap.latest_history.position.sequence,
                 });
             let through_effect_seq = snap
                 .final_cut
