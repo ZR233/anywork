@@ -19,7 +19,7 @@ use pl_model::{
         discovery::{ModelCatalogQuery, ModelCatalogQueryResult},
         providers::minimax::{self, AccountKind, Region},
     },
-    runtime::{ModelInvocationContext, new_with_account_id},
+    runtime::{ModelInvocationContext, TextSummaryRequest, new_with_account_id},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -569,7 +569,7 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
 }
 
 #[tokio::test]
-async fn chat_replays_reasoning_and_real_tool_id_and_accounts_for_cached_input_once() {
+async fn summary_replays_reasoning_and_tool_history_without_enabling_tools() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let server = Loopback::new().await;
         let mut endpoint = pl_model::protocol::providers::minimax::Region::Global.endpoint();
@@ -593,7 +593,7 @@ async fn chat_replays_reasoning_and_real_tool_id_and_accounts_for_cached_input_o
             json!({"id":"first","model":M4,"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":200,"total_tokens":1200,"prompt_tokens_details":{"cached_tokens":800}}}),
         ];
         let session = ModelInvocationContext::new(Default::default());
-        let (first, wire) = tokio::join!(client.complete(first_request, session.clone()), server.chat(&first_frames));
+        let (first, wire) = tokio::join!(client.complete(first_request, session), server.chat(&first_frames));
         let first = first.unwrap();
         assert_eq!(wire["max_completion_tokens"], 262_144);
         assert_eq!(wire["reasoning_effort"], "max");
@@ -632,13 +632,26 @@ async fn chat_replays_reasoning_and_real_tool_id_and_accounts_for_cached_input_o
         let second_frames = [
             json!({"id":"second","model":M4,"choices":[{"index":0,"delta":{"content":"Value: 7"},"finish_reason":"stop"}]}),
         ];
-        let (second, wire) = tokio::join!(client.complete(second_request, session), server.chat(&second_frames));
-        assert_eq!(second.unwrap().content.as_deref(), Some("Value: 7"));
+        let summary_request = TextSummaryRequest {
+            instructions: "Summarize recorded facts",
+            prefix: second_request,
+            requirement: "Keep the fixture value",
+            max_output_tokens: None,
+            empty_summary_error: "empty summary",
+        };
+        let (summary, wire) = tokio::try_join!(
+            client.summarize(summary_request, ModelInvocationContext::new(Default::default())),
+            async { Ok(server.chat(&second_frames).await) },
+        ).unwrap();
+        assert_eq!(summary.text, "Value: 7");
+        assert!(wire.get("tools").is_none());
+        assert!(wire.get("tool_choice").is_none());
         assert_eq!(wire["reasoning_effort"], "low");
         assert_eq!(wire["messages"][1]["reasoning_content"], "Check fixture.");
         assert_eq!(wire["messages"][1]["tool_calls"][0]["id"], "minimax-call-1");
         assert_eq!(wire["messages"][1]["tool_calls"][0]["function"]["arguments"], "{\"x\":1}");
         assert_eq!(wire["messages"][2], json!({"role":"tool","tool_call_id":"minimax-call-1","content":"7"}));
+        assert_eq!(wire["messages"][3], json!({"role":"user","content":"Summarize recorded facts\n\nKeep the fixture value"}));
     }).await.unwrap();
 }
 
