@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""Deterministic ACP peer for the `acp_wait_live` integration target.
+
+The peer plays the role of the external model for the fixture backend. It
+receives the Studio Host MCP endpoint through the official ACP `session/new`
+payload, reads the served tool schemas, and drives the Host MCP tools the way a
+client should: it uses the protocol the served schemas actually offer.
+
+The peer never reads credentials, never prints the Host MCP authorization
+header and never stores raw tool responses or program sources; only synthetic
+facts reach its call log.
+"""
+import json
+import os
+import pathlib
+import sys
+import time
+import urllib.error
+import urllib.request
+
+ROOT = pathlib.Path(os.environ.get('ACP_LIVE_FIXTURE_ROOT', '.'))
+SCALE = float((ROOT / 'scale').read_text().strip()) if (ROOT / 'scale').exists() else 1.0
+CALLS = ROOT / 'mcp-calls.jsonl'
+SERVERS = {}
+SESSIONS = {}
+
+L1_PREFIX = 'ACPLIVE-L1-RESULT-'
+L2_MARKER = 'ACPLIVE-L2-MARKER'
+L2_PROBE_MARKER = 'ACPLIVE-L2-PROBE-MARKER'
+L3_PREFIX = 'ACPLIVE-L3'
+L4_MARKER = 'ACPLIVE-L4-MARKER'
+L5_FAILURE = 'ACPLIVE-L5-FAILURE'
+
+
+def note(message):
+    """Local diagnostic log. It never contains credentials or tool responses."""
+    with (ROOT / 'peer.log').open('a') as log:
+        log.write(message + '\n')
+
+
+def emit(value):
+    sys.stdout.write(json.dumps(value) + '\n')
+    sys.stdout.flush()
+
+
+def log_call(tool, arguments, is_error, extra):
+    row = {'tool': tool, 'isError': bool(is_error)}
+    row.update(extra)
+    with CALLS.open('a') as log:
+        log.write(json.dumps(row) + '\n')
+
+
+def scaled_ms(milliseconds):
+    return max(1, int(round(milliseconds * SCALE)))
+
+
+def detect_capabilities(tools):
+    """Reduce the served tool schemas to the protocol facts the peer branches on."""
+    capabilities = {
+        'runMode': False,
+        'waitUntil': False,
+        'waitPark': False,
+        'waitTaskIds': False,
+        'waitRunRefs': False,
+    }
+    for tool in tools or []:
+        name = tool.get('name') or ''
+        schema = tool.get('inputSchema') or {}
+        properties = schema.get('properties') or {}
+        if name == 'anywork_run_code':
+            capabilities['runMode'] = 'mode' in properties
+        elif name == 'anywork_wait':
+            capabilities['waitUntil'] = 'until' in properties
+            capabilities['waitTaskIds'] = 'taskIds' in properties
+            capabilities['waitRunRefs'] = 'runRefs' in properties
+            mode = properties.get('mode') or {}
+            values = mode.get('enum') or ([mode['const']] if 'const' in mode else [])
+            capabilities['waitPark'] = 'park' in values
+    return capabilities
+
+
+class Host:
+    """Minimal MCP client over the Host MCP HTTP endpoint handed to the peer."""
+
+    def __init__(self, server):
+        self.url = server['url']
+        self.headers = {item['name']: item['value'] for item in server.get('headers', [])}
+        self.headers.update({
+            'Content-Type': 'application/json',
+            'Accept': 'application/json, text/event-stream',
+        })
+        self.seq = 0
+        self.cursor = None
+        self.request('initialize', {
+            'protocolVersion': '2025-03-26',
+            'capabilities': {},
+            'clientInfo': {'name': 'acp-live-fixture', 'version': '1'},
+        }, self.next_id())
+        self.request('notifications/initialized')
+        self.capabilities = detect_capabilities(self.tools())
+
+    def next_id(self):
+        self.seq += 1
+        return self.seq
+
+    def request(self, method, params=None, request_id=None):
+        body = {'jsonrpc': '2.0', 'method': method}
+        if params is not None:
+            body['params'] = params
+        if request_id is not None:
+            body['id'] = request_id
+        request = urllib.request.Request(self.url, json.dumps(body).encode(), self.headers)
+        try:
+            response = urllib.request.urlopen(request, timeout=900)
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode('utf-8', 'replace')[:200]
+            note('http error %s for %s: %s' % (error.code, method, detail))
+            raise
+        with response:
+            if session_id := response.headers.get('mcp-session-id'):
+                self.headers['mcp-session-id'] = session_id
+            if request_id is None:
+                return None
+            if response.headers.get_content_type() == 'text/event-stream':
+                for line in response:
+                    if not line.startswith(b'data:'):
+                        continue
+                    payload = line[5:].strip()
+                    if not payload:
+                        continue
+                    message = json.loads(payload)
+                    if message.get('id') == request_id:
+                        return message
+                raise AssertionError('missing MCP response for ' + method)
+            payload = response.read()
+            if not payload.strip():
+                return None
+            return json.loads(payload)
+
+    def tools(self):
+        response = self.request('tools/list', {}, self.next_id())
+        result = (response or {}).get('result') or {}
+        return result.get('tools') or []
+
+    def call(self, tool, arguments, extra=None):
+        response = self.request('tools/call', {'name': tool, 'arguments': arguments},
+                                self.next_id())
+        payload = response or {}
+        result = payload.get('result') or {}
+        structured = result.get('structuredContent') or {}
+        is_error = bool(result.get('isError')) or 'error' in payload
+        events = structured.get('events')
+        strategy = 'plain'
+        if arguments.get('until') == 'all':
+            strategy = 'all'
+        if arguments.get('mode') == 'park':
+            strategy = 'park'
+        facts = {
+            'mode': arguments.get('mode') or ('default' if tool == 'anywork_run_code' else None),
+            'autoResultInline': getattr(self, 'last_auto_result_inline', None),
+            'until': arguments.get('until'),
+            'strategy': strategy,
+            'timeoutMs': arguments.get('timeoutMs'),
+            'hasCursor': arguments.get('cursor') is not None,
+            'eventCount': len(events) if isinstance(events, list) else None,
+            'timedOut': structured.get('timedOut'),
+            'reason': structured.get('reason'),
+            'hasClientRequestId': arguments.get('clientRequestId') is not None,
+        }
+        log_call(tool, arguments, is_error, facts)
+        return response
+
+    def run_code(self, source, request_id, mode=None):
+        arguments = {'input': source, 'clientRequestId': request_id}
+        if mode:
+            arguments['mode'] = mode
+        response = self.call('anywork_run_code', arguments)
+        structured = (response or {}).get('result', {}).get('structuredContent') or {}
+        self.last_auto_result_inline = None
+        if mode == 'auto':
+            # The auto mode is expected to deliver the terminal result inline.
+            self.last_auto_result_inline = 'result' in structured or 'events' in structured
+        return structured.get('id'), response
+
+    def wait(self, until=None, task_ids=None, mode=None, timeout_ms=None):
+        arguments = {}
+        if until:
+            arguments['until'] = until
+        if task_ids:
+            arguments['taskIds'] = task_ids
+        if mode:
+            arguments['mode'] = mode
+        if timeout_ms:
+            arguments['timeoutMs'] = timeout_ms
+        if self.cursor:
+            arguments['cursor'] = self.cursor
+        response = self.call('anywork_wait', arguments)
+        structured = (response or {}).get('result', {}).get('structuredContent') or {}
+        if structured.get('cursor'):
+            self.cursor = structured['cursor']
+        return response
+
+    def task_read(self, task_id):
+        return self.call('anywork_task', {'op': 'read', 'id': task_id})
+
+    def await_marker(self, marker, task_id, deadline_seconds):
+        """Observe until the marker shows up, acknowledging every batch."""
+        deadline = time.monotonic() + deadline_seconds
+        while time.monotonic() < deadline:
+            response = self.wait()
+            if marker in json.dumps(response):
+                return True
+            if task_id:
+                page = self.task_read(task_id)
+                if marker in json.dumps(page):
+                    return True
+            time.sleep(0.25)
+        return False
+
+
+def write_artifact(directory, name, content):
+    path = pathlib.Path(directory) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+
+
+def extract_value(text, prefix):
+    if prefix not in text:
+        return None
+    return text.split(prefix)[-1].strip()
+
+
+def scenario_l1(host, directory, capabilities):
+    seed = int((pathlib.Path(directory) / 'seed.txt').read_text().strip())
+    source = 'return "%s" .. tostring(%s * 6)' % (L1_PREFIX, seed)
+    mode = 'auto' if capabilities['runMode'] else None
+    task_id, response = host.run_code(source, 'acp-live-l1', mode)
+    value = extract_value(json.dumps(response), L1_PREFIX)
+    if value is None:
+        if not host.await_marker(L1_PREFIX, task_id, 300):
+            return 'ACPLIVE-L1-ERROR marker not observed', task_id
+        value = str(int(seed) * 6)
+    write_artifact(directory, 'result.txt', value)
+    verified = (pathlib.Path(directory) / 'result.txt').read_text()
+    return 'ACPLIVE-L1-DONE result=%s verified=%s' % (value, verified), task_id
+
+
+def scenario_l2(host, directory, capabilities, marker, file_name, sleep_ms):
+    duration = scaled_ms(sleep_ms)
+    source = 'sleep(%d) return "%s"' % (duration, marker)
+    mode = 'auto' if capabilities['runMode'] else None
+    task_id, response = host.run_code(source, 'acp-live-l2', mode)
+    if marker not in json.dumps(response) and not host.await_marker(marker, task_id, 900):
+        return 'ACPLIVE-L2-ERROR marker not observed', task_id
+    write_artifact(directory, file_name, marker)
+    return 'ACPLIVE-L2-DONE marker=%s' % marker, task_id
+
+
+def scenario_l3(host, directory, capabilities):
+    markers = ['%s-CHILD-%d' % (L3_PREFIX, index) for index in range(1, 6)]
+    task_ids = []
+    for index in range(1, 6):
+        duration = scaled_ms(10_000 * index)
+        source = 'sleep(%d) return "%s"' % (duration, markers[index - 1])
+        mode = 'detach' if capabilities['runMode'] else None
+        task_id, _ = host.run_code(source, 'acp-live-l3-%d' % index, mode)
+        task_ids.append(task_id)
+    mode = 'sequential'
+    if capabilities['runMode'] and capabilities['waitUntil'] and capabilities['waitTaskIds']:
+        response = host.wait(until='all', task_ids=task_ids)
+        if all(marker in json.dumps(response) for marker in markers):
+            mode = 'all'
+    if mode != 'all':
+        for index, marker in enumerate(markers, start=1):
+            if not host.await_marker(marker, task_ids[index - 1], 600):
+                return 'ACPLIVE-L3-ERROR missing %s' % marker, task_ids
+            write_artifact(directory, 'child-%d.txt' % index, marker)
+        return 'ACPLIVE-L3-DONE wait_mode=sequential children=%s' % ','.join(markers), task_ids
+    for index, marker in enumerate(markers, start=1):
+        write_artifact(directory, 'child-%d.txt' % index, marker)
+    return 'ACPLIVE-L3-DONE wait_mode=all children=%s' % ','.join(markers), task_ids
+
+
+def scenario_l4(host, directory, capabilities):
+    if not (capabilities['runMode'] and capabilities['waitPark']):
+        return 'ACPLIVE-L4-UNSUPPORTED reason=the served wait schema has no park mode', None
+    duration = scaled_ms(75_000)
+    source = 'sleep(%d) return "%s"' % (duration, L4_MARKER)
+    task_id, _ = host.run_code(source, 'acp-live-l4', 'detach')
+    response = host.wait(mode='park', until='all', task_ids=[task_id])
+    structured = (response or {}).get('result', {}).get('structuredContent') or {}
+    if structured.get('reason') != 'parked':
+        return 'ACPLIVE-L4-UNSUPPORTED reason=%s' % (structured.get('reason') or 'unknown'), task_id
+    return 'ACPLIVE-L4-PARKED', task_id
+
+
+def scenario_l5(host, directory, capabilities):
+    duration = scaled_ms(30_000)
+    if capabilities['runMode']:
+        failing, response = host.run_code('error("%s")' % L5_FAILURE, 'acp-live-l5-fail', 'detach')
+        slow, _ = host.run_code('sleep(%d) return "ACPLIVE-L5-OK"' % duration,
+                                'acp-live-l5-slow', 'detach')
+        if capabilities['waitUntil'] and capabilities['waitTaskIds']:
+            observation = host.wait(until='all', task_ids=[failing, slow])
+        else:
+            observation = host.wait()
+        if L5_FAILURE not in json.dumps(observation):
+            observation = host.wait()
+        if L5_FAILURE not in json.dumps(observation):
+            return 'ACPLIVE-L5-ERROR failure not observed', [failing, slow]
+        write_artifact(directory, 'failure.txt', L5_FAILURE)
+        return 'ACPLIVE-L5-DONE failure=%s reported_early=true' % L5_FAILURE, [failing, slow]
+    failing, _ = host.run_code('error("%s")' % L5_FAILURE, 'acp-live-l5-fail')
+    if not host.await_marker(L5_FAILURE, failing, 300):
+        return 'ACPLIVE-L5-ERROR failure not observed', [failing]
+    write_artifact(directory, 'failure.txt', L5_FAILURE)
+    return 'ACPLIVE-L5-DONE failure=%s reported_early=true' % L5_FAILURE, [failing]
+
+
+def extract_marker(prompt):
+    for block in prompt:
+        text = block.get('text') if isinstance(block, dict) else None
+        if not text:
+            continue
+        for line in text.splitlines():
+            if line.startswith('[[acp-live-scenario:'):
+                return line[len('[[acp-live-scenario:'):].rstrip(']]').strip()
+    return None
+
+
+def run_scenario(host, prompt, directory, state):
+    marker = extract_marker(prompt)
+    if not marker:
+        return 'ACPLIVE-ERROR missing scenario marker'
+    capabilities = host.capabilities
+    if marker == 'L1':
+        return scenario_l1(host, directory, capabilities)[0]
+    if marker == 'L2':
+        return scenario_l2(host, directory, capabilities, L2_MARKER, 'marker.txt', 75_000)[0]
+    if marker == 'L2-PROBE':
+        return scenario_l2(host, directory, capabilities, L2_PROBE_MARKER, 'probe-marker.txt',
+                           330_000)[0]
+    if marker == 'L3':
+        return scenario_l3(host, directory, capabilities)[0]
+    if marker == 'L4':
+        answer, task_id = scenario_l4(host, directory, capabilities)
+        if task_id:
+            state['parked'] = task_id
+        return answer
+    if marker == 'L4-CANCEL':
+        answer, task_id = scenario_l4(host, directory, capabilities)
+        if task_id:
+            state['parked'] = task_id
+        return answer
+    if marker == 'L5':
+        return scenario_l5(host, directory, capabilities)[0]
+    return 'ACPLIVE-ERROR unknown scenario %s' % marker
+
+
+def run_continuation(host, directory, state):
+    """A host continuation arrives while a wait is parked."""
+    task_id = state.get('parked')
+    if not task_id:
+        return 'ACPLIVE-ERROR continuation without a parked wait'
+    page = host.task_read(task_id)
+    if L4_MARKER not in json.dumps(page):
+        return 'ACPLIVE-L4-ERROR the parked task did not finish'
+    write_artifact(directory, 'marker.txt', L4_MARKER)
+    state['parked'] = None
+    return 'ACPLIVE-L4-CONTINUED marker=%s' % L4_MARKER
+
+
+def self_check():
+    """Proves the strategy selection follows the served schema, not a label."""
+    v3 = detect_capabilities([
+        {'name': 'anywork_run_code', 'inputSchema': {'properties': {'input': {}}}},
+        {'name': 'anywork_wait', 'inputSchema': {'properties': {'cursor': {}, 'timeoutMs': {}}}},
+    ])
+    v4 = detect_capabilities([
+        {'name': 'anywork_run_code',
+         'inputSchema': {'properties': {'input': {}, 'mode': {'enum': ['auto', 'detach']}}}},
+        {'name': 'anywork_wait',
+         'inputSchema': {'properties': {'cursor': {}, 'until': {'enum': ['any', 'all']},
+                                        'mode': {'enum': ['observe', 'park']},
+                                        'taskIds': {}}}},
+    ])
+    print(json.dumps({'v3': v3, 'v4': v4}, sort_keys=True))
+    return 0 if not v3['runMode'] and not v3['waitPark'] and v4['runMode'] and v4['waitPark'] else 1
+
+
+def main():
+    if '--self-check' in sys.argv:
+        sys.exit(self_check())
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        message = json.loads(line)
+        method = message.get('method')
+        note('method ' + str(method))
+        if 'id' not in message:
+            continue
+        request_id = message['id']
+        if method == 'initialize':
+            emit({'jsonrpc': '2.0', 'id': request_id, 'result': {
+                'protocolVersion': 1,
+                'agentCapabilities': {
+                    'loadSession': False,
+                    'mcpCapabilities': {'http': True},
+                    'sessionCapabilities': {'close': {}},
+                },
+                'agentInfo': {'name': 'anywork-acp-live-fixture', 'version': '1'},
+                'authMethods': [],
+            }})
+        elif method in ('session/new', 'session/load'):
+            params = message.get('params') or {}
+            servers = params.get('mcpServers') or []
+            http_servers = [item for item in servers if item.get('type') == 'http']
+            if not http_servers:
+                # The account probe opens a session without the Host MCP server.
+                probe_id = 'acp-live-probe-%d' % (len(SESSIONS) + 1)
+                SESSIONS[probe_id] = {'cwd': params.get('cwd') or os.getcwd()}
+                note('probe session ' + probe_id)
+                emit({'jsonrpc': '2.0', 'id': request_id, 'result': {'sessionId': probe_id}})
+                continue
+            if len(http_servers) != 1:
+                note('unexpected MCP server count %d' % len(http_servers))
+                emit({'jsonrpc': '2.0', 'id': request_id, 'error': {
+                    'code': -32602, 'message': 'expected exactly one Host MCP HTTP server'}})
+                continue
+            session_id = 'acp-live-fixture-%d' % (len(SESSIONS) + 1)
+            SERVERS[session_id] = http_servers[0]
+            SESSIONS[session_id] = {'cwd': params.get('cwd') or os.getcwd()}
+            emit({'jsonrpc': '2.0', 'id': request_id, 'result': {'sessionId': session_id}})
+        elif method == 'session/prompt':
+            params = message.get('params') or {}
+            session_id = params.get('sessionId')
+            server = SERVERS.get(session_id)
+            state = SESSIONS.setdefault(session_id, {'cwd': os.getcwd()})
+            if not server:
+                emit({'jsonrpc': '2.0', 'id': request_id, 'error': {
+                    'code': -32602, 'message': 'unknown session'}})
+                continue
+            try:
+                host = Host(server)
+                if state.get('parked'):
+                    text = run_continuation(host, state['cwd'], state)
+                else:
+                    text = run_scenario(host, params.get('prompt') or [], state['cwd'], state)
+            except Exception as error:  # noqa: BLE001 - reported to the harness as a failure
+                import traceback
+                note('scenario failed: ' + traceback.format_exc())
+                text = 'ACPLIVE-ERROR %s' % type(error).__name__
+            (ROOT / 'last-answer.txt').write_text(text)
+            note('answer ' + text[:120])
+            emit({'jsonrpc': '2.0', 'method': 'session/update', 'params': {
+                'sessionId': session_id,
+                'update': {'sessionUpdate': 'agent_message_chunk',
+                           'content': {'type': 'text', 'text': text}}}})
+            emit({'jsonrpc': '2.0', 'id': request_id, 'result': {'stopReason': 'end_turn'}})
+        elif method == 'session/cancel':
+            emit({'jsonrpc': '2.0', 'id': request_id, 'result': {}})
+        elif method == 'session/close':
+            emit({'jsonrpc': '2.0', 'id': request_id, 'result': {}})
+        elif method == 'authenticate':
+            emit({'jsonrpc': '2.0', 'id': request_id, 'error': {
+                'code': -32000, 'message': 'the fixture peer never authenticates'}})
+        else:
+            emit({'jsonrpc': '2.0', 'id': request_id, 'error': {
+                'code': -32601, 'message': 'method not found'}})
+
+
+if __name__ == '__main__':
+    main()

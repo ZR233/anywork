@@ -1,0 +1,91 @@
+# `acp_wait_live` 真实验收入口
+
+Issue #837 §5 要求的 opt-in 验收入口。独立 integration target，不进入默认测试运行，
+只用公开 Studio API（`open_project` / `open_acp_session` / `prompt_acp_session` /
+`observe` / `close_acp_session` / `shutdown_runtime`）。
+
+## 运行
+
+```sh
+ANYWORK_ACP_LIVE_TEST=1 \
+ANYWORK_ACP_LIVE_HOME=/path/to/isolated-home \
+ANYWORK_ACP_LIVE_ACCOUNT_ID=<configured-account-id> \
+cargo test -p pl-studio-runtime --test acp_wait_live -- --ignored --nocapture
+```
+
+没有账号、没有 opt-in 或客户端未安装时，测试写出一份 `skipped` 报告并说明原因，
+不会把跳过写成通过。
+
+## 环境变量
+
+| 变量 | 默认 | 含义 |
+| --- | --- | --- |
+| `ANYWORK_ACP_LIVE_TEST` | 无 | 必须为 `1` 才运行 |
+| `ANYWORK_ACP_LIVE_HOME` | 无 | 隔离的 Studio home；不得指向日常 home |
+| `ANYWORK_ACP_LIVE_ACCOUNT_ID` | 无 | 隔离 home 中已配置的 ACP 账号 |
+| `ANYWORK_ACP_LIVE_BACKEND` | `live` | `live` 用真实账号；`fixture` 用本目录的确定性 peer |
+| `ANYWORK_ACP_LIVE_VARIANT` | `candidate` | `baseline` 或 `candidate`；只是报告标签，不改流程 |
+| `ANYWORK_ACP_LIVE_REPEATS` | `3` | 每个场景的重复次数（L4 固定 1 次） |
+| `ANYWORK_ACP_LIVE_BUDGET_MINUTES` | `45` | 账户 / variant 的运行预算 |
+| `ANYWORK_ACP_LIVE_SCENARIO_DEADLINE_MINUTES` | `12` | 单场景 wall deadline |
+| `ANYWORK_ACP_LIVE_SCENARIOS` | `L1,L2,L3,L4,L5` | 逗号分隔的场景 id；`L2-PROBE` 与 `L4-CANCEL` 需显式点名 |
+| `ANYWORK_ACP_LIVE_ARTIFACTS` | `<home>/acp-live-artifacts` | JSONL 与 Markdown 报告目录 |
+| `ANYWORK_ACP_LIVE_FIXTURE_SCALE` | `1.0` | 仅 fixture 后端：缩放合成等待时长 |
+| `ANYWORK_ACP_LIVE_BASELINE_SHA` | 无 | 基线提交号，写入报告 |
+| `ANYWORK_ACP_LIVE_MODEL` | 无 | 配置的模型名，与实际值分开记录 |
+| `ANYWORK_ACP_LIVE_DEBUG` | 无 | 打印观察到的 trace 记录与事件 |
+
+## 版本适配按 schema，不按标签
+
+`ANYWORK_ACP_LIVE_VARIANT` 只是报告标签。协议选择来自**产品实际提供的 schema**：
+
+- 产品侧：读取运行时已有的 Host MCP 定向 trace
+  （`pl_studio_runtime::acp_host_call_evidence` / `acp_host_catalog_evidence`），
+  从服务目录里判断 `run_code` 是否提供 `mode`、`wait` 是否提供 `until` /
+  `taskIds` / `runRefs` / `mode=park`。
+- 客户端侧：`fixture` 后端的 peer 在 `tools/list` 后自行判断同一组能力，
+  有 `mode` 就用 `auto` / `detach`，有 `until` 就用 `all`，有 `park` 才走 park。
+  `python3 acp_live_peer.py --self-check` 用合成的 v3 / v4 schema 证明这条选择链。
+
+基线（当前 v3 schema）因此明确记为：L1/L2 走默认 `run_code` + `wait`/`task`，
+L3 串行等待，L4 与 L4-CANCEL 为 `unsupported`。候选 schema 合入后同一入口会自动
+改走 `auto` / `detach` / `all` / `park`，无需改测试代码。
+
+## 场景
+
+| id | 内容 | 断言 |
+| --- | --- | --- |
+| `L1` | 快速链式任务 | `result.txt` 内容严格等于 `42`，答复报告该值 |
+| `L2` | 中长任务（75s） | `marker.txt` 内容严格等于 `ACPLIVE-L2-MARKER` |
+| `L2-PROBE` | 330s 探针（需显式点名） | `probe-marker.txt` 内容严格等于 `ACPLIVE-L2-PROBE-MARKER` |
+| `L3` | 五个并行子运行 | 五个 `child-<i>.txt` 内容严格相等，答复报告全部标记 |
+| `L4` | 传输硬超时与显式 park | 必须出现真实 `HostPromptStarted` 与第二次完成；标记文件在续跑前不存在、续跑后严格相等；初答复不得含标记 |
+| `L4-CANCEL` | 取消 park 后不得复活 | 取消后窗口内没有新的 host prompt，也没有第二次完成 |
+| `L5` | 子成员失败提前获知 | `failure.txt` 内容严格等于 `ACPLIVE-L5-FAILURE` |
+
+文件匹配是严格相等，不是包含匹配。
+
+## 报告
+
+每个 run 写一行 JSONL，另出一份 Markdown 汇总：variant 标签、基线 / 候选 SHA、
+后端、模型（配置值）、场景、repeat、prompt 数、完成数、续跑 prompt 数、Host MCP
+调用数（`run_code` / `wait` / `task` / `discover`）、空 wait 数、观察超时数、
+cursor ACK 数、等待策略（`all` / `park` / `plain`）、运行模式（`auto` / `detach` /
+`default`）、wall 毫秒、断言结果与状态码、退出原因、清理结论、Host MCP evidence
+版本与它提供的 schema 能力。
+
+匿名 JSONL 只保存计数、schema 事实与状态码：答复正文、工具原始响应、文件内容和
+错误全文都不写入报告，失败细节只打到操作者控制台。
+
+真实模型 Step 数没有可信证据时保持 `null`，不把 MCP 调用数折算成 Step。
+
+## 已知边界
+
+- Host MCP evidence 当前为 v3：能给出分组调用数、空 wait、观察超时与 cursor ACK，
+  但**不含** `run_code` 的 `mode` 与 `wait` 的 `until`/`mode`。真实后端的
+  “等待策略 / 运行模式 / L3 是否选择 all” 因此为 `unknown`，并在报告 notes 中
+  写明原因；这些事实要等运行时迁移到 v4 evidence 后才能从 trace 读出。
+- `fixture` 后端的子运行产物由确定性 peer 直接写入，它验证的是报告格式、断言、
+  清理与协议选择链，不是真实模型行为；真实行为必须用授权账号跑 `live` 后端。
+- `fixture` 后端不改现行协议 fixture（`tests/support/acp_business_peer.py`）的契约，
+  它的 peer 是本目录独立的 `acp_live_peer.py`。
