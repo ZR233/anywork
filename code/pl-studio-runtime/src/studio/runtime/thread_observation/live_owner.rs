@@ -51,7 +51,7 @@ impl Drop for ProjectionLease {
 }
 
 pub(super) struct LiveOwner {
-    pub(super) export_history: Option<Arc<dyn pl_studio_protocol::run_capture::RunHistorySource>>,
+    pub(super) export_history: Option<crate::history::RunHistoryLease>,
     pub(super) native_directory: Option<crate::studio::directory_state::NativeAgentObservation>,
     terminal_transfer: Arc<
         std::sync::Mutex<Option<Arc<crate::thread_assembler::review_dispatch::TerminalDelivery>>>,
@@ -142,20 +142,16 @@ impl LiveOwner {
             Arc::ptr_eq(&channel, &binding.channel),
             "observer has a stale History channel"
         );
-        let export_history: Option<Arc<dyn pl_studio_protocol::run_capture::RunHistorySource>> =
-            if projector
-                .run_export
-                .as_ref()
-                .is_some_and(|port| port.is_member(&id))
-            {
-                let resources = projector.store.session_resources(&id)?;
-                Some(Arc::new(crate::history::RunHistoryLease::new(
-                    history.reader(),
-                    resources,
-                )))
-            } else {
-                None
-            };
+        let export_history = if projector
+            .run_export
+            .as_ref()
+            .is_some_and(|port| port.is_member(&id))
+        {
+            let resources = projector.store.session_resources(&id)?;
+            Some(crate::history::RunHistoryLease::new(&history, resources))
+        } else {
+            None
+        };
         conversation.attach_execution(&binding)?;
         let runtime_epoch = handle.runtime_epoch();
         let bus = MetaEventBus::open(history.clone(), runtime_epoch);
@@ -354,7 +350,7 @@ impl LiveOwner {
                     usage: &snapshot.usage_summary,
                     current_owner_id: owner_id,
                     current_revision: snapshot.commit_sequence,
-                    history: history.clone(),
+                    history: history.issue_window().await,
                 })
                 .await;
         }

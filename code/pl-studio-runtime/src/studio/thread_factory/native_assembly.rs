@@ -197,22 +197,16 @@ impl StudioThreadFactory {
     pub(super) async fn open_native_export_history(
         &self,
         thread_id: &str,
-    ) -> Result<
-        std::sync::Arc<dyn pl_studio_protocol::run_capture::RunHistorySource>,
-        ThreadAssemblyError,
-    > {
+    ) -> Result<crate::history::RunHistoryLease, ThreadAssemblyError> {
         let store = &self.services.store;
-        let reader = store
+        let history = store
             .history(thread_id)
             .await
-            .map_err(|error| resource_error("open export history", error))?
-            .reader();
+            .map_err(|error| resource_error("open export history", error))?;
         let resources = store
             .session_resources(thread_id)
             .map_err(|error| resource_error("open export resources", error))?;
-        Ok(std::sync::Arc::new(crate::history::RunHistoryLease::new(
-            reader, resources,
-        )))
+        Ok(crate::history::RunHistoryLease::new(&history, resources))
     }
 
     /// Binds an account route the role has already accepted.

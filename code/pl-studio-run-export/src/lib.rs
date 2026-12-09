@@ -27,7 +27,6 @@ pub use manifest::{
     write_run_manifest,
 };
 use queue::{BoundedExportQueue, ExportCommand, FinalizeWriterOutcome};
-use reader::HistoryReadCut;
 pub use types::{
     BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
     EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
@@ -43,8 +42,8 @@ use worker::{
 };
 
 use pl_studio_protocol::run_capture::{
-    CaptureFuture, CapturedHistory, LiveEffect, NewMemberRegistration, RetiredThreadCut,
-    RunCapture, RunDrain, RunLedgerSource,
+    CaptureFuture, LiveEffect, NewMemberRegistration, RetiredThreadCut, RunCapture, RunDrain,
+    RunHistoryWindow, RunLedgerSource,
 };
 pub use pl_studio_protocol::time::format_utc_rfc3339;
 
@@ -246,22 +245,12 @@ impl RunCapture for RunExportCoordinator {
             if !self.is_enrolled_root(&reg.root_thread_id) {
                 return;
             }
-            let CapturedHistory {
-                cut: initial_history_cut,
-                sequence: initial_history_seq,
-            } = match reg.history.capture().await {
-                Ok(position) => position,
-                Err(error) => {
-                    self.queue.fail_permanently(ExecutionErrorV4::export(
-                        "historyCaptureFailed",
-                        format!(
-                            "failed to capture initial History position for thread {}: {error}",
-                            reg.thread_id
-                        ),
-                    ));
-                    return;
-                }
+            let Some(history) = self.history_for_thread(&reg.thread_id, "initial", reg.history)
+            else {
+                return;
             };
+            let initial_history_seq = history.position().sequence;
+            let initial_history_cut = history.position().cut.clone();
 
             {
                 let mut guard = self
@@ -304,13 +293,7 @@ impl RunCapture for RunExportCoordinator {
                             ..UsageSummary::default()
                         },
                         latest_effect_seq: reg.initial_effect_seq,
-                        latest_history: HistoryReadCut {
-                            reader: reg.history,
-                            position: CapturedHistory {
-                                cut: initial_history_cut.clone(),
-                                sequence: initial_history_seq,
-                            },
-                        },
+                        latest_history: history,
                         final_cut: None,
                         spawn_aborted: None,
                     },
@@ -494,21 +477,8 @@ impl RunCapture for RunExportCoordinator {
                 }
             }
 
-            let position = match history.capture().await {
-                Ok(position) => position,
-                Err(error) => {
-                    self.queue.fail_permanently(ExecutionErrorV4::export(
-                    "historyCaptureFailed",
-                    format!(
-                        "failed to capture live History position for thread {thread_id}: {error}"
-                    ),
-                ));
-                    return;
-                }
-            };
-            let history = HistoryReadCut {
-                reader: history,
-                position,
+            let Some(history) = self.history_for_thread(thread_id, "live", history) else {
+                return;
             };
             let current_owner_id = current_owner_id.to_owned();
             {
@@ -526,7 +496,7 @@ impl RunCapture for RunExportCoordinator {
 
             let metadata_bytes = std::mem::size_of::<ExportCommand>()
                 .saturating_add(thread_id.len())
-                .saturating_add(history.position.cut.token.len())
+                .saturating_add(history.position().cut.token.len())
                 .saturating_add(current_owner_id.len())
                 .saturating_add(lifecycle_bytes);
             let cmd = ExportCommand::LiveHandoff(Box::new(queue::LiveHandoff {
@@ -553,7 +523,7 @@ impl RunCapture for RunExportCoordinator {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .members
                     .get_mut(thread_id)
-                    && history.position.sequence >= member.latest_history.position.sequence
+                    && history.position().sequence >= member.latest_history.position().sequence
                 {
                     member.latest_history = history;
                 }
@@ -564,6 +534,10 @@ impl RunCapture for RunExportCoordinator {
     /// Captures the immutable final source cut and own `UsageSummary` right before
     /// `ProjectionWorker` exits after `ThreadLifecycle::Closed` + writer durability flush.
     fn record_thread_final_cut(&self, cut: RetiredThreadCut) {
+        let Some(history) = self.history_for_thread(&cut.thread_id, "final", Ok(cut.history))
+        else {
+            return;
+        };
         let mut guard = self
             .shared_members
             .lock()
@@ -576,10 +550,7 @@ impl RunCapture for RunExportCoordinator {
         }
         let final_cut = MemberFinalCut {
             through_effect_seq: cut.through_effect_seq,
-            history: HistoryReadCut {
-                reader: cut.history,
-                position: cut.position,
-            },
+            history,
             summary: cut.summary,
             status: cut.status,
             aborted: cut.aborted,
@@ -643,6 +614,32 @@ impl RunCapture for RunExportCoordinator {
 }
 
 impl RunExportCoordinator {
+    fn history_for_thread(
+        &self,
+        thread_id: &str,
+        phase: &str,
+        window: Result<Arc<dyn RunHistoryWindow>>,
+    ) -> Option<Arc<dyn RunHistoryWindow>> {
+        match window.and_then(|window| {
+            anyhow::ensure!(
+                window.thread_id() == thread_id,
+                "History window belongs to a different thread"
+            );
+            Ok(window)
+        }) {
+            Ok(window) => Some(window),
+            Err(error) => {
+                self.queue.fail_permanently(ExecutionErrorV4::export(
+                    "historyCaptureFailed",
+                    format!(
+                        "failed to capture {phase} History position for thread {thread_id}: {error}"
+                    ),
+                ));
+                None
+            }
+        }
+    }
+
     fn cached_report(&self) -> Option<RunExportReport> {
         self.state
             .lock()

@@ -155,7 +155,12 @@ impl HistoryReader {
     }
 
     pub async fn head(&self) -> Result<u64> {
-        self.capture_position().await.map(|(_, head)| head)
+        self.run(move |reader| async move {
+            let snapshot = reader.snapshot().await?;
+            snapshot.tx.commit().await?;
+            Ok(snapshot.head)
+        })
+        .await
     }
 
     pub async fn timeline_page(

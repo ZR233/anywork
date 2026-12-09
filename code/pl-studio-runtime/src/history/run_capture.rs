@@ -5,50 +5,67 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use pl_studio_protocol::run_capture::{
     CanonicalOriginal, CanonicalResource, CaptureFuture, CapturedHistory, LifecycleFact,
-    OriginalBytes, OriginalResource, OriginalsPage, RunHistorySource,
+    OriginalBytes, OriginalResource, OriginalsPage, RunHistoryWindow,
 };
 use tokio::io::AsyncReadExt as _;
 use tokio_util::sync::CancellationToken;
 
 use super::event::{EVENT_SCHEMA, EventPayloadEnvelope, visit_product_resource_slots};
-use super::{HistoryDemand, HistoryEvent, HistoryReader, decode_event_envelope};
+use super::{HistoryDemand, HistoryEvent, HistoryReader, HistoryStore, decode_event_envelope};
 use crate::resource_store::{FileResourceStore, ResourceReference};
 
-/// The member's History reader and resource owner stay together. The resource
-/// owner is never exposed through the capture port.
+/// Issuing authority retained by the session/History owner, never given to the
+/// exporter. Its reader and resource store belong to the same member.
+#[derive(Clone)]
 pub(crate) struct RunHistoryLease {
+    thread_id: Arc<str>,
     reader: HistoryReader,
     resources: FileResourceStore,
 }
 
 impl RunHistoryLease {
-    pub(crate) fn new(reader: HistoryReader, resources: FileResourceStore) -> Self {
-        Self { reader, resources }
+    pub(crate) fn new(history: &HistoryStore, resources: FileResourceStore) -> Self {
+        Self {
+            thread_id: Arc::from(history.thread_id()),
+            reader: history.reader(),
+            resources,
+        }
+    }
+
+    pub(crate) async fn issue_window(&self) -> Result<Arc<dyn RunHistoryWindow>> {
+        let (cut, sequence) = self.reader.capture_position().await?;
+        Ok(Arc::new(FrozenHistoryWindow {
+            source: self.clone(),
+            position: CapturedHistory { cut, sequence },
+        }))
     }
 }
 
-impl RunHistorySource for RunHistoryLease {
-    fn capture(&self) -> CaptureFuture<'_, Result<CapturedHistory>> {
-        Box::pin(async move {
-            let (cut, sequence) = self.reader.capture_position().await?;
-            Ok(CapturedHistory { cut, sequence })
-        })
+struct FrozenHistoryWindow {
+    source: RunHistoryLease,
+    position: CapturedHistory,
+}
+
+impl RunHistoryWindow for FrozenHistoryWindow {
+    fn thread_id(&self) -> &str {
+        &self.source.thread_id
+    }
+
+    fn position(&self) -> &CapturedHistory {
+        &self.position
     }
 
     fn head(&self) -> CaptureFuture<'_, Result<u64>> {
-        Box::pin(async move { Ok(self.reader.head().await?) })
+        Box::pin(async move { Ok(self.source.reader.head().await?) })
     }
 
-    fn originals<'a>(
-        &'a self,
-        position: &'a CapturedHistory,
-        pivot: u64,
-    ) -> CaptureFuture<'a, Result<OriginalsPage>> {
+    fn originals(&self, pivot: u64) -> CaptureFuture<'_, Result<OriginalsPage>> {
         Box::pin(async move {
             let (_, entries, has_more) = self
+                .source
                 .reader
                 .export_originals_window(
-                    position,
+                    &self.position,
                     pivot,
                     HistoryDemand {
                         max_rows: 128,
@@ -78,7 +95,7 @@ impl RunHistorySource for RunHistoryLease {
                             resources.push(OriginalResource {
                                 json_pointer: pointer.into(),
                                 content: Arc::new(ResourceSlot {
-                                    store: self.resources.clone(),
+                                    store: self.source.resources.clone(),
                                     reference,
                                 }),
                             });
@@ -233,12 +250,18 @@ mod tests {
         };
 
         store.accept_batch(&[make_event(1, &reference)?]).await?;
-        let reader = store.reader();
-        let capture = RunHistoryLease::new(reader.clone(), resources.clone());
-        let cut = capture.capture().await?;
+        let owner = RunHistoryLease::new(&store, resources.clone());
+        let delivered = owner.issue_window().await?;
+
+        // Commit a legitimate canonical reference after granting the first
+        // window. The visible head must not let the recipient widen its scope.
         store.accept_batch(&[make_event(2, &unrelated)?]).await?;
-        assert_eq!(capture.head().await?, 2);
-        let page = capture.originals(&cut, 0).await?;
+        assert_eq!(delivered.head().await?, 2);
+        assert_eq!(delivered.thread_id(), "capture");
+        assert_eq!(delivered.position().sequence, 1);
+        assert!(delivered.originals(1).await?.records.is_empty());
+        assert!(delivered.originals(2).await.is_err());
+        let page = delivered.originals(0).await?;
         assert!(!page.has_more);
         assert_eq!(page.records.len(), 1);
         let original = &page.records[0];
@@ -266,26 +289,33 @@ mod tests {
         }
         assert_eq!(read, bytes);
 
-        let mismatched = CapturedHistory {
-            cut: cut.cut,
-            sequence: 2,
-        };
-        assert!(capture.originals(&mismatched, 0).await.is_err());
+        let renewed = owner.issue_window().await?;
+        assert_eq!(renewed.position().sequence, 2);
+        let added = renewed.originals(1).await?;
+        assert_eq!(added.records.len(), 1);
+        assert_eq!(added.records[0].event.event_id, "event-2");
+        assert_eq!(added.records[0].resources.len(), 1);
+        let added_content = &added.records[0].resources[0].content;
+        assert_eq!(added_content.reference(), &unrelated);
+        let mut added_bytes = added_content.open().await?;
+        let n = added_bytes.read(&mut buffer).await?;
+        assert_eq!(&buffer[..n], b"unrelated material in the same session");
+        assert!(delivered.originals(1).await?.records.is_empty());
         let wrong_length = ResourceReference::new(
             reference.id().into(),
             reference.byte_len() + 1,
             reference.media_type().into(),
         )?;
         store.accept_batch(&[make_event(3, &wrong_length)?]).await?;
-        let new_cut = capture.capture().await?;
-        let wrong = capture.originals(&new_cut, 2).await?;
+        let renewed = owner.issue_window().await?;
+        let wrong = renewed.originals(2).await?;
         assert_eq!(
             wrong.records[0].resources[0].content.reference(),
             &wrong_length
         );
         assert!(wrong.records[0].resources[0].content.open().await.is_err());
         drop(unrelated_file);
-        reader.close().await;
+        owner.reader.close().await;
         store.close().await?;
         Ok(())
     }

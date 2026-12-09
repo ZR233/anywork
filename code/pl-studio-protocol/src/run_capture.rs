@@ -16,8 +16,8 @@ use crate::history::{HistoryCut, HistoryEventKind, HistoryEventMeta, HistoryEven
 
 pub type CaptureFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Position in a particular enrolled member's History. `cut` is opaque and
-/// must be passed back to the same reader instance together with its sequence.
+/// Frozen History position reported in the archive. This metadata alone does
+/// not grant access to originals or resources.
 #[derive(Debug, Clone)]
 pub struct CapturedHistory {
     pub cut: HistoryCut,
@@ -42,17 +42,16 @@ pub struct OriginalsPage {
     pub has_more: bool,
 }
 
-/// Lease on one member's committed History, independent of its live execution.
-pub trait RunHistorySource: Send + Sync {
-    fn capture(&self) -> CaptureFuture<'_, Result<CapturedHistory>>;
+/// Owner-issued read capability for one member and one frozen History cut.
+pub trait RunHistoryWindow: Send + Sync {
+    fn thread_id(&self) -> &str;
+    fn position(&self) -> &CapturedHistory;
+    /// Current committed head for regression checks only; it cannot advance this
+    /// window or grant another one.
     fn head(&self) -> CaptureFuture<'_, Result<u64>>;
-    /// Ascending canonical originals strictly after `pivot` through `position`.
+    /// Ascending canonical originals strictly after `pivot` through the bound cut.
     /// The owner bounds each page by both rows and metadata bytes.
-    fn originals<'a>(
-        &'a self,
-        position: &'a CapturedHistory,
-        pivot: u64,
-    ) -> CaptureFuture<'a, Result<OriginalsPage>>;
+    fn originals(&self, pivot: u64) -> CaptureFuture<'_, Result<OriginalsPage>>;
 }
 
 /// Read capability issued for one validated slot of a canonical original in a
@@ -104,7 +103,7 @@ pub struct NewMemberRegistration {
     pub workspace_id: String,
     pub spawn_tool_call_id: Option<String>,
     pub initial_effect_seq: u64,
-    pub history: Arc<dyn RunHistorySource>,
+    pub history: Result<Arc<dyn RunHistoryWindow>>,
 }
 
 pub struct LifecycleFact {
@@ -122,14 +121,13 @@ pub struct LiveEffect<'a> {
     pub usage: &'a UsageSummary,
     pub current_owner_id: &'a str,
     pub current_revision: u64,
-    pub history: Arc<dyn RunHistorySource>,
+    pub history: Result<Arc<dyn RunHistoryWindow>>,
 }
 
 pub struct RetiredThreadCut {
     pub thread_id: String,
     pub through_effect_seq: u64,
-    pub history: Arc<dyn RunHistorySource>,
-    pub position: CapturedHistory,
+    pub history: Arc<dyn RunHistoryWindow>,
     pub summary: UsageSummary,
     pub status: Option<String>,
     pub aborted: bool,

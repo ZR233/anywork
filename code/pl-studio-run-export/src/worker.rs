@@ -13,20 +13,20 @@ use super::blob_sink::{FsContentBlobSink, hash_file};
 use super::queue::{
     BoundedExportQueue, EVENTS_REL_PATH, ExportCommand, FinalizeWriterOutcome, LiveHandoff,
 };
-use super::reader::{HistoryReadCut, export_history_originals_window};
+use super::reader::export_history_originals_window;
 use super::types::{
     CompletionCursorV4, EVENTS_SCHEMA_VERSION, EventBodyV4, EventSourceV4, EventV4,
     ExecutionErrorV4, SealedMemberCutV4, TraceSummaryV4,
 };
 use super::usage::{ThreadUsageInput, UsageAccumulator};
 use pl_studio_protocol::history::HistoryCut;
-use pl_studio_protocol::run_capture::RunLedgerSource;
+use pl_studio_protocol::run_capture::{RunHistoryWindow, RunLedgerSource};
 
 /// Shared immutable member final cut passed cleanly when `ProjectionWorker` retires.
 #[derive(Clone)]
 pub struct MemberFinalCut {
     pub through_effect_seq: u64,
-    pub(super) history: HistoryReadCut,
+    pub(super) history: Arc<dyn RunHistoryWindow>,
     pub summary: any_agent::thread::UsageSummary,
     pub status: Option<String>,
     pub aborted: bool,
@@ -51,7 +51,7 @@ pub struct MemberSnapshot {
     pub initial_history_seq: u64,
     pub latest_usage: any_agent::thread::UsageSummary,
     pub latest_effect_seq: u64,
-    pub(super) latest_history: HistoryReadCut,
+    pub(super) latest_history: Arc<dyn RunHistoryWindow>,
     pub final_cut: Option<MemberFinalCut>,
     pub spawn_aborted: Option<String>,
 }
@@ -321,33 +321,28 @@ impl WriterWorker {
             .await?;
         }
 
-        self.export_history_for_member(&thread_id, &history).await?;
+        self.export_history_for_member(&thread_id, history.as_ref())
+            .await?;
         Ok(())
     }
 
     async fn export_history_for_member(
         &mut self,
         thread_id: &str,
-        cut: &HistoryReadCut,
+        cut: &dyn RunHistoryWindow,
     ) -> Result<()> {
         let mut pivot = self
             .members
             .get(thread_id)
             .with_context(|| format!("missing member {thread_id}"))?
             .exported_history_seq;
-        if pivot >= cut.position.sequence {
+        if pivot >= cut.position().sequence {
             return Ok(());
         }
         // The writer exhausts a window before handling the next command; any
         // failed page is terminal. Keep the issuing reader for the entire scan.
         loop {
-            let page = export_history_originals_window(
-                cut.reader.as_ref(),
-                &cut.position,
-                pivot,
-                &mut self.blob_sink,
-            )
-            .await?;
+            let page = export_history_originals_window(cut, pivot, &mut self.blob_sink).await?;
             for record in page.records {
                 let sequence = record
                     .source
@@ -391,8 +386,8 @@ impl WriterWorker {
                     .members
                     .get_mut(thread_id)
                     .with_context(|| format!("missing member {thread_id}"))?;
-                member.exported_history_seq = cut.position.sequence;
-                member.last_history_cut = cut.position.cut.clone();
+                member.exported_history_seq = cut.position().sequence;
+                member.last_history_cut = cut.position().cut.clone();
                 return Ok(());
             }
             ensure!(
@@ -507,8 +502,8 @@ impl WriterWorker {
                     }
                 }
                 let history = final_cut.map_or(&snap.latest_history, |cut| &cut.history);
-                let expected_seq = history.position.sequence;
-                let actual_head = match history.reader.head().await {
+                let expected_seq = history.position().sequence;
+                let actual_head = match history.head().await {
                     Ok(head) => head,
                     Err(error) => {
                         fatal = Some(ExecutionErrorV4::export(
@@ -527,7 +522,10 @@ impl WriterWorker {
                     ));
                     break;
                 }
-                if let Err(error) = self.export_history_for_member(thread_id, history).await {
+                if let Err(error) = self
+                    .export_history_for_member(thread_id, history.as_ref())
+                    .await
+                {
                     fatal = Some(ExecutionErrorV4::export(
                         "historyBackfillFailed",
                         error.to_string(),
@@ -600,8 +598,8 @@ impl WriterWorker {
                 .final_cut
                 .as_ref()
                 .map(|cut| CompletionCursorV4 {
-                    cut: cut.history.position.cut.clone(),
-                    history_seq: cut.history.position.sequence,
+                    cut: cut.history.position().cut.clone(),
+                    history_seq: cut.history.position().sequence,
                 })
                 .or_else(|| {
                     self.members
@@ -612,8 +610,8 @@ impl WriterWorker {
                         })
                 })
                 .unwrap_or_else(|| CompletionCursorV4 {
-                    cut: snap.latest_history.position.cut.clone(),
-                    history_seq: snap.latest_history.position.sequence,
+                    cut: snap.latest_history.position().cut.clone(),
+                    history_seq: snap.latest_history.position().sequence,
                 });
             let through_effect_seq = snap
                 .final_cut

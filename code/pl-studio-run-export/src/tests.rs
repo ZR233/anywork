@@ -22,7 +22,7 @@ use pl_studio_protocol::prelude::{
 };
 use pl_studio_protocol::run_capture::{
     CanonicalOriginal, CanonicalResource, CaptureFuture, CapturedHistory, LedgerFact,
-    LedgerPosition, OriginalBytes, OriginalResource, OriginalsPage, RunDrain, RunHistorySource,
+    LedgerPosition, OriginalBytes, OriginalResource, OriginalsPage, RunDrain, RunHistoryWindow,
     RunLedgerSource,
 };
 use serde_json::json;
@@ -44,78 +44,95 @@ const EVENT_SCHEMA: &str = "anywork.event/3";
 /// Canonical input at the port boundary. Storage behavior is covered separately
 /// by the real History owner and the CLI against SQLite.
 struct FixtureHistory {
+    thread_id: Arc<str>,
     signer: uuid::Uuid,
     rows: Arc<Mutex<Vec<CanonicalOriginal>>>,
 }
 
-impl Default for FixtureHistory {
-    fn default() -> Self {
-        Self {
+impl FixtureHistory {
+    fn new(thread_id: &str) -> Arc<Self> {
+        Arc::new(Self {
+            thread_id: Arc::from(thread_id),
             signer: uuid::Uuid::new_v4(),
             rows: Default::default(),
-        }
+        })
     }
-}
 
-impl FixtureHistory {
     fn append(&self, entries: Vec<CanonicalOriginal>) {
         self.rows.lock().unwrap().extend(entries);
     }
 
-    fn another_reader(&self) -> Self {
-        Self {
+    fn another_reader(&self) -> Arc<Self> {
+        Arc::new(Self {
+            thread_id: self.thread_id.clone(),
             signer: uuid::Uuid::new_v4(),
             rows: self.rows.clone(),
-        }
+        })
     }
 
     fn token(&self, sequence: u64) -> String {
         format!("{}:{sequence}", self.signer)
     }
-}
 
-impl RunHistorySource for FixtureHistory {
-    fn capture(&self) -> CaptureFuture<'_, Result<CapturedHistory>> {
-        Box::pin(async move {
-            let sequence = self.head().await?;
-            Ok(CapturedHistory {
+    fn head(&self) -> u64 {
+        self.rows
+            .lock()
+            .unwrap()
+            .last()
+            .map_or(0, |row| row.event.seq)
+    }
+
+    fn issue_window(self: &Arc<Self>) -> Arc<dyn RunHistoryWindow> {
+        let sequence = self.head();
+        Arc::new(FixtureWindow {
+            source: self.clone(),
+            position: CapturedHistory {
                 cut: HistoryCut {
                     token: self.token(sequence),
                 },
                 sequence,
-            })
+            },
         })
+    }
+
+    fn read_issued_position(
+        &self,
+        position: &CapturedHistory,
+        pivot: u64,
+    ) -> Result<OriginalsPage> {
+        ensure!(
+            position.cut.token == self.token(position.sequence),
+            "cut belongs to a different reader or sequence"
+        );
+        let entries = self.rows.lock().unwrap();
+        let mut rows = entries
+            .iter()
+            .filter(|row| (pivot + 1..=position.sequence).contains(&row.event.seq));
+        let records = rows.by_ref().take(128).cloned().collect();
+        Ok(OriginalsPage {
+            records,
+            has_more: rows.next().is_some(),
+        })
+    }
+}
+
+struct FixtureWindow {
+    source: Arc<FixtureHistory>,
+    position: CapturedHistory,
+}
+
+impl RunHistoryWindow for FixtureWindow {
+    fn thread_id(&self) -> &str {
+        &self.source.thread_id
+    }
+    fn position(&self) -> &CapturedHistory {
+        &self.position
     }
     fn head(&self) -> CaptureFuture<'_, Result<u64>> {
-        Box::pin(async {
-            Ok(self
-                .rows
-                .lock()
-                .unwrap()
-                .last()
-                .map_or(0, |row| row.event.seq))
-        })
+        Box::pin(async { Ok(self.source.head()) })
     }
-    fn originals<'a>(
-        &'a self,
-        position: &'a CapturedHistory,
-        pivot: u64,
-    ) -> CaptureFuture<'a, Result<OriginalsPage>> {
-        Box::pin(async move {
-            ensure!(
-                position.cut.token == self.token(position.sequence),
-                "cut belongs to a different reader or sequence"
-            );
-            let entries = self.rows.lock().unwrap();
-            let mut rows = entries
-                .iter()
-                .filter(|row| (pivot + 1..=position.sequence).contains(&row.event.seq));
-            let records = rows.by_ref().take(128).cloned().collect();
-            Ok(OriginalsPage {
-                records,
-                has_more: rows.next().is_some(),
-            })
-        })
+    fn originals(&self, pivot: u64) -> CaptureFuture<'_, Result<OriginalsPage>> {
+        Box::pin(async move { self.source.read_issued_position(&self.position, pivot) })
     }
 }
 
@@ -376,7 +393,7 @@ fn event_v4_writer_reader_is_independent_of_object_field_order() -> Result<()> {
 #[tokio::test]
 async fn history_export_streams_body_directories_larger_than_one_page() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let reader = FixtureHistory::default();
+    let reader = FixtureHistory::new("paged");
     let mut event = text_original(1, ThreadTextChannel::Final, "manifest original")?;
     let mut document: serde_json::Value = serde_json::from_str(&event.event.payload_json)?;
     let content = FixtureResource::new(b"x")?;
@@ -394,9 +411,9 @@ async fn history_export_streams_body_directories_larger_than_one_page() -> Resul
         })
         .collect();
     reader.append(vec![event]);
-    let position = reader.capture().await?;
+    let window = reader.issue_window();
     let mut sink = FsContentBlobSink::new(temp.path().join("manifest-export"));
-    let page = export_history_originals_window(&reader, &position, 0, &mut sink).await?;
+    let page = export_history_originals_window(window.as_ref(), 0, &mut sink).await?;
     assert_eq!(page.records.len(), 1);
     assert!(!page.has_more);
     let manifest = read_contents_manifest(
@@ -415,7 +432,7 @@ async fn history_export_streams_body_directories_larger_than_one_page() -> Resul
             .iter()
             .any(|entry| entry.json_pointer == "/content/part.outputText.259")
     );
-    assert!(!position.cut.token.is_empty());
+    assert!(!window.position().cut.token.is_empty());
     Ok(())
 }
 
@@ -533,8 +550,8 @@ async fn export_reads_all_ledger_pages_and_preserves_retry_outcomes() -> Result<
     use pl_model::completion::InferenceAttemptOutcome;
 
     let dir = tempfile::tempdir()?;
-    let history = Arc::new(FixtureHistory::default());
-    let position = history.capture().await?;
+    let history = FixtureHistory::new("t-idem");
+    let final_window = history.issue_window();
     let exporter = RunExporter::start(export_options(
         dir.path(),
         dir.path().join("home"),
@@ -554,14 +571,13 @@ async fn export_reads_all_ledger_pages_and_preserves_retry_outcomes() -> Result<
             workspace_id: "workspace".into(),
             spawn_tool_call_id: None,
             initial_effect_seq: 0,
-            history: history.clone(),
+            history: Ok(history.issue_window()),
         })
         .await;
     coordinator.record_thread_final_cut(RetiredThreadCut {
         thread_id: "t-idem".into(),
         through_effect_seq: 0,
-        history,
-        position,
+        history: final_window,
         summary: UsageSummary::default(),
         status: Some("closed".into()),
         aborted: false,
@@ -843,7 +859,7 @@ async fn conflicting_blobs_cannot_be_sealed() -> Result<()> {
 #[tokio::test]
 async fn producer_timeout_reclaims_writer_and_retained_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let history = Arc::new(FixtureHistory::default());
+    let history = FixtureHistory::new("t-idem");
     let retained = Arc::downgrade(&history);
     let exporter = RunExporter::start(export_options(
         dir.path(),
@@ -864,9 +880,10 @@ async fn producer_timeout_reclaims_writer_and_retained_history() -> Result<()> {
             workspace_id: "ws-1".into(),
             spawn_tool_call_id: None,
             initial_effect_seq: 0,
-            history,
+            history: Ok(history.issue_window()),
         })
         .await;
+    drop(history);
     assert!(retained.upgrade().is_some());
     coordinator.close_admission_on_producer_timeout();
     coordinator
@@ -984,7 +1001,7 @@ async fn retired_child_backfills_with_the_final_reader_and_frozen_cut() -> Resul
     std::fs::create_dir_all(&workspace)?;
 
     let child_thread_id = "closed-child-thread";
-    let history_reader = Arc::new(FixtureHistory::default());
+    let history_reader = FixtureHistory::new(child_thread_id);
     let exporter = RunExporter::start(export_options(
         &workspace,
         studio_home,
@@ -1004,7 +1021,7 @@ async fn retired_child_backfills_with_the_final_reader_and_frozen_cut() -> Resul
             workspace_id: "ws-closed".into(),
             spawn_tool_call_id: Some("spawn".into()),
             initial_effect_seq: 0,
-            history: history_reader.clone(),
+            history: Ok(history_reader.issue_window()),
         })
         .await;
     let huge_text = "中".repeat(320 * 1024);
@@ -1054,10 +1071,12 @@ async fn retired_child_backfills_with_the_final_reader_and_frozen_cut() -> Resul
     let expected_payload = tool.event.payload_json.clone();
     events.push(tool);
     history_reader.append(events);
-    let final_reader = Arc::new(history_reader.another_reader());
-    let position = final_reader.capture().await?;
+    let final_reader = history_reader.another_reader();
+    let final_window = final_reader.issue_window();
     assert!(
-        history_reader.originals(&position, 0).await.is_err(),
+        history_reader
+            .read_issued_position(final_window.position(), 0)
+            .is_err(),
         "the registration reader must reject a terminal reader's cut"
     );
     final_reader.append(vec![text_original(
@@ -1065,13 +1084,12 @@ async fn retired_child_backfills_with_the_final_reader_and_frozen_cut() -> Resul
         ThreadTextChannel::Final,
         "after final cut",
     )?]);
-    assert_eq!(final_reader.head().await?, 259);
-    let final_token = position.cut.clone();
+    assert_eq!(final_window.head().await?, 259);
+    let final_token = final_window.position().cut.clone();
     coord.record_thread_final_cut(RetiredThreadCut {
         thread_id: child_thread_id.into(),
         through_effect_seq: 0,
-        history: final_reader,
-        position,
+        history: final_window,
         summary: UsageSummary::default(),
         status: Some("closed".into()),
         aborted: false,

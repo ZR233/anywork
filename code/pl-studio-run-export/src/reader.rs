@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use pl_studio_protocol::history::HistoryEventMeta;
 use pl_studio_protocol::prelude::ChatContentRole;
 use pl_studio_protocol::run_capture::{
-    CanonicalOriginal, CanonicalResource, CapturedHistory, OriginalResource, RunHistorySource,
+    CanonicalOriginal, CanonicalResource, OriginalResource, RunHistoryWindow,
 };
 use sha2::{Digest, Sha256};
 
@@ -13,13 +13,6 @@ use super::types::{
     CONTENT_EXPORT_CHUNK_BYTES, ChatItemHeaderExportV4, EventSourceV4, ExportedBlobV4,
     ExportedContentV4, ExportedHistoryEventHeaderV4,
 };
-
-/// Opaque History cut and the only reader that can redeem it.
-#[derive(Clone)]
-pub(super) struct HistoryReadCut {
-    pub(super) reader: std::sync::Arc<dyn RunHistorySource>,
-    pub(super) position: CapturedHistory,
-}
 
 /// One typed canonical completion ready for `EventBodyV4::Completion`.
 pub struct ExportedCompletionRecord {
@@ -40,15 +33,14 @@ pub struct HistoryExportPage {
 
 /// Reads originals newer than `after_history_seq`, without reconstructing completion appendSeq.
 ///
-/// The caller retains `(through, pivot)` while `has_more`. The indexed window is ascending, so every
+/// The caller retains the same window and advances `pivot` while `has_more`. The indexed window is ascending, so every
 /// returned page preserves History order without rescanning older rows.
 pub async fn export_history_originals_window<S: ContentBlobSink>(
-    history: &dyn RunHistorySource,
-    position: &CapturedHistory,
+    history: &dyn RunHistoryWindow,
     pivot: u64,
     sink: &mut S,
 ) -> Result<HistoryExportPage> {
-    let page = history.originals(position, pivot).await?;
+    let page = history.originals(pivot).await?;
     let next_pivot = page.records.last().map_or(pivot, |detail| detail.event.seq);
     let mut records = Vec::with_capacity(page.records.len());
     for detail in page.records {

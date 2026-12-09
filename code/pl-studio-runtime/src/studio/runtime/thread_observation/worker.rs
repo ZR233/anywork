@@ -298,7 +298,7 @@ pub(super) async fn run(
                                     } => (true, None),
                                     _ => (false, None),
                                 };
-                                let position = match history.capture().await {
+                                let window = match history.issue_window().await {
                                     Ok(position) => position,
                                     Err(error) => {
                                         worker.state.progress.send_modify(|progress| {
@@ -312,8 +312,7 @@ pub(super) async fn run(
                                     pl_studio_protocol::run_capture::RetiredThreadCut {
                                         thread_id: worker.id.clone(),
                                         through_effect_seq: current.commit_sequence,
-                                        history: history.clone(),
-                                        position,
+                                        history: window,
                                         summary: current.usage_summary.clone(),
                                         status,
                                         aborted,

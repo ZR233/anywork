@@ -345,7 +345,7 @@ impl StudioThreadFactory {
                     workspace_id: thread.workspace_id.clone(),
                     spawn_tool_call_id: None,
                     initial_effect_seq: saved.commit_sequence,
-                    history: export_history,
+                    history: export_history.issue_window().await,
                 },
                 prepared.catalog.as_deref(),
             )

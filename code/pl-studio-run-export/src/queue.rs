@@ -1,12 +1,11 @@
 //! Bounded admission, backpressure and producer cancellation for one run.
-use super::reader::HistoryReadCut;
 use super::types::{
     BuildInfoV4, ExecutionErrorV4, ExecutionLifecycleExportV4, MAX_QUEUED_BATCHES,
     MAX_QUEUED_METADATA_BYTES, TraceSummaryV4,
 };
 use anyhow::Result;
 use pl_studio_protocol::history::HistoryCut;
-use pl_studio_protocol::run_capture::RunLedgerSource;
+use pl_studio_protocol::run_capture::{RunHistoryWindow, RunLedgerSource};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
@@ -48,7 +47,7 @@ pub(crate) struct LiveHandoff {
     pub(super) thread_id: String,
     pub(super) effect_seq: u64,
     pub(super) lifecycle: Arc<[ExecutionLifecycleExportV4]>,
-    pub(super) history: HistoryReadCut,
+    pub(super) history: Arc<dyn RunHistoryWindow>,
     pub(super) current_owner_id: String,
     pub(super) current_revision: u64,
 }
