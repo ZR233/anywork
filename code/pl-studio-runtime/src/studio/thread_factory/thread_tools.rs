@@ -3,11 +3,11 @@ use super::StudioThreadFactory;
 use super::errors::resource_error;
 use super::mcp::ThreadMcpPreparation;
 use super::tool_bindings::ToolBinding;
-use crate::resource_store::FileResourceStore;
 use crate::studio::WorkspaceRecord;
 use crate::thread_assembler::{
     StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools, ThreadAssemblyError,
 };
+use pl_studio_storage::resource_store::FileResourceStore;
 use pl_tool::{
     execution_domain::{
         ExecutionDomainId, ExecutionDomainLease, ExecutionDomainStatus, ThreadExecutionDomains,

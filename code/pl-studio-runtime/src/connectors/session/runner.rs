@@ -11,10 +11,8 @@ use super::{
     ResidentSession, files,
     reply::{ReplyStream, observe_turn},
 };
-use crate::{
-    connectors::port::PlatformConversation, resource_store::FileResourceStore,
-    thread_assembler::StudioThreadTools,
-};
+use crate::{connectors::port::PlatformConversation, thread_assembler::StudioThreadTools};
+use pl_studio_storage::resource_store::FileResourceStore;
 
 pub(crate) struct NativeTurn {
     pub(crate) input_id: String,

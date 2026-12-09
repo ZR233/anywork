@@ -1,6 +1,6 @@
 //! Unified domain DTOs for Native timeline patches, live status state machine, and session metadata.
 
-use crate::resource_store::ResourceReference;
+use pl_studio_storage::resource_store::ResourceReference;
 use serde::{Deserialize, Serialize};
 
 use any_agent::thread::UsageSummary;

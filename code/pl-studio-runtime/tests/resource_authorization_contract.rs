@@ -1,7 +1,7 @@
-use pl_studio_runtime::{
-    history::{HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore, HistoryTimelineRole},
-    resource_store::FileResourceStore,
+use pl_studio_runtime::history::{
+    HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore, HistoryTimelineRole,
 };
+use pl_studio_storage::resource_store::FileResourceStore;
 use serde_json::{Value, json};
 
 fn event(id: &str, role: HistoryTimelineRole, fields: Value) -> HistoryEvent {

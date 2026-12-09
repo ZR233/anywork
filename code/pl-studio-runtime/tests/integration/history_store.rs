@@ -4,10 +4,10 @@ use any_agent::thread::current::RuntimeEpoch;
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use pl_studio_runtime::history::*;
-use pl_studio_runtime::resource_store::{
+use pl_studio_runtime::{ChatActiveStatus, ChatTerminalOutcome};
+use pl_studio_storage::resource_store::{
     FileResourceStore, ResourceReference, spill_oversized_json_leaves,
 };
-use pl_studio_runtime::{ChatActiveStatus, ChatTerminalOutcome};
 use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -532,7 +532,7 @@ async fn failed_transaction_rolls_back_and_corrupt_resources_are_not_eof() -> Re
     );
     let hash = body
         .id()
-        .strip_prefix(pl_studio_runtime::resource_store::RESOURCE_ID_PREFIX)
+        .strip_prefix(pl_studio_storage::resource_store::RESOURCE_ID_PREFIX)
         .context("resource key")?;
     let path = temp.path().join("resources").join(hash);
     let first = resources.read_range(&body, 0, 64).await?;

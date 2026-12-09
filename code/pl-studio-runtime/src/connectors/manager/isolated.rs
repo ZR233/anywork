@@ -439,7 +439,7 @@ impl ConnectorManager {
         turn_resources: &ConnectorTurnResources,
         id: String,
         directory: std::path::PathBuf,
-        resources: crate::resource_store::FileResourceStore,
+        resources: pl_studio_storage::resource_store::FileResourceStore,
         commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
     ) -> Result<(
         ComposedAgentSession,

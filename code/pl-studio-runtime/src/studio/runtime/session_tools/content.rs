@@ -842,7 +842,7 @@ impl AcpSearchBoundary {
 }
 
 async fn search_text(
-    resources: &crate::resource_store::FileResourceStore,
+    resources: &pl_studio_storage::resource_store::FileResourceStore,
     detail: &crate::history::HistoryEventRecord,
 ) -> Result<Option<String>> {
     if detail.payload_schema != crate::history::EVENT_SCHEMA {

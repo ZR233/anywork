@@ -11,7 +11,8 @@ use any_agent::thread::UsageSummary;
 
 use crate::history::HistoryReader;
 use crate::studio::store::StudioStore;
-use crate::{StudioError, StudioErrorCode, resource_store::ResourceWindow};
+use crate::{StudioError, StudioErrorCode};
+use pl_studio_storage::resource_store::ResourceWindow;
 
 use super::live_status_layer::LiveStatusCut;
 use super::meta_bus::MetaEventBus;

@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::event::{EVENT_SCHEMA, EventPayloadEnvelope, visit_product_resource_slots};
 use super::{HistoryDemand, HistoryEvent, HistoryReader, HistoryStore, decode_event_envelope};
-use crate::resource_store::{FileResourceStore, ResourceReference};
+use pl_studio_storage::resource_store::{FileResourceStore, ResourceReference};
 
 /// Issuing authority retained by the session/History owner, never given to the
 /// exporter. Its reader and resource store belong to the same member.
@@ -169,10 +169,10 @@ mod tests {
         HistoryEntityState, HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryOriginalInfo,
         HistorySingleVisibility, HistoryStore, HistoryTimelineRole,
     };
-    use crate::resource_store::FileResourceStore;
     use crate::{
         ChatAtomKind, ChatClassFilter, ChatDeliveryKind, ChatTerminalOutcome, ThreadTextChannel,
     };
+    use pl_studio_storage::resource_store::FileResourceStore;
 
     #[tokio::test]
     async fn capture_only_grants_resources_in_canonical_slots_at_the_fixed_cut() -> Result<()> {

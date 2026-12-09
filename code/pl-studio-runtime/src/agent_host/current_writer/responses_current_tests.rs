@@ -280,7 +280,8 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
     std::fs::create_dir_all(paths.root())?;
     let current_path = paths.root().join(CURRENT_FILE_NAME);
     let history_path = paths.history_database();
-    let resources = crate::resource_store::FileResourceStore::new(paths.root().join("resources"));
+    let resources =
+        pl_studio_storage::resource_store::FileResourceStore::new(paths.root().join("resources"));
     let reference = resources
         .retain_bytes(
             Arc::from(b"original tool artifact".as_slice()),

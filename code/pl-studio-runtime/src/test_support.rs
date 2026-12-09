@@ -194,7 +194,7 @@ pub(crate) fn archive_test_spec(
         )]),
         tools: Vec::new(),
         resources: any_agent::context::ResourceAccess::new(
-            crate::resource_store::FileResourceStore::new(root.join("resources")),
+            pl_studio_storage::resource_store::FileResourceStore::new(root.join("resources")),
         ),
         capacity: Default::default(),
         history_sink: None,

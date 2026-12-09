@@ -49,6 +49,7 @@ members = [
     "code/pl-studio-migration",
     "code/pl-studio-protocol",
     "code/pl-studio-runtime",
+    "code/pl-studio-storage",
     "code/pl-studio-update",
     "code/pl-studio-statistics",
     "code/pl-studio-mcp",
@@ -209,6 +210,7 @@ pl-studio-migration = { path = "code/pl-studio-migration", default-features = fa
 pl-studio-run-export = { path = "code/pl-studio-run-export" }
 pl-studio-protocol = { path = "code/pl-studio-protocol" }
 pl-studio-runtime = { path = "code/pl-studio-runtime" }
+pl-studio-storage = { path = "code/pl-studio-storage" }
 pl-studio-update = { path = "code/pl-studio-update" }
 pl-studio-statistics = { path = "code/pl-studio-statistics" }
 pl-studio-mcp = { path = "code/pl-studio-mcp" }

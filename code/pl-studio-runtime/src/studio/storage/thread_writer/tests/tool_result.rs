@@ -29,8 +29,8 @@ const QUERY: &str = "task";
 
 #[test]
 fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
-    use crate::resource_store::{FileResourceStore, LEAF_BYTES, ResourceReference};
     use crate::studio::runtime::chat_item::publish_event_resources;
+    use pl_studio_storage::resource_store::{FileResourceStore, LEAF_BYTES, ResourceReference};
 
     let root = tempfile::tempdir()?;
     let resources = FileResourceStore::new(root.path().join("resources"));
@@ -56,7 +56,7 @@ fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
             let path = root.path().join("resources").join(
                 reference
                     .id()
-                    .strip_prefix(crate::resource_store::RESOURCE_ID_PREFIX)
+                    .strip_prefix(pl_studio_storage::resource_store::RESOURCE_ID_PREFIX)
                     .context("resource prefix")?,
             );
             assert_eq!(std::fs::read(path)?, serde_json::to_vec(&opaque)?);
@@ -70,9 +70,9 @@ fn only_studio_publishes_opaque_tool_data_resources() -> Result<()> {
 
 #[tokio::test]
 async fn exec_and_patch_publish_distinct_streams_and_structured_files() -> Result<()> {
-    use crate::resource_store::{FileResourceStore, ResourceReference};
     use crate::studio::runtime::chat_item::publish_event_resources;
     use any_agent::thread::{ToolDelivery, ToolDeliveryTarget};
+    use pl_studio_storage::resource_store::{FileResourceStore, ResourceReference};
 
     let root = tempfile::tempdir()?;
     let resources = FileResourceStore::new(root.path().join("resources"));
@@ -299,7 +299,8 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
     let id = "attached-command-result";
     let fixture = Fixture::new(id).await?;
     let paths = fixture.store.registered_session_paths(id)?;
-    let resources = crate::resource_store::FileResourceStore::new(paths.root().join("resources"));
+    let resources =
+        pl_studio_storage::resource_store::FileResourceStore::new(paths.root().join("resources"));
     let stdout_bytes = b"complete retained stdout\0";
     let stderr_bytes = b"complete retained stderr\n";
     let stdout = resources
@@ -490,7 +491,8 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
     let id = "cold-process-archive-repair";
     let mut fixture = Fixture::new(id).await?;
     let paths = fixture.store.registered_session_paths(id)?;
-    let resources = crate::resource_store::FileResourceStore::new(paths.root().join("resources"));
+    let resources =
+        pl_studio_storage::resource_store::FileResourceStore::new(paths.root().join("resources"));
     let channel = fixture.sink.0.channel.clone();
     let history = fixture.sink.0.history.clone();
     let frozen_task =

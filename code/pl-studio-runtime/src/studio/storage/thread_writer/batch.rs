@@ -202,7 +202,7 @@ async fn freeze_batch(
 /// Check the true frozen original, including originals earlier in this SQLite prefix.
 async fn validate_capture_repairs(
     history: &HistoryStore,
-    resources: &crate::resource_store::FileResourceStore,
+    resources: &pl_studio_storage::resource_store::FileResourceStore,
     effect: &Effect,
     prefix: &[Effect],
     frozen: &[Arc<[HistoryEvent]>],

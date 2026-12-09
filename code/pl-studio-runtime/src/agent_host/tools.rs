@@ -163,7 +163,7 @@ pub(crate) fn deepseek_search_options(
 pub(crate) fn image_generation(
     tools: crate::thread_assembler::StudioThreadTools,
     config: &crate::StudioConfig,
-    store: &crate::resource_store::FileResourceStore,
+    store: &pl_studio_storage::resource_store::FileResourceStore,
 ) -> anyhow::Result<crate::thread_assembler::StudioThreadTools> {
     if let Some(backend) = config.models.image_generation_backend()?.backend {
         return Ok(tools.with_image_generation(

@@ -208,7 +208,7 @@ impl HostAttachmentAuthorization {
 pub(in crate::studio) struct ComposerDestination {
     pub(in crate::studio) session_id: String,
     pub(in crate::studio) resources: PathBuf,
-    pub(in crate::studio) resource_store: crate::resource_store::FileResourceStore,
+    pub(in crate::studio) resource_store: pl_studio_storage::resource_store::FileResourceStore,
     pub(in crate::studio) uploads: PathBuf,
     pub(in crate::studio) uploads_domain: AttachmentDomain,
     pub(in crate::studio) remote: bool,
@@ -342,7 +342,7 @@ impl LocationResolver for ThreadLocations {
         // ThreadModel supplies only source identities from the accepted Core media facts.
         // The actual catalog ownership and readability are checked before any path is disclosed.
         let eligible = source_id.starts_with("attachment-")
-            || crate::resource_store::resource_key(source_id).is_ok();
+            || pl_studio_storage::resource_store::resource_key(source_id).is_ok();
         LocationAvailability {
             may_disclose: eligible,
             readable: eligible,
@@ -369,7 +369,7 @@ impl ThreadLocations {
     async fn location(&self, file: &FileFacts, cancellation: CancellationToken) -> Result<String> {
         let destination = self.store.composer_destination(&self.thread_id)?;
         let source_id = file.source_id.as_ref();
-        if let Ok(key) = crate::resource_store::resource_key(source_id) {
+        if let Ok(key) = pl_studio_storage::resource_store::resource_key(source_id) {
             let path = destination.resources.join(key);
             let path = tokio::fs::canonicalize(path).await?;
             let authorities = self

@@ -5,7 +5,6 @@ use crate::history::{
     HistorySessionWindowFilter, HistoryTimelineRole, decode_event_envelope,
     event::decode_business_head_from_record,
 };
-use crate::resource_store::FileResourceStore;
 use crate::{
     AgentSessionBodyPreview, AgentSessionBodySlice, AgentSessionEntry, AgentSessionPage,
     AgentSessionReadOrder, AgentSessionWorkRange,
@@ -13,6 +12,7 @@ use crate::{
 use any_agent::context::ResourceReference;
 use any_agent::tool::opaque::ToolError;
 use base64::Engine;
+use pl_studio_storage::resource_store::FileResourceStore;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

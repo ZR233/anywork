@@ -8,10 +8,10 @@ use crate::history::{
     HistoryCut, HistoryDemand, HistoryEventKind, HistoryEventRecord, HistoryReader,
     HistoryTimelineEntry, HistoryTimelinePage, HistoryTimelineRole,
 };
-use crate::resource_store::{FileResourceStore, ResourceReference, resource_key};
 use crate::session::WeakSessionTable;
 use crate::studio::store::StudioStore;
 use crate::{StudioError, StudioErrorCode};
+use pl_studio_storage::resource_store::{FileResourceStore, ResourceReference, resource_key};
 
 use super::decoder::{WorkGroupSummary, decode_boundary_item};
 use super::models::{

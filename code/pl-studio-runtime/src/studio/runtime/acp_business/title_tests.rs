@@ -915,7 +915,9 @@ async fn composer_archives_image_previews_independently_of_acp_delivery() -> Res
                         let path = runtime
                             .store
                             .session_resources_dir(&target.thread_id)?
-                            .join(crate::resource_store::resource_key(resource_id)?);
+                            .join(pl_studio_storage::resource_store::resource_key(
+                                resource_id,
+                            )?);
                         tokio::fs::OpenOptions::new()
                             .write(true)
                             .open(path)

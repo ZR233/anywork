@@ -3,7 +3,7 @@ use any_agent::thread::cold::{DurableToolTask, ProcessCaptureRepair, ProcessCapt
 use any_agent::thread::{ToolDelivery, task::TaskRecord};
 
 use crate::history::{HistoryError, HistoryReader, Result};
-use crate::resource_store::{FileResourceStore, ResourceReference};
+use pl_studio_storage::resource_store::{FileResourceStore, ResourceReference};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

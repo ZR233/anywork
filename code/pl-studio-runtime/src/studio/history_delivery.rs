@@ -3,9 +3,9 @@ use crate::history::{
     HistoryDemand, HistoryError, HistoryEvent, HistoryEventKind, HistoryReader, HistorySource,
     HistoryStore, HistoryTimelineRole,
 };
-use crate::resource_store::FileResourceStore;
 use any_agent::thread::{current::RuntimeEpoch, inbox::InboxRecord};
 use anyhow::{Context, Result, ensure};
+use pl_studio_storage::resource_store::FileResourceStore;
 
 use super::{history_resources::read_material, storage::thread_writer::batch::events::store_json};
 use serde_json::{Value, json};

@@ -6,7 +6,6 @@ mod tests;
 
 use std::collections::HashMap;
 
-use crate::resource_store::FileResourceStore;
 use crate::{
     AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, InteractionContent, InteractionPurpose,
     InteractionRequest, InteractionResolution, InteractionStatus, ToolApprovalResolution,
@@ -21,6 +20,7 @@ use any_agent::tool::{
 use anyhow::{Context, Result, ensure};
 use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_model::completion::ToolCallPolicy;
+use pl_studio_storage::resource_store::FileResourceStore;
 use pl_tool::binding::prepare_registration;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -679,6 +679,8 @@ impl StudioRuntime {
         // New arrivals carry their platform filename. Older selections resolve through the
         // same frozen-context capability and committed archive facts as show_files.
         let mut attachments = Vec::new();
+        // One shared path text for the whole batch; the consumer rebuilds its own handle.
+        let store_root = Arc::new(connector.resources.root().to_path_buf());
         for id in &args.attachment_ids {
             let (filename, reference) = if let Some(current) = connector.attachments.get(id) {
                 current.clone()
@@ -692,7 +694,7 @@ impl StudioRuntime {
                 (filename, resource)
             };
             attachments.push(crate::ComposerAttachmentSource::Retained {
-                store_root: connector.resources.root_arc().clone(),
+                store_root: store_root.clone(),
                 reference,
                 filename,
             });

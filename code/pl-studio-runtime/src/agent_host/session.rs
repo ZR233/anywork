@@ -24,9 +24,10 @@ use super::{
     current_file::{CurrentFile, CurrentRead},
     current_writer::{CurrentSource, CurrentWriter},
 };
+use pl_studio_storage::resource_store::FileResourceStore;
+
 use crate::{
     history::{HistoryLimits, HistoryStore},
-    resource_store::FileResourceStore,
     studio::runtime::StatisticsService,
     studio::storage::thread_writer::{FileDisplayFact, HistoryChannel, ThreadStorageSink},
     thread_assembler::{ClosePurpose, StudioThreadTools},

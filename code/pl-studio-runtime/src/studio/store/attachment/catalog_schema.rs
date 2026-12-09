@@ -56,7 +56,7 @@ pub(super) fn prepare_v3(
             .and_then(|len| u64::try_from(len).ok())
             .context("invalid legacy attachment length")?;
         let id = crate::resource_migration::materialize(root, &digest, len)?;
-        let key = crate::resource_store::resource_key(&id)?;
+        let key = pl_studio_storage::resource_store::resource_key(&id)?;
         archive_paths.insert(root.join(digest), root.join(key));
         snapshot.insert("resourceId".into(), id.into());
     }
@@ -77,7 +77,7 @@ pub(super) fn backup_v3(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     let backup = path
         .with_file_name("migration-backups")
         .join("attachment-catalog-v3");
-    crate::resource_store::prepare_resource_directory(&backup)?;
+    pl_studio_storage::resource_store::prepare_resource_directory(&backup)?;
     let backup = backup.join("attachments.original.toml");
     if backup.try_exists()? {
         anyhow::ensure!(
@@ -177,7 +177,7 @@ byteSize = {}
         else {
             anyhow::bail!("upgraded record is not a snapshot");
         };
-        let key = crate::resource_store::resource_key(resource_id)?;
+        let key = pl_studio_storage::resource_store::resource_key(resource_id)?;
         assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
         assert_eq!(std::fs::read(legacy_file)?, bytes);
         assert_eq!(

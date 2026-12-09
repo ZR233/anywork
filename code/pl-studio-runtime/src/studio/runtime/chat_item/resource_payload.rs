@@ -3,7 +3,7 @@ use any_agent::{context::ResourceReference, thread::ToolDelivery};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 
-use crate::resource_store::{
+use pl_studio_storage::resource_store::{
     EVENT_BYTES, FileResourceStore, LEAF_BYTES, RESOURCE_ID_PREFIX, spill_oversized_json_leaves,
 };
 

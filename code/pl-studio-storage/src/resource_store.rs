@@ -7,7 +7,7 @@ mod spill;
 pub use any_agent::context::ResourceReference;
 pub use content::{RESOURCE_WINDOW_MAX_BYTES, ResourceWindow};
 pub use spill::spill_oversized_json_leaves;
-pub(crate) use spill::{EVENT_BYTES, LEAF_BYTES};
+pub use spill::{EVENT_BYTES, LEAF_BYTES};
 
 pub use command_archive::ExecutorCommandOutputArchive;
 use std::{
@@ -35,7 +35,8 @@ fn new_resource_id() -> String {
     format!("{RESOURCE_ID_PREFIX}{uuid}")
 }
 
-pub(crate) fn resource_key(id: &str) -> Result<&str, ResourceStoreError> {
+/// Validates a store-owned resource identity and returns its canonical file name.
+pub fn resource_key(id: &str) -> Result<&str, ResourceStoreError> {
     let key = id
         .strip_prefix(RESOURCE_ID_PREFIX)
         .ok_or(ResourceStoreError::Identity)?;
@@ -100,16 +101,8 @@ pub enum ResourceStoreError {
 }
 
 impl FileResourceStore {
-    pub(crate) fn root(&self) -> &Path {
+    pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    pub(crate) fn root_arc(&self) -> &Arc<PathBuf> {
-        &self.root
-    }
-
-    pub(crate) fn from_root(root: Arc<PathBuf>) -> Self {
-        Self { root }
     }
 
     /// Selects the persistent directory without creating files or reading configuration.
@@ -159,7 +152,7 @@ impl FileResourceStore {
         .await?
     }
 
-    pub(crate) async fn retain_open_file(
+    pub async fn retain_open_file(
         &self,
         file: File,
         media_type: String,
@@ -180,7 +173,7 @@ impl FileResourceStore {
         .await?
     }
 
-    pub(crate) async fn open_file(
+    pub async fn open_file(
         &self,
         reference: ResourceReference,
         cancellation: CancellationToken,
@@ -199,6 +192,18 @@ impl FileResourceStore {
             ResourceStoreError::Integrity(error) => error.into(),
             other => unavailable(other),
         })
+    }
+
+    /// Opens this store's own bytes for an already authorized reference.
+    ///
+    /// Blocking; explicit upgrade boundaries read the handle directly. Identity, link safety,
+    /// regular-file and declared-length checks stay inside this store, and the caller still owns
+    /// the authorization that made the reference readable.
+    pub fn open_resource_file(
+        &self,
+        reference: &ResourceReference,
+    ) -> Result<File, ResourceStoreError> {
+        open_resource_file(&self.root, reference)
     }
 }
 
@@ -412,7 +417,7 @@ fn retain_input(
 /// Publish each newly created directory entry before creating its children. A retry or concurrent
 /// creator may find the last directory before its parent sync finished, so confirm that entry too.
 /// Existing ancestors beyond this boundary belong to their creator, not every retained object.
-pub(crate) fn prepare_resource_directory(root: &Path) -> Result<(), ResourceStoreError> {
+pub fn prepare_resource_directory(root: &Path) -> Result<(), ResourceStoreError> {
     let mut missing = Vec::new();
     #[cfg(unix)]
     let mut existing = Path::new(".");
@@ -489,7 +494,7 @@ fn sync_resource_directory_parent(directory: &Path) -> Result<(), ResourceStoreE
 }
 
 #[cfg(unix)]
-pub(crate) fn sync_resource_directory(directory: &Path) -> Result<(), ResourceStoreError> {
+pub fn sync_resource_directory(directory: &Path) -> Result<(), ResourceStoreError> {
     File::open(directory)
         .and_then(|handle| handle.sync_all())
         .map_err(|source| ResourceStoreError::Io {
@@ -509,7 +514,7 @@ fn resource_path(
 }
 
 /// Reliable resources never traverse a link, including an already existing object with valid bytes.
-pub(crate) fn ensure_no_links(path: &Path) -> Result<(), ResourceStoreError> {
+pub fn ensure_no_links(path: &Path) -> Result<(), ResourceStoreError> {
     for entry in path.ancestors() {
         if entry.as_os_str().is_empty() {
             continue;
@@ -534,7 +539,7 @@ pub(crate) fn ensure_no_links(path: &Path) -> Result<(), ResourceStoreError> {
     Ok(())
 }
 
-pub(crate) fn open_resource_file(
+fn open_resource_file(
     root: &Path,
     reference: &ResourceReference,
 ) -> Result<File, ResourceStoreError> {

@@ -35,7 +35,6 @@ mod instruction;
 pub(crate) use pl_studio_protocol::prelude as protocol;
 mod repo_source_evidence;
 mod resource_migration;
-pub mod resource_store;
 mod studio;
 pub use studio::HostAttachmentAuthorization;
 pub use studio::accounts;
@@ -75,7 +74,6 @@ pub use error_mapping::{studio_error_from_anyhow, studio_error_from_anyhow_ref};
 pub use host_mcp_assets::HostMcpSource;
 pub use pl_studio_protocol::prelude::*;
 
-pub use resource_store::{ResourceReference, ResourceWindow};
 pub use studio::LocationPreviewSnapshot;
 pub(crate) use studio::StudioDatabaseError;
 pub use studio::{

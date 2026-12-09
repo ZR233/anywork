@@ -15,11 +15,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use pl_studio_storage::resource_store::FileResourceStore;
+
 use crate::{
     AttachmentDomain, AttachmentLocationLifetime, AttachmentOriginKind, AttachmentRecord,
     AttachmentStorage, ComposerAttachmentSource, HostAttachmentAuthorization,
     LocationPreviewSnapshot, StudioAttachmentModality,
-    resource_store::FileResourceStore,
     studio::{
         new_id,
         store::attachment::{
@@ -497,7 +498,7 @@ async fn prepare_source(
             reference,
             filename,
         } => {
-            let lease = FileResourceStore::from_root(store_root.clone())
+            let lease = FileResourceStore::new(store_root.as_ref().clone())
                 .open_file(reference.clone(), operation.cancellation.clone())
                 .await?;
             let lease = tokio::fs::File::from_std(lease);

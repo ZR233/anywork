@@ -30,6 +30,7 @@ pl-studio-connectors = { workspace = true }
 pl-studio-config = { workspace = true }
 pl-studio-migration = { workspace = true, default-features = false }
 pl-studio-protocol = { workspace = true }
+pl-studio-storage = { workspace = true }
 pl-studio-update = { workspace = true }
 pl-studio-statistics = { workspace = true }
 pl-agent-tool = { workspace = true, features = ["typed", "macros"] }

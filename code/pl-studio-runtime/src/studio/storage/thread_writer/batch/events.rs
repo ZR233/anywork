@@ -12,7 +12,7 @@ use crate::history::{
     BusinessFactEnvelope, HistoryBusinessRowScope, HistoryEvent, HistoryEventKind, HistoryStore,
     HistoryTimelineRole, HistoryTurnHead,
 };
-use crate::resource_store::{FileResourceStore, ResourceReference};
+use pl_studio_storage::resource_store::{FileResourceStore, ResourceReference};
 use serde_json::{Value, json};
 
 pub(crate) async fn store_json(

@@ -3,13 +3,13 @@ use crate::history::{
     BusinessFactEnvelope, HistoryDemand, HistoryEvent, HistoryEventKind, HistoryEventRecord,
     HistoryEventsQuery, HistoryReader, HistoryTimelineRole,
 };
-use crate::resource_store::FileResourceStore;
 use crate::studio::storage::thread_writer::batch::events::store_json;
 use any_agent::{
     context::{OpaquePayload, ResourceReader, ResourceReference},
     thread::cold::{ProcessCaptureRepair, ProcessCaptureStream},
 };
 use anyhow::{Context, Result, ensure};
+use pl_studio_storage::resource_store::FileResourceStore;
 use serde_json::Value;
 
 /// Reads a named immutable value inside a trusted producer record. This is not a public
@@ -184,7 +184,7 @@ pub(crate) async fn read_capture_repair(
 
 pub(crate) async fn find_retained(
     reader: &HistoryReader,
-    resources: &crate::resource_store::FileResourceStore,
+    resources: &pl_studio_storage::resource_store::FileResourceStore,
     id: &str,
 ) -> Result<Option<ResourceReference>> {
     let mut cursor = None;

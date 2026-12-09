@@ -229,8 +229,8 @@ pub(crate) fn persisted_reference(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resource_store::FileResourceStore;
     use any_agent::{thread::ToolOutcome, tool::ToolOutput};
+    use pl_studio_storage::resource_store::FileResourceStore;
     use std::{io::Cursor, sync::Arc};
 
     #[tokio::test]

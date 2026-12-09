@@ -21,7 +21,8 @@ impl StudioRuntime {
         resource_id: &str,
         offset: u64,
         max_bytes: u32,
-    ) -> std::result::Result<crate::resource_store::ResourceWindow, crate::StudioError> {
+    ) -> std::result::Result<pl_studio_storage::resource_store::ResourceWindow, crate::StudioError>
+    {
         use crate::{StudioError, StudioErrorCode};
         fn public_error(error: anyhow::Error) -> StudioError {
             error.downcast::<StudioError>().unwrap_or_else(|_| {

@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use pl_studio_runtime as protocol;
+use pl_studio_storage::resource_store::{ResourceReference, ResourceWindow};
 
 use crate::api::studio::types::*;
 
@@ -72,7 +73,7 @@ fn model_recovery_notice(value: protocol::ModelRecoveryNotice) -> BridgeModelRec
     }
 }
 
-fn resource_content_ref(value: protocol::ResourceReference) -> BridgeResourceContentRef {
+fn resource_content_ref(value: ResourceReference) -> BridgeResourceContentRef {
     BridgeResourceContentRef {
         resource_id: value.id().into(),
         bytes: value.byte_len(),
@@ -80,7 +81,7 @@ fn resource_content_ref(value: protocol::ResourceReference) -> BridgeResourceCon
     }
 }
 
-pub(crate) fn resource_window(value: protocol::ResourceWindow) -> BridgeResourceWindow {
+pub(crate) fn resource_window(value: ResourceWindow) -> BridgeResourceWindow {
     BridgeResourceWindow {
         offset: value.offset,
         text: value.text,

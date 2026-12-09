@@ -1452,7 +1452,7 @@ impl HistoryReader {
         &self,
         call_id: String,
         original_id: String,
-    ) -> Result<Option<crate::resource_store::ResourceReference>> {
+    ) -> Result<Option<pl_studio_storage::resource_store::ResourceReference>> {
         self.run(move |reader| async move {
             let snapshot = reader.snapshot().await?;
             if let Some(original) = db::event(&snapshot.tx, &original_id).await?
@@ -1467,7 +1467,7 @@ impl HistoryReader {
                 let document: serde_json::Value = serde_json::from_str(&event.record.payload_json)?;
                 if let Some(value) = document.get("receiptRef") {
                     let reference = serde_json::from_value::<
-                        crate::resource_store::ResourceReference,
+                        pl_studio_storage::resource_store::ResourceReference,
                     >(value.clone())?;
                     if found.replace(reference).is_some() {
                         return Err(HistoryError::Integrity(
@@ -1487,7 +1487,7 @@ impl HistoryReader {
     pub async fn timeline_resource(
         &self,
         resource_id: &str,
-    ) -> Result<Option<crate::resource_store::ResourceReference>> {
+    ) -> Result<Option<pl_studio_storage::resource_store::ResourceReference>> {
         let id = resource_id.to_owned();
         self.run(move |reader| async move {
             let snapshot = reader.snapshot().await?;

@@ -1,6 +1,6 @@
 //! Persistent raw media and model-owned image projection for Thread tools.
-use crate::resource_store::FileResourceStore;
 use any_agent::{context::ContextContent, tool::opaque::ToolError};
+use pl_studio_storage::resource_store::FileResourceStore;
 use pl_tool::media::{RetainedToolMedia, ToolMedia, ToolMediaHost, ToolMediaKind};
 use std::sync::Arc;
 

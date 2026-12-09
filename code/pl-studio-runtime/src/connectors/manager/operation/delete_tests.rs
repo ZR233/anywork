@@ -11,7 +11,6 @@ use crate::history::{
     HistoryDemand, HistoryEvent, HistoryEventKind, HistoryEventsQuery, HistoryStore,
     HistoryTimelineRole,
 };
-use crate::resource_store::FileResourceStore;
 use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
 use crate::{
     BotSecretUpdate, BotSendStatus, BotSnapshot, DeleteBotRequest, SaveBotRequest, StudioError,
@@ -26,6 +25,7 @@ use anyhow::Result;
 use pl_provider_fixture::feishu::{
     CallKind, DEFAULT_APP_ID, DEFAULT_APP_SECRET, DIRECT_CHAT_ID, FeishuPeer, TRUSTED_USER_OPEN_ID,
 };
+use pl_studio_storage::resource_store::FileResourceStore;
 use sea_orm::{ConnectionTrait, Database};
 use std::sync::Arc;
 use std::time::Duration;

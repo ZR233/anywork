@@ -215,7 +215,7 @@ mod tests {
         let [FileDisplayResult::Ready { resource, .. }] = receipt.files.as_slice() else {
             anyhow::bail!("upgraded receipt has no ready file");
         };
-        let key = crate::resource_store::resource_key(resource.id())?;
+        let key = pl_studio_storage::resource_store::resource_key(resource.id())?;
         assert_eq!(uuid::Uuid::parse_str(key)?.get_version_num(), 5);
         let resolved = store
             .find_acp_file_display_resource(&thread.id, resource.id())

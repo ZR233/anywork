@@ -5,8 +5,8 @@ use pl_provider_fixture::{Protocol, Step};
 use pl_studio_runtime::{
     ChatScope, ThreadWorkspaceMode,
     history::{HistoryDemand, HistoryEventsQuery, HistoryTimelineRole},
-    resource_store::RESOURCE_ID_PREFIX,
 };
+use pl_studio_storage::resource_store::RESOURCE_ID_PREFIX;
 use serde_json::json;
 
 #[tokio::test]

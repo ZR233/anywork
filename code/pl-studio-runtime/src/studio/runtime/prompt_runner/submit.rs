@@ -590,11 +590,9 @@ async fn prepare_native_part(
         if destination.remote {
             // A later model can use the exact retained bytes even if the user's
             // original Host file has moved. This authority names the archive only.
-            let path = tokio::fs::canonicalize(
-                destination
-                    .resources
-                    .join(crate::resource_store::resource_key(reference.id())?),
-            )
+            let path = tokio::fs::canonicalize(destination.resources.join(
+                pl_studio_storage::resource_store::resource_key(reference.id())?,
+            ))
             .await?;
             let version = FileVersion::read(&tokio::fs::File::open(&path).await?).await?;
             authorities.push(HostAttachmentAuthorization::new(

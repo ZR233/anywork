@@ -132,7 +132,9 @@ mod tests {
             })
             .await??;
             let mut tools = StudioThreadTools::selected(
-                crate::resource_store::FileResourceStore::new(root.path().join("resources")),
+                pl_studio_storage::resource_store::FileResourceStore::new(
+                    root.path().join("resources"),
+                ),
                 Vec::new(),
             );
             tools.capabilities.mcp = true;

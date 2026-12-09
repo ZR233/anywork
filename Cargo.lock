@@ -4401,6 +4401,7 @@ dependencies = [
  "pl-model",
  "pl-provider-fixture",
  "pl-studio-runtime",
+ "pl-studio-storage",
  "pl-tool",
  "reqwest",
  "sea-orm",
@@ -4424,6 +4425,7 @@ dependencies = [
  "pl-provider-fixture",
  "pl-studio-runtime",
  "pl-studio-statistics",
+ "pl-studio-storage",
  "pl-studio-update",
  "rolling-file",
  "serde",
@@ -4449,6 +4451,7 @@ dependencies = [
  "pl-provider-fixture",
  "pl-studio-run-export",
  "pl-studio-runtime",
+ "pl-studio-storage",
  "pl-studio-update",
  "pl-tool",
  "serde_json",
@@ -4623,6 +4626,7 @@ dependencies = [
  "pl-studio-migration",
  "pl-studio-protocol",
  "pl-studio-statistics",
+ "pl-studio-storage",
  "pl-studio-update",
  "pl-tool",
  "pl-tool-plan",
@@ -4663,6 +4667,24 @@ dependencies = [
  "pl-protocol",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "pl-studio-storage"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "anyhow",
+ "base64 0.23.1",
+ "pl-remote-helper",
+ "pl-tool",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",

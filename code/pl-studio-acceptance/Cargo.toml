@@ -11,6 +11,7 @@ any-agent = { workspace = true }
 pl-model = { workspace = true }
 pl-provider-fixture = { workspace = true }
 pl-studio-runtime = { workspace = true }
+pl-studio-storage = { workspace = true }
 pl-tool = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }

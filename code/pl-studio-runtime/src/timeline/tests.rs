@@ -6,10 +6,10 @@ use crate::history::{
     EVENT_SCHEMA, EventPayloadEnvelope, HistoryEntityKind, HistoryEntityState, HistoryEvent,
     HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryStore, HistoryTimelineRole,
 };
-use crate::resource_store::{
+use crate::{ChatDeliveryKind, ChatSourceId, ChatTerminalOutcome, ThreadTextChannel};
+use pl_studio_storage::resource_store::{
     FileResourceStore, ResourceReference, ResourceWindow, spill_oversized_json_leaves,
 };
-use crate::{ChatDeliveryKind, ChatSourceId, ChatTerminalOutcome, ThreadTextChannel};
 use serde_json::{Value, json};
 
 use super::conversation_feed::{ConversationFeed, SessionMetaLayer};

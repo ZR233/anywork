@@ -62,7 +62,9 @@ async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Resul
     let backend = ExecutorCommandBackend::local(directory.path())?;
     let workspace = ToolWorkspace::new(AgentWorkspace::local(backend.binding().root()));
     let lease = ExecutionDomainLease::new(backend.binding(), "local", None);
-    let store = crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
+    let store = pl_studio_storage::resource_store::FileResourceStore::new(
+        directory.path().join("resources"),
+    );
     let archive = store.command_archive(Arc::new(lease.files()), directory.path().join("transfer"));
     let shell = backend.environment().shell;
     let domains = Arc::new(ThreadExecutionDomains::single(
@@ -135,8 +137,9 @@ async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Resul
     )
     .await?;
     let (files, _file_changes) = tokio::sync::mpsc::unbounded_channel();
-    let resources =
-        crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
+    let resources = pl_studio_storage::resource_store::FileResourceStore::new(
+        directory.path().join("resources"),
+    );
     let history_writer = crate::studio::storage::thread_writer::ThreadStorageSink::attach_isolated(
         history.clone(),
         resources.clone(),

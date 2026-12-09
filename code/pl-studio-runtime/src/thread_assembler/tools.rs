@@ -1,13 +1,13 @@
 //! Creation-time standard catalog; the resulting registrations belong exclusively to core Thread.
 use super::host_workspace_tools::{self, HostToolMetadata};
 use super::{StudioThreadSpec, ThreadAssemblyError};
-use crate::resource_store::FileResourceStore;
 use any_agent::{
     context::ResourceAccess,
     model::ToolPresentationContract,
     tool::opaque::{Registration, ToolExposure},
 };
 use pl_agent_tool::ToolHandle;
+use pl_studio_storage::resource_store::FileResourceStore;
 use pl_tool::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
 use std::sync::Arc;
 
