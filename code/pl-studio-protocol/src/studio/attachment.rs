@@ -34,7 +34,7 @@ pub enum ComposerAttachmentSource {
         filename: Option<String>,
     },
     Retained {
-        store_root: std::sync::Arc<std::path::PathBuf>,
+        store: pl_studio_storage::resource_store::FileResourceStore,
         reference: any_agent::context::ResourceReference,
         filename: String,
     },

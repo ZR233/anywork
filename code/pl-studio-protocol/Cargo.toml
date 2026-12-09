@@ -15,6 +15,7 @@ pl-acp = { workspace = true }
 pl-model = { workspace = true }
 pl-model-auth = { workspace = true }
 pl-protocol = { workspace = true }
+pl-studio-storage = { workspace = true }
 pl-studio-statistics = { workspace = true }
 pl-studio-update = { workspace = true }
 pl-tool = { workspace = true }

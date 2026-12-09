@@ -264,7 +264,7 @@ impl DraftStart {
                 .attachments
                 .into_iter()
                 .map(|attachment| ComposerAttachmentSource::Retained {
-                    store_root: store.root_arc().clone(),
+                    store: store.clone(),
                     reference: attachment.resource,
                     filename: attachment.filename,
                 })
