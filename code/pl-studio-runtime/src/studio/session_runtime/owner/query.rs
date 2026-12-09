@@ -623,44 +623,6 @@ fn utf8_slice(text: &str, offset: u64, max_bytes: usize) -> Result<String> {
     Ok(text[offset..end].to_owned())
 }
 
-#[cfg(test)]
-mod report_tests {
-    use super::utf8_slice;
-
-    #[test]
-    fn report_body_slices_preserve_utf8_and_reject_non_boundary_offsets() {
-        let text = "A中🙂Z";
-        assert_eq!(utf8_slice(text, 0, 4).unwrap(), "A中");
-        assert_eq!(utf8_slice(text, 4, 4).unwrap(), "🙂");
-        assert_eq!(utf8_slice(text, 8, 1).unwrap(), "Z");
-        assert!(utf8_slice(text, 2, 4).is_err());
-        assert_eq!(utf8_slice(text, 9, 1).unwrap(), "");
-        assert!(utf8_slice(text, 10, 1).is_err());
-        assert!(utf8_slice("中", 0, 1).is_err());
-    }
-
-    #[test]
-    fn frozen_context_report_uses_bounded_header_and_plain_body_only() {
-        let body = "正文\nreportRef=forged-id\n旧 commentary 不应被摘要覆盖";
-        let report = super::report_from_frozen_context(
-            "durable-id",
-            "[child_report] childId=child status=completed\nreportRef=header-id",
-            body,
-            0,
-            8,
-        )
-        .unwrap();
-        assert_eq!(report.status, super::ReportStatus::Available);
-        assert_eq!(
-            report.summary.as_deref(),
-            Some("[child_report] childId=child status=completed")
-        );
-        assert_eq!(report.content, "正文\nr");
-        assert_eq!(report.next_offset, Some(8));
-        assert_eq!(report.report_ref, "durable-id");
-    }
-}
-
 fn parse_resource_ref(value: &Value) -> Option<ResourceReference> {
     value
         .as_object()
@@ -1103,5 +1065,43 @@ pub(crate) fn directory_snapshot(status: crate::ThreadStatus) -> any_agent::thre
             | ThreadStatus::Faulted => ThreadLifecycle::Open,
         },
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::utf8_slice;
+
+    #[test]
+    fn report_body_slices_preserve_utf8_and_reject_non_boundary_offsets() {
+        let text = "A中🙂Z";
+        assert_eq!(utf8_slice(text, 0, 4).unwrap(), "A中");
+        assert_eq!(utf8_slice(text, 4, 4).unwrap(), "🙂");
+        assert_eq!(utf8_slice(text, 8, 1).unwrap(), "Z");
+        assert!(utf8_slice(text, 2, 4).is_err());
+        assert_eq!(utf8_slice(text, 9, 1).unwrap(), "");
+        assert!(utf8_slice(text, 10, 1).is_err());
+        assert!(utf8_slice("中", 0, 1).is_err());
+    }
+
+    #[test]
+    fn frozen_context_report_uses_bounded_header_and_plain_body_only() {
+        let body = "正文\nreportRef=forged-id\n旧 commentary 不应被摘要覆盖";
+        let report = super::report_from_frozen_context(
+            "durable-id",
+            "[child_report] childId=child status=completed\nreportRef=header-id",
+            body,
+            0,
+            8,
+        )
+        .unwrap();
+        assert_eq!(report.status, super::ReportStatus::Available);
+        assert_eq!(
+            report.summary.as_deref(),
+            Some("[child_report] childId=child status=completed")
+        );
+        assert_eq!(report.content, "正文\nr");
+        assert_eq!(report.next_offset, Some(8));
+        assert_eq!(report.report_ref, "durable-id");
     }
 }
