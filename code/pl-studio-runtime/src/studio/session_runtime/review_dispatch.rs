@@ -254,11 +254,17 @@ impl SessionRuntime {
         if let Some(parent) = terminal.thread.parent_thread_id.as_deref()
             && self.parent_is_acp(parent)
         {
-            // The child's original report is already retained by its History handoff.
-            // Delivery within a live ACP member uses its own Inbox without starting a prompt.
+            // Handoff makes the writer responsible, but does not make the original readable.
+            // An ACP observer may query reportRef as soon as it receives the report. Fence only
+            // this handed-off source sequence, without waiting on the parent's or a future Turn.
             if let Some(resources) = self.resident_acp(parent)?
                 && let Some(owner) = resources.program_owner.get()
             {
+                if let Some(channel) = &terminal.channel {
+                    channel
+                        .await_handoff_durable(&terminal.thread.id, terminal.sequence)
+                        .await?;
+                }
                 match owner.send_message(terminal.original.as_ref().clone()).await {
                     Ok(_) | Err(any_agent::thread::ThreadError::Closed) => {}
                     Err(error) => return Err(error.into()),
