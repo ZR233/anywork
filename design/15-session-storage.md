@@ -43,6 +43,8 @@ Native 会话严格区分**实时纯内存区**与**持久化及冷启动区**�
 
 <a id="独立追加历史"></a>
 
+#833 的边界调整不改变 Current 与 History 的事实关系：Current 负责继续执行和恢复，History 只追加确认过的记录和原有必要索引。可靠回执与可合并的展示通知不共用交付语义；分页读固定切点，不经会话激活，不触发持久化推进。
+
 ## 15.2 独立追加历史
 
 每个 Native Thread 只有一个当前格式的 `HistoryStore`。`history_store_meta` 保存数据库、Thread 与 schema 身份；`history_events` 是唯一业务表，由数据库触发器禁止更新和删除。`history_events` 由用于稀疏索引的标量列与开放动态字段（`payload_schema` + `payload_json`）构成，数据库不对 `kind` 设枚举 `CHECK`；**`timeline_role`（`0=hidden` / `1=work` / `2=boundary`）是主时间线直接展示与分组隔断的唯一权威标识**。所有外置正文、工具大输出与二进制附件共享唯一的会话级物理存储 `FileResourceStore`（`sessions/<thread-key>/resources/<uuid>`）。资源身份独立于内容和媒体类型，每次保留生成新的 UUIDv7，不按内容去重；具体存储与迁移契约见 [资源单一事实源与 UUID 引用迁移](17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移)。

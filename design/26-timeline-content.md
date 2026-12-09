@@ -2,6 +2,10 @@
 
 本文是 Native 时间线与实时状态栏架构的唯一权威源。线程主循环见 [03](./03-pipeline.md)，单一会话阅读流见 [07](./07-streaming.md)，存储与执行边界见 [15](./15-session-storage.md)，当前物理结构与迁移见 [17](./17-studio-storage.md)，客户端资源归 [25](./25-frontend-state.md)，视觉规范见 [19](./19-studio-ui.md)。ACP 内容仍由其外部协议定义，不转换成这里的 Native 元事件。
 
+### 工作组所有权迁移
+
+#833 将展示分组迁到 Flutter；下文的 Rust 分组实现随消费者迁移替换。Rust 继续提供固定提交切点、稳定身份和顺序、必要边界事实、分页与资源授权。Flutter 只对获得的事实做展示分组并持有展开等局部状态。分页和实时间的稳定接力不能依赖扫描全集。Bot 和 CLI 查询事实不经 Flutter；History、父子报告、导出和终态由业务所有者交付，不依赖界面是否订阅。
+
 ## 26.1 架构全景与职责边界
 
 Native 时间线在 Rust `pl-studio-runtime` 中读取已提交的历史，并订阅最新的实时状态，经单一强类型 `ConversationFeed` 端口通过 FRB 向 Flutter 交付贴近 Flyer Chat `ChatOperation` 的增量补丁和实时状态栏快照：

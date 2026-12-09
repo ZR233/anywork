@@ -47,6 +47,15 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 - 原生账号的 OAuth/OIDC、身份校验和刷新会话归属 `pl-model-auth`。OpenAI 协议通过 `pl-protocol::credential` 的凭据接口读取当前令牌，Codex 配额查询由 `pl-model-openai` 执行。Studio 装配受保护存储并持有登录操作、编辑意图绑定、配置提交及关闭责任。认证不会引入第二个模型执行器，公共状态由 `pl-studio-runtime` 经 FRB 向 Client 发布，具体认证契约见 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证)。
 - ACP 是外部智能体接入协议，不属于原生模型的 HTTP 协议族。`pl-acp` 消费宿主提供的受监督字节流，负责 ACP 握手协商、认证及业务会话的类型化请求与有序更新；它不依赖 Studio、`pl-model` 或 `pl-tool`，不读取产品配置与凭据，也不直接创建操作系统进程。Studio 层负责装配进程监督器，管理接入配置、受管 Antigravity `1.x`（`>= 1.5.2, < 2.0.0`）官方服务端准备、启动资格与认证流程；固定厂商版本策略不下沉到通用 `pl-acp` 协议库，协议库仅校验宿主显式传入的期望服务端版本，并在版本不匹配时拦截后续认证与会话请求（详见 [28](./28-acp.md)）。`pl-studio-runtime` 可精确依赖同次锁定的官方 `agent-client-protocol-schema` 纯数据类型，承载 ACP 内容块、会话更新、权限及配置载荷；协议 DTO 不耦合 ACP 连接实现。FRB 与 Client 在各自边界做薄类型转换，不用 JSON 字符串或另写协议解析器替代类型契约。
 
+### Studio 组装与领域迁移契约
+
+下列是 #833 的目标依赖约束。上图的现役依赖随消费者迁移替换，不用临时重导出把旧依赖留到最终树。
+
+- `pl-studio-runtime` 只负责实例准入、依赖组装、恢复编排与有序关闭。FRB 和 CLI 经领域句柄访问业务，不经过逐方法代理。
+- `pl-studio-session` 持有会话业务与执行装配，依赖存储、配置、统计与既有执行基础设施，不依赖 Bot 或导出实现。`pl-studio-storage`、`pl-studio-config`、`pl-studio-statistics` 不依赖 session 或 Runtime；迁移和导出不反向依赖 Runtime。
+- `pl-studio-connectors` 定义它需要的会话、交互和附件端口。可靠导出由交付方拥有窄端口、`pl-studio-run-export` 实现，由 CLI 显式注入；桌面不依赖 exporter，不启用 Bot 的构建不编译 Bot 业务。协议 crate 不承载 IO 或具体服务。
+- 各事实所有者提供窄查询和最小作用域通知，不将可靠结果交给可合并通道。生命周期、存储、配置和呈现边界见各领域章节。
+
 ## 2.2 稳定职责
 
 公开产品与 SDK 入口包括 `any-agent`、`anywork` 和 `anywork_client`。内部协议栈、独立工具家族和 Studio 组件使用 `pl-`。`pl-agent-tool` 和各独立工具家族仍提供可单独消费的公开契约。
