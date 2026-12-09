@@ -1,10 +1,13 @@
 //! Anonymous run records for the live acceptance report.
 //!
-//! Every count that the public product API cannot observe stays `None`; the
-//! report never converts MCP traffic into a model step estimate.
+//! The report stays anonymous: it carries counters, schema facts and short
+//! status codes only. Answers, tool responses and file contents never reach
+//! the JSONL; they are printed to the operator console when a run fails.
 use serde::Serialize;
 use std::io::Write;
 use std::path::Path;
+
+use super::trace::Capabilities;
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct HostMcpCalls {
@@ -12,6 +15,15 @@ pub struct HostMcpCalls {
     pub wait: Option<u64>,
     pub task: Option<u64>,
     pub discover: Option<u64>,
+}
+
+impl HostMcpCalls {
+    pub fn is_empty(&self) -> bool {
+        self.run_code.is_none()
+            && self.wait.is_none()
+            && self.task.is_none()
+            && self.discover.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,15 +37,34 @@ pub struct RunRecord {
     pub model_actual: Option<String>,
     pub scenario: String,
     pub repeat: usize,
-    /// Prompts admitted by the product, counted from the host prompt fact.
+    /// Prompts admitted by the product: the submitted prompt plus continuations.
     pub prompt_count: u64,
+    /// How many prompt runs finished, including a host continuation.
+    pub completion_count: u32,
+    /// Host continuation prompts admitted by the product.
+    pub continuation_prompt_count: u32,
     pub host_mcp_calls: HostMcpCalls,
+    /// Host call counts read from the product's own evidence trace.
+    pub trace_calls: HostMcpCalls,
+    /// The evidence schema version of the runtime that served the Host MCP.
+    pub host_mcp_schema_version: Option<u32>,
+    /// The served schemas, reduced to the facts the harness branches on.
+    pub capabilities: Option<Capabilities>,
+    /// Where the grouped counts came from.
+    pub trace_source: Option<String>,
     pub empty_wait_count: Option<u64>,
     pub observation_deadline_count: Option<u64>,
     pub client_timeout_count: Option<u64>,
     pub periodic_event_count: Option<u64>,
     pub actionable_event_count: Option<u64>,
-    pub continuation_prompt_count: u64,
+    pub waits_with_cursor: Option<u64>,
+    pub run_code_with_request_id: Option<u64>,
+    /// The wait strategy the backend actually used (`all`, `any`, `sequential`).
+    pub wait_mode: Option<String>,
+    /// The run mode the backend actually used (`auto`, `detach`, `default`).
+    pub run_code_mode: Option<String>,
+    /// Whether an auto mode call delivered its terminal result inline.
+    pub auto_result_inline: Option<bool>,
     pub dispatch_unique_count: Option<u64>,
     pub terminal_unique_count: Option<u64>,
     /// Real model steps; `None` unless the backend exposes verified evidence.
@@ -41,11 +72,18 @@ pub struct RunRecord {
     pub wall_ms: u64,
     /// `pass`, `fail`, `skipped` or `unsupported`.
     pub assertion: String,
+    /// A short status code. Never raw answers, errors or file contents.
     pub assertion_detail: String,
     pub exit_reason: String,
     pub cleanup: String,
-    /// The agent answer observed through the public session events.
-    pub answer: String,
+    /// Whether the reported marker appeared in the first answer.
+    pub marker_in_initial_answer: Option<bool>,
+    /// Whether the reported marker appeared in a continuation answer.
+    pub marker_in_continuation_answer: Option<bool>,
+    /// Size of the observed answer; the text itself stays out of the report.
+    pub answer_bytes: Option<u64>,
+    /// Whether a cancelled park produced no further host prompt.
+    pub cancel_without_revival: Option<bool>,
     pub notes: Vec<String>,
 }
 
@@ -62,13 +100,23 @@ impl RunRecord {
             scenario: scenario.to_string(),
             repeat,
             prompt_count: 0,
+            completion_count: 0,
+            continuation_prompt_count: 0,
             host_mcp_calls: HostMcpCalls::default(),
+            trace_calls: HostMcpCalls::default(),
+            host_mcp_schema_version: None,
+            capabilities: None,
+            trace_source: None,
             empty_wait_count: None,
             observation_deadline_count: None,
             client_timeout_count: None,
             periodic_event_count: None,
             actionable_event_count: None,
-            continuation_prompt_count: 0,
+            waits_with_cursor: None,
+            run_code_with_request_id: None,
+            wait_mode: None,
+            run_code_mode: None,
+            auto_result_inline: None,
             dispatch_unique_count: None,
             terminal_unique_count: None,
             model_step_count: None,
@@ -77,7 +125,10 @@ impl RunRecord {
             assertion_detail: String::new(),
             exit_reason: String::new(),
             cleanup: "pending".to_string(),
-            answer: String::new(),
+            marker_in_initial_answer: None,
+            marker_in_continuation_answer: None,
+            answer_bytes: None,
+            cancel_without_revival: None,
             notes: Vec::new(),
         }
     }
@@ -124,7 +175,7 @@ impl ReportWriter {
         writeln!(self.markdown, "| field | value |")?;
         writeln!(self.markdown, "| --- | --- |")?;
         if let Some(first) = records.first() {
-            writeln!(self.markdown, "| variant | {} |", first.variant)?;
+            writeln!(self.markdown, "| variant label | {} |", first.variant)?;
             writeln!(self.markdown, "| backend | {} |", first.backend)?;
             writeln!(
                 self.markdown,
@@ -141,30 +192,51 @@ impl ReportWriter {
                 "| model (configured) | {} |",
                 first.model_configured.as_deref().unwrap_or("unknown")
             )?;
+            writeln!(
+                self.markdown,
+                "| host mcp evidence version | {} |",
+                show_u32(first.host_mcp_schema_version)
+            )?;
         }
         writeln!(self.markdown)?;
         writeln!(
             self.markdown,
-            "| scenario | repeat | assertion | prompt | run_code | wait | task | discover | empty wait | observation deadline | wall ms | exit |"
+            "| scenario | repeat | assertion | detail | completions | continuations | prompt | run_code | wait | task | discover | empty wait | deadline | cursor ack | wait mode | run mode | wall ms | exit |"
         )?;
         writeln!(
             self.markdown,
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
         )?;
         for record in records {
             writeln!(
                 self.markdown,
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 record.scenario,
                 record.repeat,
                 record.assertion,
+                record.assertion_detail,
+                record.completion_count,
+                record.continuation_prompt_count,
                 record.prompt_count,
-                show(record.host_mcp_calls.run_code),
-                show(record.host_mcp_calls.wait),
-                show(record.host_mcp_calls.task),
-                show(record.host_mcp_calls.discover),
+                show(
+                    record
+                        .trace_calls
+                        .run_code
+                        .or(record.host_mcp_calls.run_code)
+                ),
+                show(record.trace_calls.wait.or(record.host_mcp_calls.wait)),
+                show(record.trace_calls.task.or(record.host_mcp_calls.task)),
+                show(
+                    record
+                        .trace_calls
+                        .discover
+                        .or(record.host_mcp_calls.discover)
+                ),
                 show(record.empty_wait_count),
                 show(record.observation_deadline_count),
+                show(record.waits_with_cursor),
+                record.wait_mode.as_deref().unwrap_or("unknown"),
+                record.run_code_mode.as_deref().unwrap_or("unknown"),
                 record.wall_ms,
                 record.exit_reason,
             )?;
@@ -180,6 +252,13 @@ impl ReportWriter {
 }
 
 fn show(value: Option<u64>) -> String {
+    match value {
+        Some(value) => value.to_string(),
+        None => "unknown".to_string(),
+    }
+}
+
+fn show_u32(value: Option<u32>) -> String {
     match value {
         Some(value) => value.to_string(),
         None => "unknown".to_string(),

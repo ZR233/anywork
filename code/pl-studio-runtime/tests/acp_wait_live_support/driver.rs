@@ -20,9 +20,15 @@ use pl_studio_runtime::{
 use super::config::{Backend, LiveConfig};
 use super::metrics::{HostMcpCalls, RunRecord};
 use super::scenario::Scenario;
+use super::trace::{Capabilities, Evidence, TraceSummary, summarize};
 
 /// The deterministic peer shipped with this test target.
 pub const PEER: &str = include_str!("acp_live_peer.py");
+
+/// How long the harness waits for a host continuation after the first prompt.
+const CONTINUATION_WINDOW: Duration = Duration::from_secs(180);
+/// How long the harness watches a cancelled session for an unwanted revival.
+const CANCEL_WINDOW: Duration = Duration::from_secs(30);
 
 /// A missing account or a missing client is a skip with a reason, never a pass.
 pub enum Startup {
@@ -36,6 +42,16 @@ pub struct Driver {
     pub peer_root: Option<PathBuf>,
     pub account_revision: u64,
     pub candidate_sha: Option<String>,
+    pub evidence: Evidence,
+}
+
+/// What one observed session produced.
+struct SessionOutcome {
+    /// One answer per completed prompt run; the first is the submitted prompt.
+    completions: Vec<String>,
+    continuation_prompts: u32,
+    /// The file state right after the first completion.
+    files_after_first_completion: Vec<Option<String>>,
 }
 
 impl Driver {
@@ -77,6 +93,7 @@ impl Driver {
             peer_root,
             account_revision,
             candidate_sha: git_sha(),
+            evidence: Evidence::install(),
         })))
     }
 
@@ -91,26 +108,51 @@ impl Driver {
         record.candidate_sha = self.candidate_sha.clone();
         record.baseline_sha = self.config.baseline_sha.clone();
         record.model_configured = self.config.model_configured.clone();
+        if scenario.opt_in {
+            record
+                .notes
+                .push("the scenario only runs when it is named explicitly".to_string());
+        }
+        if scenario.sleep_ms > 0 {
+            record.notes.push(format!(
+                "the scenario controls a wait of {} ms",
+                scenario.sleep_ms
+            ));
+        }
         let started = Instant::now();
         let project = match ProjectFixture::create(&self.config.artifacts, scenario, repeat) {
             Ok(project) => project,
             Err(error) => {
                 record.assertion = "fail".to_string();
-                record.assertion_detail = error.to_string();
+                record.assertion_detail = "project.setup_failed".to_string();
                 record.exit_reason = "project setup failed".to_string();
                 record.wall_ms = started.elapsed().as_millis() as u64;
+                eprintln!("acp_wait_live: the synthetic project could not be created: {error:#}");
                 return Ok(record);
             }
         };
-        let call_log_offset = self.peer_call_log_len();
-        let outcome = self.run_session(scenario, &project, &mut record).await;
+        let trace_offset = self.evidence.len();
+        let peer_log_offset = self.peer_call_log_len();
+        let outcome = self
+            .run_session(scenario, &project, trace_offset, &mut record)
+            .await;
         record.wall_ms = started.elapsed().as_millis() as u64;
         if let Err(error) = outcome {
             record.assertion = "fail".to_string();
-            record.assertion_detail = error.to_string();
+            record.assertion_detail = "harness.error".to_string();
             record.exit_reason = "harness error".to_string();
+            eprintln!("acp_wait_live: the harness failed: {error:#}");
         }
-        self.apply_call_log(&mut record, call_log_offset);
+        let captured = self.evidence.since(trace_offset);
+        if std::env::var("ANYWORK_ACP_LIVE_DEBUG").is_ok() {
+            for record in &captured {
+                let brief: String = record.to_string().chars().take(400).collect();
+                eprintln!("acp_wait_live trace: {brief}");
+            }
+        }
+        let trace = summarize(&captured);
+        self.apply_trace(&mut record, &trace);
+        self.apply_peer_log(&mut record, peer_log_offset);
         record.cleanup = self.cleanup(&project);
         Ok(record)
     }
@@ -119,6 +161,7 @@ impl Driver {
         &self,
         scenario: &Scenario,
         project: &ProjectFixture,
+        trace_offset: usize,
         record: &mut RunRecord,
     ) -> Result<()> {
         let workspace = self
@@ -158,7 +201,8 @@ impl Driver {
             let _ = self.runtime.close_acp_session(open.target.clone()).await;
             return Err(anyhow::anyhow!("the ACP session was not ready: {error}"));
         }
-        self.runtime
+        let run = self
+            .runtime
             .prompt_acp_session(
                 open.target.clone(),
                 vec![ContentBlock::Text(TextContent::new(
@@ -167,16 +211,38 @@ impl Driver {
             )
             .await
             .map_err(|error| anyhow::anyhow!("submit the scenario prompt: {error:?}"))?;
-        let mut answer = String::new();
         // The submitted user prompt is the first prompt of this run.
         record.prompt_count += 1;
         let debug = std::env::var("ANYWORK_ACP_LIVE_DEBUG").is_ok();
+        let mut completions: Vec<String> = Vec::new();
+        let mut current = String::new();
+        let mut continuation_prompts = 0u32;
+        let mut exit_reason = String::new();
+        let mut files_after_first_completion: Vec<Option<String>> = Vec::new();
         let deadline = Instant::now() + self.config.scenario_deadline;
-        let mut completed = false;
+        let continuation_deadline = Instant::now() + CONTINUATION_WINDOW;
+        let cancel_deadline = Instant::now() + CANCEL_WINDOW;
+        let mut cancelled = false;
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let now = Instant::now();
+            let mut limit = deadline;
+            if !completions.is_empty() && scenario.expects_continuation {
+                limit = limit.min(continuation_deadline);
+            }
+            if cancelled {
+                limit = limit.min(cancel_deadline);
+            }
+            let remaining = limit.saturating_duration_since(now);
             if remaining.is_zero() {
-                record.exit_reason = "scenario wall deadline exceeded".to_string();
+                if exit_reason.is_empty() {
+                    exit_reason = if cancelled {
+                        "cancel window elapsed".to_string()
+                    } else if !completions.is_empty() && scenario.expects_continuation {
+                        "continuation window elapsed".to_string()
+                    } else {
+                        "scenario wall deadline exceeded".to_string()
+                    };
+                }
                 break;
             }
             match tokio::time::timeout(remaining, observation.recv()).await {
@@ -187,7 +253,7 @@ impl Driver {
                     if let SessionUpdate::AgentMessageChunk(chunk) = update.update
                         && let ContentBlock::Text(text) = chunk.content
                     {
-                        answer.push_str(&text.text);
+                        current.push_str(&text.text);
                     }
                 }
                 Ok(Some(AcpSessionEvent::EntryPage { changes })) => {
@@ -198,7 +264,7 @@ impl Driver {
                         {
                             for chunk in chunks {
                                 if let ContentBlock::Text(text) = chunk.content {
-                                    answer.push_str(&text.text);
+                                    current.push_str(&text.text);
                                 }
                             }
                         }
@@ -206,55 +272,164 @@ impl Driver {
                 }
                 Ok(Some(AcpSessionEvent::HostPromptStarted { .. })) => {
                     // A host continuation is an extra prompt on top of the submitted one.
+                    continuation_prompts += 1;
                     record.continuation_prompt_count += 1;
                     record.prompt_count += 1;
                 }
                 Ok(Some(AcpSessionEvent::Completed { .. })) => {
-                    completed = true;
-                    record.exit_reason = "completed".to_string();
+                    completions.push(std::mem::take(&mut current));
+                    if completions.len() == 1 {
+                        files_after_first_completion = scenario
+                            .files
+                            .iter()
+                            .map(|(name, _)| project.read(name))
+                            .collect();
+                    }
+                    if scenario.cancel_after_park {
+                        if !self
+                            .served_capabilities(trace_offset)
+                            .is_some_and(|capabilities| capabilities.park_supported())
+                        {
+                            exit_reason = "the served schema has no park mode".to_string();
+                            break;
+                        }
+                        // The operator stops the session while the wait is parked.
+                        let stop = self
+                            .runtime
+                            .interrupt_acp_session(open.target.clone(), run)
+                            .await;
+                        if let Err(error) = &stop {
+                            eprintln!(
+                                "acp_wait_live: stopping the parked session failed: {error:?}"
+                            );
+                        }
+                        cancelled = true;
+                        continue;
+                    }
+                    if scenario.expects_continuation && completions.len() == 1 {
+                        // The served schema decides whether a continuation can exist.
+                        if !self
+                            .served_capabilities(trace_offset)
+                            .is_some_and(|capabilities| capabilities.park_supported())
+                        {
+                            exit_reason = "the served schema has no park mode".to_string();
+                            break;
+                        }
+                        // Keep observing: the host continuation must arrive.
+                        continue;
+                    }
+                    exit_reason = "completed".to_string();
                     break;
                 }
                 Ok(Some(AcpSessionEvent::Failed { error })) => {
-                    record.exit_reason = format!("session failed: {error:?}");
+                    exit_reason = "session failed".to_string();
+                    eprintln!("acp_wait_live: the session failed: {error:?}");
                     break;
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => {
-                    record.exit_reason = "the observation stream ended".to_string();
+                    exit_reason = "the observation stream ended".to_string();
                     break;
                 }
                 Err(_) => {
-                    record.exit_reason = "scenario wall deadline exceeded".to_string();
+                    exit_reason = "observation timeout".to_string();
                     break;
                 }
             }
         }
+        record.completion_count = completions.len() as u32;
         let close = self.runtime.close_acp_session(open.target.clone()).await;
         if let Err(error) = &close {
-            record
-                .notes
-                .push(format!("closing the ACP session reported {error:?}"));
+            eprintln!("acp_wait_live: closing the ACP session reported {error:?}");
         }
-        if record.exit_reason.is_empty() {
-            record.exit_reason = "completed".to_string();
+        if exit_reason.is_empty() {
+            exit_reason = "completed".to_string();
         }
-        record.answer = answer.chars().take(2000).collect();
-        let assertion = evaluate(scenario, project, &record.answer, completed);
+        record.exit_reason = exit_reason;
+        let outcome = SessionOutcome {
+            completions,
+            continuation_prompts,
+            files_after_first_completion,
+        };
+        // The served schema decides whether the park path exists at all.
+        record.capabilities = self.served_capabilities(trace_offset);
+        // Only booleans and sizes leave the session; the answers stay in memory.
+        record.answer_bytes = Some(
+            outcome
+                .completions
+                .iter()
+                .map(|answer| answer.len() as u64)
+                .sum::<u64>(),
+        );
+        if let Some(initial) = outcome.completions.first() {
+            record.marker_in_initial_answer = Some(
+                scenario
+                    .markers
+                    .iter()
+                    .all(|marker| initial.contains(marker)),
+            );
+        }
+        if let Some(continuation) = outcome.completions.get(1) {
+            record.marker_in_continuation_answer = Some(
+                scenario
+                    .markers
+                    .iter()
+                    .all(|marker| continuation.contains(marker)),
+            );
+        }
+        if scenario.cancel_after_park {
+            record.cancel_without_revival =
+                Some(outcome.continuation_prompts == 0 && record.completion_count <= 1);
+        }
+        let assertion = evaluate(scenario, project, &outcome, record);
         record.assertion = assertion.status;
         record.assertion_detail = assertion.detail;
+        if let Some(detail) = assertion.raw_detail {
+            eprintln!("acp_wait_live: {detail}");
+        }
         Ok(())
     }
 
-    /// Reads the fixture peer call log written after `offset` and fills the MCP metrics.
-    fn apply_call_log(&self, record: &mut RunRecord, offset: usize) {
-        let Some(root) = self.peer_root.as_ref() else {
+    /// The schemas the product served during this run, read from its own trace.
+    fn served_capabilities(&self, offset: usize) -> Option<Capabilities> {
+        summarize(&self.evidence.since(offset)).capabilities
+    }
+
+    /// Reads the product's own evidence trace and fills the grouped metrics.
+    fn apply_trace(&self, record: &mut RunRecord, trace: &TraceSummary) {
+        if trace.calls.is_empty() && trace.capabilities.is_none() {
+            record
+                .notes
+                .push("the host MCP evidence trace carried no record for this run".to_string());
+            return;
+        }
+        record.trace_source = Some("host_evidence_trace".to_string());
+        record.trace_calls = trace.calls.clone();
+        record.host_mcp_schema_version = trace.version;
+        record.capabilities = trace.capabilities.clone();
+        if trace.empty_waits.is_some() {
+            record.empty_wait_count = trace.empty_waits;
+        }
+        if trace.observation_deadlines.is_some() {
+            record.observation_deadline_count = trace.observation_deadlines;
+        }
+        record.waits_with_cursor = trace.waits_with_cursor;
+        record.run_code_with_request_id = trace.run_code_with_request_id;
+        if trace.version == Some(3) {
             record.notes.push(
-                "host MCP call counts are not observable for a real external backend".to_string(),
+                "the host MCP evidence version 3 exposes no run mode and no wait target set; \
+those metrics stay unknown unless the client side log is available"
+                    .to_string(),
             );
+        }
+    }
+
+    /// Reads the client side call log of the deterministic peer.
+    fn apply_peer_log(&self, record: &mut RunRecord, offset: usize) {
+        let Some(root) = self.peer_root.as_ref() else {
             return;
         };
-        let path = root.join("mcp-calls.jsonl");
-        let Ok(content) = std::fs::read_to_string(&path) else {
+        let Ok(content) = std::fs::read_to_string(root.join("mcp-calls.jsonl")) else {
             return;
         };
         let mut calls = HostMcpCalls {
@@ -265,33 +440,49 @@ impl Driver {
         };
         let mut empty_waits = 0u64;
         let mut deadlines = 0u64;
+        let mut waits_with_cursor = 0u64;
+        let mut wait_mode: Option<&str> = None;
+        let mut run_code_mode: Option<&str> = None;
         let mut dispatches = 0u64;
         let mut terminals = 0u64;
+        let mut auto_result_inline: Option<bool> = None;
         for line in content.lines().skip(offset) {
             let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;
             };
             let tool = row["tool"].as_str().unwrap_or_default();
-            let has_content = row["hasContent"].as_bool().unwrap_or(false);
-            let has_structured = row["hasStructuredContent"].as_bool().unwrap_or(false);
-            let reason = row["reason"].as_str().unwrap_or_default();
             match tool {
                 "anywork_run_code" => {
                     calls.run_code = Some(calls.run_code.unwrap_or(0) + 1);
                     dispatches += 1;
+                    if let Some(inline) = row["autoResultInline"].as_bool() {
+                        auto_result_inline = Some(inline);
+                    }
+                    match row["mode"].as_str() {
+                        Some("auto") => run_code_mode = Some("auto"),
+                        Some("detach") if run_code_mode.is_none() => run_code_mode = Some("detach"),
+                        Some("default") if run_code_mode.is_none() => {
+                            run_code_mode = Some("default")
+                        }
+                        _ => {}
+                    }
                 }
                 "anywork_wait" => {
                     calls.wait = Some(calls.wait.unwrap_or(0) + 1);
-                    let events = row["events"].as_u64();
-                    let empty = match events {
-                        Some(events) => events == 0,
-                        None => !has_content && !has_structured,
-                    };
-                    if empty {
+                    if row["hasCursor"].as_bool() == Some(true) {
+                        waits_with_cursor += 1;
+                    }
+                    if row["eventCount"].as_u64() == Some(0) {
                         empty_waits += 1;
                     }
-                    if reason == "observationDeadline" || row["timedOut"].as_bool() == Some(true) {
+                    if row["timedOut"].as_bool() == Some(true) {
                         deadlines += 1;
+                    }
+                    match row["strategy"].as_str() {
+                        Some("all") => wait_mode = Some("all"),
+                        Some("park") => wait_mode = Some("park"),
+                        Some("plain") if wait_mode.is_none() => wait_mode = Some("plain"),
+                        _ => {}
                     }
                 }
                 "anywork_task" => {
@@ -302,13 +493,25 @@ impl Driver {
                 }
                 _ => {}
             }
-            if reason == "conditionMet" || reason == "actionableEvent" {
+            if row["reason"].as_str() == Some("conditionMet")
+                || row["reason"].as_str() == Some("actionableEvent")
+            {
                 terminals += 1;
             }
         }
         record.host_mcp_calls = calls;
-        record.empty_wait_count = Some(empty_waits);
-        record.observation_deadline_count = Some(deadlines);
+        if record.empty_wait_count.is_none() {
+            record.empty_wait_count = Some(empty_waits);
+        }
+        if record.observation_deadline_count.is_none() {
+            record.observation_deadline_count = Some(deadlines);
+        }
+        if record.waits_with_cursor.is_none() {
+            record.waits_with_cursor = Some(waits_with_cursor);
+        }
+        record.wait_mode = wait_mode.map(str::to_string);
+        record.auto_result_inline = auto_result_inline;
+        record.run_code_mode = run_code_mode.map(str::to_string);
         record.dispatch_unique_count = Some(dispatches);
         record.terminal_unique_count = Some(terminals);
     }
@@ -394,88 +597,190 @@ impl ProjectFixture {
 
 struct Assertion {
     status: String,
+    /// A short status code for the anonymous report.
     detail: String,
+    /// The raw detail. Printed to the console, never written to the report.
+    raw_detail: Option<String>,
 }
 
 /// Fixed artifact assertions; identical for every backend and variant.
 fn evaluate(
     scenario: &Scenario,
     project: &ProjectFixture,
-    answer: &str,
-    completed: bool,
+    outcome: &SessionOutcome,
+    record: &RunRecord,
 ) -> Assertion {
-    if !completed {
-        return Assertion {
-            status: "fail".to_string(),
-            detail: "the session did not complete".to_string(),
+    let unsupported = Assertion {
+        status: "unsupported".to_string(),
+        detail: "backend.does_not_serve_the_required_schema".to_string(),
+        raw_detail: None,
+    };
+    let fail = |detail: &str, raw: Option<String>| Assertion {
+        status: "fail".to_string(),
+        detail: detail.to_string(),
+        raw_detail: raw,
+    };
+    if record.completion_count == 0 {
+        return fail("session.did_not_complete", None);
+    }
+    if scenario.cancel_after_park {
+        let park_supported = record
+            .capabilities
+            .as_ref()
+            .is_some_and(Capabilities::park_supported);
+        if record.capabilities.is_none() {
+            return Assertion {
+                status: "unknown".to_string(),
+                detail: "backend.schema_unknown".to_string(),
+                raw_detail: Some(
+                    "the served Host MCP schema is unknown, so the park path cannot be judged"
+                        .to_string(),
+                ),
+            };
+        }
+        if !park_supported {
+            return unsupported;
+        }
+        // A cancelled park must not produce a further host prompt.
+        let revived = outcome.continuation_prompts > 0 || record.completion_count > 1;
+        return if revived {
+            fail(
+                "cancel.revived",
+                Some("a cancelled parked wait produced a further host prompt".to_string()),
+            )
+        } else {
+            Assertion {
+                status: "pass".to_string(),
+                detail: "cancel.no_revival".to_string(),
+                raw_detail: None,
+            }
         };
     }
-    let require_file = |name: &str, needle: &str| -> Result<(), String> {
-        match project.read(name) {
-            Some(content) if content.contains(needle) => Ok(()),
-            Some(content) => Err(format!("{name} does not contain {needle}: {content:?}")),
-            None => Err(format!("{name} is missing")),
+    if scenario.expects_continuation {
+        let park_supported = record
+            .capabilities
+            .as_ref()
+            .is_some_and(Capabilities::park_supported);
+        if record.capabilities.is_none() {
+            return Assertion {
+                status: "unknown".to_string(),
+                detail: "backend.schema_unknown".to_string(),
+                raw_detail: Some(
+                    "the served Host MCP schema is unknown, so the park path cannot be judged"
+                        .to_string(),
+                ),
+            };
         }
-    };
-    let outcome = match scenario.id {
-        "L1" => require_file("result.txt", "42").and_then(|()| {
-            if answer.contains("42") {
-                Ok(())
-            } else {
-                Err("the final answer does not report the value".to_string())
+        if !park_supported {
+            return unsupported;
+        }
+        if outcome.continuation_prompts == 0 {
+            return fail(
+                "l4.no_continuation_prompt",
+                Some("the parked wait produced no host continuation prompt".to_string()),
+            );
+        }
+        if record.completion_count < 2 {
+            return fail(
+                "l4.continuation_did_not_complete",
+                Some("the host continuation prompt did not complete".to_string()),
+            );
+        }
+        let initial = outcome
+            .completions
+            .first()
+            .map(String::as_str)
+            .unwrap_or_default();
+        let continuation = outcome
+            .completions
+            .get(1)
+            .map(String::as_str)
+            .unwrap_or_default();
+        if scenario
+            .markers
+            .iter()
+            .any(|marker| initial.contains(marker))
+        {
+            return fail(
+                "l4.marker_reported_before_the_continuation",
+                Some("the marker was reported before the continuation".to_string()),
+            );
+        }
+        if !scenario
+            .markers
+            .iter()
+            .all(|marker| continuation.contains(marker))
+        {
+            return fail(
+                "l4.continuation_did_not_report_the_marker",
+                Some("the continuation answer does not report the marker".to_string()),
+            );
+        }
+        // The product of the continuation must not exist before it.
+        for (index, (name, expected)) in scenario.files.iter().enumerate() {
+            if outcome
+                .files_after_first_completion
+                .get(index)
+                .is_some_and(|value| value.is_some())
+            {
+                return fail(
+                    "l4.product_existed_before_the_continuation",
+                    Some(format!("{name} existed before the continuation ran")),
+                );
             }
-        }),
-        "L2" => require_file("marker.txt", "ACPLIVE-L2-MARKER").and_then(|()| {
-            if answer.contains("ACPLIVE-L2-MARKER") {
-                Ok(())
-            } else {
-                Err("the final answer does not report the marker".to_string())
-            }
-        }),
-        "L3" => (1..=5).try_for_each(|index| {
-            require_file(
-                &format!("child-{index}.txt"),
-                &format!("ACPLIVE-L3-CHILD-{index}"),
-            )?;
-            if answer.contains(&format!("ACPLIVE-L3-CHILD-{index}")) {
-                Ok(())
-            } else {
-                Err(format!("the final answer does not report child {index}"))
-            }
-        }),
-        "L4" => {
-            if answer.contains("UNSUPPORTED") {
-                return Assertion {
-                    status: "unsupported".to_string(),
-                    detail: "the backend does not support an explicit park".to_string(),
-                };
-            }
-            require_file("parked.txt", "ACPLIVE-L4-MARKER").and_then(|()| {
-                if answer.contains("ACPLIVE-L4-PARKED") {
-                    Ok(())
-                } else {
-                    Err("the final answer does not report the parked marker".to_string())
+            match project.read(name) {
+                Some(content) if &content == expected => {}
+                Some(_) => {
+                    return fail(
+                        "l4.product_mismatch",
+                        Some(format!("{name} does not match the expected content")),
+                    );
                 }
-            })
-        }
-        "L5" => require_file("failure.txt", "ACPLIVE-L5-FAILURE").and_then(|()| {
-            if answer.contains("ACPLIVE-L5-FAILURE") {
-                Ok(())
-            } else {
-                Err("the final answer does not report the failure".to_string())
+                None => {
+                    return fail(
+                        "l4.product_missing",
+                        Some(format!("{name} is missing after the continuation")),
+                    );
+                }
             }
-        }),
-        other => Err(format!("no assertion is defined for {other}")),
-    };
-    match outcome {
-        Ok(()) => Assertion {
+        }
+        return Assertion {
             status: "pass".to_string(),
-            detail: String::new(),
-        },
-        Err(detail) => Assertion {
-            status: "fail".to_string(),
-            detail,
-        },
+            detail: "l4.continuation_delivered".to_string(),
+            raw_detail: None,
+        };
+    }
+    let answer = outcome
+        .completions
+        .last()
+        .map(String::as_str)
+        .unwrap_or_default();
+    if !scenario
+        .markers
+        .iter()
+        .all(|marker| answer.contains(marker))
+    {
+        return fail(
+            "answer.marker_missing",
+            Some("the final answer does not report every marker".to_string()),
+        );
+    }
+    for (name, expected) in scenario.files {
+        match project.read(name) {
+            Some(content) if &content == expected => {}
+            Some(_) => {
+                return fail(
+                    "product.mismatch",
+                    Some(format!("{name} does not match the expected content")),
+                );
+            }
+            None => return fail("product.missing", Some(format!("{name} is missing"))),
+        }
+    }
+    Assertion {
+        status: "pass".to_string(),
+        detail: String::new(),
+        raw_detail: None,
     }
 }
 

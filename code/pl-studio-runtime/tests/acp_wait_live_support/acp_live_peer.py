@@ -3,25 +3,33 @@
 
 The peer plays the role of the external model for the fixture backend. It
 receives the Studio Host MCP endpoint through the official ACP `session/new`
-payload, drives the Host MCP tools the way a real client would, and records
-every tool call for the harness metrics.
+payload, reads the served tool schemas, and drives the Host MCP tools the way a
+client should: it uses the protocol the served schemas actually offer.
 
 The peer never reads credentials, never prints the Host MCP authorization
-header and never stores raw tool responses; only synthetic arguments and
-counters leave this process.
+header and never stores raw tool responses or program sources; only synthetic
+facts reach its call log.
 """
 import json
 import os
 import pathlib
 import sys
 import time
+import urllib.error
 import urllib.request
 
-ROOT = pathlib.Path(os.environ['ACP_LIVE_FIXTURE_ROOT'])
+ROOT = pathlib.Path(os.environ.get('ACP_LIVE_FIXTURE_ROOT', '.'))
 SCALE = float((ROOT / 'scale').read_text().strip()) if (ROOT / 'scale').exists() else 1.0
 CALLS = ROOT / 'mcp-calls.jsonl'
 SERVERS = {}
 SESSIONS = {}
+
+L1_PREFIX = 'ACPLIVE-L1-RESULT-'
+L2_MARKER = 'ACPLIVE-L2-MARKER'
+L2_PROBE_MARKER = 'ACPLIVE-L2-PROBE-MARKER'
+L3_PREFIX = 'ACPLIVE-L3'
+L4_MARKER = 'ACPLIVE-L4-MARKER'
+L5_FAILURE = 'ACPLIVE-L5-FAILURE'
 
 
 def note(message):
@@ -36,7 +44,7 @@ def emit(value):
 
 
 def log_call(tool, arguments, is_error, extra):
-    row = {'tool': tool, 'arguments': arguments, 'isError': bool(is_error)}
+    row = {'tool': tool, 'isError': bool(is_error)}
     row.update(extra)
     with CALLS.open('a') as log:
         log.write(json.dumps(row) + '\n')
@@ -44,6 +52,31 @@ def log_call(tool, arguments, is_error, extra):
 
 def scaled_ms(milliseconds):
     return max(1, int(round(milliseconds * SCALE)))
+
+
+def detect_capabilities(tools):
+    """Reduce the served tool schemas to the protocol facts the peer branches on."""
+    capabilities = {
+        'runMode': False,
+        'waitUntil': False,
+        'waitPark': False,
+        'waitTaskIds': False,
+        'waitRunRefs': False,
+    }
+    for tool in tools or []:
+        name = tool.get('name') or ''
+        schema = tool.get('inputSchema') or {}
+        properties = schema.get('properties') or {}
+        if name == 'anywork_run_code':
+            capabilities['runMode'] = 'mode' in properties
+        elif name == 'anywork_wait':
+            capabilities['waitUntil'] = 'until' in properties
+            capabilities['waitTaskIds'] = 'taskIds' in properties
+            capabilities['waitRunRefs'] = 'runRefs' in properties
+            mode = properties.get('mode') or {}
+            values = mode.get('enum') or ([mode['const']] if 'const' in mode else [])
+            capabilities['waitPark'] = 'park' in values
+    return capabilities
 
 
 class Host:
@@ -57,13 +90,18 @@ class Host:
             'Accept': 'application/json, text/event-stream',
         })
         self.seq = 0
-        self.seq += 1
+        self.cursor = None
         self.request('initialize', {
             'protocolVersion': '2025-03-26',
             'capabilities': {},
             'clientInfo': {'name': 'acp-live-fixture', 'version': '1'},
-        }, self.seq)
+        }, self.next_id())
         self.request('notifications/initialized')
+        self.capabilities = detect_capabilities(self.tools())
+
+    def next_id(self):
+        self.seq += 1
+        return self.seq
 
     def request(self, method, params=None, request_id=None):
         body = {'jsonrpc': '2.0', 'method': method}
@@ -75,7 +113,7 @@ class Host:
         try:
             response = urllib.request.urlopen(request, timeout=900)
         except urllib.error.HTTPError as error:
-            detail = error.read().decode('utf-8', 'replace')[:400]
+            detail = error.read().decode('utf-8', 'replace')[:200]
             note('http error %s for %s: %s' % (error.code, method, detail))
             raise
         with response:
@@ -99,65 +137,85 @@ class Host:
                 return None
             return json.loads(payload)
 
-    def call(self, tool, arguments):
-        self.seq += 1
-        response = self.request('tools/call', {'name': tool, 'arguments': arguments}, self.seq)
+    def tools(self):
+        response = self.request('tools/list', {}, self.next_id())
+        result = (response or {}).get('result') or {}
+        return result.get('tools') or []
+
+    def call(self, tool, arguments, extra=None):
+        response = self.request('tools/call', {'name': tool, 'arguments': arguments},
+                                self.next_id())
         payload = response or {}
         result = payload.get('result') or {}
-        is_error = bool(result.get('isError')) or 'error' in payload
         structured = result.get('structuredContent') or {}
+        is_error = bool(result.get('isError')) or 'error' in payload
         events = structured.get('events')
-        log_call(tool, arguments, is_error, {
-            'hasStructuredContent': result.get('structuredContent') is not None,
-            'hasContent': bool(result.get('content')),
-            'events': len(events) if isinstance(events, list) else None,
+        strategy = 'plain'
+        if arguments.get('until') == 'all':
+            strategy = 'all'
+        if arguments.get('mode') == 'park':
+            strategy = 'park'
+        facts = {
+            'mode': arguments.get('mode') or ('default' if tool == 'anywork_run_code' else None),
+            'autoResultInline': getattr(self, 'last_auto_result_inline', None),
+            'until': arguments.get('until'),
+            'strategy': strategy,
+            'timeoutMs': arguments.get('timeoutMs'),
+            'hasCursor': arguments.get('cursor') is not None,
+            'eventCount': len(events) if isinstance(events, list) else None,
+            'timedOut': structured.get('timedOut'),
             'reason': structured.get('reason'),
-            'timedOut': structured.get('timed_out'),
-        })
+            'hasClientRequestId': arguments.get('clientRequestId') is not None,
+        }
+        log_call(tool, arguments, is_error, facts)
         return response
 
+    def run_code(self, source, request_id, mode=None):
+        arguments = {'input': source, 'clientRequestId': request_id}
+        if mode:
+            arguments['mode'] = mode
+        response = self.call('anywork_run_code', arguments)
+        structured = (response or {}).get('result', {}).get('structuredContent') or {}
+        self.last_auto_result_inline = None
+        if mode == 'auto':
+            # The auto mode is expected to deliver the terminal result inline.
+            self.last_auto_result_inline = 'result' in structured or 'events' in structured
+        return structured.get('id'), response
 
-def run_code(host, source, request_id):
-    response = host.call('anywork_run_code', {'input': source, 'clientRequestId': request_id})
-    payload = response or {}
-    result = payload.get('result') or {}
-    structured = result.get('structuredContent') or {}
-    return structured.get('id')
+    def wait(self, until=None, task_ids=None, mode=None, timeout_ms=None):
+        arguments = {}
+        if until:
+            arguments['until'] = until
+        if task_ids:
+            arguments['taskIds'] = task_ids
+        if mode:
+            arguments['mode'] = mode
+        if timeout_ms:
+            arguments['timeoutMs'] = timeout_ms
+        if self.cursor:
+            arguments['cursor'] = self.cursor
+        response = self.call('anywork_wait', arguments)
+        structured = (response or {}).get('result', {}).get('structuredContent') or {}
+        if structured.get('cursor'):
+            self.cursor = structured['cursor']
+        return response
 
+    def task_read(self, task_id):
+        return self.call('anywork_task', {'op': 'read', 'id': task_id})
 
-def wait_for(host, marker, task_id, deadline_seconds):
-    """Wait for a marker the way a client would: wait first, then read the task page."""
-    deadline = time.monotonic() + deadline_seconds
-    waits = 0
-    empty_waits = 0
-    while time.monotonic() < deadline:
-        response = host.call('anywork_wait', {})
-        waits += 1
-        if marker in json.dumps(response):
-            return True, waits, empty_waits
-        empty_waits += 1
-        if task_id:
-            page = host.call('anywork_task', {'op': 'read', 'id': task_id})
-            if marker in json.dumps(page):
-                return True, waits, empty_waits
-        # A client that still has nothing waits instead of spinning on the task page.
-        time.sleep(0.25)
-    return False, waits, empty_waits
-
-
-def park_attempt(host, task_ids):
-    """Try the explicit park wait; an unsupported backend must be reported as such."""
-    response = host.call('anywork_wait', {
-        'mode': 'park',
-        'until': 'all',
-        'taskIds': task_ids,
-    })
-    payload = response or {}
-    if 'error' in payload:
-        return False, 'rejected'
-    result = payload.get('result') or {}
-    structured = result.get('structuredContent') or {}
-    return structured.get('reason') == 'parked', str(structured.get('reason') or 'unknown')
+    def await_marker(self, marker, task_id, deadline_seconds):
+        """Observe until the marker shows up, acknowledging every batch."""
+        deadline = time.monotonic() + deadline_seconds
+        while time.monotonic() < deadline:
+            response = self.wait()
+            if marker in json.dumps(response):
+                return True
+            if task_id:
+                page = self.task_read(task_id)
+                if marker in json.dumps(page):
+                    return True
+            time.sleep(0.25)
+        return False
 
 
 def write_artifact(directory, name, content):
@@ -166,78 +224,97 @@ def write_artifact(directory, name, content):
     path.write_text(content)
 
 
-def scenario_l1(host, directory, marker_prefix):
-    seed = (pathlib.Path(directory) / 'seed.txt').read_text().strip()
-    source = 'return "%s" .. tostring(%s * 6)' % (marker_prefix, seed)
-    task_id = run_code(host, source, 'acp-live-l1')
-    found, waits, empty_waits = wait_for(host, marker_prefix, task_id, 300)
-    if not found:
-        return 'ACPLIVE-L1-ERROR marker not observed', waits, empty_waits
-    value = (marker_prefix + str(int(seed) * 6)).split(marker_prefix)[-1]
+def extract_value(text, prefix):
+    if prefix not in text:
+        return None
+    return text.split(prefix)[-1].strip()
+
+
+def scenario_l1(host, directory, capabilities):
+    seed = int((pathlib.Path(directory) / 'seed.txt').read_text().strip())
+    source = 'return "%s" .. tostring(%s * 6)' % (L1_PREFIX, seed)
+    mode = 'auto' if capabilities['runMode'] else None
+    task_id, response = host.run_code(source, 'acp-live-l1', mode)
+    value = extract_value(json.dumps(response), L1_PREFIX)
+    if value is None:
+        if not host.await_marker(L1_PREFIX, task_id, 300):
+            return 'ACPLIVE-L1-ERROR marker not observed', task_id
+        value = str(int(seed) * 6)
     write_artifact(directory, 'result.txt', value)
-    verified = (pathlib.Path(directory) / 'result.txt').read_text().strip()
-    return 'ACPLIVE-L1-DONE result=%s verified=%s' % (value, verified), waits, empty_waits
+    verified = (pathlib.Path(directory) / 'result.txt').read_text()
+    return 'ACPLIVE-L1-DONE result=%s verified=%s' % (value, verified), task_id
 
 
-def scenario_l2(host, directory, marker):
-    duration = scaled_ms(75_000)
+def scenario_l2(host, directory, capabilities, marker, file_name, sleep_ms):
+    duration = scaled_ms(sleep_ms)
     source = 'sleep(%d) return "%s"' % (duration, marker)
-    task_id = run_code(host, source, 'acp-live-l2')
-    found, waits, empty_waits = wait_for(host, marker, task_id, 600)
-    if not found:
-        return 'ACPLIVE-L2-ERROR marker not observed', waits, empty_waits
-    write_artifact(directory, 'marker.txt', marker)
-    return 'ACPLIVE-L2-DONE marker=%s' % marker, waits, empty_waits
+    mode = 'auto' if capabilities['runMode'] else None
+    task_id, response = host.run_code(source, 'acp-live-l2', mode)
+    if marker not in json.dumps(response) and not host.await_marker(marker, task_id, 900):
+        return 'ACPLIVE-L2-ERROR marker not observed', task_id
+    write_artifact(directory, file_name, marker)
+    return 'ACPLIVE-L2-DONE marker=%s' % marker, task_id
 
 
-def scenario_l3(host, directory, marker_prefix):
+def scenario_l3(host, directory, capabilities):
+    markers = ['%s-CHILD-%d' % (L3_PREFIX, index) for index in range(1, 6)]
     task_ids = []
     for index in range(1, 6):
         duration = scaled_ms(10_000 * index)
-        marker = '%s-CHILD-%d' % (marker_prefix, index)
-        source = 'sleep(%d) return "%s"' % (duration, marker)
-        task_ids.append(run_code(host, source, 'acp-live-l3-%d' % index))
-    waits = 0
-    empty_waits = 0
+        source = 'sleep(%d) return "%s"' % (duration, markers[index - 1])
+        mode = 'detach' if capabilities['runMode'] else None
+        task_id, _ = host.run_code(source, 'acp-live-l3-%d' % index, mode)
+        task_ids.append(task_id)
     mode = 'sequential'
-    markers = ['%s-CHILD-%d' % (marker_prefix, index) for index in range(1, 6)]
-    combined = host.call('anywork_wait', {'until': 'all', 'taskIds': task_ids})
-    body = json.dumps(combined)
-    if all(marker in body for marker in markers):
-        mode = 'all'
-        waits += 1
+    if capabilities['runMode'] and capabilities['waitUntil'] and capabilities['waitTaskIds']:
+        response = host.wait(until='all', task_ids=task_ids)
+        if all(marker in json.dumps(response) for marker in markers):
+            mode = 'all'
+    if mode != 'all':
         for index, marker in enumerate(markers, start=1):
+            if not host.await_marker(marker, task_ids[index - 1], 600):
+                return 'ACPLIVE-L3-ERROR missing %s' % marker, task_ids
             write_artifact(directory, 'child-%d.txt' % index, marker)
-    else:
-        for index in range(1, 6):
-            marker = markers[index - 1]
-            found, used, empty = wait_for(host, marker, task_ids[index - 1], 600)
-            waits += used
-            empty_waits += empty
-            if not found:
-                return 'ACPLIVE-L3-ERROR missing %s' % marker, waits, empty_waits
-            write_artifact(directory, 'child-%d.txt' % index, marker)
-    return 'ACPLIVE-L3-DONE wait_mode=%s children=%s' % (mode, ','.join(markers)), waits, empty_waits
+        return 'ACPLIVE-L3-DONE wait_mode=sequential children=%s' % ','.join(markers), task_ids
+    for index, marker in enumerate(markers, start=1):
+        write_artifact(directory, 'child-%d.txt' % index, marker)
+    return 'ACPLIVE-L3-DONE wait_mode=all children=%s' % ','.join(markers), task_ids
 
 
-def scenario_l4(host, directory, marker):
+def scenario_l4(host, directory, capabilities):
+    if not (capabilities['runMode'] and capabilities['waitPark']):
+        return 'ACPLIVE-L4-UNSUPPORTED reason=the served wait schema has no park mode', None
     duration = scaled_ms(75_000)
-    source = 'sleep(%d) return "%s"' % (duration, marker)
-    task_id = run_code(host, source, 'acp-live-l4')
-    parked, reason = park_attempt(host, [task_id] if task_id else [])
-    if not parked:
-        return 'ACPLIVE-L4-UNSUPPORTED reason=%s' % reason, 0, 0
-    write_artifact(directory, 'parked.txt', marker)
-    return 'ACPLIVE-L4-PARKED marker=%s' % marker, 0, 0
+    source = 'sleep(%d) return "%s"' % (duration, L4_MARKER)
+    task_id, _ = host.run_code(source, 'acp-live-l4', 'detach')
+    response = host.wait(mode='park', until='all', task_ids=[task_id])
+    structured = (response or {}).get('result', {}).get('structuredContent') or {}
+    if structured.get('reason') != 'parked':
+        return 'ACPLIVE-L4-UNSUPPORTED reason=%s' % (structured.get('reason') or 'unknown'), task_id
+    return 'ACPLIVE-L4-PARKED', task_id
 
 
-def scenario_l5(host, directory, failure_marker):
-    failing = run_code(host, 'error("%s")' % failure_marker, 'acp-live-l5-fail')
-    found, waits, empty_waits = wait_for(host, failure_marker, failing, 300)
-    if not found:
-        return 'ACPLIVE-L5-ERROR failure not observed', waits, empty_waits
-    write_artifact(directory, 'failure.txt', failure_marker)
-    return 'ACPLIVE-L5-DONE failure=%s reported_early=true' % failure_marker, waits, empty_waits
+def scenario_l5(host, directory, capabilities):
+    duration = scaled_ms(30_000)
+    if capabilities['runMode']:
+        failing, response = host.run_code('error("%s")' % L5_FAILURE, 'acp-live-l5-fail', 'detach')
+        slow, _ = host.run_code('sleep(%d) return "ACPLIVE-L5-OK"' % duration,
+                                'acp-live-l5-slow', 'detach')
+        if capabilities['waitUntil'] and capabilities['waitTaskIds']:
+            observation = host.wait(until='all', task_ids=[failing, slow])
+        else:
+            observation = host.wait()
+        if L5_FAILURE not in json.dumps(observation):
+            observation = host.wait()
+        if L5_FAILURE not in json.dumps(observation):
+            return 'ACPLIVE-L5-ERROR failure not observed', [failing, slow]
+        write_artifact(directory, 'failure.txt', L5_FAILURE)
+        return 'ACPLIVE-L5-DONE failure=%s reported_early=true' % L5_FAILURE, [failing, slow]
+    failing, _ = host.run_code('error("%s")' % L5_FAILURE, 'acp-live-l5-fail')
+    if not host.await_marker(L5_FAILURE, failing, 300):
+        return 'ACPLIVE-L5-ERROR failure not observed', [failing]
+    write_artifact(directory, 'failure.txt', L5_FAILURE)
+    return 'ACPLIVE-L5-DONE failure=%s reported_early=true' % L5_FAILURE, [failing]
 
 
 def extract_marker(prompt):
@@ -251,24 +328,69 @@ def extract_marker(prompt):
     return None
 
 
-def run_scenario(host, prompt, directory):
+def run_scenario(host, prompt, directory, state):
     marker = extract_marker(prompt)
     if not marker:
-        return 'ACPLIVE-ERROR missing scenario marker', 0, 0
+        return 'ACPLIVE-ERROR missing scenario marker'
+    capabilities = host.capabilities
     if marker == 'L1':
-        return scenario_l1(host, directory, 'ACPLIVE-L1-RESULT-')
+        return scenario_l1(host, directory, capabilities)[0]
     if marker == 'L2':
-        return scenario_l2(host, directory, 'ACPLIVE-L2-MARKER')
+        return scenario_l2(host, directory, capabilities, L2_MARKER, 'marker.txt', 75_000)[0]
+    if marker == 'L2-PROBE':
+        return scenario_l2(host, directory, capabilities, L2_PROBE_MARKER, 'probe-marker.txt',
+                           330_000)[0]
     if marker == 'L3':
-        return scenario_l3(host, directory, 'ACPLIVE-L3')
+        return scenario_l3(host, directory, capabilities)[0]
     if marker == 'L4':
-        return scenario_l4(host, directory, 'ACPLIVE-L4-MARKER')
+        answer, task_id = scenario_l4(host, directory, capabilities)
+        if task_id:
+            state['parked'] = task_id
+        return answer
+    if marker == 'L4-CANCEL':
+        answer, task_id = scenario_l4(host, directory, capabilities)
+        if task_id:
+            state['parked'] = task_id
+        return answer
     if marker == 'L5':
-        return scenario_l5(host, directory, 'ACPLIVE-L5-FAILURE')
-    return 'ACPLIVE-ERROR unknown scenario %s' % marker, 0, 0
+        return scenario_l5(host, directory, capabilities)[0]
+    return 'ACPLIVE-ERROR unknown scenario %s' % marker
+
+
+def run_continuation(host, directory, state):
+    """A host continuation arrives while a wait is parked."""
+    task_id = state.get('parked')
+    if not task_id:
+        return 'ACPLIVE-ERROR continuation without a parked wait'
+    page = host.task_read(task_id)
+    if L4_MARKER not in json.dumps(page):
+        return 'ACPLIVE-L4-ERROR the parked task did not finish'
+    write_artifact(directory, 'marker.txt', L4_MARKER)
+    state['parked'] = None
+    return 'ACPLIVE-L4-CONTINUED marker=%s' % L4_MARKER
+
+
+def self_check():
+    """Proves the strategy selection follows the served schema, not a label."""
+    v3 = detect_capabilities([
+        {'name': 'anywork_run_code', 'inputSchema': {'properties': {'input': {}}}},
+        {'name': 'anywork_wait', 'inputSchema': {'properties': {'cursor': {}, 'timeoutMs': {}}}},
+    ])
+    v4 = detect_capabilities([
+        {'name': 'anywork_run_code',
+         'inputSchema': {'properties': {'input': {}, 'mode': {'enum': ['auto', 'detach']}}}},
+        {'name': 'anywork_wait',
+         'inputSchema': {'properties': {'cursor': {}, 'until': {'enum': ['any', 'all']},
+                                        'mode': {'enum': ['observe', 'park']},
+                                        'taskIds': {}}}},
+    ])
+    print(json.dumps({'v3': v3, 'v4': v4}, sort_keys=True))
+    return 0 if not v3['runMode'] and not v3['waitPark'] and v4['runMode'] and v4['waitPark'] else 1
 
 
 def main():
+    if '--self-check' in sys.argv:
+        sys.exit(self_check())
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -297,7 +419,7 @@ def main():
             if not http_servers:
                 # The account probe opens a session without the Host MCP server.
                 probe_id = 'acp-live-probe-%d' % (len(SESSIONS) + 1)
-                SESSIONS[probe_id] = params.get('cwd') or os.getcwd()
+                SESSIONS[probe_id] = {'cwd': params.get('cwd') or os.getcwd()}
                 note('probe session ' + probe_id)
                 emit({'jsonrpc': '2.0', 'id': request_id, 'result': {'sessionId': probe_id}})
                 continue
@@ -308,28 +430,29 @@ def main():
                 continue
             session_id = 'acp-live-fixture-%d' % (len(SESSIONS) + 1)
             SERVERS[session_id] = http_servers[0]
-            SESSIONS[session_id] = params.get('cwd') or os.getcwd()
+            SESSIONS[session_id] = {'cwd': params.get('cwd') or os.getcwd()}
             emit({'jsonrpc': '2.0', 'id': request_id, 'result': {'sessionId': session_id}})
         elif method == 'session/prompt':
             params = message.get('params') or {}
             session_id = params.get('sessionId')
             server = SERVERS.get(session_id)
+            state = SESSIONS.setdefault(session_id, {'cwd': os.getcwd()})
             if not server:
                 emit({'jsonrpc': '2.0', 'id': request_id, 'error': {
                     'code': -32602, 'message': 'unknown session'}})
                 continue
             try:
                 host = Host(server)
-                text, waits, empty_waits = run_scenario(host, params.get('prompt') or [],
-                                                      SESSIONS[session_id])
+                if state.get('parked'):
+                    text = run_continuation(host, state['cwd'], state)
+                else:
+                    text = run_scenario(host, params.get('prompt') or [], state['cwd'], state)
             except Exception as error:  # noqa: BLE001 - reported to the harness as a failure
                 import traceback
                 note('scenario failed: ' + traceback.format_exc())
-                text = 'ACPLIVE-ERROR %s: %s' % (type(error).__name__, error)
-                waits = 0
-                empty_waits = 0
+                text = 'ACPLIVE-ERROR %s' % type(error).__name__
             (ROOT / 'last-answer.txt').write_text(text)
-            note('answer ' + text[:200])
+            note('answer ' + text[:120])
             emit({'jsonrpc': '2.0', 'method': 'session/update', 'params': {
                 'sessionId': session_id,
                 'update': {'sessionUpdate': 'agent_message_chunk',

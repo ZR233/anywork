@@ -61,6 +61,15 @@ async fn acp_wait_live_scenarios() {
             return;
         }
     };
+    eprintln!(
+        "acp_wait_live: the host MCP evidence capture is {} (self check {})",
+        driver
+            .evidence
+            .init_error()
+            .map(|error| format!("unavailable: {error}"))
+            .unwrap_or_else(|| "installed".to_string()),
+        driver.evidence.self_check(),
+    );
     let (mut writer, jsonl_path, markdown_path) =
         match ReportWriter::create(&driver.config.artifacts, &report_stem(&driver.config)) {
             Ok(report) => report,
