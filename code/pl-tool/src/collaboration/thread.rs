@@ -362,7 +362,7 @@ impl AgentControlKind {
             Self::Spawn => return super::spawn_schema::declaration(profiles, mode),
             Self::Send => pl_agent_tool::ToolDefinition::json(
                 "send_message",
-                const { pl_agent_tool::checked_tool_description("Send a prompt to a direct child.\n\nInterrupt its active turn and continue with this message after tool cleanup; start it if idle. The receipt confirms acceptance, not completion.") },
+                const { pl_agent_tool::checked_tool_description("Send a prompt to a direct child.\n\nInterrupt its active turn and continue with this message after tool cleanup; start it if idle. The receipt returns runRef for the accepted run; it does not confirm completion.") },
                 pl_agent_tool::typed::input_schema_for::<SendInput>(),
             ).expect("valid tool definition")
                 .with_output_schema(crate::binding::program_schema::<AgentSendResult>())

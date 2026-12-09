@@ -604,6 +604,7 @@ impl StudioAgentHost {
             workspace: Some(workspace),
             message_accepted: false,
             message_sequence: None,
+            run_ref: None,
         };
         if let Err(error) = services.store.publish_preparation(&reservation.id).await {
             return Ok(AgentSpawnResult {
@@ -649,10 +650,15 @@ impl StudioAgentHost {
                 .await
                 .map_err(ControlError::service)?;
             lease.bind_acp_run(run.into());
-            Ok::<_, ControlError>(())
+            Ok::<_, ControlError>(super::run_ref::acp(
+                &resources.generation,
+                run.instance,
+                run.sequence,
+            ))
         }
         .await;
         receipt.message_accepted = delivery.is_ok();
+        receipt.run_ref = delivery.as_ref().ok().cloned();
         Ok(AgentSpawnResult {
             receipt,
             message_error: delivery.err(),
@@ -706,6 +712,7 @@ impl StudioAgentHost {
             workspace,
             message_accepted: false,
             message_sequence: None,
+            run_ref: None,
         })
     }
 
@@ -979,6 +986,7 @@ impl StudioAgentHost {
         };
         receipt.message_accepted = sequence.is_some();
         receipt.message_sequence = sequence;
+        receipt.run_ref = sequence.map(|sequence| super::run_ref::native(&id, sequence));
         Ok(AgentSpawnResult {
             receipt,
             message_error,
@@ -1109,6 +1117,7 @@ impl AgentControlHost for StudioAgentHost {
                 target: target_agent,
                 message_id: message.id,
                 sequence: None,
+                run_ref: super::run_ref::acp(&resources.generation, run.instance, run.sequence),
             });
         }
         if owner.thread(&message.target).is_none() {
@@ -1189,6 +1198,7 @@ impl AgentControlHost for StudioAgentHost {
             target: target_agent,
             message_id: message.id,
             sequence: Some(sequence),
+            run_ref: super::run_ref::native(&message.target, sequence),
         })
     }
 

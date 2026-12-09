@@ -122,11 +122,12 @@ async fn native_inbox_report(
         "agentId": child.agent_id, "backend": "acp", "generation": resources.generation,
         "run": {"instance": completed.run.instance, "sequence": completed.run.sequence},
         "completionSequence": completed.completion_sequence,
+        "runRef": crate::studio::session_runtime::run_ref::acp(&resources.generation, completed.run.instance, completed.run.sequence),
         "result": response,
         "summary": completed.summary, "truncated": completed.truncated,
     }))?;
     let context_text = format!(
-        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{}\n\n{}",
+        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{} runRef={}\n\n{}",
         child.agent_id,
         completed.run.instance,
         completed.run.sequence,
@@ -140,6 +141,11 @@ async fn native_inbox_report(
         } else {
             ""
         },
+        crate::studio::session_runtime::run_ref::acp(
+            &resources.generation,
+            completed.run.instance,
+            completed.run.sequence
+        ),
         body
     );
     let expected = any_agent::thread::inbox::ThreadMessage {
@@ -1250,6 +1256,8 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
         .await
         .context("ACP root anywork_wait reads Native child's source report")?;
     assert_eq!(body["childId"], identity.thread_id.as_str());
+    let accepted = result.receipt.run_ref.as_deref().context("accepted run reference")?;
+    assert_eq!(body["runRefs"], serde_json::json!([accepted]));
     assert_eq!(body["turn"]["state"]["kind"], "failed");
     assert!(body["review"].is_null(), "ordinary child must not create structured review");
     let turn_id = body["turnId"].as_str().context("original terminal turn identity")?;

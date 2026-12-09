@@ -46,6 +46,7 @@ pub(super) struct SpawnIdentity {
     pub model: Route,
     pub message_accepted: bool,
     pub message_sequence: Option<u64>,
+    pub run_ref: Option<String>,
 }
 
 impl SpawnIdentity {
@@ -56,6 +57,7 @@ impl SpawnIdentity {
             model: self.model.clone(),
             message_accepted: self.message_accepted,
             message_sequence: self.message_sequence,
+            run_ref: self.run_ref.clone(),
         }
     }
 }
@@ -68,6 +70,7 @@ impl From<Spawn> for SpawnIdentity {
             model: spawn.model,
             message_accepted: spawn.message_accepted,
             message_sequence: spawn.message_sequence,
+            run_ref: spawn.run_ref,
         }
     }
 }

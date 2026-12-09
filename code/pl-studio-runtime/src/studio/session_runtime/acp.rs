@@ -382,6 +382,7 @@ impl SessionRuntime {
                     "agentId": child.agent_id, "backend": "acp", "generation": generation,
                     "run": {"instance": completed.run.instance, "sequence": completed.run.sequence},
                     "completionSequence": completed.completion_sequence,
+                    "runRef": super::run_ref::acp(&generation, completed.run.instance, completed.run.sequence),
                     "result": result, "summary": completed.summary, "truncated": completed.truncated,
                 }))?;
                 let context_text = acp_child_report_context(
@@ -530,7 +531,7 @@ fn acp_child_report_context(
         ""
     };
     format!(
-        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{}\n\n{}",
+        "[child_report] childId={} backend=acp runInstance={} runSequence={} generation={} completionSequence={} reportRef={} status={} contentState={}{} runRef={}\n\n{}",
         header.child_id,
         header.run_instance,
         header.run_sequence,
@@ -540,6 +541,7 @@ fn acp_child_report_context(
         header.status,
         content_state,
         truncated_suffix,
+        super::run_ref::acp(header.generation, header.run_instance, header.run_sequence),
         body
     )
 }
