@@ -1825,6 +1825,20 @@ impl HostTools for Handler {
                 },
                 |task_id| Some(serde_json::json!({"taskId": task_id, "status": "running"})),
             );
+            if request.tool_id == "anywork_wait"
+                && let Some(pairs) = evidence_result
+                    .and_then(|result| evidence::all_wait_settled(&arguments, result))
+            {
+                tracing::trace!(
+                    target: "pl_studio_runtime::acp_host_call_evidence",
+                    record_json = %serde_json::json!({
+                        "kind":"acp_wait_fact", "version":1, "fact":"allWaitSettled",
+                        "callerAgentId":guard.caller_agent_id(), "runtimeInstance":guard.runtime_instance(),
+                        "run":guard.run_identity(), "correlation":guard.correlation(), "settledTargets":pairs,
+                    }),
+                    "acp_wait_fact"
+                );
+            }
             tracing::trace!(
                 target: "pl_studio_runtime::acp_host_call_evidence",
                 record_json = %serde_json::json!({

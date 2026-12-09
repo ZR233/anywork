@@ -177,6 +177,27 @@ pub(super) fn arguments(tool: &str, input: &Value, continued: bool) -> Value {
     }
 }
 
+/// Project only settled product identities, never the client's raw target list.
+pub(super) fn all_wait_settled(arguments: &Value, result: &HostResult) -> Option<Value> {
+    if arguments["until"] != "all" || result.is_error {
+        return None;
+    }
+    let data = result.result.data()?;
+    if data["reason"] != "conditionMet" {
+        return None;
+    }
+    let pairs: Vec<_> = data["settledTargets"]
+        .as_array()?
+        .iter()
+        .filter_map(|target| {
+            let run = target["runRef"].as_str().filter(|s| !s.is_empty())?;
+            let report = target["reportRef"].as_str().filter(|s| !s.is_empty())?;
+            (target["status"] == "succeeded").then(|| json!({"runRef":run,"reportRef":report}))
+        })
+        .collect();
+    (!pairs.is_empty()).then(|| json!(pairs))
+}
+
 pub(super) fn data(tool: &str, _: &str, _: &Value, result: &HostResult, _: bool) -> Option<Value> {
     if result.is_error {
         return None;
@@ -234,4 +255,34 @@ fn task_id(value: &Value) -> Option<&str> {
     uuid::Uuid::parse_str(epoch).ok()?;
     uuid::Uuid::parse_str(call).ok()?;
     Some(id)
+}
+
+#[cfg(test)]
+mod wait_fact_tests {
+    use super::*;
+
+    #[test]
+    fn all_wait_fact_projects_only_completed_product_run_reports() {
+        let args = json!({"until":"all"});
+        let result = HostResult::json(
+            json!({
+                "reason":"conditionMet", "settledTargets":[
+                    {"runRef":"run-1","reportRef":"report-1","status":"succeeded","secret":"omit"},
+                    {"taskId":"task-1","status":"succeeded"},
+                    {"runRef":"run-2","reportRef":"report-2","status":"failed"}
+                ],
+                "events":[{"body":"secret"}]
+            }),
+            false,
+        );
+        assert_eq!(
+            all_wait_settled(&args, &result),
+            Some(json!([{"runRef":"run-1","reportRef":"report-1"}]))
+        );
+        assert_eq!(all_wait_settled(&json!({"until":"any"}), &result), None);
+        let idle = HostResult::json(json!({"reason":"idle", "settledTargets":[]}), false);
+        assert_eq!(all_wait_settled(&args, &idle), None);
+        let error = HostResult::json(json!({"reason":"conditionMet", "settledTargets":[]}), true);
+        assert_eq!(all_wait_settled(&args, &error), None);
+    }
 }

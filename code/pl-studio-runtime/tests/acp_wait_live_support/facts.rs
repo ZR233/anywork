@@ -30,34 +30,42 @@ pub fn accepted(
     (refs.len() == expected).then_some(refs)
 }
 
-pub fn all_wait_completed(records: &[Value], caller: &str, count: usize) -> bool {
-    records.iter().any(|r| {
-        r["kind"] == "acp_host_call_result"
-            && r["callerAgentId"] == caller
-            && r["toolId"] == "anywork_wait"
-            && r["arguments"]["until"] == "all"
-            && r["arguments"]["runTargetCount"].as_u64() == Some(count as u64)
-            && r["data"]["reason"] == "conditionMet"
-            && r["data"]["settledTargetCount"].as_u64() == Some(count as u64)
-    })
-}
-
-/// Aggregate target counts do not prove which runs a live model selected.
-pub fn all_wait_exact(records: &[Value], caller: &str, refs: &BTreeSet<String>) -> bool {
-    records.iter().any(|r| {
-        let Some(values) = r["arguments"]["runRefs"].as_array() else {
-            return false;
-        };
-        let actual: Option<BTreeSet<_>> = values
-            .iter()
-            .map(|v| v.as_str().map(str::to_owned))
-            .collect();
-        r["callerAgentId"] == caller
-            && r["toolId"] == "anywork_wait"
-            && r["arguments"]["until"] == "all"
-            && r["data"]["reason"] == "conditionMet"
-            && actual.as_ref() == Some(refs)
-    })
+/// Match the product's actual all result against independently published reports.
+pub fn all_wait_exact(
+    records: &[Value],
+    caller: &str,
+    instance: u64,
+    run: &Value,
+    refs: &BTreeSet<String>,
+) -> bool {
+    let Some(published) = report_pairs(records, refs) else {
+        return false;
+    };
+    facts(records)
+        .filter(|r| {
+            r["fact"] == "allWaitSettled"
+                && r["callerAgentId"] == caller
+                && r["runtimeInstance"].as_u64() == Some(instance)
+                && &r["run"] == run
+                && r["correlation"].as_str().is_some_and(|v| !v.is_empty())
+        })
+        .any(|r| {
+            let Some(targets) = r["settledTargets"].as_array() else {
+                return false;
+            };
+            let mut pairs = BTreeMap::new();
+            for target in targets {
+                let (Some(run), Some(report)) =
+                    (target["runRef"].as_str(), target["reportRef"].as_str())
+                else {
+                    return false;
+                };
+                if pairs.insert(run.to_owned(), report.to_owned()).is_some() {
+                    return false;
+                }
+            }
+            pairs == published
+        })
 }
 
 /// A park is tied to the SDK origin and precisely the accepted target set.
@@ -121,6 +129,10 @@ pub fn admitted(
 
 /// Each accepted run must be attached to a distinct, successful frozen report.
 pub fn reports(records: &[Value], refs: &BTreeSet<String>) -> bool {
+    report_pairs(records, refs).is_some()
+}
+
+fn report_pairs(records: &[Value], refs: &BTreeSet<String>) -> Option<BTreeMap<String, String>> {
     let mut found = BTreeMap::new();
     for record in facts(records).filter(|r| r["fact"] == "childReportPublished") {
         let Some(report) = record["reportRef"].as_str().filter(|s| !s.is_empty()) else {
@@ -139,12 +151,13 @@ pub fn reports(records: &[Value], refs: &BTreeSet<String>) -> bool {
         {
             if let Some(previous) = found.insert(run.to_owned(), report.to_owned()) {
                 if previous != report {
-                    return false;
+                    return None;
                 }
             }
         }
     }
-    found.len() == refs.len() && found.values().collect::<BTreeSet<_>>().len() == refs.len()
+    (found.len() == refs.len() && found.values().collect::<BTreeSet<_>>().len() == refs.len())
+        .then_some(found)
 }
 
 #[cfg(test)]
@@ -172,7 +185,12 @@ mod tests {
         replay.push(json!({"kind":"acp_wait_fact","version":1,"fact":"childReportPublished","runRefs":["r1"],"reportRef":"other","status":"succeeded"}));
         assert!(!reports(&replay, &refs));
         assert!(accepted(&records, "root", 6, 1).is_none());
-        assert!(!all_wait_exact(&records, "root", &refs));
+        assert!(!all_wait_exact(&records, "root", 5, &origin, &refs));
+        let mut settled = records.clone();
+        settled.push(json!({"kind":"acp_wait_fact","version":1,"fact":"allWaitSettled","callerAgentId":"root","runtimeInstance":5,"run":origin,"correlation":"c1","settledTargets":[{"runRef":"r1","reportRef":"report1"}]}));
+        assert!(all_wait_exact(&settled, "root", 5, &origin, &refs));
+        settled.last_mut().unwrap()["settledTargets"][0]["reportRef"] = json!("wrong");
+        assert!(!all_wait_exact(&settled, "root", 5, &origin, &refs));
         assert!(!reports(&records[..4], &refs));
         assert!(!phase(
             &records,
