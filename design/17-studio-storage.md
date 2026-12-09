@@ -893,6 +893,8 @@ Schema 保持 27。维护修订 4 将受支持的 `anywork.event/1` 转换为 `a
 
 ## 17.26 资源单一事实源与 UUID 引用迁移
 
+`pl-studio-storage` 持有 `FileResourceStore`、分块资源窗口、持久化外置和命令输出归档；Runtime 及其调用方直接依赖该资源所有者。存储校验资源身份、文件和声明长度；可读范围仍由发起查询的会话或 History 所有者核准，协议层不持有具体存储实现。
+
 `history_events` 是唯一事件表，会话 `FileResourceStore`（`sessions/<thread-key>/resources/<uuid>`）是外置正文、工具输出与附件的唯一物理存储。跨层唯一资源值为 `pl_model_types::context::ResourceReference`，序列化形状为 `{ resourceId, bytes, mediaType }`。资源身份与上下文元数据分离：同一 `resourceId` 与 `bytes` 表示同一材料，允许不同展示媒体类型；长度矛盾必须拒绝，不用全字段相等代替材料一致性。
 
 ### 17.26.1 当前资源存储与读取

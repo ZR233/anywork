@@ -9,6 +9,8 @@ pl-studio-bridge / pl-studio-cli → pl-studio-runtime
 pl-studio-runtime → pl-studio-protocol / pl-acp-install / pl-studio-config / pl-studio-connectors / pl-studio-migration
 pl-studio-migration → pl-studio-config / pl-studio-connectors / pl-studio-protocol / pl-model / pl-tool
 pl-studio-config → pl-studio-protocol / pl-model
+pl-studio-runtime / pl-studio-bridge / pl-studio-cli / pl-studio-acceptance → pl-studio-storage
+pl-studio-storage → any-agent / pl-tool / pl-remote-helper
 pl-studio-cli → pl-studio-run-export → pl-studio-protocol
 pl-studio-run-export → any-agent / pl-model / pl-studio-update / pl-tool
 pl-studio-connectors → pl-studio-protocol / any-agent / pl-model
