@@ -515,13 +515,16 @@ final class _Phases {
                   item.fields.name == 'anywork_run_code',
             )
             .toList();
-        expect(programs, hasLength(spec.id == 'A' ? 2 : 1));
+        expect(programs, hasLength(spec.id == 'C' ? 1 : 2));
         expect(programs.map((item) => item.fields.status), switch (spec.id) {
           'A' => [
             AcpToolCallStatusView.completed,
             AcpToolCallStatusView.failed,
           ],
-          'B' => [AcpToolCallStatusView.completed],
+          'B' => [
+            AcpToolCallStatusView.completed,
+            AcpToolCallStatusView.completed,
+          ],
           _ => [AcpToolCallStatusView.inProgress],
         });
         result['hostPrograms'] = [

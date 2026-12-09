@@ -6,11 +6,16 @@ Issue #837 §5 要求的 opt-in 验收入口。独立 integration target，不�
 
 ## 运行
 
+外部 ACP 对端通过 stdio 调用宿主时，需要让 Studio 找到与本次源码一致的 `pl-studio-mcp`。
+以下命令假设使用默认 Cargo 构建目录；如设置了 `CARGO_TARGET_DIR`，请替换 `PATH` 中的路径。
+
 ```sh
+cargo build --locked -p pl-studio-mcp
+PATH="$PWD/target/debug:$PATH" \
 ANYWORK_ACP_LIVE_TEST=1 \
 ANYWORK_ACP_LIVE_HOME=/path/to/isolated-home \
 ANYWORK_ACP_LIVE_ACCOUNT_ID=<configured-account-id> \
-cargo test -p pl-studio-runtime --test acp_wait_live -- --ignored --nocapture
+cargo test --locked -p pl-studio-runtime --test acp_wait_live -- --ignored --nocapture
 ```
 
 没有账号、没有 opt-in 或客户端未安装时，测试写出一份 `skipped` 报告并说明原因，

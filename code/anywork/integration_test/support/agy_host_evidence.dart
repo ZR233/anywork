@@ -64,7 +64,7 @@ final class AgyHostRecord {
         data.length != keys.length ||
         !data.keys.every(keys.contains) ||
         data['kind'] != 'acp_host_call_result' ||
-        !const {2, 3}.contains(data['version']) ||
+        !const {2, 4}.contains(data['version']) ||
         data['version'] is! int ||
         data['pid'] is! int ||
         data['pid'] != expectedPid ||
@@ -94,7 +94,7 @@ final class AgyHostRecord {
     final arguments = data['arguments'] as Map<String, dynamic>;
     final payload = data['data'];
     final version = data['version'] as int;
-    if (version == 3) {
+    if (version == 4) {
       if (!_validProgramEvidence(
         tool,
         arguments,
@@ -157,37 +157,71 @@ bool _validProgramEvidence(
   dynamic data,
   bool isError,
 ) {
-  final validArgs = switch (tool) {
-    'anywork_run_code' =>
-      _exactFields(args, {'sourceBytes', 'hasClientRequestId'}) &&
-          (args['sourceBytes'] == null || agyIsUnsigned(args['sourceBytes'])) &&
-          args['hasClientRequestId'] is bool,
-    'anywork_wait' =>
-      _exactFields(args, {'timeoutMs', 'hasCursor'}) &&
-          (args['timeoutMs'] == null || agyIsUnsigned(args['timeoutMs'])) &&
-          args['hasCursor'] is bool,
-    'anywork_task' =>
-      _exactFields(args, {'operation'}) &&
-          const {
-            null,
-            'list',
-            'get',
-            'read',
-            'cancel',
-          }.contains(args['operation']),
-    _ => args.isEmpty,
-  };
+  bool optionalUnsigned(dynamic value) => value == null || agyIsUnsigned(value);
+  final validArgs =
+      args.isEmpty ||
+      switch (tool) {
+        'anywork_run_code' =>
+          _exactFields(args, {
+                'sourceBytes',
+                'hasClientRequestId',
+                'mode',
+                'hasCursor',
+              }) &&
+              optionalUnsigned(args['sourceBytes']) &&
+              args['hasClientRequestId'] is bool &&
+              const {null, 'auto', 'detach'}.contains(args['mode']) &&
+              args['hasCursor'] is bool,
+        'anywork_wait' =>
+          _exactFields(args, {
+                'timeoutMs',
+                'mode',
+                'until',
+                'taskTargetCount',
+                'runTargetCount',
+                'hasCursor',
+              }) &&
+              optionalUnsigned(args['timeoutMs']) &&
+              optionalUnsigned(args['taskTargetCount']) &&
+              optionalUnsigned(args['runTargetCount']) &&
+              const {null, 'observe', 'park'}.contains(args['mode']) &&
+              const {null, 'any', 'all'}.contains(args['until']) &&
+              args['hasCursor'] is bool,
+        'anywork_task' =>
+          _exactFields(args, {'operation'}) &&
+              const {
+                null,
+                'list',
+                'get',
+                'read',
+                'cancel',
+              }.contains(args['operation']),
+        _ => args.isEmpty,
+      };
   if (!validArgs || (isError && data != null)) return false;
   if (data == null) return true;
   return switch (tool) {
-    'anywork_run_code' =>
-      _exactFields(data, {'id', 'status'}) &&
-          _isProgramId(data['id']) &&
-          _taskStatuses.contains(data['status']),
-    'anywork_wait' =>
-      _exactFields(data, {'timedOut', 'eventCount', 'programEvents'}) &&
-          data['timedOut'] is bool &&
+    'anywork_run_code' || 'anywork_wait' =>
+      _exactFields(data, {
+            'id',
+            'status',
+            'reason',
+            'eventCount',
+            'settledTargetCount',
+            'programEvents',
+          }) &&
+          (data['id'] == null || _isProgramId(data['id'])) &&
+          (data['status'] == null || _taskStatuses.contains(data['status'])) &&
+          const {
+            'conditionMet',
+            'actionableEvent',
+            'detached',
+            'observationDeadline',
+            'idle',
+            'parked',
+          }.contains(data['reason']) &&
           agyIsUnsigned(data['eventCount']) &&
+          agyIsUnsigned(data['settledTargetCount']) &&
           data['programEvents'] is List &&
           (data['programEvents'] as List).every(
             (event) =>
@@ -628,7 +662,7 @@ final class AgyHostEvidenceLog {
   List<AgyHostRecord> programCalls(String caller) => _records
       .where(
         (record) =>
-            record.version == 3 && record.caller == caller && !record.isError,
+            record.version == 4 && record.caller == caller && !record.isError,
       )
       .toList();
   Future<List<AgyHostRecord>> observePrograms(
