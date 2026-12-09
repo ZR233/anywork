@@ -15,6 +15,17 @@ pub struct WorktreeHandle {
     pub base_commit: String,
 }
 
+/// Failure phase of an exact child retirement, independent of the diagnostic text.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ChildRetirementError {
+    #[error(transparent)]
+    BeforeRemoval(WorktreeError),
+    #[error(transparent)]
+    Remove(WorktreeError),
+    #[error(transparent)]
+    Verify(WorktreeError),
+}
+
 /// Durable caller authorization for one exact, stopped child workspace identity.
 /// The product owner must separately prove lease ownership, no active borrowers and writer ACK.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,7 +346,7 @@ impl WorktreeManager {
         Ok((head, registered.is_some()))
     }
 
-    pub(crate) async fn validate_child_delivery(
+    async fn validate_child_delivery(
         &self,
         request: &WorktreeRetirementRequest,
     ) -> Result<(), WorktreeError> {
@@ -364,7 +375,7 @@ impl WorktreeManager {
         Ok(())
     }
 
-    pub async fn retire_child(
+    pub(crate) async fn validate_child_retirement(
         &self,
         handle: &WorktreeHandle,
         request: &WorktreeRetirementRequest,
@@ -386,7 +397,6 @@ impl WorktreeManager {
                 "retirement requires one stopped child and a distinct delivery target".into(),
             ));
         }
-        self.validate_child_delivery(request).await?;
         let (site, _) = self.child_cleanup_site(handle).await?;
         let site = site.ok_or_else(|| {
             WorktreeError::IdentityMismatch(
@@ -403,11 +413,38 @@ impl WorktreeManager {
                 "child has uncommitted or untracked changes; explicit force is required".into(),
             ));
         }
+        self.validate_child_delivery(request).await
+    }
+
+    pub async fn retire_child(
+        &self,
+        handle: &WorktreeHandle,
+        request: &WorktreeRetirementRequest,
+    ) -> Result<(), WorktreeError> {
+        self.retire_child_classified(handle, request)
+            .await
+            .map_err(|error| match error {
+                ChildRetirementError::BeforeRemoval(error)
+                | ChildRetirementError::Remove(error)
+                | ChildRetirementError::Verify(error) => error,
+            })
+    }
+
+    pub(crate) async fn retire_child_classified(
+        &self,
+        handle: &WorktreeHandle,
+        request: &WorktreeRetirementRequest,
+    ) -> Result<(), ChildRetirementError> {
+        self.validate_child_retirement(handle, request)
+            .await
+            .map_err(ChildRetirementError::BeforeRemoval)?;
         self.backend
             .remove(&self.repo_root, &handle.path, request.force)
-            .await?;
+            .await
+            .map_err(ChildRetirementError::Remove)?;
         self.verify_child_retired(handle, &request.expected_common_dir)
             .await
+            .map_err(ChildRetirementError::Verify)
     }
 
     pub(crate) async fn verify_child_retired(

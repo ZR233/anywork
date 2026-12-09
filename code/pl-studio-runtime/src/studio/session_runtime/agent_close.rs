@@ -3,7 +3,7 @@ use super::{
     CloseStorage, EntryPurpose, SessionRuntime, ThreadAssemblyError,
     agent_evaluation::EvaluationAdmission, owner::StudioSessionOwner,
 };
-use crate::studio::agent_close::state_error;
+use crate::studio::{agent_close::state_error, thread_factory::PreparedChildClose};
 use any_agent::{
     Agent,
     thread::{AgentHost, ThreadLifecycle, current::ThreadCurrent},
@@ -11,7 +11,32 @@ use any_agent::{
 use anyhow::{Context, Result, ensure};
 use pl_tool::collaboration::control::{AgentCloseOutcome, AgentCloseResult, AgentWorktreeCleanup};
 use pl_tool::collaboration::thread::{AgentCloseOptions, CloseEvaluation, WorkspaceRelease};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+pub(super) enum CloseMember {
+    Native(Box<crate::Thread>),
+    Acp(String),
+}
+
+impl CloseMember {
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Self::Native(record) => &record.id,
+            Self::Acp(id) => id,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("child {id} cannot close: {source:#}")]
+struct CloseAdmissionError {
+    id: String,
+    #[source]
+    source: anyhow::Error,
+}
 
 impl StudioSessionOwner {
     pub(crate) async fn close_child_tree(
@@ -45,89 +70,78 @@ impl StudioSessionOwner {
             }
             CloseEvaluation::Skip => None,
         };
-        if self
-            .events
-            .agent_execution_identity(&target)
-            .is_some_and(|(_, binding, _)| matches!(binding, crate::AgentBinding::Acp(_)))
-        {
-            ensure!(
-                evaluation.is_none(),
-                "ACP children do not have a frozen Native model for evaluation; set skipEvaluation to close"
-            );
-            let operation = owner.agent_operation(&target).await;
-            let _seal = owner.seal_agent_operation(&target);
-            let mut result = self
-                .factory
-                .begin_acp_child_close(&target, options.force)
-                .await?;
-            // The original ACP result-delivery join may need the Native parent's inbox gate.
-            drop(root_operation);
-            let close = owner.close_with_permit(&target, operation).await;
-            owner.release_all_child_wake_leases(&target);
-            let error = match close {
-                Ok(()) => match self.factory.finish_acp_child_close(&target).await {
-                    Ok((fact, failure)) => {
-                        result = fact;
-                        failure
-                    }
-                    Err(failure) => {
-                        self.factory
-                            .record_child_close_error(&target, &failure)
-                            .await?;
-                        Some(state_error(&failure))
-                    }
-                },
-                Err(failure) => {
-                    let failure = anyhow::Error::new(failure);
-                    self.factory
-                        .record_child_close_error(&target, &failure)
-                        .await?;
-                    Some(state_error(&failure))
-                }
-            };
-            result.agent_id = target_identity.agent_id.to_string();
-            return Ok(AgentCloseOutcome {
-                target: target_identity.agent_id.to_string(),
-                agents: vec![result],
-                evaluation: None,
-                error,
-            });
-        }
-        let target_record = self.record(&target).await?;
-        let mut records = BTreeMap::new();
-        for (member, _) in self.factory.directory_rows_for_root(&caller).await? {
-            // Select by public directory identity before reading a Native record. An ACP
-            // root or sibling has no Native projection and is outside this close scope.
-            if !matches!(member.backend, crate::AgentBackend::Native { .. }) {
-                continue;
-            }
-            let path = self.authorize(&caller, &member.thread_id).await?;
-            if path.contains(&target_identity.agent_id) {
-                records.insert(
-                    member.thread_id.clone(),
-                    self.record(&member.thread_id).await?,
-                );
-            }
-        }
-        records.insert(target.clone(), target_record);
-        let mut targets = Vec::new();
-        for record in records.values() {
-            let path = self.authorize(&caller, &record.id).await?;
-            if path.contains(&target_identity.agent_id) {
-                targets.push((path.len(), record.id.clone()));
-            }
-        }
-        targets.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-        let member_ids = targets
-            .iter()
-            .map(|(_, id)| Ok((id.clone(), self.identity(id)?.agent_id)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        // Generic resource release is always Preserve. Only the close domain below may remove Git.
-        let _seals = owner
-            .seal_agent_close(&targets, WorkspaceRelease::Preserve)
+        let targets = self
+            .child_close_scope(&caller, &target_identity.agent_id)
             .await?;
-        // The admission seal blocks new work while the evaluator checks the latest Turn.
-        // Evaluation failure releases the seal before there is any durable close intent.
+        let target_backend = targets
+            .iter()
+            .find(|(_, id, _)| id == &target)
+            .map(|(_, _, backend)| backend)
+            .context("target is missing from its collaboration tree")?;
+        ensure!(
+            *target_backend != crate::AgentBackendKind::Acp || evaluation.is_none(),
+            "ACP children do not have a frozen Native model for evaluation; set skipEvaluation to close"
+        );
+        let scope = targets
+            .iter()
+            .map(|(depth, id, _)| (*depth, id.clone()))
+            .collect::<Vec<_>>();
+        let _seals = owner
+            .seal_agent_close(&scope, WorkspaceRelease::Preserve)
+            .await?;
+        // A descendant could have published while the root was collecting/draining the scope.
+        ensure!(
+            targets
+                == self
+                    .child_close_scope(&caller, &target_identity.agent_id)
+                    .await?,
+            "child close scope changed during admission; retry"
+        );
+        let backends = targets
+            .iter()
+            .map(|(_, id, backend)| (id.clone(), *backend))
+            .collect::<BTreeMap<_, _>>();
+        let closing = backends.keys().cloned().collect::<BTreeSet<_>>();
+        let mut prepared = Vec::with_capacity(targets.len());
+        let mut acp_publications = BTreeMap::new();
+        for (_, id, backend) in targets {
+            let (member, mut candidate) = self.prepare_close_member(&owner, id, backend).await?;
+            // Force changes only the content check. Admission still fences execution,
+            // borrowers and ACP publications before any permanent close effects.
+            if candidate.has_new_worktree() {
+                candidate
+                    .admit(&self.factory, &closing, options.force, |id| {
+                        let backend = *backends
+                            .get(id)
+                            .context("worktree borrower is outside the close scope")?;
+                        let resources = if backend == crate::AgentBackendKind::Acp {
+                            owner.resident_acp(id)?
+                        } else {
+                            None
+                        };
+                        // Composer can drop the member permit while a replacement is pending.
+                        if let Some(resources) = &resources
+                            && !acp_publications.contains_key(id)
+                        {
+                            let publication =
+                                resources.try_hold_prompt_publication().with_context(|| {
+                                    format!("wait for pending ACP input publication for {id}")
+                                })?;
+                            acp_publications.insert(id.to_owned(), publication);
+                        }
+                        Self::ensure_close_worktree_idle(&owner, id, backend, resources.as_deref())
+                            .with_context(|| {
+                                format!("workspace execution owner {id} is not settled")
+                            })
+                    })
+                    .await
+                    .map_err(|source| CloseAdmissionError {
+                        id: member.id().into(),
+                        source,
+                    })?;
+            }
+            prepared.push((member, candidate));
+        }
         let evaluation = match evaluation {
             Some(request) => {
                 let receipt = if self.store.agent_close(&target).await?.is_some() {
@@ -143,48 +157,19 @@ impl StudioSessionOwner {
             None => None,
         };
         let mut failures = Vec::new();
-        let mut facts = targets
-            .iter()
-            .map(|(_, id)| {
-                (
-                    id.clone(),
-                    AgentCloseResult {
-                        agent_id: id.clone(),
-                        execution_closed: false,
-                        worktree_cleanup: AgentWorktreeCleanup::Pending,
-                    },
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        for (_, id) in &targets {
-            let record = records.get(id).context("close scope lost its record")?;
-            owner.release_all_child_wake_leases(id);
-            let result = async {
-                let state = if self.store.agent_close(id).await?.is_some() {
-                    None
-                } else {
-                    match owner.observed_thread(id) {
-                        Some(thread) => Some(thread.snapshot()),
-                        None => Some(
-                            crate::studio::thread_factory::recovery::load_current_for_recovery(
-                                &self.store,
-                                record,
-                            )
-                            .await?
-                            .context("saved child has no canonical current")?
-                            .state
-                            .to_paused_snapshot(),
-                        ),
-                    }
-                };
-                self.factory
-                    .begin_child_close(record, state.as_ref(), options.force)
-                    .await
-            }
-            .await;
-            match result {
+        let mut facts = BTreeMap::new();
+        let mut ordered = Vec::with_capacity(prepared.len());
+        for (member, candidate) in prepared {
+            let id = member.id();
+            let mut fact = AgentCloseResult {
+                agent_id: self.identity(id)?.agent_id.to_string(),
+                execution_closed: false,
+                worktree_cleanup: AgentWorktreeCleanup::Pending,
+            };
+            match candidate.persist(&self.factory, options.force).await {
                 Ok(record) => {
-                    facts.insert(id.clone(), record.result());
+                    fact.execution_closed = record.execution_closed;
+                    fact.worktree_cleanup = record.worktree_cleanup;
                 }
                 Err(error) => {
                     if let Err(save) = self.factory.record_child_close_error(id, &error).await {
@@ -193,14 +178,14 @@ impl StudioSessionOwner {
                     failures.push(format!("{id}: {error:#}"));
                 }
             }
+            facts.insert(id.to_owned(), fact);
+            ordered.push(member);
         }
+        // ACP result delivery may need the Native parent's inbox gate. Admission remains sealed.
         drop(root_operation);
-        let ordered = targets
-            .iter()
-            .map(|(_, id)| records.get(id).cloned().context("close record is missing"))
-            .collect::<Result<Vec<_>>>()?;
+        drop(acp_publications);
         failures.extend(self.join_closed_children(&owner, &ordered).await);
-        for (_, id) in &targets {
+        for (_, id) in &scope {
             match self.store.agent_close(id).await {
                 Ok(Some(record)) => {
                     if let Some(fact) = facts.get_mut(id) {
@@ -226,14 +211,9 @@ impl StudioSessionOwner {
         }
         Ok(AgentCloseOutcome {
             target: target_identity.agent_id.to_string(),
-            agents: targets
+            agents: scope
                 .iter()
-                .filter_map(|(_, id)| {
-                    facts.remove(id).map(|mut fact| {
-                        fact.agent_id = member_ids[id].to_string();
-                        fact
-                    })
-                })
+                .filter_map(|(_, id)| facts.remove(id))
                 .collect(),
             evaluation,
             error: (!failures.is_empty())
@@ -241,62 +221,173 @@ impl StudioSessionOwner {
         })
     }
 
-    /// Shared Native close progress for explicit and recovered intents. Every resident owner is
+    async fn child_close_scope(
+        &self,
+        caller: &str,
+        target: &crate::AgentId,
+    ) -> Result<Vec<(usize, String, crate::AgentBackendKind)>> {
+        let mut scope = Vec::new();
+        for (member, _) in self.factory.directory_rows_for_root(caller).await? {
+            if member.thread_id != caller {
+                let path = self.authorize(caller, &member.thread_id).await?;
+                if path.contains(target) {
+                    let backend = match member.backend {
+                        crate::AgentBackend::Native { .. } => crate::AgentBackendKind::Native,
+                        crate::AgentBackend::Acp { .. } => crate::AgentBackendKind::Acp,
+                    };
+                    scope.push((path.len(), member.thread_id, backend));
+                }
+            }
+        }
+        scope.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+        Ok(scope)
+    }
+
+    async fn prepare_close_member(
+        &self,
+        owner: &SessionRuntime,
+        id: String,
+        backend: crate::AgentBackendKind,
+    ) -> Result<(CloseMember, PreparedChildClose)> {
+        match backend {
+            crate::AgentBackendKind::Native => {
+                let record = self.record(&id).await?;
+                let snapshot = if self.store.agent_close(&id).await?.is_some() {
+                    None
+                } else if let Some(thread) = owner.observed_thread(&id) {
+                    Some(thread.snapshot())
+                } else {
+                    let current =
+                        crate::studio::thread_factory::recovery::load_current_for_recovery(
+                            &self.store,
+                            &record,
+                        )
+                        .await?
+                        .context("saved child has no canonical current")?;
+                    Some(current.state.to_paused_snapshot())
+                };
+                let candidate = self
+                    .factory
+                    .prepare_native_child_close(&record, snapshot.as_ref())
+                    .await?;
+                Ok((CloseMember::Native(Box::new(record)), candidate))
+            }
+            crate::AgentBackendKind::Acp => {
+                let candidate = self.factory.prepare_acp_child_close(&id).await?;
+                Ok((CloseMember::Acp(id), candidate))
+            }
+        }
+    }
+
+    fn ensure_close_worktree_idle(
+        owner: &SessionRuntime,
+        id: &str,
+        backend: crate::AgentBackendKind,
+        resources: Option<&crate::studio::runtime::acp_business::AcpResources>,
+    ) -> Result<()> {
+        let state = owner.0.state();
+        ensure!(
+            !state.activation.creating.contains_key(id)
+                && !state.activation.failed_preparations.contains_key(id)
+                && !state.activation.preparing_children.contains_key(id)
+                && !state.activation.unpublished_children.contains_key(id),
+            "child worktree preparation is still settling; wait before closing"
+        );
+        drop(state);
+        match backend {
+            crate::AgentBackendKind::Native => {
+                if let Some(thread) = owner.observed_thread(id) {
+                    let snapshot = thread.snapshot();
+                    super::agent_evaluation::validate_idle(&snapshot).context(
+                        "wait for or interrupt child execution before closing its worktree",
+                    )?;
+                    ensure!(
+                        snapshot.tool_cleanup.pending == 0
+                            && snapshot.tool_cleanup.failures.is_empty()
+                            && !snapshot.execution_followup_pending,
+                        "child worktree execution is still settling; wait before closing"
+                    );
+                }
+            }
+            crate::AgentBackendKind::Acp => {
+                if let Some(resources) = resources {
+                    resources.ensure_worktree_close_idle()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Shared close progress for explicit and recovered intents. Every resident owner is
     /// interrupted first, each saved child's owners are then joined through `close_saved_child`,
     /// and only a child whose durable intent is execution-closed proceeds to owned-worktree
     /// removal. Returns per-child diagnostics; the caller owns admission, sealing and outcome.
-    pub(crate) async fn join_closed_children(
+    pub(super) async fn join_closed_children(
         &self,
         owner: &SessionRuntime,
-        targets: &[crate::Thread],
+        targets: &[CloseMember],
     ) -> Vec<String> {
         let mut failures = Vec::new();
-        for record in targets {
-            if let Some(thread) = owner.observed_thread(&record.id) {
-                thread.interrupt();
+        let mut closing = Vec::with_capacity(targets.len());
+        for member in targets {
+            let id = member.id();
+            match self.store.agent_close(id).await {
+                Ok(Some(_)) => {
+                    if let CloseMember::Native(_) = member
+                        && let Some(thread) = owner.observed_thread(id)
+                    {
+                        thread.interrupt();
+                    }
+                    closing.push(member);
+                }
+                Ok(None) => {}
+                Err(error) => failures.push(format!("{id}: close intent read failed: {error:#}")),
             }
         }
-        for record in targets {
-            match self.store.agent_close(&record.id).await {
-                Ok(Some(_)) => {}
-                Ok(None) => continue,
-                Err(error) => {
-                    failures.push(format!(
-                        "{}: close intent read failed: {error:#}",
-                        record.id
-                    ));
-                    continue;
+        for member in closing {
+            let id = member.id();
+            let result = match member {
+                CloseMember::Native(record) => self.close_saved_child(owner, record).await,
+                CloseMember::Acp(id) => {
+                    let operation = owner.agent_operation(id).await;
+                    let result = owner
+                        .close_with_permit(id, operation)
+                        .await
+                        .map_err(anyhow::Error::new);
+                    owner.release_all_child_wake_leases(id);
+                    match result {
+                        Ok(()) => self.factory.finish_acp_child_execution(id).await,
+                        Err(error) => Err(error),
+                    }
                 }
-            }
-            if let Err(error) = self.close_saved_child(owner, record).await {
-                if let Err(save) = self
-                    .factory
-                    .record_child_close_error(&record.id, &error)
-                    .await
-                {
-                    failures.push(format!("{}: close error save failed: {save:#}", record.id));
+            };
+            if let Err(error) = result {
+                if let Err(save) = self.factory.record_child_close_error(id, &error).await {
+                    failures.push(format!("{id}: close error save failed: {save:#}"));
                 }
-                failures.push(format!("{}: {error:#}", record.id));
+                failures.push(format!("{id}: {error:#}"));
             }
         }
         // All selected real borrowers are joined before any selected worktree may be removed.
-        for record in targets {
-            match self.store.agent_close(&record.id).await {
+        for member in targets {
+            let id = member.id();
+            match self.store.agent_close(id).await {
                 Ok(Some(intent)) if intent.execution_closed => {}
                 Ok(_) => continue,
                 Err(error) => {
-                    failures.push(format!(
-                        "{}: close intent read failed: {error:#}",
-                        record.id
-                    ));
+                    failures.push(format!("{id}: close intent read failed: {error:#}"));
                     continue;
                 }
             }
-            match self.factory.finish_child_worktree_cleanup(record).await {
-                Ok((_, Some(error))) => {
-                    failures.push(format!("{}: {}", record.id, error.message));
+            let result = match member {
+                CloseMember::Native(record) => {
+                    self.factory.finish_child_worktree_cleanup(record).await
                 }
-                Err(error) => failures.push(format!("{}: {error:#}", record.id)),
+                CloseMember::Acp(id) => self.factory.finish_acp_child_close(id).await,
+            };
+            match result {
+                Ok((_, Some(error))) => failures.push(format!("{id}: {}", error.message)),
+                Err(error) => failures.push(format!("{id}: {error:#}")),
                 Ok((_, None)) => {}
             }
         }

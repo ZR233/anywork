@@ -190,6 +190,26 @@ impl TurnHostStates {
     }
 }
 
+/// Keep queued SDK commands from starting after a cancellable caller drops its
+/// actual operation permit. A command already admitted remains owned by its run.
+pub(crate) struct AcpUnsentPrompt(pl_acp::session::UserPromptAdmission);
+
+impl AcpUnsentPrompt {
+    pub(crate) fn new() -> Self {
+        Self(pl_acp::session::UserPromptAdmission::new(Default::default()))
+    }
+
+    pub(crate) fn token(&self) -> pl_acp::session::UserPromptAdmission {
+        self.0.clone()
+    }
+}
+
+impl Drop for AcpUnsentPrompt {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// The actual ACP branch, allocated and registered before launch starts.
 /// No protocol updates or transcript are copied into this owner.
 pub(crate) struct AcpResources {
@@ -238,8 +258,8 @@ pub(crate) struct AcpResources {
     report_delivery: OnceLock<AcpReportDelivery>,
     delivered_sequence: Arc<AtomicU64>,
     delivery_error: Arc<std::sync::Mutex<Option<String>>>,
-    /// Serializes Composer publication transactions, not SDK run admission.
-    pub(super) composer_publication: Mutex<()>,
+    /// Publication may outlive the member operation permit (e.g. a queued replacement).
+    prompt_publication: Arc<Mutex<()>>,
     pub(super) composer_receipts:
         std::sync::Mutex<std::collections::VecDeque<(String, crate::AcpComposerReceipt)>>,
     /// The one ephemeral continuation owner for this physical ACP instance.
@@ -326,7 +346,7 @@ impl AcpResources {
             report_delivery: OnceLock::new(),
             delivered_sequence: Arc::new(AtomicU64::new(0)),
             delivery_error: Arc::new(std::sync::Mutex::new(None)),
-            composer_publication: Mutex::new(()),
+            prompt_publication: Arc::default(),
             composer_receipts: Default::default(),
             continuation: Default::default(),
             prompt_admission: Mutex::new(()),
@@ -339,6 +359,40 @@ impl AcpResources {
             #[cfg(test)]
             composer_submit_pause: Default::default(),
         })
+    }
+
+    pub(crate) fn try_hold_prompt_publication(
+        &self,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, pl_acp::session::Error> {
+        self.prompt_publication
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| pl_acp::session::Error::Busy)
+    }
+
+    /// Read the existing SDK owner, not the resident lifetime lease. The caller has
+    /// sealed member operations and holds prompt publication, including replacements.
+    pub(crate) fn ensure_worktree_close_idle(&self) -> Result<()> {
+        if self.initial_configuration.load(Ordering::Acquire) {
+            anyhow::bail!("ACP child configuration is still settling; wait before closing");
+        }
+        let (snapshot, ()) = self.session()?.snapshot_with(|_| ());
+        anyhow::ensure!(
+            snapshot.active_run.is_none()
+                && snapshot.stopping_run.is_none()
+                && !snapshot.config_pending,
+            "wait for or interrupt ACP child execution before closing its worktree"
+        );
+        if let Some(program) = self.program_owner.get() {
+            let state = program.snapshot();
+            anyhow::ensure!(
+                state.tasks.values().all(|task| task.status.is_terminal())
+                    && state.tool_cleanup.pending == 0
+                    && state.tool_cleanup.failures.is_empty(),
+                "ACP child workspace tools are still settling; wait before closing"
+            );
+        }
+        Ok(())
     }
 
     pub(crate) fn session(&self) -> Result<&Session> {

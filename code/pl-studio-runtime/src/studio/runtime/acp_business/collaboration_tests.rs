@@ -286,6 +286,13 @@ async fn acp_parent_report(
 }
 
 fn save_profile(fixture: &Fixture) -> Result<()> {
+    save_profile_for_workspace(fixture, crate::AgentWorkspaceMode::Directory)
+}
+
+fn save_profile_for_workspace(
+    fixture: &Fixture,
+    workspace_mode: crate::AgentWorkspaceMode,
+) -> Result<()> {
     fixture.runtime.save_user_agent_profile(
         "save-acp-child".into(),
         None,
@@ -298,7 +305,7 @@ fn save_profile(fixture: &Fixture) -> Result<()> {
             binding: crate::AgentBinding::Acp(crate::AcpAgentConfig {
                 account_id: "business-peer".into(),
             }),
-            workspace_mode: crate::AgentWorkspaceMode::Directory,
+            workspace_mode,
         },
     )?;
     Ok(())
@@ -1938,4 +1945,354 @@ async fn native_parent_parks_on_acp_child_wake_lease_and_wakes_on_completion() -
         "Native model request did not contain ACP report identity and terminal text: {observed_json}"
     );
     Ok(())
+}
+
+fn git(path: &std::path::Path, args: &[&str]) -> Result<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?.trim().into())
+}
+
+fn init_close_test_repo(root: &std::path::Path) -> Result<()> {
+    git(root, &["init", "-b", "main"])?;
+    git(root, &["config", "user.name", "Close fixture"])?;
+    git(root, &["config", "user.email", "close@example.invalid"])?;
+    std::fs::write(root.join(".gitignore"), ".anywork/\n")?;
+    git(root, &["add", ".gitignore"])?;
+    git(root, &["commit", "-m", "base"])?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_worktree_close_admits_the_whole_tree_then_rechecks_before_git_removal() -> Result<()> {
+    let fixture = Fixture::new("replay").await?;
+    let runtime = &fixture.runtime;
+    let result = std::panic::AssertUnwindSafe(async {
+        let root = std::path::Path::new(&fixture.workspace.path);
+        init_close_test_repo(root)?;
+        save_profile_for_workspace(&fixture, crate::AgentWorkspaceMode::Worktree)?;
+        let (owner, caller, root_host) = Box::pin(host(&fixture, false)).await?;
+        let (parent, parent_resources, _) =
+            Box::pin(spawn_child(&fixture, &owner, &caller, &root_host, false)).await?;
+        let parent_id = parent.thread_id.as_str();
+        let parent_path = std::path::PathBuf::from(runtime.store.workspace_identity(parent_id).await?
+            .context("parent worktree binding")?.root);
+
+        // Modern spawn is root-only. Seed a previously published cold descendant
+        // without relaxing production spawn policy; its checkout and lease are real.
+        use crate::studio::{
+            store::directory::DirectoryDelta,
+            worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity, WorktreeLeaseState},
+        };
+        let child_id = "saved-acp-grandchild";
+        let mut child = runtime.store.directory_member(parent_id)?.context("ACP parent directory")?.agent;
+        child.agent_id = child_id.into();
+        child.thread_id = child_id.into();
+        child.parent_agent_id = Some(parent.agent_id.to_string());
+        runtime.agent_facility.directory_state.commit_directory(DirectoryDelta {
+            agent_upserts: vec![child],
+            ..Default::default()
+        }).await?;
+        let mut lease = runtime.agent_facility.worktrees.get(parent_id).context("parent lease")?;
+        let child_path = parent_path.with_file_name(child_id);
+        let child_path_str = child_path.to_str().context("fixture checkout path")?;
+        git(root, &["worktree", "add", "--detach", child_path_str, &lease.base_commit])?;
+        lease.owner_thread_id = child_id.into();
+        lease.path = child_path_str.into();
+        lease.revision = 1;
+        lease.state = WorktreeLeaseState::Prepared;
+        runtime.store.bind_workspace_identity(child_id, &WorkspaceIdentity::canonical(
+            WorkspaceEndpoint::Local, lease.path.clone(),
+        )?).await?;
+        runtime.agent_facility.worktrees.record_durable(lease).await?;
+        std::fs::write(parent_path.join("delivery.txt"), "deliver parent commit\n")?;
+        git(&parent_path, &["add", "delivery.txt"])?;
+        git(&parent_path, &["commit", "-m", "delivery"])?;
+        let delivery = git(&parent_path, &["rev-parse", "HEAD"])?;
+
+        let close = |id| {
+            root_host.close(
+                call(&root_host, &caller, id), parent.agent_id.as_str(),
+                pl_tool::collaboration::thread::AgentCloseOptions::skip_evaluation(false),
+            )
+        };
+        let error = close("refuse-entire-subtree").await.expect_err("parent HEAD is not delivered");
+        assert!(error.to_string().contains("child HEAD is not contained"), "{error:#}");
+        assert!(runtime.store.agent_close(parent_id).await?.is_none());
+        assert!(runtime.store.agent_close(child_id).await?.is_none());
+        assert!(child_path.is_dir() && parent_path.is_dir());
+
+        // The resident ACP member can still accept work after batch refusal.
+        let parent_target = crate::AcpSessionTarget {
+            session_id: caller.session_id.to_string(),
+            agent_id: parent.agent_id.to_string(),
+            thread_id: parent_id.into(),
+            instance: parent_resources.instance,
+        };
+        let content = || vec![crate::acp_schema::ContentBlock::Text(
+            crate::acp_schema::TextContent::new("continue work after close refusal"),
+        )];
+        git(root, &["merge", "--ff-only", &delivery])?;
+        std::fs::write(fixture.home.path().join("mode"), "prompt-hold")?;
+        runtime.prompt_acp_session(parent_target.clone(), content()).await?;
+        let error = close("refuse-active-member").await.expect_err("ACP run is still active");
+        assert!(error.to_string().contains("interrupt ACP child execution"), "{error:#}");
+        assert!(runtime.store.agent_close(parent_id).await?.is_none());
+        assert!(runtime.store.agent_close(child_id).await?.is_none());
+        std::fs::write(fixture.home.path().join("release"), "release")?;
+        assert!(completion(&parent_resources, 1).await?.result.is_ok());
+
+        // Change real Git state after the exact removal grant was persisted. The
+        // second validation must reject without invoking Git removal, and permit retry.
+        let (entered, release) = runtime.thread_factory.child_git_removal_pause.arm(child_id);
+        let racing_close = close("block-at-removal-recheck");
+        tokio::pin!(racing_close);
+        tokio::select! {
+            result = &mut racing_close => anyhow::bail!("close bypassed the removal boundary: {result:?}"),
+            arrived = entered => arrived?,
+        }
+        let intent = runtime.store.agent_close(child_id).await?.context("durable close intent")?;
+        assert!(intent.execution_closed && intent.git.context("exact remove grant")?.removal_started);
+        std::fs::write(child_path.join("late-edit.txt"), "not authorized for deletion\n")?;
+        release.send(()).expect("resume removal recheck");
+        let interrupted = racing_close.await?;
+        assert!(interrupted.error.is_some_and(|error| error.message.contains("uncommitted")));
+        assert!(child_path.join("late-edit.txt").is_file());
+        let blocked = runtime.store.agent_close(child_id).await?.context("retained close record")?;
+        assert!(!blocked.git.context("retryable remove grant")?.removal_started);
+        assert!(runtime.prompt_acp_session(parent_target, content()).await.is_err());
+
+        std::fs::remove_file(child_path.join("late-edit.txt"))?;
+        let retried = close("retry-known-before-removal").await?;
+        assert!(retried.error.is_none(), "{retried:?}");
+        assert_eq!(retried.agents.len(), 2);
+        assert!(retried.agents.iter().all(|agent| agent.execution_closed
+            && matches!(agent.worktree_cleanup, pl_tool::collaboration::control::AgentWorktreeCleanup::Removed { .. })));
+        assert!(!child_path.exists() && !parent_path.exists());
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    close_fixture(&fixture, result).await
+}
+
+#[tokio::test]
+async fn acp_worktree_close_reports_missing_checkout_without_removing_registration() -> Result<()> {
+    use pl_tool::collaboration::{control::AgentWorktreeCleanup, thread::AgentCloseOptions};
+    use std::path::{Path, PathBuf};
+
+    let fixture = Fixture::new("replay").await?;
+    let runtime = &fixture.runtime;
+    let result = std::panic::AssertUnwindSafe(async {
+        let root = Path::new(&fixture.workspace.path);
+        init_close_test_repo(root)?;
+        save_profile_for_workspace(&fixture, crate::AgentWorkspaceMode::Worktree)?;
+        let (owner, caller, root_host) = Box::pin(host(&fixture, false)).await?;
+        let (child, _, _) =
+            Box::pin(spawn_child(&fixture, &owner, &caller, &root_host, false)).await?;
+        let identity = runtime
+            .store
+            .workspace_identity(child.thread_id.as_str())
+            .await?
+            .context("child worktree binding")?;
+        let path = PathBuf::from(&identity.root);
+        let registrations = || git(root, &["worktree", "list", "--porcelain"]);
+        let before = registrations()?;
+        assert!(
+            before
+                .lines()
+                .any(|line| line == format!("worktree {}", identity.root))
+        );
+        std::fs::remove_dir_all(&path)?;
+
+        let close = |id| {
+            root_host.close(
+                call(&root_host, &caller, id),
+                child.agent_id.as_str(),
+                AgentCloseOptions::skip_evaluation(false),
+            )
+        };
+        let closed = close("close-with-missing-checkout").await?;
+        assert!(closed.error.is_none(), "{closed:?}");
+        let [agent] = closed.agents.as_slice() else {
+            anyhow::bail!("expected one closed child: {closed:?}");
+        };
+        assert!(agent.execution_closed);
+        assert_eq!(
+            agent.worktree_cleanup,
+            AgentWorktreeCleanup::NotPresent {
+                path: identity.root.clone(),
+                registration_present: true,
+            }
+        );
+        assert!(!path.exists());
+        // Git may add a "prunable" annotation, but the exact worktree registration is untouched.
+        assert!(
+            registrations()?
+                .lines()
+                .any(|line| line == format!("worktree {}", identity.root))
+        );
+
+        std::fs::create_dir(&path)?;
+        std::fs::write(path.join("replacement.txt"), "keep this directory")?;
+        let retry = close("retry-after-path-reappeared").await?;
+        assert!(retry.error.is_some(), "{retry:?}");
+        assert_eq!(
+            std::fs::read_to_string(path.join("replacement.txt"))?,
+            "keep this directory"
+        );
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    close_fixture(&fixture, result).await
+}
+
+#[tokio::test]
+async fn acp_worktree_force_close_waits_for_publication_and_external_borrower() -> Result<()> {
+    use pl_tool::collaboration::{control::AgentWorktreeCleanup, thread::AgentCloseOptions};
+    use std::{
+        path::{Path, PathBuf},
+        process::Stdio,
+    };
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let fixture = Fixture::new("replay").await?;
+    let runtime = &fixture.runtime;
+    let result = std::panic::AssertUnwindSafe(async {
+        let root = Path::new(&fixture.workspace.path);
+        init_close_test_repo(root)?;
+        save_profile_for_workspace(&fixture, crate::AgentWorkspaceMode::Worktree)?;
+        let (owner, caller, host) = Box::pin(host(&fixture, false)).await?;
+        let (child, resources, first) =
+            Box::pin(spawn_child(&fixture, &owner, &caller, &host, false)).await?;
+        let child_id = child.thread_id.as_str();
+        let binding = runtime.store.workspace_identity(child_id).await?
+            .context("owned ACP worktree binding")?;
+        let path = PathBuf::from(&binding.root);
+        std::fs::write(path.join("undelivered.txt"), "child commit\n")?;
+        git(&path, &["add", "undelivered.txt"])?;
+        git(&path, &["commit", "-m", "undelivered change"])?;
+        let child_head = git(&path, &["rev-parse", "HEAD"])?;
+        let delivery_head = git(root, &["rev-parse", "HEAD"])?;
+        assert_ne!(child_head, delivery_head);
+        let dirty = path.join("uncommitted.txt");
+        std::fs::write(&dirty, "retain until explicitly removed\n")?;
+
+        let force = |id| {
+            let close = host.close(
+                call(&host, &caller, id), child.agent_id.as_str(),
+                AgentCloseOptions::skip_evaluation(true),
+            );
+            async move {
+                tokio::time::timeout(Duration::from_secs(10), close)
+                    .await.context("force close did not return with the blocker still held")
+            }
+        };
+        let target = crate::AcpSessionTarget {
+            session_id: caller.session_id.to_string(),
+            agent_id: child.agent_id.to_string(),
+            thread_id: child_id.into(),
+            instance: resources.instance,
+        };
+
+        // SDK is idle. The replacement uses the latest completed run, releases the member
+        // permit, and pauses while its real Composer publication is still owned.
+        let (entered, release) = resources.composer_submit_pause.arm(child_id);
+        let composer = runtime.prepare_acp_composer(target.clone(), "force-race".into())?;
+        let submission = composer.submit_with_expected_run(
+            "publish after refused close".into(),
+            Vec::new(),
+            Some(crate::AcpRunId { instance: first.run.instance, sequence: first.run.sequence }),
+        );
+        tokio::pin!(submission);
+        tokio::select! {
+            result = &mut submission => anyhow::bail!("Composer did not reach publication barrier: {result:?}"),
+            arrived = tokio::time::timeout(Duration::from_secs(10), entered) => arrived??,
+        }
+        assert!(resources.session()?.snapshot().await?.active_run.is_none());
+        let refused = force("force-during-publication").await;
+        let intent = runtime.store.agent_close(child_id).await;
+        let before_release = composer.accepted_receipt();
+        // Unblock the real publication before asserting failure, even on regression.
+        release.send(()).expect("release Composer publication");
+        let submitted = submission.await;
+        let error = refused?.expect_err("force must refuse while publication is in flight");
+        assert!(error.to_string().contains("pending ACP input publication"), "{error:#}");
+        assert!(intent?.is_none());
+        assert!(before_release?.is_none());
+        assert!(dirty.is_file());
+        let admitted = submitted?;
+        let completed = completion(&resources, first.completion_sequence).await?;
+        assert!(completed.result.is_ok());
+        assert_eq!(admitted.run.sequence, completed.run.sequence);
+
+        // An out-of-scope owner has a real assigned workspace lease and a live process
+        // in it. Await the process's actual exit before releasing the lease.
+        let borrower = "outside-close-tree-borrower";
+        let usage = runtime.thread_factory.reserve_workspace_use(borrower, &fixture.workspace).await?;
+        runtime.thread_factory.assign_workspace_identity(&usage, binding).await?;
+        let mut process = tokio::process::Command::new("sh")
+            .args(["-c", "echo ready; read -r line || :; test -f uncommitted.txt"])
+            .current_dir(&path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut ready = String::new();
+        let mut output = BufReader::new(process.stdout.take().context("borrower stdout")?);
+        let observed = async {
+            tokio::time::timeout(Duration::from_secs(5), output.read_line(&mut ready)).await??;
+            anyhow::ensure!(ready.trim() == "ready", "borrower failed to start: {ready:?}");
+            let refusal = force("force-with-outside-borrower").await;
+            let intent = runtime.store.agent_close(child_id).await?;
+            let alive = process.try_wait()?.is_none();
+            Ok::<_, anyhow::Error>((refusal, intent, alive))
+        }.await;
+        // wait() closes stdin, letting the still-owned borrower check its checkout and exit.
+        let exit = match tokio::time::timeout(Duration::from_secs(5), process.wait()).await {
+            Ok(exit) => exit?,
+            Err(error) => {
+                process.kill().await?;
+                return Err(error).context("borrower did not exit");
+            }
+        };
+        drop(usage);
+        let (refused, intent, alive) = observed?;
+        let error = refused?.expect_err("force must refuse an out-of-scope borrower");
+        assert!(error.to_string().contains(borrower), "{error:#}");
+        assert!(intent.is_none() && alive && exit.success());
+        assert_eq!(git(&path, &["rev-parse", "HEAD"])?, child_head);
+        assert_eq!(std::fs::read_to_string(&dirty)?, "retain until explicitly removed\n");
+        assert!(!runtime.store.directory_member(child_id)?.context("ACP child directory")?.agent.explicitly_closed);
+        let run = runtime.prompt_acp_session(target, vec![crate::acp_schema::ContentBlock::Text(
+            crate::acp_schema::TextContent::new("continue after refused force close"),
+        )]).await?;
+        let next = completion(&resources, completed.completion_sequence).await?;
+        assert!(next.result.is_ok());
+        assert_eq!(run.sequence, next.run.sequence);
+
+        // Both content protections would fail, neither is an execution/ownership blocker.
+        let closed = force("force-after-borrower-exited").await??;
+        assert!(closed.error.is_none(), "{closed:?}");
+        assert!(closed.agents[0].execution_closed);
+        assert!(matches!(closed.agents[0].worktree_cleanup, AgentWorktreeCleanup::Removed { .. }));
+        assert!(!path.exists());
+        assert!(!git(root, &["worktree", "list", "--porcelain"])?.contains(child_id));
+        assert_eq!(git(root, &["rev-parse", "HEAD"])?, delivery_head);
+        Ok(())
+    })
+    .catch_unwind()
+    .await;
+    close_fixture(&fixture, result).await
 }

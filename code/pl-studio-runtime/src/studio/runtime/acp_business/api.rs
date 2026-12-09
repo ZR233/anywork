@@ -816,14 +816,53 @@ impl StudioRuntime {
             .pending_permissions())
     }
 
+    async fn acp_child_publication(
+        &self,
+        target: &AcpSessionTarget,
+        resources: &AcpResources,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, AcpBusinessFailure> {
+        let (_, member) = self
+            .agent_facility
+            .directory_state
+            .directory_facts(&target.thread_id)
+            .ok_or_else(|| projection::failure(sdk::Error::NotReady))?;
+        if member.is_root_agent() {
+            return Ok(None);
+        }
+        let guard = resources
+            .try_hold_prompt_publication()
+            .map_err(projection::failure)?;
+        // Resolve again under the publication permit: the first lookup may predate the
+        // temporary close seal, and a committed close survives a failed publication.
+        self.business_resources(target)?;
+        self.ensure_acp_input_not_explicitly_closed(&target.thread_id)
+            .await?;
+        Ok(Some(guard))
+    }
+
+    async fn ensure_acp_input_not_explicitly_closed(
+        &self,
+        thread_id: &str,
+    ) -> Result<(), AcpBusinessFailure> {
+        if self
+            .store
+            .agent_close(thread_id)
+            .await
+            .map_err(|error| projection::preparation(&format!("{error:#}")))?
+            .is_some()
+        {
+            return Err(projection::failure(sdk::Error::Closed));
+        }
+        Ok(())
+    }
+
     pub async fn prompt_acp_session(
         &self,
         target: AcpSessionTarget,
         content: Vec<ContentBlock>,
     ) -> Result<AcpRunId, AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
-        // A new user turn supersedes an ephemeral park, even when the old
-        // origin has already become idle in the SDK snapshot.
+        let _publication = self.acp_child_publication(&target, &resources).await?;
         resources
             .ensure_input_ready()
             .map_err(projection::failure)?;
@@ -895,6 +934,7 @@ impl StudioRuntime {
         content: Vec<ContentBlock>,
     ) -> Result<AcpRunId, AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
+        let _publication = self.acp_child_publication(&target, &resources).await?;
         resources
             .ensure_input_ready()
             .map_err(projection::failure)?;
@@ -923,6 +963,7 @@ impl StudioRuntime {
         value: SessionConfigOptionValue,
     ) -> Result<(), AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
+        let _publication = self.acp_child_publication(&target, &resources).await?;
         resources
             .ensure_input_ready()
             .map_err(projection::failure)?;
@@ -939,6 +980,7 @@ impl StudioRuntime {
         mode: SessionModeId,
     ) -> Result<(), AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
+        let _publication = self.acp_child_publication(&target, &resources).await?;
         resources
             .ensure_input_ready()
             .map_err(projection::failure)?;
@@ -1370,6 +1412,9 @@ pub(super) async fn submit_acp_prompt(
         &prompt,
         AcpPrompt::User(_) | AcpPrompt::Replace { .. } | AcpPrompt::PreparedUser { .. }
     );
+    let direct_admission = matches!(&prompt, AcpPrompt::User(_) | AcpPrompt::Replace { .. })
+        .then(super::AcpUnsentPrompt::new);
+    let direct_token = || direct_admission.as_ref().map(super::AcpUnsentPrompt::token);
     let session = resources
         .session()
         .map_err(|_| projection::failure(sdk::Error::NotReady))?;
@@ -1379,14 +1424,14 @@ pub(super) async fn submit_acp_prompt(
                 content,
                 workflow_host_context(resources).await?,
                 None,
-                None,
+                direct_token(),
                 None,
             ),
             AcpPrompt::Replace { content, run } => (
                 content,
                 workflow_host_context(resources).await?,
                 None,
-                None,
+                direct_token(),
                 Some(run),
             ),
             AcpPrompt::PreparedUser {

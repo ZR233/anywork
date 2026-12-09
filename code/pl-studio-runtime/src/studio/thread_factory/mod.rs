@@ -4,6 +4,7 @@ mod acp_workspace;
 pub(in crate::studio) use acp_workspace::{AcpWorkspaceRequest, PreparedAcpWorkspace};
 mod child_resources;
 mod close_child;
+pub(crate) use close_child::PreparedChildClose;
 mod errors;
 pub(in crate::studio) use errors::is_workspace_preparation_failure;
 mod execution_admission;
@@ -73,6 +74,8 @@ pub(crate) struct StudioThreadFactory {
     services: Arc<StudioThreadServices>,
     #[cfg(test)]
     pub(crate) model_preparation_pause: Arc<super::io_pause::IoPause>,
+    #[cfg(test)]
+    pub(crate) child_git_removal_pause: Arc<super::io_pause::IoPause>,
     lsp_binding_updates: Arc<tokio::sync::Notify>,
     native_admissions: Arc<NativeToolAdmissions>,
     /// Logical `threadId` → current physical MCP owner, shared by Native and ACP instances.
@@ -248,6 +251,8 @@ impl StudioThreadFactory {
             services: Arc::new(services),
             #[cfg(test)]
             model_preparation_pause: Default::default(),
+            #[cfg(test)]
+            child_git_removal_pause: Default::default(),
             lsp_binding_updates: Arc::new(tokio::sync::Notify::new()),
             native_admissions: Default::default(),
             mcp_index: Default::default(),

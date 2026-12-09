@@ -230,6 +230,7 @@ struct Input {
     cancellation: CancellationToken,
     started: tokio::time::Instant,
     host: Option<Arc<StudioAgentHost>>,
+    agent_call: Option<AgentCallContext>,
 }
 
 pub(super) fn observation_error(source: ThreadError) -> ToolError {
@@ -245,12 +246,12 @@ pub(super) fn observation_error(source: ThreadError) -> ToolError {
 
 async fn before_deadline<T>(
     deadline: Option<tokio::time::Instant>,
-    operation: impl std::future::Future<Output = Result<T, ThreadError>>,
-) -> Result<T, ThreadError> {
+    operation: impl std::future::Future<Output = Result<T, ToolError>>,
+) -> Result<T, ToolError> {
     match deadline {
         Some(deadline) => tokio::time::timeout_at(deadline, operation)
             .await
-            .map_err(|_| ThreadError::EventObservationTimeout)?,
+            .map_err(|_| observation_error(ThreadError::EventObservationTimeout))?,
         None => operation.await,
     }
 }
@@ -358,20 +359,29 @@ impl Tool for ProgramControl {
                 } else {
                     None
                 };
-                let admission = before_deadline(
-                    deadline,
-                    self.owner.admit_external_program(
-                        ExternalProgram {
-                            input,
-                            client_request_id: request.client_request_id,
-                            prompt_id,
-                        },
-                        request.cursor,
-                        context.cancellation.clone(),
-                    ),
-                )
-                .await
-                .map_err(observation_error)?;
+                let admission = before_deadline(deadline, async {
+                    // #836 fences only the short submission. Holding this permit
+                    // across observation would delay close and owner shutdown.
+                    let _operation = match (&context.host, &context.agent_call) {
+                        (Some(host), Some(call)) => {
+                            host.admit_acp_program(call).await.map_err(ToolError::new)?
+                        }
+                        _ => None,
+                    };
+                    self.owner
+                        .admit_external_program(
+                            ExternalProgram {
+                                input,
+                                client_request_id: request.client_request_id,
+                                prompt_id,
+                            },
+                            request.cursor,
+                            context.cancellation.clone(),
+                        )
+                        .await
+                        .map_err(observation_error)
+                })
+                .await?;
 
                 let receipt = admission.task;
                 if request.mode == RunMode::Detach {
@@ -552,9 +562,10 @@ pub(super) fn attach(
                         .execute(
                             payload,
                             Input {
-                                cancellation: context.cancellation,
+                                cancellation: cancellation.clone(),
                                 started,
                                 host: Some(host.clone()),
+                                agent_call: Some(context),
                             },
                         )
                         .await;
@@ -774,6 +785,7 @@ mod tests {
             cancellation: CancellationToken::new(),
             started: tokio::time::Instant::now(),
             host: None,
+            agent_call: None,
         };
         let payload = |value: Value| OpaquePayload::new("application/json", 1, value.to_string());
         let request = json!({"input":"return 42", "clientRequestId":"auto-42"});
@@ -890,6 +902,7 @@ mod tests {
                     cancellation: CancellationToken::new(),
                     started: tokio::time::Instant::now(),
                     host: None,
+                    agent_call: None,
                 },
             )
             .await
@@ -910,6 +923,7 @@ mod tests {
                     cancellation: CancellationToken::new(),
                     started: tokio::time::Instant::now(),
                     host: None,
+                    agent_call: None,
                 },
             )
             .await
@@ -944,6 +958,7 @@ mod tests {
                     cancellation: CancellationToken::new(),
                     started: tokio::time::Instant::now(),
                     host: None,
+                    agent_call: None,
                 },
             )
             .await?;
