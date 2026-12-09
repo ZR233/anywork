@@ -12,6 +12,7 @@ mod open;
 
 use open::{MemberOpen, PendingOpen};
 
+use super::resources::ParkRevokeReason;
 use super::{AcpResources, AcpSessionCompletion, AcpSessionObservation, projection};
 use crate::studio::records::{
     AcpDirectoryTitle, AcpTitleLabel, AgentDirectoryRecord, SessionDirectoryRecord,
@@ -821,6 +822,9 @@ impl StudioRuntime {
         content: Vec<ContentBlock>,
     ) -> Result<AcpRunId, AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
+        // A new user turn supersedes an ephemeral park, even when the old
+        // origin has already become idle in the SDK snapshot.
+        resources.revoke_park(ParkRevokeReason::UserInput);
         resources
             .ensure_input_ready()
             .map_err(projection::failure)?;
@@ -892,6 +896,7 @@ impl StudioRuntime {
         content: Vec<ContentBlock>,
     ) -> Result<AcpRunId, AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
+        resources.revoke_park(ParkRevokeReason::UserInput);
         resources
             .ensure_input_ready()
             .map_err(projection::failure)?;
@@ -905,6 +910,7 @@ impl StudioRuntime {
         run: AcpRunId,
     ) -> Result<(), AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
+        resources.revoke_park(ParkRevokeReason::Stop);
         resources
             .interrupt_run(sdk::RunId {
                 instance: run.instance,

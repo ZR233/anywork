@@ -1,4 +1,5 @@
 mod close;
+pub(in crate::studio::runtime) mod continuation;
 #[cfg(test)]
 mod host_context_tests;
 mod interaction_projection;
@@ -32,6 +33,9 @@ use crate::{
     AcpHostMcpSummary, AcpLatestTurnHostState, AcpSessionReference, studio::records::AcpPeerTitle,
 };
 use close::{CloseMachine, CloseStatus};
+pub(in crate::studio::runtime) use continuation::{
+    ParkRegistration, ParkRegistrationKind, ParkRevokeReason, ParkState,
+};
 pub(in crate::studio::runtime) use permission_decisions::PermissionDecision;
 use permission_decisions::{PermissionDecisions, TerminalPermission};
 use statistics::AcpStatistics;
@@ -238,6 +242,10 @@ pub(crate) struct AcpResources {
     pub(super) composer_publication: Mutex<()>,
     pub(super) composer_receipts:
         std::sync::Mutex<std::collections::VecDeque<(String, crate::AcpComposerReceipt)>>,
+    /// The one ephemeral continuation owner for this physical ACP instance.
+    /// It is deliberately not persisted and is driven by the interaction
+    /// wakeup worker below.
+    pub(super) continuation: continuation::ContinuationOwner,
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) retirement_pause: crate::studio::io_pause::IoPause,
     #[cfg(all(test, target_os = "linux"))]
@@ -316,6 +324,7 @@ impl AcpResources {
             delivery_error: Arc::new(std::sync::Mutex::new(None)),
             composer_publication: Mutex::new(()),
             composer_receipts: Default::default(),
+            continuation: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
             retirement_pause: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
@@ -384,6 +393,48 @@ impl AcpResources {
             return Err(pl_acp::session::Error::Busy);
         }
         Ok(())
+    }
+
+    /// Registers a park against the currently active, exact origin run.
+    ///
+    /// The Host MCP adapter performs its Owner ACK/readiness work before
+    /// calling this entry point.  The SDK snapshot is still checked here so a
+    /// stale or replaced origin cannot acquire a continuation lease.
+    #[allow(dead_code)]
+    pub(in crate::studio::runtime) async fn register_park(
+        &self,
+        registration: ParkRegistration,
+    ) -> Result<ParkRegistrationKind> {
+        self.ensure_input_ready()
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let snapshot = self.session()?.snapshot().await?;
+        ensure!(
+            snapshot.ready && !snapshot.closing,
+            "ACP session is not ready for a park"
+        );
+        ensure!(
+            snapshot.active_run == Some(registration.origin),
+            "ACP park origin is no longer the active prompt"
+        );
+        self.continuation
+            .register(registration, &self.generation, self.instance)
+    }
+
+    #[allow(dead_code)]
+    pub(in crate::studio::runtime) fn park_state(&self) -> Option<(String, ParkState)> {
+        self.continuation.state()
+    }
+
+    pub(super) fn park_readiness_changes(&self) -> Option<watch::Receiver<u64>> {
+        self.continuation.readiness_changes()
+    }
+
+    pub(super) fn continuation_changes(&self) -> watch::Receiver<u64> {
+        self.continuation.changes()
+    }
+
+    pub(in crate::studio::runtime) fn revoke_park(&self, reason: ParkRevokeReason) {
+        self.continuation.revoke(reason);
     }
 
     pub(super) async fn association_published(&self) -> bool {
@@ -828,6 +879,7 @@ impl AcpResources {
     }
 
     fn cancel_admission(&self) {
+        self.continuation.revoke(ParkRevokeReason::Close);
         self.cancellation.cancel();
         self.permission_decisions.clear();
         if let Some(owner) = self.program_owner.get() {

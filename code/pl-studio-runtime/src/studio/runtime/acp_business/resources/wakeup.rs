@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::super::AcpWorkflowPlanOwner;
 use super::super::api::{AcpPrompt, submit_acp_prompt};
 use super::AcpResources;
+use super::continuation::{ContinuationContext, ContinuationReadiness, ParkSubmission};
 use crate::{AcpBusinessFailure, AcpBusinessFailureKind};
 
 const INITIAL_RETRY: Duration = Duration::from_millis(100);
@@ -73,10 +74,19 @@ where
     // snapshot and claim check take the actual decisions after coalesced updates.
     let mut wakes = owner.subscribe_interaction_wake();
     let mut completions = session.completion_changes();
+    let Some(initial_resources) = resources.upgrade() else {
+        return Ok(());
+    };
+    let mut continuation_changes = initial_resources.continuation_changes();
+    let mut readiness_changes = initial_resources.park_readiness_changes();
     let mut retry = INITIAL_RETRY;
     loop {
         let _ = wakes.borrow_and_update();
         let _ = completions.borrow_and_update();
+        let _ = continuation_changes.borrow_and_update();
+        if let Some(receiver) = readiness_changes.as_mut() {
+            let _ = receiver.borrow_and_update();
+        }
         // A replacement can be installed before its directory sync succeeds.
         // The owner must confirm that candidate before it can expose a claim.
         retry_persistence(&errors, "confirm installed state", || {
@@ -90,6 +100,9 @@ where
         if !snapshot.ready || snapshot.closing {
             return Ok(());
         }
+        if let Some(resources) = resources.upgrade() {
+            resources.continuation.reconcile(&snapshot);
+        }
         if snapshot.active_run.is_none()
             && let Some(id) = owner.claim_interaction_wake()
         {
@@ -98,24 +111,43 @@ where
                 restore_unsent(&owner, &id, &errors).await;
                 return Ok(());
             };
+            // Interaction is the higher-priority wake source.  If park is
+            // ready at this same idle edge, claim it as part of this one
+            // prompt rather than allowing a second continuation prompt.
+            let park = prepare_park(&resources, &errors).await;
+            readiness_changes = resources.park_readiness_changes();
             let content = match reminder(&id) {
                 Ok(content) => content,
                 Err(error) => {
+                    if let Some((park_id, _)) = &park {
+                        resources
+                            .continuation
+                            .finish(park_id, ParkSubmission::Stale, None);
+                    }
                     restore_unsent(&owner, &id, &errors).await;
                     return Err(error);
                 }
             };
+            let content = park.as_ref().map_or(content.clone(), |(_, park_content)| {
+                merge_wakeup_content(content.clone(), park_content.clone())
+            });
             match owner.begin_interaction_wake(&id).await {
                 Ok(true) => {
                     errors.send_replace(None);
                     retry = INITIAL_RETRY;
                 }
                 Ok(false) => {
+                    if let Some((park_id, _)) = &park {
+                        resources.continuation.restore_busy(park_id);
+                    }
                     restore_unsent(&owner, &id, &errors).await;
                     errors.send_replace(None);
                     continue;
                 }
                 Err(error) => {
+                    if let Some((park_id, _)) = &park {
+                        resources.continuation.restore_busy(park_id);
+                    }
                     drop(resources);
                     report_failure(&errors, "reserve attempt", &error);
                     restore_unsent(&owner, &id, &errors).await;
@@ -128,13 +160,25 @@ where
                     continue;
                 }
             }
-            let result = dispatch(resources, content).await;
+            let result = dispatch(resources.clone(), content).await;
             match result {
                 Err(error) if error.kind == AcpBusinessFailureKind::Busy => {
+                    if let Some((park_id, _)) = &park {
+                        resources
+                            .continuation
+                            .finish(park_id, ParkSubmission::Busy, None);
+                    }
                     restore_unsent(&owner, &id, &errors).await;
                     errors.send_replace(None);
                 }
                 Err(error) if error.kind == AcpBusinessFailureKind::Stale => {
+                    if let Some((park_id, _)) = &park {
+                        resources.continuation.finish(
+                            park_id,
+                            ParkSubmission::Stale,
+                            Some(error.message.clone()),
+                        );
+                    }
                     restore_unsent(&owner, &id, &errors).await;
                     errors.send_replace(None);
                     return Ok(());
@@ -143,6 +187,17 @@ where
                     // Preserve the durable attempt on success or an unknown
                     // admission result. Only the definite rejections above undo it.
                     owner.finish_interaction_wake(&id, true).await?;
+                    if let Some((park_id, _)) = &park {
+                        resources.continuation.finish(
+                            park_id,
+                            if result.is_ok() {
+                                ParkSubmission::Accepted
+                            } else {
+                                ParkSubmission::Unknown
+                            },
+                            result.as_ref().err().map(|error| error.message.clone()),
+                        );
+                    }
                     if let Err(error) = result {
                         if error.kind == AcpBusinessFailureKind::Closed {
                             return Ok(());
@@ -153,12 +208,166 @@ where
             }
             continue;
         }
+        if snapshot.active_run.is_none()
+            && let Some(resources) = resources.upgrade().filter(|_| !close.is_cancelled())
+            && let Some(registration) = resources.continuation.candidate()
+        {
+            let park_id = registration.park_id.clone();
+            let ready = match registration.readiness.check().await {
+                Ok(ContinuationReadiness::Ready | ContinuationReadiness::Actionable) => true,
+                Ok(ContinuationReadiness::Pending) => {
+                    resources.continuation.restore_busy(&park_id);
+                    readiness_changes = resources.park_readiness_changes();
+                    false
+                }
+                Err(error) => {
+                    resources.continuation.restore_busy(&park_id);
+                    report_failure(
+                        &errors,
+                        "inspect park readiness",
+                        &anyhow::anyhow!(error.message.clone()),
+                    );
+                    readiness_changes = resources.park_readiness_changes();
+                    false
+                }
+            };
+            if ready {
+                let context = ContinuationContext {
+                    park_id: registration.park_id.clone(),
+                    condition: registration.condition.clone(),
+                    targets: registration.targets.clone(),
+                    origin: registration.origin,
+                    generation: registration.generation.clone(),
+                };
+                let content = match registration.delivery.content(context).await {
+                    Ok(content) => Some(content),
+                    Err(error) => {
+                        resources.continuation.restore_busy(&park_id);
+                        report_failure(
+                            &errors,
+                            "build park continuation",
+                            &anyhow::anyhow!(error.message.clone()),
+                        );
+                        readiness_changes = resources.park_readiness_changes();
+                        None
+                    }
+                };
+                if let Some(content) = content {
+                    let result = dispatch(resources.clone(), content).await;
+                    match result {
+                        Ok(_) => {
+                            resources
+                                .continuation
+                                .finish(&park_id, ParkSubmission::Accepted, None)
+                        }
+                        Err(error) if error.kind == AcpBusinessFailureKind::Busy => {
+                            // Busy is a definite local rejection.  The next
+                            // completion or readiness notification retries
+                            // the original claim; no timer is used.
+                            resources
+                                .continuation
+                                .finish(&park_id, ParkSubmission::Busy, None);
+                        }
+                        Err(error) if error.kind == AcpBusinessFailureKind::Stale => {
+                            resources.continuation.finish(
+                                &park_id,
+                                ParkSubmission::Stale,
+                                Some(error.message),
+                            );
+                            return Ok(());
+                        }
+                        Err(error) => {
+                            // RPC/transport/preparation errors do not prove
+                            // that the peer did not receive the prompt.
+                            // Never resend.
+                            resources.continuation.finish(
+                                &park_id,
+                                ParkSubmission::Unknown,
+                                Some(error.message),
+                            );
+                        }
+                    }
+                    readiness_changes = resources.park_readiness_changes();
+                    continue;
+                }
+            }
+        }
         tokio::select! {
             biased;
             () = close.cancelled() => {}
             result = completions.changed() => if result.is_err() { return Ok(()); },
             result = wakes.changed() => if result.is_err() { return Ok(()); },
+            result = continuation_changes.changed() => if result.is_err() { return Ok(()); },
+            changed = wait_readiness(&mut readiness_changes) => if !changed { return Ok(()); },
         }
+    }
+}
+
+async fn wait_readiness(receiver: &mut Option<watch::Receiver<u64>>) -> bool {
+    match receiver {
+        Some(receiver) => receiver.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+async fn prepare_park(
+    resources: &Arc<AcpResources>,
+    errors: &watch::Sender<Option<String>>,
+) -> Option<(String, schema::ContentBlock)> {
+    let registration = resources.continuation.candidate()?;
+    let park_id = registration.park_id.clone();
+    match registration.readiness.check().await {
+        Ok(ContinuationReadiness::Ready | ContinuationReadiness::Actionable) => {}
+        Ok(ContinuationReadiness::Pending) => {
+            resources.continuation.restore_busy(&park_id);
+            return None;
+        }
+        Err(error) => {
+            resources.continuation.restore_busy(&park_id);
+            report_failure(
+                errors,
+                "inspect park readiness",
+                &anyhow::anyhow!(error.message.clone()),
+            );
+            return None;
+        }
+    }
+    let context = ContinuationContext {
+        park_id: registration.park_id.clone(),
+        condition: registration.condition.clone(),
+        targets: registration.targets.clone(),
+        origin: registration.origin,
+        generation: registration.generation.clone(),
+    };
+    match registration.delivery.content(context).await {
+        Ok(content) => Some((park_id, content)),
+        Err(error) => {
+            resources.continuation.restore_busy(&park_id);
+            report_failure(
+                errors,
+                "build park continuation",
+                &anyhow::anyhow!(error.message),
+            );
+            None
+        }
+    }
+}
+
+fn merge_wakeup_content(
+    interaction: schema::ContentBlock,
+    park: schema::ContentBlock,
+) -> schema::ContentBlock {
+    match (interaction, park) {
+        (schema::ContentBlock::Text(interaction), schema::ContentBlock::Text(park)) => {
+            schema::ContentBlock::Text(schema::TextContent::new(format!(
+                "{}\n\n{}",
+                interaction.text, park.text
+            )))
+        }
+        // The Host MCP delivery contract is bounded content.  Preserve the
+        // higher-priority interaction payload if an adapter supplies a
+        // non-text block that cannot be merged without changing its meaning.
+        (interaction, _) => interaction,
     }
 }
 
