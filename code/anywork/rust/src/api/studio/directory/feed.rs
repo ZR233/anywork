@@ -34,7 +34,7 @@ impl BridgeObservationFactory {
                 &self.scope,
                 "directoryObservations",
                 DIRECTORY_BUSY_MESSAGE,
-                move || Ok(source.observe_threads(query.into(), window.into())?),
+                move |_| async move { Ok(source.observe_threads(query.into(), window.into())?) },
             )
             .await?,
         })
@@ -50,7 +50,7 @@ impl BridgeObservationFactory {
                 &self.scope,
                 "directoryObservations",
                 DIRECTORY_BUSY_MESSAGE,
-                move || Ok(source.observe_thread(thread_id)?),
+                move |_| async move { Ok(source.observe_thread(thread_id)?) },
             )
             .await?,
         })

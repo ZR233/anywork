@@ -116,19 +116,23 @@ pub(crate) struct BridgePullObservation<S: PullObservationSource> {
 
 impl<S: PullObservationSource> BridgePullObservation<S> {
     /// 先在 `scope` 登记创建工作再构造源；迟到的源仍归同一作用域，失败的关闭保留原资源。
-    pub(crate) async fn open(
+    ///
+    /// `create` 拿到本次登记的作用域 token：异步源在创建期间即可被同一作用域取消，
+    /// 同步源可以忽略该 token 直接返回就绪的源。
+    pub(crate) async fn open<F, Fut>(
         scope: &ScopeHandle<BridgeError>,
         label: &'static str,
         busy_message: &'static str,
-        create: impl FnOnce() -> Result<S, BridgeError> + Send + 'static,
-    ) -> Result<Self, BridgeError> {
+        create: F,
+    ) -> Result<Self, BridgeError>
+    where
+        F: FnOnce(CancellationToken) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<S, BridgeError>> + Send + 'static,
+    {
         let inner = scope
             .open(label, move |shutdown| async move {
-                Ok(ManagedPullObservation::new(
-                    create()?,
-                    shutdown,
-                    busy_message,
-                ))
+                let source = create(shutdown.clone()).await?;
+                Ok(ManagedPullObservation::new(source, shutdown, busy_message))
             })
             .await
             .map_err(open_error)?;
@@ -295,7 +299,7 @@ mod tests {
             &owner.handle(),
             "directoryObservations",
             "one read only",
-            move || Ok(created),
+            move |_| async move { Ok(created) },
         )
         .await
         .unwrap();
@@ -331,7 +335,7 @@ mod tests {
             &owner.handle(),
             "directoryObservations",
             "one read only",
-            move || Ok(created),
+            move |_| async move { Ok(created) },
         )
         .await
         .unwrap();
