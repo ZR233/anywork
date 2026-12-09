@@ -77,11 +77,10 @@ Waiting 桌面集成场景（`wait_events`）通过隔离主目录与本地回�
 - **侧栏项目与会话管理（`sidebar`）**：覆盖项目与会话的增删改查、归档/恢复、后端状态过滤与退出清理结果；纯布局对齐、搜索过滤、二级菜单、对话框取消与侧栏宽度持久化已由 UI/单元测试覆盖。
 - **会话语言服务（`thread_lsp_status`）**：在隔离多项目环境中验证语言服务状态往返、重载绑定与关闭后系统进程清理。
 - **普通观察关闭（`native_observation_lifecycle`，显式运行）**：不挂载 Shell 的生产 AppGraph 通过真实 FRB 观察工作模式目录。同 key 的原始与投影需求共享一个句柄，部分撤销后仍接收 Rust Owner 更新；最后撤销检查 FRB 的 close 确认与在途 `next` 结束，立即重开后再经产品关闭流程回收。该用例证明实际跨桥返回，不把 Dart 的在途观测解释为 Rust 已停在某个内部等待点；可控的打开／关闭故障和等待交错另由 SDK 与 Rust 测试覆盖。
-
 - **真实供应商 opt-in 集成（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`、`session_draft_native_live`）**：仅在明确提供实时环境与外部账号条件时执行真实登录、配额检查与真实 ACP 对话流程，以及 Native 草稿首次发送。本地 AGY CLI 用例打开生产统计页核对同一智能体的调用记录。需要核对私有日志实测时设置 `ANYWORK_AGY_REQUIRE_MEASUREMENT=1`，要求智能体快照和设置历史都显示 AGY 实测及实际内部调用。设置 `ANYWORK_AGY_STATISTICS_ONLY=1` 可在首轮统计与关闭验证结束后停止，工作区应为临时 Git 仓库根目录。
 - **首次发送工况**：`ANYWORK_AGY_DRAFT_ONLY=1` 运行已有登录的本地 agy，验证账号配置、同一草稿身份、发送时创建工作树以及首轮真实回复。Native 用例由 `ANYWORK_DRAFT_NATIVE_LIVE=1` 开启，验证首次发送与回复画面。
 
-Linux 无显示环境可从仓库根执行（`WORKSPACE_SCRATCH` 为当前会话的临时目录，必须使用全新隔离 home）：
+Linux 无显示环境先准备独立 D-Bus 会话和临时 Secret Service：用独立的 `XDG_RUNTIME_DIR`、`XDG_DATA_HOME` 和 `XDG_CONFIG_HOME`，空密码启动临时 `gnome-keyring-daemon --foreground --unlock --components=secrets`，以 `gdbus wait --session --timeout 10 org.freedesktop.secrets` 确认就绪，结束后等待并回收守护进程。仅设置 `ANYWORK_HOME` 不隔离系统凭据服务；不要连接操作者的 keyring。随后在该 D-Bus 会话中从仓库根执行（`WORKSPACE_SCRATCH` 为当前会话的临时目录，必须使用全新隔离 home）：
 
 ```sh
 sandbox=$(mktemp -d "$WORKSPACE_SCRATCH/native-observation.XXXXXX")
