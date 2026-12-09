@@ -1652,7 +1652,7 @@ async fn running_lua_tick_contains_bounded_print_tail_and_one_terminal() {
         DynModelSession::new(host::Calls {
             calls: [(
                 "run_code".into(),
-                format!("--! max_output_bytes=32\n{}", script),
+                format!("--! wake_ms=300000\n--! max_output_bytes=32\n{}", script),
             )]
             .into(),
             requests: requests.clone(),
@@ -1707,7 +1707,7 @@ async fn running_lua_tick_contains_bounded_print_tail_and_one_terminal() {
         }
     })
     .await
-    .expect("default deadline must wake one Step");
+    .expect("an explicit 300 second interval must wake one Step");
     assert_eq!(thread.snapshot().tasks[&id].status, TaskStatus::Running);
     {
         let requests = requests.lock().unwrap();
