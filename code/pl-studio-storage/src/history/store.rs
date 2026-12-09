@@ -181,7 +181,7 @@ impl HistoryStore {
         *self.inner.committed.borrow()
     }
 
-    pub(crate) fn subscribe_committed(&self) -> watch::Receiver<u64> {
+    pub fn subscribe_committed(&self) -> watch::Receiver<u64> {
         self.inner.committed.subscribe()
     }
 
@@ -205,7 +205,7 @@ impl HistoryStore {
         share.0.upgrade().map(|inner| Self { inner })
     }
 
-    pub(crate) async fn anchor_exists(&self, row: &str) -> Result<bool> {
+    pub async fn anchor_exists(&self, row: &str) -> Result<bool> {
         db::anchor_exists(&self.inner.reader, row).await
     }
 
@@ -213,7 +213,7 @@ impl HistoryStore {
         self.accept_segments(&[events]).await
     }
 
-    pub(crate) async fn accept_segments(
+    pub async fn accept_segments(
         &self,
         segments: &[impl AsRef<[HistoryEvent]> + Sync],
     ) -> Result<Vec<u64>> {

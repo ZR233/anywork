@@ -324,7 +324,8 @@ mod tests {
         // Use the actual frozen Schema 28 layout (only the metadata version changed in 29).
         let db = schema::connect(&path, false, true).await?;
         db.execute_unprepared(
-            &include_str!("../schema.sql").replace("schema_version = 29", "schema_version = 28"),
+            &super::schema::CURRENT_SCHEMA_SQL
+                .replace("schema_version = 29", "schema_version = 28"),
         )
         .await?;
         db.execute_unprepared(

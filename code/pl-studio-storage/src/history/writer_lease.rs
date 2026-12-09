@@ -3,12 +3,12 @@ use std::{fs::File, io, path::Path};
 use super::{HistoryError, Result};
 
 /// The migration and the live writer share one physical, process-exclusive lease.
-pub(super) struct WriterLease {
+pub struct WriterLease {
     file: Option<File>,
 }
 
 impl WriterLease {
-    pub(super) fn acquire(history_path: &Path) -> Result<Self> {
+    pub fn acquire(history_path: &Path) -> Result<Self> {
         let mut lock_path = history_path.as_os_str().to_os_string();
         lock_path.push(".writer.lock");
         let lock_path = Path::new(&lock_path);

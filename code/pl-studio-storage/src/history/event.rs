@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{HistoryBusinessRowHead, HistoryError, HistoryEventMeta, HistoryEventRecord, Result};
-use pl_studio_storage::resource_store::ResourceReference;
+use crate::resource_store::ResourceReference;
 
 pub const EVENT_SCHEMA: &str = "anywork.event/3";
 
@@ -192,7 +192,7 @@ pub(crate) struct BusinessEnvelope<T> {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct BusinessFactEnvelope {
+pub struct BusinessFactEnvelope {
     #[serde(rename = "type")]
     pub fact_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,7 +225,7 @@ pub fn decode_event_envelope(record: &HistoryEventRecord) -> Result<EventPayload
     decode_product_payload(&record.payload_json)
 }
 
-pub(crate) fn decode_business_head_from_record(
+pub fn decode_business_head_from_record(
     record: &HistoryEventRecord,
 ) -> Result<HistoryBusinessRowHead> {
     let scope = record
@@ -275,7 +275,7 @@ pub(crate) fn decode_business_head_raw(
 }
 
 /// Task receipts are cold internal evidence, not part of the public event payload.
-pub(crate) fn public_event(mut record: HistoryEventRecord) -> Result<HistoryEventRecord> {
+pub fn public_event(mut record: HistoryEventRecord) -> Result<HistoryEventRecord> {
     if record.payload_json.contains("receiptRef") {
         let mut payload: Value = serde_json::from_str(&record.payload_json)?;
         if let Some(fields) = payload.as_object_mut()

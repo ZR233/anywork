@@ -6,12 +6,24 @@
 
 pub(super) mod legacy_bodies;
 mod provider_failure;
+mod schema;
 pub(super) mod schema26_manifest;
 
 mod v27_to_v29;
 mod v28_to_v29;
 
-use super::{HistoryError, Result, db::statement, schema, writer_lease::WriterLease};
+use super::{HistoryError, Result};
+use pl_studio_storage::history::maintenance::WriterLease;
+use sea_orm::{DatabaseBackend, Statement, Value};
+
+fn statement(sql: &str, values: Vec<Value>) -> Statement {
+    Statement::from_sql_and_values(DatabaseBackend::Sqlite, sql, values)
+}
+
+fn number(value: u64) -> Result<i64> {
+    i64::try_from(value)
+        .map_err(|_| HistoryError::InvalidEvent("history integer exceeds SQLite range".into()))
+}
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -722,7 +734,7 @@ mod tests {
         let history_path = directory.path().join("history.sqlite");
         let thread_id = "pre-cutoff-v26";
         let db = schema::connect(&history_path, false, true).await?;
-        let ddl = include_str!("schema.sql")
+        let ddl = schema::CURRENT_SCHEMA_SQL
             .replace("CHECK(schema_version = 29)", "CHECK(schema_version = 26)");
         db.execute_unprepared(&ddl).await?;
         db.execute_unprepared(

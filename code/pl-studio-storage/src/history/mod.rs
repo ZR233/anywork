@@ -1,0 +1,35 @@
+//! Current append-only History, fixed-cut readers and scoped canonical capture.
+
+mod db;
+pub mod event;
+pub mod maintenance;
+mod reader;
+mod run_capture;
+mod schema;
+mod store;
+mod token;
+pub mod types;
+mod validate;
+mod writer_lease;
+
+#[cfg(test)]
+mod reader_regression_tests;
+#[cfg(test)]
+mod scale;
+
+pub use event::{
+    BusinessFactEnvelope, EVENT_SCHEMA, EventDisplayHead, EventPayloadEnvelope,
+    decode_event_envelope, public_event,
+};
+pub use reader::{
+    HistoryReader, HistorySessionWindowFilter, HistorySessionWindowItem, HistorySessionWindowPage,
+};
+pub use run_capture::{RunHistoryLease, capture_lifecycle};
+pub use store::{HistoryStore, HistoryStoreShare};
+pub use types::*;
+
+mod work_window;
+pub use work_window::{
+    WorkContentField, WorkFact, WorkMemberAnchor, WorkMemberWindow, WorkRevision,
+    WorkRevisionWindow,
+};

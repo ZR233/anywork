@@ -90,7 +90,8 @@ impl MigrationTrait for FreshSchema29Migration {
 
     async fn up(&self, manager: &SchemaManager) -> std::result::Result<(), DbErr> {
         let db = manager.get_connection();
-        db.execute_unprepared(include_str!("schema.sql")).await?;
+        db.execute_unprepared(super::maintenance::CURRENT_SCHEMA_SQL)
+            .await?;
         db.execute_raw(statement(
             "INSERT INTO history_store_meta(singleton,schema_version,database_id,thread_id) VALUES(1,29,?,?)",
             vec![self.database_id.clone().into(), self.thread_id.clone().into()],
@@ -118,7 +119,15 @@ pub(super) async fn connect(
     read_only: bool,
     create: bool,
 ) -> Result<DatabaseConnection> {
-    use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
+    Ok(Database::connect(file_options(path, read_only, create).await?).await?)
+}
+
+pub(super) async fn file_options(
+    path: &Path,
+    read_only: bool,
+    create: bool,
+) -> Result<sea_orm::ConnectOptions> {
+    use crate::sqlite_file::{SqliteFileMode, sqlite_file_options};
     use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
     let mode = if read_only {
         SqliteFileMode::ReadOnly
@@ -145,7 +154,7 @@ pub(super) async fn connect(
         .min_connections(u32::from(!read_only))
         .connect_lazy(read_only)
         .sqlx_logging(false);
-    Ok(Database::connect(options).await?)
+    Ok(options)
 }
 
 pub(super) async fn initialize(db: &DatabaseConnection, thread_id: &str) -> Result<()> {

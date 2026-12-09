@@ -2,12 +2,6 @@ use serde::Serialize;
 
 pub use pl_studio_protocol::history::*;
 
-pub(crate) fn milliseconds_from_seconds(seconds: i64) -> Result<i64> {
-    seconds.checked_mul(1000).ok_or_else(|| {
-        HistoryError::InvalidEvent("native timestamp exceeds the history millisecond range".into())
-    })
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
     #[error("invalid history event: {0}")]
