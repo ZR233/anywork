@@ -2985,6 +2985,56 @@ return proc.wait(pid)"#;
     }
 
     #[tokio::test]
+    async fn dropping_an_auto_http_request_preserves_the_accepted_program() -> Result<()> {
+        with_ssh_workspace(|workspace| {
+            Box::pin(async move {
+                let peer = workspace.start_default().await?;
+                let mut reconnect = peer.clone();
+                reconnect.initialize().await?;
+                let args = json!({"clientRequestId":"disconnect-once","input": r#"
+local pid = tools.exec({command="printf once >> disconnect.txt; while [ ! -f finish.txt ]; do sleep 0.02; done; printf result"})
+return proc.wait(pid)"#});
+                let input = args.clone();
+                let abandoned = tokio::spawn(async move {
+                    let mut peer = peer;
+                    peer.tool("anywork_run_code", input).await
+                });
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !tokio::fs::try_exists(workspace.root.join("disconnect.txt")).await? {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Ok::<_, std::io::Error>(())
+                }).await??;
+                assert!(!abandoned.is_finished(), "auto response arrived before its Program finished");
+                abandoned.abort();
+                assert!(abandoned.await.unwrap_err().is_cancelled());
+
+                let mut detached = args;
+                detached["mode"] = json!("detach");
+                let receipt = reconnect.tool("anywork_run_code", detached).await?;
+                let tasks = reconnect.tool("anywork_task", json!({
+                    "op":"list","clientRequestId":"disconnect-once"
+                })).await?;
+                assert_eq!(tasks["tasks"].as_array().context("Program list")?.len(), 1);
+                assert_eq!(tasks["tasks"][0]["id"], receipt["id"]);
+                assert_eq!(tasks["tasks"][0]["status"], "running");
+
+                tokio::fs::write(workspace.root.join("finish.txt"), "").await?;
+                let observed = reconnect.tool("anywork_wait", json!({
+                    "until":"all","taskIds":[receipt["id"]],"timeoutMs":5000
+                })).await?;
+                assert_eq!(observed["reason"], "conditionMet");
+                let events = observed["events"].as_array().context("delivered events")?;
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0]["id"], receipt["id"]);
+                assert_eq!(events[0]["status"], "succeeded");
+                assert_eq!(tokio::fs::read_to_string(workspace.root.join("disconnect.txt")).await?, "once");
+                Ok(())
+            })
+        }).await
+    }
+
+    #[tokio::test]
     async fn acp_queries_commands_across_programs_and_reaps_on_member_close() -> Result<()> {
         const INTERACTIVE: &str = r#"read -r line; printf '%s' "$line"; exec sleep 60"#;
         const BACKGROUND: &str = "echo $$ > auto-close.pid; exec sleep 60";

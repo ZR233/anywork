@@ -322,6 +322,13 @@ Host MCP 在原领域运行时之上提供传输无关的服务。`AgentHost` / 
 
 initialize 后，真实声明 `mcpCapabilities.http` 时准备实例独占的 rmcp Streamable HTTP 服务，监听 `127.0.0.1:0` 的 `/mcp`，handler 在原进程直接调用领域端口。否则准备原实例本地 IPC 端点，并注入 ACP v1 标准 stdio 定义，由 Agent 启动宿主原生 `pl-studio-mcp --stdio`；该程序是正式 MCP server，通过 IPC 调用原运行时，stdio 路径不创建 HTTP MCP listener。HTTP/SSE 为 false 不等于没有 MCP，外层 ACP stdio 与内层 MCP stdio 是独立通道。new/load/resume 共用准备与选择逻辑，resume 仍受其真实能力约束；准备失败明确返回错误。能力声明、接收配置、实际连接与真实工具调用分别核对，不以注入成功推断可用。
 
+HTTP 会话的正常空闲回收由 rmcp 负责；正在等待响应的请求或活跃 SSE 流不属于空闲。
+workspace 暂时固定上游 `14ebd2dd41cffcebb50b164baa2f4ae0ead8ad29`，包含
+[活跃请求修复](https://github.com/modelcontextprotocol/rust-sdk/pull/1535)及
+[活跃 SSE 修复](https://github.com/modelcontextprotocol/rust-sdk/pull/1598)；
+待两项修复进入正式 release 后恢复 crates.io 版本。该修复不改变外部客户端的硬超时，
+也不以心跳或额外超时覆盖客户端边界。
+
 一个 ACP 成员拥有一个无模型的 External `AgentHost`。HTTP 会话、stdio 前端和每轮 prompt 复用该所有者，并将本会话的 `CommandProcessManager` 作为 `ThreadResource` 登记在该 External `AgentHost` 上，使 ACP 会话关闭或释放时自动终止并汇合其通过 Host MCP 启动的全部命令进程。宿主根据实例、工作区和授权注册普通工具，MCP 只提供四个常规入口。
 
 Host MCP 对外开放前，External AgentHost 将共用工作区作者（含 `exec` 与 `list_commands`）和成员控制工具送入 Core 的原子注册入口。ACP 普通会话与 Native Agent 共享同一 `list_commands` / `proc.ps` 命令查询抽象及不透明 `pid` 操作句柄；Host 管理的命令范围限定于经由 Host MCP 启动的命令，不包含外部 ACP peer 私有 shell 与共享 `AcpWorker` 连接进程。工作区绑定保留业务根、执行环境、端点身份和成员授权。传输层沿用原 Program 受理、取消和查询身份。
