@@ -20,7 +20,7 @@ use pl_studio_runtime::{
 
 use super::config::{Backend, LiveConfig};
 use super::facts;
-use super::metrics::{HostMcpCalls, RunRecord};
+use super::metrics::RunRecord;
 use super::scenario::Scenario;
 use super::trace::{Capabilities, Evidence, TraceSummary, summarize};
 
@@ -572,7 +572,9 @@ impl Driver {
                     return false;
                 }
                 if scenario.id == "L3" {
-                    return facts::all_wait_completed(&scoped, &root, refs.len());
+                    return facts::all_wait_completed(&scoped, &root, refs.len())
+                        && (self.config.backend == Backend::Fixture
+                            || facts::all_wait_exact(&scoped, &root, refs));
                 }
                 let Some(key) = park_key.as_ref() else {
                     return false;
@@ -602,11 +604,6 @@ impl Driver {
         Ok(())
     }
 
-    /// The schemas the product served during this run, read from its own trace.
-    fn served_capabilities(&self, offset: usize) -> Option<Capabilities> {
-        summarize(&self.evidence.since(offset)).capabilities
-    }
-
     /// Reads the product's own evidence trace and fills the grouped metrics.
     fn apply_trace(&self, record: &mut RunRecord, trace: &TraceSummary) {
         if trace.calls.is_empty() && trace.capabilities.is_none() {
@@ -617,6 +614,15 @@ impl Driver {
         }
         record.trace_source = Some("host_evidence_trace".to_string());
         record.trace_calls = trace.calls.clone();
+        record.host_mcp_calls = trace.calls.clone();
+        record.started_count = trace.started_count;
+        record.terminal_unique_count = trace.terminal_unique_count;
+        record.all_count = trace.all_count;
+        record.parked_count = trace.parked_count;
+        record.task_target_count = trace.task_target_count;
+        record.run_target_count = trace.run_target_count;
+        record.settled_target_count = trace.settled_target_count;
+        record.task_tick_count = trace.task_tick_count;
         record.host_mcp_schema_version = trace.version;
         record.capabilities = trace.capabilities.clone();
         if trace.empty_waits.is_some() {
@@ -634,116 +640,6 @@ those metrics stay unknown unless the client side log is available"
                     .to_string(),
             );
         }
-    }
-
-    /// Reads the client side call log of the deterministic peer.
-    fn apply_peer_log(&self, record: &mut RunRecord, offset: usize) {
-        let Some(root) = self.peer_root.as_ref() else {
-            return;
-        };
-        let Ok(content) = std::fs::read_to_string(root.join("mcp-calls.jsonl")) else {
-            return;
-        };
-        let mut calls = HostMcpCalls {
-            run_code: Some(0),
-            wait: Some(0),
-            task: Some(0),
-            discover: Some(0),
-        };
-        let mut empty_waits = 0u64;
-        let mut client_timeouts = 0u64;
-        let mut deadlines = 0u64;
-        let mut waits_with_cursor = 0u64;
-        let mut wait_mode: Option<&str> = None;
-        let mut run_code_mode: Option<&str> = None;
-        let mut dispatches = 0u64;
-        let mut terminals = 0u64;
-        let mut auto_result_inline: Option<bool> = None;
-        for line in content.lines().skip(offset) {
-            let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            let tool = row["tool"].as_str().unwrap_or_default();
-            match tool {
-                "anywork_run_code" => {
-                    calls.run_code = Some(calls.run_code.unwrap_or(0) + 1);
-                    dispatches += 1;
-                    if let Some(inline) = row["autoResultInline"].as_bool() {
-                        auto_result_inline = Some(inline);
-                    }
-                    match row["mode"].as_str() {
-                        Some("auto") => run_code_mode = Some("auto"),
-                        Some("detach") if run_code_mode.is_none() => run_code_mode = Some("detach"),
-                        Some("default") if run_code_mode.is_none() => {
-                            run_code_mode = Some("default")
-                        }
-                        _ => {}
-                    }
-                }
-                "anywork_wait" => {
-                    calls.wait = Some(calls.wait.unwrap_or(0) + 1);
-                    if row["hasCursor"].as_bool() == Some(true) {
-                        waits_with_cursor += 1;
-                    }
-                    if row["eventCount"].as_u64() == Some(0) {
-                        empty_waits += 1;
-                    }
-                    if row["clientTimeout"].as_bool() == Some(true) {
-                        client_timeouts += 1;
-                    }
-                    if row["timedOut"].as_bool() == Some(true)
-                        || row["reason"].as_str() == Some("observationDeadline")
-                    {
-                        deadlines += 1;
-                    }
-                    match row["strategy"].as_str() {
-                        Some("all") => wait_mode = Some("all"),
-                        Some("park") => wait_mode = Some("park"),
-                        Some("plain") if wait_mode.is_none() => wait_mode = Some("plain"),
-                        _ => {}
-                    }
-                }
-                "anywork_task" => {
-                    calls.task = Some(calls.task.unwrap_or(0) + 1);
-                }
-                "anywork_discover_tools" => {
-                    calls.discover = Some(calls.discover.unwrap_or(0) + 1);
-                }
-                _ => {}
-            }
-            if row["reason"].as_str() == Some("conditionMet")
-                || row["reason"].as_str() == Some("actionableEvent")
-            {
-                terminals += 1;
-            }
-        }
-        record.host_mcp_calls = calls;
-        record.client_timeout_count = Some(client_timeouts);
-        if record.empty_wait_count.is_none() {
-            record.empty_wait_count = Some(empty_waits);
-        }
-        if record.observation_deadline_count.is_none() {
-            record.observation_deadline_count = Some(deadlines);
-        }
-        if record.waits_with_cursor.is_none() {
-            record.waits_with_cursor = Some(waits_with_cursor);
-        }
-        record.wait_mode = wait_mode.map(str::to_string);
-        record.auto_result_inline = auto_result_inline;
-        record.run_code_mode = run_code_mode.map(str::to_string);
-        record.dispatch_unique_count = Some(dispatches);
-        record.terminal_unique_count = Some(terminals);
-    }
-
-    fn peer_call_log_len(&self) -> usize {
-        self.peer_root
-            .as_ref()
-            .map(|root| {
-                std::fs::read_to_string(root.join("mcp-calls.jsonl"))
-                    .map(|content| content.lines().count())
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0)
     }
 
     /// Removes the synthetic project and reports whether the fixture peer is gone.

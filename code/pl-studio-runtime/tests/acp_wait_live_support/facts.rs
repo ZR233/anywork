@@ -8,7 +8,12 @@ fn facts(records: &[Value]) -> impl Iterator<Item = &Value> {
         .filter(|r| r["kind"] == "acp_wait_fact" && r["version"] == 1)
 }
 
-pub fn accepted(records: &[Value], caller: &str, expected: usize) -> Option<BTreeSet<String>> {
+pub fn accepted(
+    records: &[Value],
+    caller: &str,
+    runtime_instance: u64,
+    expected: usize,
+) -> Option<BTreeSet<String>> {
     let refs: BTreeSet<_> = facts(records)
         .filter(|r| {
             r["fact"] == "childAccepted"
@@ -34,6 +39,24 @@ pub fn all_wait_completed(records: &[Value], caller: &str, count: usize) -> bool
             && r["arguments"]["runTargetCount"].as_u64() == Some(count as u64)
             && r["data"]["reason"] == "conditionMet"
             && r["data"]["settledTargetCount"].as_u64() == Some(count as u64)
+    })
+}
+
+/// Aggregate target counts do not prove which runs a live model selected.
+pub fn all_wait_exact(records: &[Value], caller: &str, refs: &BTreeSet<String>) -> bool {
+    records.iter().any(|r| {
+        let Some(values) = r["arguments"]["runRefs"].as_array() else {
+            return false;
+        };
+        let actual: Option<BTreeSet<_>> = values
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        r["callerAgentId"] == caller
+            && r["toolId"] == "anywork_wait"
+            && r["arguments"]["until"] == "all"
+            && r["data"]["reason"] == "conditionMet"
+            && actual.as_ref() == Some(refs)
     })
 }
 
@@ -114,7 +137,11 @@ pub fn reports(records: &[Value], refs: &BTreeSet<String>) -> bool {
             .filter_map(Value::as_str)
             .filter(|r| refs.contains(*r))
         {
-            found.insert(run.to_owned(), report.to_owned());
+            if let Some(previous) = found.insert(run.to_owned(), report.to_owned()) {
+                if previous != report {
+                    return false;
+                }
+            }
         }
     }
     found.len() == refs.len() && found.values().collect::<BTreeSet<_>>().len() == refs.len()
@@ -139,6 +166,13 @@ mod tests {
         let key = park_key(&records, &origin, &refs, "parkRegistered").unwrap();
         assert!(phase(&records, &origin, &refs, "parkArmed", &key));
         assert!(reports(&records, &refs));
+        let mut replay = records.clone();
+        replay.push(records[4].clone());
+        assert!(reports(&replay, &refs));
+        replay.push(json!({"kind":"acp_wait_fact","version":1,"fact":"childReportPublished","runRefs":["r1"],"reportRef":"other","status":"succeeded"}));
+        assert!(!reports(&replay, &refs));
+        assert!(accepted(&records, "root", 6, 1).is_none());
+        assert!(!all_wait_exact(&records, "root", &refs));
         assert!(!reports(&records[..4], &refs));
         assert!(!phase(
             &records,
