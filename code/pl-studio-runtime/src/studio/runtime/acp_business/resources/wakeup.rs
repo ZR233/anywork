@@ -368,7 +368,7 @@ struct PreparedPark {
 }
 
 enum ParkPreparation {
-    Ready(PreparedPark),
+    Ready(Box<PreparedPark>),
     Waiting(watch::Receiver<u64>),
     Unavailable,
 }
@@ -429,10 +429,10 @@ async fn prepare_park(
     };
     match content {
         Ok(content) if resources.continuation.is_claimed(&registration) => {
-            ParkPreparation::Ready(PreparedPark {
+            ParkPreparation::Ready(Box::new(PreparedPark {
                 content,
                 registration,
-            })
+            }))
         }
         Err(error) => {
             resources.continuation.restore_busy(&registration);
