@@ -55,6 +55,7 @@ impl StudioRuntime {
             self.owner_epoch.clone(),
             query,
             window,
+            self.observations.readers_cancellation(),
         )
     }
 
@@ -63,6 +64,7 @@ impl StudioRuntime {
             self.agent_facility.directory_state.clone(),
             self.owner_epoch.clone(),
             thread_id,
+            self.observations.readers_cancellation(),
         )
     }
 }
@@ -73,6 +75,7 @@ impl ThreadsObservation {
         epoch: String,
         query: ThreadDirectoryQuery,
         window: ThreadDirectoryWindow,
+        runtime_cancellation: CancellationToken,
     ) -> Result<Self> {
         let query = query.normalized()?;
         window.validate()?;
@@ -90,7 +93,8 @@ impl ThreadsObservation {
             events.subscribe_thread_window(),
             None,
             CancellationToken::new(),
-        );
+        )
+        .with_runtime_cancellation(runtime_cancellation);
         Ok(ThreadsObservation {
             inner: Arc::new(ThreadsInner {
                 events,
@@ -104,7 +108,12 @@ impl ThreadsObservation {
 }
 
 impl ThreadMetadataObservation {
-    fn open(events: StudioDirectoryState, epoch: String, thread_id: String) -> Result<Self> {
+    fn open(
+        events: StudioDirectoryState,
+        epoch: String,
+        thread_id: String,
+        runtime_cancellation: CancellationToken,
+    ) -> Result<Self> {
         if thread_id.trim().is_empty() {
             return Err(StudioError::invalid_argument("Thread identity is required").into());
         }
@@ -112,7 +121,8 @@ impl ThreadMetadataObservation {
             events.subscribe_thread_metadata(&thread_id),
             None,
             CancellationToken::new(),
-        );
+        )
+        .with_runtime_cancellation(runtime_cancellation);
         Ok(ThreadMetadataObservation {
             inner: Arc::new(MetadataInner {
                 events,
@@ -274,6 +284,19 @@ mod tests {
                 before: None,
                 limit,
             },
+            CancellationToken::new(),
+        )
+    }
+
+    fn observe_metadata(
+        events: &StudioDirectoryState,
+        thread_id: &str,
+    ) -> Result<ThreadMetadataObservation> {
+        ThreadMetadataObservation::open(
+            events.clone(),
+            "pull-fixture".into(),
+            thread_id.into(),
+            CancellationToken::new(),
         )
     }
 
@@ -296,8 +319,8 @@ mod tests {
             .await?;
         let structure = observe(&events, 1)?;
         let selected = structure.next().await?.unwrap();
-        let a = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "a".into())?;
-        let b = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "b".into())?;
+        let a = observe_metadata(&events, "a")?;
+        let b = observe_metadata(&events, "b")?;
         assert_eq!(a.next().await?.unwrap().row, Some(cold.clone()));
         b.next().await?;
         let mut next_structure = Box::pin(structure.next());
@@ -416,11 +439,7 @@ mod tests {
                 vec![],
             )
             .await?;
-        let selected = ThreadMetadataObservation::open(
-            events.clone(),
-            "pull-fixture".into(),
-            "row-000".into(),
-        )?;
+        let selected = observe_metadata(&events, "row-000")?;
         let wide = observe(&events, 80)?;
         let before = wide.next().await?.expect("wide result");
         assert_eq!(before.thread_ids.len(), 80);
@@ -470,11 +489,7 @@ mod tests {
         assert_eq!(events.thread_window_observer_count(), 0);
         assert!(observation.next().await?.is_none());
 
-        let missing = ThreadMetadataObservation::open(
-            events.clone(),
-            "pull-fixture".into(),
-            "missing".into(),
-        )?;
+        let missing = observe_metadata(&events, "missing")?;
         assert!(missing.next().await?.unwrap().row.is_none());
         events
             .apply_thread_delta(vec![row("missing", 1)], vec![])
@@ -489,6 +504,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runtime_shutdown_retires_window_and_metadata_reads() -> Result<()> {
+        let (_temp, events) = fixture().await?;
+        let shutdown = CancellationToken::new();
+        let window = ThreadsObservation::open(
+            events.clone(),
+            "epoch".into(),
+            ThreadDirectoryQuery::default(),
+            ThreadDirectoryWindow {
+                before: None,
+                limit: 1,
+            },
+            shutdown.clone(),
+        )?;
+        let metadata = ThreadMetadataObservation::open(
+            events.clone(),
+            "epoch".into(),
+            "a".into(),
+            shutdown.clone(),
+        )?;
+        assert!(window.next().await?.unwrap().thread_ids.is_empty());
+        assert!(metadata.next().await?.unwrap().row.is_none());
+        let mut window_read = std::pin::pin!(window.next());
+        let mut metadata_read = std::pin::pin!(metadata.next());
+        assert!(futures::poll!(window_read.as_mut()).is_pending());
+        assert!(futures::poll!(metadata_read.as_mut()).is_pending());
+
+        shutdown.cancel();
+        assert!(matches!(
+            futures::poll!(window_read.as_mut()),
+            std::task::Poll::Ready(Ok(None))
+        ));
+        assert!(matches!(
+            futures::poll!(metadata_read.as_mut()),
+            std::task::Poll::Ready(Ok(None))
+        ));
+
+        events.apply_thread_delta(vec![row("a", 1)], vec![]).await?;
+        assert!(window.next().await?.is_none());
+        assert!(metadata.next().await?.is_none());
+        window.close().await?;
+        metadata.close().await?;
+        assert_eq!(events.thread_window_observer_count(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn content_only_changes_do_not_deliver_structure_or_wake_unrelated_metadata() -> Result<()>
     {
         let (_temp, events) = fixture().await?;
@@ -496,8 +557,8 @@ mod tests {
             .apply_thread_delta(vec![row("a", 2), row("b", 1)], vec![])
             .await?;
         let list = observe(&events, 1)?;
-        let a = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "a".into())?;
-        let b = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "b".into())?;
+        let a = observe_metadata(&events, "a")?;
+        let b = observe_metadata(&events, "b")?;
         let first = list.next().await?.unwrap();
         assert_eq!(first.thread_ids, ["a"]);
         a.next().await?.unwrap();
@@ -544,8 +605,8 @@ mod tests {
     #[tokio::test]
     async fn metadata_registration_is_shared_reclaimed_and_survives_cancelled_next() -> Result<()> {
         let (_temp, events) = fixture().await?;
-        let a = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "a".into())?;
-        let other = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "a".into())?;
+        let a = observe_metadata(&events, "a")?;
+        let other = observe_metadata(&events, "a")?;
         assert!(events.has_metadata_subscribers("a"));
         assert!(a.next().await?.unwrap().row.is_none());
         let mut waiting = Box::pin(a.next());
@@ -567,8 +628,7 @@ mod tests {
         assert!(waiting.await?.is_none());
         other.close().await?;
         assert!(!events.has_metadata_subscribers("a"));
-        let dropped =
-            ThreadMetadataObservation::open(events.clone(), "epoch".into(), "missing".into())?;
+        let dropped = observe_metadata(&events, "missing")?;
         assert!(events.has_metadata_subscribers("missing"));
         drop(dropped);
         assert!(
@@ -595,15 +655,9 @@ mod tests {
         events
             .apply_thread_delta(vec![root.clone(), child], vec![])
             .await?;
-        let root_observation = ThreadMetadataObservation::open(
-            events.clone(),
-            "epoch".into(),
-            root.thread_id.clone(),
-        )?;
-        let child_observation =
-            ThreadMetadataObservation::open(events.clone(), "epoch".into(), "child-thread".into())?;
-        let unrelated =
-            ThreadMetadataObservation::open(events.clone(), "epoch".into(), "unrelated".into())?;
+        let root_observation = observe_metadata(&events, &root.thread_id)?;
+        let child_observation = observe_metadata(&events, "child-thread")?;
+        let unrelated = observe_metadata(&events, "unrelated")?;
         root_observation.next().await?;
         child_observation.next().await?;
         unrelated.next().await?;
@@ -700,8 +754,9 @@ mod tests {
                 before: None,
                 limit: 2,
             },
+            CancellationToken::new(),
         )?;
-        let metadata = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "a".into())?;
+        let metadata = observe_metadata(&events, "a")?;
         metadata.next().await?;
         assert!(search.next().await?.unwrap().thread_ids.is_empty());
         events
@@ -754,8 +809,7 @@ mod tests {
         events
             .apply_thread_delta(vec![root.clone(), child], vec![])
             .await?;
-        let observed =
-            ThreadMetadataObservation::open(events.clone(), "epoch".into(), "child-thread".into())?;
+        let observed = observe_metadata(&events, "child-thread")?;
         observed.next().await?;
         root.archived = true;
         events.apply_thread_delta(vec![root], vec![]).await?;
