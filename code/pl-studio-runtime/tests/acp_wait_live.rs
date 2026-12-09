@@ -61,7 +61,8 @@ async fn acp_wait_live_scenarios() {
             report_skip(&report_config, "backend.unavailable");
             return;
         }
-        Err(_) => {
+        Err(error) => {
+            eprintln!("acp_wait_live: startup error: {error:#}");
             report_skip(&report_config, "harness.startup_failed");
             return;
         }

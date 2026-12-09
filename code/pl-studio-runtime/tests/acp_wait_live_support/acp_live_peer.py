@@ -31,13 +31,16 @@ L2_PROBE_MARKER = 'ACPLIVE-L2-PROBE-MARKER'
 L3_PREFIX = 'ACPLIVE-L3'
 L4_MARKER = 'ACPLIVE-L4-MARKER'
 L5_FAILURE = 'ACPLIVE-L5-FAILURE'
-CHILD_PROFILE = 'acp-wait-fixture-child'
 
 
 def note(message):
     """Local diagnostic log. It never contains credentials or tool responses."""
     with (ROOT / 'peer.log').open('a') as log:
         log.write(message + '\n')
+
+
+def child_profile():
+    return (ROOT / 'child-profile').read_text().strip()
 
 
 def emit(value):
@@ -282,8 +285,14 @@ def all_receipt_refs(value):
         try:
             return all_receipt_refs(json.loads(value))
         except (TypeError, ValueError):
+            refs = re.findall(
+                r'run[_]?Ref[^A-Za-z0-9]+([A-Za-z0-9_.:-]+)', value,
+                flags=re.IGNORECASE)
+            if refs:
+                return refs
             return re.findall(
-                r'run[_]?Ref["\']?\s*[:=]\s*["\']?([^"\'\s,}]+)', value)
+                r'run.{0,12}ref.{0,12}([A-Za-z0-9][A-Za-z0-9_.:-]{5,})',
+                value, flags=re.IGNORECASE)
     if isinstance(value, dict):
         refs = []
         for child in value.values():
@@ -302,7 +311,7 @@ def report_ref(value):
         try:
             return report_ref(json.loads(value))
         except (TypeError, ValueError):
-            match = re.search(r'report[_]?Ref["\']?\s*[:=]\s*["\']?([^"\'\s,}]+)', value)
+            match = re.search(r'report[_]?Ref[^A-Za-z0-9]+([A-Za-z0-9_.:-]+)', value)
             return match.group(1) if match else None
     if isinstance(value, dict):
         for key in ('reportRef', 'report_ref'):
@@ -337,14 +346,28 @@ def child_prompt(scenario, index, marker, sleep_ms=0):
         scenario, index, marker, sleep_ms)
 
 
+def marker_for(directory, index):
+    return (pathlib.Path(directory) / ('.acp-live-marker-%d' % index)).read_text().strip()
+
+
+def wait_for_release(directory, name):
+    release = pathlib.Path(directory) / name
+    deadline = time.monotonic() + 120
+    while not release.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    if not release.exists():
+        raise AssertionError('fixture barrier release timed out: ' + name)
+
+
 def dispatch_children(host, scenario, children):
     """Dispatch all children in one real Program, then expose only receipts."""
-    calls = ','.join(
-        "tools.spawn_agent{profileId='%s',taskSummary='%s',message='%s'}" %
-        (CHILD_PROFILE, 'acp-live-%s-%d' % (scenario, index), message)
+    calls = [
+        "local r%d=tools.spawn_agent{profileId='%s',taskSummary='%s',message='%s'}" %
+        (index, child_profile(), 'acp-live-%s-%d' % (scenario, index), message)
         for index, message in children
-    )
-    source = 'return {%s}' % calls
+    ]
+    source = ';'.join(calls) + ';return {' + ','.join(
+        'r%d' % index for index, _ in children) + '}'
     # The batch itself must complete inline so its result contains the five
     # accepted child receipts.  The children are still independent runs; only
     # the outer Lua dispatcher is not detached.
@@ -397,13 +420,16 @@ def scenario_l2(host, directory, capabilities, marker, file_name, sleep_ms):
 
 
 def scenario_l3(host, directory, capabilities):
-    markers = ['%s-CHILD-%d' % (L3_PREFIX, index) for index in range(1, 6)]
+    markers = [marker_for(directory, index) for index in range(1, 6)]
     if capabilities['runMode'] and capabilities['waitUntil'] and capabilities['waitRunRefs']:
         children = [
             (index, child_prompt('L3', index, marker, 10_000 * index))
             for index, marker in enumerate(markers, 1)
         ]
         run_refs = dispatch_children(host, 'l3', children)
+        (pathlib.Path(directory) / 'dispatch-barrier.json').write_text(
+            json.dumps(run_refs))
+        wait_for_release(directory, 'release-dispatch')
         response = body(host.wait(until='all', run_refs=run_refs))
         settled = {target.get('runRef') for target in response.get('settledTargets', [])}
         if response.get('reason') != 'conditionMet' or settled != set(run_refs):
@@ -456,7 +482,9 @@ def scenario_l4(host, directory, capabilities):
         return 'ACPLIVE-L4-UNSUPPORTED reason=the served wait schema has no park mode', None
     duration = scaled_ms(75_000)
     run_ref = dispatch_children(
-        host, 'l4', [(1, child_prompt('L4', 1, L4_MARKER, 75_000))])[0]
+        host, 'l4', [(1, child_prompt('L4', 1, marker_for(directory, 1), 75_000))])[0]
+    (pathlib.Path(directory) / 'dispatch-barrier.json').write_text(json.dumps([run_ref]))
+    wait_for_release(directory, 'release-dispatch')
     response = host.wait(mode='park', until='all', run_refs=[run_ref])
     structured = (response or {}).get('result', {}).get('structuredContent') or {}
     if structured.get('reason') != 'parked':
@@ -465,6 +493,7 @@ def scenario_l4(host, directory, capabilities):
         # This consumer is deterministic and runs only against a synthetic test workspace.
         note('park rejected by fixture host: %s' % str(diagnostic.get('message') or structured.get('reason'))[:320])
         return 'ACPLIVE-L4-ERROR park was not registered', None
+    (pathlib.Path(directory) / 'park-registered').write_text(run_ref)
     return 'ACPLIVE-L4-PARKED run_ref=%s' % run_ref, run_ref
 
 
@@ -546,9 +575,11 @@ def run_continuation(host, directory, state):
     if not task_id:
         return 'ACPLIVE-ERROR continuation without a parked wait'
     page = host.wait(until='all', run_refs=[task_id])
-    if L4_MARKER not in json.dumps(page) or not report_ref(page):
+    if not report_ref(page):
         return 'ACPLIVE-L4-ERROR the parked task did not finish'
-    marker = L4_MARKER
+    marker = marker_for(directory, 1)
+    if marker not in json.dumps(page):
+        return 'ACPLIVE-L4-ERROR the parked task marker did not match'
     write_artifact(directory, 'summary.txt', marker)
     state['parked'] = None
     return 'ACPLIVE-L4-CONTINUED marker=%s' % L4_MARKER

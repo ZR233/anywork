@@ -5,6 +5,7 @@
 //! session events and closes the session again. It never reads credentials and
 //! never logs tokens, raw tool responses or private session libraries.
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -29,7 +30,6 @@ pub const PEER: &str = include_str!("acp_live_peer.py");
 const CONTINUATION_WINDOW: Duration = Duration::from_secs(180);
 /// How long the harness watches a cancelled session for an unwanted revival.
 const CANCEL_WINDOW: Duration = Duration::from_secs(30);
-const FIXTURE_CHILD_PROFILE: &str = "acp-wait-fixture-child";
 
 /// A missing account or a missing client is a skip with a reason, never a pass.
 pub enum Startup {
@@ -58,6 +58,10 @@ struct SessionOutcome {
 
 impl Driver {
     pub async fn start(config: LiveConfig) -> Result<Startup> {
+        let mut config = config;
+        if config.backend == Backend::Fixture {
+            config.account_id = format!("{}-{}", config.account_id, std::process::id());
+        }
         std::fs::create_dir_all(&config.artifacts).with_context(|| {
             format!("create artifacts directory {}", config.artifacts.display())
         })?;
@@ -105,7 +109,7 @@ impl Driver {
         runtime.save_user_agent_profile(
             "acp-live-fixture-child-profile".into(),
             None,
-            FIXTURE_CHILD_PROFILE,
+            &format!("acp-wait-fixture-child-{}", std::process::id()),
             &pl_studio_runtime::config::UserAgentProfile {
                 enabled: true,
                 display_name: "ACP wait fixture child".into(),
@@ -298,7 +302,24 @@ impl Driver {
                 }
                 break;
             }
-            match tokio::time::timeout(remaining, observation.recv()).await {
+            if scenario.id == "L3" {
+                release_dispatch_barrier(project, 5)?;
+            } else if scenario.id == "L4" || scenario.id == "L4-CANCEL" {
+                release_dispatch_barrier(project, 1)?;
+                if project.path().join("park-registered").exists() && !cancelled {
+                    if scenario.cancel_after_park {
+                        self.runtime
+                            .interrupt_acp_session(open.target.clone(), run)
+                            .await
+                            .context("stop the parked run before releasing its worker")?;
+                        cancelled = true;
+                        cancel_deadline = Some(Instant::now() + CANCEL_WINDOW);
+                    }
+                    fs::write(project.path().join("release-child"), b"release\n")?;
+                }
+            }
+            let receive_for = remaining.min(Duration::from_millis(100));
+            match tokio::time::timeout(receive_for, observation.recv()).await {
                 Ok(Some(AcpSessionEvent::Update { update, .. })) => {
                     if let SessionUpdate::AgentMessageChunk(chunk) = update.update
                         && let ContentBlock::Text(text) = chunk.content
@@ -357,10 +378,13 @@ impl Driver {
                         }
                         // The operator stops the session only after the peer
                         // has confirmed that the exact wait was parked.
-                        let stop = self
-                            .runtime
-                            .interrupt_acp_session(open.target.clone(), run)
-                            .await;
+                        let stop = if cancelled {
+                            Ok(())
+                        } else {
+                            self.runtime
+                                .interrupt_acp_session(open.target.clone(), run)
+                                .await
+                        };
                         match stop {
                             Ok(()) => {
                                 cancelled = true;
@@ -409,10 +433,7 @@ impl Driver {
                     exit_reason = "the observation stream ended".to_string();
                     break;
                 }
-                Err(_) => {
-                    exit_reason = "observation timeout".to_string();
-                    break;
-                }
+                Err(_) => continue,
             }
         }
         record.completion_count = completions.len() as u32;
@@ -655,6 +676,19 @@ impl ProjectFixture {
         let project = directory.join("project");
         std::fs::create_dir_all(&project)?;
         std::fs::write(project.join("seed.txt"), "7\n")?;
+        let marker_values = if scenario.id == "L4-CANCEL" {
+            vec!["ACPLIVE-L4-MARKER"]
+        } else {
+            scenario.markers.to_vec()
+        };
+        for (index, marker) in marker_values.iter().enumerate() {
+            let name = if scenario.id == "L4" || scenario.id == "L4-CANCEL" {
+                "marker-1".to_string()
+            } else {
+                format!("marker-{}", index + 1)
+            };
+            fs::write(project.join(format!(".acp-live-{name}")), marker)?;
+        }
         git(&project, &["init", "--quiet"])?;
         git(&project, &["add", "seed.txt"])?;
         git(
@@ -682,6 +716,22 @@ impl ProjectFixture {
     pub fn read(&self, name: &str) -> Option<String> {
         std::fs::read_to_string(self.path.join(name)).ok()
     }
+}
+
+fn release_dispatch_barrier(project: &ProjectFixture, expected: usize) -> Result<()> {
+    let facts = project.path().join("dispatch-barrier.json");
+    let release = project.path().join("release-dispatch");
+    if release.exists() || !facts.exists() {
+        return Ok(());
+    }
+    let refs: Vec<String> = serde_json::from_slice(&fs::read(facts)?)?;
+    anyhow::ensure!(
+        refs.len() == expected
+            && refs.iter().collect::<std::collections::HashSet<_>>().len() == expected,
+        "dispatch barrier did not contain the expected distinct runRefs"
+    );
+    fs::write(release, b"release\n")?;
+    Ok(())
 }
 
 struct Assertion {
@@ -893,6 +943,10 @@ fn prepare_peer(config: &LiveConfig) -> Result<PathBuf> {
     std::fs::create_dir_all(&root)?;
     std::fs::write(root.join("peer.py"), PEER)?;
     std::fs::write(root.join("scale"), format!("{}", config.fixture_scale))?;
+    std::fs::write(
+        root.join("child-profile"),
+        format!("acp-wait-fixture-child-{}", std::process::id()),
+    )?;
     let isolated = root.join("home");
     std::fs::create_dir_all(isolated.join("config"))?;
     std::fs::create_dir_all(isolated.join("data"))?;
