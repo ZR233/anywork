@@ -351,7 +351,6 @@ class _ReconnectingRowState extends State<_ReconnectingRow> {
         icon: spec.icon,
         iconColor: spec.iconColor,
         labelColor: spec.labelColor,
-        labelWidget: spec.labelWidget,
         indicatorStyle: spec.indicatorStyle,
         isIssue: spec.isIssue,
         active: spec.active,
@@ -361,7 +360,9 @@ class _ReconnectingRowState extends State<_ReconnectingRow> {
         header: true,
         meta: spec.meta,
         metaKey: const ValueKey('conversation-activity-trailing-meta'),
-        semanticsLabel: spec.semanticsLabel,
+        semanticsLabel: spec.meta == null
+            ? spec.label
+            : '${spec.label}，${spec.meta}',
       );
       final interactiveHeader = hasExpandable
           ? InkWell(

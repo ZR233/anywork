@@ -183,28 +183,13 @@ final class TimelineConnectionSpec {
 
     final reasonSummary = localizedReasonKind(l10n, reasonKind);
 
-    final pills = <String>[
-      if (transportLabel != null) transportLabel else ?target,
-    ];
-    if (attempt != null && attempt > 0) {
-      if (outcome == TimelineConnectionOutcome.recovered) {
-        pills.add(l10n.timelineConnectionPillRetryCount(attempt));
-      } else if (maxAttempts != null && maxAttempts > 0) {
-        pills.add(
-          l10n.timelineConnectionPillAttemptProgress(attempt, maxAttempts),
-        );
-      } else {
-        pills.add(l10n.timelineConnectionAttemptSingle(attempt));
-      }
-    } else if (outcome == TimelineConnectionOutcome.reconnecting) {
-      pills.add(l10n.timelineConnectionPillRecoverable);
-    } else if (outcome == TimelineConnectionOutcome.disconnected) {
-      pills.add(l10n.timelineConnectionPillUnrecoverable);
-    }
     final durationLabel = formatConnectionDuration(l10n, durationMs);
-    if (durationLabel != null) {
-      pills.add(durationLabel);
-    }
+    final pills = <String>[
+      if (outcome == TimelineConnectionOutcome.reconnecting &&
+          scope == TimelineConnectionScope.ssh)
+        l10n.timelineConnectionPillRecoverable,
+      if (durationLabel != null) durationLabel,
+    ];
 
     final scopeLabel = switch (scope) {
       TimelineConnectionScope.model => l10n.timelineConnectionScopeModel,

@@ -87,7 +87,10 @@ impl TimelineDataLayer {
         self.cut = Some(page.cut.clone());
         self.cut_seq = through;
         self.last_boundary_seq = last_boundary;
-        self.last_emitted_connection = items.last().and_then(trackable_disconnect);
+        self.last_emitted_connection = items
+            .last()
+            .filter(|item| Some(item.seq()) == last_boundary)
+            .and_then(trackable_disconnect);
         self.pending_work = trailing_work;
         self.revision += 1;
 
@@ -168,6 +171,7 @@ impl TimelineDataLayer {
         record: &HistoryEventRecord,
         input_id: Option<&str>,
         member_id: Option<String>,
+        recovery_covered: bool,
     ) -> Vec<ConversationEvent> {
         if record.seq <= self.cut_seq {
             return Vec::new();
@@ -188,6 +192,16 @@ impl TimelineDataLayer {
                 if let Some(group) = self.seal_pending(record.seq) {
                     self.last_emitted_connection = None;
                     appended.push(group);
+                }
+                if recovery_covered {
+                    self.last_boundary_seq = Some(record.seq);
+                    self.last_emitted_connection = None;
+                    if !appended.is_empty() {
+                        out.push(ConversationEvent::Timeline(TimelinePatch::Append {
+                            items: appended,
+                        }));
+                    }
+                    return out;
                 }
                 let item = decode_boundary_item(record);
                 if appended.is_empty()
@@ -253,15 +267,20 @@ async fn materialize_page_items(
         }
     }
 
+    let mut previous_boundary_visible = false;
     for (idx, entry) in entries.iter().enumerate() {
-        let item = decode_boundary_item(&entry.event);
-        if items
-            .last_mut()
-            .is_some_and(|prev| super::decoder::try_pair_connection_notice(prev, &item))
-        {
-            // Paired adjacent incident collapses into the existing disconnect row.
+        if !reader.covers_model_recovery(&entry.event).await? {
+            let item = decode_boundary_item(&entry.event);
+            if !previous_boundary_visible
+                || !items
+                    .last_mut()
+                    .is_some_and(|prev| super::decoder::try_pair_connection_notice(prev, &item))
+            {
+                items.push(item);
+            }
+            previous_boundary_visible = true;
         } else {
-            items.push(item);
+            previous_boundary_visible = false;
         }
         if entry.has_folded_after {
             let after = Some(entry.event.seq);
