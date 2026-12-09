@@ -356,6 +356,7 @@ pub(crate) struct PerformanceStatisticsRead {
 }
 
 pub(crate) struct SessionCostRollupRead {
+    #[cfg(test)]
     pub(crate) ledger_clock: u64,
     pub(crate) scope_revision: u64,
     pub(crate) rollup: Option<SessionCostRollup>,
@@ -1185,6 +1186,7 @@ impl CallsStore {
             .has_subscribers(&SESSION_COSTS.at(session_id.to_string()))
     }
 
+    #[cfg(test)]
     pub(crate) fn session_costs_pending(
         &self,
         session_id: &pl_protocol::SessionId,
@@ -1527,19 +1529,6 @@ impl CallsStore {
         summary::read_session_rollup(
             &self.reads,
             session_id.map(pl_protocol::SessionId::as_str),
-            #[cfg(feature = "benchmarks")]
-            &self.writer.observation,
-        )
-        .await
-    }
-
-    pub(crate) async fn read_session_cost_rollups(
-        &self,
-        sessions: &[&pl_protocol::SessionId],
-    ) -> Result<BTreeMap<String, Result<SessionCostRollupRead>>> {
-        summary::read_session_rollups_for(
-            &self.reads,
-            sessions,
             #[cfg(feature = "benchmarks")]
             &self.writer.observation,
         )

@@ -3,12 +3,6 @@ use anyhow::Result;
 use super::super::StudioRuntime;
 
 impl StudioRuntime {
-    pub(crate) fn read_agent_profiles_state(
-        &self,
-    ) -> Result<crate::StudioAgentProfilesStateSnapshot> {
-        Ok(self.config_runtime.agent_profiles_snapshot()?.into())
-    }
-
     /// 原子创建或保存一个用户 Agent Profile TOML。
     pub fn save_user_agent_profile(
         &self,

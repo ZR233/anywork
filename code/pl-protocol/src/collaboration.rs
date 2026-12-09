@@ -2,7 +2,6 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::{AgentId, SessionId, ThreadId};
 
@@ -126,7 +125,7 @@ pub struct AgentWorkspaceAssignmentSnapshot {
 ///
 /// 同一份定义服务新建会话草稿与附件准入的 route、child 派发时的模型选择输入，以及目录/
 /// 运行时投影的冻结模型身份摘要。它只描述「选了哪个模型」，不携带权限、工作区或 Profile。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NewThreadModelRoute {
     pub account_id: String,
@@ -138,9 +137,7 @@ pub struct NewThreadModelRoute {
 /// 根会话的子智能体分发模式。
 ///
 /// 与 Thread Mode、工作区模式独立；创建后只读，主代理模型不受其影响。
-#[derive(
-    Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema,
-)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum DelegationMode {
     /// 使用 Profile 配置的固定路由（默认）。
@@ -151,9 +148,7 @@ pub enum DelegationMode {
 }
 
 /// 自动选模偏好；只通过主代理提示词表达，不是宿主排序算法。
-#[derive(
-    Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema,
-)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum DelegationPreference {
     Economy,
@@ -163,9 +158,7 @@ pub enum DelegationPreference {
 }
 
 /// 新会话默认分发选择；已有会话不回读该默认值。
-#[derive(
-    Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToSchema,
-)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegationSettings {
     #[serde(default)]

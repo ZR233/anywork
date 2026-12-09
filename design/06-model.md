@@ -71,7 +71,7 @@ Gemini 工具参数在流解码、公开回放和出站请求中均须为 JSON �
 
 ## 6.2 依赖与公开 API
 
-`pl-model` 的供应商会话与 `any-agent` 的执行所有者共用 `pl-model-types` 的模型请求、状态、展示身份和观察端口。执行所有者注入预算和观察能力，模型协议栈无需依赖执行循环。账号、目录、路由与厂商协议由各自模型域定义。Studio 产品 DTO 由 `pl-studio-runtime` 定义，共享基础原语由 `pl-protocol` 定义。厂商协议适配层内部可使用 `reqwest`、`eventsource-stream`、`tokio-tungstenite` 与 `serde` 处理底层网络传输、类型化协议请求及流事件解析，这些传输实现隐藏在模型会话端口之后。
+`pl-model` 的供应商会话与 `any-agent` 的执行所有者共用 `pl-model-types` 的模型请求、状态、展示身份和观察端口。执行所有者注入预算和观察能力，模型协议栈无需依赖执行循环。账号、目录、路由与厂商协议由各自模型域定义。Studio 产品 DTO 由 `pl-studio-runtime` 定义，共享基础原语由 `pl-protocol` 定义。厂商协议适配层内部可使用 `reqwest`、`tokio-tungstenite` 与 `serde` 处理底层网络传输、类型化协议请求及流事件解析，这些传输实现隐藏在模型会话端口之后。
 
 公开 API 按五个稳定领域模块组织：`completion`、`config`、`model`、`protocol`、`runtime`。认证协议和身份类型由独立的 `pl-model-auth::chatgpt` 提供。消费方统一通过领域模块前缀访问类型；crate 根模块仅重导出基础错误类型与 `Result`，确保同一公开接口仅有一条规范导入路径。各领域模块精确重导出其公共签名中直接引用的 `pl-protocol` 类型，使消费方仅依赖 `pl-model` 即可完整命名公开签名，同时禁止与公共签名无关的成套镜像转发。
 

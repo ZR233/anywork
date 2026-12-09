@@ -1,9 +1,8 @@
 //! Transient progress of one root Thread creation; never a persisted Thread fact.
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadPreparationStage {
     CheckingProject,
@@ -14,7 +13,7 @@ pub enum ThreadPreparationStage {
     SubmittingPrompt,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadPreparationProgress {
     pub workspace_id: String,

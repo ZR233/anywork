@@ -1,10 +1,9 @@
-use crate::mode_types::ThreadModeCatalogSnapshot;
 use crate::{ObservedResource, SessionDirectoryRow};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     PersistenceStateSnapshot, SkillsStateSnapshot, StudioAgentDirectoryEntry, StudioLspHealth,
-    StudioRecoveryIssue, StudioUpdateStateSnapshot, WorkspaceRecord,
+    StudioRecoveryIssue, WorkspaceRecord,
 };
 
 /// A member directory committed for one SessionId.
@@ -230,14 +229,6 @@ impl From<SkillsStateSnapshot> for StudioSkillsStateSnapshot {
     }
 }
 
-/// A session whose committed costs could not be read during an explicit full-state request.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioSessionCostReadFailure {
-    pub session_id: pl_protocol::SessionId,
-    pub error: crate::StudioError,
-}
-
 /// Startup facts used by the embedded desktop transport.
 pub struct StudioBootstrapSnapshot {
     pub owner_epoch: String,
@@ -247,31 +238,4 @@ pub struct StudioBootstrapSnapshot {
     pub settings_config: StudioSettingsConfigStateSnapshot,
     pub recovery: StudioRecoveryStateSnapshot,
     pub persistence: PersistenceStateSnapshot,
-}
-
-/// Complete Studio query snapshot used by the public HTTP endpoint.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioStateSnapshot {
-    pub owner_epoch: String,
-    pub runtime: crate::StudioRuntimeSnapshot,
-    pub project_directory: StudioProjectDirectoryState,
-    pub thread_directory: StudioThreadDirectoryPage,
-    pub agent_directory: StudioAgentDirectoryState,
-    pub settings_config: StudioSettingsConfigStateSnapshot,
-    pub model_catalog: StudioModelCatalogStateSnapshot,
-    pub recovery: StudioRecoveryStateSnapshot,
-    pub host_mcp_catalog: crate::McpCatalogSnapshot,
-    pub lsp: StudioLspStateSnapshot,
-    pub skills_by_project: Vec<StudioSkillsStateSnapshot>,
-    pub thread_mode_catalog: ThreadModeCatalogSnapshot,
-    pub session_costs: Vec<StudioSessionCostsState>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub session_cost_errors: Vec<StudioSessionCostReadFailure>,
-    pub updater: StudioUpdateStateSnapshot,
-    pub persistence: PersistenceStateSnapshot,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub persistence_queue: Option<StudioPersistenceQueueStateSnapshot>,
-    pub agent_profiles: StudioAgentProfilesStateSnapshot,
-    pub bots: crate::BotsStateSnapshot,
 }

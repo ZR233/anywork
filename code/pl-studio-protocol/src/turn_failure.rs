@@ -53,22 +53,19 @@ pub struct ModelRecoveryInfo {
 }
 
 /// Recovery facts attached to the existing commentary Timeline item.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRecoveryNotice {
-    #[schema(value_type = Option<String>)]
     pub failure_kind: Option<ProviderFailureKind>,
-    #[schema(value_type = Option<String>)]
+
     pub reason: Option<ProviderRecovery>,
     pub retry_count: u32,
     pub max_retries: u32,
     #[serde(default, with = "optional_decimal_u64")]
-    #[schema(value_type = Option<String>)]
     pub effective_wait_millis: Option<u64>,
-    #[schema(value_type = String)]
+
     pub phase: any_agent::model::ModelRecoveryPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<Object>)]
     pub failure: Option<TurnFailure>,
 }
 

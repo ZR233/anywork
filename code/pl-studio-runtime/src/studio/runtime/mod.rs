@@ -30,9 +30,8 @@ pub use acp_business::{
     AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
 };
 mod acp_worker;
-pub(in crate::studio) mod composer;
-pub use composer::ComposerAttachmentUpload;
 mod background_task;
+pub(in crate::studio) mod composer;
 mod task_registry;
 
 mod bots_api;

@@ -3,9 +3,8 @@
 //! These are observation facts for diagnostics and backpressure: they never carry authoritative
 //! Thread state, and a missing value is unknown rather than zero.
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HistoryFault {
     QueueFull,
@@ -20,7 +19,7 @@ pub enum HistoryFault {
 ///
 /// 它是 core 存储执行阶段的 typed 投影：暂停不是失败，也不是 Turn 终态，只说明新的推理准入在
 /// 安全间隙上停住，直到存储重新可用。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadStorageExecution {
     #[default]
@@ -33,7 +32,7 @@ pub enum ThreadStorageExecution {
 ///
 /// 每个字段都必须来自 typed 事实（runtime 持久化协调器的 typed fault/水位，或 core 的存储执行
 /// 阶段）；**不得**从错误文本推断故障类别。`None` 一律表示未知，不表示零，也不表示健康。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadStorageState {
     /// 当前已记录的存储故障类别；缺失表示没有已记录的故障事实。
@@ -81,7 +80,7 @@ pub struct ThreadStorageState {
 }
 
 /// Independent Current file publication. Revisions are meaningful only within their runtime epoch.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentPersistenceSnapshot {
     pub runtime_epoch: Option<String>,
@@ -99,7 +98,7 @@ pub struct CurrentPersistenceSnapshot {
 }
 
 /// One Thread's independent Current publication and reliable History queue pressure.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadPersistenceSnapshot {
     pub thread_id: String,
@@ -134,7 +133,7 @@ pub struct ThreadPersistenceSnapshot {
 }
 
 /// Process-wide persistence pressure across every loaded Thread.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistenceQueueSnapshot {
     /// Call statistics were lost or the writer failed; pending writes are not a gap.

@@ -170,9 +170,6 @@ async fn queue_queries_use_the_committed_history_and_current_cuts_before_notific
     assert!(blocked.history_fault);
     assert_eq!(blocked.state.pending_commits(), 1);
     assert_error_matches_queue(&blocked, &written);
-    let full = runtime.read_state().await?;
-    assert_eq!(full.persistence, blocked);
-    assert_eq!(full.persistence_queue.as_ref(), Some(&written));
     assert!(futures::poll!(Box::pin(health.next())).is_pending());
     assert!(futures::poll!(Box::pin(queue.next())).is_pending());
     release.send(())?;
@@ -294,9 +291,6 @@ async fn queue_queries_use_the_committed_history_and_current_cuts_before_notific
         Some("fixture Current save failed")
     );
     assert_error_matches_queue(&failed, &failed_queue);
-    let full = runtime.read_state().await?;
-    assert_eq!(full.persistence, failed);
-    assert_eq!(full.persistence_queue.as_ref(), Some(&failed_queue));
     assert!(coordinator.wait_for_drain().await.is_err());
     assert!(futures::poll!(Box::pin(health.next())).is_pending());
     release.send(())?;

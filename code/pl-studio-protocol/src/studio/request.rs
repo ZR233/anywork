@@ -1,65 +1,54 @@
 //! Studio 命令请求体。
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::NewThreadModelRoute;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenProjectRequest {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateThreadRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub input: StudioPromptInput,
     pub mode: String,
     /// Complete route frozen with the draft; does not mutate Mode defaults.
     pub route: NewThreadModelRoute,
     /// Explicit Codex speed for this Thread. Omission requests standard speed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
     /// 草稿同步解析后的分发模式。
     ///
     /// 省略表示创建时继承全局默认；GUI 的 StartDraft 会先解析并显式传值。落库的 Thread 与
     /// 目录投影始终是非空 resolved 枚举，恢复时不重新继承。显式 `profile` 必须传 `Some`，
     /// 不能用 `None` 冒充固定模式。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation_mode: Option<crate::DelegationMode>,
     /// 草稿同步解析后的自动选模偏好；省略表示继承全局默认。
     ///
     /// 偏好值本身总是具体类别（含 `balanced`），`None` 只表达「本次请求未指定」。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation_preference: Option<crate::DelegationPreference>,
     /// 会话工作区模式；省略时按 `local` 解释。
-    #[serde(default)]
     pub workspace_mode: crate::ThreadWorkspaceMode,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StudioPromptInput {
     pub input_id: String,
     pub text: String,
-    /// Ordered references frozen for this input. `input_id` is the Native
-    /// operation identifier used when uploading an HTTP source.
-    #[serde(default)]
+    /// Ordered sources frozen for this input and scoped to `input_id`.
     pub attachments: Vec<crate::ComposerAttachmentSource>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetThreadModeRequest {
     pub operation_id: String,
     pub mode: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmitPromptRequest {
     pub input: StudioPromptInput,
     /// The observed saved route/profile extension revision at the submit intent.
@@ -71,7 +60,7 @@ pub struct SubmitPromptRequest {
 /// `host_thread_id` 是承载这张卡片的会话，必须是主会话；原交互的 owner 必须是它的直接子会话
 /// 或它自身。`expected_revision` 是调用方观察到的原交互版本，过期请求在产生任何决议副作用
 /// 之前被拒绝。原交互记录仍然只保存在其所属会话中，主会话只是投影与调用者身份。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResolveInteractionRequest {
     pub operation_id: String,
@@ -80,7 +69,7 @@ pub struct ResolveInteractionRequest {
     pub resolution: crate::InteractionResolution,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", tag = "scope", deny_unknown_fields)]
 pub enum LspResetRequest {
     Server {
@@ -94,7 +83,7 @@ pub enum LspResetRequest {
 }
 
 /// Reset one server belonging to the caller's current Thread LSP association.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadLspResetRequest {
     pub thread_id: String,

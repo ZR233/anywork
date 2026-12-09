@@ -2,12 +2,11 @@
 //! plus frozen structs referenced by legacy history migration codecs.
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use crate::plan_types::AgentSessionPlanPhase;
 use crate::{ThreadActivityKind, ThreadActivityToolState, TurnPhase};
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CurrentContentRef {
     pub owner_id: String,
@@ -18,7 +17,7 @@ pub struct CurrentContentRef {
 }
 
 /// An explicitly deferred State field.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -39,7 +38,7 @@ pub enum CurrentStateField {
 }
 
 /// 与 ThreadActivity 的完整活动工具集合分离；增长成员只由 collections 按需交付。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CurrentActivityHead {
     pub id: String,
@@ -52,7 +51,7 @@ pub struct CurrentActivityHead {
     pub latest_tool: Option<CurrentToolHead>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CurrentToolHead {
     pub call_id: String,
@@ -60,14 +59,14 @@ pub struct CurrentToolHead {
     pub state: ThreadActivityToolState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CurrentTurnHead {
     pub id: String,
     pub phase: TurnPhase,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CurrentPlanHead {
     pub revision: u64,
@@ -76,7 +75,7 @@ pub struct CurrentPlanHead {
 }
 
 /// Read-only resource heads from the same accepted Plan/interaction state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadBusinessRefs {
     pub plan: Option<CurrentPlanHead>,
@@ -93,7 +92,7 @@ impl ThreadBusinessRefs {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CurrentCollectionRef {
     pub owner_id: String,
@@ -101,7 +100,7 @@ pub struct CurrentCollectionRef {
     pub revision: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CurrentContentRole {
     Reasoning,

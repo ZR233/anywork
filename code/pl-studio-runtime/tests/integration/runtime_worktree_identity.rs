@@ -1752,15 +1752,17 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
             "expected CloseFailed after dirty close, got {:?}",
             non_force_thread.status
         );
-        let dir_after_fail = env
-            .runtime
-            .read_state()
+        let observation = env.runtime.open_agent_directory_observation(Default::default());
+        let dir_after_fail = observation
+            .next()
             .await?
-            .agent_directory
+            .context("agent directory baseline")?
+            .value
             .state
             .value()
             .cloned()
             .context("agent directory value")?;
+        observation.close().await?;
         let child_dir_fail = dir_after_fail
             .agents
             .iter()
@@ -1820,15 +1822,17 @@ return closed"#,
             "expected Closed after force retry, got {:?}",
             closed_thread.status
         );
-        let dir_after_close = env
-            .runtime
-            .read_state()
+        let observation = env.runtime.open_agent_directory_observation(Default::default());
+        let dir_after_close = observation
+            .next()
             .await?
-            .agent_directory
+            .context("agent directory baseline")?
+            .value
             .state
             .value()
             .cloned()
             .context("agent directory value")?;
+        observation.close().await?;
         let child_dir_closed = dir_after_close
             .agents
             .iter()

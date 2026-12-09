@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub enum StudioAttachmentModality {
     Image,
@@ -19,35 +18,21 @@ impl From<StudioAttachmentModality> for pl_model::completion::AttachmentModality
     }
 }
 
-/// One ordered source in a Composer operation. Transport JSON can only deserialize
-/// an opaque, operation-bound `SourceRef` issued by the upload endpoint.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
+/// One ordered source in a Composer operation, supplied by the native host.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposerAttachmentSource {
-    SourceRef {
-        source_ref: String,
-    },
-    #[serde(skip)]
     LocalFile {
         path: std::path::PathBuf,
         security_bookmark: Option<Vec<u8>>,
     },
-    #[serde(skip)]
     Bytes {
         filename: String,
         bytes: std::sync::Arc<[u8]>,
     },
-    #[serde(skip)]
     RemoteUrl {
         url: String,
         filename: Option<String>,
     },
-    #[serde(skip)]
     Retained {
         store_root: std::sync::Arc<std::path::PathBuf>,
         reference: any_agent::context::ResourceReference,
@@ -55,7 +40,7 @@ pub enum ComposerAttachmentSource {
     },
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AttachmentDomain {
     Host,
@@ -63,7 +48,7 @@ pub enum AttachmentDomain {
 }
 
 /// A Thread-owned Location projected by the attachment store.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadAttachmentLocation {
     pub domain: AttachmentDomain,
@@ -77,6 +62,7 @@ pub struct ThreadAttachmentLocation {
 pub enum AttachmentOriginKind {
     HostFile,
     Memory,
+    /// Stored origin of attachments created by the retired HTTP host.
     HttpUpload,
     RemoteUrl,
     Retained,
@@ -87,12 +73,6 @@ pub enum AttachmentOriginKind {
 pub enum AttachmentLocationLifetime {
     External,
     SessionTemporary,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct StagedAttachmentRef {
-    pub source_ref: String,
 }
 
 /// Attachment presentation shared by live and historical Studio messages.

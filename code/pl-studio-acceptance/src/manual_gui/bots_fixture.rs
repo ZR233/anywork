@@ -131,8 +131,8 @@ Markdown sample semantics:
   sample, not for this Markdown sample. No environment action approves a user,
   edits trust, or re-delivers an old input with a new identity.
 - The pacing lets the Feishu peer observe an in-flight card before its final
-  content. The GUI manages connector settings and pairing. CardKit evidence
-  comes from `bots_protocol_observe --case connector-session-isolation`.
+  content. The GUI manages connector settings and pairing. Inspect the peer
+  request records for CardKit protocol evidence.
 
 Paging sample semantics:
 

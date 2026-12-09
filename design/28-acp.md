@@ -42,9 +42,9 @@ Studio 装配完成及有效配置提交后，为每个已启用的 ACP 账户�
 
 协议层允许服务端身份字段可选，通用 command 不要求品牌、agentInfo 或固定版本；所有连接都核验实际协商协议版本。Antigravity 模板强制要求实际服务端版本处于 SemVer 大版本 `1` 兼容范围内（`>= 1.5.2, < 2.0.0`）且与本次校验选中的已安装版本一致，缺失或不符明确失败，不用本地账号名称或常量修补。认证方法名称、ID、类型来自 initialize；只广告和执行宿主已实现的 agent 流程，terminal/未知未实现方法不误传给 authenticate，也不映射为其他方式。
 
-配置保存／删除与连接认证解耦：保存配置成功后立即返回权威设置快照，后续连接失败不推翻已保存事实。连接检查、发起登录、额度刷新与取消操作均通过类型化命令准入；只读快照查询和主题订阅本身不会触发外部进程启动。账号列表仅对 `enabled == true` 且策略声明支持额度查询的 ACP 账号在当前连接修订尚无 `usage` 观察缓存时发起一次首次额度刷新，后续重进列表直接复用内存观察；不支持额度的通用 command 与已禁用账号不发额度请求，具体生命周期见 [28.9](#289-账户额度查询)。命令调用快速返回已受理的操作身份，由认证所有者在后台推进并通过独立的 `acpAuth` 主题发布状态，避免阻塞 FRB 或 HTTP 请求等待人工完成登录。
+配置保存／删除与连接认证解耦：保存配置成功后立即返回权威设置快照，后续连接失败不推翻已保存事实。连接检查、发起登录、额度刷新与取消操作均通过类型化命令准入；只读快照查询和主题订阅本身不会触发外部进程启动。账号列表仅对 `enabled == true` 且策略声明支持额度查询的 ACP 账号在当前连接修订尚无 `usage` 观察缓存时发起一次首次额度刷新，后续重进列表直接复用内存观察；不支持额度的通用 command 与已禁用账号不发额度请求，具体生命周期见 [28.9](#289-账户额度查询)。命令调用快速返回已受理的操作身份，由认证所有者在后台推进并通过独立的 `acpAuth` 主题发布状态，避免阻塞 FRB 请求等待人工完成登录。
 
-认证、官方服务安装和本机检测由各自操作所有者原生提供独立的有序观察源（HTTP SSE 保持既有 `acpAuth`／`acpInstall`／`acpLocalDetection` 主题契约，桌面端复用账号观察入口）。操作所有者提交身份、修订、连接代次与实际终态。认证与安装在有活跃观察者时为后台进度构造完整帧，本机检测按现有的准入后交付顺序保存已提交转换，命令返回时所需的权威快照沿原接口构造。离开界面释放观察，操作本身继续到真实完成或取消。旧连接与旧任务的迟到结果仍按各自准入代次裁决。
+认证、官方服务安装和本机检测由各自操作所有者原生提供独立的有序观察源，桌面端复用账号观察入口。操作所有者提交身份、修订、连接代次与实际终态。认证与安装在有活跃观察者时为后台进度构造完整帧，本机检测按现有的准入后交付顺序保存已提交转换，命令返回时所需的权威快照沿原接口构造。离开界面释放观察，操作本身继续到真实完成或取消。旧连接与旧任务的迟到结果仍按各自准入代次裁决。
 
 每个接入账号在同一时刻至多运行一个认证操作：
 
@@ -95,7 +95,7 @@ Studio 装配完成及有效配置提交后，为每个已启用的 ACP 账户�
 
 运行时初始化与账户连接准备共用本地已发布目录的离线只读扫描。扫描校验目录、回执身份与发行来源，跳过版本号有效但不在支持范围内的安装，并完整校验最高受支持版本的所有成员。连接准备找不到受支持的候选时提示准备组件，遇到目录、回执或所选安装异常时报告相应错误。
 
-运行时初始化同时在后台触发非阻塞的 `check_update` 网络检查（不阻塞启动、配置加载与账号登录），并将每个受管供应商的最近版本状态（`Idle` / `Checking` / `UpToDate` / `UpdateAvailable` / `IncompatibleMajor` / `Failed`）随 `acpInstall` 快照发布。手动检查更新通过 `check_acp_install_update`（HTTP `POST /api/v1/runtime/acp-install/check-update`）显式触发。显式准备或升级按目标安装生成包含来源描述符、版本号、目标平台、SHA-256、入口及固定 `argv` 的确定安装身份与存储键，不同版本隔离存放，不覆盖正在被活跃会话使用的旧安装目录。
+运行时初始化同时在后台触发非阻塞的 `check_update` 网络检查（不阻塞启动、配置加载与账号登录），并将每个受管供应商的最近版本状态（`Idle` / `Checking` / `UpToDate` / `UpdateAvailable` / `IncompatibleMajor` / `Failed`）随 `acpInstall` 快照发布。手动检查更新通过 `check_acp_install_update`显式触发。显式准备或升级按目标安装生成包含来源描述符、版本号、目标平台、SHA-256、入口及固定 `argv` 的确定安装身份与存储键，不同版本隔离存放，不覆盖正在被活跃会话使用的旧安装目录。
 
 分发包下载仅接受 `https://dl.google.com/agy-extensions/releases/` 下的 HTTPS ZIP 归档（注册表请求限定 `https://cdn.agentclientprotocol.com/registry/v1/`）；每次 HTTP 重定向均重新校验来源域名与路径前缀，拒绝携带用户凭据、非默认端口、越权来源或非 ZIP 格式的响应。包内可执行入口必须为普通文件，固定 `argv` 直接作为进程参数数组传递而不经过 Shell 字符串拼接；禁止将下载元数据注入子进程环境变量，启动环境遵循 28.1 的平台白名单。
 
@@ -146,7 +146,7 @@ ACP 账号使用同一编辑草稿选择本机 agy、自定义命令或受管安
 
 ### 继续登录接口
 
-`start` 仅接收 `check` / `queryUsage`，不再提供启动新认证进程的 `authenticate` 动作。`continue` 接收命令 `operationId`、`accountId`、`expectedConnectionRevision`、`targetOperationId` 与 `methodId`；当前状态必须为同一流程的 `Required`，方法必须是该连接实际声明的 `agent` 方法。HTTP 路由 `/api/v1/runtime/acp-auth/continue`、FRB `continue_acp_auth` 与 Client `continueAcpAuth` 表达同一契约。旧动作已删除，外部调用方须迁移到先检查、再继续原流程。Client 在 `Required` 期间保留原业务观察租约；继续登录和取消采用独立命令通道，不被慢速开始请求阻塞，也不建立第二份登录事实。
+`start` 仅接收 `check` / `queryUsage`，不再提供启动新认证进程的 `authenticate` 动作。`continue` 接收命令 `operationId`、`accountId`、`expectedConnectionRevision`、`targetOperationId` 与 `methodId`；当前状态必须为同一流程的 `Required`，方法必须是该连接实际声明的 `agent` 方法。FRB `continue_acp_auth` 与 Client `continueAcpAuth` 表达同一契约。旧动作已删除，外部调用方须迁移到先检查、再继续原流程。Client 在 `Required` 期间保留原业务观察租约；继续登录和取消采用独立命令通道，不被慢速开始请求阻塞，也不建立第二份登录事实。
 
 ### 跨层接口收敛清单
 
@@ -155,7 +155,7 @@ ACP 账号使用同一编辑草稿选择本机 agy、自定义命令或受管安
 - **`AcpAccountTemplate`**：以 `supportedVersion` 取代旧的 `defaultArgs`，保留宿主平台安装支持标记及官方说明／条款链接。
 - **`AcpInstalledServer`**：仅保留只读的 `program` 路径用于诊断展示，不再向客户端暴露 `args`；安装回执内部仍完整记录固定启动身份。
 - **认证失败枚举扩展**：新增 `preparationRequired`、`installationInvalid`、`unsupportedPlatform` 与 `serverVersionMismatch` 四类强类型错误；前置安装校验归入 `prepare` 阶段，而 ACP 协议层版本不兼容则保持独立的 `unsupportedVersion` 错误。
-- **独立版本域与旧字段拒绝**：配置保存、服务器安装与连接认证保留各自的资源修订和所有权；文档 CAS、连接资格和认证代次不可互换。当前 HTTP、FRB 与配置文件拒绝旧 `provider` / `program` 保存形态；普通 command 接受独立 `args`，受管 template 则拒绝 command/args，不因历史迁移删除当前合法能力。
+- **独立版本域与旧字段拒绝**：配置保存、服务器安装与连接认证保留各自的资源修订和所有权；文档 CAS、连接资格和认证代次不可互换。当前 FRB 与配置文件拒绝旧 `provider` / `program` 保存形态；普通 command 接受独立 `args`，受管 template 则拒绝 command/args，不因历史迁移删除当前合法能力。
 
 ## 28.9 账户额度查询
 
@@ -165,15 +165,15 @@ ACP 账号使用同一编辑草稿选择本机 agy、自定义命令或受管安
 
 ACP 所有者在每个 `AcpAuthAccount` 上独立持有可空 `usage` 观察，随同 `acpAuth` 快照发布。空值表示本运行代次尚无查询结果；观察包含查询时间及 `ready`、`notApplicable`、`unavailable`、`failed` 类型化结果。查询中的界面保留最近观察并显示操作忙碌，新的有效终态替换该观察；账户删除、连接身份变化或应用重启撤销旧观察，名称编辑不撤销。当连接进入 `Ready` 且当前无在途操作时，会清理先前因连接中断残留的过时 `Failed` 认证状态回 `Unchecked`。该运行态不写入用户配置或数据库，不与 Native 账号 ID 或其 API 密钥用量缓存混用。
 
-同一账号的 `acpAuth` 快照还携带可空 `activeOperation`，由认证所有者从当前操作槽位与状态在同一提交边界投影，包含操作 ID、该操作冻结的连接修订号和启动动作类型（`check` 或 `queryUsage`）；无在途操作时为空。操作类型来自真实准入意图，不从忙碌阶段、已有额度或查询时间猜测；HTTP、FRB 与 SDK 原样传递，其他客户端启动的操作也适用。在允许保留 `Verified` 的额度刷新之外，其余忙碌状态的操作 ID 必须与此活动操作一致；`QueryUsage` 在保持 `Verified` 时同样通过 `activeOperation` 暴露操作 ID，供 Client 与 UI 跟踪结算和发起取消。若连接已替换而旧进程仍在收束，快照中的当前连接修订与活动操作修订可以不同：只能等待旧资源收束，不能把旧查询复用为新连接的结果。认证终态发布及活动操作撤销在原所有者同一提交边界完成。
+同一账号的 `acpAuth` 快照还携带可空 `activeOperation`，由认证所有者从当前操作槽位与状态在同一提交边界投影，包含操作 ID、该操作冻结的连接修订号和启动动作类型（`check` 或 `queryUsage`）；无在途操作时为空。操作类型来自真实准入意图，不从忙碌阶段、已有额度或查询时间猜测；FRB 与 SDK 原样传递，其他客户端启动的操作也适用。在允许保留 `Verified` 的额度刷新之外，其余忙碌状态的操作 ID 必须与此活动操作一致；`QueryUsage` 在保持 `Verified` 时同样通过 `activeOperation` 暴露操作 ID，供 Client 与 UI 跟踪结算和发起取消。若连接已替换而旧进程仍在收束，快照中的当前连接修订与活动操作修订可以不同：只能等待旧资源收束，不能把旧查询复用为新连接的结果。认证终态发布及活动操作撤销在原所有者同一提交边界完成。
 
-启动认证动作因账号槽位已占用而被明确拒绝为 `Busy` 时，错误的结构化详情 `acpAuthBusy` 在同一准入锁内携带 `accountId`、当前 `connectionRevision`、`snapshotRevision` 及当时的 `activeOperation`。这是拒绝时的权威切面，不表示本次请求已准入；HTTP、FRB 和 SDK 保留并类型化这些字段，缺失或不合法时保留原错误，不猜测占用类型或重发。调用方只在原来源仍有效时使用该切面，不能把稍后其他来源的版本附在其上。占用操作可能在错误送达前已经完成，观察允许跳过中间快照，因此不能只等待一个未来的忙碌帧来判断是否应复用。
+启动认证动作因账号槽位已占用而被明确拒绝为 `Busy` 时，错误的结构化详情 `acpAuthBusy` 在同一准入锁内携带 `accountId`、当前 `connectionRevision`、`snapshotRevision` 及当时的 `activeOperation`。这是拒绝时的权威切面，不表示本次请求已准入；FRB 和 SDK 保留并类型化这些字段，缺失或不合法时保留原错误，不猜测占用类型或重发。调用方只在原来源仍有效时使用该切面，不能把稍后其他来源的版本附在其上。占用操作可能在错误送达前已经完成，观察允许跳过中间快照，因此不能只等待一个未来的忙碌帧来判断是否应复用。
 
 SDK 中的 ACP 所有者为卡片初始额度刷新提供按账号和冻结连接修订登记、可撤销未发出意图的窄入口，并沿用其已有本地准入与业务操作所有权协调同账号调用。本进程的预留发生在权威槽位发布之前，必须等待或复用该真实本地尝试的受理结果，不能把本地预留伪装成 Rust 快照；同账号同连接的额度查询已在途时共享原查询与观察，其他动作在途时等原操作收束后再检验身份并至多准入一次。结果未知继续绑定原操作，不以新的操作 ID 重发。等待者取消只撤销其尚未发出的意图，不取消已准入或其他等待者共享的操作；最后一个等待者离开后不保留无界等待。不同账号仍独立推进。
 
 `ready` 保留服务端报告的全部模型组和额度窗口。每个窗口携带显示名、可空 UTC 重置时间，以及百分比、剩余单位、数值未知或停用的封闭数量类型；不从“可用”推导剩余 100%，不把空组解释为无限额度。官方报告的“认证方式不适用”“暂无数据”“未报告限制”和查询失败分别表达。Rust 供应商适配边界只解析固定版本额度段，不将会话词元统计当作账户配额；格式不符或数值越界返回明确失败，不发布部分解析值或原始错误文本。额度查询本身失败不推翻已成功的认证观察，底层连接与清理失败仍遵循认证操作的收束规则。
 
-HTTP、FRB 与 SDK 传递同一类型化观察，Flutter 只做本地化和格式化，在列表与详情复用共同额度读数组件呈现剩余量、进度及重置时间；对已禁用账号或 `AccountCapabilities.queryUsage == false` 的通用服务（如 `agy`），列表不显示刷新动作与额度区块、详情隐藏额度卡片，且在后台启动/检查期间不触发额度请求或报错。对 `acpEnabled == true && capabilities.queryUsage == true` 的受管账号，列表首次进入且当前连接修订尚无 `usage` 观察缓存、也没有在途 `queryUsage` 时自动请求一次额度刷新，后续重复打开设置页或组件重建直接复用内存缓存的 `usage`，不再重复请求。单卡刷新与全部刷新仍可显式发起并仅作用于上述支持额度且已启用的账号；账号之间独立推进。相同账号已有额度查询时复用其观察；其他认证操作占用时，初始刷新等待该操作收束，仅在原卡片身份、连接修订和来源仍有效时至多发起一次。离开列表或身份替换撤销尚未发起的意图，不取消已准入操作；既有取消入口和进程收束责任不变。自动查询不安装或登录，准备不足、需要登录、失败与清理失败均保留真实状态。
+FRB 与 SDK 传递同一类型化观察，Flutter 只做本地化和格式化，在列表与详情复用共同额度读数组件呈现剩余量、进度及重置时间；对已禁用账号或 `AccountCapabilities.queryUsage == false` 的通用服务（如 `agy`），列表不显示刷新动作与额度区块、详情隐藏额度卡片，且在后台启动/检查期间不触发额度请求或报错。对 `acpEnabled == true && capabilities.queryUsage == true` 的受管账号，列表首次进入且当前连接修订尚无 `usage` 观察缓存、也没有在途 `queryUsage` 时自动请求一次额度刷新，后续重复打开设置页或组件重建直接复用内存缓存的 `usage`，不再重复请求。单卡刷新与全部刷新仍可显式发起并仅作用于上述支持额度且已启用的账号；账号之间独立推进。相同账号已有额度查询时复用其观察；其他认证操作占用时，初始刷新等待该操作收束，仅在原卡片身份、连接修订和来源仍有效时至多发起一次。离开列表或身份替换撤销尚未发起的意图，不取消已准入操作；既有取消入口和进程收束责任不变。自动查询不安装或登录，准备不足、需要登录、失败与清理失败均保留真实状态。
 
 
 ## 28.10 登录验收
@@ -218,7 +218,7 @@ SSH 业务通过 [28.12](#2812-host-mcp-与宿主指令) 的工作区工具复�
 
 Open 在发送 new/load/resume 前交付本次观察入口，同一流保留回放/实时更新及 Ready/Failed，不能先等待 load 完成再订阅。协议源保持原内容块、工具调用更新、配置和权限选项，不伪造 Native review 或重执行 ACP 私有工具。Rust 在发送 Load 前登记原会话的内容模型。协议通知按实例、远端会话和入站顺序写入内存，工具更新归入对应调用。读取端从模型分批获取正文，并接续同一实例后续的修改。页面迟读、切页或重建不截断历史。打开响应界定 ACP v1 回放结束，失败保留已知内容和错误。控制与权限独立推进；业务关闭时释放实例内容，跨进程恢复仍使用对端历史。已有活动产品成员复用原资源，恢复过程中不发出 `session/new`。
 
-同次初始化成功并通过版本门槛后，在业务打开请求前向这条原观察流发布 `Initialized`，携带本次对端声明的正式 `AgentCapabilities`；HTTP 保留官方能力形状，FRB 与 Client 只做显式类型映射，供会话 owner 判断实际 prompt 附件和 load/list/resume 能力。未知能力不推导为支持，未取得初始化值时不启用相应入口；不增加能力探测会话、静态供应商能力表、轮询或第二条显示通路。该事件不代表认证或业务打开成功，原 Ready 与 Settled 的含义保持不变。
+同次初始化成功并通过版本门槛后，在业务打开请求前向这条原观察流发布 `Initialized`，携带本次对端声明的正式 `AgentCapabilities`；FRB 与 Client 只做显式类型映射，供会话 owner 判断实际 prompt 附件和 load/list/resume 能力。未知能力不推导为支持，未取得初始化值时不启用相应入口；不增加能力探测会话、静态供应商能力表、轮询或第二条显示通路。该事件不代表认证或业务打开成功，原 Ready 与 Settled 的含义保持不变。
 
 业务 `OpenRequest.expected_server_version: Option<String>` 消费准备阶段冻结的版本门槛：通用命令为 `None`，受管模板为当次已校验安装的 SemVer `1.x` 精确版本（结合允许大版本策略）。initialize 成功后、任何 new/load/resume 发送前核对；缺失或不匹配以 `ServerVersionMismatch` 明确失败，不发业务打开请求、不重启补探测，协议 V1 校验不受该可选值影响。
 
@@ -226,11 +226,11 @@ Open 在发送 new/load/resume 前交付本次观察入口，同一流保留回�
 
 Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及 `completion: AcpSessionCompletion`。`completion.wait()` 可重复等待原 Preparation 的结算结果，New/Load/Resume/Recover 均结算正式会话的产品发布。并发冷重开共享同一准备结果，已发布实例返回已完成句柄。原观察失效但会话仍存活时，Recover 从该实例重新建立内容基线，并交付当时实际运行的 prompt 身份；原实例已失联需退役时，关闭观察模式由调用方显式指定（Recover 始终使用有界观察，仅后台整 Session 关闭选择无期限汇合，已准入的 Recover 不因 Session 随后进入 Closing 而改变观察模式；成员操作锁仅保护封口、身份核对与代次提交，异步清理在锁外等待并回锁核对物理身份，正在关闭的 SessionTable 可在成员锁前直接返回可重试 `Busy`），Recover 驱动或汇合观察该物理实例的唯一持久关闭任务而非无界等待终止，关闭仍在后台推进且观察超时时返回可重试的 `Busy`，各阶段真实失败保留原错误分类（如 `Storage`、`Unavailable`、`Protocol`、`Internal`）透传，不折叠为未分类错误；迟到的旧实例退役仅在物理身份仍匹配时释放唤醒租约，不误删新实例租约，且不重发结果未知的旧输入。`observation=None` 只表示没有新观察流。接收方先取得完整 open 返回并开始消费回放。等待取消不撤销已受理准备，失败仍返回原准备错误。
 
-传输使用 `AcpSessionFrame` 薄封装。首帧 `Accepted` 交付实例、观察资格及恢复时的状态，`Settled` 只映射一次原准备结算，`Event` 按序交付会话内容页与控制状态。回放事件可早于 Settled，后者只证明产品准备已结算。HTTP open 直接返回同次 POST 的 SSE 流，其他控制和查询使用 target 的独立类型化请求。FRB open 返回持有同一准备与观察资源的具体句柄，逐次读取上述帧，并发 next 明确 Busy。关闭或丢弃观察只释放观察与等待。关闭业务成员仍须调用原 Session close。无新观察的驻留流仍交 Accepted 和原准备 Settled。
+传输使用 `AcpSessionFrame` 薄封装。首帧 `Accepted` 交付实例、观察资格及恢复时的状态，`Settled` 只映射一次原准备结算，`Event` 按序交付会话内容页与控制状态。回放事件可早于 Settled，后者只证明产品准备已结算。其他控制和查询使用 target 的独立类型化请求。FRB open 返回持有同一准备与观察资源的具体句柄，逐次读取上述帧，并发 next 明确 Busy。关闭或丢弃观察只释放观察与等待。关闭业务成员仍须调用原 Session close。无新观察的驻留流仍交 Accepted 和原准备 Settled。
 
-同一会话只有一份展示条目。写入端保留用户和助手的内容块、正文与思考的分组，以及工具第一次出现的位置。后续工具变化按调用 ID 修改原条目。HTTP 和 FRB 按实例、条目位置分批交付，已显示的消息接收后续内容块即可继续显示。页边界只用于传输。驻留实例重新附着时，界面从原列表取得当前内容及运行状态。已有 `Completed` 仍属于其原运行，较新的活动轮次可以继续输出。
+同一会话只有一份展示条目。写入端保留用户和助手的内容块、正文与思考的分组，以及工具第一次出现的位置。后续工具变化按调用 ID 修改原条目。FRB 按实例、条目位置分批交付，已显示的消息接收后续内容块即可继续显示。页边界只用于传输。驻留实例重新附着时，界面从原列表取得当前内容及运行状态。已有 `Completed` 仍属于其原运行，较新的活动轮次可以继续输出。
 
-业务启动失败保留安全且可操作的类型分类：`InstallRequired`（模板尚未准备）、`InstallationInvalid`、`UnsupportedPlatform`、`MissingExecutable`、`InvalidWorkingDirectory`、`InvalidDefinition`、`Io` 和 `Cancelled`。原启动边界的 `Template(PreparationRequired)` 对应 `InstallRequired`，其他模板准备及普通 command 错误分别映射上述类别，不能全部压成 `Preparation`；后者仍表示未进一步分类的产品准备失败。HTTP、FRB 与 SDK-only Client 保留同一类别和固定安全说明，不暴露原始路径、env、凭据或错误输入，不自动安装、重试或重新打开。
+业务启动失败保留安全且可操作的类型分类：`InstallRequired`（模板尚未准备）、`InstallationInvalid`、`UnsupportedPlatform`、`MissingExecutable`、`InvalidWorkingDirectory`、`InvalidDefinition`、`Io` 和 `Cancelled`。原启动边界的 `Template(PreparationRequired)` 对应 `InstallRequired`，其他模板准备及普通 command 错误分别映射上述类别，不能全部压成 `Preparation`；后者仍表示未进一步分类的产品准备失败。FRB 与 SDK-only Client 保留同一类别和固定安全说明，不暴露原始路径、env、凭据或错误输入，不自动安装、重试或重新打开。
 
 ### 提交、控制与完成
 
@@ -240,7 +240,7 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 ACP 复用 [15.5](./15-session-storage.md#155-新会话草稿与首次提交) 的本地准备，临时配置探测不能代替正式打开。首建在最终工作目录调用真实 `session/new`，记录返回的远端身份，按模式、模型、推理强度及其他选项的依赖顺序逐项读取、应用和验证用户选择。发布正式关联后才通过原 Composer 提交首条输入。已经发布的正式会话仍持有明确未发的输入；远端创建或输入结果未知时，通过既有身份与回执对账，不能自动重建或重发。
 
-通用官方 ABI `AcpPromptRequest { target, content: Vec<ContentBlock> }` 完整保留，消费正式 `ContentBlock` 并按对端 `promptCapabilities` 校验；产品输入框（含新建会话、已有会话空闲发送与执行中停止并发送）提供统一按来源提交入口 `submitComposer(target, operationId, text, sourceRefs, expectedActiveRun?)`，在 Rust 后端经统一 `AcpChannel`（共享 `attachment_delivery` 规划器与分层回退）生成官方块后复用同一业务发布、workflow 注入、幂等回执与单运行／单槽替换准入。ACP 附件优先按协商能力与安全载荷预算（防撑爆观察窗口）直投 `Image`（含经 Rust 自动归一化转码的 BMP/ICO/TIFF） / 小文本 `TextResource` / 小文件 `BlobResource`；不满足时自动回退为**单份位置表达**（仅使用 `host` / `workspace` 两域；已证明对端可解析、可读且授权时发单个 `ResourceLink`，否则发单个结构化文本位置块并将文件名作为数据隔离，绝不重复双发；未落盘粘贴内容先单次落盘至会话 `temp/uploads/`）。对有效图片，无论直投还是位置回退均在会话资源库生成有界 UI 展示预览快照并返回 `previewAttachmentId`，确保用户消息气泡直接显示图片而非纯文本位置卡（且预览快照仅用于界面呈现，不改变对端收到的协议块）。同一时刻最多存在一个活动 prompt，未声明替换的并发提交返回 Busy。独立业务驱动同时推进更新、有限命令、控制请求完成和 EOF；配置/权限 RPC 的等待不持有整个会话锁，权限只保留 SDK responder、合法选项及当前请求资格，回答后释放，cancel/close 按协议回答 Cancelled。待决权限独立受最多 64 项、保留数据合计 8 MiB 的资源上限约束，消费观察事件不会释放仍待回答的权限额度；回答后归还额度，超限请求立即回答 Cancelled。权限事件无法交付或观察已失效时，取消失去有效观察通路的待决权限，后续请求不再积存；活动 prompt 与其他控制仍按实际协议结果继续。
+通用官方 ABI `AcpPromptRequest { target, content: Vec<ContentBlock> }` 完整保留，消费正式 `ContentBlock` 并按对端 `promptCapabilities` 校验；产品输入框（含新建会话、已有会话空闲发送与执行中停止并发送）提供统一按来源提交入口 `submitComposer(target, operationId, text, attachments, expectedActiveRun?)`，在 Rust 后端经统一 `AcpChannel`（共享 `attachment_delivery` 规划器与分层回退）生成官方块后复用同一业务发布、workflow 注入、幂等回执与单运行／单槽替换准入。ACP 附件优先按协商能力与安全载荷预算（防撑爆观察窗口）直投 `Image`（含经 Rust 自动归一化转码的 BMP/ICO/TIFF） / 小文本 `TextResource` / 小文件 `BlobResource`；不满足时自动回退为**单份位置表达**（仅使用 `host` / `workspace` 两域；已证明对端可解析、可读且授权时发单个 `ResourceLink`，否则发单个结构化文本位置块并将文件名作为数据隔离，绝不重复双发；未落盘粘贴内容先单次落盘至会话 `temp/uploads/`）。对有效图片，无论直投还是位置回退均在会话资源库生成有界 UI 展示预览快照并返回 `previewAttachmentId`，确保用户消息气泡直接显示图片而非纯文本位置卡（且预览快照仅用于界面呈现，不改变对端收到的协议块）。同一时刻最多存在一个活动 prompt，未声明替换的并发提交返回 Busy。独立业务驱动同时推进更新、有限命令、控制请求完成和 EOF；配置/权限 RPC 的等待不持有整个会话锁，权限只保留 SDK responder、合法选项及当前请求资格，回答后释放，cancel/close 按协议回答 Cancelled。待决权限独立受最多 64 项、保留数据合计 8 MiB 的资源上限约束，消费观察事件不会释放仍待回答的权限额度；回答后归还额度，超限请求立即回答 Cancelled。权限事件无法交付或观察已失效时，取消失去有效观察通路的待决权限，后续请求不再积存；活动 prompt 与其他控制仍按实际协议结果继续。
 
 原会话先核对活动轮次及观察资格，再按同轮次 `toolCallId` 增量更新缓存的受限 `name`（受条数与总字节上限约束，并在终态或轮次结束清理）连同当前权限请求的可选 `_meta` 构成结构化工具身份（按类型排除 `title` 与 `raw_input`），交由 [28.12](#2812-host-mcp-与宿主指令) 筛选可即时答复的权限请求。命中时直接向 ACP 对端答复其提供的唯一 `allow_once` 选项，避免产生待确认事件或占用待决权限额度。其余请求继续使用原待确认与取消路径，普通工具更新保持原样交付。
 
@@ -250,9 +250,9 @@ SDK 撤销原运行的待决权限后发布停止中事件或成功停止回执�
 
 对端结果与本地停止原因分别保留；用户停止、内部替换和关闭不相互冒充，呈现遵循 [26](./26-timeline-content.md)。本地停止后的有内容提交可附带一条有依据、仅面向 `assistant` 的恢复事实，区分已确认结束与结果未知，并保留核实已有副作用后再决定是否重做的约束；确认交付前的后续合法尝试仍可携带该事实，但单次请求不重复注入。恢复事实不复制用户正文，不把取消的部分输出当作成功完成，也不新增无内容的 ACP 执行继续操作。
 
-唯一运行对象只保留一个 `last_completed`：本次实例、递增完成序号、实际结果/错误及最多 16 KiB 的可见摘要与截断标记，供后续结果读取使用；不保留第二执行日志或 transcript。桌面首次提交统一选择 Native 或 ACP；已经发布的 ACP 会话使用独立 open/prompt/config/permission/interrupt/close 及会话查询操作，由 HTTP/FRB 做薄类型转换，不经过 Native 模型路由或历史 materialize。关闭与准备责任统一见 [14](./14-runtime-host.md#141-统一装配与激活)，不因远端关闭失败复制另一套资源回收框架。
+唯一运行对象只保留一个 `last_completed`：本次实例、递增完成序号、实际结果/错误及最多 16 KiB 的可见摘要与截断标记，供后续结果读取使用；不保留第二执行日志或 transcript。桌面首次提交统一选择 Native 或 ACP；已经发布的 ACP 会话使用独立 open/prompt/config/permission/interrupt/close 及会话查询操作，由 FRB 做薄类型转换，不经过 Native 模型路由或历史 materialize。关闭与准备责任统一见 [14](./14-runtime-host.md#141-统一装配与激活)，不因远端关闭失败复制另一套资源回收框架。
 
-跨层载荷复用与 SDK 同次锁定的官方 `agent-client-protocol-schema` 数据类型；产品 wire 只补会话/成员身份、实例与运行资格、观察缺口和操作回执。HTTP 保留官方 ACP 序列化形状，FRB 在桥内转换为可生成的显式联合值，SDK-only Client 消费同一业务事件与结果；保留配置缺失/空列表及 select/boolean 的类型差异。产品层不重新解析 JSON-RPC，也不以不透明 JSON 字符串代替内容和配置类型。
+跨层载荷复用与 SDK 同次锁定的官方 `agent-client-protocol-schema` 数据类型；产品 wire 只补会话/成员身份、实例与运行资格、观察缺口和操作回执。FRB 在桥内转换为可生成的显式联合值，SDK-only Client 消费同一业务事件与结果；保留配置缺失/空列表及 select/boolean 的类型差异。产品层不重新解析 JSON-RPC，也不以不透明 JSON 字符串代替内容和配置类型。
 
 正式 `usage_update` 表达对端报告的当前上下文已用词元 `used`、窗口容量 `size` 及可选会话累计 `cost`；对端可以不发送，客户端不得根据初始化成功推断其可用或推送频率。`used`/`size` 只是当前上下文窗口的占用，既不是累计词元，也不表示真实模型调用次数；当新通知省略 `cost` 时沿用本会话最近一次收到的有效累计费用，省略不等于零。`size` 不是 Native 自动压缩阈值，未知 `_meta` 不自动获得通用语义。账户 `/usage` 配额查询与刷新仍属于账号额度领域（[28.9](#289-账户额度查询)），不进入模型调用统计。观察缺口与页面状态消费见 [25](./25-frontend-state.md#2521-acp-协议内容与目录消费)。
 

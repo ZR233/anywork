@@ -4,7 +4,7 @@
 
 ## 26.1 架构全景与职责边界
 
-Native 时间线在 Rust `pl-studio-runtime` 中读取已提交的历史，并订阅最新的实时状态，经单一强类型 `ConversationFeed` 端口向 FRB / HTTP / Flutter 直接交付贴近 Flyer Chat `ChatOperation` 的增量补丁和实时状态栏快照：
+Native 时间线在 Rust `pl-studio-runtime` 中读取已提交的历史，并订阅最新的实时状态，经单一强类型 `ConversationFeed` 端口通过 FRB 向 Flutter 交付贴近 Flyer Chat `ChatOperation` 的增量补丁和实时状态栏快照：
 
 ```mermaid
 flowchart TD
@@ -23,7 +23,7 @@ flowchart TD
     Model["模型调用"] -->|"终态回执"| Ledger[("calls.sqlite · WAL")]
     Model -->|"传输遥测"| Live
     Ledger -->|"费用与性能统计"| Product["统计投影"]
-    Feed --> UI["FRB／HTTP 与 Flutter"]
+    Feed --> UI["FRB → Flutter"]
 ```
 
 同一阅读流中的会话元数据与实时状态必须归属于同一个执行所有者身份。发布新执行的动态状态前，先交付该执行对应的控制资格；不能出现新执行已经显示为运行中、停止操作仍引用旧执行的窗口。尚不能与元数据匹配的动态状态等待原投影追上，不借用旧身份，也不放宽停止入口的陈旧身份校验。重新绑定观察来源时隔离原总线代次，旧来源的迟到状态不能覆盖新来源。身份与发布顺序由 Rust 阅读流负责，Client 和 Flutter 不另建执行身份源。
@@ -150,7 +150,7 @@ sequenceDiagram
 3. **L2 成员页**。展开组以默认 32 条取得小型 Head。游标绑定原组边界、固定 cut 和已交付的最后一个 canonical member 的首序号。先取有限锚点，再批量查询公共元信息和可选作者预览，包括同一真实调用跨边界的起始头。SQL 选择通用信封位置。精确 ID、呈现契约及关系禁止截断。普通 Lua 转发经现有适配器核对父子、状态与同页资格；缺少同页关系保持原成员可访问。
 4. **L3 单成员详情与工具适配器**。签名 MemberRef 绑定 reader、库、会话、组界、cut 与成员首序号。首次以同一切面的索引定位真实起始及最新有效事实，交付稳定主卡与成员载荷（单次详情响应限定 1 MiB）。同一卡片内的多个 `ResourceReference` 各自独立分页（例如 `exec` 的 `stdoutRef` 与 `stderrRef` 彻底取消 64 KiB 截断上限，零字节流为 `null` 不渲染空白分页；`apply_patch` 直接消费结构化 `files` 增删统计与 `patchRef` 分页 diff，不在前端重解析输入）。先前阶段在实际展开时按有界序号游标读取，每项保留原身份、契约及内联/资源引用载荷。
 5. **引用鉴权、状态接力与局部失败**。`read_resource_window` 与整块附件读取共用线程级资源授权解析，授权来源及路径、长度边界见 [资源存储](17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移)。可见事件只从受控产品字段取得严格 `ResourceReference`，不从 `receiptRef` 或非受控 `toolData` 子树传递授权；显式保留事实、实时交付与附件所有权按同一解析入口核实。运行时与桥接层读取为线程级能力、不依赖 feed 句柄存活；UI 会话租约退休后仍丢弃迟到异步结果，同一租约内工作组实时工具行与历史归档行通过稳定 `callId` 接力展开态、窗口游标与滚动偏移（不使用跨父节点 `GlobalKey`，不缓存正文，底部实时状态栏仅作流式预览）。已认识的事件携带未知工具契约时以通用组件展示并可按需读取外置资源；真实损坏和不识别的事件格式在原行报告。详情失败只影响对应成员。组件的可见范围与代次控制见 [前端状态](25-frontend-state.md#2515-会话草稿与呈现分域)。
-6. **旧路径清理**。运行态不保留 `BodyRef`、`EventContent::Ref`、`TimelineContentPage`、`read_event_contents`、`read_body_window`、`inlineText` 双态分支、`tool.output-artifacts` 64 KiB 上限及隐藏回执的 `SizedBox.shrink()` 绕行，也不保留资源四字段引用或 ACP 专用旧格式解析。线程状态、暂停、等待、问答/Plan、文件、图片和工具卡保持原功能，跨端（Rust / FRB / HTTP / `anywork_client` / Flutter）资源值统一为三字段契约，不在运行时转换两套领域引用类型。
+6. **旧路径清理**。运行态不保留 `BodyRef`、`EventContent::Ref`、`TimelineContentPage`、`read_event_contents`、`read_body_window`、`inlineText` 双态分支、`tool.output-artifacts` 64 KiB 上限及隐藏回执的 `SizedBox.shrink()` 绕行，也不保留资源四字段引用或 ACP 专用旧格式解析。线程状态、暂停、等待、问答/Plan、文件、图片和工具卡保持原功能，跨端（Rust / FRB / `anywork_client` / Flutter）资源值统一为三字段契约，不在运行时转换两套领域引用类型。
 7. **复制按钮约定**：用户及上级智能体输入气泡外下方末端对齐显示复制图标；智能体输出中仅成功提交的原始报告正文在下方起始侧显示复制图标（涵盖内联正文与分段正文）；思考项无独立复制按钮。
 
 文件工具的组件选择与展示共用同一份已解析的工具呈现值。文件回执根据公共状态及 `ResourceReference` 可访问，外置资源可按需单独分页查看；同一材料可带不同文件名、媒体类型和模态，展示元数据不能改变资源长度或成为材料冲突的判据。
