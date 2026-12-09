@@ -16,6 +16,7 @@ import pathlib
 import re
 import sys
 import time
+import threading
 import urllib.error
 import urllib.request
 
@@ -24,6 +25,7 @@ SCALE = float((ROOT / 'scale').read_text().strip()) if (ROOT / 'scale').exists()
 CALLS = ROOT / 'mcp-calls.jsonl'
 SERVERS = {}
 SESSIONS = {}
+EMIT_LOCK = threading.Lock()
 
 L1_PREFIX = 'ACPLIVE-L1-RESULT-'
 L2_MARKER = 'ACPLIVE-L2-MARKER'
@@ -44,8 +46,9 @@ def child_profile():
 
 
 def emit(value):
-    sys.stdout.write(json.dumps(value) + '\n')
-    sys.stdout.flush()
+    with EMIT_LOCK:
+        sys.stdout.write(json.dumps(value) + '\n')
+        sys.stdout.flush()
 
 
 def log_call(tool, arguments, is_error, extra):
@@ -367,7 +370,8 @@ def dispatch_children(host, scenario, children):
         for index, message in children
     ]
     source = ';'.join(calls) + ';return {' + ','.join(
-        'r%d' % index for index, _ in children) + '}'
+        '{agentId=r%d.agentId,runRef=r%d.runRef,messageAccepted=r%d.messageAccepted}' %
+        (index, index, index) for index, _ in children) + '}'
     # The batch itself must complete inline so its result contains the five
     # accepted child receipts.  The children are still independent runs; only
     # the outer Lua dispatcher is not detached.
@@ -375,14 +379,22 @@ def dispatch_children(host, scenario, children):
                                 'auto' if host.capabilities['runMode'] else None)
     structured = body(response)
     output = original_output(response)
-    refs = []
-    for value in (output, structured):
-        refs.extend(all_receipt_refs(value))
-    refs = list(dict.fromkeys(refs))
-    if len(refs) != len(children) or len(set(refs)) != len(children):
+    try:
+        receipts = json.loads(output) if isinstance(output, str) else output
+        if not isinstance(receipts, list) or len(receipts) != len(children):
+            raise ValueError('unexpected receipt list')
+        if any(not isinstance(item, dict) or item.get('messageAccepted') is not True
+               or not isinstance(item.get('agentId'), str) or not item['agentId']
+               or not isinstance(item.get('runRef'), str) or not item['runRef']
+               for item in receipts):
+            raise ValueError('spawn was not accepted or is missing identity')
+        refs = [item['runRef'] for item in receipts]
+        if len(set(refs)) != len(children):
+            raise ValueError('duplicate run references')
+    except (ValueError, TypeError):
         note('child dispatch response shape ' + json.dumps(value_shape(structured), sort_keys=True))
         note('child dispatch output shape ' + json.dumps(value_shape(output), sort_keys=True))
-        raise AssertionError('child dispatch did not return distinct run references')
+        raise AssertionError('child dispatch did not return accepted distinct run references')
     return refs
 
 
@@ -531,20 +543,21 @@ def extract_marker(prompt):
 
 
 def run_scenario(host, prompt, directory, state):
-    marker = extract_marker(prompt)
-    if not marker:
-        return 'ACPLIVE-ERROR missing scenario marker'
-    capabilities = host.capabilities
     for block in prompt:
         text = block.get('text') if isinstance(block, dict) else None
         if text and text.startswith('[[acp-live-child:'):
             parts = text.strip('[]').split(':')
             scenario, index, marker = parts[1], int(parts[2]), parts[3]
             sleep_ms = int(parts[4]) if len(parts) > 4 else 0
+            wait_for_release(directory, 'release-dispatch' if scenario == 'L3' else 'release-child')
             time.sleep(scaled_ms(sleep_ms) / 1000.0)
             name = 'child-done.txt' if scenario == 'L4' else 'child-%d.txt' % index
             write_artifact(directory, name, marker)
             return 'ACPLIVE-CHILD-DONE run_ref=child marker=%s' % marker
+    marker = extract_marker(prompt)
+    if not marker:
+        return 'ACPLIVE-ERROR missing scenario marker'
+    capabilities = host.capabilities
     if marker == 'L1':
         return scenario_l1(host, directory, capabilities)[0]
     if marker == 'L2':
@@ -603,6 +616,34 @@ def self_check():
     return 0 if not v3['runMode'] and not v3['waitPark'] and v4['runMode'] and v4['waitPark'] else 1
 
 
+def handle_prompt(message, request_id):
+    params = message.get('params') or {}
+    session_id = params.get('sessionId')
+    server = SERVERS.get(session_id)
+    state = SESSIONS.setdefault(session_id, {'cwd': os.getcwd()})
+    if not server:
+        emit({'jsonrpc': '2.0', 'id': request_id, 'error': {
+            'code': -32602, 'message': 'unknown session'}})
+        return
+    try:
+        host = Host(server)
+        if state.get('parked'):
+            text = run_continuation(host, state['cwd'], state)
+        else:
+            text = run_scenario(host, params.get('prompt') or [], state['cwd'], state)
+    except Exception as error:  # noqa: BLE001 - reported to the harness as a failure
+        import traceback
+        note('scenario failed: ' + traceback.format_exc())
+        text = 'ACPLIVE-ERROR %s' % type(error).__name__
+    (ROOT / 'last-answer.txt').write_text(text)
+    note('answer ' + text[:120])
+    emit({'jsonrpc': '2.0', 'method': 'session/update', 'params': {
+        'sessionId': session_id,
+        'update': {'sessionUpdate': 'agent_message_chunk',
+                   'content': {'type': 'text', 'text': text}}}})
+    emit({'jsonrpc': '2.0', 'id': request_id, 'result': {'stopReason': 'end_turn'}})
+
+
 def main():
     if '--self-check' in sys.argv:
         sys.exit(self_check())
@@ -648,31 +689,7 @@ def main():
             SESSIONS[session_id] = {'cwd': params.get('cwd') or os.getcwd()}
             emit({'jsonrpc': '2.0', 'id': request_id, 'result': {'sessionId': session_id}})
         elif method == 'session/prompt':
-            params = message.get('params') or {}
-            session_id = params.get('sessionId')
-            server = SERVERS.get(session_id)
-            state = SESSIONS.setdefault(session_id, {'cwd': os.getcwd()})
-            if not server:
-                emit({'jsonrpc': '2.0', 'id': request_id, 'error': {
-                    'code': -32602, 'message': 'unknown session'}})
-                continue
-            try:
-                host = Host(server)
-                if state.get('parked'):
-                    text = run_continuation(host, state['cwd'], state)
-                else:
-                    text = run_scenario(host, params.get('prompt') or [], state['cwd'], state)
-            except Exception as error:  # noqa: BLE001 - reported to the harness as a failure
-                import traceback
-                note('scenario failed: ' + traceback.format_exc())
-                text = 'ACPLIVE-ERROR %s' % type(error).__name__
-            (ROOT / 'last-answer.txt').write_text(text)
-            note('answer ' + text[:120])
-            emit({'jsonrpc': '2.0', 'method': 'session/update', 'params': {
-                'sessionId': session_id,
-                'update': {'sessionUpdate': 'agent_message_chunk',
-                           'content': {'type': 'text', 'text': text}}}})
-            emit({'jsonrpc': '2.0', 'id': request_id, 'result': {'stopReason': 'end_turn'}})
+            threading.Thread(target=handle_prompt, args=(message, request_id), daemon=True).start()
         elif method == 'session/cancel':
             emit({'jsonrpc': '2.0', 'id': request_id, 'result': {}})
         elif method == 'session/close':

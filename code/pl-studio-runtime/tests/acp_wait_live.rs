@@ -156,7 +156,7 @@ by the deterministic peer and the counts measure protocol traffic, not model ste
     driver.shutdown().await;
     let failures = records
         .iter()
-        .filter(|record| record.assertion == "fail")
+        .filter(|record| matches!(record.assertion.as_str(), "fail" | "unknown"))
         .map(|record| {
             format!(
                 "{}#{}: {} ({})",

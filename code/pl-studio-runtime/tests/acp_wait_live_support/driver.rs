@@ -189,6 +189,14 @@ impl Driver {
         let trace = summarize(&captured);
         self.apply_trace(&mut record, &trace);
         self.apply_peer_log(&mut record, peer_log_offset);
+        // V4 exposes only aggregate target counts, not the identities needed to
+        // prove that the accepted runs, parked wait and frozen reports match.
+        // A peer's marker files and answer are not independent host evidence.
+        if record.assertion == "pass" && matches!(scenario.id, "L3" | "L4" | "L4-CANCEL") {
+            record.assertion = "unknown".to_string();
+            record.assertion_detail = "host.identity_evidence_missing".to_string();
+            record.notes.push("fixture protocol assertions passed, but host identity and park lifecycle evidence are insufficient for acceptance".to_string());
+        }
         record.cleanup = self.cleanup(&project);
         Ok(record)
     }
@@ -306,17 +314,6 @@ impl Driver {
                 release_dispatch_barrier(project, 5)?;
             } else if scenario.id == "L4" || scenario.id == "L4-CANCEL" {
                 release_dispatch_barrier(project, 1)?;
-                if project.path().join("park-registered").exists() && !cancelled {
-                    if scenario.cancel_after_park {
-                        self.runtime
-                            .interrupt_acp_session(open.target.clone(), run)
-                            .await
-                            .context("stop the parked run before releasing its worker")?;
-                        cancelled = true;
-                        cancel_deadline = Some(Instant::now() + CANCEL_WINDOW);
-                    }
-                    fs::write(project.path().join("release-child"), b"release\n")?;
-                }
             }
             let receive_for = remaining.min(Duration::from_millis(100));
             match tokio::time::timeout(receive_for, observation.recv()).await {
@@ -347,7 +344,25 @@ impl Driver {
                     record.continuation_prompt_count += 1;
                     record.prompt_count += 1;
                 }
-                Ok(Some(AcpSessionEvent::Completed { .. })) => {
+                Ok(Some(AcpSessionEvent::Completed { completed })) => {
+                    if completions.is_empty()
+                        && (scenario.cancel_after_park || scenario.expects_continuation)
+                    {
+                        anyhow::ensure!(
+                            completed.run == run
+                                && completed.local_stop.is_none()
+                                && completed
+                                    .result
+                                    .as_ref()
+                                    .is_ok_and(|response| response.stop_reason
+                                        == pl_studio_runtime::acp_schema::StopReason::EndTurn),
+                            "origin did not end normally"
+                        );
+                        anyhow::ensure!(
+                            project.path().join("park-registered").exists(),
+                            "park not registered"
+                        );
+                    }
                     completions.push(std::mem::take(&mut current));
                     if completions.len() == 1 {
                         files_after_first_completion = scenario
@@ -389,6 +404,7 @@ impl Driver {
                             Ok(()) => {
                                 cancelled = true;
                                 cancel_deadline = Some(Instant::now() + CANCEL_WINDOW);
+                                fs::write(project.path().join("release-child"), b"release\n")?;
                                 continue;
                             }
                             Err(error) => {
@@ -417,6 +433,7 @@ impl Driver {
                         // The continuation window starts when the original
                         // parked prompt has completed, not when it was sent.
                         continuation_deadline = Some(Instant::now() + CONTINUATION_WINDOW);
+                        fs::write(project.path().join("release-child"), b"release\n")?;
                         // Keep observing: the host continuation must arrive.
                         continue;
                     }
