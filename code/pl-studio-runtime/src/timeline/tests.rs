@@ -65,7 +65,7 @@ async fn member_detail(
     reader: &crate::history::HistoryReader,
     head: &WorkMemberHead,
 ) -> Result<WorkGroupMember> {
-    let detail = work_member_detail(&reader, head.reference.clone(), None).await?;
+    let detail = work_member_detail(reader, head.reference.clone(), None).await?;
     let member = detail.member.context("initial member card")?;
     assert_eq!(member.id(), head.id);
     Ok(*member)
