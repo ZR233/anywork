@@ -1,8 +1,142 @@
 //! Opt-in transport diagnostics. Program source, result bodies and cursors are private.
 use super::HostResult;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 pub(super) const VERSION: u32 = 4;
+
+/// The production trace keeps lifecycle records separate from the legacy V4
+/// result projection so old readers can continue to consume it unchanged.
+pub(super) fn start(
+    correlation: &str,
+    caller_agent_id: &str,
+    runtime_instance: Option<u64>,
+    pid: u32,
+    tool: &str,
+) -> Value {
+    json!({
+        "kind": "acp_host_call_start",
+        "version": VERSION,
+        "correlation": correlation,
+        "callerAgentId": caller_agent_id,
+        "origin": Value::Null,
+        "runtimeInstance": runtime_instance,
+        "run": Value::Null,
+        "pid": pid,
+        "toolId": tool,
+    })
+}
+
+pub(super) fn terminal(
+    correlation: &str,
+    caller_agent_id: &str,
+    runtime_instance: Option<u64>,
+    pid: u32,
+    tool: &str,
+    outcome: &str,
+) -> Value {
+    json!({
+        "kind": "acp_host_call_terminal",
+        "version": VERSION,
+        "correlation": correlation,
+        "callerAgentId": caller_agent_id,
+        "origin": Value::Null,
+        "runtimeInstance": runtime_instance,
+        "run": Value::Null,
+        "pid": pid,
+        "toolId": tool,
+        "outcome": outcome,
+    })
+}
+
+/// Emits exactly one terminal record. If the invocation future is dropped
+/// before the boundary returns, Drop records only a directly observed
+/// cancellation; otherwise the outcome remains unknown.
+pub(super) struct LifecycleGuard {
+    correlation: String,
+    caller_agent_id: String,
+    runtime_instance: Option<u64>,
+    pid: u32,
+    tool: String,
+    cancellation: CancellationToken,
+    terminal: bool,
+}
+
+impl LifecycleGuard {
+    pub(super) fn start(
+        correlation: String,
+        caller_agent_id: String,
+        runtime_instance: Option<u64>,
+        pid: u32,
+        tool: String,
+        cancellation: CancellationToken,
+    ) -> Self {
+        tracing::trace!(
+            target: "pl_studio_runtime::acp_host_call_evidence",
+            record_json = %start(
+                &correlation,
+                &caller_agent_id,
+                runtime_instance,
+                pid,
+                &tool,
+            ),
+            "host_mcp_call_start"
+        );
+        Self {
+            correlation,
+            caller_agent_id,
+            runtime_instance,
+            pid,
+            tool,
+            cancellation,
+            terminal: false,
+        }
+    }
+
+    pub(super) fn correlation(&self) -> &str {
+        &self.correlation
+    }
+
+    pub(super) fn cancellation_is_cancelled(&self) -> bool {
+        self.cancellation.is_cancelled()
+    }
+
+    pub(super) fn runtime_instance(&self) -> Option<u64> {
+        self.runtime_instance
+    }
+
+    pub(super) fn finish(&mut self, outcome: &str) {
+        if self.terminal {
+            return;
+        }
+        self.terminal = true;
+        tracing::trace!(
+            target: "pl_studio_runtime::acp_host_call_evidence",
+            record_json = %terminal(
+                &self.correlation,
+                &self.caller_agent_id,
+                self.runtime_instance,
+                self.pid,
+                &self.tool,
+                outcome,
+            ),
+            "host_mcp_call_terminal"
+        );
+    }
+}
+
+impl Drop for LifecycleGuard {
+    fn drop(&mut self) {
+        if !self.terminal {
+            let outcome = if self.cancellation.is_cancelled() {
+                "cancelled"
+            } else {
+                "unknown"
+            };
+            self.finish(outcome);
+        }
+    }
+}
 
 pub(super) fn arguments(tool: &str, input: &Value, continued: bool) -> Value {
     if continued {

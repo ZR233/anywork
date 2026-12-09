@@ -22,6 +22,7 @@ final class AgyHostRecord {
     this.pid,
     this.caller,
     this.hostCallId,
+    this.correlation,
     this.toolId,
     this.arguments,
     this.data,
@@ -34,6 +35,7 @@ final class AgyHostRecord {
   final int pid;
   final String caller;
   final String hostCallId;
+  final String? correlation;
   final String toolId;
   final Map<String, dynamic> arguments;
   final dynamic data;
@@ -48,7 +50,7 @@ final class AgyHostRecord {
     String file,
     int line,
   ) {
-    const keys = {
+    const requiredKeys = {
       'kind',
       'version',
       'pid',
@@ -60,9 +62,17 @@ final class AgyHostRecord {
       'content',
       'isError',
     };
+    const optionalKeys = {
+      'correlation',
+      'origin',
+      'runtimeInstance',
+      'run',
+    };
     if (data is! Map<String, dynamic> ||
-        data.length != keys.length ||
-        !data.keys.every(keys.contains) ||
+        !requiredKeys.every(data.containsKey) ||
+        !data.keys.every(
+          (key) => requiredKeys.contains(key) || optionalKeys.contains(key),
+        ) ||
         data['kind'] != 'acp_host_call_result' ||
         !const {2, 4}.contains(data['version']) ||
         data['version'] is! int ||
@@ -79,6 +89,25 @@ final class AgyHostRecord {
       if (data[key] is! String || (data[key] as String).isEmpty) {
         throw StateError('Missing directed Host identity');
       }
+    }
+    if (data['correlation'] != null &&
+        (data['correlation'] is! String ||
+            (data['correlation'] as String).isEmpty)) {
+      throw StateError('Invalid Host evidence correlation');
+    }
+    if (data['origin'] != null && data['origin'] is! String) {
+      throw StateError('Invalid Host evidence origin');
+    }
+    if (data['runtimeInstance'] != null &&
+        (data['runtimeInstance'] is! int || data['runtimeInstance'] as int < 0)) {
+      throw StateError('Invalid Host runtime instance');
+    }
+    if (data['run'] != null &&
+        (data['run'] is! Map<String, dynamic> ||
+            !_exactFields(data['run'], const {'instance', 'sequence'}) ||
+            !agyIsUnsigned(data['run']['instance']) ||
+            !agyIsUnsigned(data['run']['sequence'])) ) {
+      throw StateError('Invalid Host SDK run identity');
     }
     if (!data['toolId'].startsWith('anywork_')) {
       throw StateError('Host directory key is not an anywork_ tool');
@@ -122,6 +151,7 @@ final class AgyHostRecord {
       expectedPid,
       data['callerAgentId'],
       data['hostCallId'],
+      data['correlation'] as String?,
       data['toolId'],
       _freeze(arguments) as Map<String, dynamic>,
       _freeze(payload),
@@ -137,6 +167,7 @@ final class AgyHostRecord {
     'pid': pid,
     'callerAgentId': caller,
     'hostCallId': hostCallId,
+    if (correlation != null) 'correlation': correlation,
     'toolId': toolId,
     'isError': isError,
     'file': file,
@@ -851,6 +882,12 @@ final class AgyHostEvidenceLog {
     );
     final match = header.firstMatch(line);
     if (match == null) {
+      // Lifecycle evidence is an independent opt-in projection. The legacy
+      // reader deliberately ignores it and continues consuming V3/V4 results.
+      if (line.contains('$_target: host_mcp_call_start') ||
+          line.contains('$_target: host_mcp_call_terminal')) {
+        return null;
+      }
       if (line.contains('$_target: $_message')) {
         throw StateError('Unsupported directed Host log header');
       }

@@ -1721,20 +1721,36 @@ impl HostTools for Handler {
         // retire only its own context, not cancel the IPC stream before its reply.
         let cancellation = cancellation.child_token();
         let _cancel_on_drop = cancellation.clone().drop_guard();
+        let evidence_cancellation = cancellation.clone();
         let context = AgentCallContext {
             caller: self.caller.clone(),
             call_id: crate::studio::ids::new_id("acp-call"),
             cancellation,
         };
         // The raw arguments move into dispatch. Only allowlisted facts reach the trace.
-        let evidence = tracing::enabled!(
+        let mut evidence = tracing::enabled!(
             target: "pl_studio_runtime::acp_host_call_evidence",
             tracing::Level::TRACE
         )
         .then(|| {
+            let correlation = crate::studio::ids::new_id("mcp-evidence");
+            let runtime_instance = self
+                .host
+                .acp_host_resources()
+                .ok()
+                .map(|resources| resources.instance);
+            let guard = evidence::LifecycleGuard::start(
+                correlation,
+                self.caller.to_string(),
+                runtime_instance,
+                std::process::id(),
+                request.tool_id.clone(),
+                evidence_cancellation.clone(),
+            );
             (
                 evidence::arguments(&request.tool_id, &arguments, continued),
                 context.call_id.clone(),
+                guard,
             )
         });
         // Keep the dispatch union's large retirement/cold-activation states on the heap at
@@ -1749,7 +1765,24 @@ impl HostTools for Handler {
         let outcome = tokio::select! {
             result = invoke => result,
             () = self.domain_closed.cancelled() => Err(HostError::Closed),
-        }?;
+        };
+        if let Some((_, _, guard)) = evidence.as_mut() {
+            let outcome_kind = match &outcome {
+                Ok(HostCallOutcome::Direct(result)) if result.is_error => "protocol_error",
+                Ok(HostCallOutcome::Direct(_)) => "result",
+                Ok(HostCallOutcome::Accepted(call)) => match &call.state {
+                    HostCallState::Cancelled { .. } => "cancelled",
+                    HostCallState::Failed(_) | HostCallState::ExecutionFailed { .. } => {
+                        "protocol_error"
+                    }
+                    _ => "result",
+                },
+                Err(_) if guard.cancellation_is_cancelled() => "cancelled",
+                Err(_) => "unknown",
+            };
+            guard.finish(outcome_kind);
+        }
+        let outcome = outcome?;
         let (evidence_result, pending_task) = match &outcome {
             HostCallOutcome::Direct(result) => (Some(result), None),
             HostCallOutcome::Accepted(call) => match &call.state {
@@ -1762,7 +1795,7 @@ impl HostTools for Handler {
                 HostCallState::Failed(_) => (None, None),
             },
         };
-        if let Some((arguments, host_call_id)) = evidence
+        if let Some((arguments, host_call_id, guard)) = evidence
             && (evidence_result.is_some() || pending_task.is_some())
         {
             let content_summary: Vec<_> = evidence_result
@@ -1795,8 +1828,11 @@ impl HostTools for Handler {
                     "kind": "acp_host_call_result",
                     "version": evidence::VERSION,
                     "pid": std::process::id(),
-                    "callerAgentId": self.caller.as_str(),
                     "hostCallId": host_call_id,
+                    "correlation": guard.correlation(),
+                    "origin": serde_json::Value::Null,
+                    "runtimeInstance": guard.runtime_instance(),
+                    "run": serde_json::Value::Null,
                     "toolId": request.tool_id,
                     "arguments": arguments,
                     "data": data,
@@ -1856,7 +1892,7 @@ impl Handler {
         let context = AgentCallContext {
             caller: self.caller.clone(),
             call_id: crate::studio::ids::new_id("acp-call"),
-            cancellation,
+            cancellation: cancellation.clone(),
         };
         self.host
             .authorize_workspace_call(&context)

@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::io::Write;
 use std::path::Path;
 
-use super::trace::Capabilities;
+use super::trace::{Capabilities, TraceSummary};
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct HostMcpCalls {
@@ -67,6 +67,14 @@ pub struct RunRecord {
     pub auto_result_inline: Option<bool>,
     pub dispatch_unique_count: Option<u64>,
     pub terminal_unique_count: Option<u64>,
+    /// Lifecycle starts are distinct from terminal/result records.
+    pub started_count: Option<u64>,
+    pub all_count: Option<u64>,
+    pub parked_count: Option<u64>,
+    pub task_target_count: Option<u64>,
+    pub run_target_count: Option<u64>,
+    pub settled_target_count: Option<u64>,
+    pub task_tick_count: Option<u64>,
     /// Real model steps; `None` unless the backend exposes verified evidence.
     pub model_step_count: Option<u64>,
     pub wall_ms: u64,
@@ -119,6 +127,13 @@ impl RunRecord {
             auto_result_inline: None,
             dispatch_unique_count: None,
             terminal_unique_count: None,
+            started_count: None,
+            all_count: None,
+            parked_count: None,
+            task_target_count: None,
+            run_target_count: None,
+            settled_target_count: None,
+            task_tick_count: None,
             model_step_count: None,
             wall_ms: 0,
             assertion: "skipped".to_string(),
@@ -131,6 +146,26 @@ impl RunRecord {
             cancel_without_revival: None,
             notes: Vec::new(),
         }
+    }
+    /// Apply the shared trace reducer without inferring absent evidence.
+    /// The harness should call this after collecting its bounded trace slice and
+    /// before evaluation; root/continuation filtering remains the caller's job.
+    pub fn apply_trace_summary(&mut self, trace: &TraceSummary) {
+        self.trace_calls = trace.calls.clone();
+        self.host_mcp_schema_version = trace.version;
+        self.capabilities = trace.capabilities.clone();
+        self.empty_wait_count = trace.empty_waits;
+        self.observation_deadline_count = trace.observation_deadlines;
+        self.waits_with_cursor = trace.waits_with_cursor;
+        self.run_code_with_request_id = trace.run_code_with_request_id;
+        self.started_count = trace.started_count;
+        self.terminal_unique_count = trace.terminal_unique_count;
+        self.all_count = trace.all_count;
+        self.parked_count = trace.parked_count;
+        self.task_target_count = trace.task_target_count;
+        self.run_target_count = trace.run_target_count;
+        self.settled_target_count = trace.settled_target_count;
+        self.task_tick_count = trace.task_tick_count;
     }
 }
 
@@ -262,5 +297,24 @@ fn show_u32(value: Option<u32>) -> String {
     match value {
         Some(value) => value.to_string(),
         None => "unknown".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_summary_is_applied_without_zero_filling() {
+        let mut record = RunRecord::new("fixture", "fixture", "L3", 1);
+        let trace = TraceSummary {
+            started_count: Some(2),
+            terminal_unique_count: Some(1),
+            ..TraceSummary::default()
+        };
+        record.apply_trace_summary(&trace);
+        assert_eq!(record.started_count, Some(2));
+        assert_eq!(record.terminal_unique_count, Some(1));
+        assert_eq!(record.empty_wait_count, None);
     }
 }
