@@ -931,15 +931,49 @@ async fn native_and_acp_roots_control_and_observe_new_acp_children() -> Result<(
                     spawn_child(fixture, &owner, &caller, &host, true).await?;
                 let agent = identity.agent_id.clone();
                 session_unchanged(fixture, &caller, "during-new-child", frozen_delegation)?;
-                if native {
-                    native_inbox_report(&fixture.runtime, &caller, &identity, &resources, &first)
-                        .await?;
+                let (first_ref, first_cursor) = if native {
+                    (
+                        native_inbox_report(
+                            &fixture.runtime,
+                            &caller,
+                            &identity,
+                            &resources,
+                            &first,
+                        )
+                        .await?,
+                        None,
+                    )
                 } else {
-                    let (_, _, report) = acp_parent_report(&owner, &caller, None).await?;
+                    let (cursor, event, report) = acp_parent_report(&owner, &caller, None).await?;
                     assert_eq!(report["generation"], resources.generation);
                     assert_eq!(report["completionSequence"], first.completion_sequence);
                     assert_eq!(report["summary"], first.summary);
-                }
+                    (
+                        event["messageId"]
+                            .as_str()
+                            .context("ACP report reference")?
+                            .to_owned(),
+                        Some(cursor),
+                    )
+                };
+                let read_report = |reference: &str| {
+                    let input = serde_json::json!({"target":agent,"reportRef":reference});
+                    let host = &host;
+                    let caller = &caller;
+                    async move {
+                        let result = host
+                            .read_agent_session(
+                                call(host, caller, "read-exact-report"),
+                                serde_json::from_value(input)?,
+                            )
+                            .await?;
+                        Ok::<_, anyhow::Error>(serde_json::to_value(result)?)
+                    }
+                };
+                let first_detail = read_report(&first_ref).await?;
+                assert_eq!(first_detail["reportRef"], first_ref);
+                assert_eq!(first_detail["status"], "available");
+                assert_eq!(first_detail["content"], first.summary);
                 let rows = host
                     .list(call(&host, &caller, "list"))
                     .await
@@ -963,10 +997,28 @@ async fn native_and_acp_roots_control_and_observe_new_acp_children() -> Result<(
                     .await?;
                 assert!(send.sequence.is_none());
                 let second = completion(&resources, first.completion_sequence).await?;
-                if native {
+                let second_ref = if native {
                     native_inbox_report(&fixture.runtime, &caller, &identity, &resources, &second)
-                        .await?;
-                }
+                        .await?
+                } else {
+                    let (_, event, report) =
+                        acp_parent_report(&owner, &caller, first_cursor).await?;
+                    assert_eq!(report["runRef"], send.run_ref);
+                    event["messageId"]
+                        .as_str()
+                        .context("ACP second report reference")?
+                        .to_owned()
+                };
+                let second_detail = read_report(&second_ref).await?;
+                assert_eq!(second_detail["reportRef"], second_ref);
+                assert_eq!(second_detail["content"], second.summary);
+                let previous = read_report(&first_ref).await?;
+                assert_eq!(previous["status"], "unavailable");
+                assert_eq!(
+                    previous["reportRef"], first_ref,
+                    "must not substitute the latest report"
+                );
+                assert_eq!(previous["content"], "");
                 assert!(
                     host.interrupt(call(&host, &caller, "stop-idle"), agent.as_str())
                         .await
@@ -1258,6 +1310,15 @@ async fn cancelled_acp_parent_cannot_evaluate_open_terminal_native_child() -> Re
     assert_eq!(body["childId"], identity.thread_id.as_str());
     let accepted = result.receipt.run_ref.as_deref().context("accepted run reference")?;
     assert_eq!(body["runRefs"], serde_json::json!([accepted]));
+    let report_ref = event["messageId"].as_str().context("native report reference")?;
+    let exact = host.read_agent_session(
+        call(&host, &caller, "read-native-failure-report"),
+        serde_json::from_value(serde_json::json!({"target": agent, "reportRef": report_ref}))?,
+    ).await?;
+    let detail = serde_json::to_value(exact)?;
+    assert_eq!(detail["reportRef"], report_ref);
+    assert_eq!(detail["status"], "available");
+    assert!(detail["summary"].as_str().is_some_and(|summary| summary.contains("status=failed")));
     assert_eq!(body["turn"]["state"]["kind"], "failed");
     assert!(body["review"].is_null(), "ordinary child must not create structured review");
     let turn_id = body["turnId"].as_str().context("original terminal turn identity")?;
