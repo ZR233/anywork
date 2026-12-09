@@ -192,7 +192,10 @@ impl Driver {
                 match observation.recv().await {
                     Some(AcpSessionEvent::Ready { .. }) => return Ok::<_, anyhow::Error>(()),
                     Some(AcpSessionEvent::Failed { error }) => {
-                        bail!("the ACP session failed before it was ready: {error:?}")
+                        bail!(
+                            "the ACP session failed before it was ready: {:?}",
+                            error.kind
+                        )
                     }
                     Some(_) => {}
                     None => bail!("the ACP observation ended before the session was ready"),
@@ -203,15 +206,14 @@ impl Driver {
         match ready {
             Ok(Ok(())) => {}
             result => {
-                self.runtime.close_acp_session(open.target.clone()).await?;
-                bail!(
-                    "the ACP session did not become ready ({})",
-                    if result.is_err() {
-                        "timeout"
-                    } else {
-                        "observation ended"
-                    }
-                );
+                if let Err(error) = self.runtime.close_acp_session(open.target.clone()).await {
+                    eprintln!("acp_wait_live: cleanup after readiness failure: {error}");
+                }
+                match result {
+                    Ok(Err(error)) => return Err(error),
+                    Err(_) => bail!("the ACP session did not become ready (timeout)"),
+                    Ok(Ok(())) => unreachable!("ready is handled above"),
+                }
             }
         }
         let run = match self
@@ -226,7 +228,9 @@ impl Driver {
         {
             Ok(run) => run,
             Err(error) => {
-                self.runtime.close_acp_session(open.target.clone()).await?;
+                if let Err(error) = self.runtime.close_acp_session(open.target.clone()).await {
+                    eprintln!("acp_wait_live: cleanup after submission failure: {error}");
+                }
                 bail!("submit the scenario prompt: {:?}", error.kind);
             }
         };
