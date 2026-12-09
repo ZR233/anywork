@@ -224,7 +224,7 @@ impl TimelineDataLayer {
 
     fn seal_pending(&mut self, before_boundary_seq: u64) -> Option<TimelineItem> {
         let after_seq = self.last_boundary_seq;
-        std::mem::take(&mut self.pending_work).seal(after_seq, Some(before_boundary_seq), false)
+        std::mem::take(&mut self.pending_work).seal(after_seq, Some(before_boundary_seq))
     }
 }
 
@@ -248,7 +248,7 @@ async fn materialize_page_items(
         if before.is_none() && is_latest_page {
             trailing_work = work;
         } else if let Some(before) = before
-            && let Some(group) = work.seal(None, Some(before), false)
+            && let Some(group) = work.seal(None, Some(before))
         {
             items.push(group);
         }
@@ -273,7 +273,7 @@ async fn materialize_page_items(
             let work =
                 work_projection::work_summary(reader, page.cut.clone(), after, before).await?;
             if let Some(before) = before {
-                if let Some(group) = work.seal(after, Some(before), false) {
+                if let Some(group) = work.seal(after, Some(before)) {
                     items.push(group);
                 }
             } else if is_latest_page {

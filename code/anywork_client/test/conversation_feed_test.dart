@@ -261,9 +261,6 @@ void main() {
       lastSeq: 19,
       afterBoundarySeq: 3,
       beforeBoundarySeq: 20,
-      memberCount: 8,
-      summary: 'work',
-      status: WorkGroupStatus.failed,
     );
     expect(group.seq, 19);
     expect(group.afterBoundarySeq, 3);

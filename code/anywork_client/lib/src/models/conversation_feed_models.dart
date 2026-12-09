@@ -177,8 +177,6 @@ final class SessionMetaSnapshot {
   ]);
 }
 
-enum WorkGroupStatus { active, completed, failed, cancelled }
-
 sealed class TimelineItem {
   const TimelineItem({required this.id});
   final String id;
@@ -300,9 +298,6 @@ final class TimelineWorkGroup extends TimelineItem {
     required this.lastSeq,
     this.afterBoundarySeq,
     this.beforeBoundarySeq,
-    required this.memberCount,
-    required this.summary,
-    required this.status,
     this.startedAtMs,
     this.finishedAtMs,
   });
@@ -310,9 +305,6 @@ final class TimelineWorkGroup extends TimelineItem {
   final int lastSeq;
   final int? afterBoundarySeq;
   final int? beforeBoundarySeq;
-  final int memberCount;
-  final String summary;
-  final WorkGroupStatus status;
   final int? startedAtMs;
   final int? finishedAtMs;
   @override
@@ -326,9 +318,6 @@ final class TimelineWorkGroup extends TimelineItem {
           lastSeq == other.lastSeq &&
           afterBoundarySeq == other.afterBoundarySeq &&
           beforeBoundarySeq == other.beforeBoundarySeq &&
-          memberCount == other.memberCount &&
-          summary == other.summary &&
-          status == other.status &&
           startedAtMs == other.startedAtMs &&
           finishedAtMs == other.finishedAtMs;
   @override
@@ -339,9 +328,6 @@ final class TimelineWorkGroup extends TimelineItem {
     lastSeq,
     afterBoundarySeq,
     beforeBoundarySeq,
-    memberCount,
-    summary,
-    status,
     startedAtMs,
     finishedAtMs,
   ]);

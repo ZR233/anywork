@@ -4315,9 +4315,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeWorkGroupStatus dco_decode_bridge_work_group_status(dynamic raw);
-
-  @protected
   BridgeWorkMemberDetail dco_decode_bridge_work_member_detail(dynamic raw);
 
   @protected
@@ -11035,11 +11032,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeWorkGroupMemberPage sse_decode_bridge_work_group_member_page(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeWorkGroupStatus sse_decode_bridge_work_group_status(
     SseDeserializer deserializer,
   );
 
@@ -19085,12 +19077,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_work_group_member_page(
     BridgeWorkGroupMemberPage self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_work_group_status(
-    BridgeWorkGroupStatus self,
     SseSerializer serializer,
   );
 

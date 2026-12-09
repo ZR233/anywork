@@ -18,23 +18,10 @@ final class WorkTiming {
 enum DisplayBlockState { open, sealed }
 
 final class WorkDisplayBlock {
-  const WorkDisplayBlock({
-    required this.timing,
-    required this.executionPresent,
-    required this.memberCount,
-    required this.unfinishedCount,
-    required this.groupClosed,
-    this.feedGroup,
-    this.summary,
-  });
+  const WorkDisplayBlock({required this.timing, this.feedGroup});
 
   final WorkTiming timing;
-  final bool executionPresent;
-  final int memberCount;
-  final int unfinishedCount;
-  final bool groupClosed;
   final TimelineWorkGroup? feedGroup;
-  final String? summary;
 }
 
 final class DisplayBlock {
@@ -52,9 +39,4 @@ bool sameDisplayBlock(DisplayBlock first, DisplayBlock second) =>
     first.id == second.id &&
     first.blockOrder == second.blockOrder &&
     first.body.timing == second.body.timing &&
-    first.body.executionPresent == second.body.executionPresent &&
-    first.body.memberCount == second.body.memberCount &&
-    first.body.unfinishedCount == second.body.unfinishedCount &&
-    first.body.groupClosed == second.body.groupClosed &&
-    first.body.feedGroup == second.body.feedGroup &&
-    first.body.summary == second.body.summary;
+    first.body.feedGroup == second.body.feedGroup;

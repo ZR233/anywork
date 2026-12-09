@@ -119,15 +119,6 @@ pub(crate) fn session_detail_window(
     }
 }
 
-fn work_group_status(value: protocol::WorkGroupStatus) -> BridgeWorkGroupStatus {
-    match value {
-        protocol::WorkGroupStatus::Active => BridgeWorkGroupStatus::Active,
-        protocol::WorkGroupStatus::Completed => BridgeWorkGroupStatus::Completed,
-        protocol::WorkGroupStatus::Failed => BridgeWorkGroupStatus::Failed,
-        protocol::WorkGroupStatus::Cancelled => BridgeWorkGroupStatus::Cancelled,
-    }
-}
-
 pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
     Ok(match value {
         protocol::TimelineItem::UserMessage {
@@ -184,9 +175,6 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             last_seq,
             after_boundary_seq,
             before_boundary_seq,
-            member_count,
-            summary,
-            status,
             started_at_ms,
             finished_at_ms,
         } => BridgeTimelineItem::WorkGroup {
@@ -195,9 +183,6 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
             last_seq,
             after_boundary_seq,
             before_boundary_seq,
-            member_count,
-            summary,
-            status: work_group_status(status),
             started_at_ms,
             finished_at_ms,
         },

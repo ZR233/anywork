@@ -298,7 +298,6 @@ ChatItemPresentation _workGroup(
   TimelineWorkGroup group,
   TimelineExpansionIntent? expansion,
 ) {
-  final active = group.status == WorkGroupStatus.active;
   final unit = TimelineDisplayUnit(
     expansion: expansion,
     block: DisplayBlock(
@@ -310,11 +309,6 @@ ChatItemPresentation _workGroup(
           startedAtMillis: group.startedAtMs,
           finishedAtMillis: group.finishedAtMs,
         ),
-        executionPresent: active,
-        memberCount: group.memberCount,
-        unfinishedCount: active ? 1 : 0,
-        groupClosed: !active,
-        summary: group.summary,
       ),
     ),
   );

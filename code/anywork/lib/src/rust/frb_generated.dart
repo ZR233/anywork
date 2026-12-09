@@ -22996,11 +22996,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           lastSeq: dco_decode_u_64(raw[3]),
           afterBoundarySeq: dco_decode_opt_box_autoadd_u_64(raw[4]),
           beforeBoundarySeq: dco_decode_opt_box_autoadd_u_64(raw[5]),
-          memberCount: dco_decode_u_32(raw[6]),
-          summary: dco_decode_String(raw[7]),
-          status: dco_decode_bridge_work_group_status(raw[8]),
-          startedAtMs: dco_decode_opt_box_autoadd_i_64(raw[9]),
-          finishedAtMs: dco_decode_opt_box_autoadd_i_64(raw[10]),
+          startedAtMs: dco_decode_opt_box_autoadd_i_64(raw[6]),
+          finishedAtMs: dco_decode_opt_box_autoadd_i_64(raw[7]),
         );
       case 3:
         return BridgeTimelineItem_Compaction(
@@ -24201,12 +24198,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       members: dco_decode_list_bridge_work_member_head(arr[0]),
       next: dco_decode_opt_String(arr[1]),
     );
-  }
-
-  @protected
-  BridgeWorkGroupStatus dco_decode_bridge_work_group_status(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return BridgeWorkGroupStatus.values[raw as int];
   }
 
   @protected
@@ -43816,9 +43807,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_beforeBoundarySeq = sse_decode_opt_box_autoadd_u_64(
           deserializer,
         );
-        var var_memberCount = sse_decode_u_32(deserializer);
-        var var_summary = sse_decode_String(deserializer);
-        var var_status = sse_decode_bridge_work_group_status(deserializer);
         var var_startedAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
         var var_finishedAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
         return BridgeTimelineItem_WorkGroup(
@@ -43827,9 +43815,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           lastSeq: var_lastSeq,
           afterBoundarySeq: var_afterBoundarySeq,
           beforeBoundarySeq: var_beforeBoundarySeq,
-          memberCount: var_memberCount,
-          summary: var_summary,
-          status: var_status,
           startedAtMs: var_startedAtMs,
           finishedAtMs: var_finishedAtMs,
         );
@@ -45401,15 +45386,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_members = sse_decode_list_bridge_work_member_head(deserializer);
     var var_next = sse_decode_opt_String(deserializer);
     return BridgeWorkGroupMemberPage(members: var_members, next: var_next);
-  }
-
-  @protected
-  BridgeWorkGroupStatus sse_decode_bridge_work_group_status(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var inner = sse_decode_i_32(deserializer);
-    return BridgeWorkGroupStatus.values[inner];
   }
 
   @protected
@@ -64163,9 +64139,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         lastSeq: final lastSeq,
         afterBoundarySeq: final afterBoundarySeq,
         beforeBoundarySeq: final beforeBoundarySeq,
-        memberCount: final memberCount,
-        summary: final summary,
-        status: final status,
         startedAtMs: final startedAtMs,
         finishedAtMs: final finishedAtMs,
       ):
@@ -64175,9 +64148,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_u_64(lastSeq, serializer);
         sse_encode_opt_box_autoadd_u_64(afterBoundarySeq, serializer);
         sse_encode_opt_box_autoadd_u_64(beforeBoundarySeq, serializer);
-        sse_encode_u_32(memberCount, serializer);
-        sse_encode_String(summary, serializer);
-        sse_encode_bridge_work_group_status(status, serializer);
         sse_encode_opt_box_autoadd_i_64(startedAtMs, serializer);
         sse_encode_opt_box_autoadd_i_64(finishedAtMs, serializer);
       case BridgeTimelineItem_Compaction(
@@ -65486,15 +65456,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_bridge_work_member_head(self.members, serializer);
     sse_encode_opt_String(self.next, serializer);
-  }
-
-  @protected
-  void sse_encode_bridge_work_group_status(
-    BridgeWorkGroupStatus self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.index, serializer);
   }
 
   @protected

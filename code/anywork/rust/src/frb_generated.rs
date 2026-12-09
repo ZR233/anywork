@@ -24241,12 +24241,6 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 let mut var_lastSeq = <u64>::sse_decode(deserializer);
                 let mut var_afterBoundarySeq = <Option<u64>>::sse_decode(deserializer);
                 let mut var_beforeBoundarySeq = <Option<u64>>::sse_decode(deserializer);
-                let mut var_memberCount = <u32>::sse_decode(deserializer);
-                let mut var_summary = <String>::sse_decode(deserializer);
-                let mut var_status =
-                    <crate::api::studio::types::presentation::BridgeWorkGroupStatus>::sse_decode(
-                        deserializer,
-                    );
                 let mut var_startedAtMs = <Option<i64>>::sse_decode(deserializer);
                 let mut var_finishedAtMs = <Option<i64>>::sse_decode(deserializer);
                 return crate::api::studio::types::presentation::BridgeTimelineItem::WorkGroup {
@@ -24255,9 +24249,6 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeTimelineItem {
                     last_seq: var_lastSeq,
                     after_boundary_seq: var_afterBoundarySeq,
                     before_boundary_seq: var_beforeBoundarySeq,
-                    member_count: var_memberCount,
-                    summary: var_summary,
-                    status: var_status,
                     started_at_ms: var_startedAtMs,
                     finished_at_ms: var_finishedAtMs,
                 };
@@ -26000,20 +25991,6 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
         return crate::api::studio::types::presentation::BridgeWorkGroupMemberPage {
             members: var_members,
             next: var_next,
-        };
-    }
-}
-
-impl SseDecode for crate::api::studio::types::presentation::BridgeWorkGroupStatus {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut inner = <i32>::sse_decode(deserializer);
-        return match inner {
-            0 => crate::api::studio::types::presentation::BridgeWorkGroupStatus::Active,
-            1 => crate::api::studio::types::presentation::BridgeWorkGroupStatus::Completed,
-            2 => crate::api::studio::types::presentation::BridgeWorkGroupStatus::Failed,
-            3 => crate::api::studio::types::presentation::BridgeWorkGroupStatus::Cancelled,
-            _ => unreachable!("Invalid variant for BridgeWorkGroupStatus: {}", inner),
         };
     }
 }
@@ -49671,9 +49648,6 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
                 last_seq,
                 after_boundary_seq,
                 before_boundary_seq,
-                member_count,
-                summary,
-                status,
                 started_at_ms,
                 finished_at_ms,
             } => [
@@ -49683,9 +49657,6 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
                 last_seq.into_into_dart().into_dart(),
                 after_boundary_seq.into_into_dart().into_dart(),
                 before_boundary_seq.into_into_dart().into_dart(),
-                member_count.into_into_dart().into_dart(),
-                summary.into_into_dart().into_dart(),
-                status.into_into_dart().into_dart(),
                 started_at_ms.into_into_dart().into_dart(),
                 finished_at_ms.into_into_dart().into_dart(),
             ]
@@ -51898,33 +51869,6 @@ impl
     > for crate::api::studio::types::presentation::BridgeWorkGroupMemberPage
 {
     fn into_into_dart(self) -> crate::api::studio::types::presentation::BridgeWorkGroupMemberPage {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart
-    for crate::api::studio::types::presentation::BridgeWorkGroupStatus
-{
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        match self {
-            Self::Active => 0.into_dart(),
-            Self::Completed => 1.into_dart(),
-            Self::Failed => 2.into_dart(),
-            Self::Cancelled => 3.into_dart(),
-            _ => unreachable!(),
-        }
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::api::studio::types::presentation::BridgeWorkGroupStatus
-{
-}
-impl
-    flutter_rust_bridge::IntoIntoDart<
-        crate::api::studio::types::presentation::BridgeWorkGroupStatus,
-    > for crate::api::studio::types::presentation::BridgeWorkGroupStatus
-{
-    fn into_into_dart(self) -> crate::api::studio::types::presentation::BridgeWorkGroupStatus {
         self
     }
 }
@@ -64901,9 +64845,6 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 last_seq,
                 after_boundary_seq,
                 before_boundary_seq,
-                member_count,
-                summary,
-                status,
                 started_at_ms,
                 finished_at_ms,
             } => {
@@ -64913,11 +64854,6 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeTimelineItem {
                 <u64>::sse_encode(last_seq, serializer);
                 <Option<u64>>::sse_encode(after_boundary_seq, serializer);
                 <Option<u64>>::sse_encode(before_boundary_seq, serializer);
-                <u32>::sse_encode(member_count, serializer);
-                <String>::sse_encode(summary, serializer);
-                <crate::api::studio::types::presentation::BridgeWorkGroupStatus>::sse_encode(
-                    status, serializer,
-                );
                 <Option<i64>>::sse_encode(started_at_ms, serializer);
                 <Option<i64>>::sse_encode(finished_at_ms, serializer);
             }
@@ -66308,24 +66244,6 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
             serializer,
         );
         <Option<String>>::sse_encode(self.next, serializer);
-    }
-}
-
-impl SseEncode for crate::api::studio::types::presentation::BridgeWorkGroupStatus {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(
-            match self {
-                crate::api::studio::types::presentation::BridgeWorkGroupStatus::Active => 0,
-                crate::api::studio::types::presentation::BridgeWorkGroupStatus::Completed => 1,
-                crate::api::studio::types::presentation::BridgeWorkGroupStatus::Failed => 2,
-                crate::api::studio::types::presentation::BridgeWorkGroupStatus::Cancelled => 3,
-                _ => {
-                    unimplemented!("");
-                }
-            },
-            serializer,
-        );
     }
 }
 

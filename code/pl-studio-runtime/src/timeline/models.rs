@@ -104,15 +104,6 @@ pub struct WorkMemberStage {
 
 pub type TimelineItemId = String;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum WorkGroupStatus {
-    Active,
-    Completed,
-    Failed,
-    Cancelled,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -163,9 +154,6 @@ pub enum TimelineItem {
         after_boundary_seq: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before_boundary_seq: Option<u64>,
-        member_count: u32,
-        summary: String,
-        status: WorkGroupStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started_at_ms: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

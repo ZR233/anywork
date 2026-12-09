@@ -102,8 +102,8 @@ pub use studio::{
 pub use timeline::{
     ConversationEvent, ConversationFeed, LiveStatusPhase, LiveStatusSnapshot, MemberHeadKind,
     SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem, TimelinePatch,
-    WorkGroupMember, WorkGroupMemberPage, WorkGroupStatus, WorkMemberDetail, WorkMemberHead,
-    WorkMemberRef, WorkMemberStage,
+    WorkGroupMember, WorkGroupMemberPage, WorkMemberDetail, WorkMemberHead, WorkMemberRef,
+    WorkMemberStage,
 };
 pub use worker_assets::RemoteHelperSource;
 

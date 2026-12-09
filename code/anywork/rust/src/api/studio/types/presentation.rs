@@ -102,14 +102,6 @@ pub struct BridgeSessionDetailWindow {
     pub bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum BridgeWorkGroupStatus {
-    Active,
-    Completed,
-    Failed,
-    Cancelled,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeTimelineItem {
     UserMessage {
@@ -143,9 +135,6 @@ pub enum BridgeTimelineItem {
         last_seq: u64,
         after_boundary_seq: Option<u64>,
         before_boundary_seq: Option<u64>,
-        member_count: u32,
-        summary: String,
-        status: BridgeWorkGroupStatus,
         started_at_ms: Option<i64>,
         finished_at_ms: Option<i64>,
     },

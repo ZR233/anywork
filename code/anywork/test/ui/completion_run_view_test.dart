@@ -106,9 +106,6 @@ TimelineWorkGroup _work(String id) => TimelineWorkGroup(
   id: id,
   firstSeq: 1,
   lastSeq: 1,
-  memberCount: 1,
-  summary: '',
-  status: WorkGroupStatus.completed,
   startedAtMs: 0,
   finishedAtMs: 1000,
 );

@@ -393,21 +393,7 @@ fn work_kind_matches(record: &HistoryEventRecord, kind: &HistoryEntityKind) -> b
 
 #[derive(Debug)]
 pub(super) enum WorkGroupMemberHead {
-    Tool {
-        name: String,
-        failed: bool,
-        cancelled: bool,
-        start: i64,
-        end: Option<i64>,
-    },
-    Reasoning {
-        failed: bool,
-        cancelled: bool,
-    },
-    Agent {
-        failed: bool,
-        cancelled: bool,
-    },
+    Tool { start: i64, end: Option<i64> },
     Other,
     Invalid,
 }
@@ -418,18 +404,13 @@ impl WorkGroupMemberHead {
             return;
         }
         if let (
+            Self::Tool { start, end },
             Self::Tool {
-                name, start, end, ..
-            },
-            Self::Tool {
-                name: next_name,
                 start: next_start,
                 end: next_end,
-                ..
             },
         ) = (&*self, &mut next)
         {
-            next_name.clone_from(name);
             *next_start = *start;
             *next_end = next_end.or(*end);
         }
@@ -494,7 +475,7 @@ pub(super) fn work_group_member_head(
             Head::Invalid,
         )
     };
-    let Some(WorkHeadFacts { meta, display }) = work_head_facts(record) else {
+    let Some(WorkHeadFacts { meta, display: _ }) = work_head_facts(record) else {
         return fallback();
     };
     if member_id.is_some() && !work_kind_matches(record, &meta.entity_kind) {
@@ -506,16 +487,12 @@ pub(super) fn work_group_member_head(
         .unwrap_or(&meta.entity_id);
     match meta.entity_kind {
         HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => {
-            let Some((call, name)) = tool_head_identity(record, &meta, member_id.as_deref()) else {
+            let Some((call, _)) = tool_head_identity(record, &meta, member_id.as_deref()) else {
                 return fallback();
             };
-            let status = display.status.as_str();
             (
                 format!("call:{call}"),
                 Head::Tool {
-                    name,
-                    failed: matches!(status, "failed" | "denied"),
-                    cancelled: matches!(status, "cancelled" | "interrupted"),
                     start: meta
                         .started_at
                         .or(record.occurred_at)
@@ -524,29 +501,10 @@ pub(super) fn work_group_member_head(
                 },
             )
         }
-        HistoryEntityKind::Reasoning => {
-            let status = display.status.as_str();
-            (
-                entity.to_owned(),
-                Head::Reasoning {
-                    failed: status == "failed",
-                    cancelled: status == "cancelled",
-                },
-            )
-        }
-        HistoryEntityKind::Agent => {
-            let status = display.status.as_str();
-            (
-                entity.to_owned(),
-                Head::Agent {
-                    failed: matches!(status, "failed" | "denied"),
-                    cancelled: status == "cancelled",
-                },
-            )
-        }
-        HistoryEntityKind::FileChange | HistoryEntityKind::Skill => {
-            (entity.to_owned(), Head::Other)
-        }
+        HistoryEntityKind::Reasoning
+        | HistoryEntityKind::Agent
+        | HistoryEntityKind::FileChange
+        | HistoryEntityKind::Skill => (entity.to_owned(), Head::Other),
         _ => fallback(),
     }
 }

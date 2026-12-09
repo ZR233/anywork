@@ -75,10 +75,6 @@ class _TimelineDisplayUnitViewState extends State<TimelineDisplayUnitView> {
     return CompletionRunView(
       id: unit.id,
       timing: unit.timing,
-      thinkingSummary: unit.thinkingSummary,
-      hasUnfinishedMembers: unit.hasUnfinishedMembers,
-      executionPresent: unit.executionPresent,
-      state: unit.state,
       initiallyExpanded: unit.expansion.expanded!,
       location: WorkDisplayLocation.history,
       activity: widget.activity,

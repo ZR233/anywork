@@ -1,7 +1,7 @@
 //! Stateless decoders turning Schema 28 `HistoryEventRecord` rows into typed `TimelineItem`
 //! and folded `WorkGroupMember` presentation models with single-row Fallback resilience.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use crate::history::{
     HistoryEntityKind, HistoryEventKind, HistoryEventRecord, decode_event_envelope,
@@ -11,7 +11,7 @@ use crate::{ChatSourceId, ThreadTextChannel};
 use super::member_decoder::{
     WorkGroupMemberHead, content_ref, content_text, outcome_label, work_group_member_head,
 };
-use super::models::{TimelineItem, TimelineItemId, WorkGroupStatus};
+use super::models::{TimelineItem, TimelineItemId};
 #[cfg(test)]
 use super::{
     member_decoder::{
@@ -478,7 +478,7 @@ pub(super) fn try_pair_connection_notice(prev: &mut TimelineItem, next: &Timelin
 pub(crate) struct WorkGroupSummary {
     first: Option<(u64, i64)>,
     last: (u64, i64),
-    members: BTreeMap<String, (u64, WorkGroupMemberHead)>,
+    members: BTreeMap<String, WorkGroupMemberHead>,
 }
 
 impl WorkGroupSummary {
@@ -497,10 +497,10 @@ impl WorkGroupSummary {
         self.first.get_or_insert(self.last);
         match self.members.entry(id) {
             std::collections::btree_map::Entry::Occupied(mut entry) => {
-                entry.get_mut().1.merge(member)
+                entry.get_mut().merge(member)
             }
             std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert((record.seq, member));
+                entry.insert(member);
             }
         }
     }
@@ -509,90 +509,20 @@ impl WorkGroupSummary {
         self,
         after_boundary_seq: Option<u64>,
         before_boundary_seq: Option<u64>,
-        active: bool,
     ) -> Option<TimelineItem> {
         let (first_seq, started_at) = self.first?;
         let (last_seq, finished_at) = self.last;
-        let member_count = u32::try_from(self.members.len()).unwrap_or(u32::MAX);
-        let mut tool_names = HashSet::new();
-        let mut tool_preview: Vec<(u64, &str)> = Vec::new();
-        let mut has_failed = false;
-        let mut has_cancelled = false;
-        let mut has_reasoning = false;
         let mut started_at_ms = started_at;
         let mut finished_at_ms = finished_at;
 
-        for (seq, member) in self.members.values() {
-            match member {
-                WorkGroupMemberHead::Tool {
-                    name,
-                    failed,
-                    cancelled,
-                    start,
-                    end,
-                } => {
-                    tool_names.insert(name.as_str());
-                    if let Some(existing) = tool_preview.iter_mut().find(|(_, tool)| *tool == name)
-                    {
-                        existing.0 = existing.0.min(*seq);
-                    } else if tool_preview.len() < 3 || tool_preview[2].0 > *seq {
-                        tool_preview.push((*seq, name));
-                    }
-                    tool_preview.sort_unstable_by_key(|(seq, _)| *seq);
-                    tool_preview.truncate(3);
-                    has_failed |= failed;
-                    has_cancelled |= cancelled;
-                    started_at_ms = started_at_ms.min(*start);
-                    if let Some(end) = end {
-                        finished_at_ms = finished_at_ms.max(*end);
-                    }
+        for member in self.members.values() {
+            if let WorkGroupMemberHead::Tool { start, end } = member {
+                started_at_ms = started_at_ms.min(*start);
+                if let Some(end) = end {
+                    finished_at_ms = finished_at_ms.max(*end);
                 }
-                WorkGroupMemberHead::Reasoning { failed, cancelled } => {
-                    has_reasoning = true;
-                    has_failed |= failed;
-                    has_cancelled |= cancelled;
-                }
-                WorkGroupMemberHead::Agent { failed, cancelled } => {
-                    has_failed |= failed;
-                    has_cancelled |= cancelled;
-                }
-                WorkGroupMemberHead::Other | WorkGroupMemberHead::Invalid => {}
             }
         }
-
-        let status = if active {
-            WorkGroupStatus::Active
-        } else if has_failed {
-            WorkGroupStatus::Failed
-        } else if has_cancelled {
-            WorkGroupStatus::Cancelled
-        } else {
-            WorkGroupStatus::Completed
-        };
-
-        let summary = if !tool_names.is_empty() {
-            if tool_names.len() > 3 {
-                format!(
-                    "{} +{}",
-                    tool_preview
-                        .iter()
-                        .map(|(_, name)| *name)
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    tool_names.len() - 3
-                )
-            } else {
-                tool_preview
-                    .iter()
-                    .map(|(_, name)| *name)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
-        } else if has_reasoning {
-            "Reasoning".into()
-        } else {
-            format!("{member_count} work steps")
-        };
 
         Some(TimelineItem::WorkGroup {
             id: work_group_item_id(first_seq),
@@ -600,9 +530,6 @@ impl WorkGroupSummary {
             last_seq,
             after_boundary_seq,
             before_boundary_seq,
-            member_count,
-            summary,
-            status,
             started_at_ms: Some(started_at_ms),
             finished_at_ms: Some(finished_at_ms),
         })

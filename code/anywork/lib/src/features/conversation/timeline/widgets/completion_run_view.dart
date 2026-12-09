@@ -22,7 +22,6 @@ class CompletionRunView extends StatelessWidget {
     DisplayBlockState? state,
     this.activity,
     this.thinkingSummary,
-    this.hasUnfinishedMembers = false,
     this.now,
     super.key,
   }) : state =
@@ -37,7 +36,6 @@ class CompletionRunView extends StatelessWidget {
   final WorkDisplayLocation location;
   final ConversationActivityView? activity;
   final String? thinkingSummary;
-  final bool hasUnfinishedMembers;
   final DateTime Function()? now;
   final WidgetBuilder childBuilder;
   final bool initiallyExpanded;
@@ -60,7 +58,6 @@ class CompletionRunView extends StatelessWidget {
         now: now,
         builder: (context, seconds) => _WorkHeader(
           key: ValueKey('completion-run-header:$id'),
-          hasUnfinishedMembers: hasUnfinishedMembers,
           thinkingSummary: thinkingSummary,
           location: location,
           executionPresent: executionPresent,
@@ -79,7 +76,6 @@ class CompletionRunView extends StatelessWidget {
 class _WorkHeader extends StatelessWidget {
   const _WorkHeader({
     super.key,
-    required this.hasUnfinishedMembers,
     required this.thinkingSummary,
     required this.location,
     required this.executionPresent,
@@ -89,7 +85,6 @@ class _WorkHeader extends StatelessWidget {
     this.activity,
   });
 
-  final bool hasUnfinishedMembers;
   final String? thinkingSummary;
   final WorkDisplayLocation location;
   final bool executionPresent;

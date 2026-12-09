@@ -612,10 +612,8 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
                     2,
                     "Boundary must publish group and text together"
                 );
-                assert!(
-                    matches!(&items[0], TimelineItem::WorkGroup { id, member_count: 2, .. }
-                    if id == &format!("work:{first_work_seq}"))
-                );
+                assert!(matches!(&items[0], TimelineItem::WorkGroup { id, .. }
+                    if id == &format!("work:{first_work_seq}")));
                 live_items.extend(items);
                 break;
             }
@@ -906,13 +904,7 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
             assert!(
                 matches!(&items[0], TimelineItem::AssistantText { text, .. } if text == "second")
             );
-            assert!(matches!(
-                &items[1],
-                TimelineItem::WorkGroup {
-                    member_count: 1,
-                    ..
-                }
-            ));
+            assert!(matches!(&items[1], TimelineItem::WorkGroup { .. }));
             items.append(&mut cold_paged);
             cold_paged = items;
             match feed
@@ -1198,15 +1190,22 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
             other => panic!("expected combined WorkGroup, got {other:?}"),
         }
     };
-    assert!(
-        matches!(
-            sealed_mid,
-            TimelineItem::WorkGroup {
-                member_count: 2,
-                ..
-            }
-        ),
-        "expected combined 2-member WorkGroup, got {sealed_mid:?}"
+    let TimelineItem::WorkGroup {
+        after_boundary_seq,
+        before_boundary_seq,
+        ..
+    } = sealed_mid
+    else {
+        panic!("expected combined WorkGroup, got {sealed_mid:?}");
+    };
+    let combined_members = feed3
+        .load_work_group_members(after_boundary_seq, before_boundary_seq, None, 32)
+        .await?
+        .members;
+    assert_eq!(
+        combined_members.len(),
+        2,
+        "cold open must fold pre-open and post-open work into one group"
     );
 
     feed1.close().await;
@@ -1599,7 +1598,7 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
                 [ConversationEvent::Timeline(TimelinePatch::Append { items })] => {
                     assert_eq!(items.len(), 2);
                     assert!(matches!(&items[0], TimelineItem::WorkGroup {
-                        id, member_count: 2, after_boundary_seq, before_boundary_seq, ..
+                        id, after_boundary_seq, before_boundary_seq, ..
                     } if id == &format!("work:{first_work}")
                         && *after_boundary_seq == prior_boundary.then_some(1)
                         && *before_boundary_seq == Some(boundary.seq)));
@@ -1687,13 +1686,11 @@ async fn live_work_ignores_hidden_events_until_boundary() -> Result<()> {
             match &items[0] {
                 TimelineItem::WorkGroup {
                     id,
-                    member_count,
                     after_boundary_seq,
                     before_boundary_seq,
                     ..
                 } => {
                     assert_eq!(id, "work:10");
-                    assert_eq!(*member_count, 2);
                     assert_eq!(*after_boundary_seq, None);
                     assert_eq!(*before_boundary_seq, Some(15));
                 }
@@ -3314,20 +3311,13 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
     let cut = reader.capture().await?;
     let cold = work_summary(&reader, cut, None, None)
         .await?
-        .seal(None, Some(through + 1), false);
+        .seal(None, Some(through + 1));
     let mut committed = super::decoder::WorkGroupSummary::default();
     for (row, member_id) in reader.committed_events_after(0, through, 32).await? {
         committed.push_history(&row, member_id);
     }
-    assert_eq!(cold, committed.seal(None, Some(through + 1), false));
-    assert!(matches!(
-        cold,
-        Some(TimelineItem::WorkGroup {
-            member_count: 2,
-            status: super::WorkGroupStatus::Failed,
-            ..
-        })
-    ));
+    assert_eq!(cold, committed.seal(None, Some(through + 1)));
+    assert!(matches!(cold, Some(TimelineItem::WorkGroup { .. })));
     let page =
         super::TimelineDataLayer::load_work_group_members(&reader, None, None, None, 32).await?;
     assert!(matches!(page.members.as_slice(), [
