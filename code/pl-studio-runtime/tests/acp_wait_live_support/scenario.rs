@@ -116,7 +116,10 @@ child marker together. Do not report partial results.",
                 "transport hard timeout and park",
                 1,
                 &["ACPLIVE-L4-MARKER"],
-                &[("marker.txt", "ACPLIVE-L4-MARKER")],
+                &[
+                    ("child-done.txt", "ACPLIVE-L4-MARKER"),
+                    ("summary.txt", "ACPLIVE-L4-MARKER"),
+                ],
                 75_000,
                 "Dispatch one child run that waits 75 seconds and then reports a marker. Wait \
 for it with an explicit park so that the current prompt ends, and report the marker once \

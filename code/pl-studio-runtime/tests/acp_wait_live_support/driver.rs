@@ -29,6 +29,7 @@ pub const PEER: &str = include_str!("acp_live_peer.py");
 const CONTINUATION_WINDOW: Duration = Duration::from_secs(180);
 /// How long the harness watches a cancelled session for an unwanted revival.
 const CANCEL_WINDOW: Duration = Duration::from_secs(30);
+const FIXTURE_CHILD_PROFILE: &str = "acp-wait-fixture-child";
 
 /// A missing account or a missing client is a skip with a reason, never a pass.
 pub enum Startup {
@@ -60,10 +61,10 @@ impl Driver {
         std::fs::create_dir_all(&config.artifacts).with_context(|| {
             format!("create artifacts directory {}", config.artifacts.display())
         })?;
-        let peer_root = match config.backend {
-            Backend::Fixture => Some(prepare_peer(&config)?),
-            Backend::Live => None,
-        };
+        // The child profile is deliberately fixture-backed for both roots.  A
+        // live root therefore exercises the real account only at the root;
+        // child work remains deterministic and cannot use an operator account.
+        let peer_root = Some(prepare_peer(&config)?);
         let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
             studio_home: Some(config.studio_home.clone()),
             host: StudioHostKind::Test,
@@ -74,7 +75,13 @@ impl Driver {
         .context("initialize the isolated Studio runtime")?;
         let account_revision = match config.backend {
             Backend::Fixture => {
-                register_fixture_account(&runtime, &config, peer_root.as_ref()).await?
+                register_fixture_account(
+                    &runtime,
+                    peer_root.as_ref(),
+                    &config.account_id,
+                    "acp-live-fixture-account",
+                )
+                .await?
             }
             Backend::Live => match live_account_revision(&runtime, &config)? {
                 Some(revision) => revision,
@@ -88,6 +95,28 @@ impl Driver {
                 }
             },
         };
+        register_fixture_account(
+            &runtime,
+            peer_root.as_ref(),
+            &format!("{}-child", config.account_id),
+            "acp-live-fixture-child-account",
+        )
+        .await?;
+        runtime.save_user_agent_profile(
+            "acp-live-fixture-child-profile".into(),
+            None,
+            FIXTURE_CHILD_PROFILE,
+            &pl_studio_runtime::config::UserAgentProfile {
+                enabled: true,
+                display_name: "ACP wait fixture child".into(),
+                description: "Deterministic child used only by acp_wait_live".into(),
+                when_to_use: "ACP wait live child scenarios".into(),
+                binding: pl_studio_runtime::AgentBinding::Acp(pl_studio_runtime::AcpAgentConfig {
+                    account_id: format!("{}-child", config.account_id),
+                }),
+                workspace_mode: pl_studio_runtime::AgentWorkspaceMode::Directory,
+            },
+        )?;
         Ok(Startup::Ready(Box::new(Self {
             config,
             runtime,
@@ -241,17 +270,19 @@ impl Driver {
         let mut continuation_prompts = 0u32;
         let mut exit_reason = String::new();
         let mut files_after_first_completion: Vec<Option<String>> = Vec::new();
-        let deadline = Instant::now() + self.config.scenario_deadline;
-        let continuation_deadline = Instant::now() + CONTINUATION_WINDOW;
-        let cancel_deadline = Instant::now() + CANCEL_WINDOW;
+        let scenario_deadline = Instant::now() + self.config.scenario_deadline;
+        let mut continuation_deadline = None;
+        let mut cancel_deadline = None;
         let mut cancelled = false;
         loop {
             let now = Instant::now();
-            let mut limit = deadline;
+            let mut limit = scenario_deadline;
             if !completions.is_empty() && scenario.expects_continuation {
-                limit = limit.min(continuation_deadline);
+                if let Some(continuation_deadline) = continuation_deadline {
+                    limit = limit.min(continuation_deadline);
+                }
             }
-            if cancelled {
+            if let Some(cancel_deadline) = cancel_deadline {
                 limit = limit.min(cancel_deadline);
             }
             let remaining = limit.saturating_duration_since(now);
@@ -320,7 +351,12 @@ impl Driver {
                             exit_reason = "the served schema has no park mode".to_string();
                             break;
                         }
-                        // The operator stops the session while the wait is parked.
+                        if !completions[0].contains("ACPLIVE-L4-PARKED") {
+                            exit_reason = "park was not registered".to_string();
+                            break;
+                        }
+                        // The operator stops the session only after the peer
+                        // has confirmed that the exact wait was parked.
                         let stop = self
                             .runtime
                             .interrupt_acp_session(open.target.clone(), run)
@@ -328,6 +364,7 @@ impl Driver {
                         match stop {
                             Ok(()) => {
                                 cancelled = true;
+                                cancel_deadline = Some(Instant::now() + CANCEL_WINDOW);
                                 continue;
                             }
                             Err(error) => {
@@ -349,6 +386,13 @@ impl Driver {
                             exit_reason = "the served schema has no park mode".to_string();
                             break;
                         }
+                        if !completions[0].contains("ACPLIVE-L4-PARKED") {
+                            exit_reason = "park was not registered".to_string();
+                            break;
+                        }
+                        // The continuation window starts when the original
+                        // parked prompt has completed, not when it was sent.
+                        continuation_deadline = Some(Instant::now() + CONTINUATION_WINDOW);
                         // Keep observing: the host continuation must arrive.
                         continue;
                     }
@@ -859,20 +903,21 @@ fn prepare_peer(config: &LiveConfig) -> Result<PathBuf> {
 
 async fn register_fixture_account(
     runtime: &StudioRuntime,
-    config: &LiveConfig,
     peer_root: Option<&PathBuf>,
+    account_id: &str,
+    operation_id: &str,
 ) -> Result<u64> {
     let peer_root = peer_root.context("the fixture peer root is missing")?;
     let program = peer_root.join("peer.py");
     let isolated = peer_root.join("home");
     runtime
         .save_acp_account(UpdateAcpAccountRequest {
-            operation_id: "acp-live-fixture-account".to_string(),
+            operation_id: operation_id.to_string(),
             expected_document_revision: None,
             account: AcpAccountUpdate {
                 billing_policy: None,
-                account_id: config.account_id.clone(),
-                name: "ACP live fixture".to_string(),
+                account_id: account_id.to_string(),
+                name: format!("ACP live fixture ({account_id})"),
                 enabled: true,
                 command: Some("/usr/bin/python3".to_string()),
                 args: Some(vec![program.to_string_lossy().into_owned()]),
@@ -904,7 +949,7 @@ async fn register_fixture_account(
             },
         })
         .map_err(|error| anyhow::anyhow!("save the fixture ACP account: {error:?}"))?;
-    account_revision(runtime, &config.account_id)?
+    account_revision(runtime, account_id)?
         .context("the saved fixture ACP account is missing from the public settings")
 }
 

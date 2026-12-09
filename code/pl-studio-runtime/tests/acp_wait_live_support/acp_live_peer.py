@@ -13,6 +13,7 @@ facts reach its call log.
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 import urllib.error
@@ -30,6 +31,7 @@ L2_PROBE_MARKER = 'ACPLIVE-L2-PROBE-MARKER'
 L3_PREFIX = 'ACPLIVE-L3'
 L4_MARKER = 'ACPLIVE-L4-MARKER'
 L5_FAILURE = 'ACPLIVE-L5-FAILURE'
+CHILD_PROFILE = 'acp-wait-fixture-child'
 
 
 def note(message):
@@ -184,12 +186,14 @@ class Host:
             self.cursor = structured['cursor']
         return structured.get('id'), response
 
-    def wait(self, until=None, task_ids=None, mode=None, timeout_ms=None):
+    def wait(self, until=None, task_ids=None, run_refs=None, mode=None, timeout_ms=None):
         arguments = {}
         if until:
             arguments['until'] = until
         if task_ids:
             arguments['taskIds'] = task_ids
+        if run_refs:
+            arguments['runRefs'] = run_refs
         if mode:
             arguments['mode'] = mode
         if timeout_ms:
@@ -249,6 +253,116 @@ def original_output(response):
     return ((body(response).get('result') or {}).get('data') or {}).get('output')
 
 
+def receipt_ref(value):
+    """Find the opaque accepted run reference without accepting a local task id."""
+    if isinstance(value, str):
+        try:
+            return receipt_ref(json.loads(value))
+        except (TypeError, ValueError):
+            match = re.search(r'run[_]?Ref["\']?\s*[:=]\s*["\']?([^"\'\s,}]+)', value)
+            return match.group(1) if match else None
+    if isinstance(value, dict):
+        for key in ('runRef', 'run_ref'):
+            if isinstance(value.get(key), str) and value[key]:
+                return value[key]
+        for child in value.values():
+            found = receipt_ref(child)
+            if found:
+                return found
+    if isinstance(value, list):
+        for child in value:
+            found = receipt_ref(child)
+            if found:
+                return found
+    return None
+
+
+def all_receipt_refs(value):
+    if isinstance(value, str):
+        try:
+            return all_receipt_refs(json.loads(value))
+        except (TypeError, ValueError):
+            return re.findall(
+                r'run[_]?Ref["\']?\s*[:=]\s*["\']?([^"\'\s,}]+)', value)
+    if isinstance(value, dict):
+        refs = []
+        for child in value.values():
+            refs.extend(all_receipt_refs(child))
+        return refs
+    if isinstance(value, list):
+        refs = []
+        for child in value:
+            refs.extend(all_receipt_refs(child))
+        return refs
+    return []
+
+
+def report_ref(value):
+    if isinstance(value, str):
+        try:
+            return report_ref(json.loads(value))
+        except (TypeError, ValueError):
+            match = re.search(r'report[_]?Ref["\']?\s*[:=]\s*["\']?([^"\'\s,}]+)', value)
+            return match.group(1) if match else None
+    if isinstance(value, dict):
+        for key in ('reportRef', 'report_ref'):
+            if isinstance(value.get(key), str) and value[key]:
+                return value[key]
+        for child in value.values():
+            found = report_ref(child)
+            if found:
+                return found
+    if isinstance(value, list):
+        for child in value:
+            found = report_ref(child)
+            if found:
+                return found
+    return None
+
+
+def value_shape(value):
+    if isinstance(value, dict):
+        return {key: value_shape(child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [value_shape(child) for child in value[:8]]
+    if isinstance(value, str):
+        return '<string>'
+    if value is None or isinstance(value, (bool, int, float)):
+        return type(value).__name__
+    return type(value).__name__
+
+
+def child_prompt(scenario, index, marker, sleep_ms=0):
+    return '[[acp-live-child:%s:%d:%s:%d]]' % (
+        scenario, index, marker, sleep_ms)
+
+
+def dispatch_children(host, scenario, children):
+    """Dispatch all children in one real Program, then expose only receipts."""
+    calls = ','.join(
+        "tools.spawn_agent{profileId='%s',taskSummary='%s',message='%s'}" %
+        (CHILD_PROFILE, 'acp-live-%s-%d' % (scenario, index), message)
+        for index, message in children
+    )
+    source = 'return {%s}' % calls
+    # The batch itself must complete inline so its result contains the five
+    # accepted child receipts.  The children are still independent runs; only
+    # the outer Lua dispatcher is not detached.
+    _, response = host.run_code(source, 'acp-live-%s-dispatch' % scenario,
+                                'auto' if host.capabilities['runMode'] else None)
+    structured = body(response)
+    output = original_output(response)
+    refs = []
+    for value in (output, structured):
+        refs.extend(all_receipt_refs(value))
+    refs = list(dict.fromkeys(refs))
+    if len(refs) != len(children) or len(set(refs)) != len(children):
+        note('child dispatch response shape ' + json.dumps(value_shape(structured), sort_keys=True))
+        note('child dispatch output shape ' + json.dumps(value_shape(output), sort_keys=True))
+        raise AssertionError('child dispatch did not return distinct run references')
+    return refs
+
+
 def scenario_l1(host, directory, capabilities):
     seed = int((pathlib.Path(directory) / 'seed.txt').read_text().strip())
     source = 'return "%s" .. tostring(%s * 6)' % (L1_PREFIX, seed)
@@ -284,6 +398,29 @@ def scenario_l2(host, directory, capabilities, marker, file_name, sleep_ms):
 
 def scenario_l3(host, directory, capabilities):
     markers = ['%s-CHILD-%d' % (L3_PREFIX, index) for index in range(1, 6)]
+    if capabilities['runMode'] and capabilities['waitUntil'] and capabilities['waitRunRefs']:
+        children = [
+            (index, child_prompt('L3', index, marker, 10_000 * index))
+            for index, marker in enumerate(markers, 1)
+        ]
+        run_refs = dispatch_children(host, 'l3', children)
+        response = body(host.wait(until='all', run_refs=run_refs))
+        settled = {target.get('runRef') for target in response.get('settledTargets', [])}
+        if response.get('reason') != 'conditionMet' or settled != set(run_refs):
+            return 'ACPLIVE-L3-ERROR child run barrier did not settle', run_refs
+        settled_by_ref = {
+            target.get('runRef'): target for target in response.get('settledTargets', [])
+        }
+        for index, marker in enumerate(markers, 1):
+            if not report_ref(settled_by_ref.get(run_refs[index - 1])):
+                return 'ACPLIVE-L3-ERROR child report reference missing', run_refs
+            path = pathlib.Path(directory) / ('child-%d.txt' % index)
+            if path.read_text() != marker:
+                return 'ACPLIVE-L3-ERROR child artifact mismatch', run_refs
+        return 'ACPLIVE-L3-DONE wait_mode=all run_refs=%s children=%s' % (
+            ','.join(run_refs), ','.join(markers)), run_refs
+
+    # The pre-P0-2 five Program case remains a separate protocol baseline.
     task_ids = []
     for index in range(1, 6):
         duration = scaled_ms(10_000 * index)
@@ -318,11 +455,9 @@ def scenario_l4(host, directory, capabilities):
     if not (capabilities['runMode'] and capabilities['waitPark']):
         return 'ACPLIVE-L4-UNSUPPORTED reason=the served wait schema has no park mode', None
     duration = scaled_ms(75_000)
-    source = 'sleep(%d) return "%s"' % (duration, L4_MARKER)
-    task_id, _ = host.run_code(source, 'acp-live-l4', 'detach')
-    assert task_id is not None, "detach did not acknowledge the Program"
-    host.verify_client_timeout(task_id)
-    response = host.wait(mode='park', until='all', task_ids=[task_id])
+    run_ref = dispatch_children(
+        host, 'l4', [(1, child_prompt('L4', 1, L4_MARKER, 75_000))])[0]
+    response = host.wait(mode='park', until='all', run_refs=[run_ref])
     structured = (response or {}).get('result', {}).get('structuredContent') or {}
     if structured.get('reason') != 'parked':
         result = (response or {}).get('result') or {}
@@ -330,7 +465,7 @@ def scenario_l4(host, directory, capabilities):
         # This consumer is deterministic and runs only against a synthetic test workspace.
         note('park rejected by fixture host: %s' % str(diagnostic.get('message') or structured.get('reason'))[:320])
         return 'ACPLIVE-L4-ERROR park was not registered', None
-    return 'ACPLIVE-L4-PARKED', task_id
+    return 'ACPLIVE-L4-PARKED run_ref=%s' % run_ref, run_ref
 
 
 def scenario_l5(host, directory, capabilities):
@@ -371,6 +506,16 @@ def run_scenario(host, prompt, directory, state):
     if not marker:
         return 'ACPLIVE-ERROR missing scenario marker'
     capabilities = host.capabilities
+    for block in prompt:
+        text = block.get('text') if isinstance(block, dict) else None
+        if text and text.startswith('[[acp-live-child:'):
+            parts = text.strip('[]').split(':')
+            scenario, index, marker = parts[1], int(parts[2]), parts[3]
+            sleep_ms = int(parts[4]) if len(parts) > 4 else 0
+            time.sleep(scaled_ms(sleep_ms) / 1000.0)
+            name = 'child-done.txt' if scenario == 'L4' else 'child-%d.txt' % index
+            write_artifact(directory, name, marker)
+            return 'ACPLIVE-CHILD-DONE run_ref=child marker=%s' % marker
     if marker == 'L1':
         return scenario_l1(host, directory, capabilities)[0]
     if marker == 'L2':
@@ -400,10 +545,11 @@ def run_continuation(host, directory, state):
     task_id = state.get('parked')
     if not task_id:
         return 'ACPLIVE-ERROR continuation without a parked wait'
-    page = host.task_read(task_id)
-    if L4_MARKER not in json.dumps(page):
+    page = host.wait(until='all', run_refs=[task_id])
+    if L4_MARKER not in json.dumps(page) or not report_ref(page):
         return 'ACPLIVE-L4-ERROR the parked task did not finish'
-    write_artifact(directory, 'marker.txt', L4_MARKER)
+    marker = L4_MARKER
+    write_artifact(directory, 'summary.txt', marker)
     state['parked'] = None
     return 'ACPLIVE-L4-CONTINUED marker=%s' % L4_MARKER
 
@@ -420,7 +566,7 @@ def self_check():
         {'name': 'anywork_wait',
          'inputSchema': {'properties': {'cursor': {}, 'until': {'enum': ['any', 'all']},
                                         'mode': {'enum': ['observe', 'park']},
-                                        'taskIds': {}}}},
+                                        'taskIds': {}, 'runRefs': {}}}},
     ])
     print(json.dumps({'v3': v3, 'v4': v4}, sort_keys=True))
     return 0 if not v3['runMode'] and not v3['waitPark'] and v4['runMode'] and v4['waitPark'] else 1
